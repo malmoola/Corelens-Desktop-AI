@@ -109,6 +109,8 @@ impl Down {
                 (Object::InterfaceRange { names }, true) => {
                     down.links.extend(names.iter().map(|n| link(n)))
                 }
+                // The device's SSH server and keys carry no traffic.
+                (Object::ManagementPlane, _) => {}
                 _ => down.not_modelled.push(t.clone()),
             }
         }

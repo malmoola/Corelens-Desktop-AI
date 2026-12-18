@@ -199,6 +199,23 @@ pub(super) fn check_said(r: &checks::CheckRow) -> String {
     }
 }
 
+/// The name of the check that every pushed line took effect.
+const TOOK_EFFECT: &str = "every line took effect";
+
+/// Whether a device was held, with no timer of its own, only because some
+/// reads are the engineer's to compare: every line took effect, every
+/// other check was compared, and nothing regressed. Keeping such a change
+/// sends nothing.
+pub(super) fn held_for_comparison(t: &super::Target) -> bool {
+    t.status == TargetStatus::VerifyFailed
+        && t.confirm_by_ms.is_none()
+        && t.checks.as_ref().is_some_and(checks::held_for_comparison)
+        && t.verification
+            .iter()
+            .filter(|v| v.command == TOOK_EFFECT)
+            .all(|v| v.ok)
+}
+
 /// One approved device: snapshot, checkpoint, push, check, confirm.
 /// `false` stops the batch.
 pub(super) async fn run_target(
@@ -368,6 +385,21 @@ pub(super) async fn run_on(
         } else {
             format!("Nothing was changed: {}. A commit or a confirm sent now would confirm it, so only reads were sent; it is left for whoever made it to confirm or let roll back.", gate(&said, secrets))
         };
+        return false;
+    }
+    // A key made under a name the device has a key under already makes it
+    // ask whether to replace that key, which a push never answers.
+    let keys = platform::keys_already_there(&mut cli, platform, &commands, &before).await;
+    change.targets[i]
+        .push
+        .extend(gate_exchanges(cli.take(), secrets));
+    if let Err(why) = keys {
+        let t = &mut change.targets[i];
+        t.status = TargetStatus::PushFailed;
+        t.message = format!(
+            "Nothing was changed: {}. Only reads were sent.",
+            gate(&why, secrets)
+        );
         return false;
     }
     // The baseline: every planned check, read in this session right before
@@ -671,61 +703,19 @@ pub(super) async fn run_on(
         });
     }
     // Every line took effect, where the configuration can be read that way.
-    let mut took = None;
-    if platform.cisco_like() {
-        let ran = now_ms();
-        took = Some(
-            match diff::took_effect_in(
+    // A line IOS does not print at its value is settled after the
+    // post-checks, by what `show ip ssh` reads then.
+    let took_read = platform.cisco_like().then(|| {
+        (
+            now_ms(),
+            diff::took_effect_in(
                 platform.dialect(),
                 &diff::parse(&before),
                 &diff::parse(&after_raw),
                 &commands,
-            ) {
-                Ok(()) => {
-                    // A value the ASA prints as `*****` is there, but what it
-                    // was set to cannot be read back: said, not claimed.
-                    let masked = if platform == Platform::CiscoAsa {
-                        commands.iter().filter(|l| sets_masked(&before, l)).count()
-                    } else {
-                        0
-                    };
-                    let unread = if masked > 0 {
-                        format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.")
-                    } else {
-                        String::new()
-                    };
-                    (
-                        Check {
-                            command: "every line took effect".into(),
-                            ok: true,
-                            output: format!(
-                                "All {} line(s) are in the running configuration.{unread}",
-                                commands.len()
-                            ),
-                        },
-                        ran,
-                    )
-                }
-                Err(missing) => {
-                    let missing: Vec<String> = missing
-                        .iter()
-                        .map(|m| shown_line(&commands, &change.targets[i].commands, m, secrets))
-                        .collect();
-                    (
-                        Check {
-                            command: "every line took effect".into(),
-                            ok: false,
-                            output: format!(
-                                "Not in the running configuration: {}",
-                                gate(&missing.join("; "), secrets)
-                            ),
-                        },
-                        ran,
-                    )
-                }
-            },
-        );
-    }
+            ),
+        )
+    });
     // The post-checks, read inside the timer, each command held to the
     // platform's list again where it was a verify command, against the
     // aliases the device holds now as well as those read for the proposal
@@ -753,6 +743,26 @@ pub(super) async fn run_on(
         change.targets[i].address.clone(),
     );
     let _ = cli.take();
+    let took = match took_read {
+        None => None,
+        Some((ran, read)) => {
+            let check = lines_took_effect(
+                &mut cli,
+                platform,
+                &before,
+                &commands,
+                &change.targets[i].commands,
+                read,
+                checks::ssh_read_after(&lines.checks, &post),
+                secrets,
+            )
+            .await;
+            change.targets[i]
+                .push
+                .extend(gate_exchanges(cli.take(), secrets));
+            Some((check, ran))
+        }
+    };
     let neighbours_after = if lines.neighbours.is_empty() {
         Vec::new()
     } else {
@@ -873,17 +883,29 @@ pub(super) async fn run_on(
     } else {
         checks::held_because(&compared)
     };
+    // Held only because a read is the engineer's to compare: nothing
+    // failed, and the record says so. The hold itself stands.
+    let for_comparison =
+        lines_ok && in_time && unrecorded.is_none() && checks::held_for_comparison(&compared);
     change.targets[i].verification = verification;
     change.targets[i].checks = Some(compared);
     if !passed {
         let t = &mut change.targets[i];
         if let Some(at) = t.confirm_by_ms {
             t.status = TargetStatus::DeviceRollingBack;
-            t.message = format!("Held, not confirmed: {why}. {}", timer_runs(t, at));
+            t.message = if for_comparison {
+                format!("Held for your comparison, not confirmed: {why}. Nothing failed; keep it, or roll it back. {}", timer_runs(t, at))
+            } else {
+                format!("Held, not confirmed: {why}. {}", timer_runs(t, at))
+            };
             schedule_expiry_check(host, change.id.clone(), t, at);
         } else {
             t.status = TargetStatus::VerifyFailed;
-            t.message = format!("Held: {why}. The change is still on the device, and stays there until you approve the rollback proposed for it.");
+            t.message = if for_comparison {
+                format!("Held for your comparison: {why}. Nothing failed. The change is on the device and stays there: keep it, or roll it back, each proposed for your approval.")
+            } else {
+                format!("Held: {why}. The change is still on the device, and stays there until you approve the rollback proposed for it.")
+            };
         }
         crate::applog::warn(
             "change",
@@ -1181,6 +1203,10 @@ pub(super) async fn refused_line(
 ) {
     let platform = change.targets[i].platform;
     let entered = platform::entered_before_refusal(commands, &failed.transcript);
+    // A key made by a line taken before the refusal is not in the running
+    // configuration: nothing read there says it is gone, and nothing
+    // typed from there takes it away.
+    let outside = kept_outside_said(&entered, secrets);
     change.targets[i]
         .push
         .extend(gate_exchanges(failed.transcript, secrets));
@@ -1235,6 +1261,11 @@ pub(super) async fn refused_line(
     } else if back && platform == Platform::PanOs {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}. Nothing was committed, and only this login's changes were reverted from the candidate (`{}`); other administrators' pending changes were left as they were.", admin.revert());
+    } else if back && outside.is_some() {
+        t.status = TargetStatus::PushFailed;
+        t.message = format!(
+            "A line was refused ({why}). The running configuration is as it was before the push."
+        );
     } else if back {
         t.status = TargetStatus::PushFailed;
         t.message = format!("A line was refused and nothing was left changed: {why}");
@@ -1286,6 +1317,10 @@ pub(super) async fn refused_line(
         t.status = TargetStatus::RollbackFailed;
         t.message = format!("A line was refused ({why}); this session's lines were discarded, but the running configuration still differs from before the push. Check the device by hand.");
     }
+    if let Some(said) = &outside {
+        let t = &mut change.targets[i];
+        t.message = format!("{} {said}", t.message);
+    }
     // The revert timer this push started is still running. With the device
     // back as it was, it is confirmed, which keeps nothing of the change;
     // otherwise it is left to put the configuration from before the push
@@ -1316,6 +1351,157 @@ pub(super) async fn refused_line(
         }
         change.targets[i].checkpoint = Some(checkpoint.clone());
     }
+}
+
+/// The "every line took effect" check, from what the running configuration
+/// read after the push holds (`read`). A setting IOS does not print in the
+/// running configuration at its value is taken where `show ip ssh` reads it
+/// so: as the post-checks read it (`ssh_after`), or read here once where
+/// they did not. A line that acts outside the running configuration is not
+/// looked for there, and the check says so.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn lines_took_effect(
+    cli: &mut Cli<'_, '_>,
+    platform: Platform,
+    before: &str,
+    commands: &[String],
+    shown: &[String],
+    read: Result<(), Vec<String>>,
+    ssh_after: Option<ssh_server::SshServer>,
+    secrets: &redact::Secrets,
+) -> Check {
+    let missing = read.err().unwrap_or_default();
+    let mut confirmed: Vec<(String, String)> = Vec::new();
+    let mut still: Vec<String> = Vec::new();
+    let readable = |m: &String| !ssh_server::wanted(m).is_empty();
+    let ssh_after = match ssh_after {
+        Some(s) => Some(s),
+        None if platform == Platform::CiscoIos && missing.iter().any(readable) => cli
+            .run("show ip ssh")
+            .await
+            .ok()
+            .and_then(|o| ssh_server::read(&o)),
+        None => None,
+    };
+    for m in missing {
+        match ssh_after
+            .as_ref()
+            .filter(|s| ssh_server::confirms(s, &m) == Some(true))
+        {
+            Some(s) => {
+                let read: Vec<String> = ssh_server::wanted(&m)
+                    .into_iter()
+                    .filter(|(_, v)| v.is_some())
+                    .map(|(f, _)| format!("{f} {}", s.get(f).unwrap_or("")))
+                    .collect();
+                confirmed.push((m, read.join(", ")));
+            }
+            None => still.push(m),
+        }
+    }
+    let outside = kept_outside(commands);
+    let configured = diff::configuration_lines(commands).len();
+    let outside_said = if outside.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} acts outside the running configuration (a key pair kept by the device), so it is not looked for there; the device's reply to it was not a refusal.",
+            outside
+                .iter()
+                .map(|l| format!("`{}`", gate_line(l, secrets)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let confirmed_said = if confirmed.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {} {} not printed in the running configuration at {} value, and `show ip ssh` reads it as set ({}).",
+            confirmed
+                .iter()
+                .map(|(l, _)| format!("`{}`", gate_line(l, secrets)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            if confirmed.len() == 1 { "is" } else { "are" },
+            if confirmed.len() == 1 { "its" } else { "their" },
+            gate(
+                &confirmed
+                    .iter()
+                    .map(|(_, r)| r.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                secrets
+            )
+        )
+    };
+    if still.is_empty() {
+        // A value the ASA prints as `*****` is there, but what it was set
+        // to cannot be read back: said, not claimed.
+        let masked = if platform == Platform::CiscoAsa {
+            commands.iter().filter(|l| sets_masked(before, l)).count()
+        } else {
+            0
+        };
+        let unread = if masked > 0 {
+            format!(" {masked} of them set a value the ASA shows only as *****: the setting is there, but its value cannot be read back.")
+        } else {
+            String::new()
+        };
+        let first = if confirmed.is_empty() {
+            format!("All {configured} configuration line(s) are in the running configuration.")
+        } else {
+            format!(
+                "{} of {configured} configuration line(s) are in the running configuration.",
+                configured - confirmed.len()
+            )
+        };
+        return Check {
+            command: TOOK_EFFECT.into(),
+            ok: true,
+            output: format!("{first}{unread}{confirmed_said}{outside_said}"),
+        };
+    }
+    let missing: Vec<String> = still
+        .iter()
+        .map(|m| shown_line(commands, shown, m, secrets))
+        .collect();
+    Check {
+        command: TOOK_EFFECT.into(),
+        ok: false,
+        output: format!(
+            "Not in the running configuration: {}{confirmed_said}{outside_said}",
+            gate(&missing.join("; "), secrets)
+        ),
+    }
+}
+
+/// The lines among `lines` that act outside the running configuration
+/// ([`diff::outside_running`]): a key pair made, removed or loaded.
+pub(super) fn kept_outside(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| diff::outside_running(l))
+        .map(str::to_string)
+        .collect()
+}
+
+/// What a record says of the lines among `lines` the device took that act
+/// outside the running configuration, or `None` where there are none: what
+/// they did stays on the device whatever the running configuration says,
+/// and Corelens removes none of it.
+pub(super) fn kept_outside_said(lines: &[String], secrets: &redact::Secrets) -> Option<String> {
+    let kept = kept_outside(lines);
+    if kept.is_empty() {
+        return None;
+    }
+    let named = kept
+        .iter()
+        .map(|l| format!("`{}`", gate_line(l, secrets)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{named} was taken by the device: what it made or changed (a key pair) is kept outside the running configuration and is still on the device. Corelens never removes a key by itself; see it with `show crypto key mypubkey rsa`, and remove it by hand if it is not wanted."))
 }
 
 /// Whether `line`, typed on an ASA whose configuration was `before`, sets

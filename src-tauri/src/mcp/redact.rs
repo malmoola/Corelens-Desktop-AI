@@ -517,6 +517,29 @@ pub(crate) fn as_read(line: &str) -> String {
         .collect()
 }
 
+/// One of the three lines IOS's `show ip ssh` begins with `Authentication`,
+/// whole and exactly as Cisco's documentation prints them: the methods it
+/// takes (`Authentication methods:publickey,keyboard-interactive,password`),
+/// the public key algorithms (`Authentication Publickey
+/// Algorithms:x509v3-ssh-rsa,ssh-rsa`), and the timeout and retries
+/// (`Authentication timeout: 60 secs; Authentication retries: 3`). Read as
+/// typed, the first word is `authentication-key` shortened; these hold no
+/// value but those names and numbers. A line that only begins like one is
+/// not one of them.
+fn ssh_status_line(line: &str) -> bool {
+    static RE: OnceLock<Vec<Regex>> = OnceLock::new();
+    let rules = RE.get_or_init(|| {
+        let r = |p: &str| Regex::new(p).expect("a fixed regex");
+        vec![
+            r(r"^Authentication methods:(?:publickey|keyboard-interactive|password)(?:,(?:publickey|keyboard-interactive|password))*\s*$"),
+            r(r"^Authentication Publickey Algorithms:(?:x509v3-|ssh-|rsa-sha2-|ecdsa-sha2-)[a-z0-9.@-]+(?:,(?:x509v3-|ssh-|rsa-sha2-|ecdsa-sha2-)[a-z0-9.@-]+)*\s*$"),
+            r(r"^Authentication timeout: \d+ secs; Authentication retries: \d+\s*$"),
+        ]
+    });
+    let line = line.trim_end_matches('\r');
+    rules.iter().any(|r| r.is_match(line))
+}
+
 /// `text` with the secrets of lines typed with shortened keywords taken
 /// out, each value as it was written. A line only in another case, or
 /// already marked, is the scrub's.
@@ -529,7 +552,7 @@ fn abbreviated(text: &str, mark: &dyn Fn(&str, &str) -> String) -> String {
     };
     text.split('\n')
         .map(|line| {
-            if line.contains(MARK) {
+            if line.contains(MARK) || ssh_status_line(line) {
                 return line.to_string();
             }
             let read = as_read(line);
@@ -1147,6 +1170,34 @@ mod tests {
             !out.contains("fixture-comm-0007") && out.contains("storage-type"),
             "{out}"
         );
+    }
+
+    // `show ip ssh` prints three lines that begin with `Authentication`,
+    // which a device would also read as `authentication-key` shortened:
+    // each was masked whole, and they hold no secret. A key typed so is
+    // still one.
+    #[test]
+    fn show_ip_ssh_s_authentication_lines_are_not_secrets() {
+        let reply = "SSH Enabled - version 2.0\nAuthentication methods:publickey,keyboard-interactive,password\nAuthentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa\nHostkey Algorithms:x509v3-ssh-rsa,ssh-rsa\nAuthentication timeout: 60 secs; Authentication retries: 3\nMinimum expected Diffie Hellman key size : 2048 bits\n";
+        let out = gate(reply, &Secrets::default()).unwrap();
+        for line in [
+            "Authentication methods:publickey,keyboard-interactive,password",
+            "Authentication Publickey Algorithms:x509v3-ssh-rsa,ssh-rsa",
+            "Authentication timeout: 60 secs; Authentication retries: 3",
+        ] {
+            assert!(out.contains(line), "{line} in {out}");
+        }
+        assert_eq!(as_config(reply), reply);
+        // What only looks like them is still taken out.
+        for secret in [
+            "authentication fixture-auth-0011\n",
+            " authentication methods:fixture-auth-0012\n",
+            "authentication timeout: fixture-auth-0013\n",
+            "Authentication Publickey fixture-auth-0014\n",
+        ] {
+            let out = gate(secret, &Secrets::default()).unwrap();
+            assert!(!out.contains("fixture-auth-"), "{secret:?} gave {out:?}");
+        }
     }
 
     // The check read `level` as the secret of `enable secret level 5 5 …`

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, confirmTimerView, decision, extrasMissing, irreversible, slotKey, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
+import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, heldForComparison, confirmTimerView, decision, extrasMissing, irreversible, slotKey, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
 import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeTarget, ChangeTimer } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -326,5 +326,26 @@ describe('blast radius helpers', () => {
       ],
     });
     expect(reachedObjects(b)).toHaveLength(1);
+  });
+});
+
+describe('a change held for the engineer to compare', () => {
+  const read = { ranMs: 1, clock: 'computed' as const, status: 'ok', output: 'x', why: null };
+  const row = (compared: ChangeCheckRow['compared'], moved: ChangeCheckRow['moved'] = []): ChangeCheckRow => ({ device: 'SW1', address: '192.0.2.10', command: `show ${compared}`, step: null, before: read, after: read, compared, moved });
+  const checks = (rows: ChangeCheckRow[]): ChangeChecks => ({ rows, regressions: rows.reduce((n, r) => n + r.moved.filter((m) => !m.expected).length, 0), notCompared: rows.filter((r) => r.compared !== 'facts').length, verdict: 'incomplete' });
+  const held = (rows: ChangeCheckRow[], over: Partial<ChangeTarget> = {}): ChangeTarget => ({ ...target(0, 'SW1', false), status: 'verifyFailed', checks: checks(rows), verification: [{ command: 'every line took effect', ok: true, output: '' }], ...over });
+
+  it('is one held only because a read is the engineer to compare, every other check compared and nothing regressed', () => {
+    expect(heldForComparison(held([row('facts'), row('text')]))).toBe(true);
+    expect(heldForComparison(held([row('text')], { status: 'deviceRollingBack', confirmByMs: 5 }))).toBe(true);
+  });
+
+  it('is not one where something failed, or where nothing is held', () => {
+    expect(heldForComparison(held([row('facts', [{ device: 'SW1', table: 'neighbor', key: 'k', change: 'lost', columns: [], expected: false }]), row('text')]))).toBe(false);
+    expect(heldForComparison(held([row('notCaptured'), row('text')]))).toBe(false);
+    expect(heldForComparison(held([row('facts'), row('text')], { verification: [{ command: 'every line took effect', ok: false, output: '' }] }))).toBe(false);
+    expect(heldForComparison(held([row('facts')]))).toBe(false);
+    expect(heldForComparison(held([row('text')], { status: 'verified' }))).toBe(false);
+    expect(heldForComparison({ ...held([row('text')]), checks: null })).toBe(false);
   });
 });

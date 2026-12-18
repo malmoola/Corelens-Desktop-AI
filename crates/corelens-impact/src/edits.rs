@@ -334,6 +334,8 @@ fn edit_of(t: &Touched, proposed: &ProposedLine) -> Vec<Edit> {
         },
         (Object::FhrpGroup { .. }, _) => unknown("An FHRP group's settings are not modelled."),
         (Object::Lag { .. }, _) => unknown("A bundle's membership is not modelled."),
+        // The device's SSH server and keys change no forwarding.
+        (Object::ManagementPlane, _) => Vec::new(),
         (Object::Vrf { .. }, _) => unknown("An interface moved into or out of a VRF, or a VRF's definition, is not modelled."),
     }
 }

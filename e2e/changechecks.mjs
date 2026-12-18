@@ -281,6 +281,32 @@ await settle(page);
 await dialog.locator('[data-action="change-close"]').click();
 await settle(page);
 
+// ------------------------------------------------- held only for the engineer to compare
+// Nothing regressed and every line took effect; one read is the engineer's
+// to compare. It is held all the same, said so rather than as a failure,
+// and keeping it is offered as plainly as rolling it back, with no timer.
+{
+  const forCompare = { rows: [regressedChecks.rows[0], regressedChecks.rows[1]], regressions: 0, notCompared: 1, verdict: "incomplete" };
+  const parent = change("c0ffee35", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", checks: forCompare, verification: [{ command: "every line took effect", ok: true, output: "1 configuration line(s) are in the running configuration." }], message: "Held for your comparison: 1 planned check(s) are read for you to compare. Nothing failed." })]);
+  const rb = change("c0ffee36", { kind: "rollback", source: "corelens", proposer: "Corelens, after change c0ffee35", reason: "left changed", parent: { id: "c0ffee35", seq: 0 } },
+    [target({ commands: ["interface GigabitEthernet1/0/24", " no shutdown"], mechanism: "reverseLines", checkPlan: null, assessment: { class: "medium", hardBlocks: [], summary: "The reverse of the change's lines." } })]);
+  const kp = change("c0ffee37", { kind: "keep", source: "corelens", proposer: "Corelens, after change c0ffee35", reason: "held for comparison", parent: { id: "c0ffee35", seq: 0 } },
+    [target({ commands: [], checkPlan: null, assessment: { class: "high", hardBlocks: [], summary: "Keeps on the device a change its checks did not let Corelens confirm: nothing is sent." } })]);
+  await emit("corelens://change", parent);
+  await emit("corelens://change", rb);
+  await emit("corelens://change", kp);
+  await settle(page);
+  const status = await dialog.locator(".cv-change-tstatus").innerText().catch(() => "");
+  check("a change held only for comparison reads held for your comparison, not failed", (await dialog.getAttribute("data-change")) === "c0ffee35" && /held for your comparison/.test(status) && !/fail/i.test(status) && !/check failed/.test(await dialog.locator('[data-hint="change-device-state"]').innerText().catch(() => "")), status);
+  check("with no timer, keeping it is offered beside rolling it back, and says nothing is sent", (await held.locator('[data-option="rollback"]').count()) === 1 && (await held.locator('[data-option="keep"]').count()) === 1 && /Keeping it sends nothing/.test(await held.locator('[data-hint="held-no-timer"]').innerText()));
+  await held.locator('[data-action="held-deny"]').click();
+  await settle(page);
+  for (const c of [rb, kp]) await emit("corelens://change", { ...c, status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
+  await settle(page);
+  await dialog.locator('[data-action="change-close"]').click();
+  await settle(page);
+}
+
 // ------------------------------------------------- a clean change
 const clean = { rows: [regressedChecks.rows[0]], regressions: 0, notCompared: 0, verdict: "clean" };
 await emit("corelens://change", change("c0ffee41", {}));
@@ -396,6 +422,7 @@ await settle(page);
   const text = await sentRegion.innerText().catch(() => "");
   check("after a failed push the card says the state of the device in plain words", /did not go through/.test(await sentRegion.locator('[data-hint="change-device-state"]').innerText().catch(() => "")), text);
   check("and lists the lines sent with the device's own words", /append member "A2"/.test(text) && /Command parse error before 'append'/.test(text) && /config-transaction abort/.test(text), text);
+  check("the lines sent and their replies read as one block, not a box per line", (await sentRegion.locator("pre").count()) === 1, String(await sentRegion.locator("pre").count()));
 }
 await dialog.locator('[data-action="change-close"]').click();
 await settle(page);

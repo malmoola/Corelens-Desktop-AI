@@ -754,6 +754,11 @@ impl Console {
                         return String::new();
                     }
                     (_, _) if c.starts_with("do ") => return self.reply(&c[3..]),
+                    (Platform::CiscoIos, _) => {
+                        if let Some(said) = self.ios_key(c) {
+                            return said;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -805,6 +810,44 @@ impl Console {
         self.reply(command)
     }
 
+    /// `crypto key generate rsa` in IOS's configuration mode: the key pair
+    /// is made under its label (the device's own name where none is given)
+    /// and kept outside the running configuration, with what IOS prints
+    /// while it makes one; under a name it already has a key under, IOS
+    /// asks whether to replace it, and nothing is made until it is answered
+    /// yes. Written from the command's examples in Cisco's IOS Security
+    /// Command Reference; not checked against a device.
+    fn ios_key(&mut self, line: &str) -> Option<String> {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let lower: Vec<String> = w.iter().map(|x| x.to_ascii_lowercase()).collect();
+        if !(lower.len() >= 4 && lower[..4] == ["crypto", "key", "generate", "rsa"]) {
+            return None;
+        }
+        let after = |word: &str| {
+            lower
+                .iter()
+                .position(|x| x == word)
+                .and_then(|i| w.get(i + 1))
+                .map(|v| v.to_string())
+        };
+        let device = self.device.spec.name.clone();
+        let label = after("label").unwrap_or_else(|| format!("{device}.sim.test"));
+        let modulus: u32 = after("modulus")
+            .and_then(|m| m.parse().ok())
+            .unwrap_or(2048);
+        self.record(line, true);
+        let made = format!("The name for the keys will be: {label}\n\n% The key modulus size is {modulus} bits\n% Generating {modulus} bit RSA keys, keys will be non-exportable...\n[OK] (elapsed time was 1 seconds)");
+        if self.effects.keys(&device).iter().any(|(n, _)| *n == label) {
+            self.awaiting = Some(Awaiting::Question {
+                yes: made,
+                no: String::new(),
+            });
+            return Some(format!("% You already have RSA keys defined named {label}.\n% Do you really want to replace them? [yes/no]: "));
+        }
+        self.effects.key_made(&device, &label, modulus);
+        Some(made)
+    }
+
     /// IOS's own commands around a change: a copy of the running
     /// configuration to flash, `configure replace` from that copy, what
     /// restoring the copy would change (`show archive config differences`
@@ -817,6 +860,20 @@ impl Console {
         let c = command.split_whitespace().collect::<Vec<_>>().join(" ");
         let lower = c.to_ascii_lowercase();
         let device = self.device.spec.name.clone();
+        if let Some(rest) = lower.strip_prefix("show crypto key mypubkey rsa") {
+            let named = c[c.len() - rest.len()..].trim().to_string();
+            self.record(command, true);
+            return Some(
+                self.effects
+                    .keys(&device)
+                    .into_iter()
+                    .filter(|(n, _)| named.is_empty() || *n == named)
+                    .map(|(n, _)| {
+                        format!("% Key pair was generated at: 00:00:00 UTC Jan 1 2026\nKey name: {n}\nKey type: RSA KEYS\n Storage Device: private-config\n Usage: General Purpose Key\n Key is not exportable.\n Key Data:\n  30820122 300D0609 2A864886 F70D0101 01050003 82010F00\n")
+                    })
+                    .collect(),
+            );
+        }
         if lower == "show archive config rollback timer" {
             self.record(command, true);
             return Some("Archive feature not enabled".into());
@@ -1317,6 +1374,41 @@ mod tests {
         said(&mut c, "no shutdown\n");
         assert!(said(&mut c, "end\n").ends_with("SW#"));
         assert_eq!(c.configured, vec!["interface Gi1/0/2", "no shutdown"]);
+    }
+
+    #[test]
+    fn a_key_is_made_outside_the_configuration_and_made_again_only_on_a_yes() {
+        let (mut c, _) = console(Platform::CiscoIos, true);
+        assert_eq!(
+            said(&mut c, "show crypto key mypubkey rsa LAB-KEY\n")
+                .lines()
+                .filter(|l| l.contains("Key name"))
+                .count(),
+            0
+        );
+        said(&mut c, "configure terminal\n");
+        let made = said(
+            &mut c,
+            "crypto key generate rsa general-keys label LAB-KEY modulus 2048\n",
+        );
+        assert!(
+            made.contains("% The key modulus size is 2048 bits") && made.contains("[OK]"),
+            "{made}"
+        );
+        assert!(c.configured.is_empty(), "{:?}", c.configured);
+        let asked = said(
+            &mut c,
+            "crypto key generate rsa general-keys label LAB-KEY modulus 2048\n",
+        );
+        assert!(
+            asked.contains("[yes/no]:") && !asked.contains("[OK]"),
+            "{asked}"
+        );
+        assert!(!said(&mut c, "no\n").contains("[OK]"));
+        said(&mut c, "end\n");
+        let listed = said(&mut c, "show crypto key mypubkey rsa LAB-KEY\n");
+        assert!(listed.contains("Key name: LAB-KEY"), "{listed}");
+        assert!(!said(&mut c, "show crypto key mypubkey rsa OTHER\n").contains("Key name"));
     }
 
     #[test]
