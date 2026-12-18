@@ -56,7 +56,7 @@ FORBIDDEN = frozenset(
 # Pipe targets that only filter what comes back.
 FILTERS = frozenset(
     "include inc i exclude exc e begin b section sec count c json json-pretty xml display no-more match except find "
-    "last grep head tail ConvertTo-Json format-json utility trim refresh sort uniq wc nomore".split()
+    "last grep head tail ConvertTo-Json format-json utility refresh sort uniq wc nomore".split()
 )
 
 

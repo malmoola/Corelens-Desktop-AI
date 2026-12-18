@@ -405,3 +405,63 @@ async fn a_filter_that_only_the_device_could_apply_after_another_is_refused_and_
         dev.asked()
     );
 }
+
+// A configuration read in XML or JSON names its communities in a shape the
+// masking does not read, and `| trim` cuts off the words a community is
+// known by: each was sent and came back unmasked. Each fake answers as the
+// device would, so a command sent shows up in what the client gets.
+#[tokio::test]
+async fn a_configuration_read_the_masking_cannot_read_is_refused_and_never_sent() {
+    let dev = FakeDevice::start_as(FakeKind::Junos).await;
+    dev.answer("show configuration snmp", JUNOS);
+    dev.answer(
+        "show configuration snmp | display xml",
+        "<configuration><snmp><community><name>fixture-guess-community-01</name><authorization>read-only</authorization></community></snmp></configuration>\n",
+    );
+    dev.answer(
+        "show configuration snmp | display json",
+        "{\"configuration\":{\"snmp\":{\"community\":[{\"name\":{\"data\":\"fixture-guess-community-01\"}}]}}}\n",
+    );
+    dev.answer(
+        "show configuration snmp | display set | trim 19",
+        "fixture-guess-community-01 authorization read-only\n",
+    );
+    for command in [
+        "show configuration snmp | display xml",
+        "show configuration snmp | display json",
+        "show configuration snmp | display set | trim 19",
+    ] {
+        let said = asked(&dev, command).await.expect_err(command);
+        assert!(
+            said.contains("refused") && !said.contains("fixture-guess-community-01"),
+            "{command}: {said}"
+        );
+    }
+    assert!(
+        !dev.asked()
+            .iter()
+            .any(|c| c.starts_with("show configuration")),
+        "{:?}",
+        dev.asked()
+    );
+
+    for kind in [FakeKind::NxOs, FakeKind::Eos] {
+        let dev = FakeDevice::start_as(kind).await;
+        dev.answer(
+            "show running-config | json",
+            "{\"snmp-server\":{\"community\":{\"name\":\"fixture-guess-community-01\"}}}\n",
+        );
+        let said = asked(&dev, "show running-config | json")
+            .await
+            .expect_err("refused");
+        assert!(
+            said.contains("refused") && !said.contains("fixture-guess-community-01"),
+            "{kind:?}: {said}"
+        );
+        assert!(
+            !dev.asked().iter().any(|c| c.starts_with("show running")),
+            "{kind:?}: {:?}",
+            dev.asked()
+        );
+    }
+}

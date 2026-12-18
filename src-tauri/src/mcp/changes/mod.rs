@@ -931,7 +931,13 @@ mod tests {
     #[test]
     fn a_line_that_removes_a_key_is_refused_at_proposal() {
         for platform in [Platform::CiscoIos, Platform::CiscoAsa, Platform::CiscoNxOs] {
-            for line in ["crypto key zeroize rsa LAB-SSH-KEY", "crypto key zeroize"] {
+            for line in [
+                "crypto key zeroize rsa LAB-SSH-KEY",
+                "crypto key zeroize",
+                "crypto key zer rsa LAB-SSH-KEY",
+                "cry key zeroi",
+                "crypto  KEY  zer",
+            ] {
                 let e = normalise(platform, &[line.to_string()]).unwrap_err();
                 assert!(
                     e.contains("asks") && e.contains("by hand"),

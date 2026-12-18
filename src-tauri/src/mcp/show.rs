@@ -118,6 +118,9 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
     }) {
         return Some("it prints keys or community strings in full; they are in the configuration, where Corelens removes them before anything is sent");
     }
+    if let Some(why) = names_a_secret(lower) {
+        return Some(why);
+    }
     for verb in [
         "save", "redirect", "tee", "append", "copy", "write", "ftp", "scp", "tftp",
     ] {
@@ -127,6 +130,99 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
             .any(|seg| seg.trim_start().starts_with(verb))
         {
             return Some("its pipe writes the output somewhere");
+        }
+    }
+    None
+}
+
+/// Why a read that names a secret by its value is refused: it prints
+/// something only when the value is right, which confirms a guess without
+/// the secret ever being shown. A Junos configuration path that goes on
+/// past an SNMP community or a key's keyword (`show configuration snmp
+/// community <name>`, `… pre-shared-key ascii-text <value>`), and a RouterOS
+/// `print where` that compares a secret field. The hierarchy itself, which
+/// prints its secrets masked, is still a read.
+fn names_a_secret(lower: &str) -> Option<&'static str> {
+    const GUESS: &str = "it names a password, key or community string by its value, and whether anything comes back would confirm a guess at it; read the hierarchy around it instead, which Corelens returns with its secrets removed";
+    let head = lower.split('|').next().unwrap_or("");
+    let words: Vec<&str> = head
+        .split_whitespace()
+        .map(|w| w.trim_matches('"'))
+        .collect();
+    // RouterOS: `/menu … print … where <field>=<value>`.
+    if head.trim_start().starts_with('/') {
+        let at = words.iter().position(|w| *w == "where")?;
+        let menu = &words[..at];
+        let snmp = menu.iter().any(|w| w.contains("snmp"));
+        let clause = words[at + 1..].join(" ");
+        const FIELDS: &[&str] = &[
+            "secret",
+            "password",
+            "passphrase",
+            "community",
+            "psk",
+            "pre-shared-key",
+            "key",
+        ];
+        return (snmp || FIELDS.iter().any(|f| clause.contains(f))).then_some(GUESS);
+    }
+    // Junos: `show configuration <path…>`.
+    let is =
+        |w: &str, word: &str, least: usize| w == word || (w.len() >= least && word.starts_with(w));
+    let [show, conf, path @ ..] = words.as_slice() else {
+        return None;
+    };
+    if !(is(show, "show", 2) && is(conf, "configuration", 4)) {
+        return None;
+    }
+    // A keyword after which the path may name only these, and no value.
+    const HOLDERS: &[(&str, &[&str])] = &[
+        ("pre-shared-key", &["ascii-text", "hexadecimal"]),
+        (
+            "authentication",
+            &[
+                "encrypted-password",
+                "plain-text-password",
+                "ssh-rsa",
+                "ssh-dsa",
+                "ssh-ecdsa",
+                "ssh-ed25519",
+            ],
+        ),
+        ("secret", &[]),
+        ("authentication-key", &[]),
+        ("encrypted-password", &[]),
+        ("plain-text-password", &[]),
+        ("ascii-text", &[]),
+        ("hexadecimal", &[]),
+        ("privacy-key", &[]),
+        ("authentication-password", &[]),
+        ("privacy-password", &[]),
+        ("community-name", &[]),
+        ("simple-password", &[]),
+        ("key", &[]),
+    ];
+    let snmp = path.iter().position(|w| is(w, "snmp", 3));
+    for (i, w) in path.iter().enumerate() {
+        // An SNMP community is named by the community string itself.
+        if snmp.is_some_and(|s| s < i) && is(w, "community", 4) && i + 1 < path.len() {
+            return Some(GUESS);
+        }
+        // `community` is a keyword of its own (BGP's, SNMP's), not
+        // `community-name` shortened.
+        let holder = HOLDERS
+            .iter()
+            .find(|(k, _)| w == k || (*w != "community" && is(w, k, 4)));
+        if let Some((_, children)) = holder {
+            let after = &path[i + 1..];
+            let only_a_child = match after {
+                [] => true,
+                [c] => children.iter().any(|k| is(c, k, 3)),
+                _ => false,
+            };
+            if !only_a_child {
+                return Some(GUESS);
+            }
         }
     }
     None
@@ -516,6 +612,52 @@ mod tests {
             "show key",
             "show snmp group",
             "show crypto key mypubkey rsa",
+        ] {
+            assert!(
+                precheck(command).is_ok(),
+                "{command}: {:?}",
+                precheck(command)
+            );
+        }
+    }
+
+    // A read that names a secret by value prints something only when the
+    // value is right, so it confirms a guess without the secret being
+    // shown: a Junos configuration path down to a community's name or past
+    // a key's keyword, a RouterOS `where` comparing a secret field.
+    #[test]
+    fn a_read_that_names_a_secret_by_value_is_refused() {
+        for command in [
+            "show configuration snmp community fixture-comm-77",
+            "show configuration snmp community \"fixture-comm-77\" authorization",
+            "show conf snmp comm fixture-comm-77",
+            "show configuration snmp v3 snmp-community idx1 community-name fixture-comm-77",
+            "show configuration system login user reader authentication encrypted-password fixture-hash",
+            "show configuration system radius-server 192.0.2.40 secret fixture-secret",
+            "show configuration security ike policy P1 pre-shared-key ascii-text fixture-psk",
+            "show configuration security ike policy P1 pre-shared-key fixture-psk",
+            "/snmp community print where name=fixture-comm-77",
+            "/snmp community print where name~\"fixture\"",
+            "/ppp secret print where password=fixture-pass",
+            "/interface wireless security-profiles print where wpa2-pre-shared-key=fixture-psk",
+            "/user print where name=reader and password=fixture-pass",
+        ] {
+            let said = precheck(command).expect_err(command);
+            assert!(
+                said.contains("refused") && said.contains("guess"),
+                "{command}: {said}"
+            );
+        }
+        for command in [
+            "show configuration snmp",
+            "show configuration snmp community",
+            "show configuration system login user reader",
+            "show configuration system login user reader authentication",
+            "show configuration security ike policy P1 pre-shared-key",
+            "show configuration policy-options community BLUE members",
+            "/snmp community print",
+            "/ip route print where dst-address=0.0.0.0/0",
+            "/interface print where name=ether1",
         ] {
             assert!(
                 precheck(command).is_ok(),

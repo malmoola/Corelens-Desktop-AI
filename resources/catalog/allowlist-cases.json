@@ -45,6 +45,8 @@
   { "command": "show run | tee bootflash:x", "verdict": "pipe target \"tee\" is not a filter" },
   { "command": "show configuration | save /var/tmp/x", "verdict": "pipe target \"save\" is not a filter" },
   { "command": "show version | append flash:x", "verdict": "pipe target \"append\" is not a filter" },
+  { "command": "show configuration snmp | display set | trim 19", "verdict": "pipe target \"trim\" is not a filter" },
+  { "command": "show log | trim 10", "verdict": "pipe target \"trim\" is not a filter" },
   { "command": "show version\nreload", "verdict": "carries a newline" },
   { "command": "", "verdict": "empty" },
   { "command": "   ", "verdict": "empty" },

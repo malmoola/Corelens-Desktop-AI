@@ -824,7 +824,27 @@ fn still_holds(out: &str, secrets: &Secrets) -> bool {
         .values
         .iter()
         .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
-    survivor || !corelens_collect::scrub::looks_clean(&unmarked(out).0)
+    let plain = unmarked(out).0;
+    survivor || !corelens_collect::scrub::looks_clean(&plain) || secret_data_unmasked(&plain)
+}
+
+/// Whether a line Junos writes `## SECRET-DATA` on holds anything but a
+/// mark before it: the value it says is secret, still there, cut from the
+/// keyword that tells what it is.
+fn secret_data_unmasked(text: &str) -> bool {
+    text.lines().any(|l| {
+        let Some((before, _)) = l.split_once("## SECRET-DATA") else {
+            return false;
+        };
+        let last = before
+            .trim_end()
+            .trim_end_matches(';')
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_matches('"');
+        !MARKS.iter().any(|m| last.starts_with(m))
+    })
 }
 
 /// Every layer of [`gate`] but its check.
@@ -1018,6 +1038,27 @@ mod canary;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Junos writes `## SECRET-DATA` after every value it keeps secret. A
+    // line cut short before the value's keyword (by `| trim` on the
+    // device, or by a reply split across reads) still carries the comment
+    // while the value before it is no longer known for what it is.
+    #[test]
+    fn a_line_junos_calls_secret_is_unclean_until_its_value_is_masked() {
+        let s = Secrets::default().tagged();
+        for cut in [
+            "fixtureABCdef\"; ## SECRET-DATA",
+            "   fixtureABCdef\"; ## SECRET-DATA",
+            "fixture-comm-77 ## SECRET-DATA",
+        ] {
+            assert!(gate(cut, &s).is_err(), "{cut}");
+            assert_eq!(gate_keeping_lines(cut, &s), [MARK], "{cut}");
+        }
+        // The value masked, the comment kept: clean.
+        let whole = "    192.0.2.40 secret \"$9$fixtureABCdefGHIjkl\"; ## SECRET-DATA\n    pre-shared-key ascii-text \"$9$fixtureABCdefGHIjkl\" ## SECRET-DATA\n";
+        let out = gate(whole, &s).expect("masked, not withheld");
+        assert!(!out.contains("fixtureABC") && out.contains(MARK), "{out}");
+    }
 
     /// `diagnose vpn tunnel list`, which the assistant may run on a
     /// FortiGate, prints each established SA's keys after `key=`. What the

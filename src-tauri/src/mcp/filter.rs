@@ -17,7 +17,12 @@
 //! What only changes the output's form (`| display set`, `| json`,
 //! `| no-more`) stays on the device where it comes before every filter. A
 //! form the device would apply after a filter cannot be: that command is
-//! refused, saying why.
+//! refused, saying why. A configuration, or a read of SNMP, AAA, users or
+//! keys, is cleaned of its secrets as text: in XML or JSON its communities
+//! and keys stand in shapes the cleaning does not read, so such a read in
+//! such a form is refused. Nothing that cuts lines short (`| trim`) is
+//! sent: a line without the words a secret is known by is no longer known
+//! to hold one. Nor is `| utility`, whose output Corelens cannot tell.
 //!
 //! Patterns are read as the `regex` crate reads them, which is close to
 //! the extended expressions the platforms use; IOS's `_` (any delimiter)
@@ -61,13 +66,77 @@ const SENT: &[&str] = &[
     "nomore",
     "ConvertTo-Json",
     "format-json",
-    "utility",
-    "trim",
     "refresh",
     "sort",
     "uniq",
     "wc",
 ];
+
+/// The words that ask for the output in a structured form: a stage of
+/// [`SENT`], a word of `| display`, or a word of the command itself (`show
+/// running-config json` on AOS-CX).
+const STRUCTURED: &[&str] = &[
+    "json",
+    "json-pretty",
+    "xml",
+    "convertto-json",
+    "format-json",
+];
+
+/// Words of a read that print secrets the cleaning knows only in text:
+/// SNMP, AAA, users and logins, keys and key exchanges.
+const HOLDS_SECRETS: &[&str] = &[
+    "snmp",
+    "community",
+    "aaa",
+    "tacacs",
+    "radius",
+    "user",
+    "local-user",
+    "login",
+    "password",
+    "secret",
+    "key",
+    "crypto",
+    "isakmp",
+    "ikev2",
+    "ipsec",
+    "pre-shared",
+];
+
+/// Whether `head` (the command before its pipes) reads a configuration,
+/// or something that holds secrets.
+fn holds_configuration(head: &str) -> bool {
+    let lower = head.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    if !(first.len() >= 2 && "show".starts_with(first)) {
+        return false;
+    }
+    let config = rest.first().is_some_and(|w| {
+        let at_least = |whole: &str, n: usize| w.len() >= n && whole.starts_with(w);
+        at_least("running-config", 3)
+            || at_least("startup-config", 4)
+            || at_least("configuration", 4)
+            || at_least("session-config", 4)
+            || at_least("full-configuration", 4)
+    });
+    config
+        || rest
+            .iter()
+            .any(|w| HOLDS_SECRETS.iter().any(|s| w.starts_with(s)))
+}
+
+/// The structured form a stage or the command asks for, if any.
+fn structured_form(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .split_whitespace()
+        .find(|w| STRUCTURED.contains(w))
+        .map(str::to_string)
+}
 
 /// Of [`SENT`], those that change nothing of what Corelens returns, so
 /// they can be left out after a filter.
@@ -398,7 +467,13 @@ pub fn split(command: &str, family: Option<Family>) -> Result<Split, String> {
     let mut stages: Vec<String> = Vec::new();
     for part in rest {
         match stages.last_mut() {
-            Some(last) if syn == Syntax::Stages && !known(&keyword_of(part)) => {
+            // Only a pattern takes a `|` into itself: after a form sent to
+            // the device it would be sent too.
+            Some(last)
+                if syn == Syntax::Stages
+                    && !known(&keyword_of(part))
+                    && !SENT.contains(&keyword_of(last).as_str()) =>
+            {
                 last.push('|');
                 last.push_str(part);
             }
@@ -427,6 +502,21 @@ pub fn split(command: &str, family: Option<Family>) -> Result<Split, String> {
             .map_err(|why| format!("`{command}` was refused: {why}. Corelens applies a command's filters itself, to the output with its passwords, keys and community strings already removed, so that a filter cannot confirm a guess at one."))?;
         local.push(one);
         shown.push(this);
+    }
+    if holds_configuration(head) {
+        let form = std::iter::once(*head)
+            .chain(
+                stages
+                    .iter()
+                    .filter(|s| SENT.contains(&keyword_of(s).as_str()))
+                    .map(String::as_str),
+            )
+            .find_map(structured_form);
+        if let Some(form) = form {
+            return Err(format!(
+                "`{command}` was refused: Corelens removes the passwords, keys and community strings of a configuration, and of what SNMP, AAA, users and keys print, from their text, and does not know them in the structured form `{form}` asks for. Ask for the same read as text (on Junos, `| display set`, or no form at all)."
+            ));
+        }
     }
     Ok(Split {
         sent,
@@ -545,6 +635,15 @@ impl Local {
     /// The filters as the command wrote them.
     pub fn shown(&self) -> &str {
         &self.shown
+    }
+
+    /// The pattern, read as it is applied, where the filters are one
+    /// `include` and nothing else.
+    pub fn only_include(&self) -> Option<&Regex> {
+        match self.stages.as_slice() {
+            [Stage::Keep { re, invert: false }] => Some(re),
+            _ => None,
+        }
     }
 
     /// The filters applied to `lines`, the device's output already cleaned
@@ -685,6 +784,68 @@ mod tests {
         )
         .unwrap_err();
         assert!(said.contains("refused"), "{said}");
+    }
+
+    // The masking reads configuration as text. A configuration read in
+    // XML or JSON names its communities and keys in a shape it does not
+    // know, and `| trim` cuts off the words a secret is known by: each went
+    // to the device and came back unmasked.
+    #[test]
+    fn a_configuration_read_in_a_form_the_masking_does_not_read_is_refused() {
+        for (family, command) in [
+            (Family::Junos, "show configuration snmp | display xml"),
+            (Family::Junos, "show configuration | display json"),
+            (Family::Junos, "show conf snmp | display json | match name"),
+            (
+                Family::Junos,
+                "show configuration snmp | display set | trim 19",
+            ),
+            (Family::Junos, "show configuration snmp | trim 19"),
+            (
+                Family::Junos,
+                "show configuration snmp | display set|trim 19",
+            ),
+            (Family::Junos, "show configuration snmp | utility x"),
+            (Family::CiscoNxOs, "show running-config | json"),
+            (Family::CiscoNxOs, "show run snmp | json-pretty"),
+            (Family::CiscoNxOs, "show snmp community | json"),
+            (Family::CiscoNxOs, "show startup-config | xml"),
+            (Family::AristaEos, "show running-config | json"),
+            (Family::AristaEos, "show snmp community | json"),
+            (Family::AristaEos, "show running-config section snmp | json"),
+            (Family::ArubaOsCx, "show running-config json"),
+            (Family::ArubaOsCx, "show running-config | json"),
+        ] {
+            let said = split(command, Some(family)).expect_err(command);
+            assert!(said.contains("refused"), "{command}: {said}");
+        }
+        // Text forms of the same reads, and structured forms of reads that
+        // hold no configuration, still go.
+        for (family, command, sent) in [
+            (
+                Family::Junos,
+                "show configuration snmp | display set",
+                "show configuration snmp | display set",
+            ),
+            (
+                Family::Junos,
+                "show interfaces | display xml",
+                "show interfaces | display xml",
+            ),
+            (
+                Family::CiscoNxOs,
+                "show version | json",
+                "show version | json",
+            ),
+            (
+                Family::AristaEos,
+                "show interfaces status | json",
+                "show interfaces status | json",
+            ),
+        ] {
+            let s = split(command, Some(family)).unwrap_or_else(|e| panic!("{command}: {e}"));
+            assert_eq!(s.sent, sent);
+        }
     }
 
     #[test]

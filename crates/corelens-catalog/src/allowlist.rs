@@ -219,7 +219,9 @@ const SHELL: &[&str] = &["&&", "||", "&", "`", "$(", ">", "<"];
 
 /// Pipe targets that only filter what comes back, with the options of the
 /// shell's `find`, `sort` and `uniq` that write or run something refused
-/// apart, in [`pipe_writes`].
+/// apart, in [`pipe_writes`]. Not Junos's `trim`, which cuts the start off
+/// every line: a line holding a secret, without the words before it, is no
+/// longer known to hold one.
 const FILTERS: &[&str] = &[
     "include",
     "inc",
@@ -248,7 +250,6 @@ const FILTERS: &[&str] = &[
     "ConvertTo-Json",
     "format-json",
     "utility",
-    "trim",
     "refresh",
     "sort",
     "uniq",

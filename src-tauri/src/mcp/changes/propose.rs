@@ -133,7 +133,7 @@ pub fn normalise(platform: Platform, commands: &[String]) -> Result<Vec<String>,
             }
             // Removing a key pair asks the device to confirm first, and a
             // push never answers a question: the line would wait there.
-            let w: Vec<&str> = l.split_whitespace().collect();
+            let w = diff::crypto_spelled(&l);
             if w.len() >= 3 && w[0] == "crypto" && w[1] == "key" && w[2] == "zeroize" {
                 return Err(format!("`{}` was refused: removing a key pair asks the device to confirm before the key goes, a question Corelens never answers, so the line would be left waiting on the device. Remove the key by hand.", show::shown(line.trim())));
             }

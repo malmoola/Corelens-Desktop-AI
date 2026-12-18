@@ -206,7 +206,10 @@ fn cisco(device: &str, running: &str, commands: &[String], each_line: bool) -> V
         .map(|c| c.trim())
         .filter(|c| diff::outside_running(c))
     {
-        if line.to_ascii_lowercase().starts_with("crypto key ") {
+        if diff::crypto_spelled(line)
+            .get(1)
+            .is_some_and(|w| w == "key")
+        {
             m.push(None, line, Object::ManagementPlane, Change::Changed, None);
         } else {
             m.unknown(None, line);
