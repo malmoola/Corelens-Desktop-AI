@@ -725,6 +725,24 @@ mod tests {
     }
 
     #[test]
+    fn a_key_line_typed_shortened_still_needs_the_device_s_name() {
+        for line in [
+            "cry key gen rsa mod 2048",
+            "crypto key gen rsa general-keys label FAKE-KEY modulus 2048",
+            "cry pki enr FAKE-TP",
+        ] {
+            let a = assess(Platform::CiscoIos, &cmds(&[line]), &path());
+            let reasons: Vec<&str> = a.hard_blocks.iter().map(|b| b.risk.as_str()).collect();
+            assert!(
+                reasons
+                    .iter()
+                    .any(|r| r.contains("keys or its SSH service")),
+                "{line}: {reasons:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_management_path_comes_from_the_running_config() {
         let p = path();
         assert_eq!(p.interfaces, ["Vlan10"]);
