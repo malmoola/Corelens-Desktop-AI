@@ -769,6 +769,43 @@ fn remarked(text: &str, original: &str, marks: &[(usize, usize, char)]) -> Strin
 
 /// The text with every secret removed, or [`Withheld`].
 pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
+    let out = cleaned(text, secrets);
+    if still_holds(&out, secrets) {
+        return Err(Withheld);
+    }
+    Ok(out)
+}
+
+/// The lines of `text` with every secret removed, found as [`gate`] finds
+/// them, with the whole text in view: a community that only the block
+/// around it names is found as well. Where [`gate`] would withhold the
+/// whole text, only the lines that still look as if they hold a secret
+/// are held back here, each becoming the mark alone.
+pub fn gate_keeping_lines(text: &str, secrets: &Secrets) -> Vec<String> {
+    cleaned(text, secrets)
+        .lines()
+        .map(|l| {
+            if still_holds(l, secrets) {
+                MARK.to_string()
+            } else {
+                l.to_string()
+            }
+        })
+        .collect()
+}
+
+/// Whether text already cleaned still holds one of the vault's secrets or
+/// looks as if it holds a secret.
+fn still_holds(out: &str, secrets: &Secrets) -> bool {
+    let survivor = secrets
+        .values
+        .iter()
+        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
+    survivor || !corelens_collect::scrub::looks_clean(&unmarked(out).0)
+}
+
+/// Every layer of [`gate`] but its check.
+fn cleaned(text: &str, secrets: &Secrets) -> String {
     let mark = |before: &str, value: &str| secrets.mark(before, value);
     let (plain, marks) = unmarked(text);
     let scrubbed =
@@ -790,14 +827,7 @@ pub fn gate(text: &str, secrets: &Secrets) -> Result<String, Withheld> {
     if secrets.personal {
         out = personal(&out);
     }
-    let survivor = secrets
-        .values
-        .iter()
-        .any(|s| s.chars().count() >= 4 && out.contains(s.as_str()));
-    if survivor || !corelens_collect::scrub::looks_clean(&unmarked(&out).0) {
-        return Err(Withheld);
-    }
-    Ok(out)
+    out
 }
 
 /// One part of a large result, made safe on its own.

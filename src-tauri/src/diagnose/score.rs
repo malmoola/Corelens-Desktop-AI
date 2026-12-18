@@ -828,6 +828,7 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
         "show standby brief",
         store(),
         Some(&ntc()),
+        &crate::mcp::redact::Secrets::default(),
     )
     .await
     .unwrap();
@@ -844,7 +845,8 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
         &logins,
         "configure terminal",
         store(),
-        None
+        None,
+        &crate::mcp::redact::Secrets::default(),
     )
     .await
     .is_err());
