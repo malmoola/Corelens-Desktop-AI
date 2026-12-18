@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { compareLine } from '../e2e/bench-compare.mjs';
+
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 /** Runs a command to its end without blocking this process, so a server it
@@ -52,24 +54,24 @@ afterEach(() => {
 });
 
 /** One run as bench-canvas.mjs records it, with every frame figure `ms`. */
-function benchRun(n, ms = 20) {
-  const gesture = (extra) => ({ meanMs: ms, p95Ms: 33.3, maxMs: 50, over50Pct: 0, busyMs: 100, frames: 150, steps: 150, styleWrites: 150, ...extra });
+function benchRun(n, ms = 20, { p95 = 33.3, max = 50 } = {}) {
+  const gesture = (extra) => ({ meanMs: ms, p95Ms: p95, maxMs: max, over50Pct: 0, busyMs: 100, frames: 150, steps: 150, styleWrites: 150, ...extra });
   return {
     run: n, size: 500, links: 2000, linkSum: 4242, linkSumKnown: true, engine: 'chromium',
     open: { wallMs: 1500, countsMs: 1200, full: true, drawnNodes: 500, wantNodes: 500, drawnEdges: 2000, wantEdges: 2000, old: { wallMs: 1400 } },
     monitoring: null,
     scenarios: {
       idle: { meanMs: 16.7, p95Ms: 16.7, maxMs: 16.7, frames: 120, steps: 0 },
-      pan: gesture({ firstMs: 33.3, worstAfterFirstMs: 50 }),
-      zoom: gesture({ firstMs: 33.3, worstAfterFirstMs: 50 }),
+      pan: gesture({ firstMs: 33.3, worstAfterFirstMs: max }),
+      zoom: gesture({ firstMs: 33.3, worstAfterFirstMs: max }),
       drag: gesture({ pressMs: 50, releaseMs: 33.3 }),
     },
   };
 }
 
-function writeRun(dir, row, side, i, { ms = 20, steps = 150, empty = false } = {}) {
+function writeRun(dir, row, side, i, { ms = 20, steps = 150, empty = false, p95, max } = {}) {
   const config = { row: row.replace(/steps\d+$/, ''), links: 2000, pathType: 'smoothstep', labels: false, art: false, monitor: false, zoom: 'fit', drag2: null, steps, runs: 1, browser: 'chromium', check: false, monitorRate: 60 };
-  const results = empty ? [] : [{ size: 500, runs: [benchRun(1, ms)], median: null, check: null }];
+  const results = empty ? [] : [{ size: 500, runs: [benchRun(1, ms, { p95, max })], median: null, check: null }];
   writeFileSync(join(dir, `${row}-${side}-${i}.json`), JSON.stringify({ at: '2026-01-01T00:00:00Z', url: 'http://127.0.0.1:1/', engine: 'chromium', config, sizes: [500], results }));
 }
 
@@ -135,6 +137,83 @@ describe('the verdict', RUNS_A_PROCESS, () => {
     expect(info).toMatch(/base run 2: did not finish/);
     expect(out).toMatch(/VERDICT: no line worse than base/);
     expect(code).toBe(0);
+  });
+});
+
+describe('one line of base against head', () => {
+  const STEP = 1000 / 60;
+
+  it('shows a worst frame for information and never counts it, however far it moved', () => {
+    const v = compareLine({ rule: 'info', base: 50, head: 200, baseRuns: [50, 50, 50], headRuns: [200, 200, 200] });
+    expect(v.verdict).toBe('information');
+    expect(v.worse).toBe(false);
+    expect(v.change).toBe('+9.0 steps');
+  });
+
+  it('calls a frame line worse only past a step and when every head run is above every base run', () => {
+    // Medians two steps apart, but the runs overlap: what runs of one build do.
+    const noise = compareLine({ rule: 'step', base: 2 * STEP, head: 4 * STEP, baseRuns: [2 * STEP, 2 * STEP, 4 * STEP], headRuns: [4 * STEP, 4 * STEP, 2 * STEP] });
+    expect(noise).toMatchObject({ verdict: 'same', worse: false });
+    // Every run a step and more slower.
+    const slower = compareLine({ rule: 'step', base: 2 * STEP, head: 4 * STEP, baseRuns: [2 * STEP, 2 * STEP, 2 * STEP], headRuns: [4 * STEP, 4 * STEP, 3.5 * STEP] });
+    expect(slower.worse).toBe(true);
+    expect(slower.verdict).toMatch(/^WORSE/);
+    // Apart, but within a step.
+    expect(compareLine({ rule: 'step', base: 33.3, head: 40, baseRuns: [33.3], headRuns: [40] }).worse).toBe(false);
+  });
+
+  it('calls a band line worse only past the band and when the runs do not overlap', () => {
+    expect(compareLine({ rule: 'band', base: 100, head: 120, baseRuns: [95, 100, 125], headRuns: [118, 120, 99] })).toMatchObject({ verdict: 'same', worse: false, change: '+20.0%' });
+    expect(compareLine({ rule: 'band', base: 100, head: 120, baseRuns: [95, 100, 105], headRuns: [118, 120, 125] })).toMatchObject({ worse: true });
+    expect(compareLine({ rule: 'band', base: 100, head: 108, baseRuns: [100], headRuns: [108], band: 10 }).worse).toBe(false);
+    expect(compareLine({ rule: 'band', base: 100, head: 108, baseRuns: [100], headRuns: [108], band: 5 }).worse).toBe(true);
+  });
+
+  it('calls a line better on the same terms', () => {
+    expect(compareLine({ rule: 'band', base: 100, head: 80, baseRuns: [98, 100, 102], headRuns: [78, 80, 82] }).verdict).toBe('better');
+    expect(compareLine({ rule: 'band', base: 100, head: 80, baseRuns: [78, 100, 102], headRuns: [99, 80, 82] }).verdict).toBe('same');
+    expect(compareLine({ rule: 'step', base: 4 * STEP, head: 2 * STEP, baseRuns: [4 * STEP], headRuns: [2 * STEP] }).verdict).toBe('better');
+  });
+
+  it('with no runs given, decides by the medians alone', () => {
+    expect(compareLine({ rule: 'step', base: 16.7, head: 50 }).worse).toBe(true);
+    expect(compareLine({ rule: 'band', base: 100, head: 150 }).worse).toBe(true);
+  });
+
+  it('says a line not measured on a side', () => {
+    expect(compareLine({ rule: 'step', base: null, head: 50 })).toMatchObject({ verdict: 'not measured', worse: false });
+    expect(compareLine({ rule: 'info', base: 50, head: null })).toMatchObject({ verdict: 'information', worse: false });
+  });
+});
+
+describe('the verdict on one build against itself', RUNS_A_PROCESS, () => {
+  it('marks no line worse when worst and p95 frames spread as runs of one build do', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ rows: ['G1'], runs: 5 }));
+    // Worst frames 50 to 117 ms, head's median far above base's; p95 33 or 50 ms on either side.
+    const base = [[33.3, 50], [33.3, 66.7], [50, 50], [33.3, 83.3], [33.3, 50]];
+    const head = [[50, 116.7], [33.3, 100], [50, 116.7], [33.3, 50], [50, 100]];
+    base.forEach(([p95, max], i) => writeRun(dir, 'G1', 'base', i + 1, { p95, max }));
+    head.forEach(([p95, max], i) => writeRun(dir, 'G1', 'head', i + 1, { p95, max }));
+    const { code, out } = await verdict(dir);
+    expect(out).toMatch(/drag worst\s.*information/);
+    expect(out).toMatch(/pan worst after first\s.*information/);
+    expect(out).not.toMatch(/WORSE/);
+    expect(out).toMatch(/VERDICT: no line worse than base/);
+    expect(code).toBe(0);
+  });
+
+  it('still marks worse a p95 that every head run puts a step and more above every base run', async () => {
+    const dir = tempDir();
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify({ rows: ['G1'], runs: 3 }));
+    for (const i of [1, 2, 3]) {
+      writeRun(dir, 'G1', 'base', i, { p95: 33.3 });
+      writeRun(dir, 'G1', 'head', i, { p95: 66.7 });
+    }
+    const { code, out } = await verdict(dir);
+    expect(out).toMatch(/drag p95.*WORSE/);
+    expect(out).toMatch(/VERDICT: \d+ line\(s\) worse than base/);
+    expect(code).toBe(1);
   });
 });
 

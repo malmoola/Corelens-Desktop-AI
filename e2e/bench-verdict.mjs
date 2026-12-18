@@ -17,9 +17,14 @@
 //   than the noise band (BAND, in per cent, 10 unless measured; BAND_FILE
 //   can give one per line as { "G1 drag mean": 12, ... }), and better when
 //   below it by as much;
-// - a p95, a worst, press or release frame is worse when head is more than
-//   one frame step (16.7 ms, + 1 ms) above base, and better when a step
-//   below: frames are paced at 60 Hz, so these move in whole steps.
+// - a p95, press or release frame is worse when head is more than one frame
+//   step (16.7 ms, + 1 ms) above base, and better when as far below: frames
+//   are paced at 60 Hz, so these move in whole steps;
+// - and either only when every head run is above every base run as well,
+//   so that what the runs of one build spread over is never called worse;
+// - a gesture's worst frame is shown for information and never judged: one
+//   frame among hundreds, it spreads too far between runs of the same build.
+// The rules are e2e/bench-compare.mjs.
 //
 // Then the budget lines on head (bench-lib.mjs, `judge`). Runs that cannot
 // be compared — missing, different rows, sizes, link lists or engines on the
@@ -35,7 +40,8 @@
 // out of scripts/run-harnesses.sh.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { FRAME_MS, judge, kindOf, medians } from "./bench-lib.mjs";
+import { judge, kindOf, medians } from "./bench-lib.mjs";
+import { compareLine } from "./bench-compare.mjs";
 
 const dir = process.argv[2];
 if (!dir) {
@@ -44,7 +50,6 @@ if (!dir) {
 }
 const BAND = Number(process.env.BAND ?? 10);
 const bands = process.env.BAND_FILE ? JSON.parse(readFileSync(process.env.BAND_FILE, "utf8")) : {};
-const STEP = FRAME_MS + 1;
 
 const RUN_FILE = /^([A-Za-z0-9]+)-(base|head)-(\d+)\.json$/;
 const runFiles = readdirSync(dir).filter((f) => RUN_FILE.test(f)).sort();
@@ -117,7 +122,6 @@ function readRow(name, runs) {
 const busyMachine = readdirSync(dir).includes("BUSY");
 if (busyMachine) console.log("THE MACHINE WAS BUSY WHILE THESE RAN (BENCH_ANYWAY=1): nothing below is a measurement");
 
-const pct = (a, b) => (a === null || b === null || b === 0 ? null : (100 * (a - b)) / b);
 const fmt = (v, unit = "") => (v === null || v === undefined ? "-" : `${v}${unit}`);
 /** How far a side's runs spread: (max − min) / median, in per cent. */
 const spread = (runs, get) => {
@@ -165,32 +169,20 @@ function report(row, title, runs, { base, head, config, missing }) {
     lines.push([`${name} mean`, b.meanMs, h.meanMs, "band", get("meanMs")]);
     lines.push([`${name} p95`, b.p95Ms, h.p95Ms, "step", get("p95Ms")]);
     if (kindOf(name) === "drag") {
-      lines.push([`${name} worst`, b.maxMs, h.maxMs, "step", get("maxMs")]);
+      lines.push([`${name} worst`, b.maxMs, h.maxMs, "info", get("maxMs")]);
       lines.push([`${name} press`, b.pressMs, h.pressMs, "step", get("pressMs")]);
       lines.push([`${name} release`, b.releaseMs, h.releaseMs, "step", get("releaseMs")]);
     } else {
-      lines.push([`${name} worst after first`, b.worstAfterFirstMs, h.worstAfterFirstMs, "step", get("worstAfterFirstMs")]);
+      lines.push([`${name} worst after first`, b.worstAfterFirstMs, h.worstAfterFirstMs, "info", get("worstAfterFirstMs")]);
     }
     lines.push([`${name} busy`, b.busyMs, h.busyMs, "band", get("busyMs")]);
   }
   console.log(`  ${"line".padEnd(28)}${"base".padStart(10)}${"head".padStart(10)}${"change".padStart(13)}   spread base/head   verdict`);
   for (const [name, b, h, rule, get] of lines) {
-    let verdict = "same";
-    let change = "-";
-    if (b === null || h === null) verdict = "not measured";
-    else if (rule === "band") {
-      const band = bands[`${row} ${name}`] ?? BAND;
-      const d = pct(h, b);
-      change = d === null ? "-" : `${d >= 0 ? "+" : ""}${d.toFixed(1)}%`;
-      if (d !== null && d > band) verdict = `WORSE (band ${band}%)`;
-      else if (d !== null && d < -band) verdict = "better";
-    } else {
-      const d = h - b;
-      change = `${d >= 0 ? "+" : ""}${(d / FRAME_MS).toFixed(1)} steps`;
-      if (d > STEP) verdict = "WORSE (more than a frame step)";
-      else if (d < -(FRAME_MS - 1)) verdict = "better";
-    }
-    if (verdict.startsWith("WORSE")) found.worse += 1;
+    const { verdict, change, worse } = compareLine({
+      rule, base: b, head: h, baseRuns: base.map(get), headRuns: head.map(get), band: bands[`${row} ${name}`] ?? BAND,
+    });
+    if (worse) found.worse += 1;
     const sb = spread(base, get);
     const sh = spread(head, get);
     const sp = `${sb === null ? "-" : `${sb.toFixed(0)}%`} / ${sh === null ? "-" : `${sh.toFixed(0)}%`}`;
