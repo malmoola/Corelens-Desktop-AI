@@ -7,11 +7,15 @@
  * A summary of that run written by a model may be added to the Summary.
  * It is shown here under its label first, and the PDF is made with it only
  * once the engineer has ticked that they read it.
+ *
+ * The before-and-after of two backup runs and the checks on the after one
+ * are read from a pair chosen here, the newest two by default.
  */
 import { useEffect, useRef, useState } from 'react';
 
 import { AS_BUILT_SECTIONS, REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
-import type { AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
+import type { AsBuiltSummary, BackupRunSummary, CollectionRunSummary } from '../lib/ipc';
+import { describeStamp } from '../lib/fileNames';
 import { summaryNotes, utc } from '../lib/reportData';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
@@ -21,6 +25,7 @@ const ALL_SECTIONS = Object.keys(SECTION_LABEL) as ReportSection[];
 export function ReportDialog({
   pages,
   runs,
+  backupRuns = [],
   busy,
   onMake,
   onSummarise,
@@ -30,8 +35,10 @@ export function ReportDialog({
   pages: number;
   /** The project's collection runs that collected something, newest first. */
   runs: CollectionRunSummary[];
+  /** The backup runs in the backup folder, newest first. */
+  backupRuns?: BackupRunSummary[];
   busy: boolean;
-  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null, summary: { summary: AsBuiltSummary; reviewed: boolean } | null) => void;
+  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null, summary: { summary: AsBuiltSummary; reviewed: boolean } | null, pair: { before: string; after: string } | null) => void;
   /** Asks the model chosen in Settings → AI for a summary of the run. */
   onSummarise: (runId: string) => Promise<AsBuiltSummary>;
   onClose: () => void;
@@ -42,6 +49,15 @@ export function ReportDialog({
   // The newest run, once the list arrives, unless one was chosen.
   const chosen = runs.some((r) => r.id === runId) ? runId : (runs[0]?.id ?? '');
   const fromRun = template.id === 'asbuilt' || AS_BUILT_SECTIONS.some((s) => sections.has(s));
+  // The backup pair: the newest run after, the one before it before, until
+  // either is chosen. An empty before is no pair.
+  const [pickedBefore, setPickedBefore] = useState<string | null>(null);
+  const [pickedAfter, setPickedAfter] = useState<string | null>(null);
+  const hasRun = (s: string | null) => s !== null && backupRuns.some((r) => r.stamp === s);
+  const pairAfter = hasRun(pickedAfter) ? pickedAfter! : (backupRuns[0]?.stamp ?? '');
+  const pairBefore = pickedBefore === '' ? '' : hasRun(pickedBefore) ? pickedBefore! : (backupRuns[1]?.stamp ?? '');
+  const fromBackups = sections.has('backupCompare') || sections.has('backupChecks');
+  const pair = fromBackups && pairBefore && pairAfter && pairBefore !== pairAfter ? { before: pairBefore, after: pairAfter } : null;
   const [summary, setSummary] = useState<AsBuiltSummary | null>(null);
   // The summary the engineer ticked as read: a tick is for that summary
   // alone, so one that arrives afterwards is unread until ticked itself.
@@ -137,6 +153,35 @@ export function ReportDialog({
             <span className="cv-field-hint">{runs.length > 0 ? t('report.runNote') : t('report.runNone')}</span>
           </label>
         )}
+        {fromBackups && (
+          <fieldset className="cv-report-pair" data-region="report-pair">
+            <legend>{t('report.pair')}</legend>
+            {backupRuns.length >= 2 ? (
+              <>
+                <label className="cv-field cv-field-narrow">
+                  <span>{t('report.pairBefore')}</span>
+                  <select className="cv-input" value={pairBefore} onChange={(e) => setPickedBefore(e.target.value)}>
+                    <option value="">{t('report.pairNone')}</option>
+                    {backupRuns.map((r) => (
+                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="cv-field cv-field-narrow">
+                  <span>{t('report.pairAfter')}</span>
+                  <select className="cv-input" value={pairAfter} onChange={(e) => setPickedAfter(e.target.value)}>
+                    {backupRuns.map((r) => (
+                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}</option>
+                    ))}
+                  </select>
+                </label>
+                <span className="cv-field-hint">{t('report.pairNote')}</span>
+              </>
+            ) : (
+              <span className="cv-field-hint">{t('report.pairNoRuns')}</span>
+            )}
+          </fieldset>
+        )}
         {offered && (
           <section className="cv-report-summary" aria-label={t('modelSummary.offer')}>
             <div className="cv-report-summary-head">
@@ -177,7 +222,7 @@ export function ReportDialog({
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" onClick={onClose}>{t('report.cancel')}</button>
           <button type="button" className="cv-btn cv-btn-start" disabled={busy || asking || sections.size === 0 || unread}
-            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)), fromRun && chosen ? chosen : null, held ? { summary: held, reviewed } : null)}>
+            onClick={() => onMake(template, ALL_SECTIONS.filter((s) => sections.has(s)), fromRun && chosen ? chosen : null, held ? { summary: held, reviewed } : null, pair)}>
             {busy ? t('report.making') : t('report.make')}
           </button>
         </div>

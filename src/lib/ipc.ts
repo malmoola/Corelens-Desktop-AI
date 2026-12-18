@@ -5307,13 +5307,16 @@ export const ipc = {
   listBackupRuns() {
     return isDesktop ? invoke<BackupRunSummary[]>('list_backup_runs', { projectId: forProject() }) : Promise.resolve([]);
   },
-  /** Two runs compared per device, and per command for show commands. */
-  compareBackupRuns(before: string, after: string) {
-    return invoke<ComparedDevice[]>('compare_backup_runs', { before, after, projectId: forProject() });
+  /** Two runs compared per device, and per command for show commands.
+   *  `masked`: every line through the scrub every export goes through, for
+   *  a document of the comparison; what differs is decided all the same. */
+  compareBackupRuns(before: string, after: string, masked = false) {
+    return invoke<ComparedDevice[]>('compare_backup_runs', { before, after, projectId: forProject(), masked });
   },
-  /** Checks against one run's show-command captures. Reads files only. */
-  runBackupChecks(stamp: string, checks: BackupCheck[], roles: Record<string, string> = {}) {
-    return invoke<CheckResult[]>('run_backup_checks', { stamp, checks: checks.map(backupCheck), projectId: forProject(), roles });
+  /** Checks against one run's show-command captures. Reads files only.
+   *  `masked`: the lines quoted from the captures scrubbed, for a report. */
+  runBackupChecks(stamp: string, checks: BackupCheck[], roles: Record<string, string> = {}, masked = false) {
+    return invoke<CheckResult[]>('run_backup_checks', { stamp, checks: checks.map(backupCheck), projectId: forProject(), roles, masked });
   },
   /** A gateway's ARP table over SNMP, with a saved credential. The
    *  optional step after a sweep; the sweep itself stays credential-free. */

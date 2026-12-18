@@ -21,8 +21,10 @@ import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
 import { t } from '../i18n';
 import type { BaselineReportRow } from './baselines';
+import { captureResult, hunkText, kindLabel, partStatusText, runLine, type BackupChecksView, type BeforeAfterModel } from './beforeAfterDoc';
+import { hunkPath, hunkRange, limitHunks } from './configDiff';
 
-export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'baselines' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
+export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'backupCompare' | 'backupChecks' | 'baselines' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
 
 /** The sections read from a collection run's as-built rather than from the
  *  drawing. */
@@ -37,6 +39,8 @@ export const SECTION_LABEL: Record<ReportSection, string> = {
   probes: 'Check configuration',
   results: 'Results',
   diffs: 'Changes',
+  backupCompare: t('report.section.backupCompare'),
+  backupChecks: t('report.section.backupChecks'),
   baselines: 'Golden configurations',
   addressing: 'Addressing',
   configSummary: 'Configuration summary',
@@ -62,7 +66,7 @@ export const REPORT_TEMPLATES: ReportTemplate[] = [
     id: 'verification',
     name: 'Post-change verification',
     purpose: 'Whether the change left the network as it should be: what every check finds now, and what is different since the previous validation session and crawl.',
-    sections: ['summary', 'diagrams', 'results', 'diffs', 'baselines', 'cables', 'appendix'],
+    sections: ['summary', 'diagrams', 'results', 'diffs', 'backupCompare', 'backupChecks', 'baselines', 'cables', 'appendix'],
   },
   {
     id: 'monthly',
@@ -141,6 +145,11 @@ export interface ReportInput {
    *  configuration, the differing first, with the lines that differ. Every
    *  line was scrubbed of secrets before it was compared. */
   baselines?: BaselineReportRow[];
+  /** Two backup runs compared, every line masked; absent where no pair
+   *  was chosen, and the section says so. */
+  beforeAfter?: BeforeAfterModel;
+  /** The Backups tab's checks on the after run of that pair, masked. */
+  backupChecks?: BackupChecksView;
   /** The collection run the as-built sections are read from; absent where
    *  none was chosen, and those sections say so. */
   asBuilt?: AsBuiltView;
@@ -338,6 +347,24 @@ class Pages {
     this.y += 10;
   }
 
+  /** Lines set as they are, in a fixed-width face, spaces kept: a
+   *  configuration's indentation is part of what it says. A line too long
+   *  for the page goes on to the next. */
+  code(lines: { text: string; colour?: string }[], size = 7) {
+    const lh = size * 1.4;
+    const max = Math.max(8, Math.floor(INNER / (size * 0.6)));
+    for (const { text, colour } of lines) {
+      const pieces: string[] = [];
+      for (let i = 0; i === 0 || i < text.length; i += max) pieces.push(text.slice(i, i + max));
+      for (const piece of pieces) {
+        this.room(lh);
+        this.body.push(`<text x="${M}" y="${(this.y + size).toFixed(1)}" font-size="${size}" font-family="Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" xml:space="preserve" fill="${colour ?? INK}">${esc(piece)}</text>`);
+        this.y += lh;
+      }
+    }
+    this.y += 4;
+  }
+
   /** A drawing on a page of its own, scaled to fit under its name and the
    *  stamp saying when what it shows was collected. */
   drawing(name: string, svg: string, stamp?: string) {
@@ -374,6 +401,10 @@ class Pages {
     return [frame(cover, 1), ...this.pages.map((p, i) => frame(p.join(''), i + 2))];
   }
 }
+
+/** Changed lines of one part printed in a report; the saved comparison
+ *  holds them all. */
+const REPORT_DIFF_LINES = 80;
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -562,6 +593,65 @@ export function reportPages(r: ReportInput): string[] {
         [{ title: 'What', width: 0.26 }, { title: 'Change', width: 0.22 }, { title: 'Before', width: 0.22 }, { title: 'After', width: 0.22 }, { title: '', width: 0.08 }],
         d.rows.map((x) => [x.subject, x.change, x.before, x.after, x.tone === 'worse' ? 'worse' : x.tone === 'better' ? 'better' : '']),
         'Nothing changed.',
+      );
+    }
+  }
+
+  if (on('backupCompare')) {
+    doc.newPage(SECTION_LABEL.backupCompare);
+    doc.heading(SECTION_LABEL.backupCompare);
+    const m = r.beforeAfter;
+    if (!m) doc.text(t('beforeAfter.reportNone'), { colour: DIM });
+    else {
+      doc.text(`${t('beforeAfter.before')}: ${runLine(m.before)}. ${t('beforeAfter.after')}: ${runLine(m.after)}.`, { colour: DIM });
+      doc.table(
+        [{ title: t('beforeAfter.tile.compared'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.changed'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.unchanged'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.onlyBefore'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.onlyAfter'), width: 0.2, align: 'right' }],
+        [[m.devices, m.changed.length, m.unchanged.length, m.onlyBefore.length, m.onlyAfter.length].map(String)],
+        '',
+      );
+      doc.text(t('beforeAfter.secretsNote'), { colour: DIM });
+      doc.table(
+        [{ title: t('beforeAfter.col.device'), width: 0.34 }, { title: t('beforeAfter.col.capture'), width: 0.26 }, { title: t('beforeAfter.col.result'), width: 0.4 }],
+        [...m.changed.flatMap((c) => c.captures), ...m.missing].map((d) => [d.device, kindLabel(d.kind), captureResult(d)]),
+        t('beforeAfter.nothingChanged'),
+      );
+      if (m.unchanged.length) doc.text(t('beforeAfter.unchangedLine', { count: m.unchanged.length, names: m.unchanged.join(', ') }), { colour: DIM });
+      if (m.changed.length) doc.text(t('beforeAfter.columns'), { colour: DIM });
+      const tone = { same: INK, added: '#1a7f43', removed: '#c4302b' } as const;
+      for (const { device, captures } of m.changed) {
+        for (const d of captures) {
+          doc.subheading(`${device} · ${kindLabel(d.kind)}: ${captureResult(d)}`);
+          for (const p of d.parts.filter((x) => x.status !== 'same')) {
+            if (d.kind === 'show-commands') doc.text(`${p.name}: ${partStatusText(p)}`, { weight: 600 });
+            if (p.approximate) doc.text(t('backup.compareApproximate'), { colour: DIM });
+            const { hunks, cut } = limitHunks(p.hunks, REPORT_DIFF_LINES);
+            const w = String(hunks.reduce((n, h) => Math.max(n, h.oldStart + h.oldLines, h.newStart + h.newLines), 0)).length;
+            for (const h of hunks) {
+              if (h.skippedBefore > 0) doc.text(t('backup.diffUnchanged', { count: h.skippedBefore }), { colour: DIM, size: 7.5, gap: 1 });
+              doc.text(`${hunkPath(h) || t('backup.diffTopLevel')}  ${hunkRange(h)}`, { colour: DIM, size: 7.5, gap: 1 });
+              doc.code(hunkText(h, w).map((text, i) => ({ text, colour: tone[h.lines[i]!.kind] })));
+            }
+            if (cut) doc.text(t('beforeAfter.reportCut', { shown: REPORT_DIFF_LINES }), { colour: DIM });
+            else if (p.truncated) doc.text(t('backup.compareMore'), { colour: DIM });
+          }
+        }
+      }
+    }
+  }
+
+  if (on('backupChecks')) {
+    doc.newPage(SECTION_LABEL.backupChecks);
+    doc.heading(SECTION_LABEL.backupChecks);
+    const c = r.backupChecks;
+    if (!c) doc.text(t('beforeAfter.reportNone'), { colour: DIM });
+    else if (!c.rows.length) doc.text(t('beforeAfter.checksNone'), { colour: DIM });
+    else {
+      doc.text(t('beforeAfter.checksRun', { run: runLine(c.run) }), { colour: DIM });
+      doc.text(t('beforeAfter.checksCounts', c.counts));
+      doc.table(
+        [{ title: t('beforeAfter.col.verdict'), width: 0.12 }, { title: t('beforeAfter.col.check'), width: 0.2 }, { title: t('beforeAfter.col.device'), width: 0.18 }, { title: t('beforeAfter.col.severity'), width: 0.1 }, { title: t('beforeAfter.col.evidence'), width: 0.4 }],
+        c.rows.map((x) => [x.verdict, x.check, x.device, x.severity, x.evidence]),
+        t('beforeAfter.checksNone'),
       );
     }
   }

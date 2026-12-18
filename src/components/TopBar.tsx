@@ -35,7 +35,10 @@ import { projectFolderFiles } from '../lib/projectFolder';
 import { reportPages, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import { asBuiltView, documentableRuns, reportInput, runDiagram } from '../lib/reportData';
 import { judgeBaselinesNow } from '../lib/baselines';
-import type { AsBuilt, AsBuiltSummary, CollectionRunSummary } from '../lib/ipc';
+import type { AsBuilt, AsBuiltSummary, BackupRunSummary, CollectionRunSummary } from '../lib/ipc';
+import { backupChecksView, beforeAfterModel, type BackupChecksView, type BeforeAfterModel } from '../lib/beforeAfterDoc';
+import { isComplete, parseChecks } from '../lib/checks';
+import { rolesByNameAndAddress } from './BackupChecks';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
 import { DEVICE_LABEL } from './icons';
@@ -116,11 +119,16 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   // The report dialog, and the collection runs it offers the as-built.
   const [reporting, setReporting] = useState(false);
   const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
+  // And the backup runs it offers the before-and-after.
+  const [reportBackupRuns, setReportBackupRuns] = useState<BackupRunSummary[]>([]);
   useEffect(() => {
     if (!reporting || !meta || !isDesktop) return;
     let live = true;
     void collectedRuns(meta.id).then((runs) => {
       if (live) setReportRuns(runs);
+    });
+    void ipc.listBackupRuns().catch(() => [] as BackupRunSummary[]).then((runs) => {
+      if (live) setReportBackupRuns(runs);
     });
     return () => {
       live = false;
@@ -432,7 +440,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** A PDF report from a template. Changes compare the last
    *  two validation sessions and the last two crawls, where there are two. */
-  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null) => {
+  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null, pair: { before: string; after: string } | null = null) => {
     setBusy('report');
     try {
       // The as-built's sections are read from the chosen run, and its
@@ -480,6 +488,23 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // Each device against its group's golden configurations, judged now:
       // a backup or a collection since the Backups tab last judged counts.
       const baselines = sections.includes('baselines') && isDesktop ? await judgeBaselinesNow() : undefined;
+      // Two backup runs compared, and the Backups tab's checks on the after
+      // one, both masked: a report is made to be passed on.
+      let beforeAfter: BeforeAfterModel | undefined;
+      let backupChecks: BackupChecksView | undefined;
+      if (pair && isDesktop && sections.includes('backupCompare')) {
+        const compared = await ipc.compareBackupRuns(pair.before, pair.after, true);
+        beforeAfter = beforeAfterModel(compared, pair, {
+          subtitle: [meta.customer, meta.name, meta.site].filter(Boolean).join(' · '),
+          made: new Date(made).toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
+        });
+      }
+      if (pair && isDesktop && sections.includes('backupChecks')) {
+        const checks = parseChecks((await ipc.getSettings()).backupChecks).filter(isComplete);
+        const roles = rolesByNameAndAddress(doc.pages.flatMap((p) => p.nodes.map((n) => n.data as Parameters<typeof rolesByNameAndAddress>[0][number])));
+        const results = checks.length ? await ipc.runBackupChecks(pair.after, checks, roles, true) : [];
+        backupChecks = backupChecksView(pair.after, checks, results);
+      }
       // What was recorded of the checks, for the results: all of it, not the
       // window of the session in progress, which is empty once checks stop.
       let history: { events: EventRow[]; sessions: ReturnType<typeof monitoredSpans>; now: number } | undefined;
@@ -497,6 +522,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           diagrams,
           diffs,
           baselines,
+          beforeAfter,
+          backupChecks,
           asBuilt,
           modelSummary: modelSummary ?? undefined,
         }),
@@ -1233,7 +1260,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {reporting && (
-        <ReportDialog pages={exportPages().length} runs={reportRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary) => void makeReport(t, sections, runId, summary)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
+        <ReportDialog pages={exportPages().length} runs={reportRuns} backupRuns={reportBackupRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary, pair) => void makeReport(t, sections, runId, summary, pair)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
       )}
     </header>
     </div>

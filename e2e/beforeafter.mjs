@@ -70,6 +70,8 @@ const COMPARISON = [
         skippedBefore: 25, lines: [
           hl("same", "  network 198.51.100.0 mask 255.255.255.0", 40, 41),
           hl("same", " exit-address-family", 41, 42),
+          hl("removed", "  neighbor 192.0.2.9 password fixture-pw-0001", 42, null),
+          hl("added", "  neighbor 192.0.2.9 password fixture-pw-0002 <b>", null, 43),
         ] }] })],
   },
   {
@@ -112,7 +114,17 @@ await page.addInitScript(({ p, runs, comparison }) => {
       if (cmd === "compare_backup_runs") {
         window.__cvCalls.push({ cmd, args });
         if (window.__cvCompareFails) return Promise.reject("`../x` is not a backup run");
+        // Asked for masked, as Rust answers: every line through the scrub.
+        if (args.masked) return Promise.resolve(JSON.parse(JSON.stringify(comparison).replace(/fixture-pw-000\d/g, "<removed>")));
         return Promise.resolve(comparison);
+      }
+      if (cmd === "pick_export_target") {
+        window.__cvCalls.push({ cmd, args });
+        return Promise.resolve({ token: `t-${next++}`, path: `/tmp/${args.filename}` });
+      }
+      if (cmd === "save_export") {
+        window.__cvCalls.push({ cmd, args });
+        return Promise.resolve(null);
       }
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false });
       // One device with two captures, and a diff between them longer than
@@ -219,6 +231,42 @@ check("a part that could not be lined up says so",
   (await devices.filter({ hasText: "running config" }).first().innerText()).includes("shown as taken out and put in whole"));
 check("a device missing from the after run is listed, not dropped",
   (await devices.filter({ hasText: "LAB-FW-C" }).innerText()).includes("only in the before run"));
+
+// ------------------------------------------------ saved as a document
+{
+  const saved = async (action) => {
+    await page.evaluate(() => { window.__cvCalls = []; });
+    await section.locator(`[data-action="${action}"]`).click();
+    await settle(page);
+    const calls = await page.evaluate(() => window.__cvCalls);
+    const asked = calls.find((c) => c.cmd === "compare_backup_runs");
+    const picked = calls.find((c) => c.cmd === "pick_export_target");
+    const written = calls.find((c) => c.cmd === "save_export");
+    return { asked, picked, text: written ? Buffer.from(written.args.contentsB64, "base64").toString("utf8") : "" };
+  };
+  check("the comparison offers to be saved as Markdown and as HTML",
+    (await section.locator('[data-action="before-after-save-md"]').count()) === 1 && (await section.locator('[data-action="before-after-save-html"]').count()) === 1);
+  // What the app draws is the capture as filed; a document is made to be passed on.
+  check("the app's own view shows the capture as filed", (await section.innerText()).includes("fixture-pw-0002"));
+  const md = await saved("before-after-save-md");
+  check("saving asks for the same pair again, masked",
+    md.asked?.args?.before === "20260828-090000" && md.asked?.args?.after === "20260828-110000" && md.asked?.args?.masked === true, JSON.stringify(md.asked));
+  check("the Markdown file is named for the project and the pair",
+    md.picked?.args?.filename === "ba-before-after-20260828-090000-20260828-110000.md", JSON.stringify(md.picked?.args));
+  check("the Markdown names both runs", md.text.includes("- Before: 2026-08-28 09:00:00 (run 20260828-090000)") && md.text.includes("- After: 2026-08-28 11:00:00 (run 20260828-110000)"), md.text.slice(0, 400));
+  check("and counts devices compared, changed, unchanged and in one run only", md.text.includes("| 3 | 1 | 1 | 1 | 0 |"), md.text.slice(0, 800));
+  check("and gives each change under its section with both line numbers",
+    md.text.includes("interface GigabitEthernet1/0/3 `-11,4 +11,5`") && md.text.includes("   13 +  description uplink to LAB-RTR-B") && md.text.includes("_10 unchanged lines_"));
+  check("and each show command that changed", md.text.includes("**show clock**: +1 −1") && !md.text.includes("show cdp neighbors"));
+  check("and holds no secret", !md.text.includes("fixture-pw") && md.text.includes("password <removed>"));
+  check("and lists the device missing from the after run", md.text.includes("| LAB-FW-C | running config | only in the before run |"));
+  const html = await saved("before-after-save-html");
+  check("the HTML file is one self-contained page",
+    html.picked?.args?.filename?.endsWith(".html") && html.text.startsWith("<!doctype html>") && !/<script|<link|https?:/.test(html.text), html.text.slice(0, 200));
+  check("in the look of the other HTML reports", html.text.includes('class="tiles"') && html.text.includes("--ink:#1b2430"));
+  check("with device text escaped and no secret", html.text.includes("password &lt;removed&gt; &lt;b&gt;") && !html.text.includes("fixture-pw"), html.text.slice(html.text.indexOf("neighbor"), html.text.indexOf("neighbor") + 200));
+  check("and the status line says where it went", (await page.locator("body").innerText()).includes("Saved the comparison to /tmp/ba-before-after-"));
+}
 
 await section.locator(".cv-check", { hasText: "Only what changed" }).locator("input").uncheck();
 await settle(page);

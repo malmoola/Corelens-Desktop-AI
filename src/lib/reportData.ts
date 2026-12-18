@@ -4,6 +4,7 @@
  */
 import { availabilityModel, type AvailabilityModel, type MonitoredSpan, type ReportCheck } from './availabilityReport';
 import { reportRows } from './baselines';
+import type { BackupChecksView, BeforeAfterModel } from './beforeAfterDoc';
 import { cableSchedule } from './cableSchedule';
 import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
@@ -47,6 +48,10 @@ export interface ReportSources {
   /** Each device against its group's golden configurations, as judged
    *  when the report was made. */
   baselines?: readonly BaselineVerdict[];
+  /** Two backup runs compared, masked, where a pair was chosen. */
+  beforeAfter?: BeforeAfterModel;
+  /** The Backups tab's checks on that pair's after run, masked. */
+  backupChecks?: BackupChecksView;
   /** A collection run's as-built, where one was chosen for the report. */
   asBuilt?: AsBuilt;
   /** A model's summary of that as-built, and whether the engineer ticked
@@ -174,6 +179,8 @@ export function reportInput(s: ReportSources): ReportInput {
       })),
     diffs: s.diffs,
     baselines: s.baselines ? reportRows(s.baselines) : undefined,
+    beforeAfter: s.beforeAfter,
+    backupChecks: s.backupChecks,
     asBuilt: s.asBuilt ? asBuiltView(s.asBuilt) : undefined,
     // A summary is printed only beside the as-built of the run it is of.
     modelSummary: s.modelSummary && s.modelSummary.summary.runId === s.asBuilt?.run.id ? modelSummaryView(s.modelSummary.summary, s.modelSummary.reviewed) : undefined,

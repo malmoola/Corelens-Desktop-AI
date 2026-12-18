@@ -2185,9 +2185,28 @@ pub fn compare_backup_runs(
     before: String,
     after: String,
     project_id: String,
+    masked: Option<bool>,
 ) -> CmdResult<Vec<corelens_discover::compare::DeviceComparison>> {
     let root = backup_root(&state, &project_id)?;
-    corelens_discover::compare::compare_runs(&root, &before, &after)
+    compared_runs(&root, &before, &after, masked.unwrap_or(false))
+}
+
+/// The comparison, and with `masked` every line of it through the scrub
+/// every export goes through: a backup is filed as the device gave it,
+/// secrets and all, and a document of a comparison is made to be passed on.
+pub(crate) fn compared_runs(
+    root: &std::path::Path,
+    before: &str,
+    after: &str,
+    masked: bool,
+) -> CmdResult<Vec<corelens_discover::compare::DeviceComparison>> {
+    let scrub = |text: &str| crate::applog::scrub(text);
+    corelens_discover::compare::compare_runs_masked(
+        root,
+        before,
+        after,
+        masked.then_some(&scrub as corelens_discover::compare::Mask<'_>),
+    )
 }
 
 /// Runs checks against one run's show-command captures. Reads files
@@ -2203,9 +2222,30 @@ pub fn run_backup_checks(
     checks: Vec<corelens_discover::checks::Check>,
     project_id: String,
     roles: Option<std::collections::HashMap<String, String>>,
+    masked: Option<bool>,
 ) -> CmdResult<Vec<corelens_discover::checks::CheckResult>> {
     let root = backup_root(&state, &project_id)?;
-    corelens_discover::checks::run_checks(&root, &stamp, &checks, &roles.unwrap_or_default())
+    let results =
+        corelens_discover::checks::run_checks(&root, &stamp, &checks, &roles.unwrap_or_default())?;
+    Ok(if masked.unwrap_or(false) {
+        results.into_iter().map(masked_result).collect()
+    } else {
+        results
+    })
+}
+
+/// A check's result with the text it quotes from a capture through the
+/// scrub every export goes through, for a report made to be passed on.
+pub(crate) fn masked_result(
+    r: corelens_discover::checks::CheckResult,
+) -> corelens_discover::checks::CheckResult {
+    let scrub = |s: String| crate::applog::scrub(&s);
+    corelens_discover::checks::CheckResult {
+        evidence: r.evidence.map(scrub),
+        block: r.block.map(scrub),
+        why: scrub(r.why),
+        ..r
+    }
 }
 
 /// One entry of a gateway's ARP table, with the manufacturer behind its MAC.
@@ -2640,6 +2680,74 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// A comparison asked for masked, to be saved or printed, carries no
+    /// secret of either capture, and still shows that the line changed.
+    #[test]
+    fn a_comparison_asked_for_masked_carries_no_secret() {
+        use corelens_discover::capture::write_capture;
+        let root = std::env::temp_dir().join(format!(
+            "cv-masked-compare-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = |community: &str| {
+            format!("version 15.2\n!\nhostname SW1\n!\nsnmp-server community {community} RO\n!\ninterface Gi0/1\n!\nend\n")
+        };
+        let (b, a) = ("20260828-090000", "20260828-110000");
+        write_capture(
+            &root,
+            "SW1",
+            "",
+            b,
+            BackupKind::Running,
+            &config("fixture-ro-0001"),
+        )
+        .unwrap();
+        write_capture(
+            &root,
+            "SW1",
+            "",
+            a,
+            BackupKind::Running,
+            &config("fixture-ro-0002"),
+        )
+        .unwrap();
+
+        let plain = serde_json::to_string(&compared_runs(&root, b, a, false).unwrap()).unwrap();
+        assert!(
+            plain.contains("fixture-ro-0002"),
+            "the app's own view is as filed"
+        );
+        let masked = compared_runs(&root, b, a, true).unwrap();
+        let text = serde_json::to_string(&masked).unwrap();
+        assert!(!text.contains("fixture-ro-000"), "{text}");
+        let part = &masked[0].parts[0];
+        assert_eq!((part.added, part.removed), (1, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A check's result in a report quotes no secret from the capture.
+    #[test]
+    fn a_check_result_asked_for_masked_quotes_no_secret() {
+        let r = corelens_discover::checks::CheckResult {
+            device: "SW1".into(),
+            check_id: "c1".into(),
+            verdict: corelens_discover::checks::Verdict::Pass,
+            severity: corelens_discover::checks::Severity::Warning,
+            block: Some("snmp-server community fixture-ro-0003 RO".into()),
+            line: Some(4),
+            evidence: Some("snmp-server community fixture-ro-0003 RO".into()),
+            why: "found".into(),
+        };
+        let m = masked_result(r);
+        assert!(!m.evidence.unwrap().contains("fixture-ro-0003"));
+        assert!(!m.block.unwrap().contains("fixture-ro-0003"));
+        assert_eq!(m.line, Some(4));
     }
 
     #[test]
