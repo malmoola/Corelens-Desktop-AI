@@ -1394,7 +1394,7 @@ details.cv-discover-advanced[open] > summary::after { content: '▾'; }
   background: none; border: none; color: var(--text);
   padding: 0.76923077rem 0.92307692rem; cursor: pointer; font-family: inherit;
 }
-.cv-project-title { font-weight: 600; }
+.cv-project-title { font-weight: 600; font-size: var(--text-xl); }
 .cv-project-meta, .cv-project-date { color: var(--text-faint); font-size: var(--text-sm); }
 .cv-project-tools { display: flex; gap: 0.38461538rem; }
 /* Customer workspaces on the project screen: the rail's group, a
