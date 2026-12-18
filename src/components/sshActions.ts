@@ -111,6 +111,52 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
 }
 
 /**
+ * Opens a session to an address typed in the terminal's Connect form: a
+ * device that is not on the diagram. The host has been read by
+ * `parseTerminalTarget` already; the login is a saved one, named by its
+ * vault id, never typed here. The host key is checked against the
+ * project's store and kept there, as for a drawn device, and nothing is
+ * written into the document: the tab is the only trace of it.
+ *
+ * Resolves with the message to show when it did not open, else null.
+ */
+export async function openSshToAddress(o: { host: string; port?: number; credentialId?: string; telnet: boolean }): Promise<string | null> {
+  const store = useStore.getState();
+  if (!o.telnet && !o.credentialId) return t('ssh.connect.needLogin');
+  const name = o.port ? `${o.host}:${o.port}` : o.host;
+  store.setStatusMessage(t(o.telnet ? 'telnet.opening' : 'ssh.opening', { name }));
+  try {
+    const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
+    const project = store.meta?.id;
+    const id = o.telnet
+      ? await ipc.telnetOpen(o.host, o.credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, undefined, o.port)
+      : await ipc.sshOpen(o.host, o.credentialId!, { cols: 120, rows: 30 }, o.port, keepaliveSeconds, undefined, keepAwake);
+    if (useStore.getState().meta?.id !== project) {
+      await ipc.sshClose(id).catch(() => undefined);
+      return null;
+    }
+    useStore.getState().openSshTab({
+      id, address: o.host, label: o.telnet ? t('telnet.tab', { name }) : name, device: name, status: 'open',
+      ...(o.credentialId ? { credentialId: o.credentialId } : {}),
+      ...(o.telnet ? { telnet: true } : {}),
+      ...(o.port ? { port: o.port } : {}),
+    });
+    useStore.getState().setStatusMessage(o.telnet ? t(o.credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }) : null);
+    const folder = useStore.getState().settings.backupFolder;
+    if (logByDefault && folder) {
+      await ipc
+        .sshLogStart(id, { folder, device: o.host, address: o.host, site: '' })
+        .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
+    }
+    return null;
+  } catch (e: unknown) {
+    const why = e instanceof Error ? e.message : String(e);
+    useStore.getState().setStatusMessage(why);
+    return why;
+  }
+}
+
+/**
  * Hands the device to whatever terminal the machine already has.
  *
  * The username goes with it and the password does not: every external client

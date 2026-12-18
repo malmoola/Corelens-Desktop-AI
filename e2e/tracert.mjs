@@ -1,6 +1,7 @@
 // The Tracert tab — a traceroute run now, from this machine or by a
 // device, its hops named by the crawled device that answered, and a page
-// drawn from it the way Path-Trace draws a calculated path. Stubbed backend.
+// drawn from it the way Path-Trace draws a calculated path, and the hops
+// saved as CSV, a reverse name never starting a formula. Stubbed backend.
 // Invented names and documentation addresses.
 import { chromium, settle, until } from "./harness.mjs";
 
@@ -49,12 +50,16 @@ await page.addInitScript(({ p, c }) => {
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
       if (cmd === "list_crawl_runs") return Promise.resolve([{ id: "run-1", takenAt: 1756000000000, seed: "192.0.2.1", devices: 2 }]);
       if (cmd === "crawl_run_result") return Promise.resolve(c);
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve();
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: false });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-ssh", label: "reader", kind: "ssh", username: "reader", detail: "", hasSecondSecret: false }]);
       if (cmd === "traceroute_now") return Promise.resolve({ target: args.target, complete: true, hops: [
         { hop: 1, probes: [{ host: "192.0.2.1", rtt_ms: 1.2 }, { host: "192.0.2.1", rtt_ms: 1.0 }] },
         { hop: 2, probes: [{ host: null, rtt_ms: null }] },
         { hop: 3, probes: [{ host: "198.51.100.7", rtt_ms: 5 }] },
+        // A reverse name a resolver handed back that a spreadsheet would run.
+        ...(args.target === "203.0.113.9" ? [{ hop: 4, probes: [{ host: "=evil.example (203.0.113.9)", rtt_ms: 7 }] }] : []),
       ] });
       // A slow device — its answer waits until the page is told to give it.
       if (cmd === "traceroute_from_device" && args.target === "198.51.100.99") return new Promise((resolve) => { window.__finishTrace = resolve; });
@@ -89,6 +94,21 @@ await settle(page);
 check("a trace from this machine asks the backend and lists every hop, silent ones included",
   (await rows().count()) === 3 && (await page.evaluate(() => window.__calls.some((c) => c.cmd === "traceroute_now" && c.args.target === "198.51.100.7"))),
   String(await rows().count()));
+
+// ------------------------------------------------- saved as CSV
+await panel.locator('[data-action="tracert-csv"]').click();
+await settle(page);
+{
+  const target = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "pick_export_target").at(-1)?.args);
+  const written = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args);
+  const csv = written ? Buffer.from(written.contentsB64, "base64").toString("utf8") : "";
+  const lines = csv.split("\r\n");
+  check("the hops save as CSV through the save dialog, named for the target",
+    target?.filename === "tracert-tracert-198-51-100-7.csv" && written?.token === "t1", JSON.stringify(target));
+  check("a row a router, the device it belongs to, silent hops as silent",
+    lines[0] === "Hop,Address,RTT ms,Device,Changed" && /^1,192\.0\.2\.1,1\.2 1,EDGE,$/.test(lines[1] ?? "") && lines[2] === "2,*,*,,", csv);
+  check("and it says where it went", /Saved to \/nowhere\/tracert-tracert-198-51-100-7\.csv/.test(await panel.textContent()));
+}
 // The trace outlives the tab. Away to another tab and back, the hops are still there.
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Path check" }).click();
 await settle(page);
@@ -152,6 +172,19 @@ await settle(page);
 check("a trace stopped at the limit keeps its hops and says it was cut short",
   (await rows().count()) === 3 && /Cut short/.test(await panel.textContent()) && (await panel.locator('[data-region="tracert-live"]').count()) === 0,
   "rows=" + (await rows().count()));
+
+// ------------------------------------------------- a hostile reverse name
+await field("From").selectOption({ label: "This machine" });
+await panel.locator(".cv-field", { has: page.locator('span:text-is("To")') }).locator("input").fill("203.0.113.9");
+await panel.locator("button", { hasText: "Run tracert" }).click();
+await settle(page);
+await panel.locator('[data-action="tracert-csv"]').click();
+await settle(page);
+{
+  const written = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args);
+  const lines = (written ? Buffer.from(written.contentsB64, "base64").toString("utf8") : "").split("\r\n");
+  check("a reverse name that would be a formula is written as text", lines[4]?.startsWith("4,'=evil.example (203.0.113.9),"), lines.join(" | "));
+}
 
 await browser.close();
 if (failures) {

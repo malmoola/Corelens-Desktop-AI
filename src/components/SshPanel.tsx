@@ -14,6 +14,7 @@ import { clipboardForPaste } from '../lib/terminalPaste';
 import { formatTime } from '../lib/timeFormat';
 import { useStore, type SshTab } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
+import { SshConnect } from './SshConnect';
 import { openConsole } from './sshActions';
 import { dispose, hold, terminals, warningsTo, type Held } from './sshFeed';
 
@@ -62,8 +63,8 @@ async function reconnect(held: Held) {
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
       : tab.telnet
-      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId)
-      : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, undefined, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
+      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, tab.port)
+      : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, tab.port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it
     // used to stay logged in with no tab, kept awake and written to a
@@ -187,6 +188,15 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   const [targets, setTargets] = useState<Set<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // The Connect form, for an address that is not on the diagram: always
+  // there while no session is, and opened on request beside the tabs.
+  const [connectOpen, setConnectOpen] = useState(false);
+  const connectRequest = useStore((s) => s.terminalConnectRequest);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- an address handed over opens the form that takes it
+    if (connectRequest && kind === 'ssh') setConnectOpen(true);
+  }, [connectRequest, kind]);
+  const connectForm = isDesktop && kind === 'ssh' ? <SshConnect onDone={() => setConnectOpen(false)} /> : null;
 
   // The console: the ports last listed, and one picked by hand ('' is
   // automatic — the only USB serial adapter).
@@ -464,6 +474,12 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           </button>
         </span>
       )}
+      {kind === 'ssh' && isDesktop && (
+        <button type="button" className="cv-btn cv-btn-small" data-action="connect-toggle" aria-expanded={connectOpen}
+          title={t('ssh.connect.hint')} onClick={() => setConnectOpen((was) => !was)}>
+          {t('ssh.connect.open')}
+        </button>
+      )}
       <button type="button" className="cv-btn cv-btn-small" onClick={() => setFindOpen((was) => !was)}
         disabled={!current} aria-expanded={findOpen}>
         {t('ssh.find')}
@@ -483,6 +499,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       <div className="cv-ssh cv-ssh-empty">
         <p className="cv-help">{t(kind === 'console' ? 'console.empty' : 'ssh.empty')}</p>
         {kind === 'console' && consoleBar}
+        {connectForm}
         <div className="cv-ssh-foot" data-region="ssh-foot">
           <span className="cv-ssh-foot-name">{t('ssh.noSession')}</span>
         </div>
@@ -553,6 +570,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       </div>
       {controls}
       {kind === 'console' && consoleBar}
+      {connectOpen && connectForm}
       {findOpen && (
         <div className="cv-ssh-find">
           <input className="cv-input" value={finding} autoFocus

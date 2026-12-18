@@ -5,7 +5,9 @@
  */
 import { useMemo, useState } from 'react';
 
+import { saveExport, slug } from '../lib/exports';
 import { ipc } from '../lib/ipc';
+import { pathCheckCsv } from '../lib/resultsCsv';
 import { newProbe } from '../lib/probes';
 import { drawnPath, judgePath } from '../lib/pathCheck';
 import { activePage } from '../lib/pages';
@@ -55,11 +57,31 @@ export function PathCheckPanel() {
   const path = source && target ? drawnPath(page.nodes, page.edges, source.id, target.id) : null;
   const verdict = path ? judgePath(path, nodeStatus, linkStatus) : null;
   const labelOf = (id: string) => (page.nodes.find((n) => n.id === id)?.data as DeviceNodeData | undefined)?.label ?? id;
+  const [saved, setSaved] = useState<string | null>(null);
+
+  /** The check, its verdict and the drawn path, through the save dialog. */
+  const saveResult = () => {
+    if (!result || !target) return;
+    const csv = pathCheckCsv({
+      from: source ? `${source.label} (${source.address})` : t('pathCheckPanel.thisMachine'),
+      to: `${target.label} (${target.address})`,
+      protocol: source ? 'icmp' : protocol,
+      port: source || protocol === 'icmp' ? null : port,
+      ok: result.ok,
+      detail: result.text,
+      hops: path ? path.nodeIds.map((id, i) => ({ device: labelOf(id), status: nodeStatus(id), linkAfter: path.edgeIds[i] ? linkStatus(path.edgeIds[i]!) : null })) : [],
+    });
+    const project = meta?.name ?? 'project';
+    void saveExport(`${slug(project)}-path-check-${slug(target.label)}.csv`, csv, 'text/csv', useStore.getState().settings.exportFolder)
+      .then((where) => setSaved(where ? t('pathCheck.saved', { path: where }) : null))
+      .catch((e: unknown) => setSaved(e instanceof Error ? e.message : String(e)));
+  };
 
   const run = async () => {
     if (!target || !meta) return;
     setRunning(true);
     setResult(null);
+    setSaved(null);
     try {
       if (source) {
         if (!credentialId) throw new Error(`Choose a saved SSH credential to log into ${source.label} with.`);
@@ -153,6 +175,12 @@ export function PathCheckPanel() {
         <p className={`cv-path-result ${result.ok === null ? 'is-unchecked' : result.ok ? 'is-ok' : 'is-bad'}`} role="status">
           {result.ok === null ? t('pathCheck.notChecked') : result.ok ? 'Reachable. ' : 'Not reachable. '}{result.text}
         </p>
+      )}
+      {result && (
+        <div className="cv-path-save">
+          <button type="button" className="cv-btn cv-btn-small" data-action="path-check-csv" onClick={saveResult}>{t('pathCheck.saveCsv')}</button>
+          {saved && <span className="cv-help" role="status">{saved}</span>}
+        </div>
       )}
     </div>
   );

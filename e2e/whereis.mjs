@@ -20,6 +20,12 @@
 // project's list of known devices, saved as the project's setting and
 // used to say what is not on it.
 //
+// Each answer can be shown on the diagram (the device that holds it, and
+// the link on its port, selected and zoomed to, on whatever page it is
+// drawn) and a session opened to that device; where it is not drawn, Show
+// says so and SSH hands its address to the terminal's Connect form. The
+// answers save as CSV, a cell a device chose never starting a formula.
+//
 //     npm run dev            # in another terminal
 //     node e2e/whereis.mjs
 import { chromium, settle } from "./harness.mjs";
@@ -40,9 +46,23 @@ const project = {
   document: {
     activePageId: "p1", probes: [],
     pages: [{ id: "p1", name: "Core",
+      canvas: { gridEnabled: true, snapEnabled: true, minimap: false, nodeStyle: "glyph" },
+      // The access switch's Gi0/7 is drawn, to a desk switch the crawl never met.
+      edges: [{ id: "ab", source: "a", target: "b", sourceHandle: "r", targetHandle: "l", type: "live",
+        data: { sourcePortLabel: "GigabitEthernet0/7", targetPortLabel: "Gi0/1", label: "", pathType: "straight", direction: "none", width: 2,
+          color: "#2fbf6b", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } } }],
+      nodes: [
+        { id: "a", type: "device", position: { x: 0, y: 0 }, width: 76, height: 76,
+          data: { label: "LAB-ACCESS-SW1", hostname: "LAB-ACCESS-SW1", deviceType: "access-switch", tags: [], sshCredentialId: "cred-1",
+            addresses: [{ id: "x", label: "Mgmt", address: "192.0.2.11", isPrimary: true }] } },
+        { id: "b", type: "device", position: { x: 600, y: 300 }, width: 76, height: 76,
+          data: { label: "LAB-DESK-SW2", deviceType: "access-switch", tags: [] } },
+      ] },
+    // The firewall is drawn on a page of its own.
+    { id: "p2", name: "Edge",
       canvas: { gridEnabled: true, snapEnabled: true, minimap: false, nodeStyle: "glyph" }, edges: [],
-      nodes: [{ id: "a", type: "device", position: { x: 0, y: 0 }, width: 76, height: 76,
-        data: { label: "LAB-ACCESS-SW1", hostname: "LAB-ACCESS-SW1", deviceType: "access-switch", tags: [] } }] }],
+      nodes: [{ id: "fw", type: "device", position: { x: 200, y: 100 }, width: 76, height: 76,
+        data: { label: "LAB-FW1", hostname: "LAB-FW1", deviceType: "firewall", tags: [] } }] }],
   },
 };
 
@@ -74,6 +94,18 @@ const crawl = {
           vendor: "Apple", address: "192.0.2.90" }),
       ],
     },
+    // A switch the crawl reached and nobody drew.
+    {
+      hostname: "LAB-CORE", address: "192.0.2.2",
+      addresses: [{ ip: "192.0.2.2", interface: "Vlan1", isManagement: true }],
+      probeTarget: "192.0.2.2", class: "switch", platform: "C9300-24T",
+      serial: "FOC0000CORE", version: null, neighbors: [], hops: 1, reachedBy: "ssh",
+      attached: [
+        attached({ mac: "00:00:5e:00:53:77", port: "Gi1/0/3", vlan: "20", hostname: "CAMERA-1", address: "192.0.2.77" }),
+        // A name a device reported that a spreadsheet would run as a formula.
+        attached({ mac: "00:00:5e:00:53:78", port: "Gi1/0/4", vlan: "20", hostname: "=cmd|' /C calc'!A0", vendor: "+Example" }),
+      ],
+    },
   ],
   failures: [],
 };
@@ -83,11 +115,18 @@ const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
 await page.addInitScript(({ p, c }) => {
   localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   let next = 1;
+  window.__calls = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
-    invoke(cmd) {
+    invoke(cmd, args = {}) {
+      window.__calls.push({ cmd, args });
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
+      if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
+      if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
+      if (cmd === "ssh_open") return Promise.resolve("ssh-1");
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve();
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
@@ -156,6 +195,76 @@ await box.fill("nothing-like-this-at-all");
 await settle(page);
 check("a miss says so rather than listing everything", (await rows().count()) === 0);
 check("and says which query missed", /nothing-like-this-at-all/.test(await page.locator(".cv-whereis").innerText()));
+
+// ---- Show on diagram, SSH, CSV. ----
+
+const calls1 = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
+const store = (fn) => page.evaluate(fn);
+const showBtn = () => rows().first().locator('[data-action="whereis-show"]');
+const sshBtn = () => rows().first().locator('[data-action="whereis-ssh"]');
+
+await box.fill("000c.e600.00a0");
+await settle(page);
+check("a result whose switch is drawn can be shown", !(await showBtn().isDisabled()));
+await showBtn().click();
+await settle(page);
+const shown = await store(() => { const s = window.__cvStore.getState(); return { node: s.selectedNodeId, edge: s.selectedEdgeId, page: s.doc.activePageId, reveal: s.revealRequest }; });
+check("Show selects the switch and the link drawn on its port, however the port is written",
+  shown.node === "a" && shown.edge === "ab" && shown.page === "p1" && shown.reveal?.nodeId === "a", JSON.stringify(shown));
+const zoom = async () => page.locator(".react-flow__viewport").evaluate((el) => new DOMMatrixReadOnly(getComputedStyle(el).transform).a);
+await page.waitForFunction(() => new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform).a >= 1.49, null, { timeout: 5000 }).catch(() => undefined);
+check("and zooms to it", (await zoom()) >= 1.49, String(await zoom()));
+check("and the canvas marks them", (await page.locator('.react-flow__node[data-id="a"].selected').count()) === 1 && (await page.locator('.react-flow__edge[data-id="ab"].selected').count()) === 1);
+
+await sshBtn().click();
+await settle(page);
+const sshOpened = (await calls1("ssh_open")).at(-1);
+check("SSH opens a session to the switch that holds it, with its own login",
+  sshOpened?.address === "192.0.2.11" && sshOpened?.credentialId === "cred-1" && sshOpened?.deviceId === "a", JSON.stringify(sshOpened));
+await page.getByRole("tab", { name: "Where is", exact: true }).click();
+await settle(page);
+
+await box.fill("handset-7");
+await settle(page);
+await showBtn().click();
+await settle(page);
+const onEdge = await store(() => { const s = window.__cvStore.getState(); return { node: s.selectedNodeId, edge: s.selectedEdgeId, page: s.doc.activePageId }; });
+check("a device drawn on another page is shown there", onEdge.page === "p2" && onEdge.node === "fw" && onEdge.edge === null, JSON.stringify(onEdge));
+check("and where its port is not drawn, it says the device alone is shown",
+  /no link on CORP-WIFI is drawn/.test(await page.locator(".cv-panel-message").textContent().catch(() => "")));
+const before = await store(() => JSON.stringify(window.__cvStore.getState().doc.pages));
+
+await box.fill("CAMERA-1");
+await settle(page);
+check("a result whose switch nobody drew cannot be shown, and says why",
+  (await showBtn().isDisabled()) && /LAB-CORE is not on the diagram/.test(await showBtn().getAttribute("title")), await showBtn().getAttribute("title"));
+check("its SSH says it will hand the address to the Connect form", /Connect form with 192\.0\.2\.2/.test(await sshBtn().getAttribute("title")), await sshBtn().getAttribute("title"));
+const opensBefore = (await calls1("ssh_open")).length;
+await sshBtn().click();
+await settle(page);
+const connect = page.locator('[data-region="ssh-connect"]');
+check("SSH to an undrawn switch opens the terminal's Connect form with its address",
+  (await connect.count()) === 1 && (await connect.locator('[data-field="connect-address"]').inputValue()) === "192.0.2.2",
+  await connect.locator('[data-field="connect-address"]').inputValue().catch(() => "(no form)"));
+check("and sends nothing until a login is chosen there", (await calls1("ssh_open")).length === opensBefore);
+check("Show and SSH change nothing drawn", (await store(() => JSON.stringify(window.__cvStore.getState().doc.pages))) === before);
+await page.getByRole("tab", { name: "Where is", exact: true }).click();
+await settle(page);
+
+const decode = (b64) => Buffer.from(b64, "base64").toString("utf8");
+await box.fill("Gi1/0/");
+await settle(page);
+await page.locator('.cv-whereis [data-action="whereis-csv"]').click();
+await settle(page);
+const target1 = (await calls1("pick_export_target")).at(-1);
+const written1 = (await calls1("save_export")).at(-1);
+const csv1 = written1 ? decode(written1.contentsB64) : "";
+check("the hits save as CSV through the save dialog, named for the project and the question",
+  target1?.filename === "where-is-whereis-gi1-0.csv" && written1?.token === "t1", JSON.stringify(target1));
+check("with a header and every hit shown", csv1.startsWith("What,Address,MAC,Seen by,Port,Shared port,VLAN,Maker,Crawled device,Matched on\r\n") && csv1.split("\r\n").length === 1 + (await rows().count()), csv1);
+check("a name that would be a formula is written as text", csv1.includes("\"'=cmd|' /C calc'!A0\"") || csv1.includes("'=cmd|' /C calc'!A0"), csv1);
+check("and so is a maker that starts with a plus", csv1.includes(",'+Example,"), csv1);
+check("it says where it was saved", /Saved to \/nowhere\/where-is-whereis-gi1-0\.csv/.test(await page.locator(".cv-whereis").innerText()));
 
 // ---- A project with a collection run: the question goes to the run. ----
 
@@ -250,6 +359,8 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
         return Promise.resolve(null);
       }
       if (cmd === "endpoint_history") return Promise.resolve(history(args));
+      if (cmd === "pick_export_target") return Promise.resolve({ token: "t2", path: `/nowhere/${args.filename}` });
+      if (cmd === "save_export") return Promise.resolve();
       if (cmd === "unused_ports") {
         const atLeast = args.atLeast ?? 3;
         const ports = kept.length >= atLeast ? portUse.filter((x) => x.unusedRuns >= atLeast) : [];
@@ -316,6 +427,19 @@ check("it says where the run saw it, never where it is", /was seen on ACC-1 Gi1\
 check("each fact names its command, device and time", /show mac address-table on dev-acc-1, reply at /.test(firstRow), firstRow);
 check("and its evidence", (await factRows.first().locator(".cv-cite-chip").count()) === 1 && /mac_table · dev-acc-1/.test(firstRow), firstRow);
 check("the port it leads on from is not marked", !/likeliest port/.test(await factRows.nth(1).innerText()), await factRows.nth(1).innerText());
+const factShow = factRows.first().locator('[data-action="whereis-show"]');
+const factSsh = factRows.first().locator('[data-action="whereis-ssh"]');
+check("a fact about a device nobody drew cannot be shown, and says why",
+  (await factShow.isDisabled()) && /ACC-1 is not on the diagram/.test(await factShow.getAttribute("title")), await factShow.getAttribute("title"));
+check("nor opened over SSH with no address known for it, and says so",
+  (await factSsh.isDisabled()) && /no address is known/.test(await factSsh.getAttribute("title")), await factSsh.getAttribute("title"));
+await panel.locator('[data-action="whereis-csv"]').click();
+await settle(page2);
+const factCsvCall = await page2.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args);
+const factCsv = factCsvCall ? Buffer.from(factCsvCall.contentsB64, "base64").toString("utf8") : "";
+check("the run's answer saves as CSV, each fact with its command and handle",
+  factCsv.startsWith("Device,Port,VLAN,Likeliest,Says,Evidence,Handles,Run\r\nACC-1,Gi1/0/1,10,yes,") && factCsv.includes(`ev:${RUN}/dev-acc-1/21/mac_table/0123456789ab`) && /show mac address-table on dev-acc-1/.test(factCsv),
+  factCsv);
 check("the run's notes are shown", /is the likeliest port/.test(await panel.innerText()));
 
 const gaps = panel.locator("details.cv-whereis-gaps");
