@@ -985,8 +985,10 @@ jobs:
     runs-on: macos-latest
     # Two architectures compiled from a cold cache, and Apple's notary
     # service asked twice, each answer usually a few minutes away and
-    # neither waited for longer than a quarter of an hour.
-    timeout-minutes: 90
+    # neither waited for longer than a quarter of an hour. From a cold
+    # cache the two compiles alone have taken 86 minutes, and a job cut off
+    # by its limit saves no cache, so a rerun would be cut off again.
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
 
@@ -1345,7 +1347,7 @@ jobs:
     name: warm cache (macOS .dmg)
     if: ${{ github.repository_owner == 'malmoola' && (github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'Corelens Desktop - version '))) }}
     runs-on: macos-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
