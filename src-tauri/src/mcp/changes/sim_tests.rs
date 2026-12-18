@@ -1553,3 +1553,117 @@ async fn a_change_held_for_comparison_says_so_and_offers_keeping_it_as_plainly_a
         "the rollback was withdrawn"
     );
 }
+
+/// What a change with `verify` as its verify read gives back: the tool
+/// result, the change as recorded, the ledger's bodies, and what ACC-1 was
+/// asked.
+async fn with_verify_read(
+    verify: &str,
+) -> (corelens_mcp::Outcome, Change, Vec<String>, Vec<String>) {
+    let lab = campus(true).await;
+    let mut args = change(
+        "ACC-1",
+        &["interface GigabitEthernet1/0/3", "shutdown"],
+        "close a user port",
+    );
+    args["verify_commands"] = json!([verify]);
+    let (outcome, c) = lab
+        .decide(args, |c| (vec![0], vec![c.targets[0].device.clone()]))
+        .await;
+    let ledger: Vec<String> = {
+        let conn = lab.state.db.lock().unwrap();
+        let mut q = conn.prepare("SELECT body FROM ledger_body").unwrap();
+        let bodies = q
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        bodies
+    };
+    let asked = lab.asked_of("ACC-1");
+    (outcome, c, ledger, asked)
+}
+
+/// The verify read's row of a change's checks.
+fn verify_row<'a>(c: &'a Change, verify: &str) -> &'a checks::CheckRow {
+    checks_of(&c.targets[0])
+        .rows
+        .iter()
+        .find(|r| r.command == verify)
+        .unwrap_or_else(|| panic!("no row for {verify}: {:#?}", c.targets[0].checks))
+}
+
+/// A verify read filtered to a guess at a secret the device holds gives
+/// back what a wrong guess gives: the device is sent the read without its
+/// filter, and the filter is applied to the reply with its secrets masked,
+/// so neither the tool result, the change's record nor the ledger says
+/// whether the guess was right.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verify_read_filtered_to_a_guess_cannot_confirm_a_secret() {
+    let right = "show running-config | include FAKEFAKE";
+    let wrong = "show running-config | include NOTTHEVALUE";
+    let (outcome_r, c_r, ledger_r, asked_r) = with_verify_read(right).await;
+    let (outcome_w, c_w, _, asked_w) = with_verify_read(wrong).await;
+    for (outcome, c) in [(&outcome_r, &c_r), (&outcome_w, &c_w)] {
+        assert!(!outcome.text.contains("netadmin"), "{}", outcome.text);
+        assert_eq!(
+            c.targets[0].status,
+            TargetStatus::Verified,
+            "{}",
+            c.targets[0].message
+        );
+    }
+    let (row_r, row_w) = (verify_row(&c_r, right), verify_row(&c_w, wrong));
+    for row in [row_r, row_w] {
+        for reading in [row.before.as_ref().unwrap(), row.after.as_ref().unwrap()] {
+            assert!(
+                !reading.output.contains("netadmin") && !reading.output.contains("secret"),
+                "{reading:?}"
+            );
+        }
+        assert_eq!(row.compared, checks::Compared::Facts, "{row:#?}");
+    }
+    assert_eq!(
+        row_r.after.as_ref().unwrap().output,
+        row_w.after.as_ref().unwrap().output
+    );
+    assert_eq!(row_r.moved, row_w.moved);
+    let said = serde_json::to_string(&c_r).unwrap();
+    assert!(
+        !said.contains("FAKEFAKEFAKE"),
+        "a secret reached the record"
+    );
+    for body in ledger_r.iter().filter(|b| b.contains("FAKEFAKE")) {
+        assert!(!body.contains("netadmin"), "{body}");
+    }
+    for (asked, guess) in [(&asked_r, "FAKEFAKE"), (&asked_w, "NOTTHEVALUE")] {
+        assert!(
+            !asked.iter().any(|a| a.contains(guess)),
+            "the filter was sent: {asked:?}"
+        );
+    }
+}
+
+/// An ordinary filtered verify read still shows the lines it asks for,
+/// filtered by Corelens rather than by the device.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_filtered_verify_read_still_shows_its_lines() {
+    let verify = "show running-config | include ^ip ssh";
+    let (outcome, c, _, asked) = with_verify_read(verify).await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(
+        !asked.iter().any(|a| a.contains("include ^ip ssh")),
+        "the filter was sent: {asked:?}"
+    );
+    let row = verify_row(&c, verify);
+    for reading in [row.before.as_ref().unwrap(), row.after.as_ref().unwrap()] {
+        assert_eq!(reading.output.trim(), "ip ssh version 2", "{reading:?}");
+    }
+    assert_eq!(row.compared, checks::Compared::Facts, "{row:#?}");
+    assert_eq!(
+        c.targets[0].status,
+        TargetStatus::Verified,
+        "{}",
+        c.targets[0].message
+    );
+}

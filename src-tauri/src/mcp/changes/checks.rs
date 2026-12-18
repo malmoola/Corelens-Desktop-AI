@@ -1185,7 +1185,13 @@ pub(crate) async fn read(
                 under_timer,
             )
         };
-        let reply = cli.run_within(&step.cmd, limit).await;
+        // A verify command the proposal wrote itself, and not a catalog
+        // step's, carries filters written by whoever proposed it.
+        let reply = if planned.verify[i] && step.id.is_empty() {
+            filtered_here(cli, &step.cmd, family, limit, secrets).await
+        } else {
+            cli.run_within(&step.cmd, limit).await
+        };
         out.push(read_reply(
             step,
             reply,
@@ -1197,6 +1203,34 @@ pub(crate) async fn read(
     }
     let _ = cli.take();
     out
+}
+
+/// A verify command sent without its output filters (`| include`,
+/// `| section`, `| count` and the rest), which are applied here to the
+/// reply once its passwords, keys and communities are masked
+/// ([`crate::mcp::filter`]). Which lines come back can then not confirm a
+/// guess at a secret written into the filter, and nothing unmasked of the
+/// lines it kept reaches the record. A reply the device refused is given
+/// back whole, since the refusal is read from it.
+async fn filtered_here(
+    cli: &mut Cli<'_, '_>,
+    command: &str,
+    family: Family,
+    limit: Duration,
+    secrets: &redact::Secrets,
+) -> Result<String, String> {
+    let split = crate::mcp::filter::split(command, Some(family))?;
+    let reply = cli.run_within(&split.sent, limit).await?;
+    let Some(local) = &split.local else {
+        return Ok(reply);
+    };
+    let reply = reply.replace("\r\n", "\n");
+    if platform::refused(&reply).is_some() {
+        return Ok(reply);
+    }
+    Ok(local
+        .apply(redact::gate_keeping_lines(&reply, secrets))
+        .join("\n"))
 }
 
 /// Where no collection run says which of the plan's catalog commands the

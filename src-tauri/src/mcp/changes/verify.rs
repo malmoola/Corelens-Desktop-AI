@@ -16,7 +16,11 @@
 //! - anything else, the platform's own list of read verbs
 //!   ([`show::platform_allows`]), which the shared read verbs are wider
 //!   than: `diagnose` and `test` are reads on some platforms only, and only
-//!   some of their forms.
+//!   some of their forms;
+//! - its output filters (`| include`, `| section`, `| count` …) are ones
+//!   Corelens can apply itself: the device is sent the read without them,
+//!   and they are applied to the reply once its secrets are masked, so a
+//!   filter written to a guess at a secret cannot confirm it.
 //!
 //! A command that passes is rated: a probe sends packets from the device;
 //! a read is heavy when the discovery catalog's step for that command says
@@ -97,6 +101,9 @@ pub fn vet(
         return vet_probe(platform, probe, trimmed);
     }
     show::platform_allows(family, trimmed).map_err(|why| format!("{why} Not sent."))?;
+    // Its filters are applied by Corelens, not by the device: one that
+    // cannot be is refused now, rather than after the push.
+    crate::mcp::filter::split(trimmed, Some(family)).map_err(|why| format!("{why} Not sent."))?;
     Ok(Rated {
         command: trimmed.to_string(),
         rating: rating_of(platform, &lower),
@@ -475,6 +482,31 @@ mod tests {
             assert!(rated.timeout.is_none(), "{command}");
             assert_ne!(rated.rating, Rating::Probe, "{command}");
         }
+    }
+
+    // Its filters are applied by Corelens to the masked reply; a form the
+    // device would have to apply after a filter cannot be, and is refused
+    // when the change is planned.
+    #[test]
+    fn a_verify_read_whose_filters_corelens_cannot_apply_is_refused() {
+        let said = vet(
+            Family::CiscoNxOs,
+            Platform::CiscoNxOs,
+            "show running-config | include snmp | json",
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            said.contains("Not sent") && said.contains("filters"),
+            "{said}"
+        );
+        assert!(vet(
+            Family::CiscoNxOs,
+            Platform::CiscoNxOs,
+            "show running-config | include snmp",
+            &[],
+        )
+        .is_ok());
     }
 
     #[test]
