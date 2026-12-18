@@ -37,13 +37,23 @@ const POLICY = {
 };
 
 const meta = { id: "ap", name: "Policy", customer: "", site: "", ticket: "", engineer: "", description: "", created_at: NOW, updated_at: NOW, archived: false };
+// One device with an address: what its right-click menu offers to connect with.
+const doc = {
+  activePageId: "p1", probes: [],
+  pages: [{ id: "p1", name: "Core",
+    canvas: { gridEnabled: true, snapEnabled: true, minimap: false, nodeStyle: "glyph" },
+    edges: [],
+    nodes: [{ id: "a", type: "device", position: { x: 0, y: 0 }, width: 76, height: 76,
+      data: { label: "EDGE-SW1", deviceType: "core-switch", tags: [],
+        addresses: [{ id: "x", label: "Mgmt", address: "192.0.2.10", isPrimary: true }] } }] }],
+};
 
 const browser = await chromium.launch();
 
 /** A fresh page whose backend answers `admin_policy` with `policy`. */
-const start = async (policy) => {
+const start = async (policy, { settings = true } = {}) => {
   const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-  await page.addInitScript(({ meta, policy }) => {
+  await page.addInitScript(({ meta, policy, doc }) => {
     window.__calls = [];
     let next = 1;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -53,7 +63,7 @@ const start = async (policy) => {
         window.__calls.push({ cmd, args });
         if (cmd === "plugin:event|listen") return Promise.resolve(next++);
         if (cmd === "list_projects") return Promise.resolve([meta]);
-        if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: { nodes: [], edges: [], probes: [], canvas: {} } });
+        if (cmd === "load_project") return Promise.resolve({ meta, documentVersion: 1, document: doc });
         if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
         if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1 });
         if (cmd === "admin_policy") return Promise.resolve(policy ?? []);
@@ -62,13 +72,32 @@ const start = async (policy) => {
         return Promise.resolve([]);
       },
     };
-  }, { meta, policy });
+  }, { meta, policy, doc });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await settle(page);
+  if (!settings) return page;
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
   return page;
+};
+
+/**
+ * The project opened and its device's right-click menu shown, with each
+ * group opened by the pointer until the telnet entry shows.
+ */
+const telnetEntry = async (page) => {
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  await page.locator(".react-flow__node", { hasText: "EDGE-SW1" }).first().click({ button: "right" });
+  await settle(page);
+  const items = page.locator(".cv-menu button", { hasText: "Telnet to this device" });
+  for (const group of await page.locator(".cv-menu > button.has-submenu").all()) {
+    if (await items.count()) break;
+    await group.hover();
+    await settle(page);
+  }
+  return items.first();
 };
 
 const managed = (region, key) => region.locator(`[data-managed="${key}"]`);
@@ -103,6 +132,24 @@ const rows = await region.locator("[data-policy-key]").allInnerTexts();
 check("Support lists each key the policy sets", rows.length === POLICY.entries.length, String(rows.length));
 check("with its value and where it was read", rows.some((r) => r.includes("updateCheck") && r.includes("off") && r.includes(ORIGIN)), rows.join(" | "));
 check("and the places looked in", (await region.locator('[data-hint="policy-looked"]').innerText()).includes(".config/corelens-desktop-ai/policy.json"));
+await page.close();
+
+// ------------------------------------------------- the terminal's telnet, on the canvas
+// Read at start, before Settings is ever opened: the device's telnet entry
+// is still offered, disabled, and says the organisation manages it.
+page = await start(POLICY, { settings: false });
+{
+  const entry = await telnetEntry(page);
+  check("the device menu still offers telnet", (await entry.count()) === 1);
+  check("telnet is disabled by the policy", await entry.isDisabled());
+  const note = entry.locator('[data-managed="telnet"]');
+  check("and says it is managed by the organisation", (await note.count()) === 1 && (await note.innerText()) === "Managed by your organisation");
+  check("and where the policy was read", (await note.count()) === 1 && (await note.getAttribute("title"))?.includes(ORIGIN));
+  check("the policy was read at start", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "admin_policy").length)) >= 1);
+  await entry.click({ force: true }).catch(() => undefined);
+  await settle(page);
+  check("pressing it opens no telnet session", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "telnet_open").length)) === 0);
+}
 await page.close();
 
 // ------------------------------------------------- a policy that could not be read
@@ -144,6 +191,14 @@ check("and the chat can be turned on", await page.locator('[data-field="ai-chat-
 check("and Local only says nothing of a policy's syslog server", (await page.locator('[data-hint="ai-local-only-policy-syslog"]').count()) === 0);
 await openSettingsSection(page, "support");
 check("Support says no policy is set", (await page.locator('[data-hint="policy-none"]').count()) === 1);
+await page.close();
+
+page = await start(null, { settings: false });
+{
+  const entry = await telnetEntry(page);
+  check("without a policy the device's telnet entry can be pressed", (await entry.count()) === 1 && (await entry.isEnabled()));
+  check("and says nothing of the organisation", (await entry.locator("[data-managed]").count()) === 0);
+}
 await page.close();
 
 await browser.close();

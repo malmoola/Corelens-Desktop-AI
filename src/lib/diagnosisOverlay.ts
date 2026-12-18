@@ -97,8 +97,8 @@ function entry<K, V>(map: Map<K, V[]>, key: K): V[] {
  * without its domain. A name is never passed over for an address, nor an
  * address for a shortened name. A name is shortened only to meet one with
  * no domain: `sw1.example.test` finds a device drawn as `sw1` and `sw1`
- * one drawn as `sw1.example.test`, but `core-1.dallas.example` never finds
- * `core-1.houston.example`, which is another device. Among exact names a
+ * one drawn as `sw1.example.test`, but `core-1.alpha.example` never finds
+ * `core-1.bravo.example`, which is another device. Among exact names a
  * device's main one (its hostname, or its label where it has none) comes
  * first, and drawing order breaks the rest. Notes are never devices.
  */

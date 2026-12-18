@@ -153,12 +153,12 @@ describe('space inside a container', () => {
   const state: IpamState = {
     containers: [
       { id: 'c1', name: 'All', cidr: '10.0.0.0/8' },
-      { id: 'c2', name: 'Texas', cidr: '10.20.0.0/16' },
+      { id: 'c2', name: 'Region North', cidr: '10.20.0.0/16' },
     ],
     subnets: [{ id: 's1', cidr: '10.20.0.0/24', name: 'Office' }],
   };
 
-  const texas = () => containerTree(state, buildIpam([], state).blocks)[0]!.children[0]!;
+  const regionNorth = () => containerTree(state, buildIpam([], state).blocks)[0]!.children[0]!;
 
   it('nests containers by what contains what, not by what claims what', () => {
     const roots = containerTree(state, buildIpam([], state).blocks);
@@ -166,12 +166,12 @@ describe('space inside a container', () => {
     expect(roots[0]!.cidr).toBe('10.0.0.0/8');
     expect(roots[0]!.children.map((c) => c.cidr)).toEqual(['10.20.0.0/16']);
     // The subnet sits under the most specific container that holds it.
-    expect(texas().subnets.map((b) => b.cidr)).toEqual(['10.20.0.0/24']);
+    expect(regionNorth().subnets.map((b) => b.cidr)).toEqual(['10.20.0.0/24']);
     expect(roots[0]!.subnets).toEqual([]);
   });
 
   it('separates space given out from addresses used', () => {
-    const t = texas();
+    const t = regionNorth();
     expect(t.capacity).toBe(65536);
     // One /24 has been allocated out of it, and nothing is on it.
     expect(t.allocated).toBe(256);
@@ -216,15 +216,15 @@ describe('space inside a container', () => {
   });
 
   it('finds the lowest free block of the size asked for', () => {
-    expect(nextFreeBlock(texas(), 24)?.cidr).toBe('10.20.1.0/24');
-    expect(nextFreeBlock(texas(), 26)?.cidr).toBe('10.20.1.0/26');
+    expect(nextFreeBlock(regionNorth(), 24)?.cidr).toBe('10.20.1.0/24');
+    expect(nextFreeBlock(regionNorth(), 26)?.cidr).toBe('10.20.1.0/26');
     // Not smaller than the container, and not longer than /32.
-    expect(nextFreeBlock(texas(), 16)).toBeNull();
-    expect(nextFreeBlock(texas(), 33)).toBeNull();
+    expect(nextFreeBlock(regionNorth(), 16)).toBeNull();
+    expect(nextFreeBlock(regionNorth(), 33)).toBeNull();
   });
 
   it('offers a few to choose from, not just the first', () => {
-    expect(freeBlocks(texas(), 24, 3).map((b) => b.cidr))
+    expect(freeBlocks(regionNorth(), 24, 3).map((b) => b.cidr))
       .toEqual(['10.20.1.0/24', '10.20.2.0/24', '10.20.3.0/24']);
   });
 

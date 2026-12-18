@@ -69,9 +69,9 @@ describe('nodeIdsByName', () => {
   });
 
   it('never takes one full name for another that differs only in its domain', () => {
-    const idsOf = nodeIdsByName([device('hou', { label: 'core-1.houston.example' })]);
-    expect(idsOf('core-1.dallas.example')).toEqual([]);
-    expect(idsOf('core-1')).toEqual(['hou']);
+    const idsOf = nodeIdsByName([device('brv', { label: 'core-1.bravo.example' })]);
+    expect(idsOf('core-1.alpha.example')).toEqual([]);
+    expect(idsOf('core-1')).toEqual(['brv']);
   });
 
   it('cuts only a name with a domain, not a label with a dot in it', () => {
@@ -330,10 +330,10 @@ describe('pagesFor', () => {
   });
 
   it('never counts a device of another site with the same name before the domain', () => {
-    const dallas = page('dallas', [device('d1', { label: 'core-1.dallas.example' }), device('d2', { label: 'dist-1.dallas.example' })]);
-    const houston = page('houston', [device('h1', { label: 'core-1.houston.example' }), device('h2', { label: 'dist-1.houston.example' })]);
-    const out = pagesFor({ pages: [dallas, houston], activePageId: 'houston' }, [leg(hop('dist-1.dallas.example'), hop('core-1.dallas.example'))], 1);
-    expect(out.pageId).toBe('dallas');
+    const alpha = page('alpha', [device('d1', { label: 'core-1.alpha.example' }), device('d2', { label: 'dist-1.alpha.example' })]);
+    const bravo = page('bravo', [device('h1', { label: 'core-1.bravo.example' }), device('h2', { label: 'dist-1.bravo.example' })]);
+    const out = pagesFor({ pages: [alpha, bravo], activePageId: 'bravo' }, [leg(hop('dist-1.alpha.example'), hop('core-1.alpha.example'))], 1);
+    expect(out.pageId).toBe('alpha');
     expect(out.others).toEqual([]);
     expect(out.nowhere).toEqual([]);
   });

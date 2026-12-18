@@ -9,6 +9,7 @@ import { choosePort, shortPort } from '../lib/consolePort';
 import { planSsh, sshAddress, sshLabel } from '../lib/sshLaunch';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
+import { usePolicy } from '../state/policy';
 import type { DeviceNodeData } from '../types/domain';
 
 /**
@@ -71,6 +72,10 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
  */
 export async function openTelnet(nodeId: string, data: DeviceNodeData) {
   const store = useStore.getState();
+  if (usePolicy.getState().policy?.telnetOff) {
+    store.setStatusMessage(t('telnet.policyOff'));
+    return;
+  }
   const plan = planSsh(data, store.doc.credentialDefaults?.ssh);
   if (!plan.ok && plan.reason === 'noAddress') {
     store.setStatusMessage(t('ssh.noAddress'));

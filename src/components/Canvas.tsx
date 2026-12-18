@@ -36,6 +36,7 @@ import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
 import { activePage, withPage } from '../lib/pages';
+import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
@@ -422,6 +423,7 @@ export function Canvas() {
   const theme = useStore((s) => s.settings.canvasTheme);
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const settings = useStore((s) => s.settings);
+  const telnetOff = !!useAdminPolicy()?.telnetOff;
   const blueprint = theme === BLUEPRINT_THEME;
   const titleBlock = blueprint && settings.blueprintTitleBlock;
 
@@ -712,7 +714,13 @@ export function Canvas() {
           : []),
         // Telnet, for a device that offers nothing better; never instead of SSH.
         ...(node?.type === 'device' && isDesktop
-          ? [{ label: t('telnet.connect'), onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData) }]
+          ? [{
+              label: t('telnet.connect'),
+              onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData),
+              // An administrator's policy can turn telnet off; the entry stays, and says why.
+              disabled: telnetOff,
+              note: <ManagedNote policyKey="telnet" />,
+            }]
           : []),
         // The cable in its console port. The port is found, not asked for.
         ...(node?.type === 'device' && isDesktop
