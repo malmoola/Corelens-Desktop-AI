@@ -59,7 +59,7 @@
       "hosts": ["api.meraki.com"],
       "what": "Meraki's Dashboard API. Reading is GET only; a change (PUT, POST or DELETE) or a live tool is sent only after the person approves that one change or run in the window.",
       "when": "Only when the person starts it from the Meraki tab, with the person's own API key.",
-      "files": ["crates/corelens-meraki/src/lib.rs", "crates/corelens-meraki/src/http.rs", "crates/corelens-meraki/src/write.rs"]
+      "files": ["crates/corelens-meraki/src/lib.rs", "crates/corelens-meraki/src/http.rs"]
     },
     {
       "hosts": ["reactflow.dev"],
