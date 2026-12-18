@@ -2,6 +2,51 @@
 
 Newest first.
 
+## 2.30.7 — 2026-12-18
+
+SSH hardening on Cisco IOS read and verified correctly, the assistant's
+filtered reads unable to confirm a guessed secret, and a terminal to any
+address.
+
+**Added**
+- **Connect to an address that is not drawn.** The Terminal's SSH tab has a
+  Connect form: an address or host name, SSH or telnet, a port and a saved
+  login. Host keys are checked as for a drawn device; nothing is added to
+  the diagram.
+- **Where-is results lead somewhere.** Each result has *Show on diagram*
+  (selects and zooms to the device and its port's link, on whichever page)
+  and *SSH*.
+- **Save as CSV** for Where-is, Tracert and Path check results.
+- **Before and after as a document.** The comparison of two backup runs
+  saves as Markdown or HTML, with secrets masked, and the Post-change
+  verification PDF can carry the comparison and the pass/fail checks.
+
+**Fixed**
+- **Cisco IOS key and SSH changes.** IOS's informational lines while it
+  makes a key, and its `[OK]`, are no longer read as a refusal. A key a
+  change made is reported as made and kept, and is never deleted as an
+  undo; `crypto key zeroize` is refused, as is a key name already on the
+  device. The predicted difference no longer shows key lines as
+  configuration or removes `ip ssh` settings the change does not touch.
+- **A change checks its own result.** A `show running-config | include`
+  read is judged line by line, and `show ip ssh` is read, so settings IOS
+  does not print (such as the Diffie-Hellman minimum) are confirmed. A
+  change held only for your own comparison says so, and offers Keep as
+  plainly as Roll back.
+- **The assistant cannot confirm a guessed secret with a filter.** A show
+  command's filter (`| include`, `| grep`, `| match`, `| section` and the
+  rest) is applied by Corelens after secrets are masked, for the
+  assistant's reads and for a change's own checks. Configuration reads in
+  XML or JSON, `| trim`, and commands that select a secret by its value are
+  refused for the assistant.
+- `show ip ssh`'s authentication lines are no longer masked.
+- The device menu's *Telnet to this device* follows the administrator
+  policy and says when it is managed.
+
+**Changed**
+- The privacy notice says that Meraki is written to only after a change is
+  approved in the window.
+
 ## 2.30.6 — 2026-12-18
 
 A policy your IT can enforce, secrets masked in every vendor's format, local
