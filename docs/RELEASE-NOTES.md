@@ -2,6 +2,15 @@
 
 Newest first.
 
+## 2.30.8 — 2026-12-19
+
+Project names easier to read.
+
+**Changed**
+- **Project names on the project screen are larger.** Each project's and
+  folder's name is now set in a larger size than its details, so the list
+  is easier to scan.
+
 ## 2.30.7 — 2026-12-18
 
 SSH hardening on Cisco IOS read and verified correctly, the assistant's
