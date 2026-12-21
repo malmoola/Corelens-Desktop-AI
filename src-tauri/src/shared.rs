@@ -538,6 +538,7 @@ pub fn link_project_folder(
     project_id: String,
     name: String,
 ) -> Result<String, String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     crate::policy::permit_shared()?;
     let conn = state.db.lock().map_err(db_err)?;
     let root = shared_root(&conn)?
@@ -596,6 +597,7 @@ pub fn adopt_shared_project(
     workspace_id: Option<String>,
     new_name: Option<String>,
 ) -> Result<Adopted, String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
@@ -753,6 +755,7 @@ pub fn keep_project(
     yaml: String,
     known_updated_at: Option<i64>,
 ) -> Result<Written, String> {
+    crate::licence::permit(&state, crate::licence::Action::Save)?;
     keep_in(&state, &project_id, json, &yaml, known_updated_at)
 }
 

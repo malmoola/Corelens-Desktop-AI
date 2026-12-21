@@ -2594,6 +2594,7 @@ pub fn diagnose_pattern_save(
     run_id: String,
     seq: u32,
 ) -> CmdResult<Vec<corelens_diagnose::model::PatternIn>> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let project = open_project(&state).ok_or("Open a project first.")?;
     let out = save_pattern(&state, &project, &run_id, seq)?;
     crate::applog::info(
@@ -2636,6 +2637,7 @@ pub fn diagnose_get(state: State<'_, AppState>, run_id: String) -> CmdResult<Rep
 /// A report as Markdown, for the page to save.
 #[tauri::command(async)]
 pub fn diagnose_export_md(state: State<'_, AppState>, run_id: String) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let report = diagnose_get(state.clone(), run_id)?;
     let name = open_project(&state)
         .and_then(|p| {

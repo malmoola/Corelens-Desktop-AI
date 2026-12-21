@@ -3819,6 +3819,7 @@ pub async fn import_captures(
     project_id: String,
     folder: String,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let epoch = crate::commands::project_epoch();
     crate::commands::not_another_project(&state, &project_id)?;
     if !Path::new(&folder).is_dir() {

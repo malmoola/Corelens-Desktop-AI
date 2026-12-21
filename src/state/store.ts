@@ -8,7 +8,7 @@ import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
 import { EMPTY_WORKSPACES, privacyChanged, type WorkspaceTree } from '../lib/workspaces';
-import { create } from 'zustand';
+import { create, type StateCreator } from 'zustand';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
@@ -86,6 +86,7 @@ import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
+import { setExportGuard } from '../lib/exports';
 import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
 import { readCanvasTheme, readTitleBlock, THEME_KEY, type CanvasTheme } from '../themes/blueprint-classic';
 import type {
@@ -363,6 +364,8 @@ export interface CollectionRun {
 
 export interface AppSettings {
   reduceMotion: boolean;
+  /** The floating Ask AI button over a project. */
+  askAiButton: boolean;
   /** How timestamps are written. A machine preference, not part of
    *  the document: two people reading the same diagram may want different
    *  clocks. */
@@ -571,6 +574,13 @@ interface Store {
   meta: ProjectMeta | null;
   doc: ProjectDocument;
   dirty: boolean;
+  /** The trial or the licence has ended: projects open to be looked at and
+   *  nothing in one can be changed. Every change is refused in one place,
+   *  `viewOnlyGuard`. */
+  viewOnly: boolean;
+  setViewOnly: (on: boolean) => Promise<void>;
+  /** Says why and returns true while the app is view only. */
+  refuseViewOnly: () => boolean;
   lastSavedAt: number | null;
   /** When a person last asked for a save. Autosave does not set it. */
   savedAck: number | null;
@@ -1745,19 +1755,22 @@ async function watchLock(get: () => Store, set: (patch: Partial<Store>) => void,
 }
 
 /** Writes the slot: the open document while it has unsaved work or, given
- *  one, a document that is about to become the open one. */
-function writeRecovery(get: () => Store, about?: ProjectDocument): void {
+ *  one, a document that is about to become the open one. Returns whether it
+ *  was written. */
+function writeRecovery(get: () => Store, about?: ProjectDocument): boolean {
   const { meta, doc, dirty, recovery } = get();
   // Unsaved work from before a crash is on offer and not yet answered:
   // the slot holds it, and is not written over until it is.
-  if (!meta || (!dirty && !about) || recovery) return;
+  if (!meta || (!dirty && !about) || recovery) return false;
   try {
     localStorage.setItem(
       recoveryKey(meta.id),
       JSON.stringify({ savedAt: Date.now(), document: about ?? doc }),
     );
+    return true;
   } catch {
     /* storage full or blocked — the debounced real save still runs */
+    return false;
   }
 }
 
@@ -1773,6 +1786,7 @@ function writeRecovery(get: () => Store, about?: ProjectDocument): void {
  * driving the page: a later save clears it as it clears any other.
  */
 function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void, rearranged: (state: Store) => ProjectDocument): void {
+  if (get().refuseViewOnly()) return;
   const doc = rearranged(get());
   writeRecovery(get, doc);
   set({ doc, dirty: true });
@@ -2045,7 +2059,59 @@ function replaceNodesAsOneStep(changed: TopoNode[], label: string, burst?: strin
   }));
 }
 
-export const useStore = create<Store>((set, get) => ({
+/** What of a page's settings is only how it is looked at. */
+const LOOKS: ReadonlySet<string> = new Set([
+  'colourBy', 'legendHidden', 'gridEnabled', 'gridStyle', 'inkHidden', 'hideManagement', 'foldParallel', 'showMargins', 'rulers', 'minimapHealth',
+]);
+
+/**
+ * Refuses every change to a project while the app is view only.
+ *
+ * Every change marks the project unsaved in the same step, and what only
+ * looks (selecting, another page, zooming, measuring) never does, so that
+ * mark is what is refused, wherever the change came from. What an action
+ * says it did, right after its change was refused, is not shown over the
+ * reason.
+ */
+function viewOnlyGuard(creator: StateCreator<Store>): StateCreator<Store> {
+  return (_set, get, api) => {
+    const raw = api.setState;
+    let refusing = false;
+    const guarded = (partial: Store | Partial<Store> | ((s: Store) => Store | Partial<Store>)): void => {
+      const state = get() as Store | undefined;
+      if (!state?.viewOnly) {
+        raw(partial);
+        return;
+      }
+      const next = typeof partial === 'function' ? partial(state) : partial;
+      // A save under way when the app became view only says what it left
+      // unsaved, which is saved next.
+      const saved = next.lastSavedAt !== undefined && next.doc === undefined;
+      if (next.dirty === true && !saved) {
+        // An older document brought up to date as it opens: shown, not saved.
+        if (next.meta && next.meta.id !== state.meta?.id) {
+          raw({ ...next, dirty: false });
+          return;
+        }
+        refusing = true;
+        setTimeout(() => { refusing = false; }, 0);
+        raw({ statusMessage: t('licence.viewOnly.refused') });
+        return;
+      }
+      if (refusing && 'statusMessage' in next) {
+        const rest = { ...next };
+        delete rest.statusMessage;
+        raw(rest);
+        return;
+      }
+      raw(next);
+    };
+    api.setState = guarded as typeof raw;
+    return creator(guarded as typeof raw, get, api);
+  };
+}
+
+export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   projects: [],
   folderTree: EMPTY_TREE,
   projectFolderId: null,
@@ -2143,6 +2209,7 @@ export const useStore = create<Store>((set, get) => ({
       }
     })(),
     minimap: viewPref('minimap'),
+    askAiButton: viewPref('askAiButton'),
     foldFans: viewPref('foldFans'),
     wheel: (() => {
       try {
@@ -2177,6 +2244,7 @@ export const useStore = create<Store>((set, get) => ({
     updateCheckOnStart: false,
   },
   update: UPDATE_IDLE,
+  viewOnly: false,
   edition: 'direct',
   welcomeOpen: false,
   tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
@@ -2244,6 +2312,7 @@ export const useStore = create<Store>((set, get) => ({
   saveConflict: null,
 
   async createProject(partial, doc, opts) {
+    if (get().refuseViewOnly()) throw new Error(t('licence.viewOnly.refused'));
     const now = Date.now();
     const meta: ProjectMeta = {
       id: uid(),
@@ -2281,6 +2350,9 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async openProject(id) {
+    // Known before the project is read: what opening one may write depends on it.
+    const licence = await ipc.licenceStatus().catch(() => null);
+    if (licence && typeof licence.readOnly === 'boolean') await get().setViewOnly(licence.readOnly);
     await get().closeProject();
     const local = await ipc.loadProject(id);
     if (!local) {
@@ -2302,7 +2374,9 @@ export const useStore = create<Store>((set, get) => ({
     // This computer's copy chosen over a different one in the folder: the
     // folder is written once the project is open.
     let writeFolder = false;
-    if (get().settings.projectFolder) {
+    // View only, this machine's copy is shown as it is: taking the
+    // folder's would write it here.
+    if (get().settings.projectFolder && !get().viewOnly) {
       const status = await ipc.keptProjectStatus(id).catch(() => null);
       const choice = copyToOpen(local.meta.updatedAt, status, when);
       let notice = choice.notice;
@@ -2375,7 +2449,7 @@ export const useStore = create<Store>((set, get) => ({
       selectedEdgeId: null,
     });
     // The lock, once the project counts as open on this machine.
-    if (get().settings.projectFolder) await watchLock(get, set, id);
+    if (get().settings.projectFolder && !get().viewOnly) await watchLock(get, set, id);
     // The undo history of the save being opened, if it is still that
     // save. A document that had to be migrated is not the one its history was
     // taken from, so it starts fresh.
@@ -2439,6 +2513,8 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   restoreRecovery() {
+    // Refused before the slot is touched: it is the only copy.
+    if (get().refuseViewOnly()) return;
     const { meta } = get();
     if (!meta) return;
     const slot = readRecovery(meta.id);
@@ -2486,8 +2562,12 @@ export const useStore = create<Store>((set, get) => ({
           return;
         }
       } catch (err) {
+        // View only, nothing can be put right here to save it: the work is
+        // kept aside, and offered when the project is next opened.
+        if (!get().viewOnly || !writeRecovery(get)) {
         set({ statusMessage: `Not closed: this project's changes could not be saved (${err instanceof Error ? err.message : String(err)}). Fix that, or export the project, then close it again.` });
         return;
+        }
       }
     }
     // This machine's lock on a kept project goes with the project.
@@ -2544,6 +2624,8 @@ export const useStore = create<Store>((set, get) => ({
     // it for a project kept in a company folder, and work goes on meanwhile:
     // everything below judges what happened during it against these.
     if (!get().meta) return;
+    // View only, all there can be to save is what was drawn before it was.
+    if (!get().dirty && get().refuseViewOnly()) return;
     // A save refused because another window saved this project is not
     // tried again by itself: it is answered on the banner, or by a save
     // asked for by hand.
@@ -2552,7 +2634,7 @@ export const useStore = create<Store>((set, get) => ({
     // with what there is now; behind another, with what there is when its
     // turn comes.
     while (writing) await writing;
-    const { meta, doc, past, future } = get();
+    const { meta, doc, past, future, viewOnly } = get();
     if (!meta) return;
     const updated = { ...meta, updatedAt: Date.now() };
     let theirs: number | null;
@@ -2585,7 +2667,7 @@ export const useStore = create<Store>((set, get) => ({
      *  file one project's drawing under another's name at the next save. */
     const stillOpen = () => get().meta?.id === meta.id;
     /** Nothing was drawn or typed while the write was away. */
-    const untouched = () => get().doc === doc && get().meta === meta;
+    const untouched = () => viewOnly || (get().doc === doc && get().meta === meta);
     // The save is real, so the crash slot for it is stale; unless work went
     // on during the save, when the slot may hold exactly that work, or the
     // slot is unsaved work from before a crash still on offer: a save made
@@ -2735,6 +2817,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   async duplicateProject(id) {
+    if (get().refuseViewOnly()) return;
     const pkg = await ipc.loadProject(id);
     if (!pkg) return;
     const now = Date.now();
@@ -3043,7 +3126,7 @@ export const useStore = create<Store>((set, get) => ({
     // login not held here is not a login that was deleted: tidied out, the
     // next save to the folder took every device's login from the engineer
     // whose it was. They stay, and are said to be elsewhere.
-    if (get().settings.projectFolder) return 0;
+    if (get().settings.projectFolder || get().viewOnly) return 0;
     const stale = staleCredentials(doc, inVault);
     if (stale.length === 0) return 0;
     const cleaned = withoutStaleCredentials(doc, inVault);
@@ -4390,7 +4473,7 @@ export const useStore = create<Store>((set, get) => ({
     // tour is not one of its steps.
     const ids = new Set(guideSteps(guide?.kind).map((step) => step.id));
     const fresh = steps.filter((id) => guide && ids.has(id) && !guide.done.includes(id));
-    if (!guide || fresh.length === 0) return;
+    if (!guide || fresh.length === 0 || get().viewOnly) return;
     set((s) => ({ doc: { ...s.doc, guide: { ...guide, done: [...guide.done, ...fresh] } }, dirty: true }));
   },
 
@@ -4956,8 +5039,9 @@ export const useStore = create<Store>((set, get) => ({
           layers: layers.map((l) => (l.id === id ? { ...l, ...patch } : l)),
         },
       }),
-      // Which views are on is part of how the diagram was left.
-      dirty: true,
+      // Which views are on is part of how the diagram was left; view only,
+      // it can still be changed to look, and is not saved.
+      ...(s.viewOnly && Object.keys(patch).every((k) => k === 'visible') ? {} : { dirty: true }),
     }));
   },
 
@@ -5505,6 +5589,7 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   commit() {
+    if (get().viewOnly) return;
     set((s) => {
       const entry = snapshot(s.doc);
       const top = s.past[s.past.length - 1];
@@ -5577,7 +5662,7 @@ export const useStore = create<Store>((set, get) => ({
 
   async startValidation() {
     const { meta, doc } = get();
-    if (!meta) return;
+    if (!meta || get().refuseViewOnly()) return;
     set({ session: { ...get().session, state: 'starting' }, statusMessage: null });
     try {
       // With the maintenance of what each checks: the engine knows nothing
@@ -5863,6 +5948,7 @@ export const useStore = create<Store>((set, get) => ({
 
   setSettings(patch) {
     if (patch.minimap !== undefined) rememberView('minimap', patch.minimap);
+    if (patch.askAiButton !== undefined) rememberView('askAiButton', patch.askAiButton);
     if (patch.foldFans !== undefined) rememberView('foldFans', patch.foldFans);
     // A machine preference, kept like the others.
     if (patch.highContrast !== undefined) rememberView('highContrast', patch.highContrast);
@@ -6162,9 +6248,11 @@ export const useStore = create<Store>((set, get) => ({
   },
 
   setCanvas(patch) {
+    // View only, how the page is looked at still changes; it is not saved.
+    const looking = get().viewOnly && Object.keys(patch).every((k) => LOOKS.has(k));
     set((s) => ({
       doc: withPage(s.doc, { canvas: { ...activePage(s.doc).canvas, ...patch } }),
-      dirty: true,
+      ...(looking ? {} : { dirty: true }),
     }));
   },
 
@@ -6186,7 +6274,32 @@ export const useStore = create<Store>((set, get) => ({
   setStatusMessage(msg) {
     set({ statusMessage: msg });
   },
-}));
+
+  async setViewOnly(on) {
+    if (get().viewOnly === on) return;
+    set({ viewOnly: on });
+    if (!on) {
+      // A project kept in the shared folder was opened without reading the
+      // folder or taking its lock. It is opened again as any other is,
+      // before anything can be saved over a colleague's copy.
+      const open = get().meta;
+      if (open && get().settings.projectFolder && keptSeenAt === null) await get().openProject(open.id);
+      return;
+    }
+    if (get().session.state !== 'stopped') await get().stopValidation().catch(() => undefined);
+    // What was drawn before the licence ended is saved, once. Where that
+    // fails it is kept aside and offered again when the project is opened.
+    if (get().meta && get().dirty) await get().saveProject({ auto: true }).catch(() => writeRecovery(get));
+  },
+
+  refuseViewOnly() {
+    if (!get().viewOnly) return false;
+    set({ statusMessage: t('licence.viewOnly.refused') });
+    return true;
+  },
+})));
+
+setExportGuard(() => (useStore.getState().refuseViewOnly() ? t('licence.viewOnly.refused') : null));
 
 function linkName(state: Store, edgeId: string): string {
   const edge = allEdges(state.doc).find((e) => e.id === edgeId);

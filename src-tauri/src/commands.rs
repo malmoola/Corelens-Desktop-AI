@@ -325,6 +325,7 @@ pub fn pick_export_folder(
     state: State<'_, AppState>,
     folder: Option<String>,
 ) -> CmdResult<Option<ExportTarget>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     use tauri_plugin_dialog::DialogExt;
     let path = match folder.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
         Some(dir) => std::path::PathBuf::from(dir),
@@ -368,6 +369,7 @@ pub fn save_project(
     known_updated_at: Option<i64>,
     workspace_id: Option<String>,
 ) -> CmdResult<Option<i64>> {
+    crate::licence::permit(&state, crate::licence::Action::Save)?;
     let conn = state.db.lock().map_err(db_err)?;
     let workspace = workspace_id
         .as_deref()
@@ -619,6 +621,7 @@ pub async fn test_probe_now(
     state: State<'_, AppState>,
     config: ProbeConfig,
 ) -> CmdResult<ProbeResult> {
+    crate::licence::permit(&state, crate::licence::Action::Check)?;
     state.limiter.allow(crate::ratelimit::Job::ProbeTest)?;
     Ok(run_once(&config).await)
 }
@@ -640,6 +643,7 @@ pub async fn traceroute_now(
     state: State<'_, AppState>,
     target: String,
 ) -> CmdResult<TracerouteResult> {
+    crate::licence::permit(&state, crate::licence::Action::Check)?;
     state.limiter.allow(crate::ratelimit::Job::Traceroute)?;
     run_traceroute(&target, 30_000).await
 }
@@ -743,6 +747,7 @@ pub async fn start_validation(
     operator: String,
     probes: Vec<ProbeConfig>,
 ) -> CmdResult<SessionInfo> {
+    crate::licence::permit(&state, crate::licence::Action::Check)?;
     not_another_project(&state, &project_id)?;
     state.limiter.allow(crate::ratelimit::Job::Validation)?;
     // Switching projects always stops the prior session first.
@@ -779,6 +784,7 @@ pub async fn update_validation(
     state: State<'_, AppState>,
     probes: Vec<ProbeConfig>,
 ) -> CmdResult<SessionInfo> {
+    crate::licence::permit(&state, crate::licence::Action::Check)?;
     let sid = state.session_id.lock().map_err(db_err)?.clone();
     let pid = state.project_id.lock().map_err(db_err)?.clone();
     let (Some(sid), Some(pid)) = (sid, pid) else {
@@ -1053,20 +1059,26 @@ pub fn list_icon_library(
 /// one function, the same one the screen and the SVG export use — and this
 /// turns it into a vector PDF the operator can attach to a change record.
 #[tauri::command(async)]
-pub fn diagram_pdf(svg: String) -> CmdResult<Vec<u8>> {
+pub fn diagram_pdf(state: State<'_, AppState>, svg: String) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     crate::pdf::svg_to_pdf(&svg)
 }
 
 /// Every page asked for, as one PDF.
 #[tauri::command(async)]
-pub fn diagram_pdf_pages(svgs: Vec<String>) -> CmdResult<Vec<u8>> {
+pub fn diagram_pdf_pages(state: State<'_, AppState>, svgs: Vec<String>) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     crate::pdf::svgs_to_pdf(&svgs)
 }
 
 /// The diagram as a Visio drawing. Shapes and connectors, not a
 /// picture: a colleague without Corelens can open it and move things.
 #[tauri::command(async)]
-pub fn diagram_vsdx(drawing: crate::visio::VisioDrawing) -> CmdResult<Vec<u8>> {
+pub fn diagram_vsdx(
+    state: State<'_, AppState>,
+    drawing: crate::visio::VisioDrawing,
+) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     crate::visio::to_vsdx(&drawing)
 }
 
@@ -1176,6 +1188,7 @@ pub fn save_export(
     token: String,
     contents_b64: String,
 ) -> CmdResult<()> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let path = state.export_targets.take(&token)?;
     write_export(&path, &contents_b64)
 }
@@ -1282,6 +1295,7 @@ pub fn save_project_folder(
     json: String,
     yaml: String,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     // The folder is the one a dialog returned, spent by this write.
     let folder = state.export_targets.take(&token)?;
     write_project_folder(&folder.to_string_lossy(), &name, &json, &yaml)
@@ -1364,6 +1378,7 @@ pub fn save_projects(
     token: String,
     projects: Vec<BulkProject>,
 ) -> CmdResult<Vec<String>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let folder = state.export_targets.take(&token)?;
     write_projects(&folder, &projects)
 }
@@ -1947,6 +1962,7 @@ pub async fn start_sweep(
     subnets: Vec<String>,
     options: SweepOptions,
 ) -> CmdResult<u32> {
+    crate::licence::permit(&state, crate::licence::Action::Sweep)?;
     let epoch = crate::commands::project_epoch();
     state.limiter.allow(crate::ratelimit::Job::Sweep)?;
     // Parsed here, before anything is spawned, so a typo comes back as an

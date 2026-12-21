@@ -331,6 +331,7 @@ export const CanvasFlow = memo(function CanvasFlow({
   // member's own route, so folding and opening move no end.
   const foldOn = pg.canvas.foldParallel === true;
   const openFolds = useFoldView((s) => s.open);
+  const viewOnly = useStore((s) => s.viewOnly);
   const diagnosis = useStore((s) => (foldOn ? s.diagnosis : null));
   const allFolds = useMemo(() => {
     if (!foldOn) return NO_FOLDS;
@@ -896,6 +897,7 @@ export const CanvasFlow = memo(function CanvasFlow({
          five pixels on top of our one-pixel nudge, so a single press walked
          a device six. Ours is the only keyboard movement. */
       disableKeyboardA11y
+      nodesDraggable={!viewOnly}
       panOnDrag={PAN_BUTTONS}
       selectionOnDrag={!panning}
       selectionMode={SelectionMode.Partial}

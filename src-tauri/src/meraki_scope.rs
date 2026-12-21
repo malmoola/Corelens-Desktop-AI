@@ -1139,6 +1139,7 @@ pub async fn meraki_scope_networks(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<Vec<Network>, String> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     crate::commands::not_another_project(&state, &project_id)?;
     let scope = current(&state, &project_id)?;
     if scope.is_empty() {

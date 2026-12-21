@@ -826,6 +826,7 @@ pub fn change_record_export(
     id: String,
     format: String,
 ) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let format = Format::parse(&format)?;
     let project = open_project(&state).ok_or("Open the project whose change you want first.")?;
     // The change is looked up first, so a wrong id leaves no checkpoint.

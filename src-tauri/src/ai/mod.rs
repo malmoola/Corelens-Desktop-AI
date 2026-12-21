@@ -1481,6 +1481,7 @@ pub fn ai_chat_history(
 /// the licence, as every export is.
 #[tauri::command(async)]
 pub fn ai_chat_export(state: State<'_, AppState>, answer: Option<String>) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let project =
         open_project(&state).ok_or("Open the project whose conversation you want first.")?;
     let secrets = crate::mcp::vault_secrets(&state);

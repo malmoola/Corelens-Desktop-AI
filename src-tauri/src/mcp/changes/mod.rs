@@ -880,6 +880,7 @@ pub fn change_export(
     format: String,
     id: Option<String>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let project = open_project(&state).ok_or("Open the project whose changes you want first.")?;
     super::ledger_sign::checkpoint_logged(&state, &ledger::project_chain(&project), "export");
     let secrets = super::vault_secrets(&state);

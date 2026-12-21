@@ -885,7 +885,7 @@ export function StatusPanel() {
             <div className="cv-select-bar" role="toolbar" aria-label={t('select.bar')}>
               <span>{t('select.count', { count: pickedEvents.size })}</span>
               <button type="button" className="cv-btn cv-btn-small"
-                onClick={() => void dockOwnerWindow().navigator.clipboard.writeText(eventsToCsv(events.filter((e) => pickedEvents.has(e.id))))}>
+                onClick={() => { if (!useStore.getState().refuseViewOnly()) void dockOwnerWindow().navigator.clipboard.writeText(eventsToCsv(events.filter((e) => pickedEvents.has(e.id)))); }}>
                 {t('select.copyCsv')}
               </button>
               <button type="button" className="cv-btn cv-btn-small"
@@ -921,7 +921,7 @@ export function StatusPanel() {
                   key={e.id}
                   data-picked={pickedEvents.has(e.id) ? 'yes' : undefined}
                   onDoubleClick={() =>
-                    void dockOwnerWindow().navigator.clipboard.writeText(
+                    !useStore.getState().refuseViewOnly() && void dockOwnerWindow().navigator.clipboard.writeText(
                       `${formatTime(e.timestampMs, timeFormat)} ${e.objectType} ${e.objectName} ${
                         e.previousStatus
                       } → ${e.currentStatus} ${e.target ?? ''} ${e.message}`,

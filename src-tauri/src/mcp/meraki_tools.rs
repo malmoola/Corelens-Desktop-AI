@@ -1019,6 +1019,11 @@ pub fn meraki_live_decide(
     approve: bool,
     note: Option<String>,
 ) -> Result<(), String> {
+    // Asked for before the licence ended, approved after: refused; a denial
+    // is always taken.
+    if approve {
+        crate::licence::permit(&state, crate::licence::Action::AiTool)?;
+    }
     hub.meraki_live.decide(
         crate::commands::open_project(&state).as_deref(),
         &id,

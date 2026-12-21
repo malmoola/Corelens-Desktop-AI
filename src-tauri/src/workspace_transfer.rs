@@ -275,6 +275,7 @@ pub fn place_imported_project(
     from_local_only: Option<bool>,
     from_assistants: Option<bool>,
 ) -> Result<Placed, String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let target = Target::from_args(workspace_id, new_name)?;
     let from = match (from_local_only, from_assistants) {
         (None, None) => None,

@@ -2007,6 +2007,10 @@ remembered on this machine, and the same setting offers 85 % to 140 % as
 buttons. **Ctrl+=** and **Ctrl+−** without Shift still zoom only the
 diagram.
 
+**The Ask AI button.** Clear **Show the floating Ask AI button** under
+**Settings ▸ Display** to take the button off the project window. The chat
+still opens from *Ask AI* on a device, a link or a finding.
+
 **High contrast.** Tick **High contrast** under **Settings ▸ Display**, or
 type *high contrast* into the command palette (**Ctrl+K**, then `>`), for
 black and white with strong status colours and a bold yellow focus ring. It
@@ -3125,13 +3129,20 @@ checks its licence on this computer, with no network call.
   hour, so a licence file copied from another computer stops working at
   the next check.
 - **Read-only.** When the trial or the licence ends, Corelens becomes
-  read-only, and says so. What keeps working: opening projects, drawing and
-  viewing them, exports and reports, saved credentials, settings, and
-  loading a licence. Nothing is hidden or deleted. What waits for a
-  licence: new collection runs, crawls and backups, the assistant's chat
-  and its tools that reach a device or propose a change, diagnoses that
-  contact devices, approving an investigation, starting a live session, and
-  proposing, approving or applying changes to devices.
+  read-only, and a banner over the project says so. What keeps working:
+  opening projects and looking at them (colouring, the legend, the grid and
+  the views can still be switched, and are not saved), settings, the
+  diagnostic bundle for support, undoing a change already made to a device, and loading a licence.
+  Nothing is hidden or deleted. What waits for a licence: adding, editing,
+  moving and saving anything in a project, new projects and imports, checks
+  and sweeps, connecting to devices, every export, report and print, new
+  collection runs, crawls and backups, the assistant's chat and its tools
+  that reach a device or propose a change, diagnoses that contact devices,
+  approving an investigation, starting a live session, and proposing,
+  approving or applying changes to devices. If it ends while you are
+  working, what you have drawn is saved first, then running checks, sweeps
+  and terminal sessions are ended. Loading a licence brings everything back
+  at once.
 - **The clock.** If this computer's clock is more than a day behind a time
   Corelens has already seen, the later time is used, and the page says so.
 

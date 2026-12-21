@@ -44,13 +44,27 @@ the computer it runs on.
 4. WHEN THE TRIAL OR THE LICENCE ENDS
 
 When the trial ends, or the licence passes its expiry date, Corelens becomes
-read-only. It stops starting new collection runs, crawls and backups, the AI
-assistant, diagnoses that contact devices, approving an investigation,
-starting a live session, and proposing, approving or applying changes to
-devices. It never hides or deletes your data: opening
-projects, viewing them, exporting them, the saved credentials and the
-settings keep working. Loading a valid licence file ends the read-only
-state.
+read-only: you can open your projects and look at them, and nothing else.
+
+  (a) What stops, until a valid licence file is loaded: adding to, editing
+      and saving projects, and making or importing them; checks and network
+      sweeps; connecting to devices by terminal or console, or in any other
+      way; exports, reports and printing; new collection runs, crawls
+      and backups; the AI assistant; diagnoses that contact devices;
+      approving an investigation; starting a live session; and proposing,
+      approving or applying changes to devices. Checks, sweeps and terminal
+      sessions that are running at that moment are ended. Work not yet
+      saved is saved first where that is possible.
+
+  (b) What keeps working: opening and viewing projects, the settings, the
+      diagnostic bundle for support, undoing a change that Corelens already
+      made to a device, and loading a licence file.
+
+  (c) Corelens never hides or deletes your data. Export what you need
+      elsewhere before the trial or the licence ends: afterwards, exporting
+      needs a valid licence file.
+
+Loading a valid licence file ends the read-only state at once.
 
 
 5. WHAT YOU MAY NOT DO
@@ -175,7 +189,7 @@ licence in the twelve months before the claim arose.
 11. ENDING THIS AGREEMENT
 
 Your licence ends automatically if you break this agreement. When it ends,
-you must stop using Corelens, except to open and export your own data.
+you must stop using Corelens, except to open and view your own data.
 
 
 12. THE MAC APP STORE EDITION

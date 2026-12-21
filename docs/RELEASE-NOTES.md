@@ -2,6 +2,31 @@
 
 Newest first.
 
+## 2.30.9 — 2026-12-21
+
+View only after the trial or the licence ends, and a switch for the Ask AI
+button.
+
+**Added**
+- **The floating Ask AI button can be hidden**, under Settings, Display. The
+  chat still opens with Ctrl+Shift+A and from Ask AI on a device, a link or a
+  finding.
+
+**Changed**
+- **When the trial or the licence ends, projects can be opened and looked at,
+  and nothing else.** Editing, saving, checks, sweeps, terminals and other
+  device logins, exports, reports and printing now wait for a licence, as
+  collection, the assistant and device changes already did. A banner over the
+  project says so. Work not yet saved is saved first, then running checks,
+  sweeps and terminal sessions are ended. Nothing is hidden or deleted, and
+  loading a licence brings everything back at once.
+- **Undoing a change already made to a device still works** without a licence.
+- **Sections 4 and 11 of the licence agreement** say the same.
+
+**Fixed**
+- A licence file that cannot be read for a moment while Corelens runs is read
+  again before anything is stopped.
+
 ## 2.30.8 — 2026-12-19
 
 Project names easier to read.

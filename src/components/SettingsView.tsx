@@ -213,6 +213,12 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
           {t('settings.highContrast')}
         </label>
         <p className="cv-help cv-settings-under">{t('settings.highContrastHint')}</p>
+        <label className="cv-check cv-switch" title={t('settings.askAiButtonHint')}>
+          <input type="checkbox" data-field="ask-ai-button" checked={settings.askAiButton} onChange={(e) => useStore.getState().setSettings({ askAiButton: e.target.checked })} />
+          <span className="cv-switch-track" aria-hidden="true" />
+          {t('settings.askAiButton')}
+        </label>
+        <p className="cv-help cv-settings-under">{t('settings.askAiButtonHint')}</p>
         <label className="cv-field cv-field-narrow" title={`Times shown in ${isLocalFormat(settings.timeFormat) ? zoneLabel() : 'Zulu (UTC)'}`}>
           <span>{t('settings.times')}</span>
           <select className="cv-input" value={settings.timeFormat} onChange={(e) => useStore.getState().setSettings({ timeFormat: e.target.value as TimeFormat })}>

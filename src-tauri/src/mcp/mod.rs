@@ -1808,6 +1808,7 @@ pub fn mcp_change_record(state: State<'_, AppState>) -> CmdResult<String> {
 /// changes that belong to none, as the activity list shows them.
 #[tauri::command(async)]
 pub fn mcp_activity_export(state: State<'_, AppState>, format: String) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     activity_export(&state, &format)
 }
 
@@ -1918,6 +1919,7 @@ pub fn audit_export(
     project_id: Option<String>,
     scope: Option<String>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let chains = match (scope.as_deref(), project_id) {
         (Some("app"), _) => vec![ledger::APP_CHAIN.to_string()],
         (Some(other), _) if other != "project" => return Err(format!("The ledger exports a project or the application here, not {other:?}; a workspace has its own export.")),
@@ -1975,6 +1977,7 @@ pub fn audit_records_csv(
     from_ms: Option<i64>,
     to_ms: Option<i64>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let scope = ledger_view::Scope::named(
         &scope,
         id,
@@ -2002,6 +2005,7 @@ pub fn audit_export_workspace(
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     ledger_bundle::export_signed(&state, &workspace_id, now_ms())
 }
 

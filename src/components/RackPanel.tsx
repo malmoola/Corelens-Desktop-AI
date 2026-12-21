@@ -531,7 +531,7 @@ export function RackPanel() {
         <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.exportDxfHint')} onClick={() => void exportDxf()}>
           {t('rackPanel.exportDxf', { face })}
         </button>
-        <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.printHint')} onClick={() => void Promise.resolve(window.print() as unknown).catch((e: unknown) => say(e instanceof Error ? e.message : String(e), ''))}>
+        <button type="button" className="cv-btn cv-btn-small" disabled={racks.length === 0} title={t('rackPanel.printHint')} onClick={() => { if (!useStore.getState().refuseViewOnly()) void Promise.resolve(window.print() as unknown).catch((e: unknown) => say(e instanceof Error ? e.message : String(e), '')); }}>
           {t('rackPanel.print')}
         </button>
         {/* The zoom. */}

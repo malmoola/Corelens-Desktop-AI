@@ -27,6 +27,13 @@ export function joinPath(folder: string, filename: string): string {
  *
  * Returns the path written, or null if the user cancelled.
  */
+let refused: () => string | null = () => null;
+
+/** Sets what is asked before any export: the reason it is refused, or null. */
+export function setExportGuard(guard: () => string | null): void {
+  refused = guard;
+}
+
 export async function saveExport(
   filename: string,
   content: string | Uint8Array,
@@ -35,6 +42,9 @@ export async function saveExport(
    *  Backups never use this folder, and this never touches theirs. */
   folder?: string | null,
 ): Promise<string | null> {
+  // Asked before the save dialog, not after a place has been chosen.
+  const why = refused();
+  if (why) throw new Error(why);
   if (!isDesktop) {
     const blob = new Blob([content as BlobPart], { type: mime });
     const url = URL.createObjectURL(blob);

@@ -498,6 +498,7 @@ pub fn export_vault(
     state: State<'_, AppState>,
     ids: Option<Vec<String>>,
 ) -> CmdResult<serde_json::Value> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     export_package(
         &state,
         crate::commands::open_project(&state),
@@ -775,6 +776,7 @@ pub fn export_workspace_vault(
     passphrase: String,
     token: String,
 ) -> CmdResult<usize> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let vault_passphrase = zeroize::Zeroizing::new(vault_passphrase);
     let passphrase = zeroize::Zeroizing::new(passphrase);
     export_workspace_to(
@@ -1332,6 +1334,7 @@ pub fn export_credential_use(
     format: String,
     workspace: Option<bool>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     export_use(
         &state,
         crate::commands::open_project(&state),
@@ -3715,23 +3718,22 @@ mod tests {
         assert!(!code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"));
     }
 
-    /// Exporting and importing a workspace's logins read and write what is
-    /// kept on this computer and reach no device: neither asks the licence.
+    /// Exporting a workspace's logins asks the licence before the
+    /// passphrase is checked, like every export; bringing them in reaches no
+    /// device and does not ask.
     #[test]
-    fn a_workspaces_logins_move_while_the_app_is_read_only() {
+    fn a_workspaces_logins_come_in_while_read_only_and_do_not_go_out() {
         let source = crate::source_scan::text(include_str!("vault_commands.rs"));
         let code = source.split("#[cfg(test)]").next().unwrap();
-        for f in [
-            "fn export_workspace_vault(",
-            "fn export_workspace(",
-            "fn import_workspace_vault(",
-            "fn import_workspace(",
-        ] {
+        let body = |f: &str| {
             let at = code.find(f).unwrap_or_else(|| panic!("{f} is missing"));
-            assert!(
-                !code[at..at + code[at..].find("\n}\n").unwrap()].contains("licence"),
-                "{f} asks the licence"
-            );
+            &code[at..at + code[at..].find("\n}\n").unwrap()]
+        };
+        let out = body("fn export_workspace_vault(");
+        let gate = out.find("licence::permit(").expect("the export is gated");
+        assert!(gate < out.find("export_workspace_to(").unwrap());
+        for f in ["fn import_workspace_vault(", "fn import_workspace("] {
+            assert!(!body(f).contains("licence"), "{f} asks the licence");
         }
     }
 }

@@ -396,6 +396,7 @@ pub fn save_baseline(
     baseline: BaselineInput,
     project_id: String,
 ) -> CmdResult<Baseline> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     crate::commands::not_another_project(&state, &project_id)?;
     if project_id.trim().is_empty() {
         return Err("No project is open to keep a golden configuration in.".into());
@@ -412,6 +413,7 @@ pub fn delete_baseline(
     id: String,
     project_id: String,
 ) -> CmdResult<()> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     crate::commands::not_another_project(&state, &project_id)?;
     let conn = state.db.lock().map_err(db_err)?;
     conn.execute(

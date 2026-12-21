@@ -45,7 +45,7 @@ const browser = await chromium.launch();
 
 /** A fresh page whose backend reports `view`; Load licence… answers with
  *  `loads` (a view, or a string or a reason it is refused with). */
-const open = async (view, loads = null, width = 1500) => {
+const open = async (view, loads = null, width = 1500, p = project) => {
   const page = await browser.newPage({ viewport: { width, height: 900 } });
   await page.addInitScript(({ p, view, loads }) => {
     window.__calls = [];
@@ -71,7 +71,7 @@ const open = async (view, loads = null, width = 1500) => {
         return Promise.resolve([]);
       },
     };
-  }, { p: project, view, loads });
+  }, { p, view, loads });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await settle(page);
@@ -117,7 +117,7 @@ const openSettings = async (page) => {
   check("in the chrome's colour for down", colour === "rgb(255, 98, 89)", colour);
   await openSettings(page);
   const state = page.locator('[data-field="licence-state"]');
-  check("Settings says why and what to do", (await state.textContent())?.includes("the 14-day trial ended on 2026-12-17. Load a licence file"), await state.textContent());
+  check("Settings says why and what to do", (await state.textContent())?.includes("the 14-day trial ended on 2026-12-17. Projects can be looked at; load a licence file"), await state.textContent());
   check("and why a licence file there is not used", (await page.locator('[data-field="licence-problem"]').textContent())?.includes("signature does not match"));
   await page.locator('[data-action="licence-load"]').click();
   await settle(page);
@@ -268,7 +268,7 @@ const openSettings = async (page) => {
   check("an expired licence is read-only on the start screen", (await notice.textContent())?.trim() === "Read-only: licence needed" && (await notice.getAttribute("data-tone")) === "readOnly");
   await openSettings(page);
   const state = page.locator('[data-field="licence-state"]');
-  check("Settings says whose licence expired, when, and what to do", (await state.textContent())?.trim() === "Read-only: the licence for Example Co expired on 2026-11-30. Load a new licence file to collect, crawl, use the assistant or change devices again.", await state.textContent());
+  check("Settings says whose licence expired, when, and what to do", (await state.textContent())?.trim() === "Read-only: the licence for Example Co expired on 2026-11-30. Projects can be looked at; load a new licence file to work in them again.", await state.textContent());
   check("with the expired licence's details", (await page.locator('[data-field="licence-details"]').textContent())?.includes("LIC-EXAMPLE-3"));
   check("and Load licence… still offered", await page.locator('[data-action="licence-load"]').isEnabled());
   await page.close();
@@ -282,7 +282,7 @@ for (const name of ["trial", "over", "expiring", "licensed", "expired"]) {
   const text = (await means.count()) ? await means.innerText() : "";
   check(`${name}: Settings → Licence says what read-only means`,
     /What read-only means/.test(text) && /Keeps working: opening projects/.test(text) && /Nothing is hidden or deleted\./.test(text)
-      && /Waits for a licence: new collection runs, crawls and backups/.test(text) && /approving an investigation, starting a live session/.test(text) && /proposing, approving or applying changes to devices/.test(text), text.slice(0, 300));
+      && /Waits for a licence: adding, editing, moving and saving anything in a project/.test(text) && /connecting to devices, every export, report and print, new collection runs, crawls and backups/.test(text) && /approving an investigation, starting a live session/.test(text) && /proposing, approving or applying changes to devices/.test(text), text.slice(0, 300));
   await page.close();
 }
 
@@ -340,6 +340,94 @@ for (const [name, [said, state]] of Object.entries(ABOUT)) {
   check("and offers no Load licence…", await page.locator('[data-action="licence-load"]').count() === 0);
   check("nor a request code", await page.locator('[data-field="licence-request"]').count() === 0);
   check("nor what read-only means, which it never is", await page.locator('[data-field="licence-read-only-means"]').count() === 0);
+  await page.close();
+}
+
+// ------------------------------------------------------------ view only, inside a project
+{
+  const drawn = structuredClone(project);
+  drawn.document.nodes = [{ id: "n1", type: "device", position: { x: 200, y: 200 }, data: { label: "R1", deviceType: "router", addresses: [] } },
+    { id: "n2", type: "device", position: { x: 1400, y: 900 }, data: { label: "R2", deviceType: "router", addresses: [] } }];
+  const page = await open(VIEWS.over, VIEWS.licensed, 1500, drawn);
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  const banner = page.locator('[data-region="view-only-banner"]');
+  check("after the trial a banner over the project says view only", /View only/.test((await banner.textContent().catch(() => "")) ?? ""));
+  const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).length, cmd);
+  const said = () => page.evaluate(() => document.body.innerText.includes("so this waits for a licence"));
+  check("opening a project only to look says no more than the banner", !(await said()));
+  const node = page.locator(".react-flow__node").first();
+  const place = async () => { const b = await node.boundingBox(); return b && { x: Math.round(b.x), y: Math.round(b.y) }; };
+  const before = await place();
+  await page.mouse.move(before.x + 20, before.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(before.x + 160, before.y + 120, { steps: 6 });
+  await page.mouse.up();
+  await settle(page);
+  check("a device cannot be dragged", JSON.stringify(await place()) === JSON.stringify(before), JSON.stringify([before, await place()]));
+  // A drag that moves nothing draws a selection box instead: let go of it.
+  await page.mouse.click(before.x + 250, before.y + 20);
+  await settle(page);
+  await node.click();
+  await settle(page);
+  check("it can still be selected", await page.locator(".react-flow__node.selected, .cv-device.is-selected").count() > 0);
+  await page.keyboard.press("Delete");
+  await settle(page);
+  check("nor deleted", await page.locator(".react-flow__node").count() === 2);
+  check("and the reason is said", await said());
+  await page.locator(".cv-btn-start:not(.cv-btn-update)").click();
+  await settle(page);
+  check("checks do not start", await calls("start_validation") === 0);
+  await page.locator('[data-region="save"]').click();
+  await settle(page);
+  check("nothing is saved", await calls("save_project") === 0);
+  await page.locator(".cv-topbar details.cv-dropdown > summary", { hasText: "Export" }).click();
+  const section = page.locator(".cv-dropdown-section", { hasText: "Diagram" });
+  if ((await section.getAttribute("aria-expanded")) !== "true") await section.click();
+  await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
+  await settle(page);
+  check("the reason is said for an export too", await said());
+  check("nothing is exported, and no dialog asks where", await calls("pick_export_target") === 0 && await calls("save_export") === 0);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.locator('[data-action="view-only-licence"]').click();
+  await settle(page);
+  check("the banner's button opens Settings → Licence", await page.locator('[data-action="licence-load"]').isVisible());
+  await page.close();
+}
+{
+  // The licence ends while a project is open, and one is loaded again.
+  const page = await open(VIEWS.licensed);
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  const banner = page.locator('[data-region="view-only-banner"]');
+  check("licensed: no view-only banner", await banner.count() === 0);
+  const say = (v) => page.evaluate((x) => { for (const id of window.__listeners["corelens://licence"] ?? []) window["_" + id]?.({ event: "corelens://licence", id: 3, payload: x }); }, v);
+  await say(VIEWS.expired);
+  await settle(page);
+  check("a licence that ends while a project is open locks it at once", await banner.count() === 1);
+  await say(VIEWS.licensed);
+  await settle(page);
+  check("and a licence unlocks it at once", await banner.count() === 0);
+  await page.close();
+}
+
+// ------------------------------------------------------------ the floating Ask AI button's setting
+{
+  const page = await open(VIEWS.licensed);
+  await page.locator('[data-action="app-settings"]').click();
+  await settle(page);
+  await openSettingsSection(page, "display");
+  const box = page.locator('[data-field="ask-ai-button"]');
+  check("the Ask AI button is shown until switched off", await box.isChecked());
+  await box.evaluate((el) => el.click());
+  await page.locator('[data-action="app-settings"]').click();
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  check("switched off, the button is gone from the project", await page.locator('[data-action="ask-ai"]').count() === 0);
+  check("and the choice is kept on this computer", await page.evaluate(() => localStorage.getItem("corelens.view.askAiButton")) === "0");
+  await page.keyboard.press("Control+Shift+A");
+  await settle(page);
+  check("the chat still opens from the keyboard", await page.locator(".cv-ai-chat, [data-region='ai-chat']").count() > 0);
   await page.close();
 }
 
