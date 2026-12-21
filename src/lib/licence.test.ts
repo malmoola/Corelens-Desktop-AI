@@ -32,7 +32,7 @@ describe('the licence state in words', () => {
   it('says read-only, why, and what to do', () => {
     const over = { ...base, state: 'trialOver' as const, readOnly: true, daysLeft: null };
     expect(licenceNotice(over)).toEqual({ tone: 'readOnly', text: 'Read-only: licence needed', short: 'Read-only' });
-    expect(licenceSentence(over)).toBe('Read-only: the 14-day trial ended on 2026-12-17. Load a licence file to collect, crawl, use the assistant or change devices again.');
+    expect(licenceSentence(over)).toBe('Read-only: the 14-day trial ended on 2026-12-17. Projects can be looked at; load a licence file to work in them again.');
     const expired = { ...licensed, state: 'expired' as const, readOnly: true };
     expect(licenceSentence(expired)).toContain('the licence for Example Co expired on 2027-12-31');
   });
