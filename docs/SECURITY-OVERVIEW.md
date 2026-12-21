@@ -89,12 +89,15 @@ jumps.
 - A licence is issued for one computer's request code, a one-way hash of the
   identifier the system keeps for that computer. Corelens shows the code and
   never sends it anywhere; you do.
-- When the trial or the licence ends, Corelens is read-only: no new
-  collection, crawl or backup, no AI action, and no change, save or rollback
-  proposed or approved, except your own rollback of a change already applied,
-  which only puts a device back as it was. Opening, viewing and exporting
-  projects, the vault, the settings and loading a licence stay open, and
-  nothing is hidden or deleted.
+- When the trial or the licence ends, Corelens is read-only: no editing or
+  saving of projects, no check or sweep, no terminal or other login to a
+  device, no export, no new collection, crawl or backup, no AI action, and no
+  change, save or rollback proposed or approved, except your own rollback of a
+  change already applied, which only puts a device back as it was. Checks,
+  sweeps and terminal sessions under way are ended. Opening and viewing
+  projects, the settings, the diagnostic bundle and loading a licence stay
+  open, and nothing is hidden or deleted. The program behind the window
+  refuses each of these itself, not only the window's buttons.
 - Whether the copy is licensed is worked out from the file, the request code
   and the trial's markers, and held in memory; no setting or database row
   says so, so editing either unlocks nothing. An offline check cannot stop a

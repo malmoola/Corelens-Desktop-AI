@@ -42,6 +42,7 @@ export const Page = memo(function Page() {
   const canvasLayers = canvas.layers;
   const stored = canvas.sheetRect;
   const setCanvas = useStore((s) => s.setCanvas);
+  const viewOnly = useStore((s) => s.viewOnly);
   // Only the zoom, so a pan does not redraw the grid, and only in steps:
   // the pattern is drawn again when its gap changes or a line or dot would
   // look a different size, not on every tick of a zoom.
@@ -64,11 +65,11 @@ export const Page = memo(function Page() {
   // drag — and never written when nothing grew, so dragging inside the sheet
   // does not dirty the document.
   useEffect(() => {
-    if (!growPage) return;
+    if (!growPage || viewOnly) return;
     if (stored && sameRect(stored, rect)) return;
     const t = setTimeout(() => setCanvas({ sheetRect: rect }), 400);
     return () => clearTimeout(t);
-  }, [rect, stored, setCanvas, growPage]);
+  }, [rect, stored, setCanvas, growPage, viewOnly]);
 
   if (!pageEnabled) return null;
 

@@ -103,6 +103,7 @@ export function LicenceSettings() {
       const v = await ipc.licenceLoad();
       if (v) {
         setView(v);
+        void useStore.getState().setViewOnly(v.readOnly);
         setSaid({ ok: true, text: t('licence.loaded') });
       }
     } catch (e) {
@@ -160,6 +161,39 @@ export function LicenceSettings() {
   );
 }
 
+/** Settings → Licence, which is on the start screen: the project is closed first. */
+async function openLicence(): Promise<void> {
+  const s = useStore.getState();
+  if (s.meta) {
+    await s.closeProject();
+    if (useStore.getState().meta) return;
+  }
+  useStore.getState().setAppSettings('licence');
+}
+
+/** Keeps the store's `viewOnly` with the licence, for the life of the window. */
+export function useViewOnly(): void {
+  const [view] = useLicence();
+  const readOnly = view?.readOnly;
+  useEffect(() => {
+    if (typeof readOnly === 'boolean') void useStore.getState().setViewOnly(readOnly);
+  }, [readOnly]);
+}
+
+/** Over an open project while it can only be looked at. */
+export function ViewOnlyBanner() {
+  const viewOnly = useStore((s) => s.viewOnly);
+  if (!viewOnly) return null;
+  return (
+    <div className="cv-lan-banner" role="status" data-region="view-only-banner">
+      <span>{t('licence.viewOnly.banner')}</span>
+      <button type="button" className="cv-btn cv-btn-small" data-action="view-only-licence" onClick={() => void openLicence()}>
+        {t('licence.viewOnly.open')}
+      </button>
+    </div>
+  );
+}
+
 /**
  * The licence in one short line, for the top bar and the start screen: the
  * trial's days, an expiry close by, or read-only. Nothing while licensed.
@@ -170,17 +204,9 @@ export function LicenceNotice({ compact = false }: { compact?: boolean } = {}) {
   const [view] = useLicence();
   const notice = licenceNotice(view);
   if (!notice) return null;
-  const open = async () => {
-    const s = useStore.getState();
-    if (s.meta) {
-      await s.closeProject();
-      if (useStore.getState().meta) return;
-    }
-    useStore.getState().setAppSettings('licence');
-  };
   return (
     <button type="button" className={`cv-btn cv-licence-notice is-${notice.tone}`} data-action="licence-notice" data-tone={notice.tone}
-      title={t('licence.notice.title', { text: notice.text })} onClick={() => void open()}>
+      title={t('licence.notice.title', { text: notice.text })} onClick={() => void openLicence()}>
       {compact ? notice.short : notice.text}
     </button>
   );

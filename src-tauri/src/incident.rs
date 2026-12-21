@@ -1668,6 +1668,7 @@ pub fn incident_report(
     summary: Option<Summary>,
     read: Option<bool>,
 ) -> Result<Vec<u8>, String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let audience = Audience::parse(&audience)?;
     let project = crate::commands::open_project(&state)
         .ok_or("Open the project whose investigation you want first.")?;

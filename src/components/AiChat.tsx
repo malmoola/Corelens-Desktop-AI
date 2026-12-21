@@ -155,6 +155,7 @@ function remember(key: string, on: boolean) {
 export function AiChat() {
   const open = useStore((s) => s.aiChatOpen);
   const setOpen = useStore((s) => s.setAiChatOpen);
+  const buttonShown = useStore((s) => s.settings.askAiButton);
   const context = useStore((s) => s.aiChatContext);
   const projectId = useStore((s) => s.meta?.id ?? null);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
@@ -420,6 +421,7 @@ export function AiChat() {
   };
 
   if (!projectId) return null;
+  if (!open && !buttonShown) return null;
   if (!open) return <AskAiButton onOpen={() => setOpen(true)} />;
   const off = settings !== null && !settings.chatEnabled;
   const model = settings ? `${settings.provider} · ${settings.models[settings.provider]}` : '';

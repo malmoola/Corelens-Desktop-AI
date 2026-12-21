@@ -155,6 +155,11 @@ const GATED: &[Action] = &[
     Action::Proposal,
     Action::Change,
     Action::LivePath,
+    Action::Edit,
+    Action::Check,
+    Action::Sweep,
+    Action::Connect,
+    Action::Export,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -1083,6 +1088,19 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("incident.rs", include_str!("../incident.rs")),
         ("migrate.rs", include_str!("../migrate.rs")),
         ("managers.rs", include_str!("../managers.rs")),
+        ("terminal.rs", include_str!("../terminal.rs")),
+        (
+            "mcp/meraki_tools.rs",
+            include_str!("../mcp/meraki_tools.rs"),
+        ),
+        ("library/mod.rs", include_str!("../library/mod.rs")),
+        ("connected.rs", include_str!("../connected.rs")),
+        ("baselines.rs", include_str!("../baselines.rs")),
+        ("session_shadow.rs", include_str!("../session_shadow.rs")),
+        (
+            "mcp/changes/api/mod.rs",
+            include_str!("../mcp/changes/api/mod.rs"),
+        ),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -1145,6 +1163,191 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ),
         // An assistant's draft is offered for the document.
         ("intent.rs", "fn draft(", "Action::AiTool"),
+        ("commands.rs", "pub fn save_project(", "Action::Save"),
+        (
+            "commands.rs",
+            "pub async fn test_probe_now(",
+            "Action::Check",
+        ),
+        (
+            "commands.rs",
+            "pub async fn traceroute_now(",
+            "Action::Check",
+        ),
+        (
+            "commands.rs",
+            "pub async fn start_validation(",
+            "Action::Check",
+        ),
+        ("commands.rs", "pub async fn start_sweep(", "Action::Sweep"),
+        (
+            "commands.rs",
+            "pub fn pick_export_folder(",
+            "Action::Export",
+        ),
+        ("commands.rs", "pub fn save_export(", "Action::Export"),
+        (
+            "commands.rs",
+            "pub fn save_project_folder(",
+            "Action::Export",
+        ),
+        ("commands.rs", "pub fn save_projects(", "Action::Export"),
+        (
+            "vault_commands.rs",
+            "pub fn export_vault(",
+            "Action::Export",
+        ),
+        (
+            "vault_commands.rs",
+            "pub fn export_workspace_vault(",
+            "Action::Export",
+        ),
+        ("shared.rs", "pub fn link_project_folder(", "Action::Edit"),
+        ("shared.rs", "pub fn adopt_shared_project(", "Action::Edit"),
+        ("shared.rs", "pub fn keep_project(", "Action::Save"),
+        (
+            "workspace_transfer.rs",
+            "pub fn place_imported_project(",
+            "Action::Edit",
+        ),
+        ("terminal.rs", "pub async fn ssh_open(", "Action::Connect"),
+        (
+            "terminal.rs",
+            "pub async fn telnet_open(",
+            "Action::Connect",
+        ),
+        (
+            "terminal.rs",
+            "pub async fn console_open(",
+            "Action::Connect",
+        ),
+        ("terminal.rs", "pub fn ssh_external(", "Action::Connect"),
+        (
+            "terminal.rs",
+            "pub async fn ssh_test_credential(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn ping_from_device(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn get_device_info(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn get_device_links(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn traceroute_from_device(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn ecmp_leg_from_device(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn read_gateway_arp(",
+            "Action::Connect",
+        ),
+        (
+            "discovery.rs",
+            "pub async fn identify_sweep_hosts(",
+            "Action::Sweep",
+        ),
+        (
+            "meraki.rs",
+            "pub async fn meraki_health_check(",
+            "Action::Check",
+        ),
+        (
+            "connected.rs",
+            "pub fn connected_device_note_set(",
+            "Action::Edit",
+        ),
+        (
+            "collection.rs",
+            "pub async fn import_captures(",
+            "Action::Edit",
+        ),
+        ("baselines.rs", "pub fn save_baseline(", "Action::Edit"),
+        ("baselines.rs", "pub fn delete_baseline(", "Action::Edit"),
+        ("timetravel.rs", "pub fn run_mark_set(", "Action::Edit"),
+        ("commands.rs", "pub fn diagram_pdf(", "Action::Export"),
+        ("commands.rs", "pub fn diagram_pdf_pages(", "Action::Export"),
+        ("commands.rs", "pub fn diagram_vsdx(", "Action::Export"),
+        (
+            "commands.rs",
+            "pub async fn update_validation(",
+            "Action::Check",
+        ),
+        (
+            "diagnose/mod.rs",
+            "pub fn diagnose_export_md(",
+            "Action::Export",
+        ),
+        (
+            "mcp/changes/mod.rs",
+            "pub fn change_export(",
+            "Action::Export",
+        ),
+        (
+            "mcp/changes/record.rs",
+            "pub fn change_record_export(",
+            "Action::Export",
+        ),
+        (
+            "mcp/changes/api/mod.rs",
+            "pub fn proposal_download(",
+            "Action::Export",
+        ),
+        (
+            "mcp/mod.rs",
+            "pub fn mcp_activity_export(",
+            "Action::Export",
+        ),
+        ("mcp/mod.rs", "pub fn audit_export(", "Action::Export"),
+        (
+            "mcp/mod.rs",
+            "pub fn audit_export_workspace(",
+            "Action::Export",
+        ),
+        ("mcp/mod.rs", "pub fn audit_records_csv(", "Action::Export"),
+        (
+            "vault_commands.rs",
+            "pub fn export_credential_use(",
+            "Action::Export",
+        ),
+        ("ai/mod.rs", "pub fn ai_chat_export(", "Action::Export"),
+        (
+            "session_shadow.rs",
+            "pub fn session_shadow_export(",
+            "Action::Export",
+        ),
+        (
+            "connected.rs",
+            "pub async fn connected_devices_workbook(",
+            "Action::Export",
+        ),
+        ("incident.rs", "pub fn incident_report(", "Action::Export"),
+        (
+            "mcp/meraki_tools.rs",
+            "pub fn meraki_live_decide(",
+            "Action::AiTool",
+        ),
+        ("library/mod.rs", "pub fn runbook_step_set(", "Action::Edit"),
+        (
+            "diagnose/mod.rs",
+            "pub fn diagnose_pattern_save(",
+            "Action::Edit",
+        ),
         // A model's summary of an investigation, before its record is read.
         (
             "incident.rs",
@@ -1170,30 +1373,23 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     for (file, head) in [
         ("commands.rs", "pub fn list_projects("),
         ("commands.rs", "pub fn load_project("),
-        ("commands.rs", "pub fn save_project("),
         ("commands.rs", "pub fn set_open_project("),
         ("commands.rs", "pub fn get_settings("),
         ("commands.rs", "pub fn set_setting("),
         // A workspace's settings, like this computer's and a project's.
         ("commands.rs", "pub fn get_workspace_settings("),
         ("commands.rs", "pub fn set_workspace_setting("),
-        ("commands.rs", "pub fn save_export("),
+        // Where a file goes is asked for the support bundle too; writing
+        // an export there is what is refused.
         ("commands.rs", "pub fn pick_export_target("),
-        ("commands.rs", "pub fn diagram_pdf("),
         ("commands.rs", "pub fn crawl_run_result("),
         ("vault_commands.rs", "pub fn vault_status("),
         ("vault_commands.rs", "pub fn unlock_vault("),
         ("vault_commands.rs", "pub fn list_credentials("),
-        ("vault_commands.rs", "pub fn export_vault("),
-        // One workspace's logins, moved as a file: what is kept, no device.
-        ("vault_commands.rs", "pub fn export_workspace_vault("),
+        // One workspace's logins, brought in from a file.
         ("vault_commands.rs", "pub fn import_workspace_vault("),
         ("collection.rs", "pub fn collection_run("),
         ("diagnose/mod.rs", "pub fn diagnose_get("),
-        ("diagnose/mod.rs", "pub fn diagnose_export_md("),
-        ("mcp/changes/mod.rs", "pub fn change_export("),
-        // The record a change board is given is made from what the ledger holds.
-        ("mcp/changes/record.rs", "pub fn change_record_export("),
         ("mcp/changes/mod.rs", "pub fn change_list("),
         // Planning the undoing of a change already on a device puts it
         // back; it is never refused, nor is the check it goes through.
@@ -1205,12 +1401,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
         ("shared.rs", "pub fn read_kept_project("),
-        // A project brought in from the shared folder or a file, and the
-        // workspace it names in an export: data already kept, no device.
-        ("shared.rs", "pub fn adopt_shared_project("),
-        ("shared.rs", "pub fn keep_project("),
         ("workspace_transfer.rs", "pub fn project_workspace_stamp("),
-        ("workspace_transfer.rs", "pub fn place_imported_project("),
         // Workspaces arrange projects; they reach no device.
         ("commands.rs", "pub fn list_workspaces("),
         ("commands.rs", "pub fn create_workspace("),
@@ -1218,16 +1409,11 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn delete_workspace("),
         ("commands.rs", "pub fn move_project_to_workspace("),
         ("commands.rs", "pub fn log_client_error("),
-        // Exports of what is already kept, and the ledger's own checks.
-        ("mcp/mod.rs", "pub fn mcp_activity_export("),
+        // The ledger's own checks.
         // The notice naming the workspaces that let assistants in.
         ("mcp/mod.rs", "pub async fn mcp_allowed_notice_dismiss("),
         ("mcp/mod.rs", "pub fn audit_verify("),
-        ("mcp/mod.rs", "pub fn audit_export("),
-        ("mcp/mod.rs", "pub fn audit_export_workspace("),
         ("mcp/mod.rs", "pub fn audit_records("),
-        ("mcp/mod.rs", "pub fn audit_records_csv("),
-        ("vault_commands.rs", "pub fn export_credential_use("),
         // A manager connection tested from Settings: one sign-in the
         // person pressed for, like the other settings never refused.
         ("managers.rs", "pub async fn manager_connection_test("),
@@ -1242,11 +1428,10 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagbundle.rs", "pub fn problem_report_preview("),
         ("diagbundle.rs", "pub fn text_report_save("),
         ("diagbundle.rs", "pub fn open_log_folder("),
-        // A run's history, its marks and what-if over it read what a run
+        // A run's history and what-if over it read what a run
         // already holds.
         ("timetravel.rs", "pub fn run_timeline("),
         ("timetravel.rs", "pub fn run_diff("),
-        ("timetravel.rs", "pub fn run_mark_set("),
         ("timetravel.rs", "pub fn what_changed("),
         ("collection.rs", "pub fn collection_path("),
         ("cite.rs", "pub fn cite_resolve("),
@@ -1276,8 +1461,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("mcp/forward.rs", "pub fn forward_set("),
         ("mcp/forward.rs", "pub fn set("),
         ("mcp/forward.rs", "pub fn pump("),
-        // An investigation's incident report is written from what is kept.
-        ("incident.rs", "pub fn incident_report("),
         ("incident.rs", "pub(crate) fn report_tool("),
         // A translation reads what a run already holds, and writes only
         // text for the engineer to review: nothing is sent to a device.
@@ -1579,4 +1762,70 @@ fn forwarding_the_ledger_stays_open_while_read_only() {
     let n = got.read(&mut buf).unwrap();
     let text = String::from_utf8_lossy(&buf[..n]);
     assert!(text.contains(crate::mcp::forward::ON_KIND), "{text}");
+}
+
+/// The work under way when the trial ends can still be saved for a moment;
+/// nothing else can be started, and a copy that starts read-only saves
+/// nothing.
+#[test]
+fn unsaved_work_can_be_saved_for_a_moment_after_the_trial_ends() {
+    let rig = Rig::new();
+    let l = rig.start();
+    let t = Instant::now();
+    assert!(l.permit_at(Action::Save, t).is_ok());
+    rig.set_now(T0 + 30 * DAY);
+    let end = t + Duration::from_secs(30 * DAY as u64);
+    l.check_at(&rig.db, false, end);
+    assert!(l.view().read_only);
+    let within = end + Duration::from_secs(super::SAVE_GRACE_SECS - 1);
+    assert!(l.permit_at(Action::Save, within).is_ok());
+    for a in [
+        Action::Edit,
+        Action::Check,
+        Action::Sweep,
+        Action::Connect,
+        Action::Export,
+    ] {
+        assert!(l.permit_at(a, end).is_err(), "{a:?}");
+    }
+    // A later check does not start the moment again.
+    l.check_at(&rig.db, false, end + Duration::from_secs(60));
+    let after = end + Duration::from_secs(super::SAVE_GRACE_SECS);
+    let refused = l.permit_at(Action::Save, after).unwrap_err();
+    assert!(
+        refused.contains("read-only") && refused.contains("save a project"),
+        "{refused}"
+    );
+    let again = rig.start();
+    assert!(again.view().read_only);
+    assert!(again.permit(Action::Save).is_err());
+}
+
+/// A licence that cannot be read for a moment while the app runs is read
+/// again before anything stops; one that stays unreadable, or is gone, is
+/// not held on to, nor is one past its expiry.
+#[test]
+fn one_failed_read_does_not_end_a_licensed_run() {
+    let rig = Rig::new();
+    rig.put_licence(&rig.signed("2027-12-31"));
+    rig.start();
+    rig.set_now(T0 + 60 * DAY);
+    let l = rig.start();
+    assert_permits_all(&l);
+    rig.set_machine(Err("not now"));
+    for _ in 0..super::UNREAD_CHECKS {
+        l.check_at(&rig.db, false, rig.mono);
+        assert_permits_all(&l);
+        assert!(l.due_at(rig.mono), "it is read again soon");
+    }
+    l.check_at(&rig.db, false, rig.mono);
+    assert_read_only(&l);
+    // Read again, it works again.
+    rig.set_machine(Ok(HERE_ID));
+    l.check_at(&rig.db, false, rig.mono);
+    assert_permits_all(&l);
+    // Taken away is not unreadable.
+    std::fs::remove_file(rig.dir.path().join(LICENCE_FILE)).unwrap();
+    l.check_at(&rig.db, false, rig.mono);
+    assert_read_only(&l);
 }

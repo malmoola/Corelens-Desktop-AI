@@ -19,6 +19,7 @@ import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { Welcome } from './components/Welcome';
 import { CrashBanner } from './components/CrashBanner';
+import { useViewOnly, ViewOnlyBanner } from './components/LicenceSettings';
 import { LocalNetworkBanner } from './components/LocalNetworkBanner';
 import { ipc, isDesktop } from './lib/ipc';
 
@@ -57,6 +58,7 @@ import { groundFor } from './themes/blueprint-classic';
 const CONTRAST_SCALE_FLOOR = 1.15;
 
 export default function App() {
+  useViewOnly();
   // Only whether a project is open: its details change on every save,
   // autosave included, which can land mid-drag, and nothing here draws them.
   const projectOpen = useStore((s) => s.meta !== null);
@@ -305,6 +307,8 @@ export default function App() {
         {/* Who else has a kept project open, while they do. */}
         <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedNotice /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        {/* After the trial or the licence: look, but change nothing. */}
+        <ErrorBoundary what={t('licence.title')}><ViewOnlyBanner /></ErrorBoundary>
         {/* macOS keeping the live checks off the local network. */}
         <ErrorBoundary what={t('errorBoundary.localNetwork')}><LocalNetworkBanner /></ErrorBoundary>
         {/* A save refused because another window saved this project. */}

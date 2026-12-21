@@ -321,6 +321,7 @@ pub async fn meraki_organizations(
     state: State<'_, AppState>,
     credential_id: String,
 ) -> CmdResult<Vec<Organization>> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     let client = client_for(&state, &credential_id, "meraki organisations")?;
     client.organizations().await.map_err(|e| e.to_string())
 }
@@ -332,6 +333,7 @@ pub async fn meraki_networks(
     credential_id: String,
     organization_id: String,
 ) -> CmdResult<Vec<Network>> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     let client = client_for(&state, &credential_id, "meraki networks")?;
     client
         .networks(&organization_id)
@@ -498,6 +500,7 @@ pub async fn meraki_health_check(
     profile: Option<String>,
     project_id: String,
 ) -> CmdResult<health::Report> {
+    crate::licence::permit(&state, crate::licence::Action::Check)?;
     crate::commands::not_another_project(&state, &project_id)?;
     let root = {
         let conn = state.db.lock().map_err(db_err)?;

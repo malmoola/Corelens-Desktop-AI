@@ -697,6 +697,7 @@ pub fn proposal_download(
     id: String,
     format: String,
 ) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     if format != "md" && format != "pdf" {
         return Err("The format is md or pdf.".into());
     }
@@ -906,6 +907,7 @@ pub async fn api_change_preflight(
     state: State<'_, AppState>,
     id: String,
 ) -> CmdResult<Vec<DeployCheck>> {
+    crate::licence::permit(&state, crate::licence::Action::Change)?;
     let c = load(&state, &id)?;
     of_open_project(&state, &c)?;
     if !c.proposal.target.deploys() || c.proposal.deploy_to.is_empty() {

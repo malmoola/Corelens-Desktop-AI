@@ -583,6 +583,7 @@ pub fn session_shadow_report(
 
 #[tauri::command(async)]
 pub fn session_shadow_export(state: State<'_, AppState>) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     let conn = state.db.lock().map_err(db_err)?;
     export(&conn, crate::db::now_ms()).map_err(db_err)
 }

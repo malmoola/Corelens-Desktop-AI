@@ -1356,6 +1356,7 @@ pub fn runbook_step_set(
     step: Option<String>,
     status: String,
 ) -> Result<LibraryStatus, String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let pid = open_project(state.inner()).ok_or("Open a project first.")?;
     {
         let conn = state.db.lock().map_err(db_err)?;

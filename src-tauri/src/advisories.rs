@@ -438,6 +438,7 @@ pub async fn advisories_check(
             })
         }
         Some(id) => {
+            crate::licence::permit(&state, crate::licence::Action::Check)?;
             let (results, _) = online(state.inner(), &id, None, "Check known advisories").await?;
             Ok(CheckOut {
                 results,

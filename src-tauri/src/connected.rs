@@ -1054,6 +1054,7 @@ pub async fn connected_devices_workbook(
     scope: Option<ConnectedScope>,
     include_usernames: Option<bool>,
 ) -> CmdResult<Vec<u8>> {
+    crate::licence::permit(&state, crate::licence::Action::Export)?;
     crate::commands::not_another_project(&state, &project_id)?;
     let report = report(&state.db, &project_id).await?;
     Ok(workbook(
@@ -1072,6 +1073,7 @@ pub fn connected_device_note_set(
     mac: String,
     note: DeviceNote,
 ) -> CmdResult<()> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     crate::commands::not_another_project(&state, &project_id)?;
     let key = ifname::mac(&mac).ok_or_else(|| format!("{mac} is not a MAC address."))?;
     if !note.kind.trim().is_empty() && corelens_endpoints::Kind::parse(&note.kind).is_none() {

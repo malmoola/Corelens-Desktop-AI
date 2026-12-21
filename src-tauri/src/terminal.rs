@@ -233,6 +233,7 @@ pub async fn ssh_open(
     keep_awake: Option<bool>,
     device_id: Option<String>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     // Which project this login is for: one closed before the login lands
     // has no session to keep, and the login's use is that project's.
@@ -397,6 +398,7 @@ pub async fn telnet_open(
     keep_awake: Option<bool>,
     device_id: Option<String>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     crate::policy::permit_telnet()?;
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let epoch = crate::commands::project_epoch();
@@ -665,6 +667,7 @@ fn start_session(
     });
 
     let project = crate::commands::open_project(state);
+    let closer = to_device.clone();
     state.sessions.insert(
         id.clone(),
         Session {
@@ -675,6 +678,12 @@ fn start_session(
             project,
         },
     )?;
+    // The licence may have ended while it was being opened, after the open
+    // sessions were ended.
+    if let Err(why) = crate::licence::permit(state, crate::licence::Action::Connect) {
+        let _ = closer.try_send(Instruction::Close);
+        return Err(why);
+    }
     Ok(id)
 }
 
@@ -719,6 +728,7 @@ pub async fn console_open(
     keepalive_seconds: Option<u64>,
     keep_awake: Option<bool>,
 ) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     use corelens_discover::console::{Console, Settings};
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let port = port.trim().to_string();
@@ -881,6 +891,7 @@ pub async fn console_open(
     // one the engineer opened it from, which an excerpt says.
     let device = project_device(&state, device_id.as_deref());
     let project = crate::commands::open_project(&state);
+    let closer = to_device.clone();
     state.sessions.insert(
         id.clone(),
         Session {
@@ -891,6 +902,12 @@ pub async fn console_open(
             project,
         },
     )?;
+    // The licence may have ended while it was being opened, after the open
+    // sessions were ended.
+    if let Err(why) = crate::licence::permit(&state, crate::licence::Action::Connect) {
+        let _ = closer.try_send(Instruction::Close);
+        return Err(why);
+    }
     Ok(id)
 }
 
@@ -1820,6 +1837,7 @@ pub fn ssh_external(
     port: Option<u16>,
     command: Option<String>,
 ) -> CmdResult<Vec<String>> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     let address = address.trim();
     if address.is_empty() {
@@ -1958,6 +1976,7 @@ pub async fn ssh_test_credential(
     credential_id: String,
     port: Option<u16>,
 ) -> CmdResult<CredentialTest> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::CredentialTest)?;
     let address = address.trim().to_string();
     if address.is_empty() {

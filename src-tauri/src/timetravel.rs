@@ -800,6 +800,7 @@ pub fn run_mark_set(
     pinned: bool,
     note: Option<String>,
 ) -> Result<Option<cdb::RunMark>, String> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     // Read before the database is held: it holds the database itself.
     let secrets = crate::mcp::vault_secrets(&state);
     let conn = state.db.lock().map_err(|e| e.to_string())?;

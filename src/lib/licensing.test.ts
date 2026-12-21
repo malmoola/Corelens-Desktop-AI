@@ -204,6 +204,11 @@ describe('what Corelens says its own licence is', () => {
       expect(text, where).toMatch(/diagnoses that contact devices/);
       expect(text, where).toMatch(/approving an investigation/);
       expect(text, where).toMatch(/starting a live session/);
+      expect(text, where).toMatch(/checks and (network )?sweeps/);
+      expect(text, where).toMatch(/connecting to devices/);
+      expect(text, where).toMatch(/exports?, reports? and print/i);
+      expect(text, where).toMatch(/editing/);
+      expect(text, where).toMatch(/saving/);
     }
   });
 

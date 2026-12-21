@@ -29,11 +29,17 @@
 //! action starts in Rust, a new collection run, crawl or backup run, every
 //! AI action (a chat turn, an assistant's tool call that reaches a device or
 //! proposes something, a diagnosis, an investigation or a live session), and
-//! every change, save or rollback proposal and its approval. Each refusal
-//! says why and how to load a licence. Opening projects, viewing, exporting,
-//! the vault, settings and loading a licence are never refused, nor is the
-//! engineer's own Plan rollback on a change already applied: it puts a device
-//! back as it was, and nothing is hidden or deleted.
+//! every change, save or rollback proposal and its approval. It refuses the
+//! rest of the work as well: saving a project or anything kept with one,
+//! checks, sweeps, terminals and every other login to a device, and every
+//! export. When a copy becomes read-only while it runs, checks, sweeps and
+//! terminal sessions under way are ended ([`wind_down`]), and the work not
+//! yet saved can still be saved for [`SAVE_GRACE_SECS`]. Each refusal says
+//! why and how to load a licence. Opening and viewing projects, unlocking
+//! the vault, settings, the diagnostic bundle and problem report, and loading
+//! a licence are never refused, nor is the engineer's own Plan rollback on a
+//! change already applied: it puts a device back as it was. Nothing is hidden
+//! or deleted.
 //!
 //! **The App Store edition** has no licence file: Apple licenses that copy.
 //! In that build the check is off, nothing is read or written, and
@@ -66,6 +72,7 @@ pub mod marker;
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
@@ -92,6 +99,12 @@ pub const RECHECK_SECS: i64 = 3_600;
 /// How far the wall clock may run apart from the monotonic one between two
 /// looks before it counts as a wake from sleep or a clock that was changed.
 const JUMP_SECS: i64 = 120;
+/// How many times running, a minute apart, the licence in use may be
+/// unreadable before it counts as gone.
+const UNREAD_CHECKS: u32 = 5;
+/// How long after a running copy becomes read-only the work already drawn
+/// can still be saved.
+pub const SAVE_GRACE_SECS: u64 = 120;
 
 /// The licence file in the data folder.
 pub const LICENCE_FILE: &str = "licence.json";
@@ -344,6 +357,15 @@ pub enum Action {
     Change,
     /// A path checked live: a login to each device on it.
     LivePath,
+    /// The project's document written.
+    Save,
+    /// Anything else kept with a project changed.
+    Edit,
+    Check,
+    Sweep,
+    /// A terminal, or any other login to one device.
+    Connect,
+    Export,
 }
 
 impl Action {
@@ -360,6 +382,12 @@ impl Action {
             Action::Proposal => "propose a change",
             Action::Change => "apply a change",
             Action::LivePath => "check a path live on its devices",
+            Action::Save => "save a project",
+            Action::Edit => "change a project",
+            Action::Check => "run a check",
+            Action::Sweep => "sweep a network",
+            Action::Connect => "connect to a device",
+            Action::Export => "export",
         }
     }
 }
@@ -406,6 +434,11 @@ pub struct Licensing {
     view: RwLock<View>,
     /// What the last check of this run found.
     last: Mutex<Option<Last>>,
+    /// When this run went from working to read-only, on the monotonic
+    /// clock; `None` when it started read-only or is not.
+    ended_at: Mutex<Option<Instant>>,
+    /// How many checks running found the licence in use unreadable.
+    unread: AtomicU32,
 }
 
 /// The last check of this run: the wall and monotonic clocks when it was
@@ -465,6 +498,8 @@ impl Licensing {
             keychain,
             view: RwLock::new(first),
             last: Mutex::new(None),
+            ended_at: Mutex::new(None),
+            unread: AtomicU32::new(0),
         }
     }
 
@@ -546,9 +581,14 @@ impl Licensing {
         Ok(request.to_text())
     }
 
-    fn licence_text(&self) -> Option<String> {
-        let bytes = std::fs::read(self.licence_path()).ok()?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+    /// The licence file's text, `None` where there is none; an error where
+    /// there is one that could not be read.
+    fn licence_text(&self) -> std::io::Result<Option<String>> {
+        match std::fs::read(self.licence_path()) {
+            Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// Checks again, with the keychain's marker when `with_keychain`.
@@ -615,7 +655,42 @@ impl Licensing {
         }
         let text = self.licence_text();
         let machine = self.binding();
-        let view = evaluate(false, text.as_deref(), &self.key, &machine, &trial);
+        let unread = text.is_err() || machine.is_err();
+        let text = text.unwrap_or(None);
+        let mut view = evaluate(false, text.as_deref(), &self.key, &machine, &trial);
+        // One read that fails, of the file or of the computer's identifier,
+        // does not end the work of a licensed engineer: the licence last read
+        // stands, until its own expiry, while it is read again.
+        let before = self.view();
+        let today = date_of(trial.now).to_string();
+        let was_good = matches!(before.state, Standing::Licensed | Standing::Expiring)
+            && before
+                .expiry
+                .as_deref()
+                .is_some_and(|e| e >= today.as_str());
+        if view.read_only
+            && unread
+            && held.is_some()
+            && was_good
+            && self.unread.load(Ordering::SeqCst) < UNREAD_CHECKS
+        {
+            self.unread.fetch_add(1, Ordering::SeqCst);
+            crate::applog::warn(
+                "licence",
+                "the licence in use could not be read; trying again",
+            );
+            view = before;
+        } else {
+            self.unread.store(0, Ordering::SeqCst);
+        }
+        {
+            let mut ended = self.ended_at.lock().unwrap_or_else(|p| p.into_inner());
+            if !view.read_only {
+                *ended = None;
+            } else if held.is_some() && !self.view().read_only {
+                *ended = Some(mono);
+            }
+        }
         *self.view.write().unwrap_or_else(|p| p.into_inner()) = view.clone();
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(Last {
             wall,
@@ -642,16 +717,31 @@ impl Licensing {
         };
         let wall_elapsed = self.clock.now() - wall;
         let mono_elapsed = mono.saturating_duration_since(then).as_secs() as i64;
-        wall_elapsed >= RECHECK_SECS
+        self.unread.load(Ordering::SeqCst) > 0
+            || wall_elapsed >= RECHECK_SECS
             || mono_elapsed >= RECHECK_SECS
             || (wall_elapsed - mono_elapsed).abs() > JUMP_SECS
     }
 
     /// Permits `action`, or says why not and how to put it right.
     pub fn permit(&self, action: Action) -> Result<(), String> {
+        self.permit_at(action, Instant::now())
+    }
+
+    /// [`Self::permit`], with the monotonic clock's reading given.
+    pub fn permit_at(&self, action: Action, mono: Instant) -> Result<(), String> {
         let v = self.view();
         if !v.read_only {
             return Ok(());
+        }
+        // What was drawn before the licence ended is not lost to it.
+        if action == Action::Save {
+            let ended = *self.ended_at.lock().unwrap_or_else(|p| p.into_inner());
+            if ended
+                .is_some_and(|at| mono.saturating_duration_since(at).as_secs() < SAVE_GRACE_SECS)
+            {
+                return Ok(());
+            }
         }
         let why = match (&v.state, &v.customer, &v.expiry) {
             (Standing::Expired, Some(customer), Some(expiry)) => {
@@ -664,7 +754,7 @@ impl Licensing {
         };
         Err(format!(
             "Corelens Desktop AI is read-only because {why}, so it cannot {}. Load a licence file in Settings → Licence to use it again. \
-             Opening projects, viewing, exporting, the vault and settings still work, and nothing has been removed.",
+             Projects can still be opened and viewed, and nothing has been removed.",
             action.what(),
         ))
     }
@@ -733,7 +823,27 @@ fn recheck(app: &AppHandle, with_keychain: bool) {
             );
         }
         let _ = app.emit(EVENT, &after);
+        if after.read_only && !before.read_only {
+            wind_down(app);
+        }
     }
+}
+
+/// Ends what was already running when the copy became read-only: the
+/// checks, a sweep and every terminal session.
+fn wind_down(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        state.jobs.cancel(crate::jobs::Kind::Sweep);
+        state.jobs.cancel(crate::jobs::Kind::SweepIdentify);
+        if let Err(e) = crate::commands::stop_validation(state.clone()).await {
+            crate::applog::warn("licence", &format!("the checks were not all stopped: {e}"));
+        }
+        if let Err(e) = crate::terminal::ssh_close_all(state).await {
+            crate::applog::warn("licence", &format!("the sessions were not all ended: {e}"));
+        }
+    });
 }
 
 /// Checks again with the keychain once the window is up, then every hour

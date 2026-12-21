@@ -728,6 +728,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
    * designed; it is put back afterwards, so nothing about the session changes.
    */
   const printOnPaper = async () => {
+    if (useStore.getState().refuseViewOnly()) return;
     // The page choice has to reach the print job, and only `@page` can carry
     // it — a stylesheet cannot be told a paper size any other way.
     const style = document.createElement('style');
@@ -791,6 +792,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** The project as a folder of JSON and YAML, for version control. */
   const exportFolder = async () => {
+    if (useStore.getState().refuseViewOnly()) return;
     try {
       // The chosen export folder, or the folder dialog Rust shows.
       const folder = settings.exportFolder || null;
@@ -816,6 +818,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   };
 
   const exportPackage = async (withCredentials = false) => {
+    if (useStore.getState().refuseViewOnly()) return;
     // What is on screen, not what was last saved: a package is what is
     // handed on, and an edit of a moment ago, still waiting for its
     // autosave, used to be missing from it. Where the save is refused

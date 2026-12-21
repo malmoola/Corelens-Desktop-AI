@@ -1206,6 +1206,7 @@ pub async fn ping_from_device(
     target: String,
     count: Option<u32>,
 ) -> CmdResult<corelens_discover::pathcheck::PingFromDevice> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DevicePing)?;
     let target: std::net::Ipv4Addr = target
         .trim()
@@ -1253,6 +1254,7 @@ pub async fn get_device_info(
     credential_id: String,
     port: Option<u16>,
 ) -> CmdResult<corelens_discover::deviceinfo::DeviceInfo> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DeviceInfo)?;
     let device = device.trim();
     if device.is_empty() {
@@ -1292,6 +1294,7 @@ pub async fn get_device_links(
     credential_id: String,
     port: Option<u16>,
 ) -> CmdResult<corelens_discover::devicelinks::DeviceLinks> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DeviceLinks)?;
     let device = device.trim();
     if device.is_empty() {
@@ -1367,6 +1370,7 @@ pub async fn traceroute_from_device(
     credential_id: String,
     target: String,
 ) -> CmdResult<MeasuredTrace> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     let epoch = crate::commands::project_epoch();
     state
         .limiter
@@ -1490,6 +1494,7 @@ pub async fn ecmp_leg_from_device(
     source_port: Option<u16>,
     destination_port: Option<u16>,
 ) -> CmdResult<MeasuredLeg> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DeviceHash)?;
     let source: std::net::Ipv4Addr = source
         .trim()
@@ -2269,6 +2274,7 @@ pub async fn read_gateway_arp(
     gateway: String,
     credential_id: String,
 ) -> CmdResult<Vec<GatewayArpEntry>> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
     // It walks a device's table with a saved community: counted like every
     // other command that takes a saved login to a device.
     state.limiter.allow(crate::ratelimit::Job::GatewayArp)?;
@@ -2337,6 +2343,7 @@ pub async fn identify_sweep_hosts(
     hosts: Vec<String>,
     credential_id: String,
 ) -> CmdResult<corelens_discover::snmp::SweepIdentification> {
+    crate::licence::permit(&state, crate::licence::Action::Sweep)?;
     // Every host is sent a saved community or v3 user: counted like every
     // other command that takes a saved login to a device.
     state.limiter.allow(crate::ratelimit::Job::SweepSnmp)?;
