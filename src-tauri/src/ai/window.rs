@@ -204,6 +204,58 @@ impl Budget {
 pub const REMOVED: &str =
     "[Removed by Corelens to make room in the conversation: this is an older result";
 
+/// What follows that line in the conversation as it is kept: the result
+/// itself, which is no longer sent and is still what a later answer may
+/// stand on.
+pub const KEPT: &str = "[Kept on this computer and no longer sent to the model:]";
+
+/// A message as it is kept once room was made in it: each result that
+/// `after` replaced by its line keeps what it was (`before`) under the
+/// line. The conversation that is sent holds the line alone
+/// ([`as_sent`]); the check of an answer reads the result ([`as_read`]).
+pub fn keeping(before: &Message, after: &Message) -> Message {
+    let (Message::Tools { results: was }, Message::Tools { results: now }) = (before, after) else {
+        return after.clone();
+    };
+    Message::Tools {
+        results: now
+            .iter()
+            .zip(was)
+            .map(|(n, w)| {
+                let mut r = n.clone();
+                if n.content.starts_with(REMOVED) && !w.content.starts_with(REMOVED) {
+                    r.content = format!("{}\n{KEPT}\n{}", n.content, w.content);
+                }
+                r
+            })
+            .collect(),
+    }
+}
+
+/// A kept message as the model is sent it: of a result taken out, the
+/// line that says so and nothing under it.
+pub fn as_sent(mut m: Message) -> Message {
+    if let Message::Tools { results } = &mut m {
+        for r in results.iter_mut().filter(|r| r.content.starts_with(REMOVED)) {
+            if let Some(end) = r.content.find('\n') {
+                r.content.truncate(end);
+            }
+        }
+    }
+    m
+}
+
+/// What a kept result held, whether or not it is still sent: the result
+/// under the line of one taken out, the content itself of any other.
+/// `None` for one taken out before its result was kept.
+pub fn as_read(content: &str) -> Option<&str> {
+    if !content.starts_with(REMOVED) {
+        return Some(content);
+    }
+    let (_, rest) = content.split_once('\n')?;
+    rest.strip_prefix(KEPT)?.strip_prefix('\n')
+}
+
 fn stub(name: &str, chars: usize) -> String {
     format!(
         "{REMOVED} of {name}, {chars} characters long. Call the tool again if it is still needed.]"

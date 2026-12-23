@@ -492,6 +492,23 @@ pub fn block_of(excerpt: &Excerpt, text: &str) -> String {
     out
 }
 
+/// How the note that stands for a terminal's lines ends. The panel knows a
+/// terminal question by it too (`TERMINAL_NOTE_TAIL` in `aiChat.ts`).
+pub const NOTE_TAIL: &str = "sent with this question and not kept]";
+
+/// What Carry on is answered after a question from the terminal.
+pub const NOT_CARRIED_ON: &str = "The last question was asked from the terminal with its lines, which Corelens sent once and did not keep, so it cannot be carried on. Ask it again from the terminal.";
+
+/// Whether a kept question is one asked from the terminal: it ends with
+/// the note that stands for the lines sent with it.
+pub fn is_terminal_question(kept: &str) -> bool {
+    let end = kept.trim_end();
+    end.ends_with(NOTE_TAIL)
+        && end
+            .rsplit_once('\n')
+            .is_some_and(|(_, note)| note.starts_with("[Terminal: "))
+}
+
 /// The note the conversation's record keeps in place of the excerpt.
 fn note_of(excerpt: &Excerpt) -> String {
     let who = excerpt
@@ -499,7 +516,7 @@ fn note_of(excerpt: &Excerpt) -> String {
         .clone()
         .unwrap_or_else(|| excerpt.address.clone());
     format!(
-        "[Terminal: {who}, lines {}–{}, sent with this question and not kept]",
+        "[Terminal: {who}, lines {}–{}, {NOTE_TAIL}",
         excerpt.from_line, excerpt.to_line
     )
 }
@@ -596,6 +613,23 @@ pub fn record_sent(state: &AppState, project: &str, c: &Copilot) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A kept question is known for the terminal's by the note on its last
+    // line, not by the note's words anywhere in it.
+    #[test]
+    fn a_question_from_the_terminal_is_known_by_its_note() {
+        assert!(is_terminal_question(&format!(
+            "Explain these lines\n[Terminal: SW1, lines 10\u{2013}42, {NOTE_TAIL}"
+        )));
+        assert!(is_terminal_question(&format!(
+            "Why?\n[Terminal: 192.0.2.10, lines 1\u{2013}9, {NOTE_TAIL}\n"
+        )));
+        assert!(!is_terminal_question("How is SW1?"));
+        assert!(!is_terminal_question(&format!("Is what I type {NOTE_TAIL}")));
+        assert!(!is_terminal_question(&format!(
+            "[Terminal: SW1, lines 1\u{2013}2, {NOTE_TAIL}\nand then what?"
+        )));
+    }
 
     const IOS: Option<Family> = Some(Family::CiscoIos);
 

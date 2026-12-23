@@ -160,7 +160,22 @@ export function withoutUnsent(items: ChatItem[], question: string): ChatItem[] {
  *  came after it. */
 export function canCarryOn(items: ChatItem[], stopped: string): boolean {
   const last = items[items.length - 1];
-  return !!last && last.kind === 'notice' && (last.tone === 'error' || last.text === stopped);
+  if (!(last && last.kind === 'notice' && (last.tone === 'error' || last.text === stopped))) return false;
+  // Not after a question from the terminal: its lines were sent once and
+  // not kept, so it would be carried on without them.
+  const asked = [...items].reverse().find((i) => i.kind === 'user');
+  return !(asked && asked.kind === 'user' && isTerminalQuestion(asked.text));
+}
+
+/** How the note that stands for a terminal's lines ends, in the kept
+ *  conversation and in the panel's own line (`copilot.attached`). */
+export const TERMINAL_NOTE_TAIL = 'sent with this question and not kept]';
+
+/** Whether a question shown in the panel was asked from the terminal: its
+ *  last line is the note that stands for the lines sent with it. */
+export function isTerminalQuestion(text: string): boolean {
+  const lastLine = text.trimEnd().split('\n').pop() ?? '';
+  return lastLine.startsWith('[Terminal: ') && lastLine.endsWith(TERMINAL_NOTE_TAIL);
 }
 
 /** The items after one event of a running turn. Text arriving after a

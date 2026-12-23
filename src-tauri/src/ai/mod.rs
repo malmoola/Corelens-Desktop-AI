@@ -442,13 +442,32 @@ where
     }
 }
 
-/// Ends every turn still being answered, for a change of project.
-pub fn stop_all(app: &AppHandle) {
+/// Ends every turn still being answered, for a change of project, and
+/// says which projects' turns ended there and then. Nothing is written
+/// here: this runs while the open project is being changed, and the note
+/// of why ([`note_left`]) is kept once that is done.
+pub fn stop_all(app: &AppHandle) -> Vec<String> {
     let Some(ai) = app.try_state::<AiState>() else {
-        return;
+        return Vec::new();
     };
-    for project in ai.answering() {
-        end_turn(app, &project);
+    ai.answering()
+        .into_iter()
+        .filter(|project| end_turn(app, project) == Some(true))
+        .collect()
+}
+
+/// Why a turn ended when another project was opened.
+pub const LEFT: &str = "The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.";
+
+/// Keeps, in each project whose turn ended because another was opened, the
+/// reason it ended: the conversation says why it stops where it does, and
+/// can be carried on from there when the project is opened again.
+pub(crate) fn note_left(state: &AppState, ai: Option<&AiState>, projects: &[String]) {
+    for project in projects {
+        if let Some(ai) = ai {
+            ai.unfollow(project);
+        }
+        chat::keep_note(state, project, "error", LEFT);
     }
 }
 
@@ -922,7 +941,7 @@ pub(crate) fn may_still_send(
 ) -> Result<(), String> {
     let scope = crate::mcp::Scope::now(state);
     if scope.project.as_deref() != Some(project_id) {
-        return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
+        return Err(LEFT.into());
     }
     if scope.local_only.on() && !(LOCAL_PROVIDERS.contains(&provider) && on_this_computer(url)) {
         let place = if scope.local_only.app {
