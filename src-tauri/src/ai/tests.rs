@@ -5956,6 +5956,17 @@ async fn a_turn_reads_the_diagram_and_draws_on_it_without_an_approval() {
         )
         .unwrap();
     assert_eq!(logged, 1);
+    // And once each in the ledger, as every tool call is.
+    let conn = desk.state.db.lock().unwrap();
+    let chain = crate::mcp::ledger::project_chain("p1");
+    let calls: Vec<String> = crate::mcp::ledger::records(&conn, &chain)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, kind, _, _)| kind == "tool.call")
+        .filter_map(|(_, _, _, body)| body["tool"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(calls, ["get_diagram", "edit_diagram"], "{calls:?}");
+    assert!(crate::mcp::ledger::verify(&conn, &chain).unwrap().ok());
 }
 
 /// What the window could not do is the tool's error, in the window's own

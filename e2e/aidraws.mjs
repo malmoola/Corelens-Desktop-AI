@@ -325,6 +325,12 @@ check("nothing lies on top of anything", new Set(made.devices.map((d) => d.at)).
 check("the canvas draws the ten devices and seven links",
   (await page.locator(".react-flow__node").count()) === 10 && (await page.locator(".react-flow__edge").count()) === 7,
   `${await page.locator(".react-flow__node").count()} nodes, ${await page.locator(".react-flow__edge").count()} edges`);
+// A port chip at each end of each link. A switch with several links folds
+// away the chips it has no room for until the link is pointed at, so the
+// chips are read from the page and not from what is painted.
+const chips = await page.locator(".cv-edge-port").evaluateAll((els) => els.map((e) => e.textContent.trim()));
+check("and each link carries a port chip at both ends",
+  chips.length === 14 && chips.filter((c) => c === "eth0").length === 7 && servers.every((s) => chips.includes(s.port)), JSON.stringify(chips));
 const core = await onPage("Core");
 check("the page they came from is as it was", JSON.stringify(core.devices) === JSON.stringify(before.devices) && JSON.stringify(core.links) === JSON.stringify(before.links));
 check("the project holds each switch once, drawn on two pages, and seven devices more",
