@@ -265,8 +265,10 @@ order:
   for you to approve, with the step quoted. "X, then Y" is proposed as a
   batch in that order. It never changes, adds to or fills in a value. A
   placeholder or a value still to be filled in stops it, and it asks.
-- **exec** steps (clear, ping): it asks you to run them in the terminal
-  and tell it the result. A save is its own save proposal.
+- **exec** steps (clear and the like): it asks you to run them in the
+  terminal and tell it the result. A ping or a traceroute step it runs
+  itself, in the bounded form of section 2a. A save is its own save
+  proposal.
 - **manual** steps (FMC or another controller, cabling, hands onsite): it
   says what the step says and waits for you to say it is done.
 

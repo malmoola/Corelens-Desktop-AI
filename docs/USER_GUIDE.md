@@ -3126,13 +3126,14 @@ got. **Start** and **Continue** ask the chat to run that Part, and you can
 also type it, as in "start Window 1 Part A". The chat then works one step
 at a time, in order:
 
-- a check step runs its read-only commands on the device the step names
-  and compares the output with the step's expected lines;
+- a check step runs its read-only commands on the device the step names,
+  a ping or a traceroute in its bounded form among them, and compares the
+  output with the step's expected lines;
 - a configuration step is proposed exactly as written, for you to approve.
   It never changes, adds to or fills in a value; a placeholder stops it and
   it asks;
-- a step to run by hand, such as a ping, a clear or work on a controller,
-  waits for you to say it is done.
+- a step to run by hand, such as a clear or work on a controller, waits
+  for you to say it is done.
 
 Each step's outcome is recorded in the project. A failed check or change
 stops the Part, and the chat gives the Part's rollback and waits. **Start
