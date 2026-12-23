@@ -242,7 +242,19 @@ pub async fn complete(
             Ordering::Relaxed,
         )
     };
-    let result = provider::send(model.as_ref(), &turn, &secrets, &|_| {}, &size_of).await;
+    // Read afresh before a request that waited goes again: another project
+    // may have been opened and local only turned on in the meantime.
+    let to = model.request(&turn).url;
+    let may_send = || super::may_still_send(state, project, model.id(), &to);
+    let result = provider::send(
+        model.as_ref(),
+        &turn,
+        &secrets,
+        &|_| {},
+        &size_of,
+        &may_send,
+    )
+    .await;
     // The size of the request, not of what left the machine: a request
     // that could not be made sent nothing, and one retried went more than
     // once.

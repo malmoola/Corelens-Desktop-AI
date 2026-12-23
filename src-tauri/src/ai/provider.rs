@@ -697,6 +697,12 @@ fn jittered(wait: Duration) -> Duration {
     wait + Duration::from_millis(nanos % quarter)
 }
 
+/// Whether a request that failed may be sent again, asked after each wait:
+/// what was allowed when the first sending left may have been taken back
+/// while the request waited (local only turned on, another project
+/// opened). The reason it may not is what the sender is told.
+pub type MaySend<'a> = &'a (dyn Fn() -> Result<(), String> + Send + Sync);
+
 /// [`send_patiently`], telling nobody of the waits.
 pub async fn send(
     provider: &dyn Provider,
@@ -704,8 +710,18 @@ pub async fn send(
     secrets: &redact::Secrets,
     on_delta: &(dyn Fn(Delta) + Send + Sync),
     last_body: &(dyn Fn(&Value) + Send + Sync),
+    may_send: MaySend<'_>,
 ) -> Result<TurnResult, ProviderError> {
-    send_patiently(provider, turn, secrets, on_delta, last_body, &|_| {}).await
+    send_patiently(
+        provider,
+        turn,
+        secrets,
+        on_delta,
+        last_body,
+        &|_| {},
+        may_send,
+    )
+    .await
 }
 
 /// Sends a turn and reads its stream, handing each delta to `on_delta`.
@@ -720,6 +736,10 @@ pub async fn send(
 /// is told before each wait. A stream that failed after part of it was
 /// handed on is read again from its start; `on_wait` says so, and whoever
 /// showed that part drops it.
+///
+/// The waits add up to minutes, so `may_send` is asked after each one and
+/// before the request goes again: where it says no, nothing more is sent
+/// and its reason is the error.
 pub async fn send_patiently(
     provider: &dyn Provider,
     turn: &Turn,
@@ -727,6 +747,7 @@ pub async fn send_patiently(
     on_delta: &(dyn Fn(Delta) + Send + Sync),
     last_body: &(dyn Fn(&Value) + Send + Sync),
     on_wait: &(dyn Fn(&Waiting) + Send + Sync),
+    may_send: MaySend<'_>,
 ) -> Result<TurnResult, ProviderError> {
     let mut req = outbound_request(provider, turn, secrets);
     last_body(&req.body);
@@ -801,6 +822,16 @@ pub async fn send_patiently(
             shown: shown.load(std::sync::atomic::Ordering::Relaxed),
         });
         tokio::time::sleep(jittered(BEAT * seconds as u32)).await;
+        if let Err(why) = may_send() {
+            crate::applog::warn(
+                "ai",
+                &format!(
+                    "{} was not sent again after {attempt} sending(s): it may no longer be sent",
+                    provider.id()
+                ),
+            );
+            return Err(ProviderError::Other(why));
+        }
     }
 }
 
