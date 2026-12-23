@@ -1964,24 +1964,30 @@ function probeById(probes: readonly Probe[]): Map<string, Probe> {
   return probeIndex(probes).byId;
 }
 
-/** Each device's and link's health, worked out once for a given document,
- *  set of results and session. Every link asks for its own and both of its
+/** Each device's and link's health, kept for as long as what it is worked
+ *  out from is the same. Every link asks for its own and both of its
  *  devices', and every device for its own, on every store write: on a page
  *  of 500 devices and 2,000 links that was some 6,000 workings-out for each
- *  batch of monitoring results. All three are replaced, never edited in
- *  place, so the same three mean the same answers. */
+ *  batch of monitoring results.
+ *
+ *  The checks, the results and the session are replaced, never edited in
+ *  place, so the same three mean the same answers and a new one starts
+ *  afresh. The document is not one of them: a click that selects a device
+ *  and a device moved replace the document too, and neither changes any
+ *  health. What a health reads of its own device or link is kept beside the
+ *  answer instead, and the answer stands while that is unchanged. */
 interface StatusMemo {
-  doc: ProjectDocument;
+  probes: readonly Probe[];
   runtime: Map<string, ProbeRuntime>;
   session: Store['session'];
-  nodes: Map<string, HealthStatus>;
-  links: Map<string, HealthStatus>;
+  nodes: Map<string, { status: HealthStatus; maintenance: boolean }>;
+  links: Map<string, { status: HealthStatus; data: unknown; source: string; target: string; from: HealthStatus; to: HealthStatus }>;
 }
 let statusMemo: StatusMemo | null = null;
-function statusMemoFor(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
+function statusMemoFor(probes: readonly Probe[], runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
   const m = statusMemo;
-  if (m && m.doc === doc && m.runtime === runtime && m.session === session) return m;
-  return (statusMemo = { doc, runtime, session, nodes: new Map(), links: new Map() });
+  if (m && m.probes === probes && m.runtime === runtime && m.session === session) return m;
+  return (statusMemo = { probes, runtime, session, nodes: new Map(), links: new Map() });
 }
 
 function nodeStatusOf(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session'], nodeId: string): HealthStatus {
@@ -5570,21 +5576,28 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   nodeStatus(nodeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const maintenance = Boolean((nodeById(doc, nodeId)?.data as DeviceNodeData | undefined)?.maintenance);
     const known = memo.nodes.get(nodeId);
-    if (known) return known;
+    if (known && known.maintenance === maintenance) return known.status;
     const status = nodeStatusOf(doc, runtime, session, nodeId);
-    memo.nodes.set(nodeId, status);
+    memo.nodes.set(nodeId, { status, maintenance });
     return status;
   },
 
   linkStatus(edgeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const edge = edgeById(doc, edgeId);
+    if (!edge) return 'unknown';
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const from = get().nodeStatus(edge.source);
+    const to = get().nodeStatus(edge.target);
     const known = memo.links.get(edgeId);
-    if (known) return known;
+    if (known && known.data === edge.data && known.source === edge.source && known.target === edge.target && known.from === from && known.to === to) {
+      return known.status;
+    }
     const status = linkStatusOf(doc, runtime, session, edgeId, get().nodeStatus);
-    memo.links.set(edgeId, status);
+    memo.links.set(edgeId, { status, data: edge.data, source: edge.source, target: edge.target, from, to });
     return status;
   },
 
