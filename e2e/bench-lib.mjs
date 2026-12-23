@@ -28,7 +28,7 @@ export async function launch(name = "chromium") {
  * the long tasks the engine reports where it reports them, and a frame
  * counter for the open.
  */
-function benchInit({ p }) {
+function benchInit({ p, answers }) {
   // Past ~5 MB the browser refuses this; the stubbed backend below serves the
   // project either way.
   try {
@@ -48,11 +48,12 @@ function benchInit({ p }) {
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (answers && Object.hasOwn(answers, cmd)) return Promise.resolve(answers[cmd]);
       return Promise.resolve([]);
     },
   };
 
-  const b = (window.__bench = { inputs: [], recording: false, longEnd: 0, longTasks: 0, longtask: false, gapEnd: 0 });
+  const b = (window.__bench = { inputs: [], recording: false, longEnd: 0, longTasks: 0, longList: [], longtask: false, gapEnd: 0 });
   for (const type of ["pointerdown", "pointermove", "pointerup", "wheel"]) {
     addEventListener(type, (e) => {
       if (b.recording) b.inputs.push([type, performance.now(), e.button ?? -1]);
@@ -64,6 +65,7 @@ function benchInit({ p }) {
         for (const e of list.getEntries()) {
           b.longEnd = Math.max(b.longEnd, e.startTime + e.duration);
           b.longTasks += 1;
+          b.longList.push([e.startTime, e.duration]);
         }
       }).observe({ type: "longtask", buffered: true });
       b.longtask = true;
@@ -174,10 +176,10 @@ function benchInit({ p }) {
 }
 
 /** A fresh context and page with the project behind a stubbed backend. */
-export async function newBenchPage(browser, engine, p, { cpu = 1, label = "" } = {}) {
-  const context = await browser.newContext({ viewport: VIEWPORT });
+export async function newBenchPage(browser, engine, p, { cpu = 1, label = "", answers = null, viewport = VIEWPORT, scale = 1 } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: scale });
   const page = await context.newPage();
-  await page.addInitScript(benchInit, { p });
+  await page.addInitScript(benchInit, { p, answers });
   page.on("pageerror", (e) => console.log(`  PAGE EXCEPTION${label ? ` (${label})` : ""}:`, String(e).slice(0, 300)));
   let cdp = null;
   if (engine === "chromium") {

@@ -80,8 +80,8 @@ function seeded(seed) {
  * 20 KB, a dozen gradients and a few hundred curved paths. It is noise in the
  * shape of a box, not a picture of anything.
  */
-export function benchArt() {
-  const r = seeded(20261203);
+export function benchArt(seed = 20261203) {
+  const r = seeded(seed);
   const n = (lo, hi) => (lo + r() * (hi - lo)).toFixed(1);
   const colour = () => `#${Math.floor(r() * 0xffffff).toString(16).padStart(6, "0")}`;
   const defs = [];
@@ -172,5 +172,181 @@ export function project(n, { links, pathType = "smoothstep", labels = false, art
       createdAt: NOW, updatedAt: NOW, archived: false },
     documentVersion: 1,
     document: { nodes, edges, probes, canvas: {} },
+  };
+}
+
+/**
+ * A site as a discovery draws it, invented end to end: 150 devices on one
+ * page, 190 links, a star with a few devices in the middle that most of the
+ * page hangs off, so the links are long, curved and cross one another.
+ *
+ * - Names of 30 to 45 characters under each device and a documentation
+ *   address under the name.
+ * - A drawing of the size a vendor icon has on six devices in seven, in six
+ *   different drawings (`benchArt` from six seeds).
+ * - A port name at both ends of every link, a port-channel name on the
+ *   bundles, and what the ports are made of, which is what the page's
+ *   "Links" legend lists.
+ * - 336 monitored objects, none of them running.
+ *
+ * The two in the middle carry about seventy links each. `SITE.core` and
+ * `SITE.leaf` name a device of each kind for the gestures.
+ */
+export const SITE = { devices: 150, links: 190, core: "s-core-a", cols: 15, dx: 210, dy: 200 };
+
+/** A device with one link, the nearest such to the middle of the page. */
+export function siteLeaf(p) {
+  const links = new Map();
+  for (const e of p.document.edges) for (const end of [e.source, e.target]) links.set(end, (links.get(end) ?? 0) + 1);
+  const mid = { x: 5 * SITE.dx, y: 3 * SITE.dy };
+  return p.document.nodes.filter((n) => links.get(n.id) === 1)
+    .sort((a, b) => Math.hypot(a.position.x - mid.x, a.position.y - mid.y) - Math.hypot(b.position.x - mid.x, b.position.y - mid.y))[0].id;
+}
+
+export function siteProject({ art = true, labels = true, legend = true, pathType = "bezier", lineJumps = true } = {}) {
+  const id = "bench-site";
+  const arts = art
+    ? [11, 23, 37, 41, 59, 67].map((seed) => `data:image/svg+xml;base64,${Buffer.from(benchArt(20261203 + seed), "utf8").toString("base64")}`)
+    : [];
+  const { cols, dx, dy } = SITE;
+  const rows = 10;
+  // The middle of the page is kept for what everything hangs off.
+  const slot = (c, r) => ({ x: c * dx, y: r * dy });
+  const taken = new Set();
+  const take = (c, r) => { taken.add(`${c},${r}`); return slot(c, r); };
+  const nodes = [];
+  const probes = [];
+  const dev = (nid, label, deviceType, pos) => {
+    const k = nodes.length;
+    const data = {
+      label, deviceType, tags: [], locked: false, maintenance: false, showDetails: true,
+      addresses: [{ id: `a-${nid}`, label: "Management", address: docAddress(k), isPrimary: true }],
+      vendor: "Fabrikam", model: `FX-${1000 + (k % 9) * 100}`, role: deviceType,
+    };
+    if (arts.length && k % 7 !== 3) Object.assign(data, { imageDataUrl: arts[k % arts.length], iconRef: `bench-art-${k % arts.length}`, ownArtwork: true });
+    nodes.push({ id: nid, type: "device", position: pos, width: 76, height: 76, data });
+    probes.push({ id: `p-${nid}`, projectId: id, objectKind: "node", objectId: nid, name: "ICMP", kind: "icmp",
+      target: docAddress(k), intervalSeconds: 30, timeoutMs: 1000, failureThreshold: 3, recoveryThreshold: 2,
+      enabled: true, maintenance: false, isPrimary: true });
+  };
+  dev("s-core-a", "XQ-HQ-DATAHALL-ROW04-CORE-SWITCH-A-PRIMARY", "core-switch", take(6, 4));
+  dev("s-core-b", "XQ-HQ-DATAHALL-ROW04-CORE-SWITCH-B-SECONDARY", "core-switch", take(8, 4));
+  dev("s-fw-a", "XQ-HQ-DATAHALL-ROW02-PERIMETER-FIREWALL-A", "firewall", take(6, 5));
+  dev("s-fw-b", "XQ-HQ-DATAHALL-ROW02-PERIMETER-FIREWALL-B", "firewall", take(8, 5));
+  dev("s-rtr-a", "XQ-HQ-DATAHALL-ROW01-WAN-EDGE-ROUTER-A", "router", take(7, 5));
+  dev("s-rtr-b", "XQ-HQ-DATAHALL-ROW01-WAN-EDGE-ROUTER-B", "router", take(7, 4));
+  const dists = [[2, 2], [12, 2], [2, 7], [12, 7]];
+  dists.forEach(([c, r], i) => dev(`s-dist-${i}`, `XQ-HQ-BLDG0${i + 2}-MDF-DISTRIBUTION-STACK-0${i + 1}`, "distribution-switch", take(c, r)));
+  const free = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (!taken.has(`${c},${r}`)) free.push([c, r]);
+  const kinds = ["access-switch", "access-switch", "access-switch", "l2-switch", "access-point", "wireless-controller"];
+  const tails = ["ACCESS-STACK", "ACCESS-SW", "IDF-ACCESS-SWITCH", "EDGE-L2-SWITCH", "WIFI-AP", "WLC"];
+  for (let i = 0; i < 140; i++) {
+    const [c, r] = free[i];
+    const b = String((i % 12) + 1).padStart(2, "0");
+    const label = `XQ-HQ-BLDG${b}-FLOOR${String((i % 5) + 1).padStart(2, "0")}-IDF${(i % 3) + 1}-${tails[i % 6]}-${String(i + 1).padStart(3, "0")}`;
+    dev(`s-acc-${String(i).padStart(3, "0")}`, label, kinds[i % 6], slot(c, r));
+  }
+
+  const at = new Map(nodes.map((n) => [n.id, n.position]));
+  const edges = [];
+  const nextPort = new Map();
+  const port = (nid, stem) => {
+    const k = (nextPort.get(nid) ?? 0) + 1;
+    nextPort.set(nid, k);
+    return `${stem}${Math.floor((k - 1) / 48) + 1}/0/${((k - 1) % 48) + 1}`;
+  };
+  const link = (a, b, { bundle = null, media = "sfp" } = {}) => {
+    const k = edges.length;
+    edges.push({
+      id: `sl${k}`, source: a, target: b, sourceHandle: "b", targetHandle: "t", type: "live",
+      data: {
+        sourcePortLabel: labels ? (bundle ? `Po${bundle}` : port(a, "Te")) : "", targetPortLabel: labels ? (bundle ? `Po${bundle}` : port(b, "Gi")) : "",
+        label: labels && bundle ? `Po${bundle} 2x10G` : "", pathType, direction: "none", width: 2, color: "#2fbf6b",
+        enabled: true, maintenance: false, healthRule: { type: "both-endpoints" },
+        drawnCheck: "met", media, ...(bundle ? { linkKind: "bundle" } : {}),
+      },
+    });
+  };
+  link("s-core-a", "s-core-b", { bundle: 1, media: "qsfp" });
+  link("s-core-a", "s-core-b", { bundle: 2, media: "qsfp" });
+  for (const fw of ["s-fw-a", "s-fw-b"]) for (const core of ["s-core-a", "s-core-b"]) link(core, fw);
+  for (const rtr of ["s-rtr-a", "s-rtr-b"]) for (const fw of ["s-fw-a", "s-fw-b"]) link(fw, rtr, { media: "ethernet" });
+  for (let i = 0; i < 4; i++) for (const core of ["s-core-a", "s-core-b"]) link(core, `s-dist-${i}`, { bundle: 10 + i, media: "qsfp" });
+  // Twelve by each distribution stack: the twelve nearest it. The rest hang
+  // off the middle, turn about; thirty-two have a second way in.
+  const acc = nodes.filter((n) => n.id.startsWith("s-acc-")).map((n) => n.id);
+  const under = new Map();
+  for (let d = 0; d < 4; d++) {
+    const p = at.get(`s-dist-${d}`);
+    const near = acc.filter((a) => !under.has(a))
+      .sort((x, y) => Math.hypot(at.get(x).x - p.x, at.get(x).y - p.y) - Math.hypot(at.get(y).x - p.x, at.get(y).y - p.y)).slice(0, 12);
+    for (const a of near) under.set(a, `s-dist-${d}`);
+  }
+  let turn = 0;
+  for (const a of acc) {
+    const up = under.get(a) ?? (turn++ % 2 === 0 ? "s-core-a" : "s-core-b");
+    link(up, a, { media: a.endsWith("4") || a.endsWith("9") ? "ethernet" : "sfp" });
+  }
+  let second = 0;
+  for (let i = 0; i < acc.length && second < 32; i += 3) {
+    if (under.has(acc[i])) continue;
+    link(i % 2 === 0 ? "s-core-b" : "s-core-a", acc[i]);
+    second++;
+  }
+  for (let i = 1; edges.length < SITE.links; i += 5) link("s-core-a", acc[i % acc.length]);
+
+  // A second check on every device and one on every link but four: 336.
+  for (const n of nodes) {
+    probes.push({ id: `p2-${n.id}`, projectId: id, objectKind: "node", objectId: n.id, name: "SSH", kind: "tcp",
+      target: `${n.data.addresses[0].address}:22`, intervalSeconds: 60, timeoutMs: 2000, failureThreshold: 3, recoveryThreshold: 2,
+      enabled: true, maintenance: false, isPrimary: false });
+  }
+  for (const n of nodes.slice(0, 36)) {
+    probes.push({ id: `p3-${n.id}`, projectId: id, objectKind: "node", objectId: n.id, name: "HTTPS", kind: "tcp",
+      target: `${n.data.addresses[0].address}:443`, intervalSeconds: 60, timeoutMs: 2000, failureThreshold: 3, recoveryThreshold: 2,
+      enabled: true, maintenance: false, isPrimary: false });
+  }
+  return {
+    meta: { id, name: "Bench site", customer: "", site: "", ticket: "", engineer: "", description: "",
+      createdAt: NOW, updatedAt: NOW, archived: false },
+    documentVersion: 1,
+    document: { nodes, edges, probes, canvas: { ...(lineJumps ? {} : { lineJumps: false }), ...(legend ? {} : { legendHidden: true }) } },
+  };
+}
+
+/**
+ * A finished collection run of the size such a site gives, as the backend
+ * answers for it: 400 devices, each with the plan it was collected by, the
+ * command log, and the tables the run filled. Invented; answers by command
+ * name, for the bench's stubbed backend.
+ */
+export function siteCollection(projectId = "bench-site") {
+  const run = { id: "col-site", projectId, seed: "192.0.2.1", startedMs: NOW, finishedMs: NOW + 1_800_000, status: "finished",
+    planOnly: false, diagnosticDir: null, source: "live", devices: 400,
+    scope: { targets: "192.0.2.1", port: 22, lightOnly: false, credentialId: "cred-ssh", loginClasses: [], hopThrough: false,
+      follow: { maxHops: 6, maxDevices: 500, subnetLimit: "192.0.2.0/24" }, fallbackCredentialIds: [], scanSubnets: [], legacySshHosts: [], bindings: [] } };
+  const cmds = ["show version", "show inventory", "show interfaces", "show interfaces status", "show ip interface brief", "show cdp neighbors detail",
+    "show lldp neighbors detail", "show mac address-table", "show ip arp", "show ip route", "show vlan", "show etherchannel summary",
+    "show spanning-tree", "show ip ospf neighbor", "show running-config"];
+  const steps = cmds.map((cmd) => ({ id: cmd.replace(/[^a-z]+/g, "_"), cmd, gate: "always", because: [], parser: `textfsm:${cmd.replace(/[^a-z]+/g, "_")}`,
+    feeds: ["device"], weight: "light", timeout: 30, verified: "lab", context: null, scope: null }));
+  const devices = [];
+  const log = [];
+  for (let i = 0; i < 400; i++) {
+    const deviceId = `dev-${String(i).padStart(3, "0")}`;
+    devices.push({ deviceId, host: docAddress(i), os: "cisco_ios", role: "switch", caps: ["switching", "cdp", "lldp"], versionText: "Invented OS 1.0",
+      prompt: `XQ-DEVICE-${i}#`, contextKind: null, contexts: [], failure: null, log: [], plan: { steps, skipped: [] }, collectedAt: NOW });
+    steps.forEach((s, k) => log.push({ deviceId, seq: k + 1, stepId: s.id, cmd: s.cmd, kind: "command", contextKind: null, contextName: null, gate: "always",
+      parser: s.parser, feeds: s.feeds, status: "ok", durationMs: 40 + k, rows: 10 + k, rawRef: null, error: null, verified: "lab" }));
+  }
+  const tables = [["device", 400], ["interface", 15000], ["mac", 6000], ["arp", 3000], ["neighbor", 1900], ["route", 8200], ["vlan", 2400],
+    ["port_channel", 310], ["stp", 5200], ["routing_neighbor", 64], ["inventory", 2100]];
+  return {
+    list_collection_runs: [run],
+    collection_run: { run, devices, log, tables },
+    app_info: { version: "0.0.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "rust", sessionEngines: false },
+    vault_status: { exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12, keptInKeychain: false },
+    run_timeline: { runs: [], pinned: 0, maxPinned: 10, keptRuns: 0 },
   };
 }
