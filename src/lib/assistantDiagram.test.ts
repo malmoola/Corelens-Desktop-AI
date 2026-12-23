@@ -209,6 +209,56 @@ describe('an edit of a page that is there', () => {
     expect(refused(planEdit(doc, { remove: ['SRV-1'] }, {}, uid))).toContain('Not devices of this project: "SRV-1"');
   });
 
+  it('does not delete what the engineer\'s own Delete keeps, or what holds more than a login', () => {
+    // One page: a core, a device read over SNMP only, a locked one, one
+    // with the engineer's notes, comments and an attachment, one whose only
+    // check is on its link, and one that holds nothing.
+    const core = newPage('Core', 'p1');
+    core.nodes = [
+      device('n1', 'CORE-1', 'core-switch', '192.0.2.1', { sshCredentialId: 'cred-1' }),
+      device('n2', 'UPS-1', 'generic', '192.0.2.2', { snmpCredentialId: 'snmp-1' }),
+      device('n3', 'FW-LOCKED', 'firewall', '192.0.2.3', { locked: true }),
+      device('n4', 'OLD-RTR', 'router', '192.0.2.4', { notes: 'Decommission after the move.' }),
+      device('n5', 'PBX', 'generic', '192.0.2.5', { comments: [{ id: 'c1' }] }),
+      device('n6', 'NAS', 'server', '192.0.2.6', { attachments: [{ id: 'a1', label: 'manual', path: 'manual.pdf' }] }),
+      device('n7', 'AP-7', 'access-point', '192.0.2.7'),
+      device('n8', 'PC-8', 'endpoint', '192.0.2.8'),
+    ];
+    core.edges = [link('e1', 'n1', 'n7', 'Gi1/0/7', 'eth0')];
+    const doc: ProjectDocument = { pages: [core], activePageId: 'p1', probes: [probe('pr1', 'e1', 'edge')] };
+
+    const why = refused(planEdit(doc, { keepOnly: ['CORE-1'] }, {}, uid));
+    // Each is caught: the SNMP login, the notes, the comments, the
+    // attachment and the check on the link.
+    expect(why).toContain('"UPS-1", "OLD-RTR", "PBX", "NAS", "AP-7" are drawn only on page "Core"');
+    expect(why).toContain('even_if_last');
+    // Every device that would leave the project is named, not only those.
+    expect(why).toContain('This call would also delete "PC-8" from the project');
+    expect(why).not.toContain('FW-LOCKED');
+
+    // Asked to delete: everything goes but the locked device, and the
+    // answer says what left the project and what stayed.
+    const plan = done(planEdit(doc, { keepOnly: ['CORE-1'], evenIfLast: true }, {}, uid));
+    expect(labels(plan.doc.pages[0]!.nodes)).toEqual(['CORE-1', 'FW-LOCKED']);
+    expect(plan.counts.removed).toBe(6);
+    expect(plan.summary).toContain('removed 6.');
+    expect(plan.summary).toContain('6 devices left the project, not only the page: "UPS-1", "OLD-RTR", "PBX", "NAS", "AP-7", "PC-8".');
+    expect(plan.summary).toContain('1 check on what went was removed with it.');
+    expect(plan.summary).toContain('Locked, so left in place: "FW-LOCKED".');
+    expect(plan.doc.probes).toEqual([]);
+
+    // Named outright, a locked device still stays, and nothing changes.
+    const kept = done(planEdit(doc, { remove: ['FW-LOCKED'], evenIfLast: true }, {}, uid));
+    expect(kept.changed).toBe(false);
+    expect(kept.doc).toBe(doc);
+    expect(kept.summary).toContain('Locked, so left in place: "FW-LOCKED".');
+
+    // A device that only left the page is not said to have left the project.
+    const two = withServers();
+    const off = done(planEdit(two, { diagramPage: 'Servers', remove: ['SW-B'] }, {}, uid));
+    expect(off.summary).not.toContain('left the project');
+  });
+
   it('keeps a device\'s checks when one of its two drawings is taken off', () => {
     const doc = withServers();
     // Taking SW-A off the page it was first drawn on leaves it on Servers.
