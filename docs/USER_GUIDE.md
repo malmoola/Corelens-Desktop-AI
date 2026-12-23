@@ -300,6 +300,17 @@ labels are not drawn: they are too small to read, and leaving
 them out keeps a large diagram moving. Devices can still be dragged; zoom in to
 connect, read or click a link.
 
+**Further out still** (below 20%, or with more than 600 devices in the window),
+a page of 500 or more objects is drawn as one overview: each device a small
+block in its colour, each link a line, folded fans as their chips. You can pan,
+zoom, click, box-select, lasso, drag devices, open a device's menu and use
+Find on it. Link labels, port chips and single links are for closer in: zoom
+in, or double-click, and the devices themselves come back, nearest the middle
+of the window first. A large page opens this way, so it is on screen in well
+under a second. Paper and exports are always made from the whole page. To
+have large pages drawn as devices at every zoom, clear **Draw a large page as
+an overview when far out** in the **Arrange** menu.
+
 **Undo** goes back two hundred steps, and the steps are still there after you
 close and reopen the project — unless the project was changed somewhere else in
 between. They are kept on this computer only, never in the project file or an
