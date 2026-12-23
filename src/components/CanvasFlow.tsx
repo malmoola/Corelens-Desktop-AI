@@ -46,7 +46,7 @@ import { CULL_MIN_NODES, sizeHints } from '../lib/flowCull';
 import { FAR_VIEW_MIN, farAsked, nearestInWindow } from '../lib/farView';
 import { useFarView } from '../state/farView';
 import { FarView } from './FarView';
-import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
+import { labelSpots, lineOf, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
 import { allPrinted, isEditable, isPrinted, isVisible, layersOf } from '../lib/layers';
@@ -480,18 +480,15 @@ export const CanvasFlow = memo(function CanvasFlow({
     if (was && was.nodes === view.nodes && was.spots.length === spots.length && was.spots.every((s, i) => s === spots[i])) return was.shifts;
     const nodeById = new Map(view.nodes.map((n) => [n.id, n]));
     // Where the page changed since the labels were last placed: the devices
-    // that moved, the links laid out again and the labels that changed. Only
-    // there is anything worked out again; a drag frame costs the labels near
-    // what it moves.
-    let region: Rect | undefined;
+    // that moved, the links laid out again, piece by piece of their lines
+    // as they were and as they are, and the labels that changed, each with
+    // the reach a change is felt over. Only there is anything worked out
+    // again; a drag frame costs the labels near what it moves, however far
+    // across the page the links it moves run.
+    let region: Rect[] | undefined;
     if (was) {
-      const r = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
-      const add = (l: number, t: number, rr: number, b: number) => {
-        r.l = Math.min(r.l, l);
-        r.t = Math.min(r.t, t);
-        r.r = Math.max(r.r, rr);
-        r.b = Math.max(r.b, b);
-      };
+      const parts: Rect[] = [];
+      const add = (l: number, t: number, r: number, b: number) => parts.push({ l: l - REACH, t: t - REACH, r: r + REACH, b: b + REACH });
       for (const n of view.nodes) {
         const before = was.nodeById.get(n.id);
         if (before === n) continue;
@@ -502,17 +499,29 @@ export const CanvasFlow = memo(function CanvasFlow({
         if (then && then.x === now.x && then.y === now.y && then.w === now.w && then.h === now.h && before!.data === n.data) continue;
         for (const b of then ? [then, now] : [now]) add(b.x, b.y, b.x + b.w, b.y + b.h + 80);
       }
+      let edgeById: Map<string, TopoEdge> | null = null;
+      const pieces = (pts: ArrayLike<number>) => {
+        for (let i = 0; i + 3 < pts.length; i += 2) add(Math.min(pts[i]!, pts[i + 2]!), Math.min(pts[i + 1]!, pts[i + 3]!), Math.max(pts[i]!, pts[i + 2]!), Math.max(pts[i + 1]!, pts[i + 3]!));
+      };
       for (const [id, lay] of shownLayout) {
         const before = was.layout.get(id);
         if (before === lay) continue;
-        for (const l of before ? [before, lay] : [lay]) add(Math.min(l.s.x, l.t.x), Math.min(l.s.y, l.t.y), Math.max(l.s.x, l.t.x), Math.max(l.s.y, l.t.y));
+        edgeById ??= new Map(view.edges.map((e) => [e.id, e]));
+        const e = edgeById.get(id);
+        // The line as it was drawn, where that is still known; the box
+        // round its two ends where it is not.
+        const old = before ? lineCache.current.get(before) : undefined;
+        if (old) pieces(old.pts);
+        else if (before) add(Math.min(before.s.x, before.t.x), Math.min(before.s.y, before.t.y), Math.max(before.s.x, before.t.x), Math.max(before.s.y, before.t.y));
+        if (e) pieces(lineOf(e, lay, lineCache.current).pts);
+        else add(Math.min(lay.s.x, lay.t.x), Math.min(lay.s.y, lay.t.y), Math.max(lay.s.x, lay.t.x), Math.max(lay.s.y, lay.t.y));
       }
       for (const sp of spots) if (was.byId.get(sp.id) !== sp) add(sp.x - sp.w / 2, sp.y - sp.h / 2, sp.x + sp.w / 2, sp.y + sp.h / 2);
-      if (r.l <= r.r) region = { l: r.l - REACH, t: r.t - REACH, r: r.r + REACH, b: r.b + REACH };
-      else region = { l: 0, t: 0, r: 0, b: 0 };
+      region = parts;
     }
+    // The scene is asked for only near the labels being placed.
     const scene = spots.some((sp) => sp.movable)
-      ? sceneOf(view.nodes, edges, shownLayout, shapeOf as never, (n) => nameBlockHeight(n.data as DeviceNodeData), lineCache.current, region)
+      ? (near: (r: Rect) => boolean) => sceneOf(view.nodes, edges, shownLayout, shapeOf as never, (n) => nameBlockHeight(n.data as DeviceNodeData), lineCache.current, near)
       : undefined;
     // Labels of links that did not change keep their places: a drag moves the
     // labels of the links it moves.
