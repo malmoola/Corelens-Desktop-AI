@@ -7,10 +7,10 @@
  * comes back, and a save that comes back after its project was closed, or
  * another opened, must not touch what is open now.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ipc } from '../lib/ipc';
-import { useStore } from './store';
+import { autosaveFailureSaid, useStore } from './store';
 
 const meta = { id: 'p-save', name: 'Site A', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 1, archived: false };
 
@@ -148,5 +148,86 @@ describe('a save that is still being written', () => {
     write.finish();
     await saving;
     expect(useStore.getState().meta, 'a closed project came back').toBeNull();
+  });
+});
+
+describe('an autosave that could not be written', () => {
+  // The autosave is armed by a save coming back or by the first unsaved
+  // edit. One that failed left neither, so nothing was saved again until
+  // somebody pressed for it: the store tries again itself.
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(ipc, 'listProjects').mockResolvedValue([]);
+    vi.spyOn(ipc, 'listProjectFolders').mockResolvedValue({ folders: [], placement: {} });
+    useStore.setState({ meta, dirty: true, statusMessage: null, saveConflict: null, viewOnly: false });
+  });
+  afterEach(async () => {
+    // Whatever is still waiting to be tried belongs to this test.
+    useStore.setState({ dirty: false });
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+  });
+
+  it('is tried again after a pause, and says why it was not saved', async () => {
+    const save = vi.spyOn(ipc, 'saveProject').mockRejectedValueOnce(new Error('disk I/O error')).mockResolvedValue(null);
+    const failed = await useStore.getState().saveProject({ auto: true }).catch((err: unknown) => err);
+    expect(failed).toMatchObject({ message: 'disk I/O error' });
+    expect(useStore.getState().statusMessage ?? '').toContain('disk I/O error');
+    expect(useStore.getState().dirty).toBe(true);
+    // Whoever started it can tell this failure, already said, from any other.
+    expect(autosaveFailureSaid(failed)).toBe(true);
+    expect(autosaveFailureSaid(new Error('disk I/O error'))).toBe(false);
+    // More is drawn; nothing about it arms a save.
+    useStore.getState().addPage('Drawn after the failure');
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(save).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(save, 'nothing was saved again after the one that failed').toHaveBeenCalledTimes(2);
+    expect((save.mock.calls[1]![0].document as { pages: { name: string }[] }).pages.map((p) => p.name)).toContain('Drawn after the failure');
+    expect(useStore.getState().dirty).toBe(false);
+    expect(autosaveFailureSaid(failed)).toBe(false);
+    // And once saved, it is not tried any more.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps being tried while it keeps failing, without a rejection nobody hears', async () => {
+    const unheard: unknown[] = [];
+    const hear = (reason: unknown) => void unheard.push(reason);
+    process.on('unhandledRejection', hear);
+    const save = vi.spyOn(ipc, 'saveProject').mockRejectedValue(new Error('disk I/O error'));
+    await expect(useStore.getState().saveProject({ auto: true })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(save.mock.calls.length).toBeGreaterThanOrEqual(4);
+    expect(useStore.getState().dirty).toBe(true);
+    save.mockResolvedValue(null);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(useStore.getState().dirty).toBe(false);
+    process.off('unhandledRejection', hear);
+    expect(unheard).toEqual([]);
+  });
+
+  it('is not tried again once a save asked for by hand has gone through', async () => {
+    const save = vi.spyOn(ipc, 'saveProject').mockRejectedValueOnce(new Error('disk I/O error')).mockResolvedValue(null);
+    await expect(useStore.getState().saveProject({ auto: true })).rejects.toThrow();
+    await useStore.getState().saveProject();
+    expect(save).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not tried for a project that has been left, nor into another', async () => {
+    const save = vi.spyOn(ipc, 'saveProject').mockRejectedValueOnce(new Error('disk I/O error')).mockResolvedValue(null);
+    await expect(useStore.getState().saveProject({ auto: true })).rejects.toThrow();
+    useStore.setState({ meta: { ...meta, id: 'p-other', name: 'Site B' }, dirty: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save, "another project was saved by the first one's second try").toHaveBeenCalledTimes(1);
+  });
+
+  it('a save asked for by hand that fails is left to whoever asked', async () => {
+    const save = vi.spyOn(ipc, 'saveProject').mockRejectedValue(new Error('disk I/O error'));
+    await expect(useStore.getState().saveProject()).rejects.toThrow('disk I/O error');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(save).toHaveBeenCalledTimes(1);
   });
 });

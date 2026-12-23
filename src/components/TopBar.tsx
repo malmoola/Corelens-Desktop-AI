@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
+import { autosaveFailureSaid, useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
 import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
@@ -140,7 +140,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   // belongs to a save somebody pressed for.
   useEffect(() => {
     if (!meta || !dirty) return;
-    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }), 2500);
+    // One that could not be written is said by the store, which tries it
+    // again: this timer is armed by a save coming back, and a failed one
+    // leaves nothing to arm it. Any other rejection is still reported.
+    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }).catch((err: unknown) => {
+      if (!autosaveFailureSaid(err)) throw err;
+    }), 2500);
     return () => clearTimeout(t);
   }, [meta, dirty]);
 
