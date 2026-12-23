@@ -80,6 +80,11 @@ export function chipVersion(): number {
   return version;
 }
 
+/** Whether chips have moved since the links were last told where they go. */
+export function chipsPending(): boolean {
+  return timer !== null;
+}
+
 export function subscribeChips(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
