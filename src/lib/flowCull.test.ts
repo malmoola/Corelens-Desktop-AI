@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { CULL_MIN_NODES, sideHandles, sizeHints } from './flowCull';
+import { readText } from './sourceText.fixture';
 
 describe('drawing only what is in sight', () => {
   it('is for a large page, and never for paper: the canvas asks React Flow for it by that rule and no other', () => {
     expect(CULL_MIN_NODES).toBe(500);
-    const src = readFileSync(new URL('../components/CanvasFlow.tsx', import.meta.url), 'utf8');
+    const src = readText(new URL('../components/CanvasFlow.tsx', import.meta.url));
     expect(src).toContain('onlyRenderVisibleElements={!printing && nodes.length >= CULL_MIN_NODES}');
     expect(src.match(/onlyRenderVisibleElements/g)).toHaveLength(1);
   });
@@ -19,7 +19,7 @@ describe('what React Flow is told about an object it has not drawn', () => {
     // Every one a source: links are looked for among sources at both ends.
     expect(new Set(h.map((x) => x.type))).toEqual(new Set(['source']));
     // And the names the device's own element gives them.
-    const device = readFileSync(new URL('../components/nodes/DeviceNode.tsx', import.meta.url), 'utf8');
+    const device = readText(new URL('../components/nodes/DeviceNode.tsx', import.meta.url));
     for (const id of ['t', 'r', 'b', 'l']) expect(device).toContain(`id="${id}" className="cv-handle"`);
   });
 
