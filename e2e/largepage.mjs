@@ -5,7 +5,8 @@
 // that stretch of it is in the window and its devices are not, as on a
 // smaller page; and a print at 1:1 from a zoomed-in corner goes to paper
 // with every link and every hop, the ones that were out of sight included.
-// Invented names only.
+// The page is held as elements here; drawn as an overview from far out it is
+// farview.mjs's. Invented names only.
 //
 //     npm run dev            # in another terminal
 //     node e2e/largepage.mjs
@@ -41,6 +42,7 @@ const browser = await chromium.launch();
 const open = async (p) => {
   const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
   await page.addInitScript(({ p }) => {
+    localStorage.setItem("corelens.view.farView", "0");
     let next = 1;
     window.__cvExportGroupsOpen = true;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -102,6 +104,7 @@ const open = async (p) => {
     const now = await a.drawn();
     const inWindow = win.x1 < 300 && 300 < win.x2 && win.y1 < -250 && -250 < win.y2;
     check(`${what}: the window shows the bend and neither device`, inWindow && win.y2 < 0, JSON.stringify(win));
+    if (spare === 520) check(`${what}: only what is in sight is an element there`, now.devices < 100, JSON.stringify({ devices: now.devices, of: p.document.nodes.length }));
     check(`${what}: the link is drawn, through its bend`, now.links === 1 && now.paths[0].includes("300,-250"), JSON.stringify({ links: now.links, path: (now.paths[0] ?? "").slice(0, 80) }));
     await a.page.close();
   }
@@ -112,11 +115,12 @@ const open = async (p) => {
   await a.zoomOn(300, 38, 2);
   const now = await a.drawn();
   check("a large page with no such link keeps elements only for what is in sight", now.devices < 100 && now.links === 1, JSON.stringify({ devices: now.devices, of: p.document.nodes.length, links: now.links }));
-  // Bent by hand while it is open, it is drawn whole from then on.
+  // Bent by hand while it is open, the link stays drawn and the page is
+  // still drawn only where it is in sight.
   await a.st(() => window.__cvStore.getState().updateEdgeData("ab", { waypoints: [{ x: 300, y: -250 }] }));
   await settle(a.page);
   const whole = await a.drawn();
-  check("and is drawn whole once a link on it is bent far from its devices", whole.devices === p.document.nodes.length, JSON.stringify({ devices: whole.devices, of: p.document.nodes.length }));
+  check("and still does once a link on it is bent far from its devices, that link drawn once", whole.devices < 100 && whole.links === 1 && whole.paths[0].includes("300,-250"), JSON.stringify({ devices: whole.devices, of: p.document.nodes.length, links: whole.links }));
   await a.st(() => window.__cvStore.getState().updateEdgeData("ab", { waypoints: [] }));
   await settle(a.page);
   const back = await a.drawn();
