@@ -111,6 +111,9 @@ pub enum Stop {
     EndTurn,
     ToolUse,
     MaxTokens,
+    /// The conversation and the answer together reached the end of the
+    /// model's context window, and the answer was cut there.
+    WindowFull,
     Refused(String),
     Other(String),
 }
@@ -139,6 +142,8 @@ pub enum ProviderError {
     Overloaded(String),
     NoTools(String),
     Network(String),
+    /// The request is longer than the model reads at once.
+    TooLong(String),
     Other(String),
 }
 
@@ -171,6 +176,10 @@ impl std::fmt::Display for ProviderError {
             ),
             ProviderError::NoTools(m) => write!(f, "{m}"),
             ProviderError::Network(m) => write!(f, "Could not reach the provider: {m}"),
+            ProviderError::TooLong(m) => write!(
+                f,
+                "The conversation is longer than the model can read at once: {m} Clear the conversation (the bin above) and ask again."
+            ),
             ProviderError::Other(m) => write!(f, "{m}"),
         }
     }
@@ -216,6 +225,45 @@ pub trait Provider: Send + Sync {
     fn unreachable(&self, e: &str) -> ProviderError {
         ProviderError::Network(e.to_string())
     }
+    /// How long the first byte of a reply may take. A model on this
+    /// computer reads the whole request before it answers anything, which
+    /// takes minutes on a slow one, and says so here.
+    fn first_byte(&self) -> Duration {
+        FIRST_BYTE
+    }
+}
+
+/// Whether a provider's refusal says the request is longer than the
+/// model's context. Anthropic documents the words "prompt is too long"
+/// for it (a 400) and status 413 for a request too large in bytes;
+/// OpenAI's code is `context_length_exceeded`; a local server says it in
+/// its own words. A message taken for one by mistake costs one smaller
+/// request, and the same refusal then ends the turn as it would have.
+pub fn says_too_long(status: u16, code: &str, message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    status == 413
+        || code == "context_length_exceeded"
+        || code == "request_too_large"
+        || ((400..500).contains(&status)
+            && [
+                "prompt is too long",
+                "context length",
+                "context window",
+                "maximum context",
+                "too many tokens",
+            ]
+            .iter()
+            .any(|w| m.contains(w)))
+}
+
+/// What a stream that closed before its end mark is reported as: the
+/// connection was cut on the way, so the same request is worth sending
+/// again. An answer taken from such a stream would be a sentence, or a
+/// tool call, cut at whatever byte the connection died on.
+pub fn ended_early(provider: &str) -> ProviderError {
+    ProviderError::Network(format!(
+        "{provider}'s answer stopped before its end, as a connection cut on the way does."
+    ))
 }
 
 /// `turn` with everything in it through the redaction gate: what the
@@ -544,17 +592,141 @@ pub fn last_exchange(provider: &str) -> Option<Value> {
 }
 
 /// How long one chunk of a stream may take to arrive.
-const IDLE: Duration = Duration::from_secs(180);
+pub const IDLE: Duration = Duration::from_secs(180);
 
-/// Sends a turn and reads its stream, handing each delta to `on_delta`.
-/// A rate limit or an overload is retried twice, waiting as told (at most
-/// 30 s) before it is reported.
+/// How long the first byte of a cloud provider's reply may take. Its
+/// stream opens as soon as the request is read, long before the model has
+/// thought, so a request with nothing back after this went nowhere.
+pub const FIRST_BYTE: Duration = Duration::from_secs(120);
+
+/// How long the first byte may take from a model on this computer, which
+/// reads the whole request, and may have to be loaded, before it answers.
+pub const LOCAL_FIRST_BYTE: Duration = Duration::from_secs(900);
+
+/// How many times one request is sent before its failure is reported.
+pub const TRIES: u32 = 7;
+
+/// The longest wait a provider may ask for and still be waited for. One
+/// that asks for longer is reported at once, with the time it named.
+pub const LONGEST_WAIT: u64 = 120;
+
+/// One second of waiting between tries. A test's is short, so the whole
+/// policy runs in a fraction of a second there.
+#[cfg(not(test))]
+const BEAT: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const BEAT: Duration = Duration::from_millis(2);
+
+impl ProviderError {
+    /// Whether the same request, sent again a little later, may be
+    /// answered: a rate limit, an overload or a server error, and a
+    /// connection or a stream that failed. A refused key, an account out
+    /// of credit, a model that is not there and a request the provider
+    /// will not take never are.
+    pub fn passes(&self) -> bool {
+        matches!(
+            self,
+            ProviderError::RateLimited { .. }
+                | ProviderError::Overloaded(_)
+                | ProviderError::Network(_)
+        )
+    }
+
+    /// The same failure in a few words, for the line that says a request
+    /// is being sent again.
+    pub fn briefly(&self) -> &'static str {
+        match self {
+            ProviderError::RateLimited { .. } => "The provider's rate limit was reached",
+            ProviderError::Overloaded(_) => "The provider is overloaded or failing",
+            ProviderError::Network(_) => "The connection to the provider failed",
+            _ => "The provider did not answer",
+        }
+    }
+}
+
+/// Seconds to wait before a request is sent for the `attempt`th time
+/// again (from 1): what the provider asked for where it said, and
+/// otherwise 2, 4, 8, 16, 32 and then 60.
+pub fn wait_before(attempt: u32, told: Option<u64>) -> u64 {
+    match told {
+        Some(s) => s.clamp(1, LONGEST_WAIT),
+        None => (1u64 << attempt.clamp(1, 6)).min(60),
+    }
+}
+
+/// A request that failed and is about to be sent again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// Which sending comes next, from 2, of [`TRIES`].
+    pub attempt: u32,
+    pub of: u32,
+    pub seconds: u64,
+    pub why: ProviderError,
+    /// Part of the answer had already been handed on when it failed; what
+    /// comes next starts that answer again.
+    pub shown: bool,
+}
+
+impl Waiting {
+    /// The line the panel shows while it waits.
+    pub fn says(&self) -> String {
+        format!(
+            "{}. Trying again in {} second{} (attempt {} of {}).{}",
+            self.why.briefly(),
+            self.seconds,
+            if self.seconds == 1 { "" } else { "s" },
+            self.attempt,
+            self.of,
+            if self.shown {
+                " The part of the answer that had arrived is asked for again."
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// Up to a quarter more than `wait`, so several copies that failed at the
+/// same moment do not all come back at the same one.
+fn jittered(wait: Duration) -> Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::from(d.subsec_nanos()))
+        .unwrap_or(0);
+    let quarter = (wait.as_millis() as u64 / 4).max(1);
+    wait + Duration::from_millis(nanos % quarter)
+}
+
+/// [`send_patiently`], telling nobody of the waits.
 pub async fn send(
     provider: &dyn Provider,
     turn: &Turn,
     secrets: &redact::Secrets,
     on_delta: &(dyn Fn(Delta) + Send + Sync),
     last_body: &(dyn Fn(&Value) + Send + Sync),
+) -> Result<TurnResult, ProviderError> {
+    send_patiently(provider, turn, secrets, on_delta, last_body, &|_| {}).await
+}
+
+/// Sends a turn and reads its stream, handing each delta to `on_delta`.
+///
+/// One rule for every failure that sending again may cure
+/// ([`ProviderError::passes`]): a rate limit, an overload, a server error,
+/// a connection that could not be made, a reply whose first byte did not
+/// come, a stream that stopped, broke, carried the provider's own error or
+/// ended without its end mark. The request is sent again, up to [`TRIES`]
+/// times in all, waiting as the provider said (never more than
+/// [`LONGEST_WAIT`] seconds) or a little longer each time, and `on_wait`
+/// is told before each wait. A stream that failed after part of it was
+/// handed on is read again from its start; `on_wait` says so, and whoever
+/// showed that part drops it.
+pub async fn send_patiently(
+    provider: &dyn Provider,
+    turn: &Turn,
+    secrets: &redact::Secrets,
+    on_delta: &(dyn Fn(Delta) + Send + Sync),
+    last_body: &(dyn Fn(&Value) + Send + Sync),
+    on_wait: &(dyn Fn(&Waiting) + Send + Sync),
 ) -> Result<TurnResult, ProviderError> {
     let mut req = outbound_request(provider, turn, secrets);
     last_body(&req.body);
@@ -568,21 +740,95 @@ pub async fn send(
         "(no answer yet)",
     );
     let http = client(&req.url)?;
-    let mut body =
-        serde_json::to_vec(&req.body).map_err(|e| ProviderError::Other(e.to_string()))?;
     let started = std::time::Instant::now();
-    let mut attempt = 0;
     let mut recovered = false;
+    let mut attempt = 0u32;
+    loop {
+        let shown = std::sync::atomic::AtomicBool::new(false);
+        let handed = |d: Delta| {
+            shown.store(true, std::sync::atomic::Ordering::Relaxed);
+            on_delta(d);
+        };
+        let (error, told) = match once(
+            provider,
+            &http,
+            &mut req,
+            &mut recovered,
+            &handed,
+            last_body,
+        )
+        .await
+        {
+            Ok(result) => {
+                crate::applog::verbose_with("ai", || {
+                    format!(
+                            "{} {}: answered in {} ms after {} failed sending(s), {} in / {} out tokens, {} tool call(s)",
+                            provider.id(),
+                            provider.model(),
+                            started.elapsed().as_millis(),
+                            attempt,
+                            result.usage.input_tokens,
+                            result.usage.output_tokens,
+                            result.calls.len()
+                        )
+                });
+                return Ok(result);
+            }
+            Err(failed) => failed,
+        };
+        attempt += 1;
+        let told = told.or(match &error {
+            ProviderError::RateLimited { retry_after, .. } => *retry_after,
+            _ => None,
+        });
+        if !error.passes() || attempt >= TRIES || told.is_some_and(|s| s > LONGEST_WAIT) {
+            crate::applog::warn(
+                "ai",
+                &format!(
+                    "{} failed after {attempt} sending(s): {}",
+                    provider.id(),
+                    error.briefly()
+                ),
+            );
+            return Err(error);
+        }
+        let seconds = wait_before(attempt, told);
+        on_wait(&Waiting {
+            attempt: attempt + 1,
+            of: TRIES,
+            seconds,
+            why: error,
+            shown: shown.load(std::sync::atomic::Ordering::Relaxed),
+        });
+        tokio::time::sleep(jittered(BEAT * seconds as u32)).await;
+    }
+}
+
+/// One sending of `req` and the reading of its answer. A refusal the
+/// provider offers a way past is sent once more, changed as it allows,
+/// before this comes back. An error comes with the wait the provider
+/// asked for, where it named one.
+async fn once(
+    provider: &dyn Provider,
+    http: &reqwest::Client,
+    req: &mut HttpRequest,
+    recovered: &mut bool,
+    on_delta: &(dyn Fn(Delta) + Sync),
+    last_body: &(dyn Fn(&Value) + Send + Sync),
+) -> Result<TurnResult, (ProviderError, Option<u64>)> {
     let response = loop {
+        let body = serde_json::to_vec(&req.body)
+            .map_err(|e| (ProviderError::Other(e.to_string()), None))?;
         let mut rb = http
             .post(&req.url)
             .header("content-type", "application/json");
         for (k, v) in &req.headers {
             rb = rb.header(k.as_str(), v.as_str());
         }
-        let r = match rb.body(body.clone()).send().await {
-            Ok(r) => r,
-            Err(e) => {
+        let patience = provider.first_byte();
+        let r = match tokio::time::timeout(patience, rb.body(body).send()).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
                 let why = clean_error(&e);
                 record(
                     provider.id(),
@@ -593,7 +839,26 @@ pub async fn send(
                     None,
                     &format!("(no answer: {why})"),
                 );
-                return Err(provider.unreachable(&why));
+                return Err((provider.unreachable(&why), None));
+            }
+            Err(_) => {
+                record(
+                    provider.id(),
+                    "POST",
+                    &req.url,
+                    &req.headers,
+                    Some(&req.body),
+                    None,
+                    "(no answer: nothing came back)",
+                );
+                return Err((
+                    ProviderError::Network(format!(
+                        "{} did not start to answer within {} seconds.",
+                        provider.id(),
+                        patience.as_secs()
+                    )),
+                    None,
+                ));
             }
         };
         let status = r.status().as_u16();
@@ -611,9 +876,9 @@ pub async fn send(
             Some(status),
             &text,
         );
-        if !recovered {
-            if let Some(again) = provider.recover(status, &text, &req) {
-                recovered = true;
+        if !*recovered {
+            if let Some(again) = provider.recover(status, &text, req) {
+                *recovered = true;
                 crate::applog::warn(
                     "ai",
                     &format!(
@@ -621,30 +886,17 @@ pub async fn send(
                         provider.id()
                     ),
                 );
-                req = again;
-                body = serde_json::to_vec(&req.body)
-                    .map_err(|e| ProviderError::Other(e.to_string()))?;
+                *req = again;
                 last_body(&req.body);
                 continue;
             }
         }
-        let err = provider.error(status, wait, &text);
-        let retryable = matches!(
-            err,
-            ProviderError::RateLimited { .. } | ProviderError::Overloaded(_)
-        );
-        if retryable && attempt < 2 {
-            attempt += 1;
-            tokio::time::sleep(Duration::from_secs(wait.unwrap_or(2 * attempt).min(30))).await;
-            continue;
-        }
         crate::applog::warn("ai", &format!("{} answered HTTP {status}", provider.id()));
-        return Err(err);
+        return Err((provider.error(status, wait, &text), wait));
     };
     let status = response.status().as_u16();
     let mut parser = provider.parser();
     let mut response = response;
-    let mut bytes = 0usize;
     // The start of the stream, for Show last request. Kept well past what
     // is shown: `record` redacts it whole and cuts it after, by characters,
     // so a key across the place it is shown to is still found whole, and
@@ -674,15 +926,18 @@ pub async fn send(
         match tokio::time::timeout(IDLE, response.chunk()).await {
             Err(_) => {
                 keep(&head, "\n(the stream stopped)");
-                return Err(ProviderError::Network(format!(
-                    "{} stopped sending for {} seconds.",
-                    provider.id(),
-                    IDLE.as_secs()
-                )));
+                return Err((
+                    ProviderError::Network(format!(
+                        "{} stopped sending for {} seconds.",
+                        provider.id(),
+                        IDLE.as_secs()
+                    )),
+                    None,
+                ));
             }
             Ok(Err(e)) => {
                 keep(&head, "\n(the stream broke)");
-                return Err(ProviderError::Network(clean_error(&e)));
+                return Err((ProviderError::Network(clean_error(&e)), None));
             }
             Ok(Ok(None)) => {
                 keep(&head, "");
@@ -692,27 +947,13 @@ pub async fn send(
                 if head.len() < room {
                     head.extend_from_slice(&chunk[..chunk.len().min(room - head.len())]);
                 }
-                bytes += chunk.len();
-                for d in parser.feed(&chunk)? {
+                for d in parser.feed(&chunk).map_err(|e| (e, None))? {
                     on_delta(d);
                 }
             }
         }
     }
-    let result = parser.finish()?;
-    crate::applog::verbose_with("ai", || {
-        format!(
-            "{} {}: {} bytes streamed in {} ms, {} in / {} out tokens, {} tool call(s)",
-            provider.id(),
-            provider.model(),
-            bytes,
-            started.elapsed().as_millis(),
-            result.usage.input_tokens,
-            result.usage.output_tokens,
-            result.calls.len()
-        )
-    });
-    Ok(result)
+    parser.finish().map_err(|e| (e, None))
 }
 
 /// A reqwest error as a sentence. No key is ever in a URL here (they go
@@ -912,6 +1153,31 @@ pub fn error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_between_tries_grows_and_follows_what_the_provider_asked() {
+        let waits: Vec<u64> = (1..TRIES).map(|a| wait_before(a, None)).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60]);
+        assert_eq!(wait_before(1, Some(7)), 7);
+        assert_eq!(wait_before(1, Some(0)), 1);
+        assert_eq!(wait_before(3, Some(600)), LONGEST_WAIT);
+        let w = Waiting {
+            attempt: 2,
+            of: TRIES,
+            seconds: 1,
+            why: ProviderError::Network("reset".into()),
+            shown: true,
+        };
+        assert_eq!(
+            w.says(),
+            "The connection to the provider failed. Trying again in 1 second (attempt 2 of 7). The part of the answer that had arrived is asked for again."
+        );
+        for wait in [1u64, 40, 4_000] {
+            let d = std::time::Duration::from_millis(wait);
+            let j = jittered(d);
+            assert!(j >= d && j <= d + d / 4 + std::time::Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn a_recorded_call_shows_everything_but_the_key() {

@@ -1683,6 +1683,7 @@ mod tests {
             page: "p".into(),
             data,
             aliases: Vec::new(),
+            drawings: Vec::new(),
         };
         for data in [
             json!({ "label": "a", "serial": "Q2XX-0000-0001" }),

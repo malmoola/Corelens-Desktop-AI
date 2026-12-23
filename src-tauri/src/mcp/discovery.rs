@@ -1,12 +1,15 @@
-//! Discovery started by the AI: a proposal the engineer approves, every run.
+//! Discovery started by the AI: a run the page starts as Discover would.
 //!
 //! The AI names the engine (the catalog collection, the crawl or the ping
 //! sweep), where to start, how far to follow, which saved login to use and
-//! why. Nothing starts until the engineer approves it in a dialog; the page
-//! then starts the run exactly as Discover would, with the session engine
-//! chosen in Settings, and hands the run back. Every engine here only
-//! reads: a collection and a crawl send only commands the read-only
-//! allowlist passes, and a sweep pings and asks names, never scans ports.
+//! why. For an assistant over the bridge nothing starts until the engineer
+//! approves it in a dialog, every run, and only once they allowed it in
+//! Settings. For the application's own chat the run starts at once, with a
+//! login the engineer already keeps. Either way the page starts the run
+//! exactly as Discover would, with the session engine chosen in Settings,
+//! and hands the run back. Every engine here only reads: a collection and
+//! a crawl send only commands the read-only allowlist passes, and a sweep
+//! pings and asks names, never scans ports.
 //!
 //! The AI never sees a secret. A saved login is named by its label, and the
 //! labels and kinds are all it is told when it names one that is not there.
@@ -28,7 +31,13 @@ pub const AI_TOOLS_KEY: &str = "aiDiscoveryTools";
 
 /// How long a proposal waits for the engineer.
 const WAIT_MINUTES: u64 = 15;
+/// How long the window has to start a run that needs no approval.
+const START_SECONDS: u64 = 90;
 const MAX_TARGETS: usize = 64;
+/// The longest `get_discovery_status` waits for a run to end, in seconds.
+pub const MAX_WAIT_SECONDS: u64 = 50;
+/// How many of a sweep's hosts one part of an answer lists.
+const SWEEP_PART: usize = 200;
 
 /// What the AI asks to run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -51,6 +60,10 @@ pub struct Proposal {
     /// The provider and model, or the assistant, that asked.
     pub asked_by: String,
     pub created_ms: i64,
+    /// Started by the page at once, with no dialog: the application's own
+    /// chat asked. Set here from who is asking, never by the page or the
+    /// model.
+    pub auto: bool,
 }
 
 /// What came of a proposal.
@@ -158,7 +171,7 @@ pub fn refused(conn: &rusqlite::Connection) -> Option<String> {
         .map(String::as_str)
         == Some("1");
     (!on).then(|| {
-        "Discovery is not open to the AI. The engineer can allow it in Settings > AI > \"Let the AI run discovery\" (each run is still approved by them); until then, tell them to start it from Discover themselves.".to_string()
+        "Discovery is not open to assistants connected through the bridge. The engineer can allow it in Settings > AI > \"Let assistants connected through the bridge run discovery\" (each run is still approved by them); until then, tell them to start it from Discover themselves.".to_string()
     })
 }
 
@@ -199,14 +212,27 @@ fn target_ok(t: &str, sweep: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `propose_discovery`: ask the engineer to approve one discovery run, wait
-/// for the answer, and say what came of it.
+/// Whether discovery is held back from whoever is asking: an assistant
+/// over the bridge until the engineer allows it in Settings. The
+/// application's own chat is not held by that tick.
+fn held(host: &Host<'_>, conn: &rusqlite::Connection) -> Option<String> {
+    match host.source {
+        super::Source::Chat { .. } => None,
+        _ => refused(conn),
+    }
+}
+
+/// `propose_discovery`: one discovery run. Over the bridge the engineer is
+/// asked to approve it and the call waits for the answer; for the
+/// application's own chat the page starts it at once. Either way the call
+/// says what came of it.
 pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
     let state = host.state;
+    let auto = matches!(host.source, super::Source::Chat { .. });
     let (logins, denied) = match state.db.lock() {
         Ok(conn) => (
             crate::db::list_credentials(&conn, project).unwrap_or_default(),
-            refused(&conn),
+            held(host, &conn),
         ),
         Err(_) => return raw(Err("The local database is busy; ask again.".into())),
     };
@@ -215,7 +241,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
     }
     let Some(waits) = host.changes.map(|h| &h.discoveries) else {
         return raw(Err(
-            "Discovery can only be approved in the Corelens window, and it is not open.".into(),
+            "Discovery is started in the Corelens window, and it is not open.".into(),
         ));
     };
     let Some(args) = arguments.as_object() else {
@@ -246,7 +272,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         _ => Vec::new(),
     };
     if targets.is_empty() {
-        return raw(Err("targets is missing: ask the engineer where to start (switch addresses, or subnets for a sweep) rather than guessing.".into()));
+        return raw(Err("targets is missing: where to start (switch addresses, or subnets for a sweep). Take them from what the engineer wrote or from the project (a device's address, a neighbour a run saw); ask only when neither says, and never invent one.".into()));
     }
     if targets.len() > MAX_TARGETS {
         return raw(Err(format!("At most {MAX_TARGETS} targets in one run.")));
@@ -266,7 +292,10 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         .trim()
         .to_string();
     if why.is_empty() {
-        return raw(Err("why is missing: say in a sentence what the run is for, as the engineer will read it before approving.".into()));
+        return raw(Err(
+            "why is missing: say in a sentence what the run is for, as the engineer will read it."
+                .into(),
+        ));
     }
     let ssh: Vec<&(String, String, String, String, String, bool)> =
         logins.iter().filter(|c| c.2 == "ssh").collect();
@@ -285,26 +314,31 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             .unwrap_or("")
             .trim();
         if asked.is_empty() {
-            return raw(Err(if ssh.is_empty() {
-                "This project has no saved SSH login. Ask the engineer to save one in Settings > Credentials; never ask them to type a password into the chat.".to_string()
-            } else {
-                format!("credential is missing: ask the engineer which saved login to use. Saved SSH logins: {}.", labels())
-            }));
-        }
-        match ssh
-            .iter()
-            .find(|c| c.0 == asked || c.1.eq_ignore_ascii_case(asked))
-        {
-            Some(c) => (Some(c.0.clone()), Some(c.1.clone())),
-            None => {
-                return raw(Err(format!(
-                    "No saved SSH login is called {asked:?}. Saved SSH logins: {}.",
-                    if ssh.is_empty() {
-                        "none".to_string()
-                    } else {
-                        labels()
-                    }
-                )))
+            // None named: the project's first saved login, in the order a
+            // run tries them, as a show command picks one.
+            let first = crate::vault_commands::project_login_order(state, &[], None)
+                .into_iter()
+                .find_map(|id| ssh.iter().find(|c| c.0 == id));
+            match first {
+                Some(c) => (Some(c.0.clone()), Some(c.1.clone())),
+                None => return raw(Err("This project has no saved SSH login. Ask the engineer to save one in Settings > Credentials; never ask them to type a password into the chat.".to_string())),
+            }
+        } else {
+            match ssh
+                .iter()
+                .find(|c| c.0 == asked || c.1.eq_ignore_ascii_case(asked))
+            {
+                Some(c) => (Some(c.0.clone()), Some(c.1.clone())),
+                None => {
+                    return raw(Err(format!(
+                        "No saved SSH login is called {asked:?}. Saved SSH logins: {}.",
+                        if ssh.is_empty() {
+                            "none".to_string()
+                        } else {
+                            labels()
+                        }
+                    )))
+                }
             }
         }
     };
@@ -359,13 +393,19 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         why,
         asked_by,
         created_ms: crate::db::now_ms(),
+        auto,
     };
     let rx = waits.add(proposal);
     let _guard = Withdraw {
         waits,
         id: id.clone(),
     };
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(WAIT_MINUTES * 60), rx).await;
+    let wait = if auto {
+        std::time::Duration::from_secs(START_SECONDS)
+    } else {
+        std::time::Duration::from_secs(WAIT_MINUTES * 60)
+    };
+    let outcome = tokio::time::timeout(wait, rx).await;
     let what = format!(
         "{engine} of {}{}",
         targets.join(", "),
@@ -373,6 +413,25 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             .map(|l| format!(" with the saved login \"{l}\""))
             .unwrap_or_default()
     );
+    if auto {
+        // Nobody was asked: the window started it, or says why it could not.
+        return raw(match outcome {
+            Err(_) => Err(format!("The Corelens window did not start the {what} within {START_SECONDS} seconds. get_discovery_status says whether anything is running.")),
+            Ok(Err(_)) => Err(format!("The request was withdrawn; the {what} was not started.")),
+            Ok(Ok(o)) if !o.approved => Err(format!(
+                "The {what} was not started.{}",
+                if o.note.trim().is_empty() { String::new() } else { format!(" {}", o.note.trim()) }
+            )),
+            Ok(Ok(o)) => match o.problem {
+                Some(p) => Err(format!("The {what} could not start: {p}")),
+                None => Ok(format!(
+                    "The {what} started{}. Call get_discovery_status with wait_seconds: {MAX_WAIT_SECONDS}{} until it has ended; then say what it reached and what failed, and draw it with draw_discovery if a map was asked for.",
+                    o.run.as_deref().map(|r| format!(" as run {r}")).unwrap_or_default(),
+                    o.run.as_deref().map(|r| format!(" and run: \"{r}\"")).unwrap_or_default(),
+                )),
+            },
+        });
+    }
     raw(match outcome {
         Err(_) => Err(format!("The engineer did not answer within {WAIT_MINUTES} minutes; the {what} was not started.")),
         Ok(Err(_)) => Err(format!("The proposal was withdrawn; the {what} was not started.")),
@@ -383,7 +442,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         Ok(Ok(o)) => match o.problem {
             Some(p) => Err(format!("The engineer approved the {what}, but it could not start: {p}")),
             None => Ok(format!(
-                "Approved; the {what} started{}. Follow it with get_discovery_status{}; tell the engineer what it reached and what failed when it ends.",
+                "Approved; the {what} started{}. Follow it with get_discovery_status{} (wait_seconds waits for it to end); tell the engineer what it reached and what failed when it ends.",
                 o.run.as_deref().map(|r| format!(" as run {r}")).unwrap_or_default(),
                 o.run.as_deref().map(|r| format!(" (run {r})")).unwrap_or_default(),
             )),
@@ -391,19 +450,9 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
     })
 }
 
-/// `get_discovery_status`: what is running now, and how the newest (or the
-/// named) collection run went, device by device.
-pub fn status(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
-    let state = host.state;
-    let conn = match state.db.lock() {
-        Ok(c) => c,
-        Err(_) => return raw(Err("The local database is busy; ask again.".into())),
-    };
-    if let Some(no) = refused(&conn) {
-        return raw(Err(no));
-    }
-    let mut out = String::new();
-    let running: Vec<String> = state
+/// The discovery jobs running now: a collection, a crawl, a sweep.
+fn discovering(state: &crate::commands::AppState) -> Vec<crate::jobs::JobSnapshot> {
+    state
         .jobs
         .list()
         .into_iter()
@@ -416,6 +465,126 @@ pub fn status(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
                     | crate::jobs::Kind::SweepIdentify
             )
         })
+        .collect()
+}
+
+/// How often a wait looks whether the run has ended.
+const WAIT_STEP_MS: u64 = 250;
+
+/// Waits until no discovery is running, or `seconds` have passed.
+async fn wait_for_the_end(state: &crate::commands::AppState, seconds: u64) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while !discovering(state).is_empty() && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(WAIT_STEP_MS)).await;
+    }
+}
+
+/// The hosts that answered a kept sweep, in parts.
+fn sweep_hosts(
+    conn: &rusqlite::Connection,
+    project: &str,
+    wanted: &str,
+    part: usize,
+) -> Result<String, String> {
+    let kept = crate::sweep_store::list(conn, project).unwrap_or_default();
+    let run = if wanted.eq_ignore_ascii_case("newest") {
+        kept.first()
+    } else {
+        kept.iter().find(|s| s.id == wanted)
+    }
+    .ok_or_else(|| {
+        if kept.is_empty() {
+            "This project has no kept ping sweep yet. A sweep is kept when it ends.".to_string()
+        } else {
+            format!(
+                "This project has no ping sweep {wanted}. Pass sweep: \"newest\" for the last one."
+            )
+        }
+    })?;
+    let hosts = crate::sweep_store::hosts(conn, &run.id, project)
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let head = format!(
+        "Sweep {} of {} from {}: {} of {} addresses answered{}.",
+        run.id,
+        run.subnets.join(", "),
+        crate::mcp::audit::when(run.taken_at),
+        run.alive,
+        run.scanned,
+        if run.complete {
+            ""
+        } else {
+            " (stopped before the end)"
+        }
+    );
+    let lines: Vec<String> = hosts
+        .iter()
+        .map(|h| {
+            let mut line = format!("- {}", h.ip);
+            for (what, v) in [("name", &h.hostname), ("MAC", &h.mac), ("maker", &h.vendor)] {
+                if let Some(v) = v.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    line.push_str(&format!(" · {what} {v}"));
+                }
+            }
+            line
+        })
+        .collect();
+    let runs: Vec<&[String]> = lines.chunks(SWEEP_PART).collect();
+    super::tools::part_of(&head, &runs, part)
+}
+
+/// `get_discovery_status`: what is running now, and how the newest (or the
+/// named) collection run went, device by device. With `wait_seconds` it
+/// answers when the run under way has ended or that long has passed, so one
+/// call covers a run; with `sweep`, the hosts a ping sweep found.
+pub async fn status(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
+    let state = host.state;
+    match state.db.lock() {
+        Ok(conn) => {
+            if let Some(no) = held(host, &conn) {
+                return raw(Err(no));
+            }
+        }
+        Err(_) => return raw(Err("The local database is busy; ask again.".into())),
+    }
+    let seconds = arguments
+        .get("wait_seconds")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()))
+        .unwrap_or(0)
+        .min(MAX_WAIT_SECONDS);
+    if seconds > 0 {
+        wait_for_the_end(state, seconds).await;
+    }
+    status_now(state, project, arguments, seconds)
+}
+
+/// [`status`], as things stand at this moment.
+fn status_now(
+    state: &crate::commands::AppState,
+    project: &str,
+    arguments: &Value,
+    waited: u64,
+) -> Raw {
+    let conn = match state.db.lock() {
+        Ok(c) => c,
+        Err(_) => return raw(Err("The local database is busy; ask again.".into())),
+    };
+    let part = arguments
+        .get("part")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as usize;
+    if let Some(wanted) = arguments
+        .get("sweep")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return raw(sweep_hosts(&conn, project, wanted, part));
+    }
+    let mut out = String::new();
+    let running: Vec<String> = discovering(state)
+        .into_iter()
         .map(|j| {
             format!(
                 "{:?} {:?}: {} ({}{})",
@@ -430,6 +599,8 @@ pub fn status(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         .collect();
     out.push_str(&if running.is_empty() {
         "Nothing is running now.\n".to_string()
+    } else if waited > 0 {
+        format!("Still running after {waited} seconds: {}. Call again with wait_seconds to go on waiting.\n", running.join("; "))
     } else {
         format!("Running now: {}.\n", running.join("; "))
     });
@@ -536,6 +707,7 @@ pub fn status(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
                 " (stopped before the end)"
             }
         ));
+        out.push_str("Pass sweep: \"newest\" for the hosts that answered.\n");
     }
     raw(Ok(out))
 }
@@ -582,26 +754,71 @@ mod tests {
         crate::db::set_setting(&state.db.lock().unwrap(), key, Some("1")).unwrap();
     }
 
+    fn host<'a>(
+        state: &'a crate::commands::AppState,
+        hub: Option<&'a crate::mcp::changes::ChangeHub>,
+        source: Source,
+        emit: &'a (dyn Fn(&Activity) + Send + Sync),
+        emit_change: &'a (dyn Fn(&crate::mcp::changes::Change) + Send + Sync),
+    ) -> Host<'a> {
+        Host {
+            state,
+            templates: None,
+            ssh_port: 22,
+            emit,
+            changes: hub,
+            emit_change,
+            source,
+            app: None,
+        }
+    }
+
+    fn chat() -> Source {
+        Source::Chat {
+            provider: "ollama".into(),
+            model: "m".into(),
+        }
+    }
+
+    fn bridge() -> Source {
+        Source::Mcp {
+            client: Some("a client".into()),
+        }
+    }
+
+    /// Answers the first proposal that appears, as the page would.
+    async fn page(hub: &crate::mcp::changes::ChangeHub, outcome: Outcome) -> Proposal {
+        loop {
+            if let Some(p) = hub.discoveries.list().into_iter().next() {
+                hub.discoveries.decide(&p.id, outcome).unwrap();
+                return p;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
+
+    fn started(run: Option<&str>) -> Outcome {
+        Outcome {
+            approved: true,
+            run: run.map(str::to_string),
+            problem: None,
+            note: String::new(),
+        }
+    }
+
+    // An assistant over the bridge keeps its rules: each tick in Settings,
+    // and for discovery the engineer's approval of every run. The
+    // application's own chat starts a discovery with a saved login without
+    // either, by the engineer's standing rule for it; `the_chat_starts_a_
+    // discovery_at_once_with_a_saved_login` holds that half.
     #[test]
-    fn the_new_tools_are_refused_until_the_engineer_allows_them() {
+    fn over_the_bridge_the_new_tools_are_refused_until_the_engineer_allows_them() {
         let state = super::super::roundtrip::app_state();
         let emit = |_: &Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let chat = Host {
-            state: &state,
-            templates: None,
-            ssh_port: 22,
-            emit: &emit,
-            changes: None,
-            emit_change: &emit_change,
-            source: Source::Chat {
-                provider: "ollama".into(),
-                model: "m".into(),
-            },
-            app: None,
-        };
+        let h = host(&state, None, bridge(), &emit, &emit_change);
         let call =
-            |tool: &str, args: Value| tauri::async_runtime::block_on(execute(&chat, tool, args));
+            |tool: &str, args: Value| tauri::async_runtime::block_on(execute(&h, tool, args));
         let ask = json!({ "engine": "collect", "targets": ["192.0.2.10"], "credential": "reader", "why": "test" });
         for (tool, args) in [
             ("list_connected_devices", json!({})),
@@ -644,28 +861,16 @@ mod tests {
     }
 
     #[test]
-    fn a_proposal_waits_for_the_engineer_and_names_no_secret() {
+    fn over_the_bridge_a_proposal_waits_for_the_engineer_and_names_no_secret() {
         let state = super::super::roundtrip::app_state();
         allow(&state, AI_TOOLS_KEY);
         let hub = crate::mcp::changes::ChangeHub::default();
         let emit = |_: &Activity| {};
         let emit_change = |_: &crate::mcp::changes::Change| {};
-        let chat = Host {
-            state: &state,
-            templates: None,
-            ssh_port: 22,
-            emit: &emit,
-            changes: Some(&hub),
-            emit_change: &emit_change,
-            source: Source::Chat {
-                provider: "ollama".into(),
-                model: "m".into(),
-            },
-            app: None,
-        };
+        let h = host(&state, Some(&hub), bridge(), &emit, &emit_change);
         // An unknown login is refused with the saved labels, and nothing waits.
         let out = tauri::async_runtime::block_on(execute(
-            &chat,
+            &h,
             "propose_discovery",
             json!({ "engine": "collect", "targets": ["192.0.2.10"], "credential": "nobody", "why": "test" }),
         ));
@@ -678,33 +883,14 @@ mod tests {
 
         let (out, seen) = tauri::async_runtime::block_on(async {
             let asked = execute(
-                &chat,
+                &h,
                 "propose_discovery",
                 json!({ "engine": "collect", "targets": ["192.0.2.10"], "credential": "reader", "max_hops": 1, "why": "List what is plugged into the test switch." }),
             );
-            let answer = async {
-                loop {
-                    if let Some(p) = hub.discoveries.list().into_iter().next() {
-                        hub.discoveries
-                            .decide(
-                                &p.id,
-                                Outcome {
-                                    approved: true,
-                                    run: Some("col-ai-1".into()),
-                                    problem: None,
-                                    note: String::new(),
-                                },
-                            )
-                            .unwrap();
-                        return p;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
-            };
-            tokio::join!(asked, answer)
+            tokio::join!(asked, page(&hub, started(Some("col-ai-1"))))
         });
         assert!(
-            !out.is_error && out.text.contains("col-ai-1"),
+            !out.is_error && out.text.contains("Approved") && out.text.contains("col-ai-1"),
             "{}",
             out.text
         );
@@ -716,41 +902,284 @@ mod tests {
             ),
             ("collect", 1, Some("reader"))
         );
+        assert!(!seen.auto, "a client's run waits for the engineer's dialog");
         assert!(hub.discoveries.list().is_empty());
 
         // Declined: the call says so, with the engineer's note.
         let (out, _) = tauri::async_runtime::block_on(async {
             let asked = execute(
-                &chat,
+                &h,
                 "propose_discovery",
                 json!({ "engine": "sweep", "targets": ["192.0.2.0/24"], "why": "Find what answers." }),
             );
-            let answer = async {
-                loop {
-                    if let Some(p) = hub.discoveries.list().into_iter().next() {
-                        hub.discoveries
-                            .decide(
-                                &p.id,
-                                Outcome {
-                                    approved: false,
-                                    run: None,
-                                    problem: None,
-                                    note: "not now".into(),
-                                },
-                            )
-                            .unwrap();
-                        return;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                }
+            let declined = Outcome {
+                approved: false,
+                run: None,
+                problem: None,
+                note: "not now".into(),
             };
-            tokio::join!(asked, answer)
+            tokio::join!(asked, page(&hub, declined))
         });
         assert!(
             out.is_error && out.text.contains("declined") && out.text.contains("not now"),
             "{}",
             out.text
         );
+    }
+
+    #[test]
+    fn the_chat_starts_a_discovery_at_once_with_a_saved_login() {
+        // No tick in Settings: the chat is not held by it.
+        let state = super::super::roundtrip::app_state();
+        let hub = crate::mcp::changes::ChangeHub::default();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, Some(&hub), chat(), &emit, &emit_change);
+        // No login named: the project's first saved one, said in the answer.
+        let (out, seen) = tauri::async_runtime::block_on(async {
+            let asked = execute(
+                &h,
+                "propose_discovery",
+                json!({ "engine": "collect", "targets": ["192.0.2.10"], "why": "Read the test switch." }),
+            );
+            tokio::join!(asked, page(&hub, started(Some("col-ai-2"))))
+        });
+        assert!(seen.auto, "the page starts it with no dialog");
+        assert_eq!(seen.credential_id.as_deref(), Some("cred-1"));
+        assert_eq!(seen.credential_label.as_deref(), Some("reader"));
+        assert!(
+            !out.is_error
+                && out.text.contains("started as run col-ai-2")
+                && out.text.contains("saved login \"reader\"")
+                && out.text.contains("wait_seconds")
+                && !out.text.contains("Approved"),
+            "{}",
+            out.text
+        );
+        // A login that is not saved is still refused, and nothing is asked.
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "propose_discovery",
+            json!({ "engine": "collect", "targets": ["192.0.2.10"], "credential": "nobody", "why": "test" }),
+        ));
+        assert!(
+            out.is_error && out.text.contains("No saved SSH login is called"),
+            "{}",
+            out.text
+        );
+        assert!(hub.discoveries.list().is_empty());
+        // The limits hold for the chat as for anyone.
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "propose_discovery",
+            json!({ "engine": "collect", "targets": ["10.0.0.0/8"], "why": "test" }),
+        ));
+        assert!(
+            out.is_error && out.text.contains("wider than /20"),
+            "{}",
+            out.text
+        );
+        // What the page could not start is said as it said it.
+        let (out, _) = tauri::async_runtime::block_on(async {
+            let asked = execute(
+                &h,
+                "propose_discovery",
+                json!({ "engine": "sweep", "targets": ["192.0.2.0/24"], "why": "Find what answers." }),
+            );
+            let failed = Outcome {
+                approved: true,
+                run: None,
+                problem: Some("A sweep is already running.".into()),
+                note: String::new(),
+            };
+            tokio::join!(asked, page(&hub, failed))
+        });
+        assert!(
+            out.is_error
+                && out
+                    .text
+                    .contains("could not start: A sweep is already running."),
+            "{}",
+            out.text
+        );
+        // Its status is read without the tick too.
+        let out = tauri::async_runtime::block_on(execute(&h, "get_discovery_status", json!({})));
+        assert!(
+            !out.is_error && out.text.contains("Nothing is running now"),
+            "{}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn the_chat_is_refused_a_discovery_in_view_only() {
+        let mut state = super::super::roundtrip::app_state();
+        state.licence = Arc::new(crate::licence::Licensing::trial_over());
+        let hub = crate::mcp::changes::ChangeHub::default();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, Some(&hub), chat(), &emit, &emit_change);
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "propose_discovery",
+            json!({ "engine": "collect", "targets": ["192.0.2.10"], "why": "test" }),
+        ));
+        assert!(out.is_error && out.text.contains("trial"), "{}", out.text);
+        assert!(hub.discoveries.list().is_empty());
+    }
+
+    #[test]
+    fn a_status_call_waits_for_the_run_to_end_and_no_longer_than_asked() {
+        let state = super::super::roundtrip::app_state();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, None, chat(), &emit, &emit_change);
+        // Nothing running: it answers at once, however long was allowed.
+        let began = std::time::Instant::now();
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "get_discovery_status",
+            json!({ "wait_seconds": 50 }),
+        ));
+        assert!(out.text.contains("Nothing is running now"), "{}", out.text);
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+
+        // A run under way that ends while the call waits: one call covers it.
+        let ticket = state.jobs.start(crate::jobs::Kind::Collect).unwrap();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            drop(ticket);
+        });
+        let began = std::time::Instant::now();
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "get_discovery_status",
+            json!({ "wait_seconds": 30 }),
+        ));
+        ender.join().unwrap();
+        assert!(out.text.contains("Nothing is running now"), "{}", out.text);
+        let took = began.elapsed();
+        assert!(
+            took >= std::time::Duration::from_millis(500)
+                && took < std::time::Duration::from_secs(10),
+            "{took:?}"
+        );
+
+        // One that outlasts the wait: the call returns at its limit and says
+        // the run is still going.
+        let ticket = state.jobs.start(crate::jobs::Kind::Sweep).unwrap();
+        let began = std::time::Instant::now();
+        let out = tauri::async_runtime::block_on(execute(
+            &h,
+            "get_discovery_status",
+            json!({ "wait_seconds": 1 }),
+        ));
+        assert!(
+            out.text.contains("Still running after 1 seconds") && out.text.contains("sweep"),
+            "{}",
+            out.text
+        );
+        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+        // Without a wait it answers at once.
+        let out = tauri::async_runtime::block_on(execute(&h, "get_discovery_status", json!({})));
+        assert!(out.text.contains("Running now"), "{}", out.text);
+        drop(ticket);
+        // More than the limit is the limit.
+        assert_eq!(MAX_WAIT_SECONDS, 50);
+    }
+
+    #[test]
+    fn a_sweep_s_hosts_are_read_in_parts_with_every_host_once() {
+        let state = super::super::roundtrip::app_state();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, None, chat(), &emit, &emit_change);
+        let call =
+            |args: Value| tauri::async_runtime::block_on(execute(&h, "get_discovery_status", args));
+        let none = call(json!({ "sweep": "newest" }));
+        assert!(
+            none.is_error && none.text.contains("no kept ping sweep"),
+            "{}",
+            none.text
+        );
+        let hits: Vec<corelens_probe::sweep::SweepHit> = (1..=450)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "ip": if i <= 250 { format!("192.0.2.{i}") } else { format!("198.51.100.{}", i - 250) },
+                    "rttMs": 1.0,
+                    "hostname": format!("host-{i}.example.test"),
+                    "mac": format!("02:00:5e:00:{:02x}:{:02x}", i / 256, i % 256),
+                    "vendor": "Example Vendor",
+                    "ports": [],
+                }))
+                .unwrap()
+            })
+            .collect();
+        crate::sweep_store::insert(
+            &state.db.lock().unwrap(),
+            &crate::sweep_store::NewSweep {
+                id: "sweep-1",
+                project_id: "p1",
+                taken_at: 1,
+                subnets: &["192.0.2.0/24".to_string(), "198.51.100.0/24".to_string()],
+                scanned: 508,
+                complete: true,
+                hits: &hits,
+            },
+        )
+        .unwrap();
+        let mut seen: Vec<String> = Vec::new();
+        for part in 1..=3 {
+            let out = call(json!({ "sweep": "newest", "part": part }));
+            assert!(!out.is_error, "{}", out.text);
+            assert!(
+                out.text
+                    .starts_with("Sweep sweep-1 of 192.0.2.0/24, 198.51.100.0/24"),
+                "{}",
+                out.text
+            );
+            assert!(
+                out.text.contains(&if part < 3 {
+                    format!("part {part} of 3: pass part: {} for the next", part + 1)
+                } else {
+                    "part 3 of 3: the end".to_string()
+                }),
+                "{}",
+                out.text
+            );
+            seen.extend(
+                out.text
+                    .lines()
+                    .filter(|l| l.starts_with("- "))
+                    .map(str::to_string),
+            );
+        }
+        assert_eq!(seen.len(), 450);
+        let mut once = seen.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), 450, "every host exactly once");
+        assert!(
+            seen.iter().any(|l| l.contains("name host-7.example.test")
+                && l.contains("MAC 02:00:5e:00:00:07")
+                && l.contains("maker Example Vendor")),
+            "{}",
+            seen[0]
+        );
+        let past = call(json!({ "sweep": "sweep-1", "part": 4 }));
+        assert!(
+            past.is_error && past.text.contains("past the end"),
+            "{}",
+            past.text
+        );
+        let other = call(json!({ "sweep": "sweep-nope" }));
+        assert!(
+            other.is_error && other.text.contains("no ping sweep sweep-nope"),
+            "{}",
+            other.text
+        );
+        // The plain status says the hosts can be read.
+        assert!(call(json!({})).text.contains("Pass sweep: \"newest\""));
     }
 
     #[test]
@@ -785,6 +1214,7 @@ mod tests {
             why: "List what is plugged into the test switch.".into(),
             asked_by: "test".into(),
             created_ms: 0,
+            auto: false,
         };
         let mut rx = w.add(p);
         assert_eq!(w.list().len(), 1);
@@ -830,6 +1260,7 @@ mod tests {
             why: "Find what answers.".into(),
             asked_by: String::new(),
             created_ms: 0,
+            auto: false,
         });
         drop(Withdraw {
             waits: &w,

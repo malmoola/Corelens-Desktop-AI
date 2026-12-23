@@ -36,6 +36,10 @@ pub struct OpenAi {
     pub model: String,
     pub base: String,
     pub style: Style,
+    /// Which provider of Settings this is: `openai`, or `local` for an
+    /// OpenAI-compatible server on this computer or network. Everything
+    /// that asks where a question may go asks by this name.
+    pub id: &'static str,
 }
 
 impl OpenAi {
@@ -124,7 +128,15 @@ impl OpenAi {
 
 impl Provider for OpenAi {
     fn id(&self) -> &'static str {
-        "openai"
+        self.id
+    }
+
+    fn first_byte(&self) -> std::time::Duration {
+        if self.id == "local" {
+            LOCAL_FIRST_BYTE
+        } else {
+            FIRST_BYTE
+        }
     }
 
     fn model(&self) -> &str {
@@ -167,7 +179,12 @@ impl Provider for OpenAi {
     fn parser(&self) -> Box<dyn StreamParser> {
         match self.style {
             Style::Responses => Box::new(ResponsesParser::default()),
-            Style::Chat => Box::new(ChatParser::default()),
+            Style::Chat => Box::new(ChatParser {
+                // What Cortex sends at the end of a stream is not
+                // documented; its streams are read as they always were.
+                lenient_end: self.id == "snowflake",
+                ..Default::default()
+            }),
         }
     }
 
@@ -179,6 +196,9 @@ impl Provider for OpenAi {
             .unwrap_or("")
             .to_string();
         let message = error_message(body);
+        if says_too_long(status, &code, &message) {
+            return ProviderError::TooLong(message);
+        }
         match (status, code.as_str()) {
             (401, _) | (_, "invalid_api_key") => ProviderError::BadKey(message),
             (_, "insufficient_quota") | (402, _) => ProviderError::Billing(message),
@@ -203,6 +223,9 @@ struct ResponsesParser {
     usage: Usage,
     incomplete: Option<String>,
     failed: Option<ProviderError>,
+    /// `response.completed` or `response.incomplete` arrived: the response
+    /// was sent whole.
+    ended: bool,
 }
 
 impl StreamParser for ResponsesParser {
@@ -225,6 +248,7 @@ impl StreamParser for ResponsesParser {
                 // reasoning item's encrypted content is complete only here).
                 "response.output_item.done" => self.items.push(ev["item"].clone()),
                 "response.completed" => {
+                    self.ended = true;
                     let u = &ev["response"]["usage"];
                     self.usage = Usage {
                         input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
@@ -233,6 +257,7 @@ impl StreamParser for ResponsesParser {
                     };
                 }
                 "response.incomplete" => {
+                    self.ended = true;
                     let u = &ev["response"]["usage"];
                     self.usage = Usage {
                         input_tokens: u["input_tokens"].as_u64().unwrap_or(0),
@@ -252,7 +277,16 @@ impl StreamParser for ResponsesParser {
                             .as_str()
                             .unwrap_or("the response failed"),
                     );
-                    self.failed = Some(ProviderError::Other(m));
+                    // The two codes of a failed response that say nothing
+                    // against the request itself.
+                    self.failed = Some(match ev["response"]["error"]["code"].as_str() {
+                        Some("server_error") => ProviderError::Overloaded(m),
+                        Some("rate_limit_exceeded") => ProviderError::RateLimited {
+                            retry_after: None,
+                            message: m,
+                        },
+                        _ => ProviderError::Other(m),
+                    });
                 }
                 "error" => {
                     let m = redact::shapes_only(
@@ -266,6 +300,7 @@ impl StreamParser for ResponsesParser {
                             message: m,
                         },
                         Some("insufficient_quota") => ProviderError::Billing(m),
+                        Some("server_error") => ProviderError::Overloaded(m),
                         _ => ProviderError::Other(m),
                     });
                 }
@@ -278,6 +313,9 @@ impl StreamParser for ResponsesParser {
     fn finish(self: Box<Self>) -> Result<TurnResult, ProviderError> {
         if let Some(e) = self.failed {
             return Err(e);
+        }
+        if !self.ended {
+            return Err(ended_early("openai"));
         }
         let calls: Vec<ToolCall> = self
             .items
@@ -327,6 +365,11 @@ struct ChatParser {
     by_id: std::collections::HashMap<String, usize>,
     by_index: std::collections::HashMap<u64, usize>,
     finish: Option<String>,
+    /// `[DONE]` arrived: the stream was sent whole.
+    done: bool,
+    /// A stream that closes with neither a finish reason nor `[DONE]` is
+    /// taken as whole all the same.
+    lenient_end: bool,
     usage: Usage,
 }
 
@@ -389,6 +432,7 @@ impl StreamParser for ChatParser {
         let mut out = Vec::new();
         for (_, data) in self.sse.feed(chunk) {
             if data.trim() == "[DONE]" {
+                self.done = true;
                 continue;
             }
             let Ok(ev) = serde_json::from_str::<Value>(&data) else {
@@ -490,6 +534,10 @@ impl StreamParser for ChatParser {
     }
 
     fn finish(self: Box<Self>) -> Result<TurnResult, ProviderError> {
+        // A whole stream says why it stopped, or ends with its `[DONE]`.
+        if self.finish.is_none() && !self.done && !self.lenient_end {
+            return Err(ended_early("the provider"));
+        }
         let calls: Vec<ToolCall> = self
             .calls
             .into_iter()
@@ -621,11 +669,68 @@ mod tests {
 
     fn provider(style: Style, base: &str) -> OpenAi {
         OpenAi {
+            id: "openai",
             key: zeroize::Zeroizing::new("sk-proj-fixture-key-000000000000".into()),
             model: "gpt-6-astra".into(),
             base: base.into(),
             style,
         }
+    }
+
+    // A stream is whole when it says so: `response.completed` (or
+    // `incomplete`) on Responses, a finish reason or `[DONE]` on Chat
+    // Completions. One that closes before was cut on the way.
+    #[test]
+    fn a_stream_that_closes_before_its_end_is_a_connection_cut_not_an_answer() {
+        let mut r = provider(Style::Responses, API).parser();
+        r.feed(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"SW1 is\"}\n\n")
+            .unwrap();
+        let cut = r.finish().unwrap_err();
+        assert!(
+            matches!(cut, ProviderError::Network(_)) && cut.passes(),
+            "{cut:?}"
+        );
+        let mut c = provider(Style::Chat, API).parser();
+        c.feed(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"SW1 is\"}}]}\n\n")
+            .unwrap();
+        assert!(matches!(c.finish().unwrap_err(), ProviderError::Network(_)));
+        // Whole, by either mark.
+        let mut c = provider(Style::Chat, API).parser();
+        c.feed(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"SW1.\"}}]}\n\ndata: [DONE]\n\n")
+            .unwrap();
+        assert_eq!(c.finish().unwrap().text, "SW1.");
+        let mut c = provider(Style::Chat, API).parser();
+        c.feed(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"SW1.\"},\"finish_reason\":\"stop\"}]}\n\n")
+            .unwrap();
+        assert_eq!(c.finish().unwrap().text, "SW1.");
+    }
+
+    // A response that failed on the provider's side may pass; one that
+    // failed for what was asked will not.
+    #[test]
+    fn a_failed_response_is_told_by_its_code() {
+        let failed = |code: &str| {
+            let mut r = provider(Style::Responses, API).parser();
+            r.feed(format!("data: {{\"type\":\"response.failed\",\"response\":{{\"error\":{{\"code\":\"{code}\",\"message\":\"it failed\"}}}}}}\n\n").as_bytes())
+                .unwrap();
+            r.finish().unwrap_err()
+        };
+        assert!(matches!(
+            failed("server_error"),
+            ProviderError::Overloaded(_)
+        ));
+        assert!(matches!(
+            failed("rate_limit_exceeded"),
+            ProviderError::RateLimited { .. }
+        ));
+        assert!(matches!(failed("invalid_prompt"), ProviderError::Other(_)));
+        let p = provider(Style::Responses, API);
+        let long = p.error(
+            400,
+            None,
+            "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}",
+        );
+        assert!(matches!(long, ProviderError::TooLong(_)), "{long:?}");
     }
 
     #[test]

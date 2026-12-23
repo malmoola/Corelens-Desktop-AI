@@ -2782,10 +2782,33 @@ Every proposal and what became of it is kept under the project's
 **Settings** → **AI in this project** → **Configuration changes**, which
 exports with **Export as Markdown…** or **Export as CSV…**.
 
-## Investigations: how the chat or an assistant reaches a device
+## What Ask AI does without asking, and what waits for you
 
-Reading the project needs no approval. Reaching a device does. Before the
-chat, or an assistant connected through MCP, may run a show command or a
+Ask AI reads your devices without asking you: it runs read-only commands
+and diagnoses with the logins you saved, and no dialog opens. Corelens, not
+the model, decides what is read-only, and refuses everything else before
+anything is sent: a second command after a semicolon or a new line, a pipe
+that saves or redirects, a `do` prefix, terminal settings and configuration
+mode.
+
+Only what changes a device or a controller waits for you. Ask AI can only
+propose it: the approval dialog shows the exact lines for each device, and
+nothing is sent until you approve them. Saving the configuration is its own
+approval.
+
+A command that changes a device without being configuration (`reload`,
+`clear`, `copy`, `write`, `delete`, `erase`, `debug`) is never sent by Ask
+AI. It tells you what to type, and you run it in the terminal yourself.
+
+Ask AI may open an investigation to keep the work on one problem together.
+There it is a record, not a permission: it opens at once, nobody is asked,
+and the list shows it as "open (Ask AI's own record; no approval was
+needed)". An incident report can be written from it.
+
+## Investigations: how an assistant connected through MCP reaches a device
+
+Reading the project needs no approval. For an assistant connected through
+MCP, reaching a device does. Before it may run a show command or a
 diagnosis on a device, it proposes an investigation, and Corelens asks you:
 **Let an assistant investigate?** The dialog shows who is asking, the
 complaint, every device it may contact and its command budget.
@@ -2799,8 +2822,9 @@ complaint, every device it may contact and its command budget.
   decision. A proposal not decided within the time set under
   **A proposal waits** counts as denied.
 
-**Live session.** When you are working through a problem with the chat and
-do not want to be asked each time, open the project's **Settings** → **AI
+**Live session.** When you are working through a problem with such an
+assistant and do not want to be asked each time, open the project's
+**Settings** → **AI
 in this project** → **Live session**, tick the devices, set the minutes (1
 to 480) and press **Start live session**. For that time an investigation
 whose devices are all among those ticked starts without asking you; any
@@ -2953,8 +2977,8 @@ that runs local MCP servers, can use Corelens's tools on the project open
 in the window. The assistant never connects to a device: Corelens does,
 over this computer's connection, with the device's saved login, and gives
 the assistant only what it read, with the secrets it recognises removed.
-A change it proposes waits in the approval dialog like the chat's, and a
-device is reached only inside an investigation you approved.
+A change it proposes waits in the approval dialog like the chat's. Unlike
+the chat, it reaches a device only inside an investigation you approved.
 
 1. Under **Settings** → **AI** → **Use with an AI assistant (MCP)**, tick
    **Let AI assistants use Corelens**. Corelens asks first, saying what an

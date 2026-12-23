@@ -927,7 +927,7 @@ export interface DiagnosePlanStep {
   impact: string;
   rollback: string;
   risk: string;
-  status: 'ready' | 'proposed' | 'suggested' | 'manual';
+  status: 'ready' | 'proposed' | 'suggested' | 'manual' | 'notProposed';
   note: string;
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */
@@ -1260,7 +1260,7 @@ export interface ChangeRequestEdit {
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
  *  the only way it reaches a device, read-only, held to the devices and
  *  the command budget the engineer approved. */
-export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn';
+export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn' | 'opened';
 
 export interface Investigation {
   id: string;
@@ -1283,6 +1283,8 @@ export interface Investigation {
   live: number | null;
   /** An assistant over the AI bridge has worked in it. */
   bridge?: boolean;
+  /** Ask AI opened it for its own record; nobody was asked to approve it. */
+  unasked?: boolean;
 }
 
 /** A live session: investigations inside its devices start without a
@@ -1329,7 +1331,7 @@ export interface InvestigationSummary {
 }
 
 /** What Rust says happened, on `corelens://investigations-changed`. */
-export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
+export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'opened' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
 
 export interface InvestigationsChanged {
   what: InvestigationChange;
@@ -1437,6 +1439,24 @@ export interface DiscoveryProposal {
   why: string;
   askedBy: string;
   createdMs: number;
+  /** Asked by the application's own chat: started here at once, with no
+   *  dialog. One an assistant over the bridge asked for waits for a decision. */
+  auto?: boolean;
+}
+
+/** A change to the diagram an assistant's tool asked for: the window makes
+ *  it, as one undo step, and answers with what it did. */
+export interface DiagramRequest {
+  id: string;
+  projectId: string;
+  tool: 'edit_diagram' | 'draw_discovery';
+  askedBy: string;
+  createdMs: number;
+  /** The call's arguments, checked by the backend. */
+  args: Record<string, unknown>;
+  /** The devices the call names that the saved project holds: the name as
+   *  given, and the id of its drawing. */
+  known: Record<string, string>;
 }
 
 /** A Meraki live-tool run the AI asked for, waiting for the engineer's approval. */
@@ -1458,8 +1478,10 @@ export interface AiSettingsDto {
   chatEnabled: boolean;
   /** The AI may read connected devices and write their workbook (off unless ticked). */
   connectedTools?: boolean;
-  /** The AI may propose discovery runs, each approved by the engineer (off unless ticked). */
+  /** An assistant over the bridge may propose discovery runs, each approved by the engineer (off unless ticked). */
   discoveryTools?: boolean;
+  /** An assistant over the bridge may change the diagram (off unless ticked). */
+  diagramTools?: boolean;
   /** Questions go only to Ollama or a local AI server on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
   /** This computer's own local-only switch, which holds in every workspace. */
@@ -1554,10 +1576,23 @@ export interface AiChatRow {
    *  nothing was marked and on a message written before they were kept. */
   grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
+/** What ended or interrupted a turn, kept with the conversation: it sits
+ *  among the rows by its id. */
+export interface AiChatNote {
+  id: number;
+  atMs: number;
+  kind: 'error' | 'notice' | 'stopped';
+  text: string;
+}
 export interface AiChatHistory {
   rows: AiChatRow[];
   session: AiUsage;
   running: boolean;
+  notes: AiChatNote[];
+  /** The reply a running turn is writing, as far as it has come. */
+  streaming: string;
+  /** What a running turn is waiting for, if it is waiting. */
+  waiting: string | null;
 }
 /** A cited sentence of a chat answer whose names and numbers the cited
  *  rows do not hold. */
@@ -1577,6 +1612,13 @@ export type AiChatEvent = { projectId: string } & (
   | { kind: 'suggestions'; device: string | null; items: Suggestion[] }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
+  /** A request is being sent again after a wait, or the turn waits for the
+   *  engineer (`forYou`). With `discard` the answer shown since the last
+   *  tool call is dropped: it is asked for again from its start. */
+  | { kind: 'waiting'; message: string; discard: boolean; forYou: boolean }
+  /** Stop was pressed while a change is carried out: the turn runs on
+   *  until the change has finished. */
+  | { kind: 'stopping'; message: string }
   | { kind: 'stopped' }
 );
 export interface AppLogInfo {
@@ -4290,6 +4332,20 @@ export const ipc = {
   discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
     return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
   },
+  /** The diagram changes the assistant's tools are waiting on. */
+  diagramRequests() {
+    if (!isDesktop) return Promise.resolve([] as DiagramRequest[]);
+    return invoke<DiagramRequest[]>('diagram_requests');
+  },
+  /** What came of one: done, or why not, in words for the assistant. */
+  diagramDone(id: string, ok: boolean, text: string) {
+    return invoke<void>('diagram_done', { id, ok, text });
+  },
+  async onDiagramRequests(handler: (list: DiagramRequest[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://diagram-requests', (e) => handler(e.payload as DiagramRequest[]));
+  },
   merakiLiveProposals() {
     if (!isDesktop) return Promise.resolve([] as MerakiLiveProposal[]);
     return invoke<MerakiLiveProposal[]>('meraki_live_proposals');
@@ -4481,7 +4537,7 @@ export const ipc = {
     return invoke<AiContextCheck>('ai_context_check', { provider, read });
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
-    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false };
+    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: '', waiting: null };
     return invoke<AiChatHistory>('ai_chat_history', { limit });
   },
   aiChatClear(allProjects: boolean) {
@@ -4499,6 +4555,11 @@ export const ipc = {
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');
+  },
+  /** Goes on with the conversation from where its last turn stopped, after
+   *  an error or a Stop. Nothing is added as a question. */
+  aiChatResume() {
+    return invoke<void>('ai_chat_resume');
   },
   /** The documents folders and what is in them. Read by Rust, on this
    *  computer; nothing is sent anywhere. */

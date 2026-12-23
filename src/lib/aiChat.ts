@@ -5,8 +5,9 @@
  * its target and command, the rows a template parsed, and the proposals it
  * made.
  */
+import { t } from '../i18n';
 import type { Suggestion } from './copilot';
-import type { AiChatEvent, AiChatRow, AiMismatch } from './ipc';
+import type { AiChatEvent, AiChatNote, AiChatRow, AiMismatch } from './ipc';
 
 export type ChatItem =
   | { kind: 'user'; text: string }
@@ -23,6 +24,10 @@ export type ChatItem =
       changeId: string | null;
     }
   | { kind: 'notice'; text: string; tone: 'info' | 'error' }
+  /** What a running turn is waiting for: a request sent again after a
+   *  wait, or the engineer's decision. It stands until the next thing
+   *  happens and is never kept. */
+  | { kind: 'waiting'; text: string; forYou: boolean }
   /** What the answer rests on, checked once the turn ended. */
   | { kind: 'grounding'; invented: string[]; uncited: string[]; mismatched: AiMismatch[] }
   /** What a terminal copilot answer suggested typing, classified. */
@@ -97,9 +102,19 @@ export const CARRY_ON = '[Corelens: carry on] ';
 /** The transcript as items, each call with its result beside it. A message
  *  Corelens sent to have the assistant carry on is a notice, not a
  *  question the engineer asked. */
-export function itemsFromHistory(rows: AiChatRow[], carriedOn = 'Corelens asked the assistant to carry on.'): ChatItem[] {
+export function itemsFromHistory(
+  rows: AiChatRow[],
+  carriedOn = 'Corelens asked the assistant to carry on.',
+  more: { notes?: AiChatNote[]; stopped?: string; streaming?: string; waiting?: string | null } = {},
+): ChatItem[] {
   const out: ChatItem[] = [];
+  // What ended or interrupted a turn, each where it happened: a note is
+  // kept in the same record as the messages and sits among them by its id.
+  const notes = [...(more.notes ?? [])].sort((a, b) => a.id - b.id);
+  const noteItem = (n: AiChatNote): ChatItem =>
+    n.kind === 'stopped' ? { kind: 'notice', text: more.stopped ?? n.text, tone: 'info' } : { kind: 'notice', text: n.text, tone: n.kind === 'error' ? 'error' : 'info' };
   for (const row of rows) {
+    while (notes[0] && notes[0].id < row.id) out.push(noteItem(notes.shift() as AiChatNote));
     const m = row.message;
     if (m.role === 'user' && m.text.startsWith(CARRY_ON)) out.push({ kind: 'notice', text: carriedOn, tone: 'info' });
     else if (m.role === 'user') out.push({ kind: 'user', text: m.text });
@@ -119,13 +134,50 @@ export function itemsFromHistory(rows: AiChatRow[], carriedOn = 'Corelens asked 
       }
     }
   }
+  for (const n of notes) out.push(noteItem(n));
+  // A turn still running: the reply it is writing, as far as it has come,
+  // and what it is waiting for.
+  if (more.streaming) out.push({ kind: 'assistant', text: more.streaming });
+  if (more.waiting) out.push({ kind: 'waiting', text: more.waiting, forYou: false });
   return out;
+}
+
+/** The items without the line that said what the turn was waiting for:
+ *  the next thing has happened. */
+export function withoutWaiting(items: ChatItem[]): ChatItem[] {
+  return items.some((it) => it.kind === 'waiting') ? items.filter((it) => it.kind !== 'waiting') : items;
+}
+
+/** The newest question of the conversation taken back out, when it is the
+ *  last thing in it: its sending was refused, so it was never asked. */
+export function withoutUnsent(items: ChatItem[], question: string): ChatItem[] {
+  const last = items[items.length - 1];
+  return last && last.kind === 'user' && last.text === question ? items.slice(0, -1) : items;
+}
+
+/** Whether carrying on is offered: the conversation ends on the reason a
+ *  turn stopped early (an error, or Stop), with or without the lines that
+ *  came after it. */
+export function canCarryOn(items: ChatItem[], stopped: string): boolean {
+  const last = items[items.length - 1];
+  return !!last && last.kind === 'notice' && (last.tone === 'error' || last.text === stopped);
 }
 
 /** The items after one event of a running turn. Text arriving after a
  *  tool call starts a new answer below it. */
-export function applyEvent(items: ChatItem[], e: AiChatEvent): ChatItem[] {
+export function applyEvent(all: ChatItem[], e: AiChatEvent): ChatItem[] {
+  // Whatever happens next ends the wait that was shown.
+  const items = withoutWaiting(all);
   switch (e.kind) {
+    case 'waiting': {
+      // The part of an answer that is asked for again is dropped: the
+      // answer comes again from its start.
+      const last = items[items.length - 1];
+      const kept = e.discard && last && last.kind === 'assistant' ? items.slice(0, -1) : items;
+      return [...kept, { kind: 'waiting', text: e.message, forYou: e.forYou }];
+    }
+    case 'stopping':
+      return [...items, { kind: 'notice', text: e.message, tone: 'info' }];
     case 'text': {
       const last = items[items.length - 1];
       if (last && last.kind === 'assistant') return [...items.slice(0, -1), { kind: 'assistant', text: last.text + e.text }];
@@ -196,4 +248,18 @@ export function deviceContext(data: { label?: string; hostname?: string; address
 export function linkContext(a: string, aPort: string | undefined, b: string, bPort: string | undefined): string {
   const end = (n: string, p?: string) => (p && p.trim() ? `${n} ${p.trim()}` : n);
   return `link ${end(a, aPort)} to ${end(b, bPort)}`;
+}
+
+/**
+ * The evidence check of an answer in one line: how many of each mark it
+ * left, the kinds with none left out. The statements themselves are behind
+ * it, shown when the line is opened.
+ */
+export function groundingLine(g: { invented: string[]; uncited: string[]; mismatched: AiMismatch[] }): string {
+  const marks = [
+    g.invented.length > 0 ? t('aiChat.groundingInvented', { count: g.invented.length }) : '',
+    g.uncited.length > 0 ? t('aiChat.groundingUncited', { count: g.uncited.length }) : '',
+    g.mismatched.length > 0 ? t('aiChat.groundingMismatched', { count: g.mismatched.length }) : '',
+  ].filter((m) => m !== '');
+  return t('aiChat.groundingLine', { marks: marks.join(', ') });
 }

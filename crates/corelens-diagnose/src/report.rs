@@ -349,6 +349,12 @@ pub fn markdown(project: &str, r: &Report) -> String {
             (StepStatus::Suggested, _) => {
                 "a suggestion only, not proposed: the engineer proposes it in Corelens".into()
             }
+            (StepStatus::NotProposed, _) if p.note.trim().is_empty() => {
+                "not proposed: the proposal could not be made".into()
+            }
+            (StepStatus::NotProposed, _) => {
+                format!("not proposed: {}", md_escape(p.note.trim()))
+            }
             _ => "not yet proposed".into(),
         };
         let _ = writeln!(

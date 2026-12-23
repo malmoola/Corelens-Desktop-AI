@@ -247,6 +247,10 @@ pub enum StepStatus {
     /// No command is written: the engineer chooses or the evidence did not
     /// give a value safe to put into one.
     Manual,
+    /// Its proposal could not be made (the device's login failed, the
+    /// vault was locked), so nothing waits for the engineer. The step's
+    /// note says why, and it can be proposed again.
+    NotProposed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

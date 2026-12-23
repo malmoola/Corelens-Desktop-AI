@@ -291,26 +291,26 @@ fn drafts_belong_to_the_window_that_was_offered_them() {
     );
 }
 
-/// Without an approved investigation an assistant drafts nothing.
+/// Without an approved investigation an assistant over the bridge drafts
+/// nothing. The in-app chat needs none: its draft is offered all the
+/// same, for the engineer to add or discard.
 #[test]
-fn a_draft_needs_an_approved_investigation() {
+fn a_draft_over_the_bridge_needs_an_approved_investigation() {
     let (state, ..) = with_runs();
     let before = drafts_of(&state, "p1").len();
     for args in [
         json!({ "op": "draft", "assertion": { "kind": "no_half_duplex" } }),
         json!({ "op": "draft", "investigation_id": "i-nothere", "assertion": { "kind": "no_half_duplex" } }),
     ] {
-        for source in [mcp(), chat()] {
-            let out = call(&state, source, args.clone());
-            assert!(
-                out.is_error
-                    && out
-                        .text
-                        .contains("only inside an investigation the engineer approved"),
-                "{}",
-                out.text
-            );
-        }
+        let out = call(&state, mcp(), args.clone());
+        assert!(
+            out.is_error
+                && out
+                    .text
+                    .contains("only inside an investigation the engineer approved"),
+            "{}",
+            out.text
+        );
     }
     let unknown = call(
         &state,
@@ -323,6 +323,16 @@ fn a_draft_needs_an_approved_investigation() {
         unknown.text
     );
     assert_eq!(drafts_of(&state, "p1").len(), before);
+    // The chat's draft is offered, with no investigation and with one
+    // that is not the project's.
+    for args in [
+        json!({ "op": "draft", "assertion": { "kind": "no_half_duplex" } }),
+        json!({ "op": "draft", "investigation_id": "i-nothere", "assertion": { "kind": "no_half_duplex" } }),
+    ] {
+        let a = answer(&call(&state, chat(), args));
+        assert!(a["draft"].as_str().is_some_and(|d| !d.is_empty()), "{a}");
+    }
+    assert_eq!(drafts_of(&state, "p1").len(), before + 2);
 }
 
 /// list and evaluate read the project as last saved, say when, and say

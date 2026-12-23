@@ -1,16 +1,25 @@
-//! Investigations: the only way an assistant reaches a device.
+//! Investigations: the only way an assistant over the bridge reaches a
+//! device, and the record of a piece of work in the in-app chat.
 //!
-//! An assistant (over the bridge or in the in-app chat) proposes one: the
-//! complaint, the exact devices and a command budget. Nothing is sent to a
-//! device until the engineer approves it in the Corelens window, which
-//! shows who is asking and those three things. Every show command and every
-//! diagnosis an assistant then asks for names the investigation, is held to
-//! its devices, and counts against its budget; neither can grow except by a
+//! An assistant over the bridge proposes one: the complaint, the exact
+//! devices and a command budget. Nothing is sent to a device until the
+//! engineer approves it in the Corelens window, which shows who is asking
+//! and those three things. Every show command and every diagnosis that
+//! assistant then asks for names the investigation, is held to its
+//! devices, and counts against its budget; neither can grow except by a
 //! new proposal. An investigation ends when it is closed or has gone unused
 //! for [`IDLE_MS`] with no call running in it; a proposal whose call goes
 //! away before a decision is withdrawn. Proposals, decisions, expiries and
 //! refusals are all in the audit log. The engineer's own work in the
 //! window needs none of this.
+//!
+//! The in-app chat reads devices without an approval (a read-only command
+//! or a diagnosis changes nothing; what changes a device waits for the
+//! change approval). An investigation it proposes is opened at once, with
+//! no dialog, and is noted as opened, not approved: it is what the chat's
+//! commands and answers are counted under and what an incident report is
+//! written from. A command of the chat's that names none, or names one
+//! that is closed or spent, runs all the same.
 //!
 //! Every change of state — proposed, approved, denied, timed out,
 //! withdrawn, expired, closed, commands or chat answers counted against
@@ -36,6 +45,9 @@ pub const IDLE_MS: i64 = 30 * 60 * 1000;
 pub const MAX_BUDGET: u32 = 2000;
 /// The most devices one proposal may name.
 pub const MAX_DEVICES: usize = 300;
+/// How an investigation the in-app chat opened is noted: it was not put
+/// to the engineer, because the chat's reads need no approval.
+pub const OPENED_BY_CHAT: &str = "opened by the in-app assistant, whose reads need no approval";
 /// The window hears of every change on this event, as a [`Changed`].
 pub const EVENT: &str = "corelens://investigations-changed";
 /// How often the clock looks for a stale investigation to expire.
@@ -52,6 +64,10 @@ pub enum State {
     Expired,
     /// Its call went away before a decision (the chat's Stop).
     Withdrawn,
+    /// Opened by the in-app chat as the record of its work. Nobody was
+    /// asked, so it is never "approved": it is open to the chat that
+    /// opened it and lets no assistant over the bridge contact a device.
+    Opened,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +81,12 @@ pub struct Investigation {
     pub symptom: String,
     /// The devices in scope, by their names on the diagram.
     pub devices: Vec<String>,
+    /// The same devices by the ids of their drawings, one list for each
+    /// name above: what a call is admitted by, since two devices can share
+    /// a name. Empty in a record kept from before ids were, which is then
+    /// compared by name.
+    #[serde(default)]
+    pub device_ids: Vec<Vec<String>>,
     pub budget: u32,
     pub used: u32,
     pub state: State,
@@ -81,6 +103,10 @@ pub struct Investigation {
     /// that assistant's own provider bills tokens spent on it.
     #[serde(default)]
     pub bridge: bool,
+    /// The in-app chat opened it and nobody was asked. Kept after it is
+    /// closed or expires, so a report never says the engineer approved it.
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 /// A live session: for a set time and a set scope, the engineer lets
@@ -91,8 +117,81 @@ pub struct Investigation {
 pub struct Live {
     pub project_id: String,
     pub devices: Vec<String>,
+    /// The same devices by the ids of their drawings, one list for each
+    /// name above.
+    #[serde(default)]
+    pub device_ids: Vec<Vec<String>>,
     pub started_ms: i64,
     pub until_ms: i64,
+}
+
+/// A device a call would touch: its name on the diagram, and the ids of
+/// its drawings where they are known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wanted {
+    pub label: String,
+    pub ids: Vec<String>,
+}
+
+impl Wanted {
+    pub fn of(d: &project::Device) -> Wanted {
+        Wanted {
+            label: d.label().to_string(),
+            ids: d.drawing_ids(),
+        }
+    }
+
+    /// A device known by its name alone.
+    pub fn named(label: &str) -> Wanted {
+        Wanted {
+            label: label.to_string(),
+            ids: Vec::new(),
+        }
+    }
+}
+
+/// Whether a scope covers a device: by id where both sides have ids, so a
+/// second device of the same name is not let in by the first's approval;
+/// by name only for a scope kept from before ids were.
+fn covers(names: &[String], ids: &[Vec<String>], d: &Wanted) -> bool {
+    if !ids.is_empty() && !d.ids.is_empty() {
+        return ids.iter().flatten().any(|id| d.ids.contains(id));
+    }
+    names.iter().any(|x| x.eq_ignore_ascii_case(&d.label))
+}
+
+/// A device as an approval shows it: its name, with its address where
+/// another device of the project has the same name.
+fn shown(all: &[project::Device], d: &project::Device) -> String {
+    let shared = all
+        .iter()
+        .any(|x| !x.same_as(d) && x.label().eq_ignore_ascii_case(d.label()));
+    if shared {
+        format!(
+            "{} ({})",
+            d.label(),
+            d.target().unwrap_or_else(|| d.id.clone())
+        )
+    } else {
+        d.label().to_string()
+    }
+}
+
+/// The devices a list of names means, each once: how each is shown, and
+/// the ids of its drawings.
+fn scope_of(all: &[project::Device], names: &[String]) -> Result<Vec<Wanted>, String> {
+    let mut out: Vec<Wanted> = Vec::new();
+    for name in names {
+        let d = project::resolve(all, name)?;
+        let ids = d.drawing_ids();
+        if !out.iter().any(|x| x.ids == ids) {
+            out.push(Wanted {
+                label: shown(all, d),
+                ids,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// What happened, as [`EVENT`] says it.
@@ -106,6 +205,8 @@ pub enum What {
     Withdrawn,
     Expired,
     Closed,
+    /// Opened by the in-app chat as its own record; nobody was asked.
+    Opened,
     /// Commands sent in it, or chat answers attributed to it.
     Used,
     LiveStarted,
@@ -511,7 +612,9 @@ impl Drop for Withdraw<'_> {
 }
 
 /// `propose_investigation`: records the proposal, shows it in the window
-/// and waits for the engineer. Nothing reaches a device here. `recorded` is
+/// and waits for the engineer. The in-app chat's is not put to anybody: it
+/// is opened at once as the record of the chat's reads, which need no
+/// approval, and is never said to be approved. Nothing reaches a device here. `recorded` is
 /// told the investigation's id as soon as it is recorded, before the
 /// engineer decides, so the chat can count its answers against it even if
 /// the turn is stopped while it waits; the id is returned as well, whatever
@@ -528,7 +631,7 @@ pub async fn propose(
         address: String::new(),
         command: String::new(),
     };
-    let inv = match proposal(host, project_id, arguments) {
+    let (inv, wanted) = match proposal(host, project_id, arguments) {
         Ok(i) => i,
         Err(e) => {
             raw.result = Err(e);
@@ -542,18 +645,55 @@ pub async fn propose(
         return (raw, None);
     };
     // The chat asking again for what it already has is not asked again.
-    if let Some((id, text)) = already_approved(host, project_id, &inv) {
+    if let Some((id, text)) = already_approved(host, project_id, &inv, &wanted) {
         recorded(&id);
         raw.result = Ok(text);
         return (raw, Some(id));
     }
+    // The in-app chat reads devices without an approval, so there is
+    // nothing here for the engineer to decide: its investigation is the
+    // record of the work, opened at once with no dialog, and the ledger
+    // says it was opened, not that anyone approved it.
+    if matches!(host.source, Source::Chat { .. }) {
+        let mut inv = inv;
+        inv.state = State::Opened;
+        // Nobody decided anything, so no decision is dated.
+        inv.unasked = true;
+        inv.last_used_ms = now_ms();
+        inv.note = OPENED_BY_CHAT.into();
+        if let Ok(conn) = host.state.db.lock() {
+            if let Err(e) = put(&conn, &inv) {
+                raw.result = Err(db_err(e));
+                return (raw, None);
+            }
+        }
+        note(
+            host.state,
+            &inv,
+            "opened",
+            format!(
+                "{OPENED_BY_CHAT}: {} device(s), {} commands counted",
+                inv.devices.len(),
+                inv.budget
+            ),
+            ledger::CORELENS,
+        );
+        hub.investigations.changed(Changed::of(What::Opened, &inv));
+        recorded(&inv.id);
+        raw.result = Ok(format!(
+            "Opened: investigation {} ({} device(s): {}; up to {} commands counted). Nobody was asked: in the chat an investigation is the record of the work, not a permission. Pass investigation_id \"{}\" to run_show_command and run_diagnostic so they are counted under it and an incident report can be written from it. It ends when closed or after {} minutes unused.",
+            inv.id,
+            inv.devices.len(),
+            inv.devices.join(", "),
+            inv.budget,
+            inv.id,
+            IDLE_MS / 60_000
+        ));
+        return (raw, Some(inv.id));
+    }
     // Inside the engineer's live session: started at once, no dialog.
     if let Some(live) = hub.investigations.live().filter(|l| {
-        l.project_id == project_id
-            && inv
-                .devices
-                .iter()
-                .all(|d| l.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+        l.project_id == project_id && wanted.iter().all(|d| covers(&l.devices, &l.device_ids, d))
     }) {
         let mut inv = inv;
         inv.state = State::Approved;
@@ -714,6 +854,7 @@ fn already_approved(
     host: &Host<'_>,
     project_id: &str,
     asked: &Investigation,
+    wanted: &[Wanted],
 ) -> Option<(String, String)> {
     if !matches!(host.source, Source::Chat { .. }) {
         return None;
@@ -723,20 +864,17 @@ fn already_approved(
     let now = now_ms();
     let conn = host.state.db.lock().ok()?;
     let found = list(&conn, project_id, 200).ok()?.into_iter().find(|i| {
-        matches!(i.state, State::Approved)
+        matches!(i.state, State::Approved | State::Opened)
             && i.source == asked.source
             && i.proposer == asked.proposer
             && i.left() >= asked.budget
             && !idle(i, waits, now)
             && i.live
                 .is_none_or(|started| live.as_ref().is_some_and(|l| l.started_ms == started))
-            && asked
-                .devices
-                .iter()
-                .all(|d| i.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+            && wanted.iter().all(|d| covers(&i.devices, &i.device_ids, d))
     })?;
     let text = format!(
-        "Already approved: investigation {} covers {} with {} commands left, so the engineer was not asked again. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
+        "Already open: investigation {} covers {} with {} commands left to count, so another was not opened. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
         found.id,
         found.devices.join(", "),
         found.left(),
@@ -747,7 +885,11 @@ fn already_approved(
 
 /// The proposal a call describes, checked: a complaint, devices that are
 /// all on the project's diagram, a budget within bounds.
-fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Investigation, String> {
+fn proposal(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+) -> Result<(Investigation, Vec<Wanted>), String> {
     let symptom = arguments
         .get("symptom")
         .and_then(Value::as_str)
@@ -774,33 +916,29 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         .ok_or(format!(
             "propose_investigation needs budget: the most commands to send, 1 to {MAX_BUDGET}."
         ))? as u32;
+    // By every name the read tools take, the ones discovery found too.
     let all = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = crate::db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        project::devices(&package.document)
+        super::devices_named(&conn, project_id, &package.document)
     };
-    let mut devices: Vec<String> = Vec::new();
-    for name in &asked {
-        let d = project::resolve(&all, name)?;
-        if !devices.iter().any(|x| x == d.label()) {
-            devices.push(d.label().to_string());
-        }
-    }
+    let wanted = scope_of(&all, &asked)?;
     // Through the gate whole, then cut: a secret across the cut would
     // otherwise be cut in two and its first part kept and shown.
     let symptom = super::redact::gate(symptom, &super::vault_secrets(host.state)).map_err(|_| "propose_investigation: the symptom looked as if it held a password or a key; describe it without one.".to_string())?;
     let symptom = super::redact::cut(&symptom, 500);
     let minutes = super::changes::timeout_minutes(host.state);
     let now = now_ms();
-    Ok(Investigation {
+    let inv = Investigation {
         id: format!("i{}", &uuid::Uuid::new_v4().simple().to_string()[..7]),
         project_id: project_id.into(),
         proposer: who(&host.source),
         source: host.source.kind().into(),
         symptom,
-        devices,
+        devices: wanted.iter().map(|w| w.label.clone()).collect(),
+        device_ids: wanted.iter().map(|w| w.ids.clone()).collect(),
         budget,
         used: 0,
         state: State::Proposed,
@@ -811,7 +949,9 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
         note: String::new(),
         live: None,
         bridge: false,
-    })
+        unasked: false,
+    };
+    Ok((inv, wanted))
 }
 
 /// What a device-touching call may do inside its investigation: the devices
@@ -820,6 +960,9 @@ fn proposal(host: &Host<'_>, project_id: &str, arguments: &Value) -> Result<Inve
 pub struct Ticket<'a> {
     pub id: String,
     pub devices: Vec<String>,
+    /// One id for each of those devices, where the investigation keeps
+    /// them: what names a device when two share a name.
+    pub ids: Vec<String>,
     pub left: u32,
     _running: Option<Running<'a>>,
 }
@@ -834,6 +977,19 @@ pub fn admit<'h>(
     project_id: &str,
     arguments: &Value,
     devices: &[String],
+) -> Result<Ticket<'h>, String> {
+    let wanted: Vec<Wanted> = devices.iter().map(|d| Wanted::named(d)).collect();
+    admit_devices(host, project_id, arguments, &wanted)
+}
+
+/// [`admit`], for devices known by the ids of their drawings: a device is
+/// inside an investigation when the investigation names that device, not
+/// when it names another of the same name.
+pub fn admit_devices<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    devices: &[Wanted],
 ) -> Result<Ticket<'h>, String> {
     let id = arguments.get("investigation_id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).ok_or(
         "No device is contacted outside an investigation the engineer approved. Call propose_investigation with the complaint, the exact devices and a command budget, then pass the investigation_id it returns.",
@@ -850,8 +1006,13 @@ pub fn admit<'h>(
             .filter(|l| l.started_ms == started)
             .is_none()
     };
+    // What the chat opened for itself was never put to the engineer, so
+    // it lets nobody else in: over the bridge a device is contacted only
+    // inside an investigation the engineer approved.
     match inv.state {
         State::Approved => {}
+        State::Opened if matches!(host.source, Source::Chat { .. }) => {}
+        State::Opened => return Err(format!("Investigation {id} was opened by the in-app assistant for its own record and was not approved by the engineer, so nothing is contacted in it over the bridge. Call propose_investigation for one the engineer approves.")),
         State::Proposed => return Err(format!("Investigation {id} is still waiting for the engineer's approval.")),
         State::Expired if inv.live.is_some_and(live_over) => return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one.")),
         other => return Err(format!("Investigation {id} is {} and contacts no device; propose a new one.", describe(other))),
@@ -886,7 +1047,8 @@ pub fn admit<'h>(
     }
     let outside: Vec<&String> = devices
         .iter()
-        .filter(|d| !inv.devices.iter().any(|x| x.eq_ignore_ascii_case(d)))
+        .filter(|d| !covers(&inv.devices, &inv.device_ids, d))
+        .map(|d| &d.label)
         .collect();
     if !outside.is_empty() {
         return Err(format!(
@@ -908,6 +1070,11 @@ pub fn admit<'h>(
     let running = waits.map(|w| Running::start(host.state, w, &inv.id));
     Ok(Ticket {
         id: inv.id,
+        ids: inv
+            .device_ids
+            .iter()
+            .filter_map(|d| d.first().cloned())
+            .collect(),
         devices: inv.devices,
         left,
         _running: running,
@@ -950,7 +1117,7 @@ pub fn tell_used(state: &AppState, waits: &Waits, id: &str) {
 fn describe(s: State) -> &'static str {
     match s {
         State::Proposed => "waiting for approval",
-        State::Approved => "open",
+        State::Approved | State::Opened => "open",
         State::Denied => "denied",
         State::TimedOut => "lapsed before a decision",
         State::Closed => "closed",
@@ -974,7 +1141,7 @@ pub fn close(
             .map_err(db_err)?
             .filter(|i| i.project_id == project_id)
             .ok_or(format!("{id} is not an investigation of the open project."))?;
-        let open = matches!(inv.state, State::Approved | State::Proposed);
+        let open = matches!(inv.state, State::Approved | State::Opened | State::Proposed);
         if open {
             inv.state = State::Closed;
             put(&conn, &inv).map_err(db_err)?;
@@ -1050,19 +1217,14 @@ pub fn start_live(
         let package = crate::db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        project::devices(&package.document)
+        super::devices_named(&conn, project_id, &package.document)
     };
-    let mut scope: Vec<String> = Vec::new();
-    for name in devices {
-        let d = project::resolve(&all, name)?;
-        if !scope.iter().any(|x| x == d.label()) {
-            scope.push(d.label().to_string());
-        }
-    }
+    let scope = scope_of(&all, devices)?;
     let now = now_ms();
     let live = Live {
         project_id: project_id.into(),
-        devices: scope,
+        devices: scope.iter().map(|w| w.label.clone()).collect(),
+        device_ids: scope.iter().map(|w| w.ids.clone()).collect(),
         started_ms: now,
         until_ms: now + minutes * 60_000,
     };
@@ -1160,7 +1322,7 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
             })
             .unwrap_or_default();
         open.into_iter()
-            .filter(|i| matches!(i.state, State::Approved))
+            .filter(|i| matches!(i.state, State::Approved | State::Opened))
             .filter_map(|mut i| {
                 let why = if i.live.is_some() && i.live != current {
                     "its live session ended".to_string()
@@ -1241,10 +1403,9 @@ pub const TEST_ID: &str = "i-approved";
 #[cfg(test)]
 pub fn seed_approved(conn: &Connection, project_id: &str) {
     let package = crate::db::load_project(conn, project_id).unwrap().unwrap();
-    let devices = project::devices(&package.document)
-        .iter()
-        .map(|d| d.label().to_string())
-        .collect();
+    let all = project::devices(&package.document);
+    let devices = all.iter().map(|d| d.label().to_string()).collect();
+    let device_ids = all.iter().map(project::Device::drawing_ids).collect();
     let now = now_ms();
     put(
         conn,
@@ -1255,6 +1416,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             source: "mcp".into(),
             symptom: "the fixture's question".into(),
             devices,
+            device_ids,
             budget: MAX_BUDGET,
             used: 0,
             state: State::Approved,
@@ -1265,6 +1427,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         },
     )
     .unwrap();
@@ -1330,7 +1493,7 @@ mod tests {
         };
         let password = crate::mcp::fake_device::PASSWORD;
         let symptom = format!("{}{password} is what the login uses", "s".repeat(490));
-        let inv = proposal(
+        let (inv, _) = proposal(
             &host,
             "p1",
             &serde_json::json!({ "symptom": symptom, "devices": ["SW1"], "budget": 3 }),
@@ -1358,6 +1521,7 @@ mod tests {
             source: "mcp".into(),
             symptom: "s".into(),
             devices: vec!["SW1".into()],
+            device_ids: Vec::new(),
             budget: 3,
             used: 0,
             state,
@@ -1368,6 +1532,7 @@ mod tests {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         }
     }
 
@@ -2120,8 +2285,8 @@ mod tests {
         );
     }
 
-    /// A proposal whose call goes away before a decision (the chat's Stop,
-    /// or the chat leaving the project) is withdrawn: nobody waits for it,
+    /// A proposal whose call goes away before a decision (the client
+    /// cancelled it, or went away) is withdrawn: nobody waits for it,
     /// the dialog for it goes, it can be neither approved nor used, and the
     /// window is told.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2134,10 +2299,10 @@ mod tests {
             |_: &super::super::Activity| {},
             |_: &super::super::changes::Change| {},
         );
-        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        let (bridge, chat) = hosts(&state, &hub, &emit, &emit_change);
         let id = {
             let asking = super::super::execute_traced(
-                &chat,
+                &bridge,
                 "propose_investigation",
                 serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
                 &|_| {},
@@ -2154,7 +2319,7 @@ mod tests {
                     }
                 } => id,
             }
-            // The call is dropped here, as Stop drops it.
+            // The call is dropped here, as a cancelled call is.
         };
         assert!(!waits.is_waiting(&id), "nobody waits for it");
         assert!(
@@ -2220,6 +2385,157 @@ mod tests {
         assert!(words.ends_with(" An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see."), "{words}");
     }
 
+    /// Two devices of one name are two devices to an approval: the one the
+    /// engineer approved is inside it and the other is not, for a call, for
+    /// a proposal that would reuse it, and in how each is shown. A scope
+    /// kept from before ids were is still matched by name.
+    #[test]
+    fn an_approval_of_one_device_does_not_cover_another_of_the_same_name() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
+        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        // Two firewalls called EDGE, each with its own address.
+        let mut doc = project::fixture::document();
+        let nodes = doc["pages"][0]["nodes"].as_array_mut().unwrap();
+        for (id, address) in [("e1", "192.0.2.21"), ("e2", "192.0.2.22")] {
+            nodes.push(serde_json::json!({ "id": id, "type": "device", "data": { "label": "EDGE", "deviceType": "firewall", "tags": [],
+                "addresses": [{ "id": format!("a-{id}"), "label": "", "address": address, "isPrimary": true }] } }));
+        }
+        let all = project::devices(&doc);
+        let scope = scope_of(&all, &["192.0.2.21".to_string(), "e1".to_string()]).unwrap();
+        assert_eq!(
+            scope,
+            [Wanted {
+                label: "EDGE (192.0.2.21)".into(),
+                ids: vec!["e1".into()]
+            }],
+            "one device once, told from its namesake by its address"
+        );
+        assert!(scope_of(&all, &["EDGE".to_string()])
+            .unwrap_err()
+            .contains("names 2 devices"));
+        let (first, second) = (
+            Wanted::of(project::resolve(&all, "192.0.2.21").unwrap()),
+            Wanted::of(project::resolve(&all, "192.0.2.22").unwrap()),
+        );
+        let mut approved = inv(State::Approved, now_ms());
+        approved.id = "i-edge".into();
+        approved.source = chat.source.kind().into();
+        approved.proposer = who(&chat.source);
+        approved.devices = vec![scope[0].label.clone()];
+        approved.device_ids = vec![scope[0].ids.clone()];
+        approved.decided_ms = Some(now_ms());
+        put(&state.db.lock().unwrap(), &approved).unwrap();
+        let args = serde_json::json!({ "investigation_id": "i-edge" });
+        let ticket = admit_devices(&chat, "p1", &args, std::slice::from_ref(&first)).unwrap();
+        assert_eq!(ticket.ids, ["e1"]);
+        drop(ticket);
+        let refused = admit_devices(&chat, "p1", &args, std::slice::from_ref(&second))
+            .err()
+            .unwrap();
+        assert!(
+            refused.contains("covers EDGE (192.0.2.21); EDGE is not in it"),
+            "{refused}"
+        );
+        // A proposal for the second is not answered with the first's approval.
+        let mut asked = approved.clone();
+        asked.budget = 1;
+        assert!(already_approved(&chat, "p1", &asked, std::slice::from_ref(&second)).is_none());
+        assert_eq!(
+            already_approved(&chat, "p1", &asked, std::slice::from_ref(&first)).map(|(id, _)| id),
+            Some("i-edge".to_string())
+        );
+        // Kept before ids were: the name is all there is to go by.
+        assert!(covers(&["EDGE".to_string()], &[], &second));
+        assert!(covers(
+            &["edge".to_string()],
+            &[vec!["e1".into()]],
+            &Wanted::named("EDGE")
+        ));
+        assert!(!covers(
+            &["EDGE".to_string()],
+            &[vec!["e1".into()]],
+            &second
+        ));
+    }
+
+    /// A hostname discovery found at a device's address names that device
+    /// to every tool that takes a device by name, not to some of them: the
+    /// read of it, the proposal to investigate it, the login a command on
+    /// it uses, and a diagnosis of it.
+    #[test]
+    fn a_name_discovery_found_is_taken_by_every_tool_that_names_a_device() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
+        let (bridge, _) = hosts(&state, &hub, &emit, &emit_change);
+        let asked = serde_json::json!({ "symptom": "the uplink flaps", "devices": ["access-switch"], "budget": 3 });
+        let before = proposal(&bridge, "p1", &asked).unwrap_err();
+        assert!(
+            before.contains("access-switch"),
+            "nothing found it yet: {before}"
+        );
+        // A collection run met the device's address with the prompt
+        // `access-switch#`; the drawing still says SW1.
+        state.db.lock().unwrap().execute_batch(
+            "INSERT INTO collection_runs (id, project_id, seed, started_ms, status) VALUES ('r1', 'p1', '127.0.0.1', 1, 'complete');
+             INSERT INTO collection_devices (run_id, device_id, host, prompt, collected_at) VALUES ('r1', 'd1', '127.0.0.1', 'access-switch#', 1);",
+        )
+        .unwrap();
+        let name = "Access-Switch";
+        {
+            let conn = state.db.lock().unwrap();
+            let package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+            let all = super::super::devices_named(&conn, "p1", &package.document);
+            assert_eq!(project::resolve(&all, name).unwrap().id, "n1");
+        }
+        let (inv, wanted) = proposal(
+            &bridge,
+            "p1",
+            &serde_json::json!({ "symptom": "the uplink flaps", "devices": [name], "budget": 3 }),
+        )
+        .unwrap();
+        assert_eq!(
+            inv.devices,
+            ["SW1"],
+            "kept under the name the diagram shows"
+        );
+        assert_eq!(
+            wanted,
+            [Wanted {
+                label: "SW1".into(),
+                ids: vec!["n1".into()]
+            }]
+        );
+        let login = super::super::login_for(&state, "p1", name).unwrap();
+        assert_eq!(login.0.id, "n1", "a command on it finds its login");
+        let resolved = crate::diagnose::resolve(
+            &state,
+            "p1",
+            &corelens_diagnose::model::Scope::Devices {
+                devices: vec![name.to_string()],
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved
+                .targets
+                .iter()
+                .map(|t| t.device.id.as_str())
+                .collect::<Vec<_>>(),
+            ["n1"],
+            "and so does a diagnosis"
+        );
+    }
+
     /// The event as the window reads it.
     #[test]
     fn a_change_is_sent_in_the_window_s_words() {
@@ -2239,6 +2555,7 @@ mod tests {
             &Live {
                 project_id: "p1".into(),
                 devices: vec!["SW1".into()],
+                device_ids: Vec::new(),
                 started_ms: 1,
                 until_ms: 2,
             },

@@ -4,8 +4,12 @@
  * here, as Discover would start it, with the session engine chosen in
  * Settings; the run, or why it could not start, goes back to the AI. Every
  * engine only reads, and a sweep pings and names, never scans ports.
+ *
+ * A discovery the application's own chat asked for is not put to the
+ * engineer: it is read-only, uses a saved login, and was asked for in the
+ * chat, so it is started here at once and the chat is told the run.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { t, type MessageKey } from '../i18n';
 import { startCrawlRun } from '../lib/crawlRun';
@@ -65,6 +69,34 @@ async function start(p: DiscoveryProposal): Promise<string | undefined> {
   return run && run !== 'pending' ? run : undefined;
 }
 
+/** Starts a discovery the chat asked for and tells it the run, or why it
+ *  could not start. The status line says what was started. */
+export async function startUnasked(p: DiscoveryProposal): Promise<void> {
+  let runId: string | undefined;
+  let failed: string | undefined;
+  try {
+    runId = await start(p);
+    useStore.getState().setStatusMessage(
+      t('assistantDiscovery.started', { what: `${t(`discoveryAsk.engine.${p.engine}` as MessageKey)}, ${p.targets.join(', ')}` }),
+    );
+  } catch (e) {
+    failed = e instanceof Error ? e.message : String(e);
+    useStore.getState().setStatusMessage(t('assistantDiscovery.failed', { why: failed }));
+  }
+  // The call may have ended meanwhile (stopped, or out of time).
+  await ipc.discoveryDecide(p.id, true, runId ?? null, failed ?? null, null).catch(() => {});
+}
+
+/** The open project's proposals that wait for the engineer's decision. */
+export function forDecision(waiting: readonly DiscoveryProposal[], projectId: string | null): DiscoveryProposal[] {
+  return waiting.filter((p) => p.projectId === projectId && !p.auto);
+}
+
+/** The open project's proposals that are started with no dialog, each once. */
+export function toStart(waiting: readonly DiscoveryProposal[], projectId: string | null, started: ReadonlySet<string>): DiscoveryProposal[] {
+  return waiting.filter((p) => p.auto && p.projectId === projectId && !started.has(p.id));
+}
+
 export function DiscoveryApproval() {
   const projectId = useStore((s) => s.meta?.id ?? null);
   const [waiting, setWaiting] = useState<DiscoveryProposal[]>([]);
@@ -87,8 +119,17 @@ export function DiscoveryApproval() {
     void ipc.discoveryProposals().then(setWaiting).catch(() => {});
   }, [projectId]);
 
+  // What the chat asked for is started with no dialog, once.
+  const started = useRef(new Set<string>());
+  useEffect(() => {
+    for (const p of toStart(waiting, projectId, started.current)) {
+      started.current.add(p.id);
+      void startUnasked(p);
+    }
+  }, [waiting, projectId]);
+
   // Only the open project's: another project's proposal waits for it.
-  const mine = waiting.filter((p) => p.projectId === projectId);
+  const mine = forDecision(waiting, projectId);
   const shown = mine[0];
   if (!shown) return null;
   return <Dialog key={shown.id} proposal={shown} more={mine.length - 1} />;

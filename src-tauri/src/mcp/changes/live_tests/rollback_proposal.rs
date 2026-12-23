@@ -637,17 +637,22 @@ fn no_tool_can_approve_confirm_keep_or_roll_back() {
     // The Meraki, FMC and ISE tools are dispatched by their modules' lists.
     assert!(body.contains("meraki_tools::TOOLS.contains(&tool)"));
     assert!(body.contains("crate::managers::TOOLS.contains(&tool)"));
+    // The two that change the diagram are handed to the window by theirs:
+    // a page of the project is changed there, and no device.
+    assert!(body.contains("diagram::TOOLS.contains(&tool)"));
     for tool in &names {
         assert!(
             body.contains(&format!("\"{tool}\""))
                 || crate::mcp::meraki_tools::TOOLS.contains(tool)
                 || crate::managers::TOOLS.contains(tool)
+                || crate::mcp::diagram::TOOLS.contains(tool)
                 || [
                     "corelens_status",
                     "list_devices",
                     "search",
                     "get_device",
                     "get_topology",
+                    "get_diagram",
                     "get_discovery_results",
                     "get_config",
                     "get_findings",

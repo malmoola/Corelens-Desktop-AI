@@ -1528,6 +1528,14 @@ button.cv-start-card:hover { border-color: var(--accent); }
 }
 .cv-ask-ai:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 .cv-ask-ai.is-dragging { cursor: grabbing; }
+/* What the closed chat's button says of the answer it is working on. */
+.cv-ask-ai-mark {
+  padding: 0 var(--space-2); border-radius: 999px;
+  background: var(--accent-ink); color: var(--accent);
+  font-size: var(--text-sm); font-weight: 600; white-space: nowrap;
+}
+.cv-ask-ai.is-failed .cv-ask-ai-mark { color: var(--down); }
+.cv-ai-chat-carry-on { margin: var(--space-2) 0 0; }
 .cv-ai-chat {
   position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 150;
   width: 32rem; height: 40rem; min-width: 22rem; min-height: 18rem; max-width: calc(100vw - 2 * var(--space-4)); max-height: calc(100vh - 2 * var(--space-4));
@@ -1569,6 +1577,7 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-msg.is-assistant { position: relative; }
 .cv-ai-msg-tools { float: right; margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)) 0 var(--space-2); white-space: normal; }
 .cv-ai-msg.is-notice.is-error { color: var(--down); }
+.cv-ai-msg.is-notice.is-waiting { color: var(--accent); }
 .cv-ai-tool { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-1) var(--space-2); font-size: var(--text-sm); color: var(--text-dim); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }
@@ -1586,7 +1595,10 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-cite-detail { margin-top: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: normal; font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
 .cv-cite-detail p { margin: 0; }
 .cv-cite-detail .is-error { color: var(--down); }
-.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-2) var(--space-3); font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-1); }
+.cv-ai-grounding { border: 1px solid var(--line); border-left: 3px solid var(--warning); border-radius: var(--radius); padding: var(--space-1) var(--space-3); font-size: var(--text-sm); }
+.cv-ai-grounding > summary { cursor: pointer; color: var(--text-dim); }
+.cv-ai-grounding[open] > summary { margin-bottom: var(--space-1); }
+.cv-ai-grounding > div { margin-top: var(--space-1); }
 .cv-ai-grounding p { margin: 0; }
 .cv-ai-grounding ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 /* What a terminal copilot answer suggested typing: one chip a command, its
@@ -1681,6 +1693,10 @@ button.cv-start-card:hover { border-color: var(--accent); }
 /* Settings → AI, in parts. */
 .cv-ai-part { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-top: var(--space-3); }
 .cv-ai-part h4 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-md); color: var(--text); }
+.cv-ai-rule { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-ai-rule strong { color: var(--text); }
+.cv-ai-rule ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.cv-ai-rule li + li { margin-top: var(--space-1); }
 .cv-ai-provider { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; }
 .cv-ai-provider h4 { margin-top: 0; }
 .cv-ai-last-request summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }

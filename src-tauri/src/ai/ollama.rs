@@ -87,6 +87,10 @@ impl Provider for Ollama {
         "ollama"
     }
 
+    fn first_byte(&self) -> std::time::Duration {
+        LOCAL_FIRST_BYTE
+    }
+
     fn model(&self) -> &str {
         &self.model
     }
@@ -168,6 +172,8 @@ struct Parser {
     usage: Usage,
     done_reason: Option<String>,
     failed: Option<ProviderError>,
+    /// The line with `done: true` arrived: the answer was sent whole.
+    done: bool,
 }
 
 impl StreamParser for Parser {
@@ -205,6 +211,7 @@ impl StreamParser for Parser {
                 });
             }
             if line["done"] == true {
+                self.done = true;
                 self.usage = Usage {
                     input_tokens: line["prompt_eval_count"].as_u64().unwrap_or(0),
                     output_tokens: line["eval_count"].as_u64().unwrap_or(0),
@@ -219,6 +226,9 @@ impl StreamParser for Parser {
     fn finish(self: Box<Self>) -> Result<TurnResult, ProviderError> {
         if let Some(e) = self.failed {
             return Err(e);
+        }
+        if !self.done {
+            return Err(ended_early("ollama"));
         }
         let stop = match self.done_reason.as_deref() {
             Some("length") => Stop::MaxTokens,
@@ -265,6 +275,24 @@ pub fn calls_tools(show: &Value) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The last line of an answer says it is done; a stream that closes
+    // before it was cut on the way.
+    #[test]
+    fn a_stream_that_closes_before_done_is_a_connection_cut_not_an_answer() {
+        let mut p = Parser::default();
+        p.feed(b"{\"message\":{\"role\":\"assistant\",\"content\":\"SW1 is\"},\"done\":false}\n")
+            .unwrap();
+        let cut = Box::new(p).finish().unwrap_err();
+        assert!(
+            matches!(cut, ProviderError::Network(_)) && cut.passes(),
+            "{cut:?}"
+        );
+        let mut p = Parser::default();
+        p.feed(b"{\"message\":{\"role\":\"assistant\",\"content\":\"SW1.\"},\"done\":false}\n{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n")
+            .unwrap();
+        assert_eq!(Box::new(p).finish().unwrap().text, "SW1.");
+    }
 
     #[test]
     fn a_request_is_the_documented_shape() {

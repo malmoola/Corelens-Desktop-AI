@@ -64,8 +64,8 @@ import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
 import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
-import { foldEarlierDraws } from '../lib/earlierDraws';
-import { applyChanges, type Change } from '../lib/reconcile';
+import { crawlChangesOn } from '../lib/crawlApply';
+import { type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
 import type { CanvasFilter } from '../lib/canvasFilter';
@@ -1113,6 +1113,9 @@ interface Store {
    *  of one inferred switch and discovered links written more than once.
    *  Returns the devices it added and how much it folded. */
   applyCrawlChanges: (accepted: Change[], undoLabel?: string) => { added: TopoNode[]; tidied: { devices: number; links: number } };
+  /** Writes the document the assistant's tools worked out (`planEdit`,
+   *  `planDraw`) as one undo step. Refused in view only, and says so. */
+  applyAssistantEdit: (next: ProjectDocument) => boolean;
   /** `applyProbeTemplate` adds the check to each device with an
    *  address, as one undo step, and says how many it added and skipped. */
   saveProbeTemplate: (t: ProbeTemplate) => void;
@@ -4607,27 +4610,25 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   applyCrawlChanges(accepted, undoLabel = 'Apply a crawl') {
     if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
     get().commit(undoLabel);
-    const page = activePage(get().doc);
-    const before = new Set(page.edges.map((e) => e.id));
-    const applied = applyChanges(page, accepted);
-    // What earlier draws left behind goes with this one. Nothing with a
-    // check on it is folded away.
-    const next = foldEarlierDraws(applied, new Set(get().doc.probes.map((p) => p.objectId)));
-    // New links take the page's link style, as `addEdge` gives them.
-    const style = linkStyleDefaults(page.canvas.linkStyle);
-    const edges = next.edges.map((e) => (before.has(e.id) ? e : ({ ...e, data: { ...style, ...(e.data ?? {}) } } as TopoEdge)));
-    const kept = new Set([...next.nodes.map((n) => n.id), ...edges.map((e) => e.id)]);
-    const removed = new Set([...page.nodes, ...page.edges].map((o) => o.id).filter((id) => !kept.has(id)));
-    set((s) => ({
-      doc: {
-        ...withPage(s.doc, { nodes: next.nodes, edges }),
-        // Checks on anything removed go with it.
-        probes: s.doc.probes.filter((p) => !removed.has(p.objectId)),
-      },
-      dirty: true,
-    }));
+    // Written the way the assistant's drawing of a run is: `crawlChangesOn`.
+    const applied = crawlChangesOn(get().doc, activePage(get().doc).id, accepted);
+    set({ doc: applied.doc, dirty: true });
     for (const c of accepted) if (c.patch && 'addresses' in c.patch.data) get().ensureNodeCheck(c.patch.id);
-    return { added: applied.added.filter((n) => kept.has(n.id)), tidied: { devices: next.devices, links: next.links } };
+    return { added: applied.added, tidied: applied.tidied };
+  },
+
+  applyAssistantEdit(next) {
+    if (get().refuseViewOnly()) return false;
+    get().commit('Assistant');
+    // Nothing stays named as selected that the edit took away.
+    const there = new Set([...allNodes(next).map((n) => n.id), ...allEdges(next).map((e) => e.id)]);
+    set((s) => ({
+      doc: next,
+      dirty: true,
+      selectedNodeId: s.selectedNodeId && there.has(s.selectedNodeId) ? s.selectedNodeId : null,
+      selectedEdgeId: s.selectedEdgeId && there.has(s.selectedEdgeId) ? s.selectedEdgeId : null,
+    }));
+    return true;
   },
 
   setIntentRules(rules) {

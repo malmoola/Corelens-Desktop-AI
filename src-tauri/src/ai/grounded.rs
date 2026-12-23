@@ -72,6 +72,59 @@ pub struct Grounded {
     pub withheld_facts: usize,
 }
 
+/// A summary's question as it is sent to `model`, and what it is gated
+/// with on the way out.
+pub(super) struct Outbound {
+    pub turn: Turn,
+    pub secrets: redact::Secrets,
+    /// Each fact that is sent, by its handle, as the model reads it.
+    pub supplied: HashMap<String, String>,
+    /// Facts left out because the gate could not make them safe.
+    pub withheld_facts: usize,
+}
+
+/// The question for `model` from `facts` and `ask`, each fact through the
+/// redaction gate with the set every request to a model is gated with
+/// ([`super::outbound_secrets`]): personal identifiers are held back from
+/// a provider off this computer where the setting asks, here as in the
+/// chat. `None` when no fact could be sent.
+pub(super) fn outbound(
+    state: &AppState,
+    model: &dyn provider::Provider,
+    facts: &[(String, String)],
+    ask: &str,
+) -> Option<Outbound> {
+    let secrets = super::outbound_secrets(state, model);
+    let mut supplied: HashMap<String, String> = HashMap::new();
+    let mut lines = Vec::new();
+    let mut withheld_facts = 0;
+    for (handle, text) in facts {
+        match redact::gate(text.trim(), &secrets) {
+            Ok(clean) => {
+                let clean = clean.replace('\n', " ");
+                lines.push(format!("[{handle}] {clean}"));
+                supplied.insert(handle.clone(), clean);
+            }
+            Err(_) => withheld_facts += 1,
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let question = format!("Facts:\n{}\n\nRequest: {}", lines.join("\n"), ask.trim());
+    Some(Outbound {
+        turn: Turn {
+            system: SYSTEM.into(),
+            messages: vec![Message::User { text: question }],
+            tools: Vec::new(),
+            max_tokens: MAX_TOKENS,
+        },
+        secrets,
+        supplied,
+        withheld_facts,
+    })
+}
+
 /// Asks the provider chosen in Settings → AI to answer `ask` from `facts`
 /// (each an evidence handle and its text, all of them `project`'s), for
 /// `purpose`: a short label
@@ -172,29 +225,14 @@ pub async fn complete(
         return refuse("error", why);
     }
 
-    let secrets = mcp::vault_secrets(state);
-    let mut supplied: HashMap<String, String> = HashMap::new();
-    let mut lines = Vec::new();
-    let mut withheld_facts = 0;
-    for (handle, text) in facts {
-        match redact::gate(text.trim(), &secrets) {
-            Ok(clean) => {
-                let clean = clean.replace('\n', " ");
-                lines.push(format!("[{handle}] {clean}"));
-                supplied.insert(handle.clone(), clean);
-            }
-            Err(_) => withheld_facts += 1,
-        }
-    }
-    if lines.is_empty() {
-        return refuse("withheld", "None of the facts could be sent: each still looked like it held a password or a key after the redaction gate. Nothing was sent.".into());
-    }
-    let question = format!("Facts:\n{}\n\nRequest: {}", lines.join("\n"), ask.trim());
-    let turn = Turn {
-        system: SYSTEM.into(),
-        messages: vec![Message::User { text: question }],
-        tools: Vec::new(),
-        max_tokens: MAX_TOKENS,
+    let Outbound {
+        turn,
+        secrets,
+        supplied,
+        withheld_facts,
+    } = match outbound(state, model.as_ref(), facts, ask) {
+        Some(o) => o,
+        None => return refuse("withheld", "None of the facts could be sent: each still looked like it held a password or a key after the redaction gate. Nothing was sent.".into()),
     };
 
     let sent = AtomicUsize::new(0);

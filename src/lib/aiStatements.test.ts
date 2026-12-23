@@ -180,13 +180,37 @@ describe('what the chat guide says of its limits and of devices', () => {
     expect(component('AiSettings.tsx')).not.toMatch(/maxToolCalls|aiMaxToolCalls/);
   });
 
-  it('says a device is reached only inside an approved investigation', () => {
-    expect(rust('src-tauri/src/mcp/mod.rs')).toMatch(/matches!\(source, Source::Mcp \{ \.\. \} \| Source::Chat \{ \.\. \}\)/);
-    expect(chat()).toMatch(/only inside an \*\*investigation\*\* you approved/);
+  it('says the chat reads a device without asking, that only a change waits, and that the bridge still needs an approved investigation', () => {
+    // The code's rule: an investigation is required of the bridge alone.
+    const needs = /fn needs_investigation\(source: &Source\) -> bool \{\s*matches!\(source, Source::Mcp \{ \.\. \}\)\s*\}/;
+    expect(rust('src-tauri/src/mcp/mod.rs')).toMatch(needs);
+    expect(chat()).toMatch(/Nothing is approved first and no dialog opens\./);
+    expect(chat()).toMatch(/not one of them is sent until you approve them there/);
+    expect(chat()).toMatch(/\*\*Never sent by the chat\.\*\* A command that changes a device without being configuration/);
+    expect(chat()).toMatch(/assistants connected through the AI bridge \(`docs\/MCP\.md`\), which still reach a device only inside an investigation you approved/);
+    expect(chat()).not.toMatch(/only inside an \*\*investigation\*\* you approved/);
     for (const tool of ['propose_investigation', 'close_investigation', 'run_show_command', 'run_diagnostic']) {
       expect(chat(), tool).toContain(`\`${tool}\``);
     }
     const idle = /IDLE_MS: i64 = (\d+) \* 60 \* 1000;/.exec(rust('src-tauri/src/mcp/investigations.rs'))?.[1];
     expect(chat()).toMatch(new RegExp(`after ${idle} minutes unused`));
+    // Settings says the same rule, and the guides do.
+    expect(en['aiSettings.chatRuleReads']).toMatch(/^Without asking: it reads the project and what was collected, runs read-only commands and diagnoses on your devices/);
+    expect(en['aiSettings.chatRuleChanges']).toMatch(/^Only with your approval: anything that changes a device or a controller\. Before a single line is sent you are shown the exact lines, and nothing goes until you approve them\./);
+    expect(en['aiSettings.chatRuleNever']).toMatch(/reload, clear, copy, write, delete, erase, debug/);
+    expect(en['aiSettings.chatRuleKept']).toMatch(/An assistant connected through the AI bridge is still asked for an investigation you approve/);
+    expect(component('AiSettings.tsx')).toMatch(/data-region="ai-chat-rule"/);
+    for (const key of ['chatRuleTitle', 'chatRuleReads', 'chatRuleChanges', 'chatRuleNever', 'chatRuleKept']) {
+      expect(component('AiSettings.tsx'), key).toContain(`t('aiSettings.${key}')`);
+    }
+    const guide = read('docs/USER_GUIDE.md');
+    expect(guide).toMatch(/Ask AI reads your devices without asking you/);
+    expect(guide).toMatch(/Only what changes a device or a controller waits for you\./);
+    expect(read('docs/SECURITY-OVERVIEW.md')).toMatch(/An assistant connected through the AI bridge works only inside an investigation you approved/);
+    // No guide may still say the chat needs an approved investigation.
+    for (const [where, text] of [...everywhere(), ['docs/USER_GUIDE.md', guide] as [string, string]]) {
+      expect(text, where).not.toMatch(/the only way the chat reaches a device/i);
+      expect(text, where).not.toMatch(/Before the chat, or an assistant/);
+    }
   });
 });

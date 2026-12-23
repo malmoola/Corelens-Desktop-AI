@@ -1509,17 +1509,6 @@ async fn an_assistant_contacts_devices_only_inside_an_approved_investigation() {
         "{}",
         bare.text
     );
-    let mut chat = lab.host(&emit_change);
-    chat.source = Source::Chat {
-        provider: "ollama".into(),
-        model: "m".into(),
-    };
-    assert!(
-        crate::mcp::execute(&chat, "run_diagnostic", json!({ "scope": "project" }))
-            .await
-            .is_error,
-        "the chat is held the same way"
-    );
 
     // Denied: nothing contacted.
     let (denied, _) = deciding_investigation(
@@ -2620,22 +2609,11 @@ async fn a_diagnosis_asked_by_a_diagnose_only_ai_proposes_nothing() {
         model: "m".into(),
     };
     assert!(!crate::ai::may_change(&lab.state, "ollama"));
-    let (approved, id) = deciding_investigation(
-        &lab,
-        crate::mcp::execute(
-            &chat,
-            "propose_investigation",
-            json!({ "symptom": "phones get no IP", "devices": ["SW1", "SW2"], "budget": 2000 }),
-        ),
-        &["SW1", "SW2"],
-        true,
-    )
-    .await;
-    assert!(!approved.is_error, "{}", approved.text);
+    // The chat diagnoses at once: a read needs no approval.
     let ran = crate::mcp::execute(
         &chat,
         "run_diagnostic",
-        json!({ "scope": "devices", "targets": ["SW1", "SW2"], "investigation_id": id }),
+        json!({ "scope": "devices", "targets": ["SW1", "SW2"] }),
     )
     .await;
     assert!(!ran.is_error, "{}", ran.text);
@@ -2666,4 +2644,635 @@ async fn a_diagnosis_asked_by_a_diagnose_only_ai_proposes_nothing() {
     let mut mcp = lab.host(&emit_change);
     mcp.source = Source::Mcp { client: None };
     assert!(crate::diagnose::proposes_plan(&mcp));
+}
+
+/// The in-app chat, as a provider that may propose changes.
+fn as_chat<'a>(lab: &'a Lab, emit_change: &'a (dyn Fn(&Change) + Send + Sync)) -> Host<'a> {
+    let mut host = lab.host(emit_change);
+    host.source = Source::Chat {
+        provider: "anthropic".into(),
+        model: "fixture-model".into(),
+    };
+    host
+}
+
+/// One call from `host` that must not wait for anybody: a call still
+/// running after the limit fails the test.
+async fn at_once(host: &Host<'_>, tool: &str, arguments: Value) -> corelens_mcp::Outcome {
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        crate::mcp::execute(host, tool, arguments.clone()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("{tool} {arguments} waited for somebody"))
+}
+
+/// The in-app chat reads a device and diagnoses with no approval: no
+/// investigation, no dialog, nothing waited for. An investigation it opens
+/// is a record of its work, opened at once, which counts the commands
+/// named under it, holds no other read back, and gives an assistant over
+/// the bridge nothing. That assistant is still refused without an
+/// investigation the engineer approved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chat_reads_and_diagnoses_with_no_approval_and_the_bridge_still_needs_one() {
+    use crate::mcp::investigations as inv;
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let chat = as_chat(&lab, &emit_change);
+    let mut bridge = lab.host(&emit_change);
+    bridge.source = Source::Mcp {
+        client: Some("Example client".into()),
+    };
+    let asked = |i: usize| lab.devs[i].asked();
+    let waits = &lab.hub.investigations;
+    // The chat's own, the fixture's approved one left out.
+    let kept = || -> Vec<inv::Investigation> {
+        inv::list(&lab.state.db.lock().unwrap(), "p1", 50)
+            .unwrap()
+            .into_iter()
+            .filter(|i| i.id != inv::TEST_ID)
+            .collect()
+    };
+
+    // A read, at once.
+    let shown = at_once(
+        &chat,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "show version" }),
+    )
+    .await;
+    assert!(!shown.is_error, "{}", shown.text);
+    assert!(
+        asked(0).iter().any(|c| c == "show version"),
+        "SW1 was asked: {:?}",
+        asked(0)
+    );
+    // A diagnosis, at once.
+    let before = asked(1).len();
+    let diagnosed = at_once(
+        &chat,
+        "run_diagnostic",
+        json!({ "scope": "devices", "targets": ["SW2"] }),
+    )
+    .await;
+    assert!(!diagnosed.is_error, "{}", diagnosed.text);
+    assert!(asked(1).len() > before, "SW2 was read");
+    assert!(waits.waiting_ids().is_empty(), "nobody was asked");
+    assert!(
+        kept().is_empty(),
+        "and no investigation was needed: {:?}",
+        kept()
+    );
+    assert!(lab.configured().is_empty(), "{:?}", lab.configured());
+
+    // The same two calls over the bridge are still refused, and reach
+    // no device.
+    let reached = (asked(0).len(), asked(1).len());
+    for (tool, args) in [
+        (
+            "run_show_command",
+            json!({ "target": "SW1", "command": "show version" }),
+        ),
+        (
+            "run_diagnostic",
+            json!({ "scope": "devices", "targets": ["SW2"] }),
+        ),
+    ] {
+        let refused = at_once(&bridge, tool, args).await;
+        assert!(
+            refused.is_error && refused.text.contains("propose_investigation"),
+            "{tool}: {}",
+            refused.text
+        );
+    }
+    assert_eq!((asked(0).len(), asked(1).len()), reached);
+
+    // The chat's investigation: opened at once, a record and no more.
+    let opened = at_once(
+        &chat,
+        "propose_investigation",
+        json!({ "symptom": "phones get no address", "devices": ["SW1"], "budget": 5 }),
+    )
+    .await;
+    assert!(
+        !opened.is_error && opened.text.starts_with("Opened: investigation "),
+        "{}",
+        opened.text
+    );
+    assert!(waits.waiting_ids().is_empty(), "nobody was asked");
+    let id = kept()[0].id.clone();
+    assert!(opened.text.contains(&id), "{}", opened.text);
+    assert!(kept()[0].state == inv::State::Opened && kept()[0].note == inv::OPENED_BY_CHAT);
+    let counted = at_once(
+        &chat,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "show vlan brief", "investigation_id": id }),
+    )
+    .await;
+    assert!(!counted.is_error, "{}", counted.text);
+    assert_eq!(kept()[0].used, 1, "counted under it");
+    // A device outside it is read all the same, counted under nothing.
+    let outside = at_once(
+        &chat,
+        "run_show_command",
+        json!({ "target": "SW2", "command": "show version", "investigation_id": id }),
+    )
+    .await;
+    assert!(!outside.is_error, "{}", outside.text);
+    assert_eq!(kept()[0].used, 1);
+    // What nobody approved lets no assistant over the bridge in.
+    let reached = asked(0).len();
+    let borrowed = at_once(
+        &bridge,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "show version", "investigation_id": id }),
+    )
+    .await;
+    assert!(
+        borrowed.is_error && borrowed.text.contains("was not approved by the engineer"),
+        "{}",
+        borrowed.text
+    );
+    assert_eq!(asked(0).len(), reached, "SW1 was not contacted for it");
+
+    // Written down as opened by the assistant, never as approved.
+    let tools: Vec<String> =
+        crate::mcp::audit::list(&lab.state.db.lock().unwrap(), Some("p1"), 500)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.tool)
+            .collect();
+    assert!(
+        tools.iter().any(|t| t == "investigation_opened")
+            && !tools
+                .iter()
+                .any(|t| t.starts_with("investigation_approved")),
+        "{tools:?}"
+    );
+    assert!(
+        tools.iter().filter(|t| *t == "run_show_command").count() >= 5,
+        "every call, refused or not, is in the record: {tools:?}"
+    );
+}
+
+/// What the chat may send as a read carries no change. Each of these is
+/// refused, as an error the model is told, and not one line of it reaches
+/// the device: a pipe that saves or redirects, a second command after a
+/// semicolon or a new line, a `do` prefix, a terminal subcommand other than
+/// the paging ones, configuration mode, and the commands that change a
+/// device without being configuration, in several vendors' forms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_from_the_chat_cannot_carry_a_change() {
+    let lab = lab(&[sw1()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let chat = as_chat(&lab, &emit_change);
+    let dev = &lab.devs[0];
+    let refused = [
+        // A pipe that writes.
+        "show running-config | redirect flash:fixture.txt",
+        "show running-config | tee flash:fixture.txt",
+        "show running-config | append flash:fixture.txt",
+        "show running-config > flash:fixture.txt",
+        "show running-config >> flash:fixture.txt",
+        "show configuration | save fixture.txt",
+        // A second command.
+        "show version ; reload",
+        "show version; configure terminal",
+        "show version\nreload",
+        "show version\r\nconfigure terminal\r\nhostname fixture",
+        "show version\rwrite erase",
+        // A do prefix.
+        "do reload",
+        "do write memory",
+        "do show version",
+        // Terminal subcommands that are not paging.
+        "terminal monitor",
+        "terminal no monitor",
+        "terminal history size 0",
+        "terminal length 0 ; reload",
+        "terminal length 0\nreload",
+        "terminal length",
+        "terminal length 0 extra",
+        // Configuration mode.
+        "conf t",
+        "configure terminal",
+        "configure",
+        "config system global",
+        "system-view",
+        // What changes a device without being configuration.
+        "copy running-config startup-config",
+        "copy tftp://192.0.2.9/fixture.bin flash:",
+        "clear counters",
+        "clear ip bgp *",
+        "reload",
+        "reload in 5",
+        "debug ip packet",
+        "undebug all",
+        "write",
+        "write memory",
+        "write erase",
+        "erase startup-config",
+        "delete flash:fixture.txt",
+        // Other vendors' forms.
+        "request system reboot",
+        "set system host-name fixture",
+        "set cli screen-length 0",
+        "execute reboot",
+        "execute factoryreset",
+        "commit",
+        "rollback 1",
+    ];
+    for command in refused {
+        let (connections, sent) = (dev.connections(), dev.asked_all());
+        let out = at_once(
+            &chat,
+            "run_show_command",
+            json!({ "target": "SW1", "command": command }),
+        )
+        .await;
+        assert!(out.is_error, "{command:?} was not refused: {}", out.text);
+        // Nothing of it was sent: what the device was asked since holds
+        // only the session's own paging set-up, where a session was
+        // opened at all.
+        let since = dev.asked_all().split_off(sent.len());
+        assert!(
+            since
+                .iter()
+                .all(|l| l == "terminal length 0" || l.starts_with("terminal width ")),
+            "{command:?} reached the device: {since:?}"
+        );
+        // Most are refused before anything is dialled; none of these
+        // forms has a reason to open a session.
+        assert_eq!(
+            dev.connections(),
+            connections,
+            "{command:?} opened a session"
+        );
+    }
+    assert!(dev.asked().is_empty(), "{:?}", dev.asked());
+    assert!(lab.configured().is_empty());
+
+    // The paging settings a person types before a long read are answered
+    // without being sent: Corelens sets paging itself in every session.
+    for paging in [
+        "terminal length 0",
+        "term len 0",
+        "terminal width 511",
+        "terminal pager 0",
+        "no page",
+    ] {
+        let connections = dev.connections();
+        let out = at_once(
+            &chat,
+            "run_show_command",
+            json!({ "target": "SW1", "command": paging }),
+        )
+        .await;
+        assert!(
+            !out.is_error && out.text.contains(crate::mcp::show::PAGING_NOT_NEEDED),
+            "{paging}: {}",
+            out.text
+        );
+        assert_eq!(
+            dev.connections(),
+            connections,
+            "{paging} dialled the device"
+        );
+    }
+    // Over the bridge they are refused as before, investigation or not.
+    let mut bridge = lab.host(&emit_change);
+    bridge.source = Source::Mcp {
+        client: Some("Example client".into()),
+    };
+    let connections = dev.connections();
+    let out = at_once(
+        &bridge,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "terminal length 0", "investigation_id": crate::mcp::investigations::TEST_ID }),
+    )
+    .await;
+    assert!(out.is_error, "{}", out.text);
+    assert_eq!(dev.connections(), connections);
+
+    // And a read still works.
+    let ok = at_once(
+        &chat,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "show version" }),
+    )
+    .await;
+    assert!(!ok.is_error, "{}", ok.text);
+    assert!(
+        !dev.asked().is_empty() && dev.asked().iter().all(|c| c == "show version"),
+        "{:?}",
+        dev.asked()
+    );
+}
+
+/// From the chat no configuration line reaches a device before the
+/// engineer approved the very lines shown: the proposal waits, what waits
+/// holds the exact lines, a denial sends nothing, and after an approval
+/// the device was given those lines and no other configuration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn from_the_chat_no_configuration_line_reaches_a_device_before_an_approval_that_showed_it() {
+    let lab = lab(&[sw1()], &[]).await;
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let chat = as_chat(&lab, &emit_change);
+    let dev = &lab.devs[0];
+    let lines = ["interface Gi0/2", " description fixture printer"];
+    let before = dev.running();
+    let propose = || {
+        crate::mcp::execute(
+            &chat,
+            "propose_config_change",
+            json!({ "target": "SW1", "commands": lines, "reason": "label the printer port" }),
+        )
+    };
+    let in_config = |d: &FakeDevice| -> Vec<String> {
+        d.asked()
+            .into_iter()
+            .filter(|c| {
+                let c = c.trim_start();
+                c.starts_with("conf") || c.starts_with("interface") || c.starts_with("description")
+            })
+            .collect()
+    };
+
+    // It waits, showing exactly what would be sent.
+    let proposing = propose();
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    assert_eq!(c.source, "chat");
+    assert_eq!(c.targets.len(), 1);
+    assert_eq!(c.targets[0].device, "SW1");
+    assert_eq!(c.targets[0].commands, lines, "the exact lines are shown");
+    tokio::select! {
+        out = &mut proposing => panic!("the proposal ended without a decision: {out:?}"),
+        () = tokio::time::sleep(Duration::from_millis(300)) => {}
+    }
+    assert!(
+        in_config(dev).is_empty(),
+        "before the decision: {:?}",
+        dev.asked()
+    );
+    assert_eq!(dev.running(), before);
+
+    // Denied: nothing is sent.
+    decide_as_operator(
+        &lab.state,
+        &lab.hub,
+        &c.id,
+        vec![],
+        &[],
+        Some("not now".into()),
+    )
+    .unwrap();
+    let denied = proposing.await;
+    assert!(
+        denied.text.contains("not now") || denied.is_error,
+        "{}",
+        denied.text
+    );
+    assert!(in_config(dev).is_empty(), "denied: {:?}", dev.asked());
+    assert_eq!(dev.running(), before);
+
+    // Approved: those lines, and no other configuration.
+    let proposing = propose();
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    assert_eq!(c.targets[0].commands, lines);
+    assert!(
+        in_config(dev).is_empty(),
+        "before the decision: {:?}",
+        dev.asked()
+    );
+    decide_as_operator(
+        &lab.state,
+        &lab.hub,
+        &c.id,
+        vec![0],
+        &[c.targets[0].device.clone()],
+        None,
+    )
+    .unwrap();
+    let _ = proposing.await;
+    let sent: Vec<String> = in_config(dev)
+        .into_iter()
+        .filter(|c| !c.trim_start().starts_with("conf"))
+        .collect();
+    assert_eq!(
+        sent.iter().map(|l| l.trim()).collect::<Vec<_>>(),
+        lines.iter().map(|l| l.trim()).collect::<Vec<_>>(),
+        "what was approved is what was sent: {:?}",
+        dev.asked()
+    );
+    assert!(
+        dev.running()
+            .iter()
+            .any(|l| l.trim() == "description fixture printer"),
+        "{:?}",
+        dev.running()
+    );
+}
+
+/// A diagnosis run in an investigation is charged what it sent itself: not
+/// the count of a whole-project run kept from before, and nothing where
+/// the call ended before any device was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_in_an_investigation_is_charged_what_it_sent_itself() {
+    use crate::mcp::investigations as inv;
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp {
+        client: Some("Example client".into()),
+    };
+    let sent_by = |r: &Report| -> u32 { r.devices.iter().map(|d| d.commands_run as u32).sum() };
+    let used = |id: &str| {
+        inv::get(&lab.state.db.lock().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .used
+    };
+    let approve = |budget: u32| {
+        let (lab, host) = (&lab, &host);
+        async move {
+            deciding_investigation(
+                lab,
+                crate::mcp::execute(
+                    host,
+                    "propose_investigation",
+                    json!({ "symptom": "phones get no address", "devices": ["SW1"], "budget": budget }),
+                ),
+                &["SW1"],
+                true,
+            )
+            .await
+            .1
+        }
+    };
+    let inside = |id: &str| {
+        store::inside(&lab.state.db.lock().unwrap(), "p1", id, 0)
+            .unwrap()
+            .pop()
+            .expect("a run inside the investigation")
+    };
+
+    // With no whole-project run kept.
+    let first = approve(500).await;
+    let out = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "investigation_id": first }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+    let own = sent_by(&inside(&first));
+    assert!(own > 0, "the run asked SW1 something");
+    assert_eq!(used(&first), own, "what the run itself sent");
+
+    // With one kept, of both switches, which sent more.
+    let whole = lab.diagnose(json!({ "scope": "project" })).await;
+    assert!(
+        sent_by(&whole) > own,
+        "the whole project's run is the larger: {} against {own}",
+        sent_by(&whole)
+    );
+    let second = approve(500).await;
+    let out = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "investigation_id": second }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+    let own = sent_by(&inside(&second));
+    assert_eq!(used(&second), own, "not the whole project's count");
+
+    // A call that ends before any device is asked is charged nothing.
+    let asked = lab.devs[0].asked().len();
+    let bad = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "depth": "fixture-depth", "no_such_argument": 1, "investigation_id": second }),
+    )
+    .await;
+    assert!(bad.is_error, "{}", bad.text);
+    assert_eq!(lab.devs[0].asked().len(), asked, "no device was asked");
+    assert_eq!(used(&second), own, "and nothing was charged");
+}
+
+/// Moves a device of the lab's project to another address.
+fn move_device(lab: &Lab, label: &str, address: &str) {
+    let conn = lab.state.db.lock().unwrap();
+    let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+    let node = package.document["pages"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["data"]["label"] == label)
+        .unwrap_or_else(|| panic!("{label} is on the page"));
+    node["data"]["addresses"][0]["address"] = json!(address);
+    db::upsert_project(&conn, &package).unwrap();
+}
+
+/// A plan step whose proposal cannot be made (its device does not answer
+/// when the proposal reads it) is not left looking as if it waited for
+/// approval: no change was recorded, so the step says it was not proposed
+/// and why, the report says the same, the ledger notes it, and the step
+/// can be proposed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_whose_proposal_cannot_be_made_says_so_and_can_be_proposed_again() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    b.hsrp = vec![
+        ("Vl10", "10", "Standby", "192.0.2.65"),
+        ("Vl20", "20", "Active", "192.0.2.129"),
+    ];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let r = lab
+        .diagnose(
+            json!({ "scope": "project", "symptom": "phones in VLAN 20 cannot reach anything" }),
+        )
+        .await;
+    let step = r.plan[0].clone();
+    assert_eq!(
+        (step.device.as_str(), step.status),
+        ("SW2", StepStatus::Ready),
+        "{step:?}"
+    );
+    assert!(step.note.is_empty(), "{step:?}");
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let host = lab.host(&emit_change);
+    let kept = || {
+        store::get(&lab.state.db.lock().unwrap(), &r.id)
+            .unwrap()
+            .unwrap()
+            .1
+            .plan
+            .into_iter()
+            .find(|s| s.seq == step.seq)
+            .unwrap()
+    };
+
+    // Nothing answers where SW2 now is.
+    move_device(&lab, "SW2", "127.0.0.3");
+    let why = tokio::time::timeout(
+        Duration::from_secs(120),
+        propose_step(&host, "p1", &r.id, step.seq),
+    )
+    .await
+    .expect("a proposal that cannot be made does not wait")
+    .expect_err("SW2 could not be read");
+    let after = kept();
+    assert_eq!(after.status, StepStatus::NotProposed, "{why}");
+    assert_eq!(after.proposal_id, None, "it names no change");
+    assert!(
+        !after.note.is_empty() && why.trim().replace('\n', " ").starts_with(&after.note),
+        "the note says why: {:?} for {why:?}",
+        after.note
+    );
+    assert!(
+        crate::mcp::changes::store::list(&lab.state.db.lock().unwrap(), None, 10)
+            .unwrap()
+            .is_empty(),
+        "and no change was recorded"
+    );
+    assert!(lab.shown.lock().unwrap().is_empty(), "nothing was shown");
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let noted: Vec<Value> =
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.1 == "diagnose.step_not_proposed")
+                .map(|r| r.3)
+                .collect();
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(noted[0]["step"], step.seq);
+        assert_eq!(noted[0]["device"], "SW2");
+        let (_, report) = store::get(&conn, &r.id).unwrap().unwrap();
+        let told = corelens_diagnose::report::for_model("Example project", &report);
+        assert!(told.contains("on SW2 (not proposed: "), "{told}");
+        assert!(!told.contains("waiting for approval in Corelens"), "{told}");
+    }
+
+    // Reachable again, it is proposed as any step is.
+    move_device(&lab, "SW2", "127.0.0.2");
+    let proposing = propose_step(&host, "p1", &r.id, step.seq);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    let again = kept();
+    assert_eq!(again.status, StepStatus::Proposed);
+    assert_eq!(again.proposal_id.as_deref(), Some(c.id.as_str()));
+    assert!(
+        again.note.is_empty(),
+        "the old reason is gone: {:?}",
+        again.note
+    );
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], None).unwrap();
+    let _ = proposing.await;
+    assert!(lab.configured().is_empty(), "{:?}", lab.configured());
 }

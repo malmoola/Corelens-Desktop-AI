@@ -95,6 +95,16 @@ describe('a plan step against the change record', () => {
     expect(canProposeAgain('suggested') && !canProposeAgain('ready')).toBe(true);
   });
 
+  it('a step whose proposal could not be made says so and can be proposed again', () => {
+    // No change was recorded for it, so nothing waits and there is nothing to open.
+    const s = step({ status: 'notProposed', proposalId: null, note: 'Could not log in to SW2: the login was refused.' });
+    expect(stepState(s, {})).toBe('notProposed');
+    expect(canProposeAgain('notProposed')).toBe(true);
+    expect(waitingProposals(report({ plan: [s] }), {})).toEqual([]);
+    // A change of the same id from before does not make it look pending.
+    expect(stepState(step({ status: 'notProposed', proposalId: 'c1' }), { c1: change('c1', 'pending') })).toBe('notProposed');
+  });
+
   it('offers to keep a fix as a pattern only once it was verified on every device, and only for a complaint', () => {
     const withTargets = (status: Change['status'], targets: string[]) => ({ ...change('c1', status), targets: targets.map((s) => ({ status: s })) }) as unknown as Change;
     const s = step({ status: 'proposed', proposalId: 'c1' });

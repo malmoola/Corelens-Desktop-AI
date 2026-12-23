@@ -336,7 +336,7 @@ export function LiveSessionSetup() {
 
 /** An investigation that was approved has something to report. */
 function reportable(state: Investigation['state']): boolean {
-  return state === 'approved' || state === 'closed' || state === 'expired';
+  return state === 'approved' || state === 'opened' || state === 'closed' || state === 'expired';
 }
 
 /**

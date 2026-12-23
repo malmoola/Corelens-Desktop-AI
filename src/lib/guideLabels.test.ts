@@ -19,7 +19,8 @@ const LABELLED = [
   'Quick start',
   'Workspaces',
   'AI chat: turning it on, and what a question sends',
-  'Investigations: how the chat or an assistant reaches a device',
+  'What Ask AI does without asking, and what waits for you',
+  'Investigations: how an assistant connected through MCP reaches a device',
   'AI providers, models and what an answer costs',
   'Local only',
   'Connect an AI assistant (MCP)',
@@ -119,7 +120,8 @@ describe('the labels the guide names', () => {
     expect(found('runbook')).toContain('Your documents and runbooks');
     expect(found('fix plan')).toContain('Diagnose network');
     expect(found('cost')).toContain('AI providers, models and what an answer costs');
-    expect(found('investigation')).toContain('Investigations: how the chat or an assistant reaches a device');
+    expect(found('investigation')).toContain('Investigations: how an assistant connected through MCP reaches a device');
+    expect(found('approval')).toContain('What Ask AI does without asking, and what waits for you');
     expect(found('silent')).toContain('Install for a whole organization');
     expect(found('log')).toContain('When something goes wrong');
   });

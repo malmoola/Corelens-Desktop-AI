@@ -3,10 +3,11 @@
 *Ask AI*, bottom right of the window (or **Ctrl+Shift+A**), opens a chat
 about the project open in Corelens. It reads the project and the devices
 with the same tools Claude Code and Claude Desktop use through MCP
-(`docs/MCP.md`), under the same checks: only this project's devices,
-read-only commands only and only inside an investigation you approved,
+(`docs/MCP.md`): only this project's devices, read-only commands only,
 every result redacted, and a change only ever proposed, for you to approve
-in the Corelens window. It runs on the provider
+in the Corelens window. The chat reads a device and runs a diagnosis
+without asking you; only what changes a device waits for your approval
+(section 2a). It runs on the provider
 you choose: Anthropic, OpenAI (or an OpenAI-compatible server), Ollama, or
 Snowflake Cortex.
 
@@ -100,38 +101,50 @@ The conversation belongs to the project and is still there when the project
 is opened again; *Settings → AI → Retention and logging* keeps it 90 days
 unless you choose 30 or 365, and clears it.
 
-## 2a. Investigations: the only way the chat reaches a device
+## 2a. What the chat does without asking, and what waits for you
 
-Reading the project needs no approval. Contacting a device does: the chat
-runs a show command (`run_show_command`) or a diagnosis (`run_diagnostic`)
-only inside an **investigation** you approved, as an assistant over the AI
-bridge does.
+**Without asking.** The chat reads the project and what was collected,
+runs a read-only command on a device (`run_show_command`) and a diagnosis
+(`run_diagnostic`), with the logins you saved. Nothing is approved first
+and no dialog opens. What counts as read-only is decided by Corelens, not
+by the model: a `show` command on the device's own list of reads (and, on
+FortiOS, the listed `get` and `diagnose` reads). Everything else is refused
+before anything is sent, among it a second command after a semicolon or a
+new line, a pipe that saves or redirects (`redirect`, `tee`, `append`, `>`),
+a `do` prefix, `terminal` settings, and configuration mode in any vendor's
+form. A paging setting such as `terminal length 0` is answered without
+being sent: Corelens turns paging off itself in every session.
 
-1. The model calls `propose_investigation` with the complaint, the exact
-   devices it wants to contact and a command budget (at most 300 devices
-   and 2000 commands).
-2. *Let an assistant investigate?* opens in the Corelens window: who is
-   asking, the complaint, the devices and the budget. Approve or deny; not
-   deciding in time counts as denied, and *Stop* in the chat withdraws the
-   proposal.
-3. Every command and diagnosis the model then asks for names the
-   investigation, is held to its devices and counts against its budget. A
-   device outside it, or a command past its budget, is refused and nothing
-   is sent; neither can grow except by a new proposal.
-4. It ends when it is closed (the model's `close_investigation`, or
-   *Close* in the list), or after 30 minutes unused.
+**Only with your approval.** Anything that changes a device or a
+controller. The model can only propose it: the approval dialog shows the
+exact lines for each device, and not one of them is sent until you approve
+them there. Saving the configuration is a proposal of its own.
 
-A project's *Settings → AI in this project* lists its investigations
-under **Investigations**: their state, the commands used of the budget, and
-the chat's tokens and their cost per investigation where the provider's
-price is known. There, too, a **Live session** lets investigations start
-without the dialog for a set time (1 to 480 minutes, 60 by default) when
-every device they name is among the ones you ticked; any other still asks.
-It is off until you start it, ends when the time runs out or you stop it,
-and the investigations it started end with it.
+**Never sent by the chat.** A command that changes a device without being
+configuration, such as `reload`, `clear`, `copy`, `write`, `delete`,
+`erase` or `debug`. The chat says what to type and you run it in the
+terminal yourself.
 
-Your own work in the window — a show command you run, the Diagnose button,
-a diagnosis's fix plan — needs no investigation.
+**Investigations are a record, not a permission.** For work worth keeping
+together (an incident, a complaint), the model may open an investigation
+with `propose_investigation`: the complaint, the devices and a count of
+commands. In the chat it opens at once and nobody is asked. Commands and
+diagnoses that name it are counted under it, an incident report can be
+written from it, and it ends when it is closed (`close_investigation`, or
+*Close* in the list) or after 30 minutes unused. A read that names no
+investigation, or one that has ended, runs all the same.
+
+A project's *Settings → AI in this project* lists its investigations under
+**Investigations**: their state, the commands counted, and the chat's
+tokens and their cost per investigation where the provider's price is
+known. One the chat opened reads "open (Ask AI's own record; no approval
+was needed)". The **Live session** there is for assistants connected
+through the AI bridge (`docs/MCP.md`), which still reach a device only
+inside an investigation you approved; the chat needs none of it.
+
+Unchanged by all of this: your organisation's policy, view only without a
+licence, your agreement before anything goes to a provider, the removal of
+secrets from what is sent, and the record of every call.
 
 ## 2b. Your own plans, on Snowflake
 
@@ -239,8 +252,8 @@ Part B*, *do the prechecks*. The chat then works one step at a time, in
 order:
 
 - **check** steps (read-only commands): it runs them on the device the
-  step names, inside an investigation you approved (section 2a), and
-  compares the output with the step's Expect lines.
+  step names, with no approval (section 2a), and compares the output with
+  the step's Expect lines.
 - **config** steps: it proposes the block exactly as written, as a change
   for you to approve, with the step quoted. "X, then Y" is proposed as a
   batch in that order. It never changes, adds to or fills in a value. A
@@ -310,11 +323,9 @@ The error says what is wrong, in words:
 ## 6. Diagnose
 
 Ask "check this network, what's going on", "run a full diag", or about a
-site, a device or a path, and the model proposes an investigation of the
-devices concerned (section 2a) and, once you approve it, runs
-`run_diagnostic` — Corelens's own read-only sweep — inside it before it
-says anything. The diagnosis covers the investigation's devices and counts
-its commands against the budget. It then explains from the
+site, a device or a path, and the model runs `run_diagnostic`, Corelens's
+own read-only sweep, at once, with no approval (section 2a), before it
+says anything. It then explains from the
 report, citing its evidence, may run a few more show commands to confirm
 what the report leaves open, and says when there is not enough data. The
 fix plan arrives as proposals in the approval dialog, one per step, as it

@@ -84,6 +84,8 @@ const report = {
     { seq: 2, cause: "err|x", device: "SW1", kind: "change", title: "Fix by hand on SW1", commands: [], verify: [], impact: "", rollback: "", risk: "", status: "manual", note: "What the device said for interface is not a value Corelens will put into a command.", proposalId: null },
     // Asked for by an AI set to diagnose only: a suggestion, not proposed.
     { seq: 3, cause: "trunk_vlan_pruned|x", device: "SW1", kind: "change", title: "Allow VLAN 20 on Gi1/0/2 of SW1", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again.", rollback: "Snapshot first.", risk: "Low: one interface", status: "suggested", note: "", proposalId: null },
+    // Its proposal could not be made: nothing waits, and the note says why.
+    { seq: 4, cause: "trunk_vlan_pruned|x", device: "SW3", kind: "change", title: "Allow VLAN 20 on Gi1/0/3 of SW3", commands: ["interface Gi1/0/3", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again.", rollback: "Snapshot first.", risk: "Low: one interface", status: "notProposed", note: "SW3 refused the login, so its configuration could not be read.", proposalId: null },
   ],
   diff: { previousId: "d0", previousMs: NOW - 86400000, new: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20"], resolved: ["SW1 — Gi0/3 is err-disabled (bpduguard)"], unchanged: 0 },
   path: null,
@@ -291,6 +293,13 @@ check("a step without a safe value is by hand, with no commands", (await rep.loc
   const s3 = rep.locator('[data-step="3"][data-state="suggested"]');
   check("a step an AI set to diagnose only asked for is a suggestion, with Propose for the engineer",
     (await s3.count()) === 1 && /a suggestion: nothing was proposed/.test(await s3.innerText()) && (await s3.locator('[data-action="diagnose-propose-again"]').innerText()) === "Propose");
+}
+{
+  const s4 = rep.locator('[data-step="4"][data-state="notProposed"]');
+  check("a step whose proposal could not be made says so and why, has nothing to open, and can be proposed again",
+    (await s4.count()) === 1 && /not proposed: the proposal could not be made, and nothing waits for you/.test(await s4.innerText()) && /SW3 refused the login/.test(await s4.innerText())
+      && (await s4.locator('[data-action="diagnose-open-step"]').count()) === 0 && (await s4.locator('[data-action="diagnose-propose-again"]').innerText()) === "Propose again",
+    (await s4.count()) ? await s4.innerText() : "no such step");
 }
 check("Review fix plan waits for a proposal to be pending", await rep.locator('[data-action="diagnose-review"]').isDisabled());
 await emit("corelens://change", change("c1", "pending"));

@@ -448,6 +448,15 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled && !aiOff} disabled={aiOff} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
+      <div className="cv-ai-rule" data-region="ai-chat-rule">
+        <strong>{t('aiSettings.chatRuleTitle')}</strong>
+        <ul>
+          <li data-rule="reads">{t('aiSettings.chatRuleReads')}</li>
+          <li data-rule="changes">{t('aiSettings.chatRuleChanges')}</li>
+          <li data-rule="never">{t('aiSettings.chatRuleNever')}</li>
+          <li data-rule="kept">{t('aiSettings.chatRuleKept')}</li>
+        </ul>
+      </div>
       <ManagedNote policyKey="aiMode" />
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
         <input type="checkbox" data-field="ai-local-only" checked={heldLocal || (settings.localOnlyApp ?? !!settings.localOnly)} disabled={heldLocal || aiOff} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
@@ -466,6 +475,10 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       <label className="cv-check" title={t('aiSettings.discoveryToolsHint')}>
         <input type="checkbox" data-field="ai-discovery-tools" checked={!!settings.discoveryTools} onChange={(e) => void set('aiDiscoveryTools', e.target.checked ? '1' : null)} />
         {t('aiSettings.discoveryTools')}
+      </label>
+      <label className="cv-check" title={t('aiSettings.diagramToolsHint')}>
+        <input type="checkbox" data-field="ai-diagram-tools" checked={!!settings.diagramTools} onChange={(e) => void set('aiDiagramTools', e.target.checked ? '1' : null)} />
+        {t('aiSettings.diagramTools')}
       </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
       <div className="cv-row">

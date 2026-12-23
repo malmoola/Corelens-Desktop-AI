@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod diagram;
 pub mod discovery;
 #[cfg(test)]
 pub mod fake_device;
@@ -231,6 +232,19 @@ pub(crate) fn discovered_names(
     out
 }
 
+/// The project's devices with the hostnames discovery found at their
+/// addresses: what every tool that takes a device by name resolves it
+/// against, so a name one of them accepts is a name all of them accept.
+pub(crate) fn devices_named(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    document: &Value,
+) -> Vec<project::Device> {
+    let mut all = project::devices(document);
+    project::with_discovered_names(&mut all, &discovered_names(conn, project_id));
+    all
+}
+
 /// The device a call names, the address to dial, and the logins to try:
 /// the device's own first, then the project's.
 pub(crate) fn login_for(
@@ -243,15 +257,16 @@ pub(crate) fn login_for(
     if open_project(state).as_deref() != Some(project_id) {
         return Err("That belongs to a project other than the one that is open.".into());
     }
-    let (package, names) = {
+    let (all, names) = {
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        (package, discovered_names(&conn, project_id))
+        let names = discovered_names(&conn, project_id);
+        let mut all = project::devices(&package.document);
+        project::with_discovered_names(&mut all, &names);
+        (all, names)
     };
-    let mut all = project::devices(&package.document);
-    project::with_discovered_names(&mut all, &names);
     let mut device = project::resolve(&all, target)?.clone();
     // Where it is managed, or, asked for by another device's management
     // address that this entry lists, that address.
@@ -325,6 +340,12 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     raw.command = args.command.trim().to_string();
     let state = host.state;
+    // Paging off or a wider terminal, asked for in the chat: answered, and
+    // nothing is dialled. Over the bridge it is refused as it always was.
+    if from_chat(&host.source) && show::sets_paging(&args.command) {
+        raw.result = Ok(show::PAGING_NOT_NEEDED.into());
+        return raw;
+    }
     if let Err(why) = show::precheck(&args.command) {
         let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
         ledger::note_logged(
@@ -466,11 +487,37 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
     }
 }
 
-/// Whether a call reaches devices only inside an approved investigation:
-/// an assistant's, over the bridge or in the chat. The engineer's own work
-/// and a diagnosis's fix plan do not.
+/// Whether a call reaches devices only inside an investigation the
+/// engineer approved: an assistant's over the bridge. The in-app chat reads
+/// devices without one (a read-only command or a diagnosis changes
+/// nothing, and what does change a device waits for the change approval),
+/// and so do the engineer's own work and a diagnosis's fix plan.
 pub(crate) fn needs_investigation(source: &Source) -> bool {
-    matches!(source, Source::Mcp { .. } | Source::Chat { .. })
+    matches!(source, Source::Mcp { .. })
+}
+
+/// Whether a call is the in-app chat's: its reads of a device run at once,
+/// and an investigation it names is a record of the work, not a permission.
+fn from_chat(source: &Source) -> bool {
+    matches!(source, Source::Chat { .. })
+}
+
+/// The investigation a call from the chat names, where it names one that
+/// is open and has budget left: what its commands are counted under. A
+/// call that names none, or one that is closed, spent or of other devices,
+/// runs all the same and is counted under none.
+fn recorded_under<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    diagnosis: bool,
+) -> Option<investigations::Ticket<'h>> {
+    arguments
+        .get("investigation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    investigated(host, project_id, arguments, diagnosis).ok()
 }
 
 /// The investigation a device-touching call names, admitted for the devices
@@ -499,18 +546,20 @@ fn investigated<'h>(
             .map(|t| vec![t.to_string()])
             .unwrap_or_default()
     };
-    let labels = {
+    // By the same names every other tool takes, and as the devices they
+    // are: an investigation covers devices, not whatever shares a name.
+    let wanted = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        let all = project::devices(&package.document);
+        let all = devices_named(&conn, project_id, &package.document);
         names
             .iter()
-            .map(|n| project::resolve(&all, n).map(|d| d.label().to_string()))
+            .map(|n| project::resolve(&all, n).map(investigations::Wanted::of))
             .collect::<Result<Vec<_>, _>>()?
     };
-    investigations::admit(host, project_id, arguments, &labels)
+    investigations::admit_devices(host, project_id, arguments, &wanted)
 }
 
 /// A call's arguments without the investigation, for the tool behind it.
@@ -546,7 +595,15 @@ fn diagnosis_inside(
                 .collect()
         })
         .filter(|t: &Vec<String>| !t.is_empty())
-        .unwrap_or_else(|| ticket.devices.clone());
+        // By id where the investigation keeps them: a name two devices
+        // share would not say which of them it covers.
+        .unwrap_or_else(|| {
+            if ticket.ids.is_empty() {
+                ticket.devices.clone()
+            } else {
+                ticket.ids.clone()
+            }
+        });
     let share = ticket.left as usize / targets.len().max(1);
     if share < crate::diagnose::MIN_BUDGET {
         return Err(format!(
@@ -568,21 +625,6 @@ fn diagnosis_inside(
     // here: a call admitted under none carries none.
     args["investigation_id"] = json!(ticket.id);
     Ok(args)
-}
-
-/// The commands the project's newest diagnosis sent.
-fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
-    state
-        .db
-        .lock()
-        .ok()
-        .and_then(|c| {
-            crate::diagnose::store::latest_project(&c, project_id)
-                .ok()
-                .flatten()
-        })
-        .map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum())
-        .unwrap_or(0)
 }
 
 /// One call, start to finish, against what is open when it arrives.
@@ -725,14 +767,45 @@ pub(crate) async fn execute_in(
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
                     investigation = Some(ticket.id.clone());
-                    let raw = crate::diagnose::tool(host, p, &args).await;
-                    investigations::spend(host, &ticket.id, commands_of_latest(state, p));
+                    // What this diagnosis itself sent, and nothing for one
+                    // that ended before any device was asked.
+                    let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+                    if sent > 0 {
+                        investigations::spend(host, &ticket.id, sent);
+                    }
                     raw
                 }
                 Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
             },
             Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
         },
+        // The chat reads a device at once. An investigation it names is
+        // where the command is counted, when it is open; it holds nothing
+        // back.
+        Some(p) if tool == "run_show_command" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, false);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let raw = run_show(host, p, &without_investigation(&arguments)).await;
+            // Counted when a command was sent: an answer that dialled
+            // nothing has no address.
+            if let (Some(t), true) = (&ticket, raw.result.is_ok() && !raw.address.is_empty()) {
+                investigations::spend(host, &t.id, 1);
+            }
+            raw
+        }
+        Some(p) if tool == "run_diagnostic" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, true);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let mut args = without_investigation(&arguments);
+            if let Some(t) = &ticket {
+                args["investigation_id"] = json!(t.id);
+            }
+            let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+            if let (Some(t), true) = (&ticket, sent > 0) {
+                investigations::spend(host, &t.id, sent);
+            }
+            raw
+        }
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
@@ -752,7 +825,8 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
-        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
+        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments).await,
+        Some(p) if diagram::TOOLS.contains(&tool) => diagram::tool(host, p, tool, &arguments).await,
         Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,
         Some(p) => run_read(state, p, tool, &arguments),
     };
@@ -793,7 +867,19 @@ pub(crate) async fn execute_in(
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
         Ok(text) => match redact::gate(&text, &secrets) {
-            Ok(clean) => (Outcome::ok(corelens_mcp::tools::cap(clean)), "ok"),
+            // The chat reads a long result in parts, so it is handed the
+            // result whole (up to a far higher limit); a client over the
+            // bridge is handed what its own limit takes.
+            Ok(clean) => (
+                Outcome::ok(match &host.source {
+                    Source::Chat { .. } => corelens_mcp::tools::cap_at(
+                        clean,
+                        corelens_mcp::tools::MAX_CHAT_RESULT_CHARS,
+                    ),
+                    _ => corelens_mcp::tools::cap(clean),
+                }),
+                "ok",
+            ),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
         },
         Err(message) => match redact::gate(&message, &secrets) {
