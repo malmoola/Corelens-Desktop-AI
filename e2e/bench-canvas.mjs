@@ -49,6 +49,10 @@
 //   sight undrawn, so the open is over when what is drawn has stopped
 //   changing; the run counts the devices in sight at 100% that are drawn,
 //   and CHECK fails a run where one is missing.
+// - ROW=R1 and ROW=RX: S1's site and X1's estate with every link one that
+//   finds its way round the devices (`auto`). A drag draws such a link as
+//   a plain run and its way round is found after the drop, so these rows
+//   say what a drag and its drop cost where every link is routed.
 // - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
 //   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
 //   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
@@ -99,6 +103,8 @@ const ROWS = {
   S1: { shape: "site", sizes: [150], pathType: "bezier", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
   X1: { shape: "estate", sizes: [1000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
   X5: { shape: "estate", sizes: [5000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
+  R1: { shape: "site", sizes: [150], pathType: "auto", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
+  RX: { shape: "estate", sizes: [1000], pathType: "auto", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
 };
 
 const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK", "DIAG", "VIEWS"];
