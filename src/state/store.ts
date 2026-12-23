@@ -551,6 +551,11 @@ export interface HistoryEntry {
   racks?: Rack[];
   stacks?: Stack[];
   deviceTemplates?: DeviceTemplate[];
+  /** The intent rules, the assertions and the lifecycle table: each is
+   *  replaced whole as one step, so each is in the step. */
+  intentRules?: IntentRule[];
+  assertions?: AssertionSet;
+  lifecycle?: LifecycleRow[];
 }
 
 interface Store {
@@ -1629,6 +1634,26 @@ function namedFromMarks(doc: ProjectDocument, s: { selectedNodeId: string | null
   return { selectedNodeId: null, selectedEdgeId: null };
 }
 
+/**
+ * The named object after a step back or forward. The pages come back with
+ * the marks they had, so where the step moved the marks, changed the page
+ * or took the named object away, the name follows the marks as above.
+ * Where it did none of these the name stays: an object named from a list
+ * and never marked is still the one being edited after its edit is undone.
+ */
+function namedAfterStep(before: ProjectDocument, after: ProjectDocument, s: { selectedNodeId: string | null; selectedEdgeId: string | null }): ReturnType<typeof namedFromMarks> {
+  const marks = (doc: ProjectDocument): string => {
+    const page = activePage(doc);
+    return [...page.nodes.filter((n) => n.selected).map((n) => `n ${n.id}`), ...page.edges.filter((e) => e.selected).map((e) => `e ${e.id}`)].join('\n');
+  };
+  const page = activePage(after);
+  const gone =
+    (s.selectedNodeId !== null && !page.nodes.some((n) => n.id === s.selectedNodeId)) ||
+    (s.selectedEdgeId !== null && !page.edges.some((e) => e.id === s.selectedEdgeId));
+  if (!gone && before.activePageId === after.activePageId && marks(before) === marks(after)) return {};
+  return namedFromMarks(after, s);
+}
+
 /** A section given the place and size a layout's refit worked out for it. */
 function withFrame(n: TopoNode, frames: ReadonlyMap<string, { x: number; y: number; width: number; height: number }>): TopoNode {
   const f = frames.get(n.id);
@@ -1869,6 +1894,9 @@ function snapshot(doc: ProjectDocument): HistoryEntry {
     racks: doc.racks,
     stacks: doc.stacks,
     deviceTemplates: doc.deviceTemplates,
+    intentRules: doc.intentRules,
+    assertions: doc.assertions,
+    lifecycle: doc.lifecycle,
   };
   if (import.meta.env.DEV) deepFreeze(entry);
   return entry;
@@ -5640,11 +5668,15 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { past, doc } = get();
     const prev = past[past.length - 1];
     if (!prev) return;
+    const back = { ...doc, ...prev };
     set({
-      doc: { ...doc, ...prev },
+      doc: back,
       past: past.slice(0, -1),
       future: [snapshot(doc), ...get().future].slice(0, HISTORY_LIMIT),
       dirty: true,
+      // The pages come back with the marks they had; the object the
+      // inspector is on follows them, or is nobody when it is gone.
+      ...namedAfterStep(doc, back, get()),
     });
   },
 
@@ -5652,11 +5684,13 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { future, doc } = get();
     const next = future[0];
     if (!next) return;
+    const forward = { ...doc, ...next };
     set({
-      doc: { ...doc, ...next },
+      doc: forward,
       future: future.slice(1),
       past: [...get().past, snapshot(doc)].slice(-HISTORY_LIMIT),
       dirty: true,
+      ...namedAfterStep(doc, forward, get()),
     });
   },
 
