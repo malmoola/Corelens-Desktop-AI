@@ -650,6 +650,7 @@ fn main() {
             ai::ai_chat_export,
             ai::ai_chat_send,
             ai::ai_chat_stop,
+            ai::ai_chat_resume,
             ai::ai_last_request,
             library::library_status,
             library::library_folder_set,

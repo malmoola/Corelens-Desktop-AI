@@ -207,6 +207,14 @@ pub(crate) enum CarryOn {
     Promised,
     /// The answer does not list the calls that failed.
     Unlisted(Vec<String>),
+    /// The reply had nothing in it: no text and no call.
+    Empty,
+    /// The reply was cut where the model's context window ended; room has
+    /// been made since.
+    WindowFull,
+    /// The turn before this one ended on an error, or was stopped, before
+    /// its answer; the engineer asked for it to go on.
+    Resumed,
 }
 
 impl CarryOn {
@@ -219,6 +227,9 @@ impl CarryOn {
                 "These calls failed and the answer does not list them: {}. Add only the \"## {COULD_NOT_CHECK}\" section, once, at the end: one line for each, with exactly what was missing and a suggested value or next action. Do not repeat the rest of the answer.",
                 failed.join("; ")
             ),
+            CarryOn::Empty => "Your last reply had nothing in it. Write the answer now from what the tools returned, or call the next tool if the job is not finished.".to_string(),
+            CarryOn::WindowFull => "Your reply was cut off because the conversation had filled the model's context. Corelens has taken older tool results out of the conversation to make room; call a tool again if you still need what it returned. Continue from where the reply stopped.".to_string(),
+            CarryOn::Resumed => "The answer was interrupted before it was finished. Carry on from where it stopped: do not repeat a call whose result is above, and write the final answer when the job is done.".to_string(),
         };
         format!("{CARRY_ON}{text}")
     }
@@ -233,6 +244,13 @@ impl CarryOn {
             CarryOn::Unlisted(_) => {
                 "The answer did not list the checks that failed; Corelens asked for that list."
             }
+            CarryOn::Empty => {
+                "The model ended its reply with nothing in it; Corelens asked it for the answer."
+            }
+            CarryOn::WindowFull => {
+                "The conversation filled the model's context; Corelens made room and asked for the rest."
+            }
+            CarryOn::Resumed => "Carrying on from where the answer stopped.",
         }
     }
 }
@@ -328,7 +346,9 @@ pub(crate) fn lists_what_could_not_be_checked(answer: &str) -> bool {
 }
 
 pub const DEFAULT_TOOL_OUTPUT_CHARS: usize = 12_000;
-pub const MAX_TOKENS: u32 = 16_000;
+/// The output limit of a request whose model is not known to allow more
+/// ([`super::window::max_tokens`] is what a turn asks for).
+pub const MAX_TOKENS: u32 = super::window::DEFAULT_OUTPUT;
 /// How many earlier messages are sent with a turn.
 const HISTORY: i64 = 200;
 
@@ -378,6 +398,87 @@ pub fn truncate(text: &str, max: usize) -> String {
     format!("{head}\n[... {cut} characters not sent, to keep the conversation short; ask for a narrower command or a line range to see them ...]\n{tail}")
 }
 
+/// What the panel shows while a proposal waits for the engineer.
+pub const WAITING_FOR_YOU: &str = "Waiting for you: a dialog in the Corelens window asks you to approve or decline what the assistant proposed. The answer goes on when you decide.";
+
+/// The argument that asks for a later part of a long result. It is the
+/// chat's own: taken out before the tool is called, so no tool sees it.
+pub const PART_ARG: &str = "result_part";
+
+/// What every part but the last leaves room for: the line that says which
+/// part it is and how to ask for the next.
+const PART_NOTE_ROOM: usize = 300;
+
+/// `text` in parts of whole lines, none longer than `max` characters. A
+/// single line longer than that is the one thing cut, and never inside a
+/// mark the gate left.
+pub fn parts(text: &str, max: usize) -> Vec<String> {
+    let max = max.max(1);
+    let mut out = Vec::new();
+    let mut part = String::new();
+    let mut held = 0usize;
+    for line in text.split_inclusive('\n') {
+        let len = line.chars().count();
+        if held + len > max && !part.is_empty() {
+            out.push(std::mem::take(&mut part));
+            held = 0;
+        }
+        let mut rest = line;
+        while rest.chars().count() > max {
+            let head = mcp::redact::cut(rest, max);
+            if head.is_empty() {
+                break;
+            }
+            rest = &rest[head.len()..];
+            out.push(head);
+        }
+        part.push_str(rest);
+        held += rest.chars().count();
+    }
+    if !part.is_empty() {
+        out.push(part);
+    }
+    out
+}
+
+/// Part `part` (from 1) of a tool's result that is longer than `max`
+/// characters, with the exact call that returns the next one; the result
+/// itself where it fits. Nothing of a result is ever left out: every line
+/// of it is in one of its parts.
+pub fn part_of(tool: &str, text: &str, max: usize, part: usize) -> Result<String, String> {
+    if text.chars().count() <= max && part <= 1 {
+        return Ok(text.to_string());
+    }
+    let all = parts(text, max.saturating_sub(PART_NOTE_ROOM).max(max / 2));
+    let n = all.len();
+    let Some(this) = all.get(part.max(1) - 1) else {
+        return Err(format!(
+            "{tool}: this result has {n} part(s); there is no part {part}."
+        ));
+    };
+    let lines = text.lines().count();
+    let note = if part.max(1) < n {
+        format!("[Part {} of {n} of a result of {lines} lines. Nothing was left out: for the next part, call {tool} again with the same arguments and \"{PART_ARG}\": {}.]", part.max(1), part.max(1) + 1)
+    } else {
+        format!("[Part {n} of {n}: the end of this result.]")
+    };
+    Ok(format!("{}\n{note}", this.trim_end_matches('\n')))
+}
+
+/// `arguments` without the chat's own [`PART_ARG`], and the part asked for.
+pub fn without_part(arguments: &Value) -> (Value, usize) {
+    let part = arguments
+        .get(PART_ARG)
+        .and_then(|p| p.as_u64().or_else(|| p.as_str()?.trim().parse().ok()))
+        .unwrap_or(1)
+        .max(1) as usize;
+    let mut rest = arguments.clone();
+    if let Some(o) = rest.as_object_mut() {
+        o.remove(PART_ARG);
+    }
+    (rest, part)
+}
+
 /// What the panel is told as a turn goes.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -422,6 +523,15 @@ pub enum ChatEvent {
     Notice {
         message: String,
     },
+    /// A request failed in a way that may pass and is being sent again
+    /// after a wait, or the turn is waiting for the engineer to decide in
+    /// a dialog. The line stands until the next thing happens. With
+    /// `discard`, the part of an answer shown since the last tool call is
+    /// dropped: it is being asked for again from its start.
+    Waiting {
+        message: String,
+        discard: bool,
+    },
 }
 
 pub struct ChatConfig<'a> {
@@ -437,6 +547,9 @@ pub struct ChatConfig<'a> {
     /// How much the model can hold, where that is known: a request larger
     /// than it is not sent.
     pub context: Option<ContextLimit>,
+    /// Go on with the conversation as it was left, where the turn before
+    /// ended on an error or was stopped: nothing is added as a question.
+    pub resume: bool,
 }
 
 /// The context window of the model a turn runs on, in tokens, and what to
@@ -710,7 +823,101 @@ pub(crate) fn conversation(
     Ok(whole(out))
 }
 
-/// Runs one turn to its end, a turn's worth of tool calls included.
+/// The database, whatever happened to whoever held it last. A panic
+/// while the lock was held leaves it marked, and every later question was
+/// answered "busy" until the application was started again. Nothing here
+/// leaves the data half-written when it panics (each statement is its own
+/// transaction, and an open one is rolled back as it is dropped), so the
+/// mark is cleared and the work goes on.
+pub(crate) fn db(
+    state: &crate::commands::AppState,
+) -> std::sync::MutexGuard<'_, rusqlite::Connection> {
+    if state.db.is_poisoned() {
+        crate::applog::warn(
+            "chat",
+            "the database lock was left marked by a failure elsewhere; cleared",
+        );
+        state.db.clear_poison();
+    }
+    state.db.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Keeps what ended or interrupted a turn with the conversation, so it is
+/// still there when the panel is opened again. Keys, were one ever in a
+/// provider's message, are taken out by shape.
+pub(crate) fn keep_note(
+    state: &crate::commands::AppState,
+    project_id: &str,
+    kind: &str,
+    text: &str,
+) {
+    let text = mcp::redact::shapes_only(text);
+    let _ = transcript::add_note(&db(state), project_id, now_ms(), kind, &text);
+}
+
+/// How many characters have to go from `messages` for a request that came
+/// to `sent_chars` to be down to the room the budget leaves: the rest of
+/// the request (the instructions and the tool list) stays as it is.
+fn excess(messages: &[Message], sent_chars: usize, budget: &super::window::Budget) -> usize {
+    let fixed = sent_chars.saturating_sub(
+        messages
+            .iter()
+            .map(|m| serde_json::to_string(m).map_or(0, |t| t.len()))
+            .sum(),
+    );
+    super::window::over(messages, fixed, budget.room_chars())
+}
+
+/// Whether a tool's answer says the engineer did not decide in time: the
+/// three ways the proposals say it.
+fn lapsed(text: &str) -> bool {
+    [
+        "not decided in time",
+        "did not answer within",
+        "No decision within",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+}
+
+/// Added, once in a turn, to the answer of a proposal nobody decided.
+const LAPSED_HINT: &str = "\n[Corelens: the engineer may not have seen the dialog. Propose it once more, unchanged; if that lapses too, finish with what you have and say what is waiting for their approval.]";
+
+/// Whether a tool waits for the engineer to decide in a dialog.
+fn asks_the_engineer(name: &str) -> bool {
+    name.starts_with("propose_") || name == "meraki_live_tool"
+}
+
+/// Brings the window to the engineer's notice (the taskbar button, the
+/// dock icon): a dialog is waiting in it.
+fn draw_attention(host: &Host<'_>) {
+    use tauri::Manager;
+    if let Some(window) = host.app.as_ref().and_then(|a| a.get_webview_window("main")) {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+}
+
+/// How many times in one turn a request refused as too long is made
+/// smaller and sent again.
+const MAX_SHRINKS: usize = 3;
+
+/// How many rounds in a row may ask only for a change after the changes
+/// of this answer were refused for good.
+const MAX_REFUSED_ROUNDS: usize = 2;
+
+/// How many rounds in a row a tool call may arrive cut at the output
+/// limit before the turn ends.
+const MAX_CUT_CALLS: usize = 3;
+
+/// Runs one turn to its end, a turn's worth of tool calls included. What
+/// ends it early is kept with the conversation as well as returned.
 pub async fn run_turn(
     host: &Host<'_>,
     project_id: &str,
@@ -719,11 +926,30 @@ pub async fn run_turn(
     emit: &(dyn Fn(ChatEvent) + Send + Sync),
     last_body: &(dyn Fn(&Value) + Send + Sync),
 ) -> Result<(), String> {
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0)
+    let outcome = turn(host, project_id, cfg, user_text, emit, last_body).await;
+    if let Err(why) = &outcome {
+        keep_note(host.state, project_id, "error", why);
+    }
+    outcome
+}
+
+async fn turn(
+    host: &Host<'_>,
+    project_id: &str,
+    cfg: &ChatConfig<'_>,
+    user_text: &str,
+    emit: &(dyn Fn(ChatEvent) + Send + Sync),
+    last_body: &(dyn Fn(&Value) + Send + Sync),
+) -> Result<(), String> {
+    let now = now_ms;
+    // Before anything reads the vault or the settings: a lock left marked
+    // would have them read as empty.
+    drop(db(host.state));
+    // A notice that says why the turn ended, or what it left out, is kept
+    // with the conversation; the panel shows it again when it is opened.
+    let notice = |message: String| {
+        keep_note(host.state, project_id, "notice", &message);
+        emit(ChatEvent::Notice { message });
     };
     let pid = cfg.provider.id();
     let model = cfg.provider.model().to_string();
@@ -754,7 +980,7 @@ pub async fn run_turn(
     };
     let store = |m: &Message, u: Usage| -> Option<Answer> {
         let at_ms = now();
-        let c = host.state.db.lock().ok()?;
+        let c = db(host.state);
         transcript::add(&c, project_id, at_ms, pid, &model, u, m)
             .ok()
             .map(|message_id| Answer {
@@ -791,9 +1017,12 @@ pub async fn run_turn(
         }
     };
     let mut messages: Vec<Message> = {
-        let c = host.state.db.lock().map_err(|_| "busy")?;
+        let c = db(host.state);
         conversation(&c, project_id, &secrets, now()).map_err(|e| e.to_string())?
     };
+    if cfg.resume && messages.is_empty() {
+        return Err("There is nothing to carry on with: the conversation is empty.".into());
+    }
     // A copilot question goes with its excerpt; the record keeps the
     // question and a note in its place, so the terminal's lines are held in
     // memory only.
@@ -823,8 +1052,22 @@ pub async fn run_turn(
             (m.clone(), m)
         }
     };
-    store(&kept, Usage::default());
-    messages.push(user);
+    // Carrying on adds no question. Where what was kept ends with an
+    // answer (the turn was stopped after one), the model is told to go on;
+    // where it ends with the question or with tool results, it is simply
+    // sent again.
+    let mut carried: Option<CarryOn> = None;
+    if !cfg.resume {
+        store(&kept, Usage::default());
+        messages.push(user);
+    } else if matches!(messages.last(), Some(Message::Assistant { .. })) {
+        let nudge = Message::User {
+            text: CarryOn::Resumed.instruction(),
+        };
+        store(&nudge, Usage::default());
+        messages.push(nudge);
+        carried = Some(CarryOn::Resumed);
+    }
     emit(ChatEvent::Started);
     crate::applog::verbose_with("chat", || {
         format!(
@@ -893,24 +1136,84 @@ pub async fn run_turn(
     let mut continuations = 0usize;
     let mut promise_nudges = 0usize;
     let mut listed_asked = false;
-    let mut carried: Option<CarryOn> = None;
+    let mut empty_asked = false;
+    let mut window_asked = false;
     // The calls that failed in this turn, as the answer has to list them.
     let mut failed_calls: Vec<String> = Vec::new();
     // The transcript row of each text in `written`, where it was kept.
     let mut written_rows: Vec<Option<i64>> = Vec::new();
     // Whether a request of this turn has gone out yet.
     let mut sent_one = false;
+    // The model's window, and how full the conversation is against it.
+    let mut budget = super::window::Budget::new(
+        match (&cfg.context, super::window::known(pid, &model)) {
+            (Some(limit), _) => limit.tokens,
+            (None, Some(known)) => known.context,
+            (None, None) => super::window::UNKNOWN_CONTEXT,
+        },
+        pid,
+    );
+    let max_tokens = if super::LOCAL_PROVIDERS.contains(&pid) {
+        MAX_TOKENS
+    } else {
+        super::window::max_tokens(pid, &model)
+    };
+    let result_chars = budget.result_chars(cfg.tool_output_chars);
+    // Long results of this turn, whole, by the call that returned them: a
+    // later part is read from here, and the tool is not run again for it.
+    let mut long_results: std::collections::HashMap<String, String> = Default::default();
+    let mut shrinks = 0usize;
+    // Rounds in a row that asked only for a change refused for good, and
+    // rounds in a row whose call arrived cut at the output limit.
+    let mut refused_rounds = 0usize;
+    let mut cut_calls = 0usize;
+    // Whether a lapsed proposal was already answered with the hint to
+    // propose once more.
+    let mut lapse_hinted = false;
+    // Takes the oldest tool results out of what is sent, and out of what
+    // is kept, the same way, so the next question is sent the same.
+    let shrink = |messages: &mut Vec<Message>, over: usize| -> bool {
+        let Some(smaller) = super::window::make_room(messages, over) else {
+            return false;
+        };
+        if cfg.copilot.is_none() {
+            let c = db(host.state);
+            if let Ok(rows) = transcript::list(&c, project_id, HISTORY) {
+                let kept: Vec<Message> = rows.iter().map(|r| r.message.clone()).collect();
+                if let Some(now) = super::window::make_room(&kept, over) {
+                    for (row, m) in rows.iter().zip(&now) {
+                        if &row.message != m {
+                            let _ = transcript::set_message(&c, row.id, m);
+                        }
+                    }
+                }
+            }
+        }
+        *messages = smaller;
+        true
+    };
     loop {
-        let turn = Turn {
+        let mut turn = Turn {
             system: system.clone(),
             messages: messages.clone(),
             tools: tools.clone(),
-            max_tokens: MAX_TOKENS,
+            max_tokens,
         };
         // Asked before every request, not only the first: local only turned
         // on, or another project opened, while the turn runs holds from here.
-        let request = cfg.provider.request(&turn);
+        let mut request = cfg.provider.request(&turn);
         super::may_still_send(host.state, project_id, pid, &request.url)?;
+        // Room is made well before the window is full, in one large step.
+        let mut sent_chars = request.body.to_string().len();
+        if budget.is_full(sent_chars) {
+            let over = excess(&messages, sent_chars, &budget);
+            if shrink(&mut messages, over) {
+                notice("The conversation was close to what the model can read at once, so Corelens took its oldest tool results out of what is sent. They stay in Settings → AI → Activity, and the assistant can ask for one again.".into());
+                turn.messages = messages.clone();
+                request = cfg.provider.request(&turn);
+                sent_chars = request.body.to_string().len();
+            }
+        }
         // A request larger than the model's context is not sent: a local
         // server cuts what does not fit without a word.
         if let Some(limit) = &cfg.context {
@@ -927,12 +1230,100 @@ pub async fn run_turn(
                 emit(ChatEvent::Text { text: t });
             }
         };
+        let on_wait = |w: &Waiting| {
+            emit(ChatEvent::Waiting {
+                message: w.says(),
+                discard: w.shown,
+            });
+        };
         sent_one = true;
-        let mut result = send(cfg.provider, &turn, &secrets, &on_delta, last_body)
-            .await
-            .map_err(|e| e.to_string())?;
+        let mut result = match send_patiently(
+            cfg.provider,
+            &turn,
+            &secrets,
+            &on_delta,
+            last_body,
+            &on_wait,
+        )
+        .await
+        {
+            Ok(result) => result,
+            // The provider says the request is longer than the model
+            // reads: the window is smaller than was thought. Room is
+            // made for the smaller one and the request sent again.
+            Err(ProviderError::TooLong(_)) if shrinks < MAX_SHRINKS => {
+                shrinks += 1;
+                budget.refused(sent_chars);
+                let over = excess(&messages, sent_chars, &budget);
+                if !shrink(&mut messages, over) {
+                    return Err("The conversation is longer than the model can read at once, and nothing more can be taken out of it. Clear the conversation (the bin above) and ask again.".into());
+                }
+                notice("The provider said the conversation was longer than the model can read, so Corelens took its oldest tool results out of what is sent and asked again.".into());
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        budget.measured(sent_chars, result.usage.input_tokens);
         result.usage.cost_micros = super::pricing::cost_micros(pid, &model, &result.usage);
         turn_usage.add(&result.usage);
+        // A reply with nothing in it is no message: kept or sent back, it
+        // is one the provider refuses, and every later question with it.
+        // What it cost is counted with the request that follows.
+        let nothing = result.text.trim().is_empty() && result.calls.is_empty();
+        if nothing && cfg.copilot.is_none() {
+            let next = if matches!(result.stop, Stop::Refused(_)) {
+                None
+            } else if result.stop == Stop::WindowFull && !window_asked {
+                window_asked = true;
+                let over = excess(&messages, sent_chars, &budget);
+                shrink(&mut messages, over).then_some(CarryOn::WindowFull)
+            } else if !empty_asked {
+                empty_asked = true;
+                Some(CarryOn::Empty)
+            } else {
+                None
+            };
+            let spent = result.usage;
+            match next {
+                Some(next) => {
+                    emit(ChatEvent::Notice {
+                        message: next.notice().into(),
+                    });
+                    let nudge = Message::User {
+                        text: next.instruction(),
+                    };
+                    // Asked in a message of its own, after the question or
+                    // the tool results as they stand, which is what the
+                    // provider's documentation asks for after an empty reply.
+                    store(&nudge, spent);
+                    messages.push(nudge);
+                    carried = Some(next);
+                    continue;
+                }
+                None => {
+                    // What the reply cost is kept with the notice, since
+                    // nothing of the reply is kept as a message.
+                    let said = |message: String| {
+                        let _ = transcript::add_note_spent(
+                            &db(host.state),
+                            project_id,
+                            now(),
+                            "notice",
+                            &message,
+                            (pid, &model, spent),
+                        );
+                        emit(ChatEvent::Notice { message });
+                    };
+                    said(match &result.stop {
+                        Stop::Refused(why) => format!("The model declined to answer ({why})."),
+                        Stop::WindowFull => "The conversation filled the model's context and the model wrote nothing. Clear the conversation (the bin above) and ask again, or ask for less at once.".into(),
+                        Stop::Other(why) => format!("The model ended without an answer (the provider's reason: {why}). Ask again, or choose another model."),
+                        _ => "The model ended without an answer. Ask again, or choose another model.".into(),
+                    });
+                    break;
+                }
+            }
+        }
         // Kept as it is sent with the next request, so that it is sent the
         // same way with every later question.
         let said = gate_message(
@@ -969,19 +1360,33 @@ pub async fn run_turn(
             answers.push(answer);
         }
         messages.push(said);
+        // A call whose arguments end where the reply was cut. Asking for
+        // the same call again gets the same cut: the model is told to
+        // split it, and a few such rounds end the turn.
+        let cut_short = matches!(result.stop, Stop::MaxTokens | Stop::WindowFull);
+        let cut_call = cut_short
+            && result
+                .calls
+                .iter()
+                .any(|c| c.arguments.get("__invalid_json").is_some());
         match &result.stop {
-            Stop::Refused(why) => emit(ChatEvent::Notice {
-                message: format!("The model declined to answer ({why})."),
-            }),
+            Stop::Refused(why) => notice(format!("The model declined to answer ({why}).")),
+            Stop::MaxTokens | Stop::WindowFull if cut_call => {}
             Stop::MaxTokens
                 if !result.calls.is_empty()
                     || cfg.copilot.is_some()
                     || continuations >= MAX_CONTINUATIONS =>
             {
-                emit(ChatEvent::Notice {
-                    message: "The answer reached its length limit and was cut off.".into(),
-                })
+                crate::applog::warn("chat", "a reply ended at the output limit");
+                notice("The answer reached its length limit and was cut off.".into())
             }
+            Stop::WindowFull if !result.calls.is_empty() || cfg.copilot.is_some() => notice(
+                "The conversation filled the model's context, and the reply was cut off there."
+                    .into(),
+            ),
+            Stop::Other(why) => notice(format!(
+                "The provider ended the reply early (its reason: {why})."
+            )),
             _ => {}
         }
         if result.calls.is_empty() {
@@ -996,7 +1401,17 @@ pub async fn run_turn(
                     continuations += 1;
                     CarryOn::Cut
                 })
-            } else if matches!(result.stop, Stop::Refused(_)) {
+            } else if result.stop == Stop::WindowFull {
+                // Room first, then the rest of the reply, once.
+                let over = excess(&messages, sent_chars, &budget);
+                if !window_asked && shrink(&mut messages, over) {
+                    window_asked = true;
+                    Some(CarryOn::WindowFull)
+                } else {
+                    notice("The conversation filled the model's context, and the reply was cut off there. Clear the conversation (the bin above) and ask again, or ask for less at once.".into());
+                    None
+                }
+            } else if matches!(result.stop, Stop::Refused(_) | Stop::Other(_)) {
                 None
             } else if over_limit == 0
                 && promise_nudges < MAX_PROMISE_NUDGES
@@ -1034,6 +1449,11 @@ pub async fn run_turn(
         let mut results = Vec::new();
         let mut refused_for_limit = false;
         let mut wasted = 0usize;
+        // Calls of this round refused because this answer's changes were
+        // refused for good.
+        let mut refused_for_good = 0usize;
+        // The row this round's results are kept in, written as each comes.
+        let mut results_row: Option<i64> = None;
         for call in &result.calls {
             let (target, command) = describe(call);
             emit(ChatEvent::ToolCall {
@@ -1059,7 +1479,7 @@ pub async fn run_turn(
                         match lib.search(q, limit).await {
                             Ok(found) => {
                                 crate::applog::info("chat", "the plan library was searched");
-                                (truncate(&gate(&found), cfg.tool_output_chars), false)
+                                (truncate(&gate(&found), result_chars), false)
                             }
                             Err(e) => {
                                 crate::applog::warn("chat", "a plan library search failed");
@@ -1099,7 +1519,24 @@ pub async fn run_turn(
                 .then(|| refused_again(&call.arguments, &refused_here, failed_pushes))
                 .flatten()
             {
+                // Counted as a call, and, once this answer's changes are
+                // refused for good, on its own: a model that goes on
+                // proposing is otherwise stopped by nothing.
+                calls_made += 1;
+                if failed_pushes >= MAX_FAILED_PUSHES {
+                    refused_for_good += 1;
+                }
                 (why, true)
+            } else if cut_short && call.arguments.get("__invalid_json").is_some() {
+                // Not the model's mistake, so not a wasted call; and
+                // sending the same call again would be cut the same way.
+                (
+                    format!(
+                        "{}: not run. The call was cut off at the output limit before its arguments were complete, so sending the same call again will be cut again. Split the work into several smaller calls (fewer items in each), or write less before the call.",
+                        call.name
+                    ),
+                    true,
+                )
             } else if call.arguments.get("__invalid_json").is_some() || !call.arguments.is_object()
             {
                 wasted += 1;
@@ -1110,8 +1547,35 @@ pub async fn run_turn(
                     ),
                     true,
                 )
+            } else if let Some(whole) = Some(without_part(&call.arguments))
+                .filter(|(_, part)| *part > 1)
+                .and_then(|(rest, _)| long_results.get(&format!("{} {rest}", call.name)))
+            {
+                // A later part of a result this turn already has: read
+                // from what was returned, and the tool is not run again.
+                calls_made += 1;
+                let (_, part) = without_part(&call.arguments);
+                match part_of(&call.name, whole, result_chars, part) {
+                    Ok(text) => (text, false),
+                    Err(why) => (why, true),
+                }
+            } else if without_part(&call.arguments).1 > 1
+                && corelens_mcp::tools::find(&call.name)
+                    .is_some_and(|t| t.changes || t.long_running)
+            {
+                // Its result is no longer held, and it is not a tool to
+                // run a second time for the sake of reading on.
+                calls_made += 1;
+                (
+                    format!(
+                        "{}: the rest of that result is no longer kept. Do not call this tool again for it; ask the engineer, or read what it did with a tool that only reads.",
+                        call.name
+                    ),
+                    true,
+                )
             } else {
                 calls_made += 1;
+                let (arguments, part) = without_part(&call.arguments);
                 // Named before it runs, so a close reports this answer too.
                 if let Some(id) = call
                     .arguments
@@ -1134,8 +1598,26 @@ pub async fn run_turn(
                         }
                     }
                 };
-                let (out, _) =
-                    mcp::execute_traced(host, &call.name, call.arguments.clone(), &recorded).await;
+                // A proposal waits for the engineer, who may be looking at
+                // the diagram with the chat closed: the panel says what the
+                // answer is waiting for, and the window asks for attention.
+                if asks_the_engineer(&call.name) {
+                    emit(ChatEvent::Waiting {
+                        message: WAITING_FOR_YOU.into(),
+                        discard: false,
+                    });
+                    draw_attention(host);
+                }
+                let (mut out, _) =
+                    mcp::execute_traced(host, &call.name, arguments.clone(), &recorded).await;
+                if out.is_error
+                    && !lapse_hinted
+                    && asks_the_engineer(&call.name)
+                    && lapsed(&out.text)
+                {
+                    lapse_hinted = true;
+                    out.text.push_str(LAPSED_HINT);
+                }
                 if let Some(id) = proposed.into_inner().ok().flatten() {
                     if !used.contains(&id) {
                         used.push(id);
@@ -1151,7 +1633,22 @@ pub async fn run_turn(
                         }
                     }
                 }
-                let sent = truncate(&out.text, cfg.tool_output_chars);
+                // A long result goes in parts of whole lines, each with the
+                // call that returns the next; an error is short or is cut.
+                let sent = if out.is_error {
+                    truncate(&out.text, result_chars)
+                } else {
+                    if out.text.chars().count() > result_chars {
+                        long_results.insert(format!("{} {arguments}", call.name), out.text.clone());
+                    }
+                    match part_of(&call.name, &out.text, result_chars, part) {
+                        Ok(text) => text,
+                        Err(why) => {
+                            out.is_error = true;
+                            why
+                        }
+                    }
+                };
                 if out.is_error {
                     let (target, _) = describe(call);
                     let why = sent
@@ -1189,6 +1686,25 @@ pub async fn run_turn(
                 content: text,
                 is_error,
             });
+            // Kept as it comes, so a turn stopped among its calls has the
+            // results of the ones that ran: a change that was pushed is
+            // not kept as "stopped before this ran". Not once the project
+            // is no longer the open one (see below).
+            if cfg.copilot.is_none()
+                && crate::commands::open_project(host.state).as_deref() == Some(project_id)
+            {
+                let so_far = Message::Tools {
+                    results: results.clone(),
+                };
+                match results_row {
+                    Some(id) => {
+                        let _ = transcript::set_message(&db(host.state), id, &so_far);
+                    }
+                    None => {
+                        results_row = store(&so_far, Usage::default()).map(|a| a.message_id);
+                    }
+                }
+            }
         }
         // The project was closed or another opened while the tools ran: what
         // they returned belongs to a project nobody is looking at, and is
@@ -1197,23 +1713,37 @@ pub async fn run_turn(
             return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
         }
         let back = Message::Tools { results };
-        if cfg.copilot.is_none() {
+        if cfg.copilot.is_none() && results_row.is_none() {
             store(&back, Usage::default());
         }
         messages.push(back);
+        cut_calls = if cut_call { cut_calls + 1 } else { 0 };
+        if cut_calls >= MAX_CUT_CALLS {
+            notice(format!("Stopped: {MAX_CUT_CALLS} times in a row the model's tool call was cut off at the answer's length limit before it was complete. Ask for the job in smaller pieces."));
+            break;
+        }
+        refused_rounds = if refused_for_good == result.calls.len() {
+            refused_rounds + 1
+        } else {
+            0
+        };
+        if refused_rounds >= MAX_REFUSED_ROUNDS {
+            notice(format!("Stopped: {failed_pushes} change(s) approved in this answer failed{}, and the model went on proposing after it was told to stop. Nothing more was proposed. The Changes list has what each device refused.", if refused_here.is_empty() { String::new() } else { format!(" (the devices refused: {})", refused_here.join("; ")) }));
+            break;
+        }
         wasted_rounds = if wasted == result.calls.len() {
             wasted_rounds + 1
         } else {
             0
         };
         if wasted_rounds >= WASTED_ROUNDS {
-            emit(ChatEvent::Notice { message: format!("Stopped: {WASTED_ROUNDS} times in a row the model asked for a tool that does not exist or sent arguments that could not be read. Ask again, or choose another model.") });
+            notice(format!("Stopped: {WASTED_ROUNDS} times in a row the model asked for a tool that does not exist or sent arguments that could not be read. Ask again, or choose another model."));
             break;
         }
         if refused_for_limit {
             over_limit += 1;
             if over_limit >= 2 {
-                emit(ChatEvent::Notice { message: format!("Stopped: this answer reached its safety limit of {} tool calls, so the job may not be finished. The answer above says what was not checked, where it got that far.", cfg.max_tool_calls) });
+                notice(format!("Stopped: this answer reached its safety limit of {} tool calls, so the job may not be finished. The answer above says what was not checked, where it got that far.", cfg.max_tool_calls));
                 break;
             }
         }
@@ -1323,6 +1853,86 @@ pub fn event_json(project_id: &str, e: &ChatEvent) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A long result in parts: whole lines, every line in exactly one part,
+    // each part within the size, each but the last naming the next call.
+    #[test]
+    fn a_long_result_is_read_in_parts_of_whole_lines_with_nothing_left_out() {
+        let lines: Vec<String> = (0..500)
+            .map(|i| format!("- device {i:03} at 192.0.2.{}", i % 250))
+            .collect();
+        let text = lines.join("\n");
+        let mut seen = Vec::new();
+        let mut part = 1;
+        loop {
+            let p = part_of("list_devices", &text, 2_000, part).unwrap();
+            assert!(
+                p.chars().count() <= 2_000,
+                "part {part} is {} long",
+                p.chars().count()
+            );
+            let (body, note) = p
+                .rsplit_once("\n[Part ")
+                .expect("each part says which it is");
+            seen.extend(body.lines().map(str::to_string));
+            if note.contains("the end of this result") {
+                break;
+            }
+            assert!(
+                note.contains(&format!(
+                    "call list_devices again with the same arguments and \"result_part\": {}",
+                    part + 1
+                )),
+                "{note}"
+            );
+            part += 1;
+        }
+        assert_eq!(seen, lines, "every line, once, in order");
+        assert!(part > 5);
+        // A result that fits is itself, and a part past the end is said.
+        assert_eq!(part_of("t", "short", 2_000, 1).unwrap(), "short");
+        let past = part_of("list_devices", &text, 2_000, part + 1).unwrap_err();
+        assert!(past.contains(&format!("has {part} part(s)")), "{past}");
+    }
+
+    #[test]
+    fn a_line_longer_than_a_part_is_the_only_thing_cut_and_never_inside_a_mark() {
+        let mark = "<removed-by-corelens>";
+        let text = format!("{}{mark}{}\nlast line", "x".repeat(990), "y".repeat(1_500));
+        let all = parts(&text, 1_000);
+        assert_eq!(all.concat(), text, "nothing is lost");
+        assert!(all.iter().all(|p| p.chars().count() <= 1_000));
+        assert!(
+            all.iter().filter(|p| p.contains(mark)).count() == 1,
+            "the mark is whole in one part: {:?}",
+            all.iter().map(|p| p.len()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_part_asked_for_is_the_chat_s_own_argument_and_no_tool_s() {
+        let (rest, part) = without_part(&json!({ "filter": "core", "result_part": 3 }));
+        assert_eq!((rest, part), (json!({ "filter": "core" }), 3));
+        assert_eq!(without_part(&json!({ "filter": "core" })).1, 1);
+        assert_eq!(without_part(&json!({ "result_part": "2" })).1, 2);
+        assert_eq!(without_part(&json!({ "result_part": 0 })).1, 1);
+        // The runbook tools' own "part" is theirs and stays.
+        let (rest, part) = without_part(&json!({ "runbook": "r", "part": "A" }));
+        assert_eq!((rest, part), (json!({ "runbook": "r", "part": "A" }), 1));
+    }
+
+    #[test]
+    fn a_proposal_nobody_decided_is_told_apart_from_one_declined() {
+        assert!(lapsed("Investigation i1234567 was not decided in time, so it lapsed. No device was contacted."));
+        assert!(lapsed(
+            "The engineer did not answer within 15 minutes; the crawl of SW1 was not started."
+        ));
+        assert!(!lapsed("The engineer declined the crawl of SW1."));
+        assert!(
+            asks_the_engineer("propose_config_change") && asks_the_engineer("meraki_live_tool")
+        );
+        assert!(!asks_the_engineer("run_show_command") && !asks_the_engineer("get_change_status"));
+    }
 
     // The panel reads each event's fields in camelCase, as it reads the
     // kind: a tool's result said whether it was an error under `is_error`,

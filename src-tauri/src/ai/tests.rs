@@ -15,6 +15,8 @@ use crate::mcp::changes::{store, ChangeHub, ChangeStatus};
 use crate::mcp::fake_device::{FakeDevice, COMMUNITY, ENABLE_SECRET, PASSWORD};
 use crate::mcp::{redact, Activity, Host, Source};
 
+mod staying_power;
+
 /// A provider that answers request N with `replies[N]` (the last one
 /// again after that), and keeps every request body it was sent.
 struct FakeProvider {
@@ -264,6 +266,7 @@ impl Desk {
                 library: None,
                 copilot: None,
                 context,
+                resume: false,
             },
             text,
             &emit,
@@ -305,6 +308,7 @@ impl Desk {
                 library: Some(library),
                 copilot: None,
                 context: None,
+                resume: false,
             },
             text,
             &emit,
@@ -367,12 +371,14 @@ fn no_provider_request_builder_sends_a_secret_from_a_config_or_a_question() {
             "claude-opus-5-5".into(),
         )),
         Box::new(openai::OpenAi {
+            id: "openai",
             key: key(),
             model: "gpt-6-astra".into(),
             base: openai::API.into(),
             style: openai::Style::Responses,
         }),
         Box::new(openai::OpenAi {
+            id: "openai",
             key: key(),
             model: "a-compatible-model".into(),
             base: "http://127.0.0.1:8000/v1".into(),
@@ -418,12 +424,14 @@ pub(crate) fn every_provider() -> Vec<Box<dyn Provider>> {
             "claude-opus-5-5".into(),
         )),
         Box::new(openai::OpenAi {
+            id: "openai",
             key: key(),
             model: "gpt-6-astra".into(),
             base: openai::API.into(),
             style: openai::Style::Responses,
         }),
         Box::new(openai::OpenAi {
+            id: "openai",
             key: key(),
             model: "a-compatible-model".into(),
             base: "http://127.0.0.1:8000/v1".into(),
@@ -730,6 +738,7 @@ async fn a_turn_on_openai_responses_reads_a_config_and_sends_back_nothing_secret
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", openai_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = openai::OpenAi {
+        id: "openai",
         key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
         model: "gpt-6-astra".into(),
         base: format!("{}/v1", fake.base),
@@ -749,6 +758,7 @@ async fn a_turn_on_an_openai_compatible_server_reads_a_config_and_sends_back_not
     let desk = desk().await;
     let fake = fake_provider("text/event-stream", chat_completions_replies("run_show_command", json!({ "target": "SW1", "command": "show running-config", "investigation_id": crate::mcp::investigations::TEST_ID }))).await;
     let p = openai::OpenAi {
+        id: "openai",
         key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()),
         model: "local".into(),
         base: format!("{}/v1", fake.base),
@@ -1240,6 +1250,7 @@ async fn a_model_that_keeps_calling_a_tool_that_does_not_exist_is_stopped() {
     )
     .await;
     let p = openai::OpenAi {
+        id: "openai",
         key: zeroize::Zeroizing::new("sk-local-FIXTUREfixtureFIXTUREfixture".into()),
         model: "local".into(),
         base: format!("{}/v1", fake.base),
@@ -1712,6 +1723,7 @@ fn a_local_server_takes_any_key_or_none() {
     assert!(super::keys::check("local", "two words").is_err());
     assert!(super::keys::check("openai", "lm-studio").is_err());
     let none = super::openai::OpenAi {
+        id: "openai",
         key: Default::default(),
         model: "m".into(),
         base: "http://localhost:1234/v1".into(),
@@ -3326,6 +3338,7 @@ async fn turn_in(
             library: None,
             copilot: None,
             context: None,
+            resume: false,
         },
         "What is SW1?",
         &|_| {},
@@ -3375,6 +3388,7 @@ async fn refused_off_this_computer(state: &crate::commands::AppState, project: &
     );
     anthropic.base = a.base.clone();
     let openai = openai::OpenAi {
+        id: "openai",
         key: zeroize::Zeroizing::new("sk-proj-FIXTUREfixtureFIXTUREfixture0000".into()),
         model: "gpt-6-astra".into(),
         base: format!("{}/v1", o.base),
@@ -3795,6 +3809,7 @@ impl Desk {
                 library: None,
                 copilot: Some(c),
                 context: None,
+                resume: false,
             },
             "Explain these lines.",
             &emit,

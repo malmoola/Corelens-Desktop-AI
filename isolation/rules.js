@@ -60,6 +60,7 @@
     ai_chat_export: ["answer"],
     ai_chat_send: ["text", "context", "attachment"],
     ai_chat_stop: [],
+    ai_chat_resume: [],
     ai_last_request: ["provider"],
     library_status: [],
     library_folder_set: ["scope", "path"],

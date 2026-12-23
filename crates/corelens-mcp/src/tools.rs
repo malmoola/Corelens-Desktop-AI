@@ -1290,10 +1290,19 @@ pub fn fingerprint() -> &'static str {
 
 /// Cuts a result to [`MAX_RESULT_CHARS`] on a line boundary and says so.
 pub fn cap(text: String) -> String {
-    if text.len() <= MAX_RESULT_CHARS {
+    cap_at(text, MAX_RESULT_CHARS)
+}
+
+/// The longest result handed to the application's own chat, which reads a
+/// long one in parts and so is given far more than a client that cannot.
+pub const MAX_CHAT_RESULT_CHARS: usize = 120_000;
+
+/// Cuts a result to `max` bytes on a line boundary and says so.
+pub fn cap_at(text: String, max: usize) -> String {
+    if text.len() <= max {
         return text;
     }
-    let mut end = MAX_RESULT_CHARS;
+    let mut end = max;
     while !text.is_char_boundary(end) {
         end -= 1;
     }

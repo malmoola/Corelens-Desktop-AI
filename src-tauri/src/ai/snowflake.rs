@@ -78,6 +78,7 @@ impl Snowflake {
     pub fn new(token: zeroize::Zeroizing<String>, model: String, host: &str) -> Self {
         Snowflake {
             inner: OpenAi {
+                id: "snowflake",
                 key: token,
                 model,
                 base: format!("{host}/api/v2/cortex/v1"),

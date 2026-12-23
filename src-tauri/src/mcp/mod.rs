@@ -781,7 +781,19 @@ pub(crate) async fn execute_in(
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
         Ok(text) => match redact::gate(&text, &secrets) {
-            Ok(clean) => (Outcome::ok(corelens_mcp::tools::cap(clean)), "ok"),
+            // The chat reads a long result in parts, so it is handed the
+            // result whole (up to a far higher limit); a client over the
+            // bridge is handed what its own limit takes.
+            Ok(clean) => (
+                Outcome::ok(match &host.source {
+                    Source::Chat { .. } => corelens_mcp::tools::cap_at(
+                        clean,
+                        corelens_mcp::tools::MAX_CHAT_RESULT_CHARS,
+                    ),
+                    _ => corelens_mcp::tools::cap(clean),
+                }),
+                "ok",
+            ),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
         },
         Err(message) => match redact::gate(&message, &secrets) {
