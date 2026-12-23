@@ -130,6 +130,7 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<crate::connected::ConnectedScope>("connected_scope");
     contract::<crate::connected::DeviceNote>("device_note");
     contract::<corelens_advisories::DeviceIn>("advisory_device");
+    contract::<crate::neighbours::NeighboursInput>("neighbours_input");
 }
 
 /// Arbitrary JSON, a few levels deep.
@@ -178,6 +179,7 @@ proptest! {
         survives::<crate::applog::ClientError>(&v);
         survives::<crate::baselines::BaselineInput>(&v);
         survives::<corelens_discover::baseline::DeviceKeys>(&v);
+        survives::<crate::neighbours::NeighboursInput>(&v);
     }
 
     /// Each fixture with one of its values replaced by something arbitrary:

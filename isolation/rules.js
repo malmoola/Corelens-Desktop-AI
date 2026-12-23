@@ -202,6 +202,8 @@
     ping_from_device: ["device", "credentialId", "target", "count"],
     get_device_info: ["device", "credentialId", "port"],
     get_device_links: ["device", "credentialId", "port"],
+    device_neighbours: ["projectId", "address", "name"],
+    device_neighbours_live: ["input"],
     traceroute_from_device: ["device", "credentialId", "target"],
     ecmp_leg_from_device: ["device", "credentialId", "source", "destination", "protocol", "sourcePort", "destinationPort"],
     probe_history: ["probeId", "projectId", "sinceMs", "limit"],

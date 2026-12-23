@@ -696,7 +696,7 @@ pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
 /// only where one of its sessions would go through it, an OS on the
 /// sidecar (`engines`) or the two engines compared (`compared`). Otherwise
 /// the reason is kept for a session that would still ask for it.
-fn sidecar_for_run(
+pub(crate) fn sidecar_for_run(
     found: CmdResult<SidecarLocation>,
     templates: impl FnOnce() -> CmdResult<PathBuf>,
     engines: &corelens_collect::engine::Choice,
@@ -720,7 +720,9 @@ fn sidecar_for_run(
 /// before it starts. Data the app ships is still checked at the
 /// door, because a resource folder is a folder.
 /// The Rust TextFSM engine over the same templates the sidecar reads.
-fn rust_engine(app: &AppHandle) -> CmdResult<std::sync::Arc<corelens_catalog::textfsm::Engine>> {
+pub(crate) fn rust_engine(
+    app: &AppHandle,
+) -> CmdResult<std::sync::Arc<corelens_catalog::textfsm::Engine>> {
     Ok(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
         templates_dir(app)?,
     )))
@@ -799,7 +801,7 @@ pub(crate) struct Offered {
     pub auth: Auth,
 }
 
-fn auth_of(c: &corelens_discover::ssh::Credentials) -> Auth {
+pub(crate) fn auth_of(c: &corelens_discover::ssh::Credentials) -> Auth {
     let s = c.secrets();
     Auth {
         username: c.username.clone(),
@@ -3585,6 +3587,7 @@ pub async fn start_collection(
         session_retries: input.session_retries.unwrap_or(0).min(3),
         pace: run_pace(&input),
         keeps_capture: diagnostic.is_some(),
+        only: None,
     };
     // Parsed before anything starts, so a subnet too large to sweep
     // is refused with its reason rather than cut short.

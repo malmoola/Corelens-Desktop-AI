@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -2631,6 +2631,30 @@ export type PortUse = {
 };
 export type PortPage = { runs: HistoryRunRef[]; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
 
+/**
+ * One device's CDP and LLDP neighbours (`device_neighbours`,
+ * `device_neighbours_live`): as the newest collection run holds them
+ * (`run`), or as the device answered now (`live`). `noRun`: the project
+ * has no collection run; `notInRun`: its newest run did not collect the
+ * device; `failed`: the device was dialled and could not be read.
+ */
+export type DeviceNeighbours = {
+  state: 'run' | 'live' | 'noRun' | 'notInRun' | 'failed';
+  runId: string | null;
+  /** When it was read: the run's end, or now. */
+  readMs: number | null;
+  /** What the device calls itself. */
+  hostname: string | null;
+  os: string | null;
+  neighbors: Neighbor[];
+  /** Its bundles whose members are among the neighbours' ports. */
+  portChannels: { name: string; protocol: string; members: string[] }[];
+  /** Every neighbour command a live reading sent, and how each was answered. */
+  commands: { command: string; status: string }[];
+  /** Why a live reading ended early, as a collection names it. */
+  failure: string | null;
+};
+
 /** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
 export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
 export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
@@ -4663,6 +4687,19 @@ export const ipc = {
   },
   collectionDiff(before: string, after: string) {
     return invoke<CollectionDiff>('collection_diff', { before, after });
+  },
+  /** A device's CDP and LLDP neighbours as the project's newest collection
+   *  run holds them, by its address or its name. No device is asked. */
+  async deviceNeighbours(projectId: string, address: string, name: string): Promise<DeviceNeighbours> {
+    if (!isDesktop) throw new BackendUnavailable('Reading a device\'s neighbours');
+    return invoke('device_neighbours', { projectId, address, name });
+  },
+  /** One device asked now who CDP and LLDP say is on its ports, over SSH
+   *  with a saved login by id. One login to the one address; no neighbour
+   *  is contacted. */
+  async deviceNeighboursLive(input: { projectId: string; address: string; credentialId: string; port?: number }): Promise<DeviceNeighbours> {
+    if (!isDesktop) throw new BackendUnavailable('Reading a device\'s neighbours');
+    return invoke('device_neighbours_live', { input: neighboursInput(input) });
   },
   /** Two runs of the open project compared, with the command and time behind each side of every fact. */
   runDiff(before: string, after: string) {

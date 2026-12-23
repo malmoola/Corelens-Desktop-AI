@@ -1101,6 +1101,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "mcp/changes/api/mod.rs",
             include_str!("../mcp/changes/api/mod.rs"),
         ),
+        ("neighbours.rs", include_str!("../neighbours.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -1240,6 +1241,12 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         (
             "discovery.rs",
             "pub async fn get_device_links(",
+            "Action::Connect",
+        ),
+        // One device asked now who is on its ports: a login to it.
+        (
+            "neighbours.rs",
+            "pub async fn device_neighbours_live(",
             "Action::Connect",
         ),
         (
@@ -1440,6 +1447,8 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("asbuilt.rs", "pub fn asbuilt_data("),
         // A question asked of a run reads what the run already holds.
         ("query.rs", "pub fn query_run("),
+        // A device's neighbours as a kept run holds them: no device is asked.
+        ("neighbours.rs", "pub fn device_neighbours("),
         // Endpoint history reads what the kept runs already hold.
         ("endpoint_history.rs", "pub fn endpoint_history("),
         ("endpoint_history.rs", "pub fn unused_ports("),

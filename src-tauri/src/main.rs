@@ -53,6 +53,7 @@ mod mcp;
 mod meraki;
 mod meraki_scope;
 mod migrate;
+mod neighbours;
 mod policy;
 mod query;
 #[cfg(feature = "sandbox-check")]
@@ -810,6 +811,8 @@ fn main() {
             discovery::ping_from_device,
             discovery::get_device_info,
             discovery::get_device_links,
+            neighbours::device_neighbours,
+            neighbours::device_neighbours_live,
             discovery::traceroute_from_device,
             discovery::ecmp_leg_from_device,
             discovery::read_snmp_walk,

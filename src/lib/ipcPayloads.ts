@@ -128,6 +128,9 @@ export const pathLiveInput = (o: object) => {
   return out;
 };
 
+/** `NeighboursInput` in `src-tauri/src/neighbours.rs`: a saved login by id, never one typed. */
+export const neighboursInput = (o: object) => pickAll(o, ['projectId', 'address', 'credentialId', 'port']);
+
 /** `SweepOptions` in `corelens-probe/src/sweep.rs`. */
 export const sweepOptions = (o: object) => pickAll(o, ['timeoutMs', 'concurrency', 'identify', 'scanPorts', 'ports']);
 
