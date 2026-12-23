@@ -29,6 +29,12 @@ export interface ChipSpec {
   label?: string;
 }
 
+/** Past this many chips each casts a hard edge of shadow and not a soft
+ *  one (styles.css): a blurred shadow is painted again for every chip on
+ *  every step of a zoom, and where the engine paints on the processor a
+ *  few hundred of them were most of the frame. */
+const MANY_CHIPS = 40;
+
 export const ClusterChips = memo(function ClusterChips({ chips, onOpen }: { chips: ChipSpec[]; onOpen: (chip: ChipSpec) => void }) {
   const flow = useStoreApi();
   const layer = useRef<HTMLDivElement>(null);
@@ -70,7 +76,7 @@ export const ClusterChips = memo(function ClusterChips({ chips, onOpen }: { chip
   }, [flow]);
   return (
     <div className="cv-cluster-chips" data-region="cluster-chips">
-      <div className="cv-cluster-layer" ref={layer}>
+      <div className="cv-cluster-layer" ref={layer} data-many={chips.length > MANY_CHIPS ? '' : undefined}>
         {chips.map((c) => {
           const n = moved?.get(c.node.id) ?? c.node;
           const w = n.width ?? n.measured?.width ?? 76;

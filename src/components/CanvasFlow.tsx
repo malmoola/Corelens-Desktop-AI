@@ -1001,6 +1001,9 @@ export const CanvasFlow = memo(function CanvasFlow({
     <ReactFlow
       nodes={flowNodes}
       edges={flowEdges}
+      // Said on the element for the stylesheet: a page drawn far gives the
+      // viewport no layer of its own while it is panned (styles.css).
+      data-far={far ? '' : undefined}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
       // A selected object keeps its place in the stack. Raised to the top

@@ -162,6 +162,15 @@ const wheel = async (page, x, y, dy, times) => {
   check("the fans were folded for the view it opened at", s.folded > 0 && s.far.devices === nodes.length - 12 * 9 * 10, `${s.folded} folded, ${s.far?.devices} drawn of ${nodes.length}`);
   check("the page is fitted to the window", s.view.zoom > 0.02 && s.view.zoom < 0.16, JSON.stringify(s.view));
   check("the cluster chips are drawn over it", (await page.locator('[data-region="cluster-chip"]').count()) > 0);
+  // What the stylesheet goes by, where the engine paints on the processor:
+  // so many chips cast no blurred shadow, and the empty viewport of a page
+  // drawn far is given no layer of its own while it is panned.
+  const cheap = await page.evaluate(() => {
+    const chip = document.querySelector('[data-region="cluster-chip"]');
+    return { chips: document.querySelectorAll('[data-region="cluster-chip"]').length, shadow: getComputedStyle(chip).boxShadow, far: document.querySelector(".react-flow").hasAttribute("data-far") };
+  });
+  check("its many chips cast a shadow without a blur", cheap.chips > 40 && / 0px 1px 0px 0px$/.test(cheap.shadow), JSON.stringify(cheap));
+  check("and the flow says the page is drawn far", cheap.far);
   check("the far view says what it is", /1,?093 devices|\d+ devices/.test((await page.locator('[data-region="far-view"]').getAttribute("aria-label")) ?? ""));
 
   // Open the fans, so that every device is on the picture.
@@ -244,6 +253,42 @@ const wheel = async (page, x, y, dy, times) => {
   const back = await pointOf(page, "d9");
   check("one undo puts it back", back.px === at.px && back.py === at.py, `${back.px},${back.py}`);
 
+  // A box drawn straight after a drag, the dragged device still selected,
+  // is a box like any other. The drag starts on a device with chips round
+  // it and goes across them and back: it moves the device and selects none
+  // of the writing it passes, which the next press would otherwise pick up
+  // and drag away as text, with no box drawn at all.
+  const among = await pointOf(page, "d6a4");
+  await page.mouse.move(among.x, among.y);
+  await page.mouse.down();
+  await page.mouse.move(among.x + 240, among.y + 120, { steps: 12 });
+  await page.mouse.move(among.x - 240, among.y + 140, { steps: 12 });
+  await page.mouse.move(among.x + 6, among.y - 6, { steps: 12 });
+  await page.mouse.up();
+  await settle(page);
+  check("(a device among chips dragged and left selected)", (await state(page)).selected.join() === "d6a4");
+  const writing = await page.evaluate(() => ({ kind: getSelection().type, text: String(getSelection()).slice(0, 60) }));
+  // Not so much as a caret: a press that leaves one has begun a selection
+  // of text, which the moves after it stretch over whatever writing they
+  // pass (the chips of a page with folded fans).
+  check("a drag begins no selection of the page's writing", writing.kind === "None", JSON.stringify(writing));
+  await page.mouse.move(a0.x - gap, a0.y - 8);
+  await page.mouse.down();
+  for (let i = 1; i <= 30; i++) {
+    await page.mouse.move(a0.x - gap + ((a8.x + 2 * gap - a0.x) * i) / 30, a0.y - 8 + ((low.y + 18 - a0.y) * i) / 30);
+  }
+  const during = await page.evaluate(() => Boolean(document.querySelector(".react-flow__selection")));
+  await page.mouse.up();
+  await settle(page);
+  s = await state(page);
+  check("a box drawn after a drag is still being drawn at its last move", during);
+  check("and has selected no writing either", (await page.evaluate(() => getSelection().type)) !== "Range");
+  check("and selects what it touches, letting go of what was dragged", s.selected.length === 9 * 11 && s.selected.every((id) => id.startsWith("d6a")), `${s.selected.length} selected: ${s.selected.slice(0, 4).join(" ")}`);
+  await page.mouse.click(a0.x, 120);
+  await settle(page);
+  await page.keyboard.press("Control+z");
+  await settle(page);
+
   // The device's own menu.
   at = await pointOf(page, "d2");
   await page.mouse.click(at.x, at.y, { button: "right" });
@@ -283,6 +328,7 @@ const wheel = async (page, x, y, dy, times) => {
   await settle(page);
   s = await state(page);
   check("a double-click on a device goes in to it", s.far === null && Math.abs(s.view.zoom - 1) < 0.01 && s.elements > 0 && s.elements < 200, `${s.elements} elements at ${s.view.zoom}`);
+  check("and gone in, the flow no longer says the page is drawn far", !(await page.evaluate(() => document.querySelector(".react-flow").hasAttribute("data-far"))));
   check("with the device selected and no text left behind", s.selected.join() === "d4" && (await page.evaluate(() => { const st = window.__cvStore.getState(); return st.doc.pages.find((p) => p.id === st.doc.activePageId).nodes.length; })) === nodes.length);
   const el = await page.locator('.react-flow__node[data-id="d4"]').boundingBox();
   check("and its element in the middle of the window", el !== null && Math.abs(el.x + el.width / 2 - 750) < 420 && Math.abs(el.y + el.height / 2 - 475) < 320, JSON.stringify(el));

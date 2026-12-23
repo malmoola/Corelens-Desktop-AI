@@ -2316,8 +2316,13 @@ export function Canvas() {
         }
         // A press on a device of a page drawn from far out is the far
         // view's: a click that selects it or a drag that moves it. The pane
-        // never hears of it, or it would start a selection box.
+        // never hears of it, or it would start a selection box. Nor does
+        // the browser act on it: left to, it puts a caret in the nearest
+        // writing and the drag that follows selects every chip's text it
+        // passes, which the next press on the page then drags away as
+        // text where a box should have started.
         if (farHand.press?.(e)) {
+          e.preventDefault();
           e.stopPropagation();
           return;
         }

@@ -3477,14 +3477,24 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
 
 /* Space held: the pointer is a hand and a drag moves the whole diagram.
    The cursor has to say so, or holding space looks like nothing happened. */
+/* A press on the empty canvas starts a box or a pan, and on a page drawn
+   from far out a click or a drag of what is drawn there. It never starts a
+   selection of text: the pane has none, and a caret left by the press
+   is stretched by the drag over whatever writing lies about. */
+.cv-canvas .react-flow__pane { user-select: none; -webkit-user-select: none; }
 .cv-canvas.is-panning,
 .cv-canvas.is-panning .react-flow__pane { cursor: grab; }
 .cv-canvas.is-panning .react-flow__pane:active { cursor: grabbing; }
 /* While the page is being dragged about, the drawing is one layer the
    compositor slides: without this every step of a pan re-rasters all of it.
    Only for the drag — a layer kept through a zoom is scaled, not redrawn,
-   and the drawing would go soft. */
+   and the drawing would go soft. And not on a page drawn from far out,
+   where the drawing is one canvas painted again each frame and the
+   viewport holds nothing: a layer made of it there puts the canvas and
+   everything over it on layers of their own, and in WebKit painting on
+   the processor that was three seconds of a pan. */
 .react-flow__pane.dragging .react-flow__viewport { will-change: transform; }
+.react-flow[data-far] .react-flow__pane.dragging .react-flow__viewport { will-change: auto; }
 /* While the view is panned or zoomed by hand: a transparent sheet over
    everything the pane holds. The browser looks for what is under the
    pointer on every move and wheel event and after every frame that moved
@@ -4535,7 +4545,7 @@ td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--war
 /* The chips over folded fans and sites, in screen space, and the
    breadcrumb at the top-left of the pane. Chrome, not canvas: they are
    controls over the drawing, not part of it. */
-.cv-cluster-chips { position: absolute; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
+.cv-cluster-chips { position: absolute; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; user-select: none; -webkit-user-select: none; }
 /* The chips' own layer, moved by the pan; each chip stands at the zoom
    times its place on the page (ClusterChips writes both to the layer). */
 .cv-cluster-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; --cv-chip-zoom: 1; }
@@ -4549,6 +4559,8 @@ td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--war
   color: var(--text); background: var(--panel); border: 1px solid var(--edge);
   box-shadow: 0 2px 8px rgb(0 0 0 / 0.35); cursor: pointer;
 }
+/* Many chips: the shadow without its blur (ClusterChips says when). */
+.cv-cluster-layer[data-many] .cv-cluster-chip { box-shadow: 0 1px 0 rgb(0 0 0 / 0.5); }
 .cv-cluster-chip:hover, .cv-cluster-chip:focus-visible { border-color: var(--accent); outline: none; }
 .cv-cluster-dot { width: 0.53846154rem; height: 0.53846154rem; border-radius: 50%; background: var(--not-checked); }
 .cv-cluster-chip.is-healthy .cv-cluster-dot { background: var(--healthy); }
