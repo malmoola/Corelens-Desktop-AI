@@ -87,14 +87,12 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({ nodes, health, ground
     let frame = 0;
     let shown: Frame = { x: 0, y: 0, scale: 1 };
 
-    const devices = (f: Frame) => {
-      if (!pen) return;
+    const devices = (pen: CanvasRenderingContext2D, f: Frame) => {
       const { nodes, health, ground, moved } = now.current;
       const palette = canvasPalette(ground);
       const colours = statusColors(ground);
       const st = useStore.getState();
       pen.setTransform(ratio, 0, 0, ratio, 0, 0);
-      pen.clearRect(0, 0, WIDTH, HEIGHT);
       // One fill per colour.
       const groups = new Map<string, TopoNode[]>();
       const alarms: { n: TopoNode; status: HealthStatus }[] = [];
@@ -150,13 +148,24 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({ nodes, health, ground
       const view = { x: -tx / zoom, y: -ty / zoom, width: s.width / zoom, height: s.height / zoom };
       const f = overviewFrame(now.current.bounds, view);
       shown = f;
-      if (!layerFor || layerFor.of !== now.current || layerFor.frame.x !== f.x || layerFor.frame.y !== f.y || layerFor.frame.scale !== f.scale) {
-        devices(f);
-        layerFor = { frame: f, of: now.current };
-      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, el.width, el.height);
-      ctx.drawImage(layer, 0, 0);
+      if (now.current.moved || !pen) {
+        // A drag changes the picture on every frame: drawn straight onto
+        // the overview, with nothing kept that the next frame would only
+        // throw away.
+        devices(ctx, f);
+        layerFor = null;
+      } else {
+        if (!layerFor || layerFor.of !== now.current || layerFor.frame.x !== f.x || layerFor.frame.y !== f.y || layerFor.frame.scale !== f.scale) {
+          pen.setTransform(1, 0, 0, 1, 0, 0);
+          pen.clearRect(0, 0, layer.width, layer.height);
+          devices(pen, f);
+          layerFor = { frame: f, of: now.current };
+        }
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(layer, 0, 0);
+      }
       // Everything but the window, under a wash.
       ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
       ctx.fillStyle = canvasPalette(now.current.ground).minimapMask;
