@@ -914,6 +914,11 @@ pub struct RunOptions {
     /// The run keeps its replies as a capture. A command whose parser has
     /// met no capture yet then says its reply is in this one.
     pub keeps_capture: bool,
+    /// Only the planned steps this keeps are sent: one question put to one
+    /// device (who is on its ports) and nothing else read. The fingerprint
+    /// and the capability probes are asked as on any run, since the plan's
+    /// gates read their answers. `None`: the whole plan.
+    pub only: Option<fn(&Step) -> bool>,
 }
 
 /// Dials `host:port` within `timeout` and says whether it answered.
@@ -978,6 +983,7 @@ impl Default for RunOptions {
             session_retries: 0,
             pace: crate::pace::Pace::default(),
             keeps_capture: false,
+            only: None,
         }
     }
 }
@@ -2059,6 +2065,9 @@ async fn collect_device_as<S: CollectorSession>(
         let mut p = plan(catalog, &facts);
         if options.light_only {
             p.steps.retain(|s| s.weight == Weight::Light);
+        }
+        if let Some(keep) = options.only {
+            p.steps.retain(keep);
         }
         if pass == 0 {
             sink.event(RunEvent::Planned(&p));
