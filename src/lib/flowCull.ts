@@ -18,8 +18,9 @@
  * React Flow keeps a link while the box round its two devices is in the
  * window, and has no other say for links. A link bent by hand through a
  * point far from both, or a curve bowed well outside them, can have its
- * line in the window while that box is not, and would not be drawn. A page
- * holding such a link is drawn whole (`someLinkLeavesItsEnds`).
+ * line in the window while that box is not, and would not be drawn. Those
+ * links are found here (`linksLeavingTheirEnds`), and the canvas draws each
+ * one itself while React Flow does not (`straysToDraw`, StrayLinks.tsx).
  */
 import { Position, type Node } from '@xyflow/react';
 
@@ -31,16 +32,10 @@ import type { LinkData } from '../types/domain';
  *  Never on paper, which is printed from the elements. */
 export const CULL_MIN_NODES = 500;
 
-/** How far a link's line may run outside the box round its two ends and
- *  the page still be drawn only where it is in sight. A link the page
- *  routes round a device passes that box by less than half of this. */
+/** How far a link's line may run outside the box round its two ends before
+ *  it is one the canvas looks after itself. A link the page routes round a
+ *  device passes that box by less than half of this. */
 export const ROUTE_MARGIN = 40;
-
-/** Whether the page is drawn only where it is in sight: a large one, not
- *  for paper, with no link running far from its two ends. */
-export function drawnInSight(page: { printing: boolean; objects: number; strays: boolean }): boolean {
-  return !page.printing && page.objects >= CULL_MIN_NODES && !page.strays;
-}
 
 interface Bounds {
   x: number;
@@ -67,19 +62,29 @@ interface PlacedNode {
   measured?: { width?: number; height?: number };
 }
 
+/** A link whose line runs far from its two devices, and the box its line
+ *  stays in, in the diagram's own coordinates. */
+export interface StrayLink {
+  id: string;
+  source: string;
+  target: string;
+  reach: { x1: number; y1: number; x2: number; y2: number };
+}
+
 /**
- * Whether any link on the page is drawn far from its two ends: `layout` is
- * the page's link layout, and each link's own bend and curve are read from
- * its data, as the link draws itself. A link with an end that is not drawn,
- * or one the page has not laid out, has no line to lose.
+ * The links on the page drawn far from their two ends: `layout` is the
+ * page's link layout, and each link's own bend and curve are read from its
+ * data, as the link draws itself. A link with an end that is not drawn, or
+ * one the page has not laid out, has no line to lose.
  */
-export function someLinkLeavesItsEnds(
+export function linksLeavingTheirEnds(
   nodes: readonly PlacedNode[],
   edges: readonly { id: string; source: string; target: string; data?: unknown }[],
   layout: ReadonlyMap<string, Pick<LinkLayout, 's' | 't' | 'points'>>,
   margin = ROUTE_MARGIN,
-): boolean {
-  if (edges.length === 0) return false;
+): StrayLink[] {
+  const strays: StrayLink[] = [];
+  if (edges.length === 0) return strays;
   const boxes = new Map<string, Bounds>();
   for (const n of nodes) {
     boxes.set(n.id, { x: n.position.x, y: n.position.y, width: n.measured?.width ?? n.width ?? 0, height: n.measured?.height ?? n.height ?? 0 });
@@ -90,9 +95,61 @@ export function someLinkLeavesItsEnds(
     const b = boxes.get(e.target);
     if (!lay || !a || !b) continue;
     const d = (e.data ?? {}) as Partial<Pick<LinkData, 'pathType' | 'waypoints' | 'curvature'>>;
-    if (leavesItsEnds(linkReach(d.pathType, lay, d.waypoints ?? [], d.curvature), a, b, margin)) return true;
+    const line = linkReach(d.pathType, lay, d.waypoints ?? [], d.curvature);
+    if (!leavesItsEnds(line, a, b, margin)) continue;
+    const reach = { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity };
+    for (const p of line) {
+      reach.x1 = Math.min(reach.x1, p.x);
+      reach.y1 = Math.min(reach.y1, p.y);
+      reach.x2 = Math.max(reach.x2, p.x);
+      reach.y2 = Math.max(reach.y2, p.y);
+    }
+    strays.push({ id: e.id, source: e.source, target: e.target, reach });
   }
-  return false;
+  return strays;
+}
+
+interface DrawnNode {
+  measured?: { width?: number; height?: number };
+  width?: number;
+  height?: number;
+  internals: { positionAbsolute: { x: number; y: number } };
+}
+
+/**
+ * Which of those links to draw for a view: the ones whose line may be in the
+ * window while the box round their two devices is not, which is the test
+ * React Flow keeps a link by, so that none is drawn twice. A link whose
+ * device React Flow does not hold (a page drawn far) is not drawn at all.
+ */
+export function straysToDraw(
+  strays: readonly StrayLink[],
+  held: { get(id: string): DrawnNode | undefined },
+  [tx, ty, zoom]: readonly [number, number, number],
+  width: number,
+  height: number,
+): string[] {
+  const ids: string[] = [];
+  if (!width || !height) return ids;
+  const x1 = -tx / zoom;
+  const y1 = -ty / zoom;
+  const x2 = x1 + width / zoom;
+  const y2 = y1 + height / zoom;
+  for (const { id, source, target, reach } of strays) {
+    if (reach.x2 < x1 || reach.x1 > x2 || reach.y2 < y1 || reach.y1 > y2) continue;
+    const a = held.get(source);
+    const b = held.get(target);
+    if (!a || !b) continue;
+    const p = a.internals.positionAbsolute;
+    const q = b.internals.positionAbsolute;
+    const left = Math.min(p.x, q.x);
+    const top = Math.min(p.y, q.y);
+    const right = Math.max(p.x + (a.measured?.width ?? a.width ?? 0), q.x + (b.measured?.width ?? b.width ?? 0), left + 1);
+    const bottom = Math.max(p.y + (a.measured?.height ?? a.height ?? 0), q.y + (b.measured?.height ?? b.height ?? 0), top + 1);
+    if (left < x2 && right > x1 && top < y2 && bottom > y1) continue;
+    ids.push(id);
+  }
+  return ids;
 }
 
 type Handles = NonNullable<Node['handles']>;

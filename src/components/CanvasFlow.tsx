@@ -42,10 +42,11 @@ import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, newRouteCache, nextLayoutPass, nextRoutes, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
-import { CULL_MIN_NODES, drawnInSight, sizeHints, someLinkLeavesItsEnds } from '../lib/flowCull';
+import { CULL_MIN_NODES, linksLeavingTheirEnds, sizeHints, type StrayLink } from '../lib/flowCull';
 import { FAR_VIEW_MIN, farAsked, nearestInWindow } from '../lib/farView';
 import { useFarView } from '../state/farView';
 import { FarView } from './FarView';
+import { StrayLinks } from './edges/StrayLinks';
 import { labelSpots, lineOf, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
@@ -104,6 +105,7 @@ const NO_LEVELS: ReturnType<typeof stackLevels> = { nodes: [], links: 0 };
 const NO_FILLS: Map<string, string> = new Map();
 const NO_NODES: TopoNode[] = [];
 const NO_EDGES: TopoEdge[] = [];
+const NO_STRAYS: readonly StrayLink[] = [];
 const NO_LAYOUT: Map<string, LinkLayout> = new Map();
 /** How long a pass over the page may look for routed links' ways round
  *  devices before it leaves the rest for the frames after it: a page being
@@ -738,19 +740,18 @@ export const CanvasFlow = memo(function CanvasFlow({
   // React Flow reads the whole of a new list into its own store, every
   // link's ends looked up again, whether or not any of them changed.
   const shownEdges = useSteady(edgesNow, sameItems);
-  // A large page is drawn only where it is in sight, unless one of its
-  // links runs far from its two devices: React Flow keeps a link by the box
-  // round those two alone, and such a link would not be drawn with its line
-  // in the window. Looked at when the page or its layout changes, and not
-  // on a frame of a drag, which moves a device that is in sight; the drop
-  // is looked at as any other change is.
-  const sightOnly = nodes.length >= CULL_MIN_NODES;
+  // A large page is drawn only where it is in sight, never for paper. Its
+  // links that run far from their two devices are looked after apart
+  // (StrayLinks): found when the page or its layout changes, and not on a
+  // frame of a drag, which moves a device that is in sight; the drop is
+  // looked at as any other change is.
+  const inSight = !printing && nodes.length >= CULL_MIN_NODES;
   const straysNow = useMemo(
-    () => (sightOnly && !printing && !dragging ? someLinkLeavesItsEnds(nodes, shownEdges, shownLayout) : null),
-    [sightOnly, printing, dragging, nodes, shownEdges, shownLayout],
+    () => (!inSight ? NO_STRAYS : dragging ? null : linksLeavingTheirEnds(nodes, shownEdges, shownLayout)),
+    [inSight, dragging, nodes, shownEdges, shownLayout],
   );
-  const strayed = useRef(false);
-  if (straysNow !== null) strayed.current = straysNow;
+  const strays = useRef<readonly StrayLink[]>(NO_STRAYS);
+  if (straysNow !== null) strays.current = straysNow;
 
   // What React Flow is handed: nothing of a page drawn far; while the
   // elements take it back, what has been handed over so far and the links
@@ -1073,9 +1074,9 @@ export const CanvasFlow = memo(function CanvasFlow({
          one. Loose mode stays: in strict mode a link's end is looked for
          only among target handles, and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
-      /* A large page keeps elements only for what the window shows, unless
-         a link on it runs far from its two devices (lib/flowCull.ts). */
-      onlyRenderVisibleElements={drawnInSight({ printing, objects: nodes.length, strays: strayed.current })}
+      /* A large page keeps elements only for what the window shows
+         (lib/flowCull.ts). */
+      onlyRenderVisibleElements={inSight}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}
@@ -1146,6 +1147,9 @@ export const CanvasFlow = memo(function CanvasFlow({
           onDragStart={onNodeDragStart}
           onDragStop={onNodeDragStop}
         />
+      )}
+      {strays.current.length > 0 && (
+        <StrayLinks strays={strays.current} onClick={onEdgeClick} onDoubleClick={onEdgeDoubleClick} onContextMenu={onEdgeContextMenu} />
       )}
       <LinkBands nodeStyle={nodeStyle} />
     </ReactFlow>

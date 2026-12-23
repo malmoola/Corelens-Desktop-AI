@@ -1,18 +1,46 @@
 import { describe, expect, it } from 'vitest';
-import { CULL_MIN_NODES, ROUTE_MARGIN, drawnInSight, leavesItsEnds, someLinkLeavesItsEnds, sideHandles, sizeHints } from './flowCull';
+import { CULL_MIN_NODES, ROUTE_MARGIN, leavesItsEnds, linksLeavingTheirEnds, sideHandles, sizeHints, straysToDraw } from './flowCull';
 import { canvasShapeOf, layoutLinks } from './linkLayout';
 import { readText } from './sourceText.fixture';
 
 describe('drawing only what is in sight', () => {
-  it('is for a large page, never for paper, and never while a link runs far from its two ends: the canvas asks React Flow for it by that rule and no other', () => {
+  it('is for a large page and never for paper, whatever links are on it', () => {
     expect(CULL_MIN_NODES).toBe(500);
-    expect(drawnInSight({ printing: false, objects: 500, strays: false })).toBe(true);
-    expect(drawnInSight({ printing: false, objects: 499, strays: false })).toBe(false);
-    expect(drawnInSight({ printing: true, objects: 5000, strays: false })).toBe(false);
-    expect(drawnInSight({ printing: false, objects: 5000, strays: true })).toBe(false);
     const src = readText(new URL('../components/CanvasFlow.tsx', import.meta.url));
-    expect(src).toContain('onlyRenderVisibleElements={drawnInSight({ printing, objects: nodes.length, strays: strayed.current })}');
+    expect(src).toContain('const inSight = !printing && nodes.length >= CULL_MIN_NODES;');
+    expect(src).toContain('onlyRenderVisibleElements={inSight}');
     expect(src.match(/onlyRenderVisibleElements/g)).toHaveLength(1);
+    expect(src).toContain('<StrayLinks strays={strays.current}');
+  });
+});
+
+describe('the links drawn while React Flow does not draw them', () => {
+  const node = (x: number, y: number) => ({ measured: { width: 76, height: 76 }, internals: { positionAbsolute: { x, y } } });
+  const held = new Map([['a', node(0, 0)], ['b', node(600, 0)]]);
+  const stray = { id: 'e', source: 'a', target: 'b', reach: { x1: 38, y1: -2000, x2: 638, y2: 38 } };
+  const at = (x: number, y: number, zoom = 1, lookup = held) => straysToDraw([stray], lookup, [-x * zoom, -y * zoom, zoom], 400, 300);
+
+  it('are those with the line in the window and the box round the two devices out of it', () => {
+    expect(at(100, -1500)).toEqual(['e']);
+    expect(at(100, -1500, 0.5)).toEqual(['e']);
+  });
+
+  it('are never one React Flow draws, nor one out of the window altogether', () => {
+    expect(at(100, -100)).toEqual([]);
+    expect(at(100, -3000)).toEqual([]);
+    expect(at(1200, -1500)).toEqual([]);
+  });
+
+  it('meet React Flow\'s own rule exactly at the edge of the box', () => {
+    // The window's lower edge on the devices' upper edge: no overlap, so
+    // React Flow has let the link go.
+    expect(at(100, -300)).toEqual(['e']);
+    expect(at(100, -299.5)).toEqual([]);
+  });
+
+  it('are none while the pane has no size or a device is not held', () => {
+    expect(straysToDraw([stray], held, [0, 0, 1], 0, 0)).toEqual([]);
+    expect(at(100, -1500, 1, new Map())).toEqual([]);
   });
 });
 
@@ -25,7 +53,7 @@ describe('a link that runs far from its two ends', () => {
   const pair = [glyph('a', 0, 0), glyph('b', 600, 0)];
   const strays = (data: Record<string, unknown>, nodes = pair) => {
     const edges = [{ id: 'e', source: 'a', target: 'b', data }];
-    return someLinkLeavesItsEnds(nodes, edges, layoutLinks(nodes, edges, { shapeOf: canvasShapeOf('glyph') }));
+    return linksLeavingTheirEnds(nodes, edges, layoutLinks(nodes, edges, { shapeOf: canvasShapeOf('glyph') })).length > 0;
   };
 
   it('is one whose line leaves the box round them by more than the margin', () => {
@@ -70,8 +98,8 @@ describe('a link that runs far from its two ends', () => {
 
   it('a link whose device is not drawn, or that the page has not laid out, is not one', () => {
     const edges = [{ id: 'e', source: 'a', target: 'gone', data: { pathType: 'straight', waypoints: [{ x: 300, y: -250 }] } }];
-    expect(someLinkLeavesItsEnds(pair, edges, new Map())).toBe(false);
-    expect(someLinkLeavesItsEnds(pair, [{ ...edges[0]!, target: 'b' }], new Map())).toBe(false);
+    expect(linksLeavingTheirEnds(pair, edges, new Map())).toEqual([]);
+    expect(linksLeavingTheirEnds(pair, [{ ...edges[0]!, target: 'b' }], new Map())).toEqual([]);
   });
 });
 

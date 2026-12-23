@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { knownDevices, looksLikeIp, macDigits, preferredDrawing, resolveDevice } from './deviceNames';
+import { readText } from './sourceText.fixture';
 import type { ProjectDocument } from '../state/store';
 
 /** The cases the assistant's tools read as well: one rule, two readers. */
-const shared = JSON.parse(readFileSync(resolve(__dirname, '../../src-tauri/fixtures/device-names.json'), 'utf8')) as {
+const shared = JSON.parse(readText(resolve(__dirname, '../../src-tauri/fixtures/device-names.json'))) as {
   document: ProjectDocument;
   devices: number;
   cases: { name: string; expect: string }[];

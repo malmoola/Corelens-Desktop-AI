@@ -11,7 +11,9 @@
 // without a filter; zooming back out brings the far view back; Find points at a
 // device far out; the overview is one canvas and a drag on it moves the
 // view; fitting works with no elements to fit; and for the print job every
-// device of the page is an element. The overview can be switched off, and
+// device of the page is an element. A cable bent far from its two devices is
+// drawn where its line crosses the window, on a page still drawn only where
+// it is in sight. The overview can be switched off, and
 // the page is then drawn as devices and links however far out. A page of
 // three hundred devices is drawn as it always was, at every zoom.
 // Invented names only.
@@ -388,6 +390,44 @@ const wheel = async (page, x, y, dy, times) => {
   await settle(page);
   s = await state(page);
   check("and the far view is back after it", s.far !== null && s.far.live && s.elements === 0);
+  await page.close();
+}
+
+// ------------------------------------- a link that runs far from its ends
+{
+  const { nodes, edges } = estate(12, 9, 10);
+  // A cable bent by hand through a point far above its two devices, passing
+  // a device that stands by itself up there.
+  const core = nodes.find((n) => n.id === "core");
+  const bent = edges.find((e) => e.id === "cd6");
+  bent.data = { ...bent.data, pathType: "straight", waypoints: [{ x: core.position.x + 38, y: -6000 }] };
+  nodes.push(device("lone", "LONE-1", core.position.x + 300, -3000));
+  const page = await open(packageOf("far-bent", "Far bent", nodes, edges));
+  const at = await pointOf(page, "lone");
+  await page.mouse.dblclick(at.x, at.y);
+  await page.waitForSelector('.react-flow__node[data-id="lone"]');
+  await settle(page);
+  let s = await state(page);
+  const drawn = () => page.locator('.react-flow__edge[data-id="cd6"]').count();
+  check("a page with a cable bent far from its devices still draws only what is in sight", s.far === null && s.elements > 0 && s.elements < 200, `${s.elements} elements`);
+  check("and that cable is drawn where its line crosses the window, once", (await drawn()) === 1 && (await page.locator('.react-flow__edge[data-stray][data-id="cd6"]').count()) === 1, `${await drawn()} drawn, ${s.edgeElements} links in all`);
+  // The point of the line level with the device, which a click selects.
+  const on = await page.evaluate(() => {
+    const line = document.querySelector('.react-flow__edge[data-id="cd6"] path.react-flow__edge-path');
+    if (!line) return null;
+    const m = line.getScreenCTM();
+    let best = null;
+    for (let i = 0; i <= 2000; i++) {
+      const p = line.getPointAtLength((line.getTotalLength() * i) / 2000);
+      const y = p.y * m.d + m.f;
+      if (!best || Math.abs(y - 475) < Math.abs(best.y - 475)) best = { x: p.x * m.a + m.e, y };
+    }
+    return best;
+  });
+  if (on) await page.mouse.click(on.x, on.y);
+  await settle(page);
+  s = await state(page);
+  check("a click on it selects it", s.selectedLinks.join() === "cd6", `${JSON.stringify(on)} selected ${s.selectedLinks.join()}`);
   await page.close();
 }
 
