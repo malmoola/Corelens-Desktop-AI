@@ -1461,6 +1461,40 @@ or vendor** in the crawl panel does the same for a subnet or for every device a
 neighbour reports as, say, a FortiSwitch. The most specific match is tried first.
 Only the vault's reference is sent; the password never leaves the vault.
 
+**One device's neighbours, ticked and added.** Select a device and press
+**Neighbours** in the inspector's row of actions, or right-click it and
+choose **Connect**, then **Neighbours…**. The list is the device's LLDP and
+CDP neighbours as the newest finished collection run holds them, one row a
+cable: the device's own port, the neighbour's name, its port, its address
+and its platform, which of the two protocols reported it, and where the
+project has that neighbour already:
+
+- **On this page**, with the name it is drawn under where that differs from
+  the name it gave. *Already linked* means this cable is a link on the page
+  too, and there is nothing left to add.
+- **On the page …**: the project holds the device on another page.
+- **Not in the project.**
+
+Where the project has no finished run, or the newest one did not collect
+the device, the list says so. **Read now** asks the device itself, over the
+login saved for it or for the project: it is logged in to, recognised, and
+sent only its catalog's CDP and LLDP neighbour commands, which the line
+above the list names afterwards. No neighbour is contacted. A device with
+no address or no saved login says so, and **Read now** cannot be pressed.
+A reading taken this way is over SSH, directly; a device reached only over
+telnet or through another device is read by a collection instead.
+
+Tick the rows you want, or the box at the head of the column for all of
+them, and press **Add to diagram**. The devices are placed round the one
+you asked, clear of what is drawn, each with a link carrying the port at
+each end; two cables of one bundle are one link, as in a crawl. It is one
+undo step. A neighbour already on the page gets its link and is not drawn
+a second time; one the project holds on another page is drawn here as that
+device, with the name, type, address and login the project has for it.
+Nothing already drawn is renamed, moved or removed, and no check is added.
+While the app is view only the list can be read; **Read now** and **Add to
+diagram** are refused.
+
 **A diagram you drew, checked against its own devices.** Right-click an
 empty part of the canvas and choose **Fill in drawn links from the
 devices**. Every device drawn on the page that has an address and a login
