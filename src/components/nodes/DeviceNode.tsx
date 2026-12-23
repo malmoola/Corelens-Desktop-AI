@@ -24,6 +24,7 @@ import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 import { STAR_PATH } from '../../themes/blueprint-classic';
 import { STAR_SIZE } from '../../lib/starMark';
 import { useArtBitmap } from '../../lib/artBitmap';
+import { sameDeviceProps } from '../../lib/flowMemo';
 
 
 /** The star on a starred device: `STAR_SIZE` across at full size, and
@@ -637,4 +638,5 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   );
 }
 
-export const DeviceNode = memo(DeviceNodeInner);
+// Not for where it stands or whether it is held: see lib/flowMemo.ts.
+export const DeviceNode = memo(DeviceNodeInner, sameDeviceProps);

@@ -51,8 +51,11 @@ function scheduleNotify(): void {
   }, QUIET_MS);
 }
 
+// The same track is told from what it was worked out from where a chip
+// says (`from`): reading the tracks to compare them would work each out.
+const sameTrack = (a: ChipBox, b: ChipBox) => (a.from || b.from ? a.from === b.from : a.track === b.track);
 const same = (a: ChipBox | undefined, b: ChipBox) =>
-  !!a && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h && a.ux === b.ux && a.uy === b.uy && a.fixed === b.fixed && a.track === b.track;
+  !!a && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h && a.ux === b.ux && a.uy === b.uy && a.fixed === b.fixed && sameTrack(a, b);
 
 /** How far a chip is moved from where it would rest, and whether it found
  *  no free place on its link and is not drawn. */

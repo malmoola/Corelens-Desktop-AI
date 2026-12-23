@@ -14,6 +14,7 @@
  * drag overlay itself.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import {
   applyNodeChanges,
   ReactFlow,
@@ -598,6 +599,35 @@ export const CanvasFlow = memo(function CanvasFlow({
     ];
   }, [view.edges, names, drawn, lit, hiding, linkLevel, folds, foldOfMiddle]);
 
+  /** Draws the drag where it has got to: the page as looked at from the
+   *  objects in flight, and what moved, for the overlays that follow a
+   *  drag. In the frame it was asked for, so the device is under the hand
+   *  when that frame is painted. */
+  const dragFrame = useRef<number | null>(null);
+  const drawDrag = useCallback(() => {
+    dragFrame.current = null;
+    const next = dragNodesRef.current;
+    if (!next) return;
+    const page = activePage(useStore.getState().doc);
+    const at = lookedAt.current;
+    const shownNow = pageViewNodes(next, { layers: at.layers }, at.folded, at.printing);
+    const moved = new Map<string, TopoNode>();
+    for (const n of next) if (pageNodeById(page, n.id)?.position !== n.position) moved.set(n.id, n);
+    // A folded box goes where what it holds is carried (a section dragged
+    // round it, say), and its chip goes with it.
+    if (at.boxes.size > 0) {
+      for (const n of shownNow) {
+        if (!isCollapsed(n.id)) continue;
+        const was = at.boxes.get(n.id);
+        if (!was || was.x !== n.position.x || was.y !== n.position.y) moved.set(n.id, n);
+      }
+    }
+    flushSync(() => {
+      setDragShown(shownNow);
+      useDragOverlay.getState().publish(moved);
+    });
+  }, []);
+
   /** Sends a batch of node changes where it belongs: positions still
    *  in flight to the drag overlay, everything else — and a drag's last
    *  position — to the document. */
@@ -618,22 +648,15 @@ export const CanvasFlow = memo(function CanvasFlow({
           useStore.getState().onNodesChange(rest);
         }
         dragNodesRef.current = next;
-        const at = lookedAt.current;
-        const shownNow = pageViewNodes(next, { layers: at.layers }, at.folded, at.printing);
-        setDragShown(shownNow);
-        const moved = new Map<string, TopoNode>();
-        for (const n of next) if (pageNodeById(page, n.id)?.position !== n.position) moved.set(n.id, n);
-        // A folded box goes where what it holds is carried (a section dragged
-        // round it, say), and its chip goes with it.
-        if (at.boxes.size > 0) {
-          for (const n of shownNow) {
-            if (!isCollapsed(n.id)) continue;
-            const was = at.boxes.get(n.id);
-            if (!was || was.x !== n.position.x || was.y !== n.position.y) moved.set(n.id, n);
-          }
-        }
-        useDragOverlay.getState().publish(moved);
+        // Drawn once a frame, from wherever the drag has got to by then: the
+        // pointer can report several moves in the time one is drawn, and
+        // each drawn in turn left the device ever further behind the hand.
+        if (dragFrame.current === null) dragFrame.current = requestAnimationFrame(drawDrag);
         return;
+      }
+      if (dragFrame.current !== null) {
+        cancelAnimationFrame(dragFrame.current);
+        dragFrame.current = null;
       }
       if (dragNodesRef.current) {
         dragNodesRef.current = null;
@@ -642,8 +665,11 @@ export const CanvasFlow = memo(function CanvasFlow({
       }
       useStore.getState().onNodesChange(changes);
     },
-    [],
+    [drawDrag],
   );
+  useEffect(() => () => {
+    if (dragFrame.current !== null) cancelAnimationFrame(dragFrame.current);
+  }, []);
 
   /** A drag that ended without its last position arriving still lands where
    *  it was dropped. */

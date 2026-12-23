@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction, pointAtLength } from './pathMeasure';
+import { fractionWhereYReaches, measurePath, measuredPaths, nearestFraction, pointAtFraction, pointAtLength } from './pathMeasure';
 
 describe('measuring a link path', () => {
   const elbow = 'M0,0L0,100L200,100';
@@ -44,5 +44,23 @@ describe('measuring a link path', () => {
   it('has no answer for a path with no length', () => {
     expect(pointAtFraction('', 0.5)).toBeNull();
     expect(nearestFraction('M5,5', 0, 0)).toBeNull();
+  });
+});
+
+describe('the paths remembered', () => {
+  it('a path in use is still the one measured after thousands of others have come and gone', () => {
+    const kept = 'M 0 0 C 0 100 400 100 400 200';
+    const first = measurePath(kept);
+    // A device with many links under a drag: a new path for each on every frame.
+    for (let frame = 0; frame < 200; frame++) {
+      for (let link = 0; link < 70; link++) measurePath(`M ${frame} ${link} L ${frame + 100} ${link + 300}`);
+      // The link that did not move is read on every frame, as the dots do.
+      expect(measurePath(kept)).toBe(first);
+    }
+  });
+
+  it('and what is remembered stays bounded', () => {
+    for (let i = 0; i < 30_000; i++) measurePath(`M ${i} 0 L ${i} 9`);
+    expect(measuredPaths()).toBeLessThanOrEqual(12_000);
   });
 });
