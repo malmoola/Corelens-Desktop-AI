@@ -1082,7 +1082,7 @@ interface Store {
    *  step, what earlier draws left on the page is folded: stacked copies
    *  of one inferred switch and discovered links written more than once.
    *  Returns the devices it added and how much it folded. */
-  applyCrawlChanges: (accepted: Change[]) => { added: TopoNode[]; tidied: { devices: number; links: number } };
+  applyCrawlChanges: (accepted: Change[], undoLabel?: string) => { added: TopoNode[]; tidied: { devices: number; links: number } };
   /** `applyProbeTemplate` adds the check to each device with an
    *  address, as one undo step, and says how many it added and skipped. */
   saveProbeTemplate: (t: ProbeTemplate) => void;
@@ -4422,9 +4422,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return { added: probes.length, skipped };
   },
 
-  applyCrawlChanges(accepted) {
+  applyCrawlChanges(accepted, undoLabel = 'Apply a crawl') {
     if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
-    get().commit('Apply a crawl');
+    get().commit(undoLabel);
     const page = activePage(get().doc);
     const before = new Set(page.edges.map((e) => e.id));
     const applied = applyChanges(page, accepted);
