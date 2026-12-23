@@ -699,27 +699,28 @@ fn reading(d: &DeviceIn) -> Reading {
     } else {
         prompt_key(&d.prompt).map(|n| (n, false))
     };
-    // An inventory lists the chassis first and then everything in it and
-    // on it. The device's own account of itself (`show version`) and the
-    // inventory's first item say which box this is; the rest are parts.
-    // A fabric extender cabled to both switches of a pair is in the
-    // inventory of both, and a direct-attach cable gives one serial at
-    // both of its ends: read as the device's own, either made two switches
-    // one.
-    let mut serials: BTreeSet<String> = BTreeSet::new();
-    let mut parts: BTreeSet<String> = BTreeSet::new();
-    let mut chassis_listed = false;
-    for r in dev {
-        let listed: Vec<String> = r
-            .list("serial")
+    // An inventory lists the chassis and everything in it and on it. The
+    // device's own account of itself (`show version`) and the inventory's
+    // chassis say which box this is; the rest are parts. A fabric extender
+    // cabled to both switches of a pair is in the inventory of both, and a
+    // direct-attach cable gives one serial at both of its ends: read as
+    // the device's own, either made two switches one.
+    let serials_of = |r: &Row| -> Vec<String> {
+        r.list("serial")
             .iter()
             .map(|s| s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase())
             .filter(|s| s.len() >= 4)
-            .collect();
+            .collect()
+    };
+    let chassis = chassis_row(dev, |r| !serials_of(r).is_empty());
+    let mut serials: BTreeSet<String> = BTreeSet::new();
+    let mut parts: BTreeSet<String> = BTreeSet::new();
+    for (i, r) in dev.iter().enumerate() {
+        let listed = serials_of(r);
         if listed.is_empty() {
             continue;
         }
-        if is_inventory_command(&r.command) && std::mem::replace(&mut chassis_listed, true) {
+        if is_inventory_command(&r.command) && chassis != Some(i) {
             parts.extend(listed);
         } else {
             serials.extend(listed);
@@ -820,7 +821,7 @@ fn reading(d: &DeviceIn) -> Reading {
                 .map(str::to_ascii_lowercase)
         })
         .or_else(|| site_in_name(&name));
-    let family = first(dev, "model").and_then(model_family);
+    let family = own_model(dev).and_then(model_family);
     Reading {
         name,
         called,
@@ -842,6 +843,55 @@ fn reading(d: &DeviceIn) -> Reading {
 /// catalog step it is recorded under.
 fn is_inventory_command(command: &str) -> bool {
     command.to_ascii_lowercase().contains("inventory")
+}
+
+/// Which of a device's rows is its inventory's chassis, among the
+/// inventory rows that `counts`: the first whose item is named the chassis
+/// or the rack (`Chassis`, `chassis ASR-9006`, `Rack 0`), and the first
+/// listed where none is, or where the rows were kept without their items'
+/// names. An inventory usually begins with the chassis; a modular router
+/// may list its route processor first and its chassis last.
+///
+/// By the item's name alone, never its description: a power supply and a
+/// fan are described as the chassis's (`… Chassis Power Supply`), and a
+/// fabric extender's own chassis is named after the extender (`FEX 101
+/// CHASSIS`).
+fn chassis_row(dev: &[Row], counts: impl Fn(&Row) -> bool) -> Option<usize> {
+    let listed = || {
+        dev.iter()
+            .enumerate()
+            .filter(|(_, r)| is_inventory_command(&r.command) && counts(r))
+    };
+    let named_so = |r: &Row| {
+        r.extra
+            .get("inventory_item")
+            .and_then(|v| v.as_str())
+            .map(|item| {
+                item.trim_matches(['[', ']', '"', '\'', ' '])
+                    .to_ascii_lowercase()
+            })
+            .is_some_and(|item| item.starts_with("chassis") || item.starts_with("rack"))
+    };
+    listed()
+        .find(|(_, r)| named_so(r))
+        .or_else(|| listed().next())
+        .map(|(i, _)| i)
+}
+
+/// The device's model among its rows: the first row that gives one, and
+/// where that row is an inventory's, the chassis's rather than whatever
+/// item the inventory lists first.
+fn own_model(dev: &[Row]) -> Option<&str> {
+    let (_, first) = dev
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.get("model").is_some())?;
+    if !is_inventory_command(&first.command) {
+        return first.get("model");
+    }
+    chassis_row(dev, |r| r.get("model").is_some())
+        .and_then(|i| dev[i].get("model"))
+        .or_else(|| first.get("model"))
 }
 
 /// The operating system a collection says which kind of box it is by. A
@@ -1051,7 +1101,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             kind: NodeKind::Collected,
             os: d.os.clone(),
             role: d.role.clone(),
-            model: first(dev, "model").map(|m| {
+            model: own_model(dev).map(|m| {
                 m.trim_matches(['[', ']', '"', '\''])
                     .split(',')
                     .next()
@@ -1068,7 +1118,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             members: Vec::new(),
             pair: None,
             device_ids: vec![d.device_id.clone()],
-            platform: first(dev, "model").map(str::to_string),
+            platform: own_model(dev).map(str::to_string),
             capabilities: Vec::new(),
             routes: routes_of(d),
         };

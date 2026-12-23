@@ -729,3 +729,135 @@ fn one_box_dialled_twice_is_one_whatever_its_prompt_makes_of_its_name() {
         assert_eq!(collected(&g).len(), 2, "{first:?}: {:?}", g.nodes);
     }
 }
+
+/// An inventory row as a collection stores it: the item's name beside
+/// the row, the model and serial in it.
+fn inventory_item(item: &str, model: &str, serial: &str) -> Row {
+    let mut r = row("show_inventory", &[("model", model), ("serial", serial)]);
+    r.extra
+        .insert("inventory_item".into(), serde_json::json!(item));
+    r
+}
+
+/// A modular router lists its route processor first and its chassis last
+/// (classic IOS XR on an ASR 9000 does), and its `show version` gives no
+/// serial. The device is its chassis: a route processor is a card that is
+/// replaced, and a run before the swap and one after are one router.
+#[test]
+fn a_device_s_serial_is_its_chassis_wherever_its_inventory_lists_it() {
+    // The vendored capture of an ASR 9006, read through the catalog's steps.
+    let catalog: Catalog =
+        corelens_catalog::load::load_file(&repo().join("resources/catalog/cisco_iosxr.yaml"))
+            .unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+            repo().join("resources/templates/ntc"),
+        ))),
+        ..Default::default()
+    };
+    let capture = std::fs::read_to_string(repo().join(
+        "resources/templates/tests/cisco_xr/admin_show_inventory/cisco_xr_admin_show_inventory.raw",
+    ))
+    .unwrap();
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (cmd, reply) in [
+        ("show inventory", capture),
+        ("show running-config hostname", "hostname pe-1\n".to_string()),
+    ] {
+        let command = catalog
+            .commands
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .unwrap_or_else(|| panic!("no IOS XR catalog step sends `{cmd}`"));
+        let step = corelens_collect::reply::step_of(command);
+        let read = corelens_collect::reply::rows_from_reply(&step, &reply, &catalog, &options);
+        assert_eq!(read.outcome.status, "ok", "{cmd}: {:?}", read.outcome.error);
+        for n in read.rows {
+            tables.entry(n.table.clone()).or_default().push(Row {
+                command: command.id.clone(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            });
+        }
+    }
+    let router = DeviceIn {
+        device_id: "pe-1".into(),
+        host: CORE_A.into(),
+        os: Some("cisco_iosxr".into()),
+        role: Some("router".into()),
+        prompt: "RP/0/RSP0/CPU0:pe-1#".into(),
+        version_text: String::new(),
+        tables,
+    };
+    let listed: Vec<&str> = router
+        .rows("device")
+        .iter()
+        .filter_map(|r| r.get("serial"))
+        .collect();
+    assert_eq!(
+        (listed.first(), listed.last()),
+        (Some(&"M9YXCZV9QF"), Some(&"JCY98XR393D")),
+        "the capture lists the route processor first and the chassis last"
+    );
+    let g = build(&[router]);
+    let n = node(&g, "pe-1");
+    assert_eq!(n.serials.iter().collect::<Vec<_>>(), vec!["JCY98XR393D"]);
+    assert_eq!(n.model.as_deref(), Some("ASR-9006"));
+    let view = crawl_view::view(&g);
+    assert_eq!(view.devices[0].serial.as_deref(), Some("JCY98XR393D"));
+    assert_eq!(view.devices[0].platform.as_deref(), Some("ASR-9006"));
+}
+
+/// Which row is the chassis is said by the item's name and by nothing
+/// else. A power supply and a fan are described as the chassis's (`…
+/// Chassis Power Supply`) and are parts; a rack is the chassis of a router
+/// that names it so; and an inventory that names no chassis is known by
+/// its first item, as before.
+#[test]
+fn the_chassis_is_the_item_named_so_never_one_described_as_the_chassis_s() {
+    let with = |items: Vec<Row>| {
+        build(&[device(
+            "edge-1",
+            CORE_A,
+            "cisco_nxos",
+            vec![(
+                "device",
+                std::iter::once(row("show_hostname", &[("hostname", "edge-1")]))
+                    .chain(items)
+                    .collect(),
+            )],
+        )])
+    };
+    let serials = |g: &Graph| -> Vec<String> { node(g, "edge-1").serials.iter().cloned().collect() };
+
+    // The power supply listed first, described as the chassis's.
+    let g = with(vec![
+        inventory_item("\"Power Supply 1\"", "NXA-PAC-500W-PE", "FAKEPSU0001"),
+        inventory_item("\"Chassis\"", "N9K-C93180YC-FX", "FAKECHAS001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKECHAS001"]);
+    assert_eq!(node(&g, "edge-1").model.as_deref(), Some("N9K-C93180YC-FX"));
+
+    // A rack is the chassis of a router that calls it one.
+    let g = with(vec![
+        inventory_item("0/RP0", "NCS-55A1-24H", "FAKERP00001"),
+        inventory_item("Rack 0", "NCS-55A1-24H", "FAKERACK001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKERACK001"]);
+
+    // No item is named the chassis: the first one listed, as before.
+    let g = with(vec![
+        inventory_item("module 0/RSP0/CPU0", "A9K-RSP440-TR", "FAKERSP0001"),
+        inventory_item("module 0/1/CPU0", "A9K-MOD160-TR", "FAKEMOD0001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKERSP0001"]);
+
+    // An extender's own chassis, listed by the switch it hangs off, is
+    // not the switch's, wherever it is listed.
+    let g = with(vec![
+        inventory_item("FEX 101 CHASSIS", "N2K-C2248TP-E-1GE", "FAKEFEX0101"),
+        inventory_item("Chassis", "N9K-C93180YC-FX", "FAKECHAS001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKECHAS001"]);
+}

@@ -2336,7 +2336,9 @@ pub fn tag_context(kind: &str, name: &str, n: &mut Normalised) {
 pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Normalised> {
     let mut out = Vec::new();
     // An inventory names each item it lists (`Chassis`, `Switch 1`, `module
-    // 0/RSP0/CPU0`), never the device itself.
+    // 0/RSP0/CPU0`), never the device itself. The name is kept as the
+    // item's: it says which row is the chassis, which is not always the
+    // first.
     let inventory = step
         .cmd
         .split_whitespace()
@@ -2345,7 +2347,9 @@ pub fn rows_for_step(step: &corelens_catalog::Step, rows: &[Value]) -> Vec<Norma
         .any(|w| w == ["show", "inventory"]);
     for mut n in normalise_all(&step.feeds, rows) {
         if inventory && n.table == "device" {
-            n.columns.remove("hostname");
+            if let Some(item) = n.columns.remove("hostname") {
+                n.extra.insert("inventory_item".into(), Value::String(item));
+            }
         }
         if let Some((kind, name)) = &step.context {
             tag_context(kind, name, &mut n);
@@ -4909,6 +4913,16 @@ mod tests {
             assert!(!got.is_empty(), "{cmd}");
             assert!(
                 got.iter().all(|n| !n.columns.contains_key("hostname")),
+                "{cmd}: {got:#?}"
+            );
+            // It is kept as what it is, the item's name: it says which of
+            // the rows is the chassis.
+            assert!(
+                got.iter().all(|n| n
+                    .extra
+                    .get("inventory_item")
+                    .and_then(|v| v.as_str())
+                    == Some("module 0/RSP0/CPU0")),
                 "{cmd}: {got:#?}"
             );
         }
