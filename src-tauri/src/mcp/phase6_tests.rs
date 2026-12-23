@@ -928,28 +928,57 @@ async fn read_only_keeps_the_reads_and_refuses_a_draft_and_a_model() {
     assert_eq!(row, ("error".to_string(), 0), "nothing was sent");
 }
 
-/// An assistant drafts an assertion only inside an investigation the
-/// engineer approved for the open project; the chat as well as the
-/// bridge.
+/// An assistant over the bridge drafts an assertion only inside an
+/// investigation the engineer approved for the open project. The in-app
+/// chat needs none: a draft is an offer only the engineer can add, and it
+/// touches no device.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_draft_needs_an_investigation_approved_for_the_open_project() {
+async fn a_draft_over_the_bridge_needs_an_approved_investigation_and_the_chat_s_needs_none() {
     let w = world();
     let state = &w.t.state;
-    for source in [bridge_source(), chat_source()] {
-        for id in [Value::Null, json!("i-nothere"), json!("i-approved-p2")] {
-            let (out, _) = call_on(state, source.clone(), 9, "intents", json!({ "op": "draft", "investigation_id": id, "assertion": { "kind": "no_half_duplex" } })).await;
-            assert!(
-                out.is_error
-                    && out
-                        .text
-                        .contains("only inside an investigation the engineer approved"),
-                "{id}: {}",
-                out.text
-            );
-        }
-        let (out, _) = call_on(state, source, 9, "intents", json!({ "op": "draft", "investigation_id": investigations::TEST_ID, "assertion": { "kind": "no_half_duplex" } })).await;
-        assert!(!out.is_error, "{}", out.text);
+    let joined = || {
+        let conn = state.db.lock().unwrap();
+        let pkg = db::load_project(&conn, "p1").unwrap().unwrap();
+        pkg.document["assertions"]["assertions"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    let before = joined();
+    let draft = |id: Value| json!({ "op": "draft", "investigation_id": id, "assertion": { "kind": "no_half_duplex" } });
+    for id in [Value::Null, json!("i-nothere"), json!("i-approved-p2")] {
+        let (out, _) = call_on(state, bridge_source(), 9, "intents", draft(id.clone())).await;
+        assert!(
+            out.is_error
+                && out
+                    .text
+                    .contains("only inside an investigation the engineer approved"),
+            "{id}: {}",
+            out.text
+        );
     }
+    let (out, _) = call_on(
+        state,
+        bridge_source(),
+        9,
+        "intents",
+        draft(json!(investigations::TEST_ID)),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+
+    // The chat: with none, with one that is not the project's, with one.
+    for id in [
+        Value::Null,
+        json!("i-nothere"),
+        json!(investigations::TEST_ID),
+    ] {
+        let (out, _) = call_on(state, chat_source(), 9, "intents", draft(id.clone())).await;
+        assert!(!out.is_error, "{id}: {}", out.text);
+    }
+    // A draft is an offer: none of them joined the project.
+    assert_eq!(joined(), before);
+    assert_eq!(crate::intent::drafts_of(state, "p1").len(), 4);
 }
 
 // ----------------------------------------------------- the largest answer

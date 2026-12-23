@@ -656,6 +656,17 @@ for (const region of ["ai-chat-settings", "ai-providers", "ai-documents", "ai-mc
 }
 check("and no project's record", (await page.locator('[data-region="ai-changes"]').count()) === 0 && (await page.locator('[data-region="ai-project"]').count()) === 0);
 check("the chat is off by default and says nothing is sent", !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()) && /makes no request to any AI provider/.test(await ai.locator('[data-hint="ai-chat-off-note"]').innerText()));
+{
+  const rule = ai.locator('[data-region="ai-chat-settings"] [data-region="ai-chat-rule"]');
+  const said = (await rule.count()) ? await rule.innerText() : "";
+  check("Settings says in plain words what Ask AI does without asking and what waits for you",
+    /What Ask AI does without asking, and what waits for you/.test(said)
+      && /Without asking: it reads the project and what was collected, runs read-only commands and diagnoses on your devices/.test(await rule.locator('[data-rule="reads"]').innerText())
+      && /Only with your approval: anything that changes a device or a controller\. Before a single line is sent you are shown the exact lines, and nothing goes until you approve them\./.test(await rule.locator('[data-rule="changes"]').innerText())
+      && /Never sent by Ask AI: .*\(reload, clear, copy, write, delete, erase, debug\)/.test(await rule.locator('[data-rule="never"]').innerText())
+      && /An assistant connected through the AI bridge is still asked for an investigation you approve/.test(await rule.locator('[data-rule="kept"]').innerText()),
+    said);
+}
 check("Test connection waits for the chat to be on", await ai.locator('[data-action="ai-test-connection"]').isDisabled());
 await ai.locator('[data-action="ai-key-import-anthropic"]').click();
 await settle(page);

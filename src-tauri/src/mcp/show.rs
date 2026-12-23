@@ -261,6 +261,37 @@ pub fn shown(line: &str) -> String {
         .collect()
 }
 
+/// What a call that only asks for paging off or a wider terminal is told.
+/// Nothing is sent for it: each command runs in a session of its own, and
+/// Corelens turns paging off in every session it opens.
+pub const PAGING_NOT_NEEDED: &str = "Not sent, and not needed: Corelens turns paging off itself in every session it opens, and each command runs in a session of its own, so a terminal setting would be gone before the next command. Run the show command itself.";
+
+/// Whether `command` is one of the session settings a person types before
+/// a long read and nothing else: `terminal length <n>`, `terminal width
+/// <n>`, `terminal pager <n>` (their words shortened the way a device
+/// completes them) and `no page`. Any other `terminal` command (`monitor`,
+/// `history`, `exec prompt` …) is not one, nor is one of these with
+/// anything after its number. Such a call is answered with
+/// [`PAGING_NOT_NEEDED`] and never sent, so this widens no list of reads.
+pub fn sets_paging(command: &str) -> bool {
+    if not_text(command).is_some() {
+        return false;
+    }
+    let lower = command.trim().to_ascii_lowercase();
+    let words: Vec<&str> = lower.split(' ').filter(|w| !w.is_empty()).collect();
+    let is = |w: &str, word: &str, least: usize| w.len() >= least && word.starts_with(w);
+    let number = |w: &str| !w.is_empty() && w.len() <= 5 && w.bytes().all(|b| b.is_ascii_digit());
+    match words.as_slice() {
+        ["no", "page"] => true,
+        [t, what, n] => {
+            is(t, "terminal", 4)
+                && (is(what, "length", 3) || is(what, "width", 3) || is(what, "pager", 3))
+                && number(n)
+        }
+        _ => false,
+    }
+}
+
 /// Whether the command may be sent at all, before anything is dialled.
 pub fn precheck(command: &str) -> Result<(), String> {
     // Before any list: the lists judge the text, and the device runs what
@@ -568,6 +599,52 @@ mod tests {
     use super::*;
     use crate::mcp::fake_device::{FakeDevice, PASSWORD};
     use corelens_discover::ssh::Secret;
+
+    /// Only the paging settings are answered without being sent, and each
+    /// of them is still refused by the list of reads: answering one sends
+    /// nothing, so no list is widened by it.
+    #[test]
+    fn only_the_paging_settings_are_answered_without_being_sent() {
+        for paging in [
+            "terminal length 0",
+            "Terminal Length 0",
+            "  term len 0  ",
+            "terminal width 511",
+            "term wid 200",
+            "terminal pager 0",
+            "no page",
+        ] {
+            assert!(sets_paging(paging), "{paging}");
+            assert!(precheck(paging).is_err(), "{paging} is no read");
+        }
+        for other in [
+            "terminal monitor",
+            "terminal no monitor",
+            "terminal history size 0",
+            "terminal exec prompt timestamp",
+            "terminal length",
+            "terminal length 0 0",
+            "terminal length 0 ; reload",
+            "terminal length 0\nreload",
+            "terminal length 0\rreload",
+            "terminal length 0 | redirect flash:fixture.txt",
+            "terminal length zero",
+            "terminal length 999999",
+            "terminal length -1",
+            "ter len 0",
+            "terminal l 0",
+            "do terminal length 0",
+            "no page now",
+            "page",
+            "no paging",
+            "set cli screen-length 0",
+            "reload",
+            "show version",
+            "",
+        ] {
+            assert!(!sets_paging(other), "{other:?}");
+        }
+    }
 
     fn logins() -> Vec<Credentials> {
         vec![Credentials {

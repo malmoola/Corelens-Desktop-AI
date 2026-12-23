@@ -37,14 +37,19 @@ symptom in the engineer's words when they gave one). Do not ask the engineer to 
 Ask a question about the symptom only when nothing tells which devices are meant. Then explain from its report: cite the evidence for every conclusion, rank causes as \
 it does unless you can show why not, and use run_show_command to confirm a hypothesis it leaves open. Where the \
 evidence does not settle it, say there is not enough data and what would settle it.\n\
-- Investigate in one approval and then work on your own. Before contacting any device, call propose_investigation \
-once for the whole question: every device the diagnosis may need (the scope's devices and those on the path between \
-them) and a budget that covers the work (about 20 commands a device for a full diagnosis). Inside the engineer's \
-live session it is approved at once, with no dialog. Then run run_diagnostic and run_show_command inside it as many \
-times as the question needs, without stopping to ask the engineer to run a command, look at something or say \
-continue. Ask the engineer only for what only they know (the symptom, which device they mean) or decide (a change). \
-When its devices or budget fall short, propose one larger investigation that covers the rest, not one more device \
-at a time.\n\
+- Reads need no approval. run_show_command and run_diagnostic run at once on any device of the project, as many \
+times as the question needs, without stopping to ask the engineer to allow a read, run a command, look at something \
+or say continue. Ask the engineer only for what only they know (the symptom, which device they mean) or decide (a \
+change). Paging is already off in every session Corelens opens: never send terminal length, terminal width or a pager \
+command.\n\
+- Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
+configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
+(propose_api_change). A command that changes a device's state without being configuration (reload, clear, copy, \
+write, delete, erase, debug) is never a read: run_show_command refuses it, and you do not look for another way to \
+send it. Say exactly what to type and why, and leave it to the engineer to run in the terminal.\n\
+- An investigation is a record, not a permission. When the work is an incident the engineer may want a report of, \
+call propose_investigation first (in this chat it opens at once and nobody is asked) and pass its investigation_id \
+to the commands that belong to it; otherwise leave it out.\n\
 - Corelens logs in to each device with its own saved login or the project's saved login. Where none gets in, it \
 reads the device through the manager that owns it (the FMC for an FTD, the FortiGate for its FortiAPs and \
 FortiSwitches) or over SNMP with the project's SNMP credential: get_device says how a device is reached, \
@@ -388,16 +393,77 @@ pub const MAX_TOKENS: u32 = super::window::DEFAULT_OUTPUT;
 /// How many earlier messages are sent with a turn.
 const HISTORY: i64 = 200;
 
-/// The tools, as the providers are told about them.
+/// The tools, as the providers are told about them: every tool an
+/// assistant over the bridge has, with the same arguments, and with what
+/// is said of investigations worded for the chat ([`for_the_chat`]).
 pub fn tool_defs() -> Vec<ToolDef> {
     corelens_mcp::tools::TOOLS
         .iter()
-        .map(|t| ToolDef {
-            name: t.name.into(),
-            description: t.description.into(),
-            schema: (t.schema)(),
+        .map(|t| {
+            for_the_chat(ToolDef {
+                name: t.name.into(),
+                description: t.description.into(),
+                schema: (t.schema)(),
+            })
         })
         .collect()
+}
+
+/// What the registry says of an investigation where a tool reaches a
+/// device, which holds over the bridge and not in the chat.
+const INSIDE_AN_INVESTIGATION: [(&str, &str, &str); 3] = [
+    (
+        "run_show_command",
+        "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices",
+        "Runs at once, with no approval. Logs in to a device of the open project",
+    ),
+    (
+        "run_diagnostic",
+        "Inside an approved investigation (investigation_id; see propose_investigation): scope devices, within its devices, each held to an equal share of what is left of its budget.",
+        "Runs at once, with no approval.",
+    ),
+    (
+        "intents",
+        "draft: inside an approved investigation, offer one",
+        "draft: offer one",
+    ),
+];
+
+/// A tool as the in-app chat is told about it. The chat reads a device
+/// without an approval, so an investigation is not a permission there: the
+/// id is optional, and proposing one opens a record of the work at once.
+/// Where the registry's own words change and a sentence replaced here is
+/// no longer in them, the description is left as it is; a test holds that
+/// none of them still tells the chat to wait for an approval to read.
+fn for_the_chat(mut def: ToolDef) -> ToolDef {
+    for (tool, theirs, ours) in INSIDE_AN_INVESTIGATION {
+        if def.name == tool {
+            def.description = def.description.replace(theirs, ours);
+        }
+    }
+    match def.name.as_str() {
+        "propose_investigation" => {
+            def.description = "Opens a record of a piece of troubleshooting: the complaint, the devices it concerns and how many commands to count under it. In this chat nobody is asked and nothing waits: it returns an investigation_id at once. It is optional, since run_show_command and run_diagnostic run without one. Open one when the work is an incident the engineer may want a report of, pass its id to the commands that belong to it, and write_report with kind incident is written from it.".into();
+        }
+        "close_investigation" => {
+            def.description = "Ends an investigation's record: nothing more is counted under it. Says what it used.".into();
+        }
+        _ => {}
+    }
+    if let Some(id) = def.schema.pointer_mut("/properties/investigation_id") {
+        if matches!(
+            def.name.as_str(),
+            "run_show_command" | "run_diagnostic" | "intents"
+        ) {
+            id["description"] = json!("Optional: the investigation this is counted under, as propose_investigation returned it. Leave it out when none is open.");
+        }
+    }
+    if let Some(required) = def.schema.get_mut("required").and_then(Value::as_array_mut) {
+        if def.name != "close_investigation" {
+            required.retain(|r| r != "investigation_id");
+        }
+    }
+    def
 }
 
 /// Whether a tool asks for a change to a device or a controller: a tool
@@ -931,8 +997,11 @@ const LAPSED_HINT: &str = "\n[Corelens: the engineer may not have seen the dialo
 
 /// Whether a tool waits for the engineer to decide in a dialog. A
 /// discovery the chat starts does not: it runs at once with a saved login.
+/// Nor does the chat's investigation, which is a record of its reads and
+/// opens at once.
 fn asks_the_engineer(name: &str) -> bool {
-    (name.starts_with("propose_") && name != "propose_discovery") || name == "meraki_live_tool"
+    (name.starts_with("propose_") && !matches!(name, "propose_discovery" | "propose_investigation"))
+        || name == "meraki_live_tool"
 }
 
 /// Brings the window to the engineer's notice (the taskbar button, the
@@ -1996,9 +2065,19 @@ mod tests {
             asks_the_engineer("propose_config_change") && asks_the_engineer("meraki_live_tool")
         );
         assert!(!asks_the_engineer("run_show_command") && !asks_the_engineer("get_change_status"));
-        // Nothing the chat does to the diagram or to start a discovery
-        // waits for a dialog.
-        for at_once in ["propose_discovery", "edit_diagram", "draw_discovery"] {
+        // Nothing the chat does to the diagram, to start a discovery or
+        // to keep its reads under an investigation waits for a dialog;
+        // every change to a device does.
+        for waits in ["propose_save_config", "propose_api_change"] {
+            assert!(asks_the_engineer(waits), "{waits}");
+        }
+        for at_once in [
+            "propose_discovery",
+            "propose_investigation",
+            "edit_diagram",
+            "draw_discovery",
+            "run_diagnostic",
+        ] {
             assert!(!asks_the_engineer(at_once), "{at_once}");
         }
     }
@@ -2099,27 +2178,131 @@ mod tests {
         );
     }
 
-    /// A diagnosis is one approval and then the model's own work: it asks
-    /// for every device and command it needs at once, uses the saved
-    /// logins, and does not hand steps back to the engineer.
+    /// The chat reads without an approval and does the work on its own: it
+    /// is told that a read runs at once, that only a change to a device
+    /// waits for the engineer with the exact lines shown, that a command
+    /// which changes state without being configuration is never sent as a
+    /// read, and that an investigation is a record and not a permission.
+    /// Nothing tells it to ask for an approval before reading.
     #[test]
-    fn the_prompt_says_to_investigate_in_one_approval_without_asking_again() {
+    fn the_prompt_says_reads_run_at_once_and_only_a_change_waits_for_approval() {
         for must in [
-            "propose_investigation",
-            "once for the whole question",
-            "every device the diagnosis may need",
-            "live session",
+            "Reads need no approval",
+            "run_show_command and run_diagnostic run at once on any device of the project",
             "without stopping to ask the engineer",
-            "one larger investigation",
+            "never send terminal length, terminal width or a pager command",
+            "Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent",
+            "propose_config_change",
+            "propose_save_config",
+            "propose_api_change",
+            "(reload, clear, copy, write, delete, erase, debug) is never a read",
+            "you do not look for another way to send it",
+            "An investigation is a record, not a permission",
             "saved login",
             "Never ask the engineer to log in, paste output or give a login",
         ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
         }
+        for never in [
+            "Before contacting any device, call propose_investigation",
+            "Investigate in one approval",
+            "one larger investigation",
+        ] {
+            assert!(!SYSTEM_PROMPT.contains(never), "{never}");
+        }
         const _: () = assert!(
             DEFAULT_MAX_TOOL_CALLS >= 40,
             "a full diagnosis fits in one turn"
         );
+    }
+
+    /// The chat is told about the same tools as an assistant over the
+    /// bridge, with one difference: nothing says a read waits for an
+    /// approved investigation, and the investigation a read may name is
+    /// optional. The registry itself, which the bridge serves, still says
+    /// it is required there, and the tools that propose a change are told
+    /// to the chat word for word as the registry has them.
+    #[test]
+    fn the_chat_s_tools_say_a_read_needs_no_investigation_and_the_bridge_s_still_do() {
+        let defs = tool_defs();
+        for d in &defs {
+            for never in [
+                "Inside an approved investigation",
+                "inside an approved investigation",
+                "no device is contacted without one",
+                "Before any device is contacted",
+                "waits for the decision",
+            ] {
+                assert!(
+                    !d.description.contains(never) && !d.schema.to_string().contains(never),
+                    "{} still tells the chat: {never}",
+                    d.name
+                );
+            }
+        }
+        let def = |name: &str| defs.iter().find(|d| d.name == name).unwrap();
+        for name in ["run_show_command", "run_diagnostic", "intents"] {
+            let d = def(name);
+            assert!(
+                d.schema["properties"]["investigation_id"].is_object(),
+                "{name} may still name one"
+            );
+            let required = d.schema["required"].as_array().unwrap();
+            assert!(
+                !required.iter().any(|r| r == "investigation_id"),
+                "{name}: {required:?}"
+            );
+            assert!(
+                d.schema["properties"]["investigation_id"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Optional"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            def("run_show_command").schema["required"],
+            json!(["target", "command"])
+        );
+        assert!(def("run_show_command")
+            .description
+            .starts_with("Runs at once, with no approval."));
+        assert!(def("run_diagnostic")
+            .description
+            .contains("Runs at once, with no approval."));
+        assert!(def("propose_investigation")
+            .description
+            .contains("nobody is asked and nothing waits"));
+        assert_eq!(
+            def("close_investigation").schema["required"],
+            json!(["investigation_id"])
+        );
+        // The bridge's own words are untouched.
+        let theirs = |name: &str| corelens_mcp::tools::find(name).unwrap();
+        for name in ["run_show_command", "run_diagnostic"] {
+            let schema = (theirs(name).schema)();
+            assert!(
+                schema["properties"]["investigation_id"]["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Required: no device is contacted without one"),
+                "{name}"
+            );
+        }
+        assert!((theirs("run_show_command").schema)()["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "investigation_id"));
+        assert!(theirs("propose_investigation")
+            .description
+            .contains("this call waits for the decision"));
+        // What proposes a change is the registry's, unchanged.
+        for t in corelens_mcp::tools::TOOLS.iter().filter(|t| t.changes) {
+            let d = def(t.name);
+            assert_eq!(d.description, t.description, "{}", t.name);
+            assert_eq!(d.schema, (t.schema)(), "{}", t.name);
+        }
     }
 
     /// The job is worked through in one answer: no progress reports, no

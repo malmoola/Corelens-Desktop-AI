@@ -448,6 +448,15 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled && !aiOff} disabled={aiOff} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
       </label>
+      <div className="cv-ai-rule" data-region="ai-chat-rule">
+        <strong>{t('aiSettings.chatRuleTitle')}</strong>
+        <ul>
+          <li data-rule="reads">{t('aiSettings.chatRuleReads')}</li>
+          <li data-rule="changes">{t('aiSettings.chatRuleChanges')}</li>
+          <li data-rule="never">{t('aiSettings.chatRuleNever')}</li>
+          <li data-rule="kept">{t('aiSettings.chatRuleKept')}</li>
+        </ul>
+      </div>
       <ManagedNote policyKey="aiMode" />
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
         <input type="checkbox" data-field="ai-local-only" checked={heldLocal || (settings.localOnlyApp ?? !!settings.localOnly)} disabled={heldLocal || aiOff} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />

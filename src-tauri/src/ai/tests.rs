@@ -1867,19 +1867,10 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
     use crate::mcp::investigation_cost::{self, CostKnown};
     use crate::mcp::investigations::{self as inv, TEST_ID};
     let desk = desk().await;
-    // Inside a live session the proposal is approved at once, as the
-    // engineer set it up to be.
-    inv::start_live(
-        &desk.state,
-        &desk.hub.investigations,
-        "p1",
-        &["SW1".to_string()],
-        None,
-    )
-    .unwrap();
     let key = || zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".to_string());
 
-    // Turn one: proposes, then answers.
+    // Turn one: opens one (at once: the chat's reads need no approval),
+    // then answers.
     let fake = fake_provider(
         "text/event-stream",
         vec![
@@ -2036,8 +2027,9 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
         "each of its three answers in the turn, and its command"
     );
 
-    // A later turn that names the closed one: its call is refused, and the
-    // closed investigation is charged nothing more.
+    // A later turn that names the closed one: its command runs all the
+    // same (a read needs no investigation in the chat), and the closed
+    // investigation is charged nothing more.
     let fake = fake_provider(
         "text/event-stream",
         vec![
@@ -2054,6 +2046,7 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
     .await;
     p.base = fake.base.clone();
     told.lock().unwrap().clear();
+    desk.events.lock().unwrap().clear();
     desk.turn(&p, "look again", 15).await.unwrap();
     let after = investigation_cost::of(&desk.state.db.lock().unwrap(), TEST_ID).unwrap();
     assert_eq!(
@@ -2061,14 +2054,20 @@ async fn a_turn_s_answers_are_counted_against_every_investigation_it_used() {
         (2, 3000),
         "what the close reported is what it keeps"
     );
+    let events = desk.events.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(e, ChatEvent::ToolResult { name, is_error: false, .. } if name == "run_show_command")),
+        "the read itself was not held back: {events:?}"
+    );
     assert!(told_about(TEST_ID).is_empty(), "{:?}", told_about(TEST_ID));
 }
 
-/// A turn stopped while its proposal waits for the engineer: the proposal
-/// is withdrawn, so the dialog goes, and the answer that proposed it is
-/// counted against it all the same.
+/// The chat's proposal waits for nobody: it is open at once, with no
+/// dialog, kept and written down as opened by the assistant (never as
+/// approved by the engineer), and the answer that proposed it is counted
+/// against it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost() {
+async fn the_chat_s_investigation_opens_at_once_with_no_dialog_and_keeps_its_cost() {
     use crate::mcp::investigation_cost;
     use crate::mcp::investigations as inv;
     let desk = desk().await;
@@ -2083,40 +2082,75 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
                 100,
                 20,
             ),
-            anthropic_says("Proposed."),
+            anthropic_says("Opened."),
         ],
     )
     .await;
     let mut p = anthropic::Anthropic::new(key(), "claude-opus-5-5".into());
     p.base = fake.base.clone();
     let waits = &desk.hub.investigations;
-    let id = {
-        let turn = desk.turn(&p, "why is SW1 slow?", 15);
-        tokio::pin!(turn);
-        tokio::select! {
-            r = &mut turn => panic!("the turn ended while its proposal waited: {r:?}"),
-            id = async {
-                loop {
-                    if let Some(id) = waits.waiting_ids().first().cloned() {
-                        break id;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            } => id,
+    // A dialog that opened would be seen here: nothing is waited for at
+    // any moment of the turn.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&asked);
+    waits.report_to(move |c| {
+        if c.what == inv::What::Proposed {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        // Stop: the turn is dropped here.
-    };
-    assert!(!waits.is_waiting(&id), "the dialog goes");
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        desk.turn(&p, "why is SW1 slow?", 15),
+    )
+    .await
+    .expect("the turn did not wait for anybody")
+    .unwrap();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(waits.waiting_ids().is_empty(), "nobody is asked");
+    assert!(
+        !desk
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Waiting { for_you: true, .. })),
+        "and the panel does not say a dialog is waiting"
+    );
+
+    let bodies = fake.bodies.lock().unwrap().clone();
+    let id = regex::Regex::new(r"Opened: investigation (i[0-9a-f]{7})\b")
+        .unwrap()
+        .captures(&bodies[1])
+        .map(|c| c[1].to_string())
+        .unwrap_or_else(|| panic!("{}", bodies[1]));
     let conn = desk.state.db.lock().unwrap();
+    let kept = inv::get(&conn, &id).unwrap().unwrap();
     assert_eq!(
-        inv::get(&conn, &id).unwrap().unwrap().state,
-        inv::State::Withdrawn
+        kept.state,
+        inv::State::Opened,
+        "open, and never said to be approved"
+    );
+    assert!(kept.unasked && kept.decided_ms.is_none(), "{kept:?}");
+    assert_eq!(kept.note, inv::OPENED_BY_CHAT);
+    let kinds: Vec<String> =
+        crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+            .unwrap()
+            .into_iter()
+            .map(|(_, kind, _, _)| kind)
+            .filter(|k| k.starts_with("investigation."))
+            .collect();
+    assert!(
+        kinds.contains(&"investigation.opened".to_string())
+            && !kinds
+                .iter()
+                .any(|k| k.starts_with("investigation.approved")),
+        "the ledger says who opened it, and never that the engineer approved: {kinds:?}"
     );
     let cost = investigation_cost::of(&conn, &id).unwrap();
     assert_eq!(
         (cost.answers, cost.input_tokens, cost.output_tokens),
-        (1, 100, 20),
-        "the answer that proposed it"
+        (2, 110, 25),
+        "the answer that opened it and the one after, while it is open"
     );
 }
 
@@ -2312,6 +2346,92 @@ async fn an_answer_s_handles_and_sentences_are_checked_against_what_the_tools_re
         json["uncitedSentences"].is_array() && json["mismatched"][0]["missing"].is_array(),
         "{json}"
     );
+}
+
+/// A true answer built from what the conversation's tools returned gets no
+/// marks: a handle a query's result held is one a tool returned without
+/// get_evidence being asked, a live read is cited the short way, and a
+/// table's rows are held by the results they repeat. In the next turn of
+/// the same conversation what was read before still holds, and a value
+/// nothing returned is still marked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_true_answer_from_the_conversation_s_results_is_clean_and_a_made_up_value_is_marked() {
+    let desk = desk().await;
+    let handle = a_run_with_one_arp_entry(&desk);
+    // Finished, so it can be asked.
+    crate::collection_db::finish_run(&desk.state.db.lock().unwrap(), "col-1", "done").unwrap();
+    desk.dev.answer(
+        "show ip arp",
+        "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\nInternet  192.0.2.50              0   0200.0000.0050  ARPA   Vlan10\n",
+    );
+    let answer = format!(
+        "192.0.2.50 is on Vlan10 of SW1 [{handle}].\n\
+         The live table agrees: 0200.0000.0050 is on Vlan10 (SW1 \u{b7} show ip arp).\n\n\
+         | Address | MAC | Interface |\n|---|---|---|\n| 192.0.2.50 | 0200.0000.0050 | Vlan10 |"
+    );
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls(
+                "toolu_1",
+                "ask_network",
+                json!({ "query": "locate", "args": { "what": "192.0.2.50" } }),
+                10,
+                5,
+            ),
+            anthropic_calls(
+                "toolu_2",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show ip arp" }),
+                10,
+                5,
+            ),
+            anthropic_says(&answer),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
+    p.base = fake.base.clone();
+    desk.turn(&p, "Where is 192.0.2.50?", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    let results = results_shown(&events);
+    assert_eq!(
+        results
+            .iter()
+            .map(|(n, e, _)| (n.as_str(), *e))
+            .collect::<Vec<_>>(),
+        [("ask_network", false), ("run_show_command", false)],
+        "{results:?}"
+    );
+    assert!(
+        results[0].2.contains(&handle),
+        "the query's answer holds the row's handle: {}",
+        results[0].2
+    );
+    assert_eq!(
+        the_marks(&events),
+        (Vec::new(), Vec::new(), Vec::new()),
+        "nothing to mark"
+    );
+
+    // The next turn stands on what was read before, and on nothing else.
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![anthropic_says(
+            "As read before, 192.0.2.50 is on Vlan10 of SW1.\nIts gateway is 192.0.2.1 on Gi1/0/9.\nThe neighbour holds it too (arp \u{b7} dev-sw9).",
+        )],
+    )
+    .await;
+    p.base = fake.base.clone();
+    desk.events.lock().unwrap().clear();
+    desk.turn(&p, "And its gateway?", 15).await.unwrap();
+    let (invented, uncited, mismatched) = the_marks(&desk.events.lock().unwrap());
+    assert_eq!(uncited, ["Its gateway is 192.0.2.1 on Gi1/0/9."]);
+    assert_eq!(invented, ["(arp \u{b7} dev-sw9)"]);
+    assert!(mismatched.is_empty(), "{mismatched:?}");
 }
 
 /// A handle of another project's run, or one whose row has gone, is not
@@ -4911,11 +5031,12 @@ fn carry_ons(fake: &FakeProvider) -> (usize, Vec<String>) {
 }
 
 /// A diagnosis over three switches, asked once, done in one answer: the
-/// model says what it will do next and stops, calls with an investigation
-/// that is not one, asks for an investigation it already has, and has its
-/// answer cut at the length limit. Corelens hands the error back, has it
-/// carry on, does not ask the engineer a second time, and asks for the rest
-/// of the answer. Nobody types "continue".
+/// model opens an investigation to keep the work under, says what it will
+/// do next and stops, names a device that is not one, asks for an
+/// investigation it already has, and has its answer cut at the length
+/// limit. Corelens hands the error back, has it carry on, never asks the
+/// engineer to approve a read, and asks for the rest of the answer. Nobody
+/// types "continue".
 #[tokio::test(flavor = "multi_thread")]
 async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_continue() {
     let desk = desk().await;
@@ -4941,7 +5062,7 @@ async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_cont
             ),
             show("toolu_2", "SW1", "{INV}"),
             anthropic_says("SW1 answers. Next I will check SW2."),
-            show("toolu_3", "SW2", "i0000000"),
+            show("toolu_3", "SW9", "{INV}"),
             anthropic_calls(
                 "toolu_4",
                 "propose_investigation",
@@ -4957,7 +5078,8 @@ async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_cont
     )
     .await;
     let p = anthropic_on(&fake);
-    // The engineer approves every dialog that opens, and they are counted.
+    // Any dialog that opened would be approved here, and is counted: none
+    // may open, since the chat's reads need no approval.
     let done = std::sync::atomic::AtomicBool::new(false);
     let (ended, dialogs) = tokio::join!(
         async {
@@ -4997,23 +5119,25 @@ async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_cont
         "every scripted step was asked for, in one answer"
     );
     assert_eq!(carried, 2, "carried on after the promise and after the cut");
-    assert_eq!(
-        dialogs, 1,
-        "the engineer was asked once for the whole diagnosis"
-    );
+    assert_eq!(dialogs, 0, "the engineer was asked to approve nothing");
     assert!(
         bodies[3].contains("You described a next step"),
         "{}",
         bodies[3]
     );
     assert!(
-        bodies[4].contains("is not an investigation of the open project")
+        bodies[1].contains("Opened: investigation") && bodies[1].contains("Nobody was asked"),
+        "opened at once: {}",
+        bodies[1]
+    );
+    assert!(
+        bodies[4].contains("is not a device of the project open in Corelens")
             && bodies[4].contains("\"is_error\":true"),
         "the failed call went back to the model: {}",
         bodies[4]
     );
     assert!(
-        bodies[5].contains("Already approved: investigation"),
+        bodies[5].contains("Already open: investigation"),
         "{}",
         bodies[5]
     );
@@ -5055,7 +5179,7 @@ async fn a_diagnosis_over_three_devices_is_finished_in_one_answer_without_a_cont
     for must in [
         "## Question 1",
         "> Diagnose SW1, SW2 and SW3",
-        "- `run_show_command` on SW2: `show version` (failed: ",
+        "- `run_show_command` on SW9: `show version` (failed: ",
         "### Summary",
         "### SW1\n**Checked:** show version\n**Found:** it answers.",
         "### SW2",
@@ -5118,25 +5242,25 @@ async fn an_answer_that_leaves_out_a_failed_call_is_asked_once_for_the_list() {
             anthropic_calls(
                 "toolu_1",
                 "run_show_command",
-                json!({ "target": "SW1", "command": "show version" }),
+                json!({ "target": "SW9", "command": "show version" }),
                 10,
                 5,
             ),
-            anthropic_says("## Summary\nSW1 could not be read."),
+            anthropic_says("## Summary\nSW9 could not be read."),
             anthropic_says(
-                "## Could not check\n- SW1: no investigation was approved. Next: propose one.",
+                "## Could not check\n- SW9: it is not a device of the project. Next: add it.",
             ),
             anthropic_says("## Could not check\n- asked twice"),
         ],
     )
     .await;
     let p = anthropic_on(&fake);
-    desk.turn(&p, "Check SW1.", 15).await.unwrap();
+    desk.turn(&p, "Check SW9.", 15).await.unwrap();
     let (carried, bodies) = carry_ons(&fake);
     assert_eq!(bodies.len(), 3, "asked once, and the list ended it");
     assert_eq!(carried, 1);
     assert!(
-        bodies[2].contains("These calls failed") && bodies[2].contains("run_show_command on SW1"),
+        bodies[2].contains("These calls failed") && bodies[2].contains("run_show_command on SW9"),
         "{}",
         bodies[2]
     );
@@ -5148,9 +5272,55 @@ async fn an_answer_that_leaves_out_a_failed_call_is_asked_once_for_the_list() {
         0,
     );
     assert!(
-        md.contains("SW1 could not be read.\n\n### Could not check\n- SW1"),
+        md.contains("SW9 could not be read.\n\n### Could not check\n- SW9"),
         "{md}"
     );
+}
+
+/// A call that failed and was then made good (the same tool answering for
+/// the same device) is not something the answer could not check: a short
+/// answer without that list is left as it is, and nobody is asked for one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_call_made_good_on_the_same_device_is_not_asked_for_in_the_list() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            // Refused: a read cannot carry a second command.
+            anthropic_calls(
+                "toolu_1",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show version ; show clock" }),
+                10,
+                5,
+            ),
+            anthropic_calls(
+                "toolu_2",
+                "run_show_command",
+                json!({ "target": "SW1", "command": "show version" }),
+                10,
+                5,
+            ),
+            anthropic_says("SW1 answers."),
+            anthropic_says("## Could not check\n- asked for nothing"),
+        ],
+    )
+    .await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "Is SW1 up? One line.", 15).await.unwrap();
+    let events = desk.events.lock().unwrap().clone();
+    let results = results_shown(&events);
+    assert_eq!(
+        results
+            .iter()
+            .map(|(n, e, _)| (n.as_str(), *e))
+            .collect::<Vec<_>>(),
+        [("run_show_command", true), ("run_show_command", false)],
+        "{results:?}"
+    );
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!(carried, 0, "nobody was asked for a list: {bodies:?}");
+    assert_eq!(bodies.len(), 3, "the short answer ended the turn");
 }
 
 /// The export passes every part through the gate with the vault's secrets

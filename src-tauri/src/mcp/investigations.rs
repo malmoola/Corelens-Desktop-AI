@@ -1,16 +1,25 @@
-//! Investigations: the only way an assistant reaches a device.
+//! Investigations: the only way an assistant over the bridge reaches a
+//! device, and the record of a piece of work in the in-app chat.
 //!
-//! An assistant (over the bridge or in the in-app chat) proposes one: the
-//! complaint, the exact devices and a command budget. Nothing is sent to a
-//! device until the engineer approves it in the Corelens window, which
-//! shows who is asking and those three things. Every show command and every
-//! diagnosis an assistant then asks for names the investigation, is held to
-//! its devices, and counts against its budget; neither can grow except by a
+//! An assistant over the bridge proposes one: the complaint, the exact
+//! devices and a command budget. Nothing is sent to a device until the
+//! engineer approves it in the Corelens window, which shows who is asking
+//! and those three things. Every show command and every diagnosis that
+//! assistant then asks for names the investigation, is held to its
+//! devices, and counts against its budget; neither can grow except by a
 //! new proposal. An investigation ends when it is closed or has gone unused
 //! for [`IDLE_MS`] with no call running in it; a proposal whose call goes
 //! away before a decision is withdrawn. Proposals, decisions, expiries and
 //! refusals are all in the audit log. The engineer's own work in the
 //! window needs none of this.
+//!
+//! The in-app chat reads devices without an approval (a read-only command
+//! or a diagnosis changes nothing; what changes a device waits for the
+//! change approval). An investigation it proposes is opened at once, with
+//! no dialog, and is noted as opened, not approved: it is what the chat's
+//! commands and answers are counted under and what an incident report is
+//! written from. A command of the chat's that names none, or names one
+//! that is closed or spent, runs all the same.
 //!
 //! Every change of state — proposed, approved, denied, timed out,
 //! withdrawn, expired, closed, commands or chat answers counted against
@@ -36,6 +45,9 @@ pub const IDLE_MS: i64 = 30 * 60 * 1000;
 pub const MAX_BUDGET: u32 = 2000;
 /// The most devices one proposal may name.
 pub const MAX_DEVICES: usize = 300;
+/// How an investigation the in-app chat opened is noted: it was not put
+/// to the engineer, because the chat's reads need no approval.
+pub const OPENED_BY_CHAT: &str = "opened by the in-app assistant, whose reads need no approval";
 /// The window hears of every change on this event, as a [`Changed`].
 pub const EVENT: &str = "corelens://investigations-changed";
 /// How often the clock looks for a stale investigation to expire.
@@ -52,6 +64,10 @@ pub enum State {
     Expired,
     /// Its call went away before a decision (the chat's Stop).
     Withdrawn,
+    /// Opened by the in-app chat as the record of its work. Nobody was
+    /// asked, so it is never "approved": it is open to the chat that
+    /// opened it and lets no assistant over the bridge contact a device.
+    Opened,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +103,10 @@ pub struct Investigation {
     /// that assistant's own provider bills tokens spent on it.
     #[serde(default)]
     pub bridge: bool,
+    /// The in-app chat opened it and nobody was asked. Kept after it is
+    /// closed or expires, so a report never says the engineer approved it.
+    #[serde(default)]
+    pub unasked: bool,
 }
 
 /// A live session: for a set time and a set scope, the engineer lets
@@ -185,6 +205,8 @@ pub enum What {
     Withdrawn,
     Expired,
     Closed,
+    /// Opened by the in-app chat as its own record; nobody was asked.
+    Opened,
     /// Commands sent in it, or chat answers attributed to it.
     Used,
     LiveStarted,
@@ -590,7 +612,9 @@ impl Drop for Withdraw<'_> {
 }
 
 /// `propose_investigation`: records the proposal, shows it in the window
-/// and waits for the engineer. Nothing reaches a device here. `recorded` is
+/// and waits for the engineer. The in-app chat's is not put to anybody: it
+/// is opened at once as the record of the chat's reads, which need no
+/// approval, and is never said to be approved. Nothing reaches a device here. `recorded` is
 /// told the investigation's id as soon as it is recorded, before the
 /// engineer decides, so the chat can count its answers against it even if
 /// the turn is stopped while it waits; the id is returned as well, whatever
@@ -625,6 +649,47 @@ pub async fn propose(
         recorded(&id);
         raw.result = Ok(text);
         return (raw, Some(id));
+    }
+    // The in-app chat reads devices without an approval, so there is
+    // nothing here for the engineer to decide: its investigation is the
+    // record of the work, opened at once with no dialog, and the ledger
+    // says it was opened, not that anyone approved it.
+    if matches!(host.source, Source::Chat { .. }) {
+        let mut inv = inv;
+        inv.state = State::Opened;
+        // Nobody decided anything, so no decision is dated.
+        inv.unasked = true;
+        inv.last_used_ms = now_ms();
+        inv.note = OPENED_BY_CHAT.into();
+        if let Ok(conn) = host.state.db.lock() {
+            if let Err(e) = put(&conn, &inv) {
+                raw.result = Err(db_err(e));
+                return (raw, None);
+            }
+        }
+        note(
+            host.state,
+            &inv,
+            "opened",
+            format!(
+                "{OPENED_BY_CHAT}: {} device(s), {} commands counted",
+                inv.devices.len(),
+                inv.budget
+            ),
+            ledger::CORELENS,
+        );
+        hub.investigations.changed(Changed::of(What::Opened, &inv));
+        recorded(&inv.id);
+        raw.result = Ok(format!(
+            "Opened: investigation {} ({} device(s): {}; up to {} commands counted). Nobody was asked: in the chat an investigation is the record of the work, not a permission. Pass investigation_id \"{}\" to run_show_command and run_diagnostic so they are counted under it and an incident report can be written from it. It ends when closed or after {} minutes unused.",
+            inv.id,
+            inv.devices.len(),
+            inv.devices.join(", "),
+            inv.budget,
+            inv.id,
+            IDLE_MS / 60_000
+        ));
+        return (raw, Some(inv.id));
     }
     // Inside the engineer's live session: started at once, no dialog.
     if let Some(live) = hub.investigations.live().filter(|l| {
@@ -799,7 +864,7 @@ fn already_approved(
     let now = now_ms();
     let conn = host.state.db.lock().ok()?;
     let found = list(&conn, project_id, 200).ok()?.into_iter().find(|i| {
-        matches!(i.state, State::Approved)
+        matches!(i.state, State::Approved | State::Opened)
             && i.source == asked.source
             && i.proposer == asked.proposer
             && i.left() >= asked.budget
@@ -809,7 +874,7 @@ fn already_approved(
             && wanted.iter().all(|d| covers(&i.devices, &i.device_ids, d))
     })?;
     let text = format!(
-        "Already approved: investigation {} covers {} with {} commands left, so the engineer was not asked again. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
+        "Already open: investigation {} covers {} with {} commands left to count, so another was not opened. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
         found.id,
         found.devices.join(", "),
         found.left(),
@@ -884,6 +949,7 @@ fn proposal(
         note: String::new(),
         live: None,
         bridge: false,
+        unasked: false,
     };
     Ok((inv, wanted))
 }
@@ -940,8 +1006,13 @@ pub fn admit_devices<'h>(
             .filter(|l| l.started_ms == started)
             .is_none()
     };
+    // What the chat opened for itself was never put to the engineer, so
+    // it lets nobody else in: over the bridge a device is contacted only
+    // inside an investigation the engineer approved.
     match inv.state {
         State::Approved => {}
+        State::Opened if matches!(host.source, Source::Chat { .. }) => {}
+        State::Opened => return Err(format!("Investigation {id} was opened by the in-app assistant for its own record and was not approved by the engineer, so nothing is contacted in it over the bridge. Call propose_investigation for one the engineer approves.")),
         State::Proposed => return Err(format!("Investigation {id} is still waiting for the engineer's approval.")),
         State::Expired if inv.live.is_some_and(live_over) => return Err(format!("Investigation {id} was started inside a live session that has ended; propose a new one.")),
         other => return Err(format!("Investigation {id} is {} and contacts no device; propose a new one.", describe(other))),
@@ -1046,7 +1117,7 @@ pub fn tell_used(state: &AppState, waits: &Waits, id: &str) {
 fn describe(s: State) -> &'static str {
     match s {
         State::Proposed => "waiting for approval",
-        State::Approved => "open",
+        State::Approved | State::Opened => "open",
         State::Denied => "denied",
         State::TimedOut => "lapsed before a decision",
         State::Closed => "closed",
@@ -1070,7 +1141,7 @@ pub fn close(
             .map_err(db_err)?
             .filter(|i| i.project_id == project_id)
             .ok_or(format!("{id} is not an investigation of the open project."))?;
-        let open = matches!(inv.state, State::Approved | State::Proposed);
+        let open = matches!(inv.state, State::Approved | State::Opened | State::Proposed);
         if open {
             inv.state = State::Closed;
             put(&conn, &inv).map_err(db_err)?;
@@ -1251,7 +1322,7 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
             })
             .unwrap_or_default();
         open.into_iter()
-            .filter(|i| matches!(i.state, State::Approved))
+            .filter(|i| matches!(i.state, State::Approved | State::Opened))
             .filter_map(|mut i| {
                 let why = if i.live.is_some() && i.live != current {
                     "its live session ended".to_string()
@@ -1356,6 +1427,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         },
     )
     .unwrap();
@@ -1460,6 +1532,7 @@ mod tests {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         }
     }
 
@@ -2212,8 +2285,8 @@ mod tests {
         );
     }
 
-    /// A proposal whose call goes away before a decision (the chat's Stop,
-    /// or the chat leaving the project) is withdrawn: nobody waits for it,
+    /// A proposal whose call goes away before a decision (the client
+    /// cancelled it, or went away) is withdrawn: nobody waits for it,
     /// the dialog for it goes, it can be neither approved nor used, and the
     /// window is told.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2226,10 +2299,10 @@ mod tests {
             |_: &super::super::Activity| {},
             |_: &super::super::changes::Change| {},
         );
-        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        let (bridge, chat) = hosts(&state, &hub, &emit, &emit_change);
         let id = {
             let asking = super::super::execute_traced(
-                &chat,
+                &bridge,
                 "propose_investigation",
                 serde_json::json!({ "symptom": "s", "devices": ["SW1"], "budget": 3 }),
                 &|_| {},
@@ -2246,7 +2319,7 @@ mod tests {
                     }
                 } => id,
             }
-            // The call is dropped here, as Stop drops it.
+            // The call is dropped here, as a cancelled call is.
         };
         assert!(!waits.is_waiting(&id), "nobody waits for it");
         assert!(

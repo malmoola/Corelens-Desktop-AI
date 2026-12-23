@@ -165,8 +165,12 @@ configuration to show you the commands and what they would change, and no
 configuration command is sent until you approve that exact proposal in the
 Corelens window. A change that you approve is checked afterwards against what
 was read before and after, and a rollback, and a keep, are proposals of their
-own that you approve. An assistant works only inside an investigation you
-approved, on the devices it names and within its command budget. While the
+own that you approve. An assistant connected through the AI bridge works
+only inside an investigation you approved, on the devices it names and
+within its command budget. The chat inside Corelens runs read-only commands
+and diagnoses without asking; Corelens decides what is read-only and
+refuses everything else before anything is sent, and the chat never sends a
+command that changes a device outside an approved proposal. While the
 licence is read-only none of this can start.
 
 Every change, every decision on it and every call an assistant made is a

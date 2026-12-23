@@ -1693,6 +1693,10 @@ button.cv-start-card:hover { border-color: var(--accent); }
 /* Settings → AI, in parts. */
 .cv-ai-part { border-top: 1px solid var(--line); padding-top: var(--space-3); margin-top: var(--space-3); }
 .cv-ai-part h4 { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-md); color: var(--text); }
+.cv-ai-rule { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; font-size: var(--text-sm); color: var(--text-dim); }
+.cv-ai-rule strong { color: var(--text); }
+.cv-ai-rule ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.cv-ai-rule li + li { margin-top: var(--space-1); }
 .cv-ai-provider { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2) var(--space-3); margin: var(--space-2) 0; }
 .cv-ai-provider h4 { margin-top: 0; }
 .cv-ai-last-request summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }

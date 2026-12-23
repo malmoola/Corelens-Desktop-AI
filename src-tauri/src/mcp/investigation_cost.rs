@@ -79,7 +79,8 @@ pub fn attribute(
     answers: &[Answer],
 ) -> rusqlite::Result<bool> {
     let open = investigations::get(conn, investigation_id)?.is_some_and(|i| {
-        i.project_id == project_id && matches!(i.state, State::Proposed | State::Approved)
+        i.project_id == project_id
+            && matches!(i.state, State::Proposed | State::Approved | State::Opened)
     });
     if !open {
         return Ok(false);
@@ -344,6 +345,7 @@ mod tests {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         }
     }
 

@@ -590,14 +590,17 @@ fn draft(host: &Host<'_>, project_id: &str, a: IntentArgs) -> Result<String, Str
     if a.ids.is_some() || a.run.is_some() {
         return Err("intents: draft takes assertion and investigation_id; it is judged over the newest run.".into());
     }
-    let ticket = if matches!(
-        host.source,
-        crate::mcp::Source::Mcp { .. } | crate::mcp::Source::Chat { .. }
-    ) {
-        let args = json!({ "investigation_id": a.investigation_id });
-        Some(crate::mcp::investigations::admit(host, project_id, &args, &[]).map_err(|e| format!("An assistant drafts an assertion only inside an investigation the engineer approved. {e}"))?)
-    } else {
-        None
+    // An assistant over the bridge drafts only inside an investigation the
+    // engineer approved. The in-app chat needs none: a draft is an offer the
+    // engineer alone can add, and it touches no device. Where the chat
+    // names an open one, the draft is counted as use of it.
+    let args = json!({ "investigation_id": a.investigation_id });
+    let ticket = match host.source {
+        crate::mcp::Source::Mcp { .. } => Some(crate::mcp::investigations::admit(host, project_id, &args, &[]).map_err(|e| format!("An assistant drafts an assertion only inside an investigation the engineer approved. {e}"))?),
+        crate::mcp::Source::Chat { .. } if a.investigation_id.is_some() => {
+            crate::mcp::investigations::admit(host, project_id, &args, &[]).ok()
+        }
+        _ => None,
     };
     let mut raw = a
         .assertion

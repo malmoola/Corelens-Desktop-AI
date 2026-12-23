@@ -327,6 +327,12 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     raw.command = args.command.trim().to_string();
     let state = host.state;
+    // Paging off or a wider terminal, asked for in the chat: answered, and
+    // nothing is dialled. Over the bridge it is refused as it always was.
+    if from_chat(&host.source) && show::sets_paging(&args.command) {
+        raw.result = Ok(show::PAGING_NOT_NEEDED.into());
+        return raw;
+    }
     if let Err(why) = show::precheck(&args.command) {
         let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
         ledger::note_logged(
@@ -466,11 +472,37 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
     }
 }
 
-/// Whether a call reaches devices only inside an approved investigation:
-/// an assistant's, over the bridge or in the chat. The engineer's own work
-/// and a diagnosis's fix plan do not.
+/// Whether a call reaches devices only inside an investigation the
+/// engineer approved: an assistant's over the bridge. The in-app chat reads
+/// devices without one (a read-only command or a diagnosis changes
+/// nothing, and what does change a device waits for the change approval),
+/// and so do the engineer's own work and a diagnosis's fix plan.
 pub(crate) fn needs_investigation(source: &Source) -> bool {
-    matches!(source, Source::Mcp { .. } | Source::Chat { .. })
+    matches!(source, Source::Mcp { .. })
+}
+
+/// Whether a call is the in-app chat's: its reads of a device run at once,
+/// and an investigation it names is a record of the work, not a permission.
+fn from_chat(source: &Source) -> bool {
+    matches!(source, Source::Chat { .. })
+}
+
+/// The investigation a call from the chat names, where it names one that
+/// is open and has budget left: what its commands are counted under. A
+/// call that names none, or one that is closed, spent or of other devices,
+/// runs all the same and is counted under none.
+fn recorded_under<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    diagnosis: bool,
+) -> Option<investigations::Ticket<'h>> {
+    arguments
+        .get("investigation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    investigated(host, project_id, arguments, diagnosis).ok()
 }
 
 /// The investigation a device-touching call names, admitted for the devices
@@ -732,6 +764,33 @@ pub(crate) async fn execute_in(
             },
             Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
         },
+        // The chat reads a device at once. An investigation it names is
+        // where the command is counted, when it is open; it holds nothing
+        // back.
+        Some(p) if tool == "run_show_command" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, false);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let raw = run_show(host, p, &without_investigation(&arguments)).await;
+            // Counted when a command was sent: an answer that dialled
+            // nothing has no address.
+            if let (Some(t), true) = (&ticket, raw.result.is_ok() && !raw.address.is_empty()) {
+                investigations::spend(host, &t.id, 1);
+            }
+            raw
+        }
+        Some(p) if tool == "run_diagnostic" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, true);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let mut args = without_investigation(&arguments);
+            if let Some(t) = &ticket {
+                args["investigation_id"] = json!(t.id);
+            }
+            let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+            if let (Some(t), true) = (&ticket, sent > 0) {
+                investigations::spend(host, &t.id, sent);
+            }
+            raw
+        }
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,

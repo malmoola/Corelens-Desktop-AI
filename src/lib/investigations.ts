@@ -72,7 +72,8 @@ export function chatCostText(c: InvestigationChatCost): string {
 
 /** Whether an investigation can still contact a device, and so be closed. */
 export function isOpen(state: InvestigationState): boolean {
-  return state === 'approved';
+  // `opened` is Ask AI's own record of its reads, which nobody approved.
+  return state === 'approved' || state === 'opened';
 }
 
 /** The minutes field read as Rust takes it: a whole number from 1 to 480,

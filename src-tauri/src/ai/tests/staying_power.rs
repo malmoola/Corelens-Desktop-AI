@@ -793,15 +793,16 @@ async fn a_turn_stopped_among_its_calls_keeps_the_results_of_those_that_ran() {
         json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "toolu_1", "name": "get_device", "input": {} } }),
         json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"target\": \"SW1\"}" } }),
         json!({ "type": "content_block_stop", "index": 0 }),
-        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_2", "name": "propose_investigation", "input": {} } }),
-        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": json!({ "symptom": "users lose the network", "devices": ["SW1"], "budget": 5 }).to_string() } }),
+        json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "toolu_2", "name": "propose_config_change", "input": {} } }),
+        json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": json!({ "target": "SW1", "commands": ["interface Gi1/0/24", " description fixture spare"], "reason": "label the spare port" }).to_string() } }),
         json!({ "type": "content_block_stop", "index": 1 }),
         json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 5 } }),
         json!({ "type": "message_stop" }),
     ]);
     let fake = fake_provider("text/event-stream", vec![two]).await;
     let p = anthropic_on(&fake);
-    // Nobody decides the proposal, and the engineer presses Stop.
+    // Nobody decides the change, which is the one thing the chat waits
+    // for, and the engineer presses Stop.
     let stopped = tokio::time::timeout(
         std::time::Duration::from_millis(1500),
         desk.run(

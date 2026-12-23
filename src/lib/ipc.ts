@@ -1260,7 +1260,7 @@ export interface ChangeRequestEdit {
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
  *  the only way it reaches a device, read-only, held to the devices and
  *  the command budget the engineer approved. */
-export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn';
+export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn' | 'opened';
 
 export interface Investigation {
   id: string;
@@ -1283,6 +1283,8 @@ export interface Investigation {
   live: number | null;
   /** An assistant over the AI bridge has worked in it. */
   bridge?: boolean;
+  /** Ask AI opened it for its own record; nobody was asked to approve it. */
+  unasked?: boolean;
 }
 
 /** A live session: investigations inside its devices start without a
@@ -1329,7 +1331,7 @@ export interface InvestigationSummary {
 }
 
 /** What Rust says happened, on `corelens://investigations-changed`. */
-export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
+export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'opened' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
 
 export interface InvestigationsChanged {
   what: InvestigationChange;
