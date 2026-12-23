@@ -32,13 +32,23 @@ export function credentialsUsedBy(doc: Pick<ProjectDocument, 'pages' | 'credenti
   // A check over SNMP and a saved discovery profile each name a login too.
   for (const probe of doc.probes ?? []) add(probe.snmpCredentialId);
   for (const profile of doc.crawlProfiles ?? []) add(profile.credentialId);
-  for (const node of allNodes(doc)) {
+  for (const id of deviceCredentialIds(allNodes(doc))) used.add(id);
+  return used;
+}
+
+/** The saved logins a list of devices names, each once, in the order they
+ *  are first met. */
+export function deviceCredentialIds(nodes: readonly { type?: string; data: unknown }[]): string[] {
+  const used = new Set<string>();
+  for (const node of nodes) {
     if (node.type !== 'device') continue;
     const d = node.data as DeviceNodeData;
-    add(d.sshCredentialId);
-    add(d.snmpCredentialId);
+    for (const id of [d.sshCredentialId, d.snmpCredentialId]) {
+      const t = id?.trim();
+      if (t) used.add(t);
+    }
   }
-  return used;
+  return [...used];
 }
 
 /**

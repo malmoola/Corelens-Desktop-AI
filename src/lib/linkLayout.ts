@@ -623,16 +623,40 @@ export interface LayoutOptions {
    *  devices is the one costly step; a link whose ends have not moved, with
    *  no device moved near it, takes the route it had. */
   routes?: RouteCache;
+  /** Asked before each way round that has to be looked for, where `routes`
+   *  is given: whether this pass still has time for it. A link refused is
+   *  drawn with the way it had, or as a plain run, and listed in
+   *  `routes.waiting` for `nextRoutes` to find. Not given: every way is
+   *  looked for in the pass, as an export needs. */
+  search?: () => boolean;
 }
 
 export interface RouteCache {
   /** Each obstacle's place last time, by `x,y,w,h`. */
   placed: Set<string>;
-  routes: Map<string, { key: string; points: Pt[]; x1: number; y1: number; x2: number; y2: number }>;
+  /** A link's way as last found. `stale`: a device has moved near it since,
+   *  and it is drawn only until the way is looked for again. */
+  routes: Map<string, { key: string; points: Pt[]; x1: number; y1: number; x2: number; y2: number; stale?: true }>;
+  /** The links the last pass had no time to find a way for, those drawn
+   *  plain first, and the obstacles of that pass. */
+  waiting: WaitingRoute[];
+  rects: Rect[];
+}
+
+/** A link whose way round is still to be looked for. */
+export interface WaitingRoute {
+  id: string;
+  s: LinkEnd;
+  t: LinkEnd;
+  /** Its lane among the links between the same two devices. */
+  lane: number;
+  key: string;
+  /** The run from end to end, which it keeps where there is no way round. */
+  plain: Pt[];
 }
 
 export function newRouteCache(): RouteCache {
-  return { placed: new Set(), routes: new Map() };
+  return { placed: new Set(), routes: new Map(), waiting: [], rects: [] };
 }
 
 /** How far from a link a moved device can change its route: the router's own
@@ -1034,6 +1058,11 @@ export function layoutLinks(
   const moved: Rect[] = [];
   const midOf = new Map<Pending, number>();
   for (const r of runs) midOf.set(r.p, r.mid);
+  // The ways this pass leaves to be found later: links drawn plain, then
+  // links drawn with the way they had.
+  const waitingPlain: WaitingRoute[] = [];
+  const waitingKept: WaitingRoute[] = [];
+  if (opts.routes) opts.routes.waiting = [];
 
   for (const p of pending) {
     const s = p.s!;
@@ -1074,17 +1103,17 @@ export function layoutLinks(
             for (const key of now) if (!opts.routes.placed.has(key)) moved.push(boxOf(key));
             for (const key of opts.routes.placed) if (!now.has(key)) moved.push(boxOf(key));
             opts.routes.placed = now;
+            opts.routes.rects = rects;
           }
         }
         const pairKey = p.edge.source < p.edge.target ? `${p.edge.source}\u0000${p.edge.target}` : `${p.edge.target}\u0000${p.edge.source}`;
         const siblings = pairs.get(pairKey) ?? [p.edge.id];
         const lane = (siblings.indexOf(p.edge.id) - (siblings.length - 1) / 2) * TRACK_GAP;
         const routeKey = `${s.x},${s.y},${s.side}|${t.x},${t.y},${t.side}|${lane}|${points.map((q) => `${q.x},${q.y}`).join(' ')}`;
-        const kept = opts.routes?.routes.get(p.edge.id);
-        if (
-          kept && kept.key === routeKey &&
-          !moved.some((m) => m.x < kept.x2 && m.x + m.w > kept.x1 && m.y < kept.y2 && m.y + m.h > kept.y1)
-        ) {
+        const had = opts.routes?.routes.get(p.edge.id);
+        const kept = had && had.key === routeKey ? had : undefined;
+        if (kept && !kept.stale && moved.some((m) => m.x < kept.x2 && m.x + m.w > kept.x1 && m.y < kept.y2 && m.y + m.h > kept.y1)) kept.stale = true;
+        if (kept && !kept.stale) {
           out.set(p.edge.id, { s, t, points: kept.points, sBottom: shapeOf(p.sNode).y + shapeOf(p.sNode).h, tBottom: shapeOf(p.tNode).y + shapeOf(p.tNode).h });
           continue;
         }
@@ -1097,24 +1126,21 @@ export function layoutLinks(
         if (b) own.add(b);
         let blocked = false;
         for (let i = 1; i < points.length && !blocked; i++) blocked = grid.blocked(points[i - 1]!, points[i]!, own);
+        if (blocked && opts.routes && opts.search && !opts.search()) {
+          // No time to look for its way now: drawn with the one it had,
+          // or from end to end, until its turn comes.
+          const plain = points.map((q) => ({ x: round2(q.x), y: round2(q.y) }));
+          (kept ? waitingKept : waitingPlain).push({ id: p.edge.id, s, t, lane, key: routeKey, plain });
+          if (!kept) opts.routes.routes.delete(p.edge.id);
+          out.set(p.edge.id, { s, t, points: kept ? kept.points : plain, sBottom: shapeOf(p.sNode).y + shapeOf(p.sNode).h, tBottom: shapeOf(p.tNode).y + shapeOf(p.tNode).h });
+          continue;
+        }
         if (blocked) {
           const route = routeAround(s, ROUTE_SIDE[s.side], t, ROUTE_SIDE[t.side], rects);
           if (route) points = laneOffsetSquare(route, lane);
         }
         points = points.map((q) => ({ x: round2(q.x), y: round2(q.y) }));
-        if (opts.routes) {
-          let x1 = Infinity;
-          let y1 = Infinity;
-          let x2 = -Infinity;
-          let y2 = -Infinity;
-          for (const q of points) {
-            x1 = Math.min(x1, q.x);
-            y1 = Math.min(y1, q.y);
-            x2 = Math.max(x2, q.x);
-            y2 = Math.max(y2, q.y);
-          }
-          opts.routes.routes.set(p.edge.id, { key: routeKey, points, x1: x1 - ROUTE_REACH, y1: y1 - ROUTE_REACH, x2: x2 + ROUTE_REACH, y2: y2 + ROUTE_REACH });
-        }
+        if (opts.routes) keepRoute(opts.routes, p.edge.id, routeKey, points);
       } else {
         points = points.map((q) => ({ x: round2(q.x), y: round2(q.y) }));
       }
@@ -1141,6 +1167,7 @@ export function layoutLinks(
     }
     for (const [id, same] of drawnWith) out.set(id, { ...out.get(id)!, same });
   }
+  if (opts.routes && (waitingPlain.length || waitingKept.length)) opts.routes.waiting = [...waitingPlain, ...waitingKept];
   return out;
 
   /** Gives each run in one channel its own track, in an order that keeps a
@@ -1207,6 +1234,50 @@ export function layoutLinks(
   }
 }
 
+/** A link's way, kept with the area in which a device moving may change it. */
+function keepRoute(routes: RouteCache, id: string, key: string, points: Pt[]): void {
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  for (const q of points) {
+    x1 = Math.min(x1, q.x);
+    y1 = Math.min(y1, q.y);
+    x2 = Math.max(x2, q.x);
+    y2 = Math.max(y2, q.y);
+  }
+  routes.routes.set(id, { key, points, x1: x1 - ROUTE_REACH, y1: y1 - ROUTE_REACH, x2: x2 + ROUTE_REACH, y2: y2 + ROUTE_REACH });
+}
+
+/**
+ * The layout of a pass with some of the ways it left waiting found: one,
+ * and then another for as long as `more` says there is time. Each is the
+ * way the pass itself would have found, kept in `routes` as if it had; a
+ * cable's copies are drawn as it. `null` when nothing was waiting. Every
+ * entry that did not change is the object it was.
+ */
+export function routeWaiting(routes: RouteCache, layout: ReadonlyMap<string, LinkLayout>, more: () => boolean): Map<string, LinkLayout> | null {
+  if (routes.waiting.length === 0) return null;
+  const out = new Map(layout);
+  let taken = 0;
+  while (taken < routes.waiting.length && (taken === 0 || more())) {
+    const job = routes.waiting[taken++]!;
+    const was = out.get(job.id);
+    // Not the pass this link was left waiting by: the next pass asks again.
+    if (!was || was.s !== job.s || was.t !== job.t) continue;
+    const found = routeAround(job.s, ROUTE_SIDE[job.s.side], job.t, ROUTE_SIDE[job.t.side], routes.rects);
+    const points = found ? laneOffsetSquare(found, job.lane).map((q) => ({ x: round2(q.x), y: round2(q.y) })) : job.plain;
+    keepRoute(routes, job.id, job.key, points);
+    out.set(job.id, { ...was, points });
+    for (const id of was.same ?? []) {
+      const copy = out.get(id);
+      if (copy) out.set(id, { ...copy, points: copy.s === was.s ? points : [...points].reverse() });
+    }
+  }
+  routes.waiting = routes.waiting.slice(taken);
+  return out;
+}
+
 /** Whether two layouts are the same link drawn in the same place — so a link
  *  that did not move keeps the object it had and does not re-render. */
 export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined): boolean {
@@ -1237,8 +1308,9 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
  * every link at the devices they meet, so each takes its slot at both ends as
  * a full pass would place it; every other link keeps its entry from `base`,
  * the same object, with its slot and its channel track as they were. A link's
- * track in a channel it shares, and a routed link's way round a device that
- * moved into its path, wait for the full pass on release.
+ * track in a channel it shares waits for the full pass on release, and so
+ * does every way round a device: a routed link that moves is drawn from end
+ * to end, and one a device was moved into keeps the way it had.
  *
  * `base` is a full pass (`layoutLinks`) over the page before the move; the
  * links are the same. Where the devices are not the same ones, it is a full
@@ -1276,13 +1348,97 @@ export function layoutLinksAfterMove(
   }
   const around = edges.filter((e) => touched.has(e.source) || touched.has(e.target));
   // Without the caller's route cache: it remembers where every device was,
-  // and the full pass on release has to find all that moved since it.
-  const fresh = layoutLinks(nodes, around, { ...opts, routes: undefined });
+  // and the full pass on release has to find all that moved since it. And
+  // without the obstacles: a routed link is drawn from end to end while it
+  // moves, and its way round is looked for once it has been let go. The
+  // search was most of a frame where many links are routed.
+  const fresh = layoutLinks(nodes, around, { ...opts, routes: undefined, obstacles: undefined, search: undefined });
   for (const e of around) {
     if (!moved.has(e.source) && !moved.has(e.target)) continue;
     const lay = fresh.get(e.id);
     if (lay) out.set(e.id, lay);
     else out.delete(e.id);
+  }
+  return out;
+}
+
+/**
+ * The page laid out in full after a drop, from the links near what moved
+ * alone; `null` where that cannot be the full pass's answer, and the full
+ * pass has to be made.
+ *
+ * A device that moved changes its own links, and through the sides and
+ * slots they take, the other links of the devices they reach. Nothing
+ * further: a link's end at a device is placed among that device's links by
+ * where their other ends' devices stand. So the links at the moved devices
+ * and at their neighbours are laid out again, among every link of every
+ * device those reach, and every other link keeps its entry from `base`. On
+ * a page of thousands a full pass after every drop was most of what the
+ * drop cost.
+ *
+ * Two things reach further, and send the page to the full pass: a square
+ * link near the move, whose track is its whole channel's, and a routed link
+ * anywhere, which a moved device may now stand in the way of. So does a
+ * device that changed in more than its place.
+ *
+ * `base` is a full pass over the page before the move, with the same links.
+ */
+export function layoutLinksAfterDrop(
+  base: { nodes: readonly LayoutNode[]; layout: ReadonlyMap<string, LinkLayout> },
+  nodes: readonly LayoutNode[],
+  edges: readonly LayoutEdge[],
+  opts: LayoutOptions,
+): Map<string, LinkLayout> | null {
+  if (base.nodes.length !== nodes.length) return null;
+  const before = new Map<string, LayoutNode>();
+  for (const n of base.nodes) before.set(n.id, n);
+  const moved = new Set<string>();
+  for (const n of nodes) {
+    const was = before.get(n.id);
+    if (!was) return null;
+    if (was === n) continue;
+    if (was.type !== n.type || (was.data !== n.data && !sameDetailsForLayout(was.data, n.data))) return null;
+    const a = opts.shapeOf(was);
+    const b = opts.shapeOf(n);
+    if (a.round !== b.round || a.outline !== b.outline) return null;
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h) moved.add(n.id);
+  }
+  const out = new Map(base.layout);
+  if (moved.size === 0) return out;
+  const kindOf = (e: LayoutEdge) => {
+    const data = (e.data ?? {}) as LinkData;
+    return data.waypoints?.length ? null : (data.pathType ?? 'smoothstep');
+  };
+  // The devices the moved links meet, and the links at any of them.
+  const touched = new Set<string>();
+  for (const e of edges) {
+    if (opts.obstacles) {
+      const kind = kindOf(e);
+      if (kind === 'auto' || kind === 'avoid') return null;
+    }
+    if (moved.has(e.source) || moved.has(e.target)) {
+      touched.add(e.source);
+      touched.add(e.target);
+    }
+  }
+  const around: LayoutEdge[] = [];
+  // Every device those links reach: a link's end is placed among all the
+  // links of its device, so all of them are in the pass.
+  const reached = new Set<string>(touched);
+  for (const e of edges) {
+    if (!touched.has(e.source) && !touched.has(e.target)) continue;
+    const kind = kindOf(e);
+    if (kind !== null && ORTHO.has(kind)) return null;
+    around.push(e);
+    reached.add(e.source);
+    reached.add(e.target);
+  }
+  const among = edges.filter((e) => reached.has(e.source) || reached.has(e.target));
+  const fresh = layoutLinks(nodes, among, { ...opts, routes: undefined, obstacles: undefined, search: undefined });
+  for (const e of around) {
+    const lay = fresh.get(e.id);
+    if (!lay) out.delete(e.id);
+    else if (!sameLayout(out.get(e.id), lay)) out.set(e.id, lay);
   }
   return out;
 }
@@ -1311,7 +1467,8 @@ export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutE
  *   (`layoutLinksAfterMove`), against the last full pass.
  * - The drop is drawn the same way, so the frame that lets go is not also the
  *   one that lays out every link; the pass after it, asked for once the drop
- *   is on screen, is a full one.
+ *   is on screen, is a full one, made from the links near the drop where
+ *   that gives the same answer (`layoutLinksAfterDrop`).
  * - Anything else is a full pass.
  */
 export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
@@ -1329,8 +1486,22 @@ export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
   if (against && (dragging || (against.frozen && !against.dropped))) {
     return { ...against, nodes, layout: layoutLinksAfterMove(against.full, nodes, edges, opts), frozen: true, dropped: !dragging };
   }
-  const layout = layoutLinks(nodes, edges, opts);
+  // The pass after a drop: from the links near what moved where that is
+  // the whole answer, and in full where it is not.
+  const layout = (against?.dropped ? layoutLinksAfterDrop(against.full, nodes, edges, opts) : null) ?? layoutLinks(nodes, edges, opts);
   return { nodes, edges, nodeStyle, layout, full: { nodes, layout }, frozen: false, dropped: false };
+}
+
+/**
+ * A pass with some of the ways it left waiting found (`routeWaiting`), for
+ * the canvas to draw between frames until none waits. A pass drawn against
+ * an earlier one, a drag's frame or its drop, is left as it is: the full
+ * pass after the drop says anew what waits.
+ */
+export function nextRoutes<N extends LayoutNode, E extends LayoutEdge>(pass: LayoutPass<N, E>, routes: RouteCache, more: () => boolean): LayoutPass<N, E> {
+  if (pass.frozen) return pass;
+  const layout = routeWaiting(routes, pass.layout, more);
+  return layout ? { ...pass, layout, full: { nodes: pass.full.nodes, layout } } : pass;
 }
 
 export function canvasShapeOf(nodeStyle: 'glyph' | 'card'): (n: LayoutNode) => Shape {

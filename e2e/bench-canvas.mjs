@@ -49,14 +49,19 @@
 //   sight undrawn, so the open is over when what is drawn has stopped
 //   changing; the run counts the devices in sight at 100% that are drawn,
 //   and CHECK fails a run where one is missing.
+// - ROW=R1 and ROW=RX: S1's site and X1's estate with every link one that
+//   finds its way round the devices (`auto`). A drag draws such a link as
+//   a plain run and its way round is found after the drop, so these rows
+//   say what a drag and its drop cost where every link is routed.
 // - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
 //   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
 //   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
 // - On those rows: SCENARIOS=pan,zoom,drag,core,box and VIEWS=1,fit choose
 //   what is measured; TRACE=<gesture as printed, or all> (Chromium) adds
 //   the engine's trace of it summed by stage; PROFILE=<gesture> with
-//   PROFILE_OUT=file.cpuprofile writes a CPU profile of it, which
-//   profile-site.mjs sums by source; CSS=… adds a rule first.
+//   PROFILE_OUT=file.cpuprofile writes a CPU profile of it (PROFILE=open:
+//   of the open), which profile-site.mjs sums by source; CSS=… adds a rule
+//   first.
 // - DIAG=1 draws a twelve-hop diagnosed path over the row's devices before
 //   anything is measured, so the row is measured with the overlay on.
 // - RUNS=n opens the project n times and reports the median of each metric.
@@ -98,6 +103,8 @@ const ROWS = {
   S1: { shape: "site", sizes: [150], pathType: "bezier", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
   X1: { shape: "estate", sizes: [1000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
   X5: { shape: "estate", sizes: [5000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
+  R1: { shape: "site", sizes: [150], pathType: "auto", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
+  RX: { shape: "estate", sizes: [1000], pathType: "auto", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
 };
 
 const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK", "DIAG", "VIEWS"];
@@ -235,7 +242,7 @@ async function benchRow(browser, engine, n, runNo) {
       if (!target) return { error: "no device on screen to drag" };
       await pointAt(target);
       const sel = `.react-flow__node[data-id="${target.id}"]`;
-      return { ...(await styleWrites(page, sel, () => measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step)))), device: target.id };
+      return { ...(await styleWrites(page, sel, () => measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step)), target.id)), device: target.id };
     };
     scenarios.drag = await dragAt(view);
     if (cfg.drag2) scenarios[`drag@${cfg.drag2}`] = await dragAt(await viewAt(cfg.drag2));
@@ -272,7 +279,17 @@ async function benchShaped(browser, engine, n, runNo) {
   const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `${n}, run ${runNo}` });
   try {
     await page.goto(URL, { waitUntil: "networkidle" });
+    const profileOpen = cdp && env.PROFILE === "open";
+    if (profileOpen) {
+      await cdp.send("Profiler.enable");
+      await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
+      await cdp.send("Profiler.start");
+    }
     const open = await openProject(page, { nodes: n, edges }, { part: true });
+    if (profileOpen) {
+      const { profile } = await cdp.send("Profiler.stop");
+      if (env.PROFILE_OUT) writeFileSync(env.PROFILE_OUT, JSON.stringify(profile));
+    }
     await quiet(page, 500);
     if (cfg.css) { await page.addStyleTag({ content: cfg.css }); await quiet(page, 300); }
     const centre = await paneCentre(page);
@@ -315,9 +332,12 @@ async function benchShaped(browser, engine, n, runNo) {
       // tried from the middle outwards.
       const reach = Math.max(1, Math.floor(30 * v.zoom));
       return page.evaluate(({ x, y, id, reach }) => {
+        // Its element; or, on a page drawn from far out, what the far view
+        // says a press there lands on.
+        const at = (px, py) => document.elementFromPoint(px, py)?.closest(".react-flow__node")?.getAttribute("data-id") ?? window.__cvFar?.at(px, py) ?? null;
         for (let r = 0; r <= reach; r++) {
           for (const [dx, dy] of r === 0 ? [[0, 0]] : [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]]) {
-            if (document.elementFromPoint(x + dx, y + dy)?.closest(".react-flow__node")?.getAttribute("data-id") === id) return { x: x + dx, y: y + dy, id };
+            if (at(x + dx, y + dy) === id) return { x: x + dx, y: y + dy, id };
           }
         }
         return null;
@@ -400,7 +420,7 @@ async function benchShaped(browser, engine, n, runNo) {
           if (!target) { scenarios[as] = { error: "the device is not where the pointer can take it" }; continue; }
           await pointAt(target);
           const sel = `.react-flow__node[data-id="${target.id}"]`;
-          scenarios[as] = { ...(await styleWrites(page, sel, () => timed(as, (step) => gestures.drag(page, target, cfg.steps, step)))), device: target.id };
+          scenarios[as] = { ...(await styleWrites(page, sel, () => timed(as, (step) => gestures.drag(page, target, cfg.steps, step)), target.id)), device: target.id };
         } else if (name === "box") {
           // Over the middle half of the pane, from empty canvas, corner to corner.
           const w = centre.box.width * 0.5;
@@ -413,7 +433,13 @@ async function benchShaped(browser, engine, n, runNo) {
             for (let i = 1; i <= cfg.steps && step(); i++) await page.mouse.move(from.x + (w * i) / cfg.steps, from.y + (h * i) / cfg.steps);
             await page.mouse.up();
           });
-          const selected = await page.locator(".react-flow__node.selected").count();
+          // Counted in the document where it can be reached: a page drawn
+          // from far out has no element to carry the mark.
+          const selected = await page.evaluate(() => {
+            const s = window.__cvStore?.getState();
+            const nodes = s?.doc.pages.find((p) => p.id === s.doc.activePageId)?.nodes;
+            return nodes ? nodes.filter((n) => n.selected).length : document.querySelectorAll(".react-flow__node.selected").length;
+          });
           // A box that caught nothing measured nothing.
           scenarios[tag("box")] = { ...m, selected, styleWrites: selected };
           await page.mouse.click(from.x - 3, from.y - 3);

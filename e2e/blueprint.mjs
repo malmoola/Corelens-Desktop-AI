@@ -171,6 +171,19 @@ const label = await page.evaluate(() => {
 check("names in bold capitals at 10.5 px, tight", label.weight === "700" && label.transform === "uppercase" && label.size === "10.5px", JSON.stringify(label));
 check("in the theme's ink", label.colour === rgb("#111111"), label.colour);
 
+// The theme shows a device's four handles as small squares on the device
+// under the pointer; the standard theme keeps the one a link is drawn by.
+const squares = () => page.evaluate(() => [...document.querySelectorAll('.react-flow__node[data-id="dc1-fw1"] .react-flow__handle')].map((h) => getComputedStyle(h).visibility));
+{
+  const box = await page.locator('.react-flow__node[data-id="dc1-fw1"]').boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await settle(page);
+  const shown = await squares();
+  check("a device under the pointer shows a square at each of its four sides", shown.length === 4 && shown.every((v) => v === "visible"), JSON.stringify(shown));
+  await page.mouse.move(5, 5);
+  await settle(page);
+}
+
 const stroke = (id) => page.evaluate((id) => {
   const el = document.querySelector(`.react-flow__edge[data-id="${id}"] .react-flow__edge-path`);
   if (!el) return null;
@@ -310,6 +323,10 @@ const after = await look();
 check("the standard theme again leaves nothing of the theme", after.themed === 0 && after.art === 0, JSON.stringify(after));
 for (const k of Object.keys(before)) {
   check(`and ${k} looks as it did`, JSON.stringify(after[k]) === JSON.stringify(before[k]), `${JSON.stringify(before[k])} -> ${JSON.stringify(after[k])}`);
+}
+{
+  const dots = await squares();
+  check("and a device has its one hidden handle again", dots.length === 1 && dots[0] === "hidden", JSON.stringify(dots));
 }
 await page.screenshot({ path: join(SHOTS, "standard-again-100.png") });
 check("the standard theme still draws a one-way link's arrowhead", (await arrows("dc1-f11")) === 1, String(await arrows("dc1-f11")));

@@ -107,3 +107,32 @@ export function parseKept(text: string): Record<string, unknown> {
   delete kept.longStrings;
   return fatten(kept, (n) => longs[n] as string | undefined);
 }
+
+/** A value as `leanJson`'s text, with its long strings beside it. */
+export interface LeanText {
+  text: string;
+  strings: string[];
+}
+
+/**
+ * A value as lean text and its long strings, when writing each long string
+ * once is shorter by `atLeast` characters or more; null when it is not, and
+ * the value is as well sent as it is. `wholeOf` reads it back.
+ */
+export function leanWhenShorter(value: unknown, atLeast: number): LeanText | null {
+  const longs = new LongStrings();
+  let known = 0;
+  let shorter = 0;
+  const text = leanJson(value, (long) => {
+    const n = longs.numberOf(long);
+    if (n < known) shorter += long.length;
+    else known = n + 1;
+    return n;
+  });
+  return shorter >= atLeast ? { text, strings: longs.all() } : null;
+}
+
+/** What `leanWhenShorter` wrote, whole again. */
+export function wholeOf<T>(lean: LeanText): T {
+  return fatten(JSON.parse(lean.text) as T, (n) => lean.strings[n]);
+}

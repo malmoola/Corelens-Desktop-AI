@@ -136,6 +136,12 @@ function benchInit({ p, answers, arts }) {
    * over in a frame, where a late frame is seen, and measured to the end of
    * the last long task (in WebKit, the last late frame).
    */
+  /** What a large page from far out is drawn on: one canvas, which says
+   *  how many devices and links its picture holds. */
+  b.far = () => {
+    const el = document.querySelector('[data-region="far-view"]');
+    return el ? { devices: Number(el.dataset.devices ?? 0), links: Number(el.dataset.links ?? 0), paints: el.paints ?? 0, live: el.dataset.live === "true" } : null;
+  };
   b.watchOpen = (wantNodes, wantEdges, part = false) => {
     const nodes = document.getElementsByClassName("react-flow__node");
     const edges = document.getElementsByClassName("react-flow__edge");
@@ -143,8 +149,10 @@ function benchInit({ p, answers, arts }) {
     addEventListener("pointerdown", () => { if (o.clickAt === null) o.clickAt = performance.now(); }, { capture: true, once: true });
     o.w = () => {
       const now = performance.now();
-      o.nodes = nodes.length;
-      o.edges = edges.length;
+      // Drawn as elements, or on the far view's canvas.
+      const far = b.far();
+      o.nodes = nodes.length + (far?.devices ?? 0);
+      o.edges = edges.length + (far?.links ?? 0);
       const key = `${o.nodes},${o.edges}`;
       if (key !== o.key) { o.key = key; o.changedAt = now; }
       // A page that folds its fans far out, or draws only what is in
@@ -236,7 +244,7 @@ export async function openProject(page, { nodes, edges }, { timeoutMs = 240_000,
   let last = -1;
   let stableSince = Date.now();
   for (;;) {
-    const count = await page.locator(".react-flow__node").count();
+    const count = await page.evaluate(() => document.getElementsByClassName("react-flow__node").length + (window.__bench.far()?.devices ?? 0));
     if (count !== last) { last = count; stableSince = Date.now(); }
     else if (count > 0 && Date.now() - stableSince > 1000) break;
     if (Date.now() - opened > timeoutMs) break;
@@ -309,7 +317,9 @@ export async function emptySpot(page, near) {
         const px = x + r * Math.cos(a);
         const py = y + r * Math.sin(a);
         const el = document.elementFromPoint(px, py);
-        if (el && el.classList.contains("react-flow__pane")) return { x: px, y: py };
+        // On a page drawn from far out the pane is under every device:
+        // what the far view says is there is asked as well.
+        if (el && el.classList.contains("react-flow__pane") && !window.__cvFar?.at(px, py)) return { x: px, y: py };
       }
     }
     return null;
@@ -380,7 +390,26 @@ export async function deviceNear(page, { x, y }) {
       const d = Math.hypot(r.x + r.width / 2 - x, r.y + r.height / 2 - y);
       if (!best || d < best.d) best = { d, x: r.x + r.width / 2, y: r.y + r.height / 2, id: el.getAttribute("data-id") };
     }
-    return best;
+    if (best || !window.__cvFar || !window.__cvStore) return best;
+    // A page drawn from far out has no element per device: the nearest one
+    // the far view says a press would land on, from where the document has
+    // it.
+    const flow = document.querySelector(".react-flow");
+    const vp = document.querySelector(".react-flow__viewport");
+    if (!flow || !vp) return null;
+    const box = flow.getBoundingClientRect();
+    const m = new DOMMatrixReadOnly(getComputedStyle(vp).transform);
+    const st = window.__cvStore.getState();
+    const nodes = st.doc.pages.find((p) => p.id === st.doc.activePageId)?.nodes ?? [];
+    const near = [];
+    for (const n of nodes) {
+      const px = box.left + (n.position.x + (n.width ?? 76) / 2) * m.a + m.e;
+      const py = box.top + (n.position.y + (n.height ?? 76) / 2) * m.a + m.f;
+      if (px < box.left + 20 || py < box.top + 20 || px > box.right - 20 || py > box.bottom - 20) continue;
+      near.push({ d: Math.hypot(px - x, py - y), x: px, y: py, id: n.id });
+    }
+    near.sort((a, b) => a.d - b.d);
+    return near.slice(0, 50).find((c) => window.__cvFar.at(c.x, c.y) === c.id) ?? null;
   }, { x, y });
 }
 
@@ -599,19 +628,37 @@ measure.catchUpMs = 300_000;
 
 /** How many times the element's style was written while `run` ran: a pan or
  *  a zoom writes the flow's transform, a drag the device's. None means the
- *  gesture moved nothing and its frames measured nothing. */
-export async function styleWrites(page, selector, run) {
-  await page.evaluate((selector) => {
+ *  gesture moved nothing and its frames measured nothing.
+ *
+ *  A device of a page drawn from far out has no element: there, a drag is
+ *  counted by the pictures the far view drew while it ran, and only if the
+ *  document has the device (`moved`) somewhere else afterwards. */
+export async function styleWrites(page, selector, run, moved = null) {
+  const before = await page.evaluate(({ selector, moved }) => {
     const el = document.querySelector(selector);
     window.__styleWrites = 0;
     window.__styleObs?.disconnect();
-    if (!el) return;
-    window.__styleObs = new MutationObserver((list) => { window.__styleWrites += list.length; });
-    window.__styleObs.observe(el, { attributes: true, attributeFilter: ["style", "transform"] });
-  }, selector);
+    const at = (id) => {
+      const s = window.__cvStore?.getState();
+      const n = s?.doc.pages.find((p) => p.id === s.doc.activePageId)?.nodes.find((x) => x.id === id);
+      return n ? { x: n.position.x, y: n.position.y } : null;
+    };
+    window.__benchAt = at;
+    if (el) {
+      window.__styleObs = new MutationObserver((list) => { window.__styleWrites += list.length; });
+      window.__styleObs.observe(el, { attributes: true, attributeFilter: ["style", "transform"] });
+    }
+    return { element: Boolean(el), paints: window.__bench.far()?.paints ?? 0, at: moved ? at(moved) : null };
+  }, { selector, moved });
   const out = await run();
-  const writes = await page.evaluate(() => { window.__styleObs?.disconnect(); return window.__styleWrites; });
-  return { ...out, styleWrites: writes };
+  const writes = await page.evaluate(({ before, moved }) => {
+    window.__styleObs?.disconnect();
+    if (before.element || !moved) return window.__styleWrites;
+    const now = window.__benchAt(moved);
+    const went = before.at && now && (now.x !== before.at.x || now.y !== before.at.y);
+    return went ? (window.__bench.far()?.paints ?? 0) - before.paints : 0;
+  }, { before, moved });
+  return { ...out, styleWrites: writes, far: !before.element && Boolean(moved) };
 }
 
 // ---------------------------------------------------------------------------

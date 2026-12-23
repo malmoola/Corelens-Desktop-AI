@@ -196,3 +196,33 @@ export function deviceViewOf(s: State, id: string) {
   };
 }
 export type DeviceView = ReturnType<typeof deviceViewOf>;
+
+/** A glow is drawn by filter for no more selected links than this. */
+export const GLOW_LINKS = 6;
+let glowFor: { edges: readonly { selected?: boolean }[]; many: boolean } | null = null;
+/**
+ * Whether more links are selected on the page than are each drawn with a
+ * glow of their own.
+ *
+ * A selected link glows: a soft shadow in its own colour, which the browser
+ * draws by painting the link's whole box apart and blurring it. For one
+ * link, or a few, that is nothing. A box drawn over a site selects every
+ * link on what it catches, and a few dozen of those boxes, each as large as
+ * its link is long, were the frames of 100 to 150 ms when a selection box
+ * was let go. Past this many, each selected link is drawn with a wider,
+ * translucent copy of its line instead, which costs a stroke.
+ *
+ * Counted once for each list of links the page has had, however many links
+ * ask.
+ */
+export function manyLinksSelected(s: State): boolean {
+  const edges = activePage(s.doc).edges;
+  if (glowFor?.edges !== edges) {
+    let n = 0;
+    for (const e of edges) {
+      if (e.selected && ++n > GLOW_LINKS) break;
+    }
+    glowFor = { edges, many: n > GLOW_LINKS };
+  }
+  return glowFor.many;
+}

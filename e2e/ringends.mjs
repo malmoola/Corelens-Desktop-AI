@@ -185,8 +185,11 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await settle(page);
   const band = await page.locator('.cv-link-band.is-live[data-node="s1"]').count();
   check("the device under the pointer shows its ring band", band === 1);
-  const handlesHidden = await page.evaluate(() => [...document.querySelectorAll('.react-flow__node[data-id="s1"] .react-flow__handle')].every((h) => getComputedStyle(h).visibility === "hidden" && getComputedStyle(h).pointerEvents === "none"));
-  check("…and its four handles stay hidden and untouchable", handlesHidden);
+  const handlesHidden = await page.evaluate(() => {
+    const handles = [...document.querySelectorAll('.react-flow__node[data-id="s1"] .react-flow__handle')];
+    return handles.length === 1 && handles.every((h) => getComputedStyle(h).visibility === "hidden" && getComputedStyle(h).pointerEvents === "none");
+  });
+  check("…and its one handle stays hidden and untouchable", handlesHidden);
   const bandOnRing = await page.evaluate(() => {
     const el = document.querySelector('.cv-link-band.is-live[data-node="s1"]');
     return { rx: Number(el.getAttribute("rx")), cx: Number(el.getAttribute("cx")) };

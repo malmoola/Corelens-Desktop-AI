@@ -7,6 +7,7 @@ import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
 import { incompleteNote } from '../lib/incomplete';
+import { monitoredEdges, monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
 import {
@@ -41,7 +42,6 @@ import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
 import { onKnownEndpointsSaved, readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
-import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
 import { publicRangeNote } from '../lib/subnetReach';
@@ -219,7 +219,9 @@ export function CrawlPanel({
    *  right. */
   onBackup: (targets: { address: string; name: string }[]) => void;
 }) {
-  const doc = useStore((s) => s.doc);
+  // The document is read when a button is pressed, never followed: the form
+  // shows nothing of the page, and following it drew the whole form again
+  // for every click, drop and key on the canvas.
   const meta = useStore((s) => s.meta);
   const [seed, setSeed] = useState('');
   const [subnets, setSubnets] = useState<string[]>([]);
@@ -814,7 +816,7 @@ export function CrawlPanel({
     // the topology keys devices by, and `identitiesOfNode` is its inverse.
     // A name two rows share is two devices' name: `keptIdentities`.
     const keep = keptIdentities(picked, rows);
-    const page = activePage(doc);
+    const page = activePage(useStore.getState().doc);
     const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
 
     const topo = buildTopology(result, meta.id, {
@@ -827,7 +829,7 @@ export function CrawlPanel({
       existingNodes: page.nodes,
       existingEdges: page.edges,
       // An address a check is aimed at stays on its device.
-      checks: doc.probes,
+      checks: useStore.getState().doc.probes,
       // Cables on the Physical view, layer-3 hops on the Logical one,
       // where the page has them.
       views: {
@@ -2198,8 +2200,10 @@ const NO_RULES: IntentRule[] = [];
 
 /** What the crawl says is wrong, worst first. */
 function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'> }) {
-  // The pages and the rules, not the whole document.
-  const pages = useStore((s) => s.doc.pages);
+  // What the devices and links are and say, and the rules: not the pages,
+  // which are new with every click and drop on the canvas.
+  const drawnNodes = useStore(monitoredNodes);
+  const drawnEdges = useStore(monitoredEdges);
   const intentRules = useStore((s) => s.doc.intentRules) ?? NO_RULES;
   const projectId = useStore((s) => s.meta?.id);
   // The project's list of known devices; none kept, nothing is unknown.
@@ -2220,19 +2224,19 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
   const findings = useMemo(() => {
     // Links already drawn between devices, by the names a crawl knows them by.
     const nameOf = new Map(
-      allNodes({ pages })
+      drawnNodes
         .filter((n) => n.type === 'device')
         .map((n) => {
           const d = n.data as DeviceNodeData;
           return [n.id, d.hostname || d.label] as const;
         }),
     );
-    const drawn: DrawnLink[] = allEdges({ pages })
+    const drawn: DrawnLink[] = drawnEdges
       .map((e) => ({ a: nameOf.get(e.source) ?? '', b: nameOf.get(e.target) ?? '' }))
       .filter((l) => l.a && l.b);
     // The user's own rules, judged against the same crawl.
     return [...crawlFindings(result, drawn, known), ...intentFindings(result.devices, intentRules)];
-  }, [pages, intentRules, result, known]);
+  }, [drawnNodes, drawnEdges, intentRules, result, known]);
   const unjudged = useMemo(() => intentUnjudged(result.devices, intentRules), [intentRules, result]);
   return (
     <>

@@ -230,7 +230,7 @@
     save_export: ["token", "contentsB64"],
     pick_export_target: ["filename", "folder"],
     pick_export_folder: ["folder"],
-    save_project: ["package", "knownUpdatedAt", "workspaceId"],
+    save_project: ["package", "knownUpdatedAt", "workspaceId", "lean"],
     save_project_folder: ["token", "name", "json", "yaml"],
     save_projects: ["token", "projects"],
     list_shared_projects: [],

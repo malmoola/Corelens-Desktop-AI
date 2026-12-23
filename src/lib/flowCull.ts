@@ -11,7 +11,7 @@
  *
  * React Flow draws every object once whatever the window shows, to measure
  * it and its handles, unless it is told both up front. A device's size is
- * its own, and its four handles are at the middles of its sides, so both
+ * its own, and its one handle is at the middle of its top, so both
  * are said here (`sizeHints`), and a large page opens without first
  * drawing all of itself.
  *
@@ -100,17 +100,15 @@ type Handles = NonNullable<Node['handles']>;
 const NO_HANDLES: Handles = [];
 const sets = new Map<string, Handles>();
 
-/** The four handles of an object of this size, one at the middle of each
- *  side, as the object's own element has them. One list per size, shared. */
+/** The handle of an object of this size, at the middle of its top, as the
+ *  object's own element has it: the one React Flow ends every link on. Where
+ *  a link's end is drawn is the layout's. One list per size, shared. */
 export function sideHandles(width: number, height: number): Handles {
   const key = `${width}x${height}`;
   let set = sets.get(key);
   if (!set) {
     set = [
       { id: 't', type: 'source', position: Position.Top, x: width / 2, y: 0, width: 1, height: 1 },
-      { id: 'r', type: 'source', position: Position.Right, x: width, y: height / 2, width: 1, height: 1 },
-      { id: 'b', type: 'source', position: Position.Bottom, x: width / 2, y: height, width: 1, height: 1 },
-      { id: 'l', type: 'source', position: Position.Left, x: 0, y: height / 2, width: 1, height: 1 },
     ];
     sets.set(key, set);
   }

@@ -47,17 +47,6 @@ function inside(p: Pt, r: Rect): boolean {
   return p.x > r.x && p.x < r.x + r.w && p.y > r.y && p.y < r.y + r.h;
 }
 
-function segmentHits(a: Pt, b: Pt, r: Rect): boolean {
-  if (a.x === b.x) {
-    if (a.x <= r.x || a.x >= r.x + r.w) return false;
-    const [y1, y2] = a.y < b.y ? [a.y, b.y] : [b.y, a.y];
-    return y2 > r.y && y1 < r.y + r.h;
-  }
-  if (a.y <= r.y || a.y >= r.y + r.h) return false;
-  const [x1, x2] = a.x < b.x ? [a.x, b.x] : [b.x, a.x];
-  return x2 > r.x && x1 < r.x + r.w;
-}
-
 function stub(p: Pt, side: Side, m: number): Pt {
   switch (side) {
     case 'top':
@@ -131,98 +120,163 @@ export function routeAround(
   }
   const X = [...xs].sort((p, q) => p - q);
   const Y = [...ys].sort((p, q) => p - q);
-  const key = (i: number, j: number) => i * Y.length + j;
-  const free = (i: number, j: number) => !blocks.some((r) => inside({ x: X[i]!, y: Y[j]! }, r));
+  const nx = X.length;
+  const ny = Y.length;
+  const cells = nx * ny;
+  const xAt = new Map<number, number>();
+  const yAt = new Map<number, number>();
+  for (let i = 0; i < nx; i++) xAt.set(X[i]!, i);
+  for (let j = 0; j < ny; j++) yAt.set(Y[j]!, j);
 
-  // Dijkstra over (grid point, heading), so a turn costs extra.
-  const start = key(X.indexOf(a.x), Y.indexOf(a.y));
-  const goal = key(X.indexOf(b.x), Y.indexOf(b.y));
-  const DIRS = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ] as const;
+  // What is in the way, marked once per obstacle over the lines it covers,
+  // rather than asked of every obstacle at every step of the search: a grid
+  // point strictly inside one (`taken`), and a step to the next line that
+  // passes through one (`wallRight` from a point to the one on its right,
+  // `wallDown` to the one below).
+  const room = scratch(cells);
+  const taken = room.taken;
+  const wallRight = room.wallRight;
+  const wallDown = room.wallDown;
+  taken.fill(0, 0, cells);
+  wallRight.fill(0, 0, cells);
+  wallDown.fill(0, 0, cells);
+  for (const r of blocks) {
+    const i1 = xAt.get(r.x)!;
+    const i2 = xAt.get(r.x + r.w)!;
+    const j1 = yAt.get(r.y)!;
+    const j2 = yAt.get(r.y + r.h)!;
+    for (let i = i1 + 1; i < i2; i++) {
+      const col = i * ny;
+      for (let j = j1 + 1; j < j2; j++) taken[col + j] = 1;
+      for (let j = j1; j < j2; j++) wallDown[col + j] = 1;
+    }
+    for (let i = i1; i < i2; i++) {
+      const col = i * ny;
+      for (let j = j1 + 1; j < j2; j++) wallRight[col + j] = 1;
+    }
+  }
+
+  // Dijkstra over (grid point, heading), so a turn costs extra. A state is
+  // `point * 4 + heading`; the headings are right, left, down, up.
+  const start = xAt.get(a.x)! * ny + yAt.get(a.y)!;
+  const goal = xAt.get(b.x)! * ny + yAt.get(b.y)!;
   const initialDir = fromSide === 'left' || fromSide === 'right' ? (fromSide === 'right' ? 0 : 1) : fromSide === 'bottom' ? 2 : 3;
-  const dist = new Map<number, number>();
-  const prev = new Map<number, number>();
-  const state = (k: number, d: number) => k * 4 + d;
-  // A small binary heap keyed on cost.
-  const heap: [number, number][] = [];
+  const dist = room.dist;
+  const prev = room.prev;
+  dist.fill(Infinity, 0, cells * 4);
+  prev.fill(-1, 0, cells * 4);
+  // A binary heap keyed on cost: the costs and the states side by side.
+  const heapCost: number[] = [];
+  const heapState: number[] = [];
   const push = (cost: number, s: number) => {
-    heap.push([cost, s]);
-    let i = heap.length - 1;
+    let i = heapCost.length;
+    heapCost.push(cost);
+    heapState.push(s);
     while (i > 0) {
       const p = (i - 1) >> 1;
-      if (heap[p]![0] <= heap[i]![0]) break;
-      [heap[p], heap[i]] = [heap[i]!, heap[p]!];
+      if (heapCost[p]! <= heapCost[i]!) break;
+      const c = heapCost[p]!;
+      heapCost[p] = heapCost[i]!;
+      heapCost[i] = c;
+      const t = heapState[p]!;
+      heapState[p] = heapState[i]!;
+      heapState[i] = t;
       i = p;
     }
   };
-  const pop = (): [number, number] | undefined => {
-    const top = heap[0];
-    const last = heap.pop();
-    if (heap.length && last) {
-      heap[0] = last;
+  const s0 = start * 4 + initialDir;
+  dist[s0] = 0;
+  push(0, s0);
+  let found = -1;
+  while (heapCost.length) {
+    const cost = heapCost[0]!;
+    const s = heapState[0]!;
+    const lastCost = heapCost.pop()!;
+    const lastState = heapState.pop()!;
+    const size = heapCost.length;
+    if (size) {
+      heapCost[0] = lastCost;
+      heapState[0] = lastState;
       let i = 0;
       for (;;) {
         const l = 2 * i + 1;
         const r = l + 1;
         let m = i;
-        if (l < heap.length && heap[l]![0] < heap[m]![0]) m = l;
-        if (r < heap.length && heap[r]![0] < heap[m]![0]) m = r;
+        if (l < size && heapCost[l]! < heapCost[m]!) m = l;
+        if (r < size && heapCost[r]! < heapCost[m]!) m = r;
         if (m === i) break;
-        [heap[m], heap[i]] = [heap[i]!, heap[m]!];
+        const c = heapCost[m]!;
+        heapCost[m] = heapCost[i]!;
+        heapCost[i] = c;
+        const t = heapState[m]!;
+        heapState[m] = heapState[i]!;
+        heapState[i] = t;
         i = m;
       }
     }
-    return top;
-  };
-  const s0 = state(start, initialDir);
-  dist.set(s0, 0);
-  push(0, s0);
-  let found: number | null = null;
-  while (heap.length) {
-    const [cost, s] = pop()!;
-    if (cost > (dist.get(s) ?? Infinity)) continue;
-    const k = Math.floor(s / 4);
-    const d = s % 4;
+    if (cost > dist[s]!) continue;
+    const k = s >> 2;
+    const d = s & 3;
     if (k === goal) {
       found = s;
       break;
     }
-    const i = Math.floor(k / Y.length);
-    const j = k % Y.length;
+    const i = (k / ny) | 0;
+    const j = k - i * ny;
     for (let nd = 0; nd < 4; nd++) {
-      const [di, dj] = DIRS[nd]!;
-      // Never straight back the way it came.
-      if (DIRS[d]![0] === -di && DIRS[d]![1] === -dj) continue;
-      const ni = i + di;
-      const nj = j + dj;
-      if (ni < 0 || nj < 0 || ni >= X.length || nj >= Y.length) continue;
-      if (!free(ni, nj)) continue;
-      const p1 = { x: X[i]!, y: Y[j]! };
-      const p2 = { x: X[ni]!, y: Y[nj]! };
-      if (blocks.some((r) => segmentHits(p1, p2, r))) continue;
-      const step = Math.abs(p2.x - p1.x) + Math.abs(p2.y - p1.y) + (nd === d ? 0 : BEND_COST);
-      const ns = state(key(ni, nj), nd);
-      const nc = cost + step;
-      if (nc < (dist.get(ns) ?? Infinity)) {
-        dist.set(ns, nc);
-        prev.set(ns, s);
+      // Never straight back the way it came: right and left are 0 and 1,
+      // down and up 2 and 3.
+      if ((nd ^ 1) === d) continue;
+      let nk: number;
+      let step: number;
+      if (nd === 0) {
+        if (i + 1 >= nx || wallRight[k]) continue;
+        nk = k + ny;
+        step = X[i + 1]! - X[i]!;
+      } else if (nd === 1) {
+        if (i === 0 || wallRight[k - ny]) continue;
+        nk = k - ny;
+        step = X[i]! - X[i - 1]!;
+      } else if (nd === 2) {
+        if (j + 1 >= ny || wallDown[k]) continue;
+        nk = k + 1;
+        step = Y[j + 1]! - Y[j]!;
+      } else {
+        if (j === 0 || wallDown[k - 1]) continue;
+        nk = k - 1;
+        step = Y[j]! - Y[j - 1]!;
+      }
+      if (taken[nk]) continue;
+      const ns = nk * 4 + nd;
+      const nc = cost + step + (nd === d ? 0 : BEND_COST);
+      if (nc < dist[ns]!) {
+        dist[ns] = nc;
+        prev[ns] = s;
         push(nc, ns);
       }
     }
   }
-  if (found === null) return null;
+  if (found < 0) return null;
 
   const path: Pt[] = [];
-  for (let s: number | undefined = found; s !== undefined; s = prev.get(s)) {
-    const k = Math.floor(s / 4);
-    path.push({ x: X[Math.floor(k / Y.length)]!, y: Y[k % Y.length]! });
+  for (let s = found; s >= 0; s = prev[s]!) {
+    const k = s >> 2;
+    const i = (k / ny) | 0;
+    path.push({ x: X[i]!, y: Y[k - i * ny]! });
   }
   path.reverse();
   return simplify([from, ...path, to]);
+}
+
+/** The search's working room, kept between searches and grown when a page
+ *  needs more: a search is run for every routed link of a page. */
+let kept: { cells: number; taken: Uint8Array; wallRight: Uint8Array; wallDown: Uint8Array; dist: Float64Array; prev: Int32Array } | null = null;
+function scratch(cells: number): NonNullable<typeof kept> {
+  if (!kept || kept.cells < cells) {
+    const n = Math.max(cells, 1024);
+    kept = { cells: n, taken: new Uint8Array(n), wallRight: new Uint8Array(n), wallDown: new Uint8Array(n), dist: new Float64Array(n * 4), prev: new Int32Array(n * 4) };
+  }
+  return kept;
 }
 
 /** Drops repeated points and points in the middle of a straight run. */

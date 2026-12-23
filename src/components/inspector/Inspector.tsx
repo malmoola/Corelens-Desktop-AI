@@ -2097,8 +2097,13 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
   // The device against its group's golden configurations, as last judged;
   // judged once here when nothing has judged them yet this session.
   const [verdicts] = useKept(baselineVerdicts);
+  // A moment after the panel is shown, not in the turn that shows it:
+  // judging reads every device of the project, and on a large one that
+  // was a tenth of the frame in which a press selected the device.
   useEffect(() => {
-    if (isDesktop && baselineVerdicts.get() === null) void judgeBaselinesNow();
+    if (!isDesktop || baselineVerdicts.get() !== null) return;
+    const later = window.setTimeout(() => void judgeBaselinesNow(), 250);
+    return () => window.clearTimeout(later);
   }, []);
   const golden = verdicts ? baselineSummary(verdictsFor(verdicts, d)) : '';
   const rows: [string, string, boolean][] = [

@@ -408,6 +408,11 @@ export interface AppSettings {
    *  diagram is zoomed out so far that its labels would be unreadable. A
    *  view preference for this machine. */
   foldFans: boolean;
+  /** Whether a large page is drawn as an overview, blocks and lines on one
+   *  canvas, while its devices are too small to read (lib/farView.ts). Off,
+   *  it is drawn as devices and links at every zoom, as a small page is. A
+   *  view preference for this machine. */
+  farView: boolean;
   /** Paper for exports and printing. 'fit' sizes the file to the diagram. */
   paper: string;
   orientation: 'portrait' | 'landscape';
@@ -2347,6 +2352,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     minimap: viewPref('minimap'),
     askAiButton: viewPref('askAiButton'),
     foldFans: viewPref('foldFans'),
+    farView: viewPref('farView'),
     wheel: (() => {
       try {
         return localStorage.getItem('corelens.view.wheel') === 'scroll' ? 'scroll' : 'zoom';
@@ -6160,6 +6166,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (patch.minimap !== undefined) rememberView('minimap', patch.minimap);
     if (patch.askAiButton !== undefined) rememberView('askAiButton', patch.askAiButton);
     if (patch.foldFans !== undefined) rememberView('foldFans', patch.foldFans);
+    if (patch.farView !== undefined) rememberView('farView', patch.farView);
     // A machine preference, kept like the others.
     if (patch.highContrast !== undefined) rememberView('highContrast', patch.highContrast);
     if (patch.uiScale !== undefined) {

@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
-  anyDeviceDrawn, deviceCount, deviceHealthCounts, deviceSelected, drawnSheet, healthCounts, linkSelected, monitoredEdges, monitoredNodes,
+  anyDeviceDrawn, deviceCount, deviceHealthCounts, deviceLogins, deviceSelected, drawnSheet, healthCounts, linkSelected, monitoredEdges, monitoredNodes,
   pageBounds, pageHealthKey, pagesByName, pinnedNodeCount, selectedEdgeIds, selectedNodeCount, selectedNodeIds,
 } from './chromeSelectors';
 import { useStore } from './store';
@@ -32,6 +32,7 @@ const read = () => ({
   deviceSelected: deviceSelected(s()),
   linkSelected: linkSelected(s()),
   anyDeviceDrawn: anyDeviceDrawn(s()),
+  deviceLogins: deviceLogins(s()),
   pagesByName: pagesByName(s()),
   monitoredNodes: monitoredNodes(s()),
   monitoredEdges: monitoredEdges(s()),
@@ -81,6 +82,21 @@ describe('what they answer', () => {
     const sheet = drawnSheet(s());
     expect(sheet.x + sheet.w).toBeGreaterThanOrEqual(640 + 76);
     expect(pageBounds(s())).toMatchObject({ x: 40, y: 40, width: 676, height: 76 });
+  });
+
+  it('lists the saved logins the devices name, each once, and anew only when one is named or dropped', () => {
+    expect(deviceLogins(s())).toEqual([]);
+    s().updateNodeData('a', { sshCredentialId: 'login-1' });
+    s().updateNodeData('b', { sshCredentialId: 'login-1', snmpCredentialId: ' community-1 ' });
+    const named = deviceLogins(s());
+    expect(named).toEqual(['login-1', 'community-1']);
+    s().updateNodeData('c', { label: 'Renamed' });
+    s().selectOnly('a', null);
+    expect(deviceLogins(s())).toBe(named);
+    s().updateNodeData('a', { sshCredentialId: undefined });
+    expect(deviceLogins(s())).toBe(named);
+    s().updateNodeData('b', { sshCredentialId: undefined });
+    expect(deviceLogins(s())).toEqual(['community-1']);
   });
 
   it('names the pages and what is selected', () => {

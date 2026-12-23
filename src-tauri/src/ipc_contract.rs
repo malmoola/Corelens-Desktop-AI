@@ -112,6 +112,7 @@ fn contract<T: DeserializeOwned>(name: &str) {
 fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<ProbeConfig>("probe_config");
     contract::<ProjectPackage>("project_package");
+    contract::<crate::lean::LeanDocument>("lean_document");
     contract::<EventRow>("event_row");
     contract::<CredentialInput>("credential_input");
     contract::<CrawlInput>("crawl_input");

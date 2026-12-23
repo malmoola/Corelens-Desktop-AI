@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { credentialsUsedBy } from '../lib/credentialScope';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
+import { deviceLogins } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { VaultPassphraseForm } from './VaultGate';
 import { t } from '../i18n';
@@ -80,10 +81,16 @@ export function CredentialPicker({
   //
   // The vault is still one store per machine. What changes is the
   // view: the rest of it is one disclosure away and says what it is.
-  // Only what the scope reads — the pages, the defaults, the rules.
-  const pages = useStore((s) => s.doc.pages);
+  // Only what the scope reads: the logins the devices name, the defaults,
+  // the rules. Not the pages, which are new with every click and drop on
+  // the canvas, and drew this form again for each.
+  const onDevices = useStore(deviceLogins);
   const credentialRules = useStore((s) => s.doc.credentialRules);
-  const mine = useMemo(() => credentialsUsedBy({ pages, credentialDefaults: defaults, credentialRules }), [pages, defaults, credentialRules]);
+  const mine = useMemo(() => {
+    const used = credentialsUsedBy({ pages: [], credentialDefaults: defaults, credentialRules });
+    for (const id of onDevices) used.add(id);
+    return used;
+  }, [onDevices, defaults, credentialRules]);
   const [showEverything, setShowEverything] = useState(false);
   // Anything chosen while this form has been open stays on offer, even after
   // the project stops referring to it.

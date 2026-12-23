@@ -48,6 +48,25 @@ export function lowestHolders(holders: Map<string, Set<string>>): string[] {
     .sort();
 }
 
+let fans: { key: string; ids: string[] } | null = null;
+/**
+ * The fans that fold on their own far out: the lowest holders of the page.
+ *
+ * Kept for as long as the page has the same shape. What the fans are
+ * follows the links and what kind each device is, not where anything
+ * stands or what is selected, so the answer is worked out once however
+ * often the zoom goes in and out over it, and once for the view a page
+ * opens at and the zoom that then agrees with it.
+ */
+export function fanHolders(nodes: TopoNode[], edges: TopoEdge[]): string[] {
+  let key = '';
+  for (const n of nodes) key += `${n.id}\u0001${n.type}:${(n.data as { deviceType?: string }).deviceType ?? ''}\u0000`;
+  key += '|';
+  for (const e of edges) key += `${e.source}>${e.target}\u0000`;
+  if (fans?.key !== key) fans = { key, ids: lowestHolders(holdersBelow(nodes, edges)) };
+  return fans.ids;
+}
+
 const SEVERITY: Record<HealthStatus, number> = {
   down: 5,
   warning: 4,

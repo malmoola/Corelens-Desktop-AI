@@ -16,6 +16,7 @@
  */
 import { getNodesBounds } from '@xyflow/react';
 
+import { deviceCredentialIds } from '../lib/credentialScope';
 import { isVisible, layersOf } from '../lib/layers';
 import { DEFAULT_PAGE, effectivePage, sameRect, type Rect } from '../lib/pageRect';
 import { activePage, allEdges, allNodes } from '../lib/pages';
@@ -53,6 +54,13 @@ export const deviceSelected = (s: State): boolean => deviceSelectedOf(activePage
 export const linkSelected = (s: State): boolean => selectedEdgeIds(s).length > 0;
 /** Some page of the project has a device on it. */
 export const anyDeviceDrawn = (s: State): boolean => anyDeviceOf(allNodes(s.doc));
+
+/* The saved logins the devices name. */
+
+const deviceLoginsOf = steadyFrom<TopoNode, readonly string[]>(deviceCredentialIds, sameValues);
+/** The ids of the saved logins the devices of every page name: the same
+ *  array for as long as they are the same ones. */
+export const deviceLogins = (s: State): readonly string[] => deviceLoginsOf(allNodes(s.doc));
 
 /* The pages, as the tabs show them. */
 

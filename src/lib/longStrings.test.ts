@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { fatten, keptJson, leanJson, LongStrings, LONG_STRING, parseKept } from './longStrings';
+import { fatten, keptJson, leanJson, leanWhenShorter, LongStrings, LONG_STRING, parseKept, wholeOf } from './longStrings';
 
 const picture = (seed: string) => `data:image/svg+xml;base64,${seed.repeat(LONG_STRING)}`;
 
@@ -53,5 +53,32 @@ describe('JSON with its long strings written once', () => {
     const longs = new LongStrings();
     const text = leanJson({ art: picture('G') }, longs.numberOf);
     expect(() => fatten(JSON.parse(text), () => undefined)).toThrow();
+  });
+});
+
+describe('a value sent lean when that is shorter', () => {
+  const long = 'p'.repeat(LONG_STRING);
+  const other = 'q'.repeat(LONG_STRING + 5);
+
+  it('counts what each repeat of a long string saves, and nothing for a string met once', () => {
+    const value = { a: long, b: [long, other, { c: long }], d: 'short', e: 'short' };
+    // Two repeats of `long`; `other` is there once.
+    expect(leanWhenShorter(value, 2 * LONG_STRING + 1)).toBeNull();
+    const lean = leanWhenShorter(value, 2 * LONG_STRING)!;
+    expect(lean.strings).toEqual([long, other]);
+    expect(lean.text).not.toContain('ppp');
+    expect(lean.text).not.toContain('qqq');
+    expect(wholeOf(lean)).toEqual(value);
+  });
+
+  it('reads back a string that starts as a mark does, and one that is a mark to the eye', () => {
+    const value = { typed: '\u0001note', looks: '\u0001#0', pictures: [long, long] };
+    const lean = leanWhenShorter(value, 1)!;
+    expect(wholeOf(lean)).toEqual(value);
+  });
+
+  it('a value with no long string twice is never lean', () => {
+    expect(leanWhenShorter({ a: long, b: other, c: [1, null, true] }, 1)).toBeNull();
+    expect(leanWhenShorter({ a: long, b: long }, 0)).not.toBeNull();
   });
 });

@@ -265,6 +265,37 @@ const pathEnds = async (edgeId) => {
   const two = await pathEnds("e1b");
   const midX = (d) => { const n = d.match(/-?\d+(\.\d+)?/g).map(Number); const xs = n.filter((_, i) => i % 2 === 0); return xs[Math.floor(xs.length / 2)]; };
   check("two auto links between one pair run in separate lanes", one.d !== two.d && Math.abs(one.end.x - two.end.x) >= 8, JSON.stringify({ a: one.end, b: two.end, mids: [midX(one.d), midX(two.d)] }));
+  // While its device is dragged an auto link runs from end to end, through
+  // the note (290 to 390 across); let go, it finds its way round again.
+  {
+    const round = (d) => { const xs = d.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0); return Math.max(...xs) > 390 + 4 || Math.min(...xs) < 290 - 4; };
+    const corners = (d) => (d.match(/Q/g) ?? []).length;
+    const before = await pathEnds("e1");
+    const acc = await page.locator('.react-flow__node[data-id="acc"] .cv-glyph-hit, .react-flow__node[data-id="acc"] .cv-glyph-art').first().boundingBox();
+    const from = { x: acc.x + acc.width / 2, y: acc.y + acc.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    // Sideways and a little: near the pane's edge a held device pans the page.
+    await page.mouse.move(from.x + 12, from.y + 3, { steps: 4 });
+    await page.mouse.move(from.x + 30, from.y + 6, { steps: 6 });
+    await settle(page);
+    const held = await pathEnds("e1");
+    check("dragged, an auto link is drawn from end to end, not round what is in its way", round(before.d) && !round(held.d) && corners(held.d) < corners(before.d), JSON.stringify({ before: before.d, held: held.d }));
+    check("and its end follows the device", held.end.x > before.end.x + 15, JSON.stringify([before.end, held.end]));
+    await page.mouse.up();
+    await settle(page);
+    await page.waitForFunction(() => {
+      const d = document.querySelector('.react-flow__edge[data-id="e1"] path')?.getAttribute("d") ?? "";
+      const xs = (d.match(/-?\d+(\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 0);
+      return Math.max(...xs) > 394 || Math.min(...xs) < 286;
+    }, null, { timeout: 5000 }).catch(() => {});
+    const dropped = await pathEnds("e1");
+    check("let go, it goes round again", round(dropped.d) && Math.abs(dropped.end.x - held.end.x) < 2, dropped.d);
+    await page.keyboard.press("Control+z");
+    await settle(page);
+    const undone = await pathEnds("e1");
+    check("and the drag undone, it is where it was", undone.d === before.d, JSON.stringify({ before: before.d, undone: undone.d }));
+  }
   // Re-route all: every link back on the page's default path, hand-drawn routes and pinned ends gone.
   await page.evaluate(() => window.__cvStore.getState().updateEdgeData("e2", { waypoints: [{ x: 500, y: 50 }] }));
   await settle(page);
@@ -329,8 +360,8 @@ const pathEnds = async (edgeId) => {
     made.own > 0 && made.own <= 5 && made.bands === 1 && made.labels === 0, JSON.stringify(made));
   check("its glow is translucent by its stroke, not by an opacity of its own",
     made.halo !== null && made.halo.opacity === "1" && Math.abs(Number(made.halo.strokeOpacity) - 0.13) < 0.005, JSON.stringify(made.halo));
-  check("a device's connection dots are hidden, not only transparent, and placed without a transform",
-    made.handles.length === 4 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
+  check("a device has one connection dot, the one a link is drawn by, hidden, not only transparent, and placed without a transform",
+    made.handles.length === 1 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
   // Pointed at, the dots stay hidden and untouchable, and the ring band
   // shows instead: centred on the device, its stroke reaching 8 px inside
   // the ring (6 out from the box) and 4 px outside it, on screen.
@@ -347,8 +378,8 @@ const pathEnds = async (edgeId) => {
     })(),
   }));
   const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
-  check("pointed at, a device's dots stay hidden and untouchable",
-    pointed.dots.length === 4 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
+  check("pointed at, a device's one dot stays hidden and untouchable",
+    pointed.dots.length === 1 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
   check("…and its ring band shows, centred on it",
     pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
     JSON.stringify({ band: pointed.band, cx, cy }));

@@ -10,9 +10,9 @@
  *
  * One layer for the whole canvas, drawn above the devices, rather than an
  * element on every device: the band is drawn only for the device the pointer
- * is on, for the selected ones and while a link is being drawn. React Flow's
- * own handles stay on every device, hidden and not connectable: it needs
- * them to measure where links attach.
+ * is on, for the selected ones and while a link is being drawn. One of
+ * React Flow's own handles stays on every device, hidden and not
+ * connectable: it draws no link to a device without one.
  */
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useReactFlow, useStore as useFlowStore, useStoreApi, type ReactFlowState } from '@xyflow/react';
@@ -22,6 +22,7 @@ import { ViewportPortal } from '../flowLayers';
 import { useStore, type TopoNode } from '../../state/store';
 import { activePage } from '../../lib/pages';
 import { followPointer } from '../../lib/pointerDrag';
+import { steadyFrom } from '../../lib/steady';
 import { CLOUD_PATH, RING_GAP, ROUNDED_RADIUS, canvasShapeOf, type Pt, type Shape } from '../../lib/linkLayout';
 import { linkLayoutOf } from '../../state/linkLayoutStore';
 import { useDragOverlay } from '../../state/dragOverlay';
@@ -90,6 +91,19 @@ function BandShape({ s, inset, className, id, onPointerDown, title }: {
 const zoomOf = (s: ReactFlowState) => s.transform[2];
 const still = () => 1;
 
+/** The selected devices of a page that show a band, and where each stands,
+ *  as one string. Worked out once for each list of devices: every write to
+ *  the store asks, and most leave the page's devices as they were. */
+const selectedBandsOf = steadyFrom<TopoNode, string>((nodes) => {
+  const ids: string[] = [];
+  for (const n of nodes) {
+    if (!n.selected || !hasBand(n)) continue;
+    ids.push(`${n.id}\t${n.position.x}\t${n.position.y}\t${n.width ?? ''}\t${n.height ?? ''}`);
+    if (ids.length > SELECTED_BANDS) return '';
+  }
+  return ids.join('\n');
+}, (a, b) => a === b);
+
 export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'glyph' | 'card' }) {
   const rf = useReactFlow();
   const flowStore = useStoreApi();
@@ -105,15 +119,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   // The selected devices that show a band, a few, never a page's worth, and
   // where each stands: a band is drawn again when its device is moved (a
   // drop, a nudge, an arrange), not left where the device was.
-  const selectedKey = useStore((s) => {
-    const ids: string[] = [];
-    for (const n of activePage(s.doc).nodes) {
-      if (!n.selected || !hasBand(n)) continue;
-      ids.push(`${n.id}\t${n.position.x}\t${n.position.y}\t${n.width ?? ''}\t${n.height ?? ''}`);
-      if (ids.length > SELECTED_BANDS) return '';
-    }
-    return ids.join('\n');
-  });
+  const selectedKey = useStore((s) => selectedBandsOf(activePage(s.doc).nodes));
   // A band marks a device at rest. While a drag is in flight the document
   // still has the devices where they were, so none is drawn until the drop.
   const dragging = useDragOverlay((s) => s.moved !== null);

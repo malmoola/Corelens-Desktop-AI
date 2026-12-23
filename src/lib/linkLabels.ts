@@ -250,6 +250,9 @@ export interface LabelScene {
   /** Each link's line as polylines (x0, y0, x1, y1, …), by link id: a label
    *  keeps off every line but its own link's. */
   lines: ReadonlyMap<string, ArrayLike<number>>;
+  /** The box each line lies in, where it is known: a line whose box is
+   *  nowhere near a label being placed is not looked at piece by piece. */
+  lineBoxes?: ReadonlyMap<string, Rect>;
 }
 
 /** The air kept between a label and what it keeps off. */
@@ -278,6 +281,70 @@ function segHitsRect(x0: number, y0: number, x1: number, y1: number, r: Rect): b
   return clip(-dx, x0 - r.l) && clip(dx, r.r - x0) && clip(-dy, y0 - r.t) && clip(dy, r.b - y0);
 }
 
+/** A grid cell by number: the page in cells of `size`, a cell's column and
+ *  row packed into one key. A map of numbers is several times as quick to
+ *  ask as one of written keys, and these are asked a few hundred thousand
+ *  times while a drag is on. */
+const cellKey = (cx: number, cy: number) => (cx + 0x8000) * 0x10000 + (cy + 0x8000);
+function eachCell(r: Rect, size: number, visit: (key: number) => void): void {
+  const x2 = Math.floor(r.r / size);
+  const y2 = Math.floor(r.b / size);
+  for (let cx = Math.floor(r.l / size); cx <= x2; cx++) {
+    for (let cy = Math.floor(r.t / size); cy <= y2; cy++) visit(cellKey(cx, cy));
+  }
+}
+const overlaps = (a: Rect, b: Rect) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+/** Widens `box` to hold `r`. */
+function grow(box: Rect, r: Rect): void {
+  if (r.l < box.l) box.l = r.l;
+  if (r.t < box.t) box.t = r.t;
+  if (r.r > box.r) box.r = r.r;
+  if (r.b > box.b) box.b = r.b;
+}
+
+/** The grid the parts of the page that changed are found in. */
+const CHANGED_CELL = 256;
+/** With more changed parts than this they are taken as the one box round
+ *  them all: a layout of the whole page, not a drag. */
+const CHANGED_MOST = 4000;
+
+/** Whether a box touches any of the parts of the page that changed. */
+function touching(parts: readonly Rect[]): (r: Rect) => boolean {
+  if (parts.length <= 6) return (r) => parts.some((o) => overlaps(r, o));
+  if (parts.length > CHANGED_MOST) {
+    const all = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+    for (const o of parts) grow(all, o);
+    return (r) => overlaps(r, all);
+  }
+  const grid = new Map<number, Rect[]>();
+  const round = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+  for (const o of parts) {
+    grow(round, o);
+    eachCell(o, CHANGED_CELL, (k) => {
+      const list = grid.get(k);
+      if (list) list.push(o);
+      else grid.set(k, [o]);
+    });
+  }
+  return (r) => {
+    // Most of a large page is nowhere near any of them.
+    if (!overlaps(r, round)) return false;
+    let hit = false;
+    eachCell(r, CHANGED_CELL, (k) => {
+      if (!hit && grid.get(k)?.some((o) => overlaps(r, o))) hit = true;
+    });
+    return hit;
+  };
+}
+
+/** The scene, or how to get the part of it that is asked for: `near` says
+ *  whether a box lies where a label is about to be tried. What is not near
+ *  need not be in the answer. */
+export type SceneSource = LabelScene | ((near: (r: Rect) => boolean) => LabelScene);
+
+/** The grid `near` is answered from. */
+const NEAR_CELL = 512;
+
 /**
  * Where each label is written: each tries, in order, where it would be,
  * beside the line there on either side, and then places along the link
@@ -295,53 +362,133 @@ function segHitsRect(x0: number, y0: number, x1: number, y1: number, r: Rect): b
  * where the page changed, keeps its place without being worked out again,
  * since nothing near it changed. The same spots and scene give the same
  * answer.
+ *
+ * `previous.region` is one box or several: the parts of the page that
+ * changed, each with the reach round it that a change is felt over. Several
+ * small ones, a link's line piece by piece, leave far more labels alone
+ * than the one box round a long link does. A label is worked out again when
+ * the place it has, or the place it would be written at with nothing in its
+ * way, touches one of them: the second is how a label comes back once what
+ * stood on its place has gone, however far that had sent it.
+ *
+ * Only the scene near the labels being worked out is looked at: the page is
+ * cut into cells, and a device or a piece of a line is filed only in the
+ * cells some label is about to be tried in. With a few labels to place on a
+ * page of thousands, that is what a frame of a drag costs.
  */
 export function placeLabels(
   spots: readonly LabelSpot[],
-  scene?: LabelScene,
+  scene?: SceneSource,
   previous?: {
     spots: ReadonlyMap<string, LabelSpot>;
     shifts: ReadonlyMap<string, LabelShift>;
     /** Where the page changed since: a label that did not change and lies
-     *  outside it keeps its place unchecked, and the scene need hold only
-     *  what is inside it. */
-    region?: Rect;
+     *  outside it keeps its place unchecked. */
+    region?: Rect | readonly Rect[];
   },
 ): Map<string, LabelShift> {
   const out = new Map<string, LabelShift>();
   if (spots.length === 0) return out;
-  const grid = new Map<string, { rects: Rect[]; segs: { id: string; i: number; pts: ArrayLike<number> }[] }>();
-  const cellOf = (cx: number, cy: number) => {
-    const k = `${cx},${cy}`;
-    let c = grid.get(k);
-    if (!c) {
-      c = { rects: [], segs: [] };
-      grid.set(k, c);
+  const rectAt = (s: LabelSpot, x: number, y: number): Rect => ({ l: x - s.w / 2, r: x + s.w / 2, t: y - s.h / 2, b: y + s.h / 2 });
+  const padded = (r: Rect): Rect => ({ l: r.l - CLEAR, r: r.r + CLEAR, t: r.t - CLEAR, b: r.b + CLEAR });
+  /** The places a label is tried at, in order. */
+  const triesOf = (s: LabelSpot): [number, number][] => {
+    const tries: [number, number][] = [[s.x, s.y]];
+    for (const a of s.alts ?? []) {
+      const off = s.h / 2 + 4;
+      const side = Math.abs(a.nx) > Math.abs(a.ny) ? s.w / 2 + 4 : off;
+      if (a.x !== s.x || a.y !== s.y) tries.push([a.x, a.y]);
+      tries.push([a.x + a.nx * side, a.y + a.ny * side], [a.x - a.nx * side, a.y - a.ny * side]);
     }
-    return c;
+    return tries;
   };
-  const cells = (r: Rect, visit: (cx: number, cy: number) => void) => {
-    for (let cx = Math.floor(r.l / CELL); cx <= Math.floor(r.r / CELL); cx++) {
-      for (let cy = Math.floor(r.t / CELL); cy <= Math.floor(r.b / CELL); cy++) visit(cx, cy);
+
+  // Which labels keep the place they have: those that did not change and
+  // lie away from every change.
+  const region = previous?.region;
+  const changed = region ? touching(Array.isArray(region) ? (region as readonly Rect[]) : [region as Rect]) : null;
+  const keeps = new Map<LabelSpot, { shift: LabelShift; rect: Rect }>();
+  if (changed && previous) {
+    for (const s of spots) {
+      if (!s.movable || previous.spots.get(s.id) !== s) continue;
+      const was = previous.shifts.get(s.id);
+      const rect = rectAt(s, s.x + (was?.dx ?? 0), s.y + (was?.dy ?? 0));
+      if (changed(rect)) continue;
+      if (was && (was.dx !== 0 || was.dy !== 0) && changed(rectAt(s, s.x, s.y))) continue;
+      keeps.set(s, { shift: was ?? { dx: 0, dy: 0 }, rect });
     }
-  };
-  const addRect = (r: Rect) => cells(r, (cx, cy) => cellOf(cx, cy).rects.push(r));
+  }
+
+  // The scene, filed only where a label is about to be tried.
+  const grid = new Map<number, { rects: Rect[]; segs: { id: string; i: number; pts: ArrayLike<number> }[] }>();
+  // The box round every place a label is about to be tried at, and round
+  // the lines of space it falls back to: what lies outside it is asked
+  // about by nobody.
+  const tried = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+  const placing = keeps.size > 0;
+  if (placing) {
+    for (const s of spots) {
+      if (!s.movable || keeps.has(s)) continue;
+      grow(tried, { l: s.x - s.w / 2, r: s.x + s.w / 2, t: s.y - s.h / 2 - STEPS * STEP, b: s.y + s.h / 2 + STEPS * STEP });
+      for (const [x, y] of triesOf(s)) grow(tried, padded(rectAt(s, x, y)));
+    }
+  }
   if (scene) {
-    for (const r of scene.boxes) addRect(r);
-    for (const [id, pts] of scene.lines) {
-      for (let i = 0; i + 3 < pts.length; i += 2) {
-        const seg = { l: Math.min(pts[i]!, pts[i + 2]!), r: Math.max(pts[i]!, pts[i + 2]!), t: Math.min(pts[i + 1]!, pts[i + 3]!), b: Math.max(pts[i + 1]!, pts[i + 3]!) };
-        const entry = { id, i, pts };
-        cells(seg, (cx, cy) => cellOf(cx, cy).segs.push(entry));
+    const wanted = new Set<number>();
+    const near = new Set<number>();
+    for (const s of spots) {
+      if (!s.movable || keeps.has(s)) continue;
+      for (const [x, y] of triesOf(s)) {
+        const r = padded(rectAt(s, x, y));
+        eachCell(r, CELL, (k) => wanted.add(k));
+        eachCell(r, NEAR_CELL, (k) => near.add(k));
+      }
+    }
+    if (wanted.size > 0) {
+      const isNear = (r: Rect) => {
+        if (placing && !overlaps(r, tried)) return false;
+        let hit = false;
+        eachCell(r, NEAR_CELL, (k) => {
+          if (!hit && near.has(k)) hit = true;
+        });
+        return hit;
+      };
+      const held = typeof scene === 'function' ? scene(isNear) : scene;
+      const cellOf = (k: number) => {
+        let c = grid.get(k);
+        if (!c) {
+          c = { rects: [], segs: [] };
+          grid.set(k, c);
+        }
+        return c;
+      };
+      for (const r of held.boxes) {
+        eachCell(r, CELL, (k) => {
+          if (wanted.has(k)) cellOf(k).rects.push(r);
+        });
+      }
+      const seg = { l: 0, r: 0, t: 0, b: 0 };
+      for (const [id, pts] of held.lines) {
+        const box = held.lineBoxes?.get(id);
+        if (box && !isNear(box)) continue;
+        for (let i = 0; i + 3 < pts.length; i += 2) {
+          seg.l = Math.min(pts[i]!, pts[i + 2]!);
+          seg.r = Math.max(pts[i]!, pts[i + 2]!);
+          seg.t = Math.min(pts[i + 1]!, pts[i + 3]!);
+          seg.b = Math.max(pts[i + 1]!, pts[i + 3]!);
+          let entry: { id: string; i: number; pts: ArrayLike<number> } | null = null;
+          eachCell(seg, CELL, (k) => {
+            if (!wanted.has(k)) return;
+            entry ??= { id, i, pts };
+            cellOf(k).segs.push(entry);
+          });
+        }
       }
     }
   }
-  const rectAt = (s: LabelSpot, x: number, y: number): Rect => ({ l: x - s.w / 2, r: x + s.w / 2, t: y - s.h / 2, b: y + s.h / 2 });
-  const overlaps = (a: Rect, b: Rect) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
-  const labelGrid = new Map<string, Rect[]>();
+  const labelGrid = new Map<number, Rect[]>();
   const claim = (r: Rect) => {
-    cells(r, (cx, cy) => {
-      const k = `${cx},${cy}`;
+    eachCell(r, CELL, (k) => {
       const list = labelGrid.get(k);
       if (list) list.push(r);
       else labelGrid.set(k, [r]);
@@ -349,17 +496,17 @@ export function placeLabels(
   };
   const clearOfLabels = (r: Rect) => {
     let ok = true;
-    cells(r, (cx, cy) => {
-      if (ok && labelGrid.get(`${cx},${cy}`)?.some((o) => overlaps(r, o))) ok = false;
+    eachCell(r, CELL, (k) => {
+      if (ok && labelGrid.get(k)?.some((o) => overlaps(r, o))) ok = false;
     });
     return ok;
   };
   const clearOfScene = (r: Rect, own: string) => {
-    const pad = { l: r.l - CLEAR, r: r.r + CLEAR, t: r.t - CLEAR, b: r.b + CLEAR };
+    const pad = padded(r);
     let ok = true;
-    cells(pad, (cx, cy) => {
+    eachCell(pad, CELL, (k) => {
       if (!ok) return;
-      const c = grid.get(`${cx},${cy}`);
+      const c = grid.get(k);
       if (!c) return;
       if (c.rects.some((o) => overlaps(pad, o))) ok = false;
       else if (c.segs.some((g) => g.id !== own && segHitsRect(g.pts[g.i]!, g.pts[g.i + 1]!, g.pts[g.i + 2]!, g.pts[g.i + 3]!, pad))) ok = false;
@@ -372,7 +519,11 @@ export function placeLabels(
     if (dx !== 0 || dy !== 0) out.set(s.id, { dx, dy });
   };
 
-  for (const s of spots) if (!s.movable && (!previous?.region || overlaps(rectAt(s, s.x, s.y), previous.region))) claim(rectAt(s, s.x, s.y));
+  for (const s of spots) {
+    if (s.movable) continue;
+    const r = rectAt(s, s.x, s.y);
+    if (!placing || overlaps(r, tried)) claim(r);
+  }
   // Each label in turn, as a placement from nothing would place it: where it
   // lands depends on the page as it is and never on where it was before, so
   // the canvas, the export and the project opened again agree. Only a label
@@ -381,24 +532,15 @@ export function placeLabels(
   // reach it, and nothing near it changed.
   for (const s of spots) {
     if (!s.movable) continue;
-    if (previous?.region && previous.spots.get(s.id) === s) {
-      const was = previous.shifts.get(s.id) ?? { dx: 0, dy: 0 };
-      const r = rectAt(s, s.x + was.dx, s.y + was.dy);
-      if (!overlaps(r, previous.region)) {
-        claim(r);
-        if (was.dx !== 0 || was.dy !== 0) out.set(s.id, was);
-        continue;
-      }
+    const kept = keeps.get(s);
+    if (kept) {
+      // Its place is taken where any label being placed could ask.
+      if (overlaps(kept.rect, tried)) claim(kept.rect);
+      if (kept.shift.dx !== 0 || kept.shift.dy !== 0) out.set(s.id, kept.shift);
+      continue;
     }
     let placed = false;
-    const tries: [number, number][] = [[s.x, s.y]];
-    for (const a of s.alts ?? []) {
-      const off = s.h / 2 + 4;
-      const side = Math.abs(a.nx) > Math.abs(a.ny) ? s.w / 2 + 4 : off;
-      if (a.x !== s.x || a.y !== s.y) tries.push([a.x, a.y]);
-      tries.push([a.x + a.nx * side, a.y + a.ny * side], [a.x - a.nx * side, a.y - a.ny * side]);
-    }
-    for (const [x, y] of tries) {
+    for (const [x, y] of triesOf(s)) {
       if (free(rectAt(s, x, y), s.id)) {
         take(s, Math.round((x - s.x) * 100) / 100, Math.round((y - s.y) * 100) / 100);
         placed = true;
@@ -434,6 +576,32 @@ interface SceneNode {
 /** A link's drawn line, kept while its layout and data stand. */
 export type LineCache = WeakMap<LinkLayout, { data: unknown; pts: ArrayLike<number>; box: Rect }>;
 
+/** A link's line as a label keeps off it: its points, a curve cut no finer
+ *  than a label needs, and the box they lie in. Kept in `cache` for as long
+ *  as the link's layout and data stand. */
+export function lineOf(e: { data?: unknown }, lay: LinkLayout, cache?: LineCache): { pts: ArrayLike<number>; box: Rect } {
+  const kept = cache?.get(lay);
+  if (kept && kept.data === e.data) return kept;
+  const d = (e.data ?? {}) as LinkData;
+  const all = measurePath(linkPath(d.pathType, lay, d.waypoints ?? [], d.curvature).path).pts;
+  // A curve is cut finer than a label needs: every fourth point of it.
+  const pts: number[] = [];
+  const count = all.length / 2;
+  const step = count > 12 ? 4 : 1;
+  for (let i = 0; i < count; i += step) pts.push(all[i * 2]!, all[i * 2 + 1]!);
+  if ((count - 1) % step !== 0) pts.push(all[(count - 1) * 2]!, all[(count - 1) * 2 + 1]!);
+  const box = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    box.l = Math.min(box.l, pts[i]!);
+    box.r = Math.max(box.r, pts[i]!);
+    box.t = Math.min(box.t, pts[i + 1]!);
+    box.b = Math.max(box.b, pts[i + 1]!);
+  }
+  const made = { data: e.data, pts, box };
+  cache?.set(lay, made);
+  return made;
+}
+
 /**
  * What labels keep off on a page laid out as `layout`: every device's box
  * (its ring, for a glyph) and the name hanging under a glyph, and every
@@ -447,10 +615,11 @@ export function sceneOf(
   shapeOf: (n: SceneNode) => { x: number; y: number; w: number; h: number; round: boolean },
   nameHeight: (n: SceneNode) => number,
   cache?: LineCache,
-  /** Only what lies in this part of the page; all of it when not given. */
-  within?: Rect,
+  /** Only what lies in this part of the page, or what this says is near;
+   *  all of it when not given. */
+  within?: Rect | ((r: Rect) => boolean),
 ): LabelScene {
-  const inside = (r: Rect) => !within || (r.l < within.r && within.l < r.r && r.t < within.b && within.t < r.b);
+  const inside = (r: Rect) => !within || (typeof within === 'function' ? within(r) : r.l < within.r && within.l < r.r && r.t < within.b && within.t < r.b);
   const boxes: Rect[] = [];
   for (const n of nodes) {
     const kind = n.type === 'device' ? (n.data as { deviceType?: string }).deviceType : undefined;
@@ -468,31 +637,14 @@ export function sceneOf(
     }
   }
   const lines = new Map<string, ArrayLike<number>>();
+  const lineBoxes = new Map<string, Rect>();
   for (const e of edges) {
     const lay = layout.get(e.id);
     if (!lay) continue;
-    const kept = cache?.get(lay);
-    if (kept && kept.data === e.data) {
-      if (inside(kept.box)) lines.set(e.id, kept.pts);
-      continue;
-    }
-    const d = (e.data ?? {}) as LinkData;
-    const all = measurePath(linkPath(d.pathType, lay, d.waypoints ?? [], d.curvature).path).pts;
-    // A curve is cut finer than a label needs: every fourth point of it.
-    const pts: number[] = [];
-    const count = all.length / 2;
-    const step = count > 12 ? 4 : 1;
-    for (let i = 0; i < count; i += step) pts.push(all[i * 2]!, all[i * 2 + 1]!);
-    if ((count - 1) % step !== 0) pts.push(all[(count - 1) * 2]!, all[(count - 1) * 2 + 1]!);
-    const box = { l: Infinity, t: Infinity, r: -Infinity, b: -Infinity };
-    for (let i = 0; i + 1 < pts.length; i += 2) {
-      box.l = Math.min(box.l, pts[i]!);
-      box.r = Math.max(box.r, pts[i]!);
-      box.t = Math.min(box.t, pts[i + 1]!);
-      box.b = Math.max(box.b, pts[i + 1]!);
-    }
-    cache?.set(lay, { data: e.data, pts, box });
-    if (inside(box)) lines.set(e.id, pts);
+    const line = lineOf(e, lay, cache);
+    if (!inside(line.box)) continue;
+    lines.set(e.id, line.pts);
+    lineBoxes.set(e.id, line.box);
   }
-  return { boxes, lines };
+  return { boxes, lines, lineBoxes };
 }

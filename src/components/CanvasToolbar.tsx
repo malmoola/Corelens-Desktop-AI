@@ -13,6 +13,7 @@ import { useReactFlow, useStore as useFlowStore } from '@xyflow/react';
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
 import { effectivePage, pageForContent } from '../lib/pageRect';
+import { boundsOf } from '../lib/farView';
 import { PAGE_SIZES, pageRectFor, type Orientation, type PageSizeId } from '../lib/pageSize';
 import { useStore } from '../state/store';
 import { pinnedNodeCount, selectedNodeCount } from '../state/chromeSelectors';
@@ -57,6 +58,7 @@ export function CanvasToolbar() {
   const elkBusy = useStore((s) => s.elkBusy);
   const pinnedCount = useStore(pinnedNodeCount);
   const foldFans = useStore((s) => s.settings.foldFans);
+  const farView = useStore((s) => s.settings.farView);
   const portMode = useStore((s) => s.doc.portLabels ?? 'always');
   const colourBy = canvas.colourBy ?? 'health';
   // What there is to fold, read when the menu opens rather than on every
@@ -127,7 +129,12 @@ export function CanvasToolbar() {
       rf.fitBounds({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, { padding: 0.08 });
       if (rf.getZoom() > 2) rf.zoomTo(2);
     } else {
-      rf.fitView({ padding: 0.2, maxZoom: 2 });
+      // From where the document has the page's objects: React Flow holds
+      // none of a large page drawn from far out.
+      const b = boundsOf(pgNow().nodes);
+      if (!b) return;
+      rf.fitBounds(b, { padding: 0.2 });
+      if (rf.getZoom() > 2) rf.zoomTo(2);
     }
   };
 
@@ -363,6 +370,10 @@ export function CanvasToolbar() {
             <label className="cv-check" title={t('canvasTools.foldFansHint')}>
               <input type="checkbox" data-region="fold-fans" checked={foldFans} onChange={(e) => useStore.getState().setSettings({ foldFans: e.target.checked })} />
               {t('canvasTools.foldFans')}
+            </label>
+            <label className="cv-check" title={t('canvasTools.farViewHint')}>
+              <input type="checkbox" data-region="far-view-setting" checked={farView} onChange={(e) => useStore.getState().setSettings({ farView: e.target.checked })} />
+              {t('canvasTools.farView')}
             </label>
             <p className="cv-help">{selected < 2 ? t('canvasTools.arrangeSelectHint') : t('canvasTools.arrangeSelected', { count: selected })}</p>
             {([
