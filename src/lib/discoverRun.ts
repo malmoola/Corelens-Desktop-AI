@@ -55,6 +55,8 @@ export function reasonFor(code: string): string {
       return t('discover.failure.store');
     case 'budget':
       return t('discover.failure.budget');
+    case 'unread':
+      return t('discover.failure.unread');
     default:
       return t('discover.failure.other', { code });
   }

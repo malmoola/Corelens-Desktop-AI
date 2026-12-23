@@ -14,7 +14,7 @@ describe('reasonFor', () => {
   });
 
   it('names every code the collector reports', () => {
-    for (const code of ['auth', 'host_key', 'timeout', 'connection', 'unrecognised', 'sidecar', 'store', 'budget']) {
+    for (const code of ['auth', 'host_key', 'timeout', 'connection', 'unrecognised', 'sidecar', 'store', 'budget', 'unread']) {
       expect(reasonFor(code)).not.toBe(t('discover.failure.other', { code }));
     }
   });

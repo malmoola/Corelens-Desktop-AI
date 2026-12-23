@@ -1060,6 +1060,7 @@ export const en = {
   'discover.failure.unrecognised': 'no catalog recognised what it runs',
   'discover.failure.sidecar': 'the collector stopped answering on it',
   'discover.failure.store': 'what it answered could not be stored',
+  'discover.failure.unread': 'what it answered could not be read as the device that was asked',
   'discover.failure.budget': 'it ran out of the time Give up after allows; what it answered before then is kept',
   'discover.retrying': 'Nothing answered on {host}; trying again…',
   'discover.failure.other': 'failed: {code}',

@@ -114,9 +114,9 @@ fn name_key(name: &str) -> String {
 }
 
 /// What the builder makes of `input`, for the collected device at
-/// `address` or, failing that, called `name`: the neighbours CDP or LLDP
-/// reported on its ports, and its bundles. `None` where `input` holds no
-/// such device.
+/// `address` (an address, or the host name it was dialled by) or, failing
+/// that, called `name`: the neighbours CDP or LLDP reported on its ports,
+/// and its bundles. `None` where `input` holds no such device.
 fn neighbours_in(
     input: &[DeviceIn],
     options: &BuildOptions,
@@ -144,10 +144,26 @@ fn neighbours_in(
     let called = |d: &&corelens_discover::crawl::CrawledDevice| {
         !wanted.is_empty() && name_key(&d.hostname) == wanted
     };
-    // The address it was reached on first, then any address it holds,
-    // then its name: an address may be shared, and a name is only typed.
+    // A device dialled by a host name has that name for its host and no
+    // address by it: it is the device the run holds under the host as it
+    // was typed, whatever it calls itself and whatever tables were read.
+    let dialled = || {
+        let id = &input
+            .iter()
+            .find(|d| !address.is_empty() && d.host.trim().eq_ignore_ascii_case(address))?
+            .device_id;
+        let node = graph
+            .nodes
+            .iter()
+            .find(|n| n.device_ids.iter().any(|x| x == id))?;
+        collected().find(|d| d.hostname == node.name)
+    };
+    // The address it was reached on first, then the host it was dialled
+    // by, then any address it holds, then its name: an address may be
+    // shared, and a name is only typed.
     let device = collected()
         .find(at)
+        .or_else(dialled)
         .or_else(|| collected().find(holds))
         .or_else(|| collected().find(called))?;
     let neighbors: Vec<Neighbor> = device
@@ -279,8 +295,7 @@ pub(crate) fn live_reading(run: &DeviceRun, read_ms: i64) -> DeviceNeighbours {
         };
     }
     let input = [device_in(run)];
-    let (hostname, neighbors, port_channels) =
-        neighbours_in(&input, &BuildOptions::default(), &run.host, "").unwrap_or_default();
+    let found = neighbours_in(&input, &BuildOptions::default(), &run.host, "");
     // A run cut short with nothing read is a failure; one that read its
     // tables before its time ran out is still a reading.
     let read_something = run.results.iter().any(|r| r.outcome.status == "ok");
@@ -292,6 +307,16 @@ pub(crate) fn live_reading(run: &DeviceRun, read_ms: i64) -> DeviceNeighbours {
             ..DeviceNeighbours::of("failed")
         };
     }
+    // What was read names no device as the one dialled: said as a reading
+    // that failed, never as a device with no neighbours.
+    let Some((hostname, neighbors, port_channels)) = found else {
+        return DeviceNeighbours {
+            failure: Some(run.failure.clone().unwrap_or_else(|| "unread".into())),
+            os: run.os.clone(),
+            commands,
+            ..DeviceNeighbours::of("failed")
+        };
+    };
     DeviceNeighbours {
         state: "live",
         run_id: None,
@@ -738,6 +763,78 @@ mod tests {
         assert_eq!(
             stored(&conn, "p2", "127.31.1.11", "DIST-1").unwrap().state,
             "noRun"
+        );
+    }
+
+    /// DIST-1 as a collection reads it, dialled at `host`.
+    fn dist_1(host: &str, only: Option<fn(&Step) -> bool>) -> DeviceRun {
+        let net = campus();
+        let d = net
+            .devices
+            .iter()
+            .find(|d| d.spec.name == "DIST-1")
+            .unwrap();
+        let reply = |cmd: &str| d.replies.get(&corelens_sim::network::slug(cmd)).cloned();
+        corelens_collect::reply::device_run_from_replies(
+            &ios(),
+            host,
+            "DIST-1#",
+            reply,
+            &options(only),
+            1_767_225_600_000,
+        )
+    }
+
+    #[test]
+    fn a_device_dialled_by_a_host_name_is_read_as_one_dialled_by_its_address_is() {
+        // A live reading holds the neighbour tables alone: no address of
+        // the device's own, and a host name is not one. The device read is
+        // still the device that was dialled.
+        for host in ["192.0.2.11", "dist-1.example.test", "DIST-1.Example.Test"] {
+            let read = live_reading(&dist_1(host, Some(neighbour_step)), 42);
+            assert_eq!(read.state, "live", "{host}");
+            assert_eq!(read.failure, None, "{host}");
+            assert_eq!(read.hostname.as_deref(), Some("DIST-1"), "{host}");
+            assert_eq!(cables(&read), DIST_1, "{host}");
+        }
+    }
+
+    #[test]
+    fn a_reading_that_finds_no_device_is_a_failure_and_never_an_empty_list() {
+        // Identified, its commands answered, and still nothing to say
+        // whose tables they are: that is not "this device has no
+        // neighbours".
+        let mut run = dist_1("192.0.2.11", Some(neighbour_step));
+        run.host = String::new();
+        let read = live_reading(&run, 1);
+        assert_eq!(read.state, "failed");
+        assert_eq!(read.failure.as_deref(), Some("unread"));
+        assert!(read.neighbors.is_empty());
+        assert_eq!(read.commands.len(), 2);
+    }
+
+    #[test]
+    fn the_newest_run_is_read_for_a_device_it_dialled_by_a_host_name() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let conn = state.db.lock().unwrap();
+        let mut all = runs(None);
+        let at = all.iter().position(|r| r.host == "127.31.1.11").unwrap();
+        all[at] = dist_1("dist-1.example.test", None);
+        crate::collection::write_offline_run(&conn, "p1", &all).unwrap();
+        // Drawn under a name of the person's own, with the host name it is
+        // dialled by as its address, in whatever case it was typed.
+        for typed in ["dist-1.example.test", "Dist-1.Example.Test"] {
+            let read = stored(&conn, "p1", typed, "Distribution A").unwrap();
+            assert_eq!(read.state, "run", "{typed}");
+            assert_eq!(read.hostname.as_deref(), Some("DIST-1"), "{typed}");
+            assert_eq!(cables(&read), DIST_1, "{typed}");
+        }
+        // Another host name is another device.
+        assert_eq!(
+            stored(&conn, "p1", "dist-9.example.test", "Distribution A")
+                .unwrap()
+                .state,
+            "notInRun"
         );
     }
 
