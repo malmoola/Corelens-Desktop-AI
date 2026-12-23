@@ -2668,6 +2668,93 @@ async fn a_diagnosis_asked_by_a_diagnose_only_ai_proposes_nothing() {
     assert!(crate::diagnose::proposes_plan(&mcp));
 }
 
+/// A diagnosis run in an investigation is charged what it sent itself: not
+/// the count of a whole-project run kept from before, and nothing where
+/// the call ended before any device was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diagnosis_in_an_investigation_is_charged_what_it_sent_itself() {
+    use crate::mcp::investigations as inv;
+    let lab = lab(&[sw1(), sw2()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let mut host = lab.host(&emit_change);
+    host.source = Source::Mcp {
+        client: Some("Example client".into()),
+    };
+    let sent_by = |r: &Report| -> u32 { r.devices.iter().map(|d| d.commands_run as u32).sum() };
+    let used = |id: &str| {
+        inv::get(&lab.state.db.lock().unwrap(), id)
+            .unwrap()
+            .unwrap()
+            .used
+    };
+    let approve = |budget: u32| {
+        let (lab, host) = (&lab, &host);
+        async move {
+            deciding_investigation(
+                lab,
+                crate::mcp::execute(
+                    host,
+                    "propose_investigation",
+                    json!({ "symptom": "phones get no address", "devices": ["SW1"], "budget": budget }),
+                ),
+                &["SW1"],
+                true,
+            )
+            .await
+            .1
+        }
+    };
+    let inside = |id: &str| {
+        store::inside(&lab.state.db.lock().unwrap(), "p1", id, 0)
+            .unwrap()
+            .pop()
+            .expect("a run inside the investigation")
+    };
+
+    // With no whole-project run kept.
+    let first = approve(500).await;
+    let out = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "investigation_id": first }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+    let own = sent_by(&inside(&first));
+    assert!(own > 0, "the run asked SW1 something");
+    assert_eq!(used(&first), own, "what the run itself sent");
+
+    // With one kept, of both switches, which sent more.
+    let whole = lab.diagnose(json!({ "scope": "project" })).await;
+    assert!(
+        sent_by(&whole) > own,
+        "the whole project's run is the larger: {} against {own}",
+        sent_by(&whole)
+    );
+    let second = approve(500).await;
+    let out = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "investigation_id": second }),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+    let own = sent_by(&inside(&second));
+    assert_eq!(used(&second), own, "not the whole project's count");
+
+    // A call that ends before any device is asked is charged nothing.
+    let asked = lab.devs[0].asked().len();
+    let bad = crate::mcp::execute(
+        &host,
+        "run_diagnostic",
+        json!({ "scope": "devices", "depth": "fixture-depth", "no_such_argument": 1, "investigation_id": second }),
+    )
+    .await;
+    assert!(bad.is_error, "{}", bad.text);
+    assert_eq!(lab.devs[0].asked().len(), asked, "no device was asked");
+    assert_eq!(used(&second), own, "and nothing was charged");
+}
+
 /// Moves a device of the lab's project to another address.
 fn move_device(lab: &Lab, label: &str, address: &str) {
     let conn = lab.state.db.lock().unwrap();

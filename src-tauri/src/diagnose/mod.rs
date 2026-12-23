@@ -2253,6 +2253,12 @@ fn masked(report: &Report, ids: &BTreeMap<String, String>) -> Option<Report> {
 
 /// `run_diagnostic`, for an MCP client or the chat.
 pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+    tool_counted(host, project_id, arguments).await.0
+}
+
+/// [`tool`], with the commands this run itself sent to devices: none for
+/// a call that ended before any device was asked.
+pub async fn tool_counted(host: &Host<'_>, project_id: &str, arguments: &Value) -> (Raw, u32) {
     let mut raw = Raw {
         result: Err(String::new()),
         device: String::new(),
@@ -2263,7 +2269,7 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         Ok(a) => a,
         Err(e) => {
             raw.result = Err(e);
-            return raw;
+            return (raw, 0);
         }
     };
     let run_id = new_run_id();
@@ -2284,6 +2290,10 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     }
     raw.command = args.scope.clone();
     let propose = proposes_plan(host);
+    let sent = result
+        .as_ref()
+        .map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum())
+        .unwrap_or(0);
     raw.result = result.map(|report| {
         raw.device = report.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>().join(", ");
         // `run` leaves a diagnose-only AI's steps as suggestions.
@@ -2306,7 +2316,7 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         }
         text
     });
-    raw
+    (raw, sent)
 }
 
 /// Whether the fix plan of a diagnosis run for `host` is proposed: not

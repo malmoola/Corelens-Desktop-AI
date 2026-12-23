@@ -580,21 +580,6 @@ fn diagnosis_inside(
     Ok(args)
 }
 
-/// The commands the project's newest diagnosis sent.
-fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
-    state
-        .db
-        .lock()
-        .ok()
-        .and_then(|c| {
-            crate::diagnose::store::latest_project(&c, project_id)
-                .ok()
-                .flatten()
-        })
-        .map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum())
-        .unwrap_or(0)
-}
-
 /// One call, start to finish, against what is open when it arrives.
 #[cfg(test)]
 pub async fn execute(host: &Host<'_>, tool: &str, arguments: Value) -> Outcome {
@@ -735,8 +720,12 @@ pub(crate) async fn execute_in(
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
                     investigation = Some(ticket.id.clone());
-                    let raw = crate::diagnose::tool(host, p, &args).await;
-                    investigations::spend(host, &ticket.id, commands_of_latest(state, p));
+                    // What this diagnosis itself sent, and nothing for one
+                    // that ended before any device was asked.
+                    let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+                    if sent > 0 {
+                        investigations::spend(host, &ticket.id, sent);
+                    }
                     raw
                 }
                 Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
