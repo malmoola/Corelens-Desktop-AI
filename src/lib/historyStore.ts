@@ -16,13 +16,15 @@
  * devices held the window still for a sixth of a second at every save. A
  * piece of text is copied in one go; and each object's part of it is written
  * out once and kept for as long as the object is, so a save after one edit
- * writes out the one device that changed.
+ * writes out the one device that changed. A stencil's picture, which every
+ * device drawn with it carries, is kept once beside the text (`longStrings`).
  *
  * History belongs to one save. It is stored with the save's timestamp and
  * restored only when the project on disk still carries that timestamp — so an
  * undo can never step into the history of some other version of the file.
  */
 import type { HistoryEntry, ProjectPage, TopoEdge, TopoNode } from '../state/store';
+import { fatten, leanJson, LongStrings } from './longStrings';
 
 interface PackedPage {
   /** The page's own fields, without its nodes and edges. */
@@ -60,7 +62,9 @@ export interface PackedHistory {
   version: 2;
   /** The `updatedAt` of the save this history belongs to. */
   stamp: number;
-  /** A `HistoryText`, as JSON. */
+  /** The long strings the text refers to, each once, by number. */
+  strings: Record<number, string>;
+  /** A `HistoryText`, as JSON, its long strings replaced by their marks. */
   text: string;
 }
 
@@ -82,11 +86,17 @@ interface HistoryText {
  */
 let nextNumber = 1;
 const numberOf = new WeakMap<object, number>();
-const textOf = new WeakMap<object, string>();
-const jsonOf = new WeakMap<object, string>();
-interface PageNote {
-  number: number;
+/** A piece of the text, and the long strings it refers to. */
+interface Written {
   text: string;
+  longs: readonly number[];
+}
+const NO_LONGS: readonly number[] = [];
+const textOf = new WeakMap<object, Written>();
+const jsonOf = new WeakMap<object, Written>();
+const longStrings = new LongStrings();
+interface PageNote extends Written {
+  number: number;
   nodes: readonly TopoNode[];
   edges: readonly TopoEdge[];
   nodeNumbers: number[];
@@ -94,22 +104,38 @@ interface PageNote {
 }
 const noteOf = new WeakMap<ProjectPage, PageNote>();
 
+/** A value written out, its long strings by their marks. */
+function write(value: unknown): Written {
+  let longs: number[] | null = null;
+  const text = leanJson(value, (long) => {
+    const n = longStrings.numberOf(long);
+    (longs ??= []).push(n);
+    return n;
+  });
+  return { text: text ?? 'null', longs: longs ?? NO_LONGS };
+}
+
 /** A value's JSON, kept for an object so a page's settings are not written
  *  out again for every step that left them alone. */
-function json(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  let text = jsonOf.get(value);
-  if (text === undefined) {
-    text = JSON.stringify(value);
-    jsonOf.set(value, text);
+function json(value: unknown): Written {
+  if (value === null || typeof value !== 'object') return write(value);
+  let written = jsonOf.get(value);
+  if (!written) {
+    written = write(value);
+    jsonOf.set(value, written);
   }
-  return text;
+  return written;
 }
 
 export function packHistory(stamp: number, past: HistoryEntry[], future: HistoryEntry[]): PackedHistory {
   const pool: string[] = [];
   const pages: string[] = [];
   const pooled = new Set<number>();
+  // The long strings this history refers to.
+  const strings: Record<number, string> = {};
+  const using = (longs: readonly number[]): void => {
+    for (const n of longs) strings[n] ??= longStrings.at(n)!;
+  };
   // The version of each page packed last, by the page's id: the next version
   // differs from it by the one or two objects its step changed, and what is
   // the same object in the same place is not looked up again.
@@ -124,12 +150,14 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
     }
     if (!pooled.has(n)) {
       pooled.add(n);
-      let text = textOf.get(obj);
-      if (text === undefined) {
-        text = `"${n}":${JSON.stringify(obj)}`;
-        textOf.set(obj, text);
+      let written = textOf.get(obj);
+      if (!written) {
+        const own = write(obj);
+        written = { text: `"${n}":${own.text}`, longs: own.longs };
+        textOf.set(obj, written);
       }
-      pool.push(text);
+      if (written.longs.length) using(written.longs);
+      pool.push(written.text);
     }
     return n;
   };
@@ -158,9 +186,14 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
       const { nodes, edges, ...shell } = page;
       const nodeNumbers = numbers(nodes, was?.nodes, was?.nodeNumbers);
       const edgeNumbers = numbers(edges, was?.edges, was?.edgeNumbers);
+      const longs: number[] = [];
       const fields = Object.entries(shell)
         .filter(([, v]) => v !== undefined)
-        .map(([k, v]) => `${JSON.stringify(k)}:${json(v)}`);
+        .map(([k, v]) => {
+          const written = json(v);
+          longs.push(...written.longs);
+          return `${JSON.stringify(k)}:${written.text}`;
+        });
       const number = nextNumber++;
       note = {
         number,
@@ -168,10 +201,12 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
         edges,
         nodeNumbers,
         edgeNumbers,
+        longs,
         text: `"${number}":{"shell":{${fields.join(',')}},"nodes":[${nodeNumbers.join(',')}],"edges":[${edgeNumbers.join(',')}]}`,
       };
       noteOf.set(page, note);
     }
+    if (note.longs.length) using(note.longs);
     paged.add(note.number);
     pages.push(note.text);
     last.set(page.id, note);
@@ -192,6 +227,7 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
   return {
     version: 2,
     stamp,
+    strings,
     text: `{"pool":{${pool.join(',')}},"pages":{${pages.join(',')}},"past":${JSON.stringify(entries.past)},"future":${JSON.stringify(entries.future)}}`,
   };
 }
@@ -199,7 +235,8 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
 export function unpackHistory(packed: PackedHistory | PooledHistory): { past: HistoryEntry[]; future: HistoryEntry[] } {
   // The earlier form names its objects by their place in a list, this one by
   // number: read the same way.
-  const kept: HistoryText | PooledHistory = packed.version === 1 ? packed : (JSON.parse(packed.text) as HistoryText);
+  const kept: HistoryText | PooledHistory =
+    packed.version === 1 ? packed : fatten(JSON.parse(packed.text) as HistoryText, (n) => packed.strings[n]);
   const pool = kept.pool as Record<number, unknown>;
   const packedPages = ('pages' in kept ? kept.pages : kept.pool) as Record<number, PackedPage>;
   const pages = new Map<number, ProjectPage>();

@@ -148,6 +148,26 @@ describe('undo history kept between sessions', () => {
     expect(unpackHistory(later).past[0]!.pages[0]!.nodes).toEqual([kept1]);
   });
 
+  it('keeps a picture every device carries once, and gives it back to each', () => {
+    const art = `data:image/svg+xml;base64,${'QUJD'.repeat(2000)}`;
+    const drawn = Array.from({ length: 40 }, (_, i) => ({ ...node(`s${i}`, i), data: { label: `s${i}`, imageDataUrl: art } }) as unknown as TopoNode);
+    const backdrop = page('art', drawn);
+    const moved = { ...backdrop, nodes: [{ ...drawn[0]!, position: { x: 9, y: 9 } } as TopoNode, ...drawn.slice(1)] };
+    const steps: HistoryEntry[] = [
+      { pages: [backdrop], activePageId: 'art', probes },
+      { pages: [moved], activePageId: 'art', probes },
+    ];
+    const packed = packHistory(3, steps, []);
+    expect(Object.values(packed.strings)).toEqual([art]);
+    expect(packed.text).not.toContain('QUJDQUJD');
+    expect(packed.text.length).toBeLessThan(art.length);
+    const back = unpackHistory(JSON.parse(JSON.stringify(packed)));
+    expect(back.past).toEqual(steps);
+    // A later history that no longer holds the picture does not keep it.
+    const plain = packHistory(4, [{ pages: [page('art', [a])], activePageId: 'art', probes }], []);
+    expect(plain.strings).toEqual({});
+  });
+
   it('keeps an empty history as an empty history', () => {
     expect(unpackHistory(packHistory(1, [], []))).toEqual({ past: [], future: [] });
   });

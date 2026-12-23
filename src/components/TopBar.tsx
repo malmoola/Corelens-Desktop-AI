@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 
 import { useStore, type ProjectDocument } from '../state/store';
+import { AUTOSAVE_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
 import { healthCounts } from '../state/chromeSelectors';
 import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
@@ -145,11 +146,11 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which
-  // belongs to a save somebody pressed for.
+  // belongs to a save somebody pressed for. It waits for a pause: writing
+  // the project out in the middle of a drag made the drag stutter.
   useEffect(() => {
     if (!meta || !dirty) return;
-    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }), 2500);
-    return () => clearTimeout(t);
+    return whenQuiet(() => void useStore.getState().saveProject({ auto: true }), AUTOSAVE_TIMES, windowHands());
   }, [meta, dirty]);
 
   // The acknowledgement goes stale on a clock rather than on an
