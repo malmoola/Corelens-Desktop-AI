@@ -6,7 +6,11 @@
 //! serials are all its own), another operating system or model family, or
 //! the same name in two sites. A virtual router's, a cluster's or a vPC
 //! domain's MAC, and a MAC two differently named boxes both carry (a
-//! fabric's anycast gateway), never say which box it is.
+//! fabric's anycast gateway), never say which box it is. Nor does the
+//! serial of a part an inventory lists after the chassis (a fabric
+//! extender cabled to both switches of a pair, a cable with one serial at
+//! both ends), and a base MAC or an address that two boxes of different
+//! host names both give joins neither to the other.
 //! A neighbour row names its far end by chassis id, management address and
 //! system name, matched in that order — the strongest first; a name used in
 //! two sites names neither unless the row says which site. A row seldom
@@ -624,7 +628,14 @@ struct Reading {
     site: Option<String>,
     os: Option<String>,
     family: Option<String>,
+    /// The serials that say which box it is: its chassis's, and each
+    /// member's where it is a stack.
     serials: BTreeSet<String>,
+    /// The serials of what is fitted to it or cabled to it, as its
+    /// inventory lists them: a power supply, a transceiver, a fabric
+    /// extender. A neighbour may name it by one; none says which box it is,
+    /// since a part can be listed by two boxes.
+    parts: BTreeSet<String>,
     base_macs: BTreeSet<String>,
     macs: BTreeSet<String>,
     /// MACs of its own that are no interface's in its replies: its own in
@@ -642,10 +653,30 @@ fn reading(d: &DeviceIn) -> Reading {
         .map(str::to_string)
         .or_else(|| prompt_name(&d.prompt))
         .unwrap_or_else(|| d.host.clone());
+    // An inventory lists the chassis first and then everything in it and
+    // on it. The device's own account of itself (`show version`) and the
+    // inventory's first item say which box this is; the rest are parts.
+    // A fabric extender cabled to both switches of a pair is in the
+    // inventory of both, and a direct-attach cable gives one serial at
+    // both of its ends: read as the device's own, either made two switches
+    // one.
     let mut serials: BTreeSet<String> = BTreeSet::new();
+    let mut parts: BTreeSet<String> = BTreeSet::new();
+    let mut chassis_listed = false;
     for r in dev {
-        for s in r.list("serial") {
-            serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
+        let listed: Vec<String> = r
+            .list("serial")
+            .iter()
+            .map(|s| s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase())
+            .filter(|s| s.len() >= 4)
+            .collect();
+        if listed.is_empty() {
+            continue;
+        }
+        if is_inventory_command(&r.command) && std::mem::replace(&mut chassis_listed, true) {
+            parts.extend(listed);
+        } else {
+            serials.extend(listed);
         }
     }
     // A stack's members are one switch, so their serials are its
@@ -660,6 +691,7 @@ fn reading(d: &DeviceIn) -> Reading {
         }
     }
     serials.retain(|s| s.len() >= 4);
+    parts.retain(|s| !serials.contains(s));
     let mut macs: BTreeSet<String> = BTreeSet::new();
     for r in dev {
         if let Some(m) = r.get("base_mac").and_then(mac) {
@@ -750,12 +782,20 @@ fn reading(d: &DeviceIn) -> Reading {
         os: d.os.as_deref().and_then(os_family),
         family,
         serials,
+        parts,
         base_macs,
         macs,
         other_macs,
         addresses,
         owned,
     }
+}
+
+/// Whether a `device` row came from a command that lists a device's
+/// hardware item by item (`show inventory` and its spellings), by the
+/// catalog step it is recorded under.
+fn is_inventory_command(command: &str) -> bool {
+    command.to_ascii_lowercase().contains("inventory")
 }
 
 /// The operating system a collection says which kind of box it is by. A
@@ -777,6 +817,9 @@ struct Sets {
     os: Vec<Option<String>>,
     family: Vec<Option<String>>,
     site: Vec<Option<String>>,
+    /// The host names its collections gave themselves (not one guessed
+    /// from a prompt), folded as `name_key` folds them.
+    names: Vec<BTreeSet<String>>,
 }
 
 impl Sets {
@@ -787,6 +830,15 @@ impl Sets {
             os: r.iter().map(|x| x.os.clone()).collect(),
             family: r.iter().map(|x| x.family.clone()).collect(),
             site: r.iter().map(|x| x.site.clone()).collect(),
+            names: r
+                .iter()
+                .map(|x| {
+                    Some(name_key(&x.name))
+                        .filter(|n| x.named && !n.is_empty())
+                        .into_iter()
+                        .collect()
+                })
+                .collect(),
         }
     }
 
@@ -812,6 +864,20 @@ impl Sets {
 
     /// Joins the sets of `a` and `b` unless an anti-key keeps them apart.
     fn join(&mut self, a: usize, b: usize) -> bool {
+        self.join_by(a, b, false)
+    }
+
+    /// Joins the sets of `a` and `b` on a key a pair of boxes can share
+    /// by design: a base MAC (a pair configured with one system MAC gives
+    /// it as its own) or an address (a gateway address both hold). Such a
+    /// key does not join two sets that gave themselves different host
+    /// names: with a serial read on only one of them nothing else would
+    /// keep a redundant pair apart.
+    fn join_shareable(&mut self, a: usize, b: usize) -> bool {
+        self.join_by(a, b, true)
+    }
+
+    fn join_by(&mut self, a: usize, b: usize, shareable: bool) -> bool {
         let (ra, rb) = (self.root(a), self.root(b));
         if ra == rb {
             return true;
@@ -819,10 +885,19 @@ impl Sets {
         if self.apart(ra, rb) {
             return false;
         }
+        if shareable
+            && !self.names[ra].is_empty()
+            && !self.names[rb].is_empty()
+            && self.names[ra].is_disjoint(&self.names[rb])
+        {
+            return false;
+        }
         let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
         self.parent[gone] = keep;
         let s = std::mem::take(&mut self.serials[gone]);
         self.serials[keep].extend(s);
+        let n = std::mem::take(&mut self.names[gone]);
+        self.names[keep].extend(n);
         for v in [&mut self.os, &mut self.family, &mut self.site] {
             if v[keep].is_none() {
                 v[keep] = v[gone].take();
@@ -846,10 +921,14 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             by_key.entry((1, m.clone())).or_default().push(i);
         }
     }
-    for members in by_key.values() {
+    for ((strength, _), members) in &by_key {
         for (k, a) in members.iter().enumerate() {
             for b in &members[k + 1..] {
-                sets.join(*a, *b);
+                if *strength == 0 {
+                    sets.join(*a, *b);
+                } else {
+                    sets.join_shareable(*a, *b);
+                }
             }
         }
     }
@@ -857,7 +936,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         let host = d.host.trim();
         for (i, r) in readings.iter().enumerate() {
             if i != j && r.owned.contains(host) {
-                sets.join(i, j);
+                sets.join_shareable(i, j);
             }
         }
     }
@@ -884,6 +963,16 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         let roots: BTreeSet<usize> = members.iter().map(|i| sets.root(*i)).collect();
         if roots.len() > 1 {
             ids.shared_macs.insert(m.clone());
+        }
+    }
+    // A part's serial finds the box that lists it (CDP on a modular
+    // switch may name the chassis where `show version` names the
+    // supervisor), unless two boxes list it.
+    let mut part_roots: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (i, r) in readings.iter().enumerate() {
+        let root = sets.root(i);
+        for p in &r.parts {
+            part_roots.entry(p.clone()).or_default().insert(root);
         }
     }
     let mut node_of_root: BTreeMap<usize, String> = BTreeMap::new();
@@ -939,6 +1028,14 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         ids.index(&node);
         ids.note_chassis(&node.id, &r.base_macs);
         graph.nodes.push(node);
+    }
+    for (part, roots) in part_roots {
+        let mut roots = roots.into_iter();
+        if let (Some(root), None) = (roots.next(), roots.next()) {
+            if let Some(id) = node_of_root.get(&root) {
+                ids.by_serial.entry(part).or_insert_with(|| id.clone());
+            }
+        }
     }
 }
 
