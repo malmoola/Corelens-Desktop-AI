@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use corelens_discover::awake::KeepAwake;
 use corelens_discover::ssh::{Credentials, Secret, SshError};
-use corelens_discover::telnet::TelnetShell;
+use corelens_discover::telnet::{ShellLogin, TelnetShell};
 
 const IAC: u8 = 255;
 const DO: u8 = 253;
@@ -123,9 +123,29 @@ async fn past_login(heard: &mut mpsc::UnboundedReceiver<Vec<u8>>) {
 }
 
 async fn open(port: u16, credentials: Option<&Credentials>) -> TelnetShell {
-    TelnetShell::open("127.0.0.1", port, credentials, WAIT, WAIT, 120, 30)
+    let login = credentials.map_or(ShellLogin::Ask, ShellLogin::Saved);
+    open_with(port, login).await
+}
+
+async fn open_with(port: u16, login: ShellLogin<'_>) -> TelnetShell {
+    TelnetShell::open("127.0.0.1", port, login, WAIT, WAIT, 120, 30)
         .await
         .expect("the session should open")
+}
+
+/// A login typed in the form: a user name and a password, or a password
+/// alone.
+fn typed_login(username: &str) -> Credentials {
+    Credentials {
+        username: username.into(),
+        password: Secret::new("typed-not-a-password".to_string()),
+        enable_password: None,
+    }
+}
+
+/// How many times `needle` is in `hay`.
+fn times(hay: &[u8], needle: &[u8]) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle).count()
 }
 
 #[tokio::test]
@@ -279,7 +299,16 @@ async fn a_refused_login_is_said_as_that() {
             .unwrap();
         let _ = socket.read(&mut [0u8; 64]).await;
     });
-    let refused = TelnetShell::open("127.0.0.1", port, Some(&login()), WAIT, WAIT, 80, 24).await;
+    let refused = TelnetShell::open(
+        "127.0.0.1",
+        port,
+        ShellLogin::Saved(&login()),
+        WAIT,
+        WAIT,
+        80,
+        24,
+    )
+    .await;
     assert!(
         matches!(refused, Err(SshError::AuthFailed { .. })),
         "{:?}",
@@ -345,4 +374,208 @@ async fn a_line_end_split_between_two_pieces_goes_once() {
     let sent = heard_until(&mut heard, b"b\r\n").await;
     assert_eq!(sent, b"a\r\nb\r\n");
     shell.close().await;
+}
+
+/// A device that asks what `asks` holds, one question after each line it
+/// is sent, then says `last`. Every byte the client sends is handed on.
+async fn asking_device(
+    asks: &'static [&'static [u8]],
+    last: &'static [u8],
+) -> (u16, mpsc::UnboundedReceiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard_tx, heard) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 256];
+        for ask in asks {
+            socket.write_all(ask).await.unwrap();
+            let mut line = Vec::new();
+            while !line.ends_with(b"\r\n") {
+                match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => {
+                        line.extend_from_slice(&buf[..n]);
+                        let _ = heard_tx.send(buf[..n].to_vec());
+                    }
+                }
+            }
+        }
+        socket.write_all(last).await.unwrap();
+        loop {
+            match socket.read(&mut buf).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => {
+                    let _ = heard_tx.send(buf[..n].to_vec());
+                }
+            }
+        }
+    });
+    (port, heard)
+}
+
+/// Everything the device heard until the client hung up.
+async fn heard_to_the_end(heard: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
+    let mut all = Vec::new();
+    while let Some(more) = tokio::time::timeout(WAIT, heard.recv())
+        .await
+        .expect("the client never hung up")
+    {
+        all.extend_from_slice(&more);
+    }
+    all
+}
+
+/// A user name and a password typed in the form answer the device's two
+/// questions, as a saved login does, and the session starts at the prompt.
+#[tokio::test]
+async fn a_typed_login_answers_both_questions_and_starts_at_the_prompt() {
+    let (port, mut heard, _say) = fake_switch(true).await;
+    let mut shell = open_with(port, ShellLogin::Typed(&typed_login("typed-user"))).await;
+
+    let first = heard_until(&mut heard, b"\r\n").await;
+    assert!(first.ends_with(b"typed-user\r\n"), "{first:?}");
+    let second = heard_until(&mut heard, b"\r\n").await;
+    assert_eq!(second, b"typed-not-a-password\r\n");
+
+    let greeting = String::from_utf8(
+        tokio::time::timeout(WAIT, shell.read())
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(greeting.ends_with("SW-TELNET#"), "{greeting:?}");
+    shell.close().await;
+}
+
+/// A password typed with no user name was typed for this device as its
+/// line password: it answers a password asked for with no user name.
+#[tokio::test]
+async fn a_password_typed_alone_answers_a_line_password() {
+    let (port, mut heard) = asking_device(
+        &[b"\r\nUser Access Verification\r\n\r\nPassword: "],
+        b"\r\nSW-LINE>",
+    )
+    .await;
+    let mut shell = open_with(port, ShellLogin::Typed(&typed_login(""))).await;
+    let sent = heard_until(&mut heard, b"\r\n").await;
+    assert_eq!(sent, b"typed-not-a-password\r\n");
+    let greeting = String::from_utf8(
+        tokio::time::timeout(WAIT, shell.read())
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(greeting.ends_with("SW-LINE>"), "{greeting:?}");
+    shell.close().await;
+}
+
+/// Asked for again, the line password was refused: that is said, and the
+/// password is not given a second time.
+#[tokio::test]
+async fn a_refused_line_password_is_said_as_that_and_was_given_once() {
+    let (port, mut heard) = asking_device(
+        &[b"Password: ", b"\r\nPassword: "],
+        b"\r\n% Bad passwords\r\n",
+    )
+    .await;
+    let refused = TelnetShell::open(
+        "127.0.0.1",
+        port,
+        ShellLogin::Typed(&typed_login("")),
+        WAIT,
+        WAIT,
+        80,
+        24,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    let all = heard_to_the_end(&mut heard).await;
+    assert_eq!(times(&all, b"typed-not-a-password"), 1, "{all:?}");
+    assert_eq!(times(&all, b"\r\n"), 1, "one line was sent: {all:?}");
+}
+
+/// With a user name typed, a password asked for with no user name is not
+/// that account's: it is left to the person, as it is for a saved login,
+/// and the typed password is not sent.
+#[tokio::test]
+async fn with_a_user_name_typed_a_line_password_is_left_to_the_person() {
+    let (port, mut heard) = asking_device(
+        &[b"\r\nUser Access Verification\r\n\r\nPassword: "],
+        b"\r\nSW-LINE>",
+    )
+    .await;
+    let mut shell = open_with(port, ShellLogin::Typed(&typed_login("typed-user"))).await;
+    let mut screen = Vec::new();
+    while !screen.ends_with(b"Password: ") {
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    shell.send(b"answered-by-hand\r").await.unwrap();
+    let sent = heard_until(&mut heard, b"\r\n").await;
+    assert_eq!(sent, b"answered-by-hand\r\n");
+    shell.close().await;
+}
+
+/// A device that asks for a user name where only a password was typed is
+/// not sent an empty line, which would be a failed login, nor the
+/// password: its question is on the screen.
+#[tokio::test]
+async fn a_password_typed_alone_is_not_given_to_a_user_name_question() {
+    let (port, mut heard, _say) = fake_switch(false).await;
+    let mut shell = open_with(port, ShellLogin::Typed(&typed_login(""))).await;
+    let mut screen = Vec::new();
+    while !screen.ends_with(b"Username: ") {
+        screen.extend(
+            tokio::time::timeout(WAIT, shell.read())
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    shell.send(b"someone\r").await.unwrap();
+    let all = heard_until(&mut heard, b"\r\n").await;
+    assert!(all.ends_with(b"someone\r\n"), "{all:?}");
+    assert_eq!(times(&all, b"\r\n"), 1, "a line went before it: {all:?}");
+    assert_eq!(times(&all, b"typed-not-a-password"), 0, "{all:?}");
+    shell.close().await;
+}
+
+/// A typed login the device refuses is said as refused, and its password
+/// went out once.
+#[tokio::test]
+async fn a_refused_typed_login_is_said_as_that() {
+    let (port, mut heard) = asking_device(
+        &[b"Username: ", b"\r\nPassword: "],
+        b"\r\n% Login invalid\r\n\r\nUsername: ",
+    )
+    .await;
+    let refused = TelnetShell::open(
+        "127.0.0.1",
+        port,
+        ShellLogin::Typed(&typed_login("typed-user")),
+        WAIT,
+        WAIT,
+        80,
+        24,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    let all = heard_to_the_end(&mut heard).await;
+    assert_eq!(times(&all, b"typed-not-a-password"), 1, "{all:?}");
+    assert_eq!(times(&all, b"typed-user"), 1, "{all:?}");
 }

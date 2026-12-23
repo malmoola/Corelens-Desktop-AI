@@ -69,6 +69,10 @@ const pickAll = (value: unknown, keys: readonly string[]): Obj => only((value ??
 export const credentialInput = (c: { username: string; password: string; enablePassword?: string }) =>
   pickAll(c, ['username', 'password', 'enablePassword']);
 
+/** `TerminalLogin` in `src-tauri/src/terminal.rs`: a login typed in the
+ *  terminal's Connect form, for the one session it opens. */
+export const terminalLogin = (l: { username: string; password: string }) => pickAll(l, ['username', 'password']);
+
 const SNMP_INPUT_KEYS = ['version', 'community', 'username', 'authProtocol', 'authPassword', 'privacy', 'privacyPassword'];
 
 /** `CrawlInput` and what it holds, in `src-tauri/src/discovery.rs`. */

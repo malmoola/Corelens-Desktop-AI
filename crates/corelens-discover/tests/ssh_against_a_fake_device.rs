@@ -23,7 +23,10 @@ use russh::{Channel, ChannelId, MethodKind, MethodSet};
 use tokio::sync::mpsc;
 
 use corelens_discover::hostkeys::HostKeyStore;
-use corelens_discover::ssh::{Credentials, Device, Secret, SshError, SshOptions, SshProgress};
+use corelens_discover::ssh::{
+    open_shell_first_accepted, Credentials, Device, Secret, Shell, SshError, SshOptions,
+    SshProgress,
+};
 
 /// How the fake device should behave when asked to authenticate.
 #[derive(Clone, Copy, PartialEq)]
@@ -51,6 +54,8 @@ struct Seen {
     passwords_given_again: std::sync::atomic::AtomicUsize,
     /// Lets `show slow` finish its answer: the test says when.
     finish_slow: tokio::sync::Notify,
+    /// The user name of every login the device was offered.
+    users: std::sync::Mutex<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -68,7 +73,8 @@ struct FakeDevice {
 impl server::Handler for FakeDevice {
     type Error = russh::Error;
 
-    async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
+    async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
+        self.seen.users.lock().unwrap().push(user.to_string());
         match self.style {
             AuthStyle::PasswordOnly if password == "correct-horse" => Ok(Auth::Accept),
             // Refusing password auth is what pushes a real device's client on
@@ -82,10 +88,11 @@ impl server::Handler for FakeDevice {
 
     async fn auth_keyboard_interactive(
         &mut self,
-        _user: &str,
+        user: &str,
         _submethods: &str,
         response: Option<server::Response<'_>>,
     ) -> Result<Auth, Self::Error> {
+        self.seen.users.lock().unwrap().push(user.to_string());
         if self.style == AuthStyle::AlwaysReject {
             return Ok(Auth::Reject {
                 proceed_with_methods: None,
@@ -1438,4 +1445,107 @@ async fn a_device_is_asked_what_it_is_and_nothing_else() {
             assert!(!l.contains(word), "`{c}` was sent");
         }
     }
+}
+
+// ------------------------------------------- a login typed for one session
+
+/// A login typed in the terminal's form: one `Credentials`, offered alone.
+fn typed_login(password: &str) -> Credentials {
+    Credentials {
+        username: "typed-user".into(),
+        password: Secret::new(password),
+        enable_password: None,
+    }
+}
+
+/// What the shell shows until `want` is on the screen.
+async fn screen_until(shell: &mut Shell, want: &str) -> String {
+    let mut screen = String::new();
+    while !screen.contains(want) {
+        let more = tokio::time::timeout(Duration::from_secs(10), shell.read())
+            .await
+            .expect("the device went quiet")
+            .expect("the device hung up");
+        screen.push_str(&String::from_utf8_lossy(&more));
+    }
+    screen
+}
+
+/// The user names the device was offered, once each.
+fn users_offered(seen: &Seen) -> Vec<String> {
+    let mut users = seen.users.lock().unwrap().clone();
+    users.dedup();
+    users
+}
+
+#[tokio::test]
+async fn a_typed_login_opens_a_shell_over_the_password_method() {
+    let (addr, seen) = start_device_seen(AuthStyle::PasswordOnly, "SW-TYPED").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (mut shell, taken) = open_shell_first_accepted(
+        "127.0.0.1",
+        &[typed_login("correct-horse")],
+        options(port_of(&addr)),
+        store,
+        120,
+        30,
+        None,
+    )
+    .await
+    .expect("the typed login should open a shell");
+    assert_eq!(taken, 0);
+    screen_until(&mut shell, "SW-TYPED#").await;
+    shell.close().await;
+    assert_eq!(users_offered(&seen), ["typed-user"]);
+}
+
+#[tokio::test]
+async fn a_typed_login_opens_a_shell_over_keyboard_interactive() {
+    let (addr, seen) = start_device_seen(AuthStyle::DuoPush, "SW-PUSH").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (mut shell, taken) = open_shell_first_accepted(
+        "127.0.0.1",
+        &[typed_login("correct-horse")],
+        options(port_of(&addr)),
+        store,
+        120,
+        30,
+        None,
+    )
+    .await
+    .expect("the typed login should open a shell after the push");
+    assert_eq!(taken, 0);
+    screen_until(&mut shell, "SW-PUSH#").await;
+    shell.close().await;
+    assert_eq!(users_offered(&seen), ["typed-user"]);
+}
+
+/// A typed login the device refuses is offered once: nothing else is tried
+/// after it, and a password asked for again is not given again.
+#[tokio::test]
+async fn a_refused_typed_login_is_offered_once() {
+    let (addr, seen) = start_device_seen(AuthStyle::AsksAgain, "SW-ASKS").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = open_shell_first_accepted(
+        "127.0.0.1",
+        &[typed_login("stale-not-a-password")],
+        options(port_of(&addr)),
+        store,
+        120,
+        30,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(
+        seen.passwords_given_again
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the typed password is given to the first ask and to no other"
+    );
+    assert_eq!(users_offered(&seen), ["typed-user"]);
 }
