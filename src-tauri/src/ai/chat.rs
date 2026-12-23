@@ -567,6 +567,19 @@ pub fn part_of(tool: &str, text: &str, max: usize, part: usize) -> Result<String
     Ok(format!("{}\n{note}", this.trim_end_matches('\n')))
 }
 
+/// A tool's result as its parts are cut from it. One longer than `max` is
+/// cleaned whole first, with the turn's own gate: each part is cleaned
+/// again on its way out, alone, and a rule that knows a user's column by
+/// its table's header would not know it in a part that starts below the
+/// header. One that fits goes as it is and is cleaned once, when sent.
+fn whole_for_parts(text: &str, max: usize, clean: &dyn Fn(&str) -> String) -> String {
+    if text.chars().count() > max {
+        clean(text)
+    } else {
+        text.to_string()
+    }
+}
+
 /// `arguments` without the chat's own [`PART_ARG`], and the part asked for.
 pub fn without_part(arguments: &Value) -> (Value, usize) {
     let part = arguments
@@ -1752,10 +1765,11 @@ async fn turn(
                 let sent = if out.is_error {
                     truncate(&out.text, result_chars)
                 } else {
-                    if out.text.chars().count() > result_chars {
-                        long_results.insert(format!("{} {arguments}", call.name), out.text.clone());
+                    let whole = whole_for_parts(&out.text, result_chars, &gate);
+                    if whole.chars().count() > result_chars {
+                        long_results.insert(format!("{} {arguments}", call.name), whole.clone());
                     }
-                    match part_of(&call.name, &out.text, result_chars, part) {
+                    match part_of(&call.name, &whole, result_chars, part) {
                         Ok(text) => text,
                         Err(why) => {
                             out.is_error = true;
@@ -2026,6 +2040,56 @@ mod tests {
         assert_eq!(part_of("t", "short", 2_000, 1).unwrap(), "short");
         let past = part_of("list_devices", &text, 2_000, part + 1).unwrap_err();
         assert!(past.contains(&format!("has {part} part(s)")), "{past}");
+    }
+
+    // With personal identifiers held back, a user table too long for one
+    // part names nobody in any part: the rule knows the user's column by
+    // the table's header, which only the first part has, so the table is
+    // cleaned whole before it is cut. Each part is cleaned again alone when
+    // it is sent, and a person keeps one placeholder through all of it.
+    #[test]
+    fn a_long_user_table_read_in_parts_names_nobody_in_any_part() {
+        use crate::mcp::redact::{gate, Secrets, PERSON};
+        let holding = Secrets::default().holding_personal(true).tagged();
+        let clean = |t: &str| gate(t, &holding).unwrap();
+        let mut table = String::from(
+            "IP               MAC                Name               Role       Age(d:h:m)\n---------------  -----------------  -----------------  ---------  ----------\n",
+        );
+        for n in 0..400 {
+            table.push_str(&format!(
+                "192.0.2.{:<8} 00:11:22:33:{:02x}:{:02x}  canary-user-{:04}   employee   00:01:02\n",
+                n % 250,
+                n / 256,
+                n % 256,
+                n % 40
+            ));
+        }
+        let max = 12_000;
+        let whole = whole_for_parts(&table, max, &clean);
+        let n = parts(&whole, max.saturating_sub(PART_NOTE_ROOM).max(max / 2)).len();
+        assert!(n >= 3, "{n} parts");
+        let mut placeholders: Vec<String> = Vec::new();
+        for part in 1..=n {
+            // As it is sent: the part alone through the gate again.
+            let sent = clean(&part_of("run_show_command", &whole, max, part).unwrap());
+            assert!(!sent.contains("canary-user-"), "part {part} names a user:\n{sent}");
+            let of_0007: Vec<&str> = sent
+                .lines()
+                .filter(|l| l.contains("33:00:07 ") || l.contains("33:01:47 "))
+                .collect();
+            for l in of_0007 {
+                let at = l.find(PERSON).expect("a placeholder in the row");
+                placeholders.push(l[at..].split_whitespace().next().unwrap().to_string());
+            }
+        }
+        // Rows 7 and 327 are one user (0007), in the first part and a later one.
+        assert!(placeholders.len() >= 2, "{placeholders:?}");
+        assert!(placeholders.iter().all(|p| p == &placeholders[0]), "{placeholders:?}");
+        // And the same as on a line of its own.
+        let line = clean("User-Name: canary-user-0007\n");
+        assert!(line.contains(&placeholders[0]), "{line} {placeholders:?}");
+        // A result that fits is left for the one cleaning when it is sent.
+        assert_eq!(whole_for_parts("User-Name: canary-user-0007\n", max, &clean), "User-Name: canary-user-0007\n");
     }
 
     #[test]

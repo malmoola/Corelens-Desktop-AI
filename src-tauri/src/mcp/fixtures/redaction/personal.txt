@@ -48,6 +48,24 @@ Login OK: [canary-user-ekim] (from client lab-nas port 5)
 date=2026-12-17 type=event subtype=user user="canary-user-fozu" status=success
 MAC Address     AP Name          State
 0011.2233.44cc  CANARY-AP1       Run
+#! What Corelens lists of a sweep and of what is plugged into the switches:
+#! a name a client gave is a person's, a name a network device gave is not.
+#!person canary-swept-laptop
+#!person canary-dhcp-pc
+#!person canary-dns-pc
+#!person canary-mdns-phone
+#!kept CANARY-LLDP-AP
+#!kept 00:11:22:33:55:01
+#!kept maker Example Vendor
+#!kept 192.0.2.172
+
+- 192.0.2.170 · name canary-swept-laptop · MAC 00:11:22:33:55:01 · maker Example Vendor
+- 192.0.2.171 · MAC 00:11:22:33:55:02
+canary-dhcp-pc [dhcp] | 192.0.2.172 | 00:11:22:33:55:03 | Example Vendor | Workstation (likely) | CANARY-SW1 Gi1/0/7 | VLAN 20
+canary-dns-pc [dns] | 192.0.2.173 | 00:11:22:33:55:04 | - | Workstation (possible) | CANARY-SW1 Gi1/0/8 | VLAN 20
+canary-mdns-phone [netbios/mdns] | 192.0.2.174 | 00:11:22:33:55:05 | - | Phone (possible) | CANARY-SW1 Gi1/0/9 | VLAN 30
+CANARY-LLDP-AP [lldp] | 192.0.2.175 | 00:11:22:33:55:06 | - | Access point (certain) | CANARY-SW1 Gi1/0/10 | VLAN 10
+
 #! A device's own name is no person's, however it is printed.
 #!kept CANARY-MX1
 #!kept CANARY-AP2
