@@ -28,9 +28,10 @@ import { colourForKey, keyForData, type ColourBy } from './tinting';
  *  always was, at every zoom. Counted before any fan folds, so a page does
  *  not change how it is drawn because the zoom folded some of it away. */
 export const FAR_VIEW_MIN = 500;
-/** Below this zoom a device's 76 px drawing is under twelve pixels and its
- *  name under two: a large page is drawn far. */
-export const FAR_VIEW_ZOOM = 0.16;
+/** Below this zoom a device's 76 px drawing is under fifteen pixels and
+ *  its name, were it still written, under three: a large page is drawn
+ *  far. */
+export const FAR_VIEW_ZOOM = 0.2;
 /** With more devices than this in the window a large page is drawn far at
  *  any zoom, and it is drawn as elements again once fewer than
  *  `FAR_UNCROWD` are: two numbers, so a view that sits at the line does not

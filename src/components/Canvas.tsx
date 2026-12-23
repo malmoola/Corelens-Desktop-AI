@@ -243,7 +243,11 @@ const ZoomBands = memo(function ZoomBands({
   // hidden). One class, which changes only when the answer does, hides them;
   // nothing re-renders. Only on a large page: an ordinary diagram fitted to the
   // window is often below 40% too, and has nothing to gain from losing them.
-  const far = useFlowStore((s) => s.transform[2] < FAR_ZOOM && s.nodeLookup.size >= FAR_MIN_DEVICES);
+  // Counted in what the page draws, not in what React Flow holds: while the
+  // elements take a page back from the far view it holds only some of them,
+  // and the first to come back would be drawn with everything this hides.
+  const crowded = shown.length >= FAR_MIN_DEVICES;
+  const far = useFlowStore((s) => crowded && s.transform[2] < FAR_ZOOM);
   // Close up there is room for every port chip, crowded device or not.
   const close = useFlowStore((s) => s.transform[2] > CLOSE_ZOOM);
   // Zoomed out past the line where labels go, every fan of six or more
