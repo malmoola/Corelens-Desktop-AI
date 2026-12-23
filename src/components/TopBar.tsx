@@ -49,6 +49,7 @@ import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thir
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice, useLicence } from './LicenceSettings';
 import { licenceNotice, licenceSentence } from '../lib/licence';
+import { artSettled } from '../lib/artBitmap';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -753,6 +754,9 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // Two frames: one for React to render the new ground, one for the
     // browser to paint it. Printing before the paint captures the old one.
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    // On paper a device's drawing is its vector, not the picture of it the
+    // screen is drawn with: the drawings are waited for.
+    await artSettled();
     try {
       // In WebView2 this returns when the print dialog has closed. On a Mac
       // the page has no print of its own and this is the application's,

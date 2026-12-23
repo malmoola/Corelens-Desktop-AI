@@ -23,6 +23,7 @@ import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
 import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 import { STAR_PATH } from '../../themes/blueprint-classic';
 import { STAR_SIZE } from '../../lib/starMark';
+import { useArtBitmap } from '../../lib/artBitmap';
 
 
 /** The star on a starred device: `STAR_SIZE` across at full size, and
@@ -217,7 +218,10 @@ function EditableLabel({
   );
 }
 
-function DeviceNodeInner({ id, data, selected }: NodeProps) {
+/** The side of the drawing on a card, in CSS pixels (`.cv-node-image`). */
+const CARD_ART = 30;
+
+function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   const d = data as DeviceNodeData;
   // Everything this device reads from the store, in one selector compared
   // field by field, so a write about something else re-renders nothing.
@@ -300,6 +304,10 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
   // The annotation shapes are boxes by definition — a rectangle drawn as a
   // glyph is not a rectangle — so they keep the drawn form either way.
   const glyph = nodeStyle === 'glyph' && !isShape && !isText;
+  // A drawing somebody chose is shown as a picture of it made once at the
+  // size it is drawn, which every device with that drawing shares; the
+  // vector itself close up and on paper (lib/artBitmap.ts).
+  const art = useArtBitmap(d.imageDataUrl, glyph ? Math.max(width ?? 76, height ?? 76) : CARD_ART);
   // What can be clicked is what is drawn — the glyph's own extent on
   // its grid, round for a round glyph and a rounded tile for the rest — so
   // the hit area ends where the links now end. An operator's image keeps
@@ -364,7 +372,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
             engine to lay out and hit-test, and they held nothing up. */}
         {alarm && mark && <span className={`cv-glyph-ring is-${status}`} style={{ borderColor: mark }} aria-hidden="true" />}
         {d.imageDataUrl ? (
-          <img className={`cv-glyph-art is-${status}`} src={d.imageDataUrl} alt="" />
+          <img className={`cv-glyph-art is-${status}`} src={art} alt="" />
         ) : theme === BLUEPRINT_THEME ? (
           // The theme's own art; a colour picked for the device belongs to
           // the standard look and is not painted over it.
@@ -578,7 +586,7 @@ function DeviceNodeInner({ id, data, selected }: NodeProps) {
         {!isShape && (
           <div className="cv-node-icon" style={{ color: d.style?.iconColor ?? color }}>
             {d.imageDataUrl ? (
-              <img src={d.imageDataUrl} alt="" className="cv-node-image" />
+              <img src={art} alt="" className="cv-node-image" />
             ) : theme === BLUEPRINT_THEME ? (
               <BlueprintGlyph kind={blueprintKind(d.deviceType, d.role, d.label)} type={d.deviceType} stacked={stacked} />
             ) : (

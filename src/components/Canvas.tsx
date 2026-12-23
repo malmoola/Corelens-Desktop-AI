@@ -55,6 +55,7 @@ import { restack, sameOrder, type Restack } from '../lib/zOrder';
 import { addPoint, insideBox, insidePolygon, lassoed, linksThrough, type LinkLine, type Point } from '../lib/lasso';
 import { ManyLinksSelected } from './edges/manyLinks';
 import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
+import { ART_VECTOR, artScaleStep, setArtScale } from '../lib/artBitmap';
 import { Rulers } from './Rulers';
 import { TraceMark } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
@@ -245,6 +246,9 @@ const ZoomBands = memo(function ZoomBands({
   // How much port labels grow to stay readable zoomed out; on paper, their
   // own size.
   const portK = useFlowStore((s) => (printing ? 1 : portLabelScale(s.transform[2])));
+  // The size the devices' drawings are kept as pictures at; on paper, the
+  // drawings themselves.
+  const art = useFlowStore((s) => (printing ? ART_VECTOR : artScaleStep(s.transform[2], window.devicePixelRatio || 1)));
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
@@ -256,27 +260,28 @@ const ZoomBands = memo(function ZoomBands({
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
   const flowStore = useStoreApi();
-  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number } | null>(null);
+  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number; art: number } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean; star: number; portK: number }) => {
+    const write = (v: { far: boolean; close: boolean; star: number; portK: number; art: number }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
       labels?.classList.toggle('is-close', v.close);
       el.style.setProperty('--cv-star-k', String(v.star));
       setPortScale(v.portK);
+      setArtScale(v.art);
       applied.current = v;
     };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
     const was = applied.current;
     if (!was || printing || !flow || !moving()) {
-      write({ far, close, star, portK });
+      write({ far, close, star, portK, art });
       return;
     }
     write(was);
-    if (was.far === far && was.close === close && was.star === star && was.portK === portK) return;
+    if (was.far === far && was.close === close && was.star === star && was.portK === portK && was.art === art) return;
     // A wheel turned slowly, or a frame slow enough to part two of its
     // steps, ends one gesture and starts the next: the classes wait for the
     // view to stay still a moment after the end too.
@@ -287,7 +292,7 @@ const ZoomBands = memo(function ZoomBands({
       timer = window.setTimeout(() => {
         if (moving()) return;
         watch.disconnect();
-        write({ far, close, star, portK });
+        write({ far, close, star, portK, art });
       }, ZOOM_SETTLE_MS);
     });
     watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
@@ -295,7 +300,7 @@ const ZoomBands = memo(function ZoomBands({
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, star, portK, panning, printing, flowStore]);
+  }, [root, labels, far, close, star, portK, art, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
