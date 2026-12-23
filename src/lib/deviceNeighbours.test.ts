@@ -168,6 +168,16 @@ describe('the ticked neighbours onto the page', () => {
     expect(doc.pages[1]!.nodes).toHaveLength(1);
   });
 
+  it('draws a device locked on another page free to move here, and leaves that one locked', () => {
+    const doc = project();
+    doc.pages[1]!.nodes = (doc.pages[1]!.nodes as TopoNode[]).map((n) => ({ ...n, data: { ...n.data, locked: true } })) as never;
+    const p = plan(doc, ['Te1/1/1|edge-fw-renamed|port1']);
+    const [added] = nodesOf(p);
+    expect((added!.data as DeviceNodeData).label).toBe('EDGE-FW');
+    expect((added!.data as DeviceNodeData).locked).toBeFalsy();
+    expect((doc.pages[1]!.nodes[0]!.data as DeviceNodeData).locked).toBe(true);
+  });
+
   it('places what it adds round the device, clear of everything drawn', () => {
     const doc = project();
     const many = Array.from({ length: 14 }, (_, i) => heard(`LEAF-${i + 1}`, `Gi1/0/${20 + i}`, 'Gi0/1', `198.51.100.${i + 1}`));
@@ -202,6 +212,35 @@ describe('the ticked neighbours onto the page', () => {
     expect([cable!.source, cable!.target]).toContain('core');
     expect([cable!.source, cable!.target]).not.toContain('twin');
     expect([cable!.source, cable!.target]).not.toContain('twin2');
+  });
+
+  it('links to a neighbour on the page that shares an address or a MAC with the device asked, and draws no second one', () => {
+    const rows2 = (id: string, list: string[]) => list.map((address, i) => ({ id: `${id}-a${i}`, label: 'Mgmt', address, isPrimary: i === 0 }));
+    const onto = (nodes: TopoNode[], from: ReturnType<typeof reading>) => {
+      const base = emptyDocument();
+      const doc: ProjectDocument = { ...base, pages: [{ ...base.pages[0]!, nodes: nodes as never, edges: [] }] };
+      return plan(doc, 'all', from, 'a');
+    };
+    // A redundant pair: each lists its own address and the gateway address they share.
+    const pairA = device('a', 'CORE-1', 0, 0, '', { addresses: rows2('a', ['192.0.2.1', '192.0.2.254']) });
+    const pairB = device('b', 'CORE-2', 400, 0, '', { addresses: rows2('b', ['192.0.2.2', '192.0.2.254']) });
+    const cases: [string, TopoNode[], ReturnType<typeof reading>][] = [
+      ['a shared address', [pairA, pairB], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.2')])],
+      ['a shared address, the device asked second on the page', [pairB, pairA], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.2')])],
+      ['the neighbour heard at the shared address', [pairA, pairB], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.254')])],
+      [
+        'a shared MAC',
+        [device('a', 'FW-1', 0, 0, '192.0.2.1', { mac: '00:00:5e:00:53:01' }), device('b', 'FW-2', 400, 0, '192.0.2.2', { mac: '00:00:5e:00:53:01' })],
+        reading([heard('FW-2', 'port1', 'port1', '192.0.2.2')]),
+      ],
+    ];
+    for (const [what, nodes, from] of cases) {
+      const p = onto(nodes, from);
+      expect(p.rows.map((r) => [r.place, r.nodeId]), what).toEqual([['thisPage', 'b']]);
+      expect([p.devices, p.links], what).toEqual([0, 1]);
+      const [cable] = edgesOf(p);
+      expect([cable!.source, cable!.target].sort(), what).toEqual(['a', 'b']);
+    }
   });
 
   it('draws two cables of one bundle as the one link a crawl draws', () => {
@@ -303,6 +342,31 @@ describe('adding the neighbours in the store', () => {
     // Asked again once they are drawn, there is nothing left to add.
     s().redo();
     expect(planned()).toMatchObject({ devices: 0, links: 0 });
+  });
+
+  it('is written to the page the neighbours were asked on, whichever page is in front by then', () => {
+    const pageId = s().doc.pages[0]!.id;
+    const from = reading([heard('ACC-2', 'GigabitEthernet1/0/10', 'GigabitEthernet0/48', '192.0.2.12')]);
+    const before = s().doc;
+    // While the list is open, something else brings the other page in front.
+    s().setActivePage('page-2');
+    expect(s().doc.activePageId).toBe('page-2');
+    const ticked = new Set(neighbourRows(s().doc, pageId, 'core', from).map((r) => r.key));
+    const p = planNeighbours({ doc: s().doc, pageId, nodeId: 'core', reading: from, ticked, projectId: meta.id });
+    expect([p.devices, p.links]).toEqual([1, 1]);
+    const written = s().applyCrawlChanges(p.changes, t('neighbours.undo'), pageId);
+    // What was written is what is reported: one device and its link.
+    expect([written.added.length, written.links]).toEqual([1, 1]);
+    const [asked, other] = s().doc.pages;
+    expect(asked!.nodes).toHaveLength(before.pages[0]!.nodes.length + 1);
+    expect(asked!.edges).toHaveLength(before.pages[0]!.edges.length + 1);
+    const cable = asked!.edges[asked!.edges.length - 1]!;
+    expect([cable.source, cable.target]).toContain('core');
+    expect(other!.nodes).toEqual(before.pages[1]!.nodes);
+    expect(other!.edges).toEqual(before.pages[1]!.edges);
+    // One undo step takes it back from the page it went to.
+    s().undo();
+    expect(s().doc.pages[0]!.nodes).toEqual(before.pages[0]!.nodes);
   });
 
   it('is refused in view only, and the page says why', async () => {

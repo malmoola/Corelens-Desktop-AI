@@ -1,13 +1,77 @@
 import { describe, expect, it } from 'vitest';
-import { CULL_MIN_NODES, sideHandles, sizeHints } from './flowCull';
+import { CULL_MIN_NODES, ROUTE_MARGIN, drawnInSight, leavesItsEnds, someLinkLeavesItsEnds, sideHandles, sizeHints } from './flowCull';
+import { canvasShapeOf, layoutLinks } from './linkLayout';
 import { readText } from './sourceText.fixture';
 
 describe('drawing only what is in sight', () => {
-  it('is for a large page, and never for paper: the canvas asks React Flow for it by that rule and no other', () => {
+  it('is for a large page, never for paper, and never while a link runs far from its two ends: the canvas asks React Flow for it by that rule and no other', () => {
     expect(CULL_MIN_NODES).toBe(500);
+    expect(drawnInSight({ printing: false, objects: 500, strays: false })).toBe(true);
+    expect(drawnInSight({ printing: false, objects: 499, strays: false })).toBe(false);
+    expect(drawnInSight({ printing: true, objects: 5000, strays: false })).toBe(false);
+    expect(drawnInSight({ printing: false, objects: 5000, strays: true })).toBe(false);
     const src = readText(new URL('../components/CanvasFlow.tsx', import.meta.url));
-    expect(src).toContain('onlyRenderVisibleElements={!printing && nodes.length >= CULL_MIN_NODES}');
+    expect(src).toContain('onlyRenderVisibleElements={drawnInSight({ printing, objects: nodes.length, strays: strayed.current })}');
     expect(src.match(/onlyRenderVisibleElements/g)).toHaveLength(1);
+  });
+});
+
+describe('a link that runs far from its two ends', () => {
+  // React Flow keeps a link while the box round its two devices is in the
+  // window, wherever the line itself runs.
+  const glyph = (id: string, x: number, y: number) => ({ id, type: 'device', position: { x, y }, width: 76, height: 76, data: { label: id, deviceType: 'access-switch' } });
+  const a = { x: 0, y: 0, width: 76, height: 76 };
+  const b = { x: 600, y: 0, width: 76, height: 76 };
+  const pair = [glyph('a', 0, 0), glyph('b', 600, 0)];
+  const strays = (data: Record<string, unknown>, nodes = pair) => {
+    const edges = [{ id: 'e', source: 'a', target: 'b', data }];
+    return someLinkLeavesItsEnds(nodes, edges, layoutLinks(nodes, edges, { shapeOf: canvasShapeOf('glyph') }));
+  };
+
+  it('is one whose line leaves the box round them by more than the margin', () => {
+    expect(ROUTE_MARGIN).toBe(40);
+    expect(leavesItsEnds([{ x: 76, y: 38 }, { x: 600, y: 38 }], a, b)).toBe(false);
+    // A little outside, as a routed link passing a device's ring is.
+    expect(leavesItsEnds([{ x: 38, y: 0 }, { x: 38, y: -15 }, { x: 638, y: -15 }, { x: 638, y: 0 }], a, b)).toBe(false);
+    expect(leavesItsEnds([{ x: 38, y: 0 }, { x: 38, y: -40 }, { x: 638, y: -40 }, { x: 638, y: 0 }], a, b)).toBe(false);
+    expect(leavesItsEnds([{ x: 38, y: 0 }, { x: 38, y: -41 }, { x: 638, y: -41 }, { x: 638, y: 0 }], a, b)).toBe(true);
+    // On each side of the box.
+    expect(leavesItsEnds([{ x: 38, y: 76 }, { x: 300, y: 200 }, { x: 638, y: 76 }], a, b)).toBe(true);
+    expect(leavesItsEnds([{ x: 0, y: 38 }, { x: -60, y: 38 }, { x: 600, y: 38 }], a, b)).toBe(true);
+    expect(leavesItsEnds([{ x: 76, y: 38 }, { x: 740, y: 38 }, { x: 676, y: 38 }], a, b)).toBe(true);
+  });
+
+  it('a link drawn by the page between two devices is not one, whatever its kind', () => {
+    for (const pathType of ['smoothstep', 'step', 'straight', 'bezier', 'auto']) {
+      expect(strays({ pathType }), pathType).toBe(false);
+      expect(strays({ pathType }, [glyph('a', 0, 0), glyph('b', 600, 900)]), pathType).toBe(false);
+    }
+  });
+
+  it('a link bent by hand through a point far from both devices is one', () => {
+    for (const pathType of ['straight', 'bezier']) {
+      expect(strays({ pathType, waypoints: [{ x: 300, y: -250 }] }), pathType).toBe(true);
+      // Bent, but between its two devices.
+      expect(strays({ pathType, waypoints: [{ x: 300, y: 60 }] }), pathType).toBe(false);
+    }
+    // A link of square runs keeps its end runs square, so its detour is the corners between them.
+    expect(strays({ pathType: 'smoothstep', waypoints: [{ x: 200, y: 38 }, { x: 200, y: -250 }, { x: 400, y: -250 }, { x: 400, y: 38 }] })).toBe(true);
+    expect(strays({ pathType: 'smoothstep', waypoints: [{ x: 200, y: 38 }, { x: 200, y: 20 }, { x: 400, y: 20 }, { x: 400, y: 38 }] })).toBe(false);
+  });
+
+  it('a curve is measured along its bow, not by its two ends', () => {
+    // Both ends leave upward, one device well below the other: the curve
+    // bows above the upper one, further the more it is curved.
+    const up = { pathType: 'bezier', sourceAnchor: { x: 0.5, y: 0 }, targetAnchor: { x: 0.5, y: 0 }, pinnedSides: true };
+    const stepped = [pair[0]!, glyph('b', 600, 300)];
+    expect(strays({ ...up, curvature: 0.02 }, stepped)).toBe(false);
+    expect(strays({ ...up, curvature: 1.5 }, stepped)).toBe(true);
+  });
+
+  it('a link whose device is not drawn, or that the page has not laid out, is not one', () => {
+    const edges = [{ id: 'e', source: 'a', target: 'gone', data: { pathType: 'straight', waypoints: [{ x: 300, y: -250 }] } }];
+    expect(someLinkLeavesItsEnds(pair, edges, new Map())).toBe(false);
+    expect(someLinkLeavesItsEnds(pair, [{ ...edges[0]!, target: 'b' }], new Map())).toBe(false);
   });
 });
 

@@ -223,6 +223,7 @@ export function MerakiSettings() {
         // again beside it.
         existingNodes: page.nodes,
         existingEdges: page.edges,
+        checks: store.doc.probes,
       });
       // Additions and updates only: a device the Dashboard stopped reporting
       // is not evidence it was removed from the network.

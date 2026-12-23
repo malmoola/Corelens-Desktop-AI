@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { type LinkEnd, type Shape, canvasShapeOf, endAt, layoutLinks, projectToOutline, sideAt } from './linkLayout';
-import { linkPath } from './linkPath';
+import { linkPath, linkReach } from './linkPath';
 
 /** The angle, in degrees, a drawn curve leaves its start at: from its start to
  *  its first control point. */
@@ -51,5 +51,46 @@ describe('a curve leaves along the outline\'s normal', () => {
     const { path } = linkPath('bezier', { s, t: { x: 500, y: 300, side: 'l' }, points: null });
     // The turned box's lower-right edge faces down and to the right.
     expect(Math.abs(leaves(path) - 45)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('the points a drawn link stays among', () => {
+  const s: LinkEnd = { x: 38, y: 0, side: 't' };
+  const t: LinkEnd = { x: 638, y: 0, side: 't' };
+  const lay = { s, t, points: null };
+  const box = (pts: { x: number; y: number }[]) => ({
+    x1: Math.min(...pts.map((p) => p.x)), y1: Math.min(...pts.map((p) => p.y)), x2: Math.max(...pts.map((p) => p.x)), y2: Math.max(...pts.map((p) => p.y)),
+  });
+
+  it('are the corners of a link drawn in straight runs, bent by hand or not', () => {
+    for (const kind of ['smoothstep', 'step', 'auto', 'straight'] as const) {
+      for (const waypoints of [[], [{ x: 300, y: -250 }]]) {
+        expect(linkReach(kind, lay, waypoints), `${kind} ${waypoints.length}`).toEqual(linkPath(kind, lay, waypoints).corners);
+      }
+    }
+    expect(linkReach('bezier', lay, [{ x: 300, y: -250 }])).toEqual([s, { x: 300, y: -250 }, t]);
+  });
+
+  it('follow a curve along its bow', () => {
+    // Both ends leave upward, one well below the other: the curve rises above the upper end.
+    const low = { s, t: { x: 638, y: 300, side: 't' } as LinkEnd, points: null };
+    for (const curvature of [0.25, 0.5, 1.5]) {
+      const { path, labelX, labelY } = linkPath('bezier', low, [], curvature);
+      const reach = linkReach('bezier', low, [], curvature);
+      expect(reach[0]).toEqual({ x: 38, y: 0 });
+      expect(reach[reach.length - 1]).toEqual({ x: 638, y: 300 });
+      // The curve's middle, where its label hangs, is among them.
+      expect(reach.some((p) => Math.abs(p.x - labelX) < 0.02 && Math.abs(p.y - labelY) < 0.02)).toBe(true);
+      // The box round them is the box round the drawn curve, walked finely.
+      const n = (path.match(/-?\d*\.?\d+/g) ?? []).map(Number);
+      const along = Array.from({ length: 401 }, (_, i) => {
+        const u = i / 400;
+        const at = (a: number, b: number, c: number, d: number) => (1 - u) ** 3 * a + 3 * (1 - u) ** 2 * u * b + 3 * (1 - u) * u * u * c + u ** 3 * d;
+        return { x: at(n[0]!, n[2]!, n[4]!, n[6]!), y: at(n[1]!, n[3]!, n[5]!, n[7]!) };
+      });
+      const [mine, drawn] = [box(reach), box(along)];
+      expect(drawn.y1).toBeLessThan(-10);
+      for (const k of ['x1', 'y1', 'x2', 'y2'] as const) expect(Math.abs(mine[k] - drawn[k]), `${k} at ${curvature}`).toBeLessThan(4);
+    }
   });
 });

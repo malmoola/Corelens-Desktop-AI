@@ -131,6 +131,7 @@ export function planDraw(
     origin: { x: 80, y: bottom + 80 },
     existingNodes: page.nodes,
     existingEdges: page.edges,
+    checks: doc.probes,
     views: { physical: layer('physical'), logical: layer('logical') },
   });
   // A device the project already holds elsewhere arrives as that device.
@@ -152,6 +153,8 @@ export function planDraw(
     delete mine.groupId;
     delete mine.rackU;
     delete mine.placedBy;
+    // The lock is the other drawing's: this one has not been placed yet.
+    delete mine.locked;
     // What the project says of it stands; the run fills in what it lacks.
     return { ...n, data: { ...n.data, ...mine } } as TopoNode;
   };

@@ -191,7 +191,9 @@ export function arrangeLayers(nodes: TopoNode[], edges: TopoEdge[], fresh: Reado
       id: n.id,
       deviceType: dataOf(n).deviceType,
       ...sizeOf(n),
-      locked: dataOf(n).locked,
+      // A lock is on one drawing. What was just drawn has not been placed, so
+      // nothing holds it where it is, whatever its original says.
+      locked: !fresh.has(n.id) && Boolean(dataOf(n).locked),
       // Something just drawn has no place yet, whoever placed its original.
       pinned: !fresh.has(n.id) && dataOf(n).placedBy === 'hand',
       x: n.position.x,
@@ -305,11 +307,12 @@ export function planEdit(doc: ProjectDocument, args: EditArgs, known: Readonly<R
     }
     const source = preferredDrawing(r.device).node;
     const data = { ...(source.data as Record<string, unknown>) };
-    // Another drawing, so not in the original's group or rack unit, and
-    // not yet placed by anyone.
+    // Another drawing, so not in the original's group or rack unit, not
+    // yet placed by anyone, and not locked where it has never been put.
     delete data.groupId;
     delete data.rackU;
     delete data.placedBy;
+    delete data.locked;
     const id = uid();
     nodes.push({ id, type: 'device', position: { x: 0, y: 0 }, ...sizeOf(source), data } as TopoNode);
     fresh.add(id);

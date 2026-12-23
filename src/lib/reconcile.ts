@@ -176,6 +176,12 @@ export function reconcile({ page, topo, devices, inScope }: ReconcileInput): Cha
     }
     if (u.data.addresses && addressText(u.data) !== addressText(had)) {
       details.push(`Address: ${addressText(had) || 'none'} → ${addressText(u.data)}`);
+      // A run adds addresses and takes one off for one reason only: it
+      // read that address on another device and not on this one. Said in
+      // words, so nothing leaves a device's list unseen.
+      const still = new Set((u.data.addresses ?? []).map((a) => a.address));
+      const gone = (had.addresses ?? []).map((a) => a.address).filter((a) => a && !still.has(a));
+      if (gone.length > 0) details.push(t('reconcile.addressesTakenOff', { addresses: gone.join(', ') }));
     }
     if (u.data.inventory) details.push('Ports, VLANs, routes and spanning tree read again');
     // Cut short this time, with what was not read; or, after such a

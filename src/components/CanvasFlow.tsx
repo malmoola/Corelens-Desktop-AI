@@ -41,7 +41,7 @@ import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
-import { CULL_MIN_NODES, sizeHints } from '../lib/flowCull';
+import { CULL_MIN_NODES, drawnInSight, sizeHints, someLinkLeavesItsEnds } from '../lib/flowCull';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
@@ -610,6 +610,19 @@ export const CanvasFlow = memo(function CanvasFlow({
   // React Flow reads the whole of a new list into its own store, every
   // link's ends looked up again, whether or not any of them changed.
   const shownEdges = useSteady(edgesNow, sameItems);
+  // A large page is drawn only where it is in sight, unless one of its
+  // links runs far from its two devices: React Flow keeps a link by the box
+  // round those two alone, and such a link would not be drawn with its line
+  // in the window. Looked at when the page or its layout changes, and not
+  // on a frame of a drag, which moves a device that is in sight; the drop
+  // is looked at as any other change is.
+  const large = nodes.length >= CULL_MIN_NODES;
+  const straysNow = useMemo(
+    () => (large && !printing && !dragging ? someLinkLeavesItsEnds(nodes, shownEdges, shownLayout) : null),
+    [large, printing, dragging, nodes, shownEdges, shownLayout],
+  );
+  const strayed = useRef(false);
+  if (straysNow !== null) strayed.current = straysNow;
 
   /** Sends a batch of node changes where it belongs: positions still
    *  in flight to the drag overlay, everything else — and a drag's last
@@ -881,9 +894,9 @@ export const CanvasFlow = memo(function CanvasFlow({
          strict mode a link's end is looked for only among target handles,
          and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
-      /* A large page keeps elements only for what the window shows
-         (lib/flowCull.ts). */
-      onlyRenderVisibleElements={!printing && nodes.length >= CULL_MIN_NODES}
+      /* A large page keeps elements only for what the window shows, unless
+         a link on it runs far from its two devices (lib/flowCull.ts). */
+      onlyRenderVisibleElements={drawnInSight({ printing, objects: nodes.length, strays: strayed.current })}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}

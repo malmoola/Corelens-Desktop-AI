@@ -52,6 +52,7 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice, useLicence } from './LicenceSettings';
 import { licenceNotice, licenceSentence } from '../lib/licence';
 import { artSettled } from '../lib/artBitmap';
+import { linksSettled } from './edges/linksSettled';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -787,6 +788,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // On paper a device's drawing is its vector, not the picture of it the
     // screen is drawn with: the drawings are waited for.
     await artSettled();
+    // A large page keeps off the screen what is out of sight, and has just
+    // drawn all of it for paper: the links that were not there find their
+    // hops and push their port chips apart a moment after they are drawn.
+    await linksSettled();
     try {
       // In WebView2 this returns when the print dialog has closed. On a Mac
       // the page has no print of its own and this is the application's,

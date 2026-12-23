@@ -268,8 +268,11 @@ export function planNeighbours(input: {
   };
   // Another device on the page that shares one of its names or addresses
   // is left out of the matching, so the links land on the device asked.
+  // Not one a ticked row is already placed against: a redundant pair lists
+  // the address it shares, and the other of the pair is the neighbour.
   const own = new Set(identitiesOfNode(device));
-  const nodes = (page.nodes as TopoNode[]).filter((n) => n.id === nodeId || !identitiesOfNode(n).some((k) => own.has(k)));
+  const wanted = new Set(rows.filter((r) => r.place === 'thisPage' && r.nodeId).map((r) => r.nodeId!));
+  const nodes = (page.nodes as TopoNode[]).filter((n) => n.id === nodeId || wanted.has(n.id) || !identitiesOfNode(n).some((k) => own.has(k)));
   const edges = page.edges as TopoEdge[];
   const topo = buildTopology({ devices: [self], notVisited: [] }, projectId, { existingNodes: nodes, existingEdges: edges });
   const changes = reconcile({ page: { nodes, edges }, topo, devices: [self], inScope: null })
@@ -287,9 +290,11 @@ export function planNeighbours(input: {
     const source = hit ? elsewhere.find((x) => x.id === hit) : undefined;
     if (!source) return n;
     const copy = { ...(source.data as Record<string, unknown>) };
-    // Its own box on this page: in no group and no rack unit of the other.
+    // Its own box on this page: in no group and no rack unit of the other,
+    // and not locked where a person has not yet put it.
     delete copy.groupId;
     delete copy.rackU;
+    delete copy.locked;
     return { ...n, type: source.type, width: source.width ?? n.width, height: source.height ?? n.height, data: copy } as TopoNode;
   };
 

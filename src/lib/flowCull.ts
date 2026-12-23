@@ -14,12 +14,86 @@
  * its own, and its four handles are at the middles of its sides, so both
  * are said here (`sizeHints`), and a large page opens without first
  * drawing all of itself.
+ *
+ * React Flow keeps a link while the box round its two devices is in the
+ * window, and has no other say for links. A link bent by hand through a
+ * point far from both, or a curve bowed well outside them, can have its
+ * line in the window while that box is not, and would not be drawn. A page
+ * holding such a link is drawn whole (`someLinkLeavesItsEnds`).
  */
 import { Position, type Node } from '@xyflow/react';
+
+import type { LinkLayout } from './linkLayout';
+import { linkReach } from './linkPath';
+import type { LinkData } from '../types/domain';
 
 /** From this many objects on, a page is drawn only where it is in sight.
  *  Never on paper, which is printed from the elements. */
 export const CULL_MIN_NODES = 500;
+
+/** How far a link's line may run outside the box round its two ends and
+ *  the page still be drawn only where it is in sight. A link the page
+ *  routes round a device passes that box by less than half of this. */
+export const ROUTE_MARGIN = 40;
+
+/** Whether the page is drawn only where it is in sight: a large one, not
+ *  for paper, with no link running far from its two ends. */
+export function drawnInSight(page: { printing: boolean; objects: number; strays: boolean }): boolean {
+  return !page.printing && page.objects >= CULL_MIN_NODES && !page.strays;
+}
+
+interface Bounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Whether a line through `route` leaves the box round its two ends' boxes
+ *  by more than `margin`. */
+export function leavesItsEnds(route: readonly { x: number; y: number }[], a: Bounds, b: Bounds, margin = ROUTE_MARGIN): boolean {
+  const x1 = Math.min(a.x, b.x) - margin;
+  const y1 = Math.min(a.y, b.y) - margin;
+  const x2 = Math.max(a.x + a.width, b.x + b.width) + margin;
+  const y2 = Math.max(a.y + a.height, b.y + b.height) + margin;
+  return route.some((p) => p.x < x1 || p.x > x2 || p.y < y1 || p.y > y2);
+}
+
+interface PlacedNode {
+  id: string;
+  position: { x: number; y: number };
+  width?: number;
+  height?: number;
+  measured?: { width?: number; height?: number };
+}
+
+/**
+ * Whether any link on the page is drawn far from its two ends: `layout` is
+ * the page's link layout, and each link's own bend and curve are read from
+ * its data, as the link draws itself. A link with an end that is not drawn,
+ * or one the page has not laid out, has no line to lose.
+ */
+export function someLinkLeavesItsEnds(
+  nodes: readonly PlacedNode[],
+  edges: readonly { id: string; source: string; target: string; data?: unknown }[],
+  layout: ReadonlyMap<string, Pick<LinkLayout, 's' | 't' | 'points'>>,
+  margin = ROUTE_MARGIN,
+): boolean {
+  if (edges.length === 0) return false;
+  const boxes = new Map<string, Bounds>();
+  for (const n of nodes) {
+    boxes.set(n.id, { x: n.position.x, y: n.position.y, width: n.measured?.width ?? n.width ?? 0, height: n.measured?.height ?? n.height ?? 0 });
+  }
+  for (const e of edges) {
+    const lay = layout.get(e.id);
+    const a = boxes.get(e.source);
+    const b = boxes.get(e.target);
+    if (!lay || !a || !b) continue;
+    const d = (e.data ?? {}) as Partial<Pick<LinkData, 'pathType' | 'waypoints' | 'curvature'>>;
+    if (leavesItsEnds(linkReach(d.pathType, lay, d.waypoints ?? [], d.curvature), a, b, margin)) return true;
+  }
+  return false;
+}
 
 type Handles = NonNullable<Node['handles']>;
 

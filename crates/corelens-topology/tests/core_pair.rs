@@ -497,3 +497,367 @@ fn one_switch_reached_on_two_addresses_is_still_one_device() {
     ids.sort();
     assert_eq!(ids, vec!["by-loopback".to_string(), "by-vlan".to_string()]);
 }
+
+/// One RouterOS router from its replies, each read through its catalog
+/// step. The replies are written from MikroTik's documentation of each
+/// command's layout, not captured: RouterOS prints no host name in either,
+/// so the router is known by the name its prompt shows.
+fn routeros(name: &str, host: &str, own: &str, shared: &str) -> DeviceIn {
+    let catalog: Catalog = corelens_catalog::load::load_file(
+        &repo().join("resources/catalog/mikrotik_routeros.yaml"),
+    )
+    .unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+            repo().join("resources/templates/ntc"),
+        ))),
+        ..Default::default()
+    };
+    let resource = [
+        "                   uptime: 2w1d3h4m5s",
+        "                  version: 6.48.6 (long-term)",
+        "               build-time: Dec/03/2021 12:15:49",
+        "              free-memory: 30.5MiB",
+        "             total-memory: 64.0MiB",
+        "                      cpu: MIPS 24Kc V7.4",
+        "                cpu-count: 1",
+        "            cpu-frequency: 650MHz",
+        "                 cpu-load: 3%",
+        "           free-hdd-space: 4.5MiB",
+        "          total-hdd-space: 16.0MiB",
+        "  write-sect-since-reboot: 100",
+        "         write-sect-total: 1000",
+        "               bad-blocks: 0%",
+        "        architecture-name: mipsbe",
+        "               board-name: hEX",
+        "                 platform: MikroTik",
+        "",
+    ]
+    .join("\n");
+    let addresses = format!(
+        "Flags: X - disabled, I - invalid, D - dynamic\n #   ADDRESS            NETWORK         INTERFACE\n 0   {own}/24      192.0.2.0       ether1\n 1   {shared}/32       {shared}       vrrp1\n"
+    );
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (cmd, reply) in [
+        ("/system resource print", resource),
+        ("/ip address print", addresses),
+    ] {
+        let command = catalog
+            .commands
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .unwrap_or_else(|| panic!("no RouterOS catalog step sends `{cmd}`"));
+        let read = corelens_collect::reply::rows_from_reply(
+            &corelens_collect::reply::step_of(command),
+            &reply,
+            &catalog,
+            &options,
+        );
+        assert_eq!(read.outcome.status, "ok", "{cmd}: {:?}", read.outcome.error);
+        for n in read.rows {
+            tables.entry(n.table.clone()).or_default().push(Row {
+                command: command.id.clone(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            });
+        }
+    }
+    DeviceIn {
+        device_id: name.into(),
+        host: host.into(),
+        os: Some("mikrotik_routeros".into()),
+        role: Some("router".into()),
+        prompt: format!("[admin@{name}] > "),
+        version_text: String::new(),
+        tables,
+    }
+}
+
+/// Two routers of a VRRP pair whose tables give no host name and no
+/// serial: all that says which box a reading is of is the name in its
+/// prompt. The collection was seeded at the virtual address, which both
+/// list, and reached the second router at its own. They are two devices.
+#[test]
+fn two_routers_no_table_names_are_told_apart_by_the_names_their_prompts_show() {
+    const VIRTUAL: &str = "192.0.2.1";
+    let first = routeros("R1", VIRTUAL, "192.0.2.2", VIRTUAL);
+    assert!(
+        first
+            .rows("device")
+            .iter()
+            .all(|r| r.get("hostname").is_none() && r.get("serial").is_none()),
+        "the fixture is meant to give no host name and no serial: {:?}",
+        first.rows("device")
+    );
+    let g = build(&[first, routeros("R2", "192.0.2.3", "192.0.2.3", VIRTUAL)]);
+    assert_eq!(
+        collected(&g).len(),
+        2,
+        "{:?}",
+        g.nodes
+            .iter()
+            .map(|n| (&n.name, &n.device_ids))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(node(&g, "R1").device_ids, vec!["R1".to_string()]);
+    assert_eq!(node(&g, "R2").device_ids, vec!["R2".to_string()]);
+    assert!(
+        !node(&g, "R1")
+            .addresses
+            .iter()
+            .any(|(ip, _, _, _)| ip == "192.0.2.3"),
+        "the first router holds the second's own address: {:?}",
+        node(&g, "R1").addresses
+    );
+    // One router reached at the virtual address and at its own is one.
+    let g = build(&[
+        routeros("R1", VIRTUAL, "192.0.2.2", VIRTUAL),
+        DeviceIn {
+            device_id: "R1-again".into(),
+            ..routeros("R1", "192.0.2.2", "192.0.2.2", VIRTUAL)
+        },
+    ]);
+    assert_eq!(collected(&g).len(), 1, "{:?}", g.nodes);
+}
+
+/// Two leaves whose host-name command was not read share an anycast
+/// gateway: one address and one MAC on the same interface of both. Their
+/// prompts name them, and they are two devices however the collection
+/// reached them.
+#[test]
+fn two_leaves_whose_host_name_was_not_read_do_not_join_on_a_gateway_they_share() {
+    const GATEWAY: &str = "10.10.10.1";
+    let leaf = |id: &str, host: &str, own: &str| DeviceIn {
+        prompt: format!("{id}# "),
+        ..device(
+            id,
+            host,
+            "cisco_nxos",
+            vec![
+                (
+                    "interface",
+                    vec![row(
+                        "show_interface",
+                        &[("name", "Vlan10"), ("mac", "02:00:5e:00:53:10")],
+                    )],
+                ),
+                (
+                    "ip_address",
+                    vec![address("mgmt0", own), address("Vlan10", GATEWAY)],
+                ),
+            ],
+        )
+    };
+    for first_dialled_at in [CORE_A, GATEWAY] {
+        let g = build(&[
+            leaf("leaf-a", first_dialled_at, CORE_A),
+            leaf("leaf-b", CORE_B, CORE_B),
+        ]);
+        assert_eq!(
+            collected(&g).len(),
+            2,
+            "the first dialled at {first_dialled_at}: {:?}",
+            g.nodes
+                .iter()
+                .map(|n| (&n.name, &n.device_ids))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(node(&g, "leaf-a").device_ids, vec!["leaf-a".to_string()]);
+        assert_eq!(node(&g, "leaf-b").device_ids, vec!["leaf-b".to_string()]);
+    }
+}
+
+/// What must stay as it was: one box dialled on two of its addresses, its
+/// host name read on one dial only, is one device where the prompt of the
+/// other dial is that name as the box shows it: cut to twenty characters
+/// (IOS), followed by its failover role (an ASA), or behind the route
+/// processor's location (IOS XR), which names no box.
+#[test]
+fn one_box_dialled_twice_is_one_whatever_its_prompt_makes_of_its_name() {
+    let dialled = |id: &str, host: &str, os: &str, hostname: Option<&str>, prompt: &str| DeviceIn {
+        prompt: prompt.into(),
+        ..device(
+            id,
+            host,
+            os,
+            vec![
+                (
+                    "device",
+                    hostname
+                        .map(|h| vec![row("show_version", &[("hostname", h)])])
+                        .unwrap_or_default(),
+                ),
+                (
+                    "ip_address",
+                    vec![address("Vlan99", CORE_A), address("Loopback0", "10.255.0.1")],
+                ),
+            ],
+        )
+    };
+    for (os, hostname, prompt) in [
+        (
+            "cisco_ios",
+            "distribution-switch-building-a",
+            "distribution-switch-#",
+        ),
+        ("cisco_asa", "edge-fw", "edge-fw/pri/act# "),
+        ("cisco_iosxr", "pe-1", "RP/0/RSP0/CPU0:pe-1#"),
+        ("cisco_ios", "core-1", "core-1(config)#"),
+    ] {
+        let g = build(&[
+            dialled("named", CORE_A, os, Some(hostname), prompt),
+            dialled("unnamed", "10.255.0.1", os, None, prompt),
+        ]);
+        assert_eq!(
+            collected(&g).len(),
+            1,
+            "{os} {prompt}: {:?}",
+            g.nodes
+                .iter()
+                .map(|n| (&n.name, &n.device_ids))
+                .collect::<Vec<_>>()
+        );
+    }
+    // And two boxes whose prompts show two names are two, one of them
+    // named by its own table or neither.
+    for first in [Some("core-1"), None] {
+        let g = build(&[
+            dialled("one", CORE_A, "cisco_ios", first, "core-1#"),
+            dialled("other", "10.255.0.1", "cisco_ios", None, "core-2#"),
+        ]);
+        assert_eq!(collected(&g).len(), 2, "{first:?}: {:?}", g.nodes);
+    }
+}
+
+/// An inventory row as a collection stores it: the item's name beside
+/// the row, the model and serial in it.
+fn inventory_item(item: &str, model: &str, serial: &str) -> Row {
+    let mut r = row("show_inventory", &[("model", model), ("serial", serial)]);
+    r.extra
+        .insert("inventory_item".into(), serde_json::json!(item));
+    r
+}
+
+/// A modular router lists its route processor first and its chassis last
+/// (classic IOS XR on an ASR 9000 does), and its `show version` gives no
+/// serial. The device is its chassis: a route processor is a card that is
+/// replaced, and a run before the swap and one after are one router.
+#[test]
+fn a_device_s_serial_is_its_chassis_wherever_its_inventory_lists_it() {
+    // The vendored capture of an ASR 9006, read through the catalog's steps.
+    let catalog: Catalog =
+        corelens_catalog::load::load_file(&repo().join("resources/catalog/cisco_iosxr.yaml"))
+            .unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+            repo().join("resources/templates/ntc"),
+        ))),
+        ..Default::default()
+    };
+    let capture = std::fs::read_to_string(repo().join(
+        "resources/templates/tests/cisco_xr/admin_show_inventory/cisco_xr_admin_show_inventory.raw",
+    ))
+    .unwrap();
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (cmd, reply) in [
+        ("show inventory", capture),
+        ("show running-config hostname", "hostname pe-1\n".to_string()),
+    ] {
+        let command = catalog
+            .commands
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .unwrap_or_else(|| panic!("no IOS XR catalog step sends `{cmd}`"));
+        let step = corelens_collect::reply::step_of(command);
+        let read = corelens_collect::reply::rows_from_reply(&step, &reply, &catalog, &options);
+        assert_eq!(read.outcome.status, "ok", "{cmd}: {:?}", read.outcome.error);
+        for n in read.rows {
+            tables.entry(n.table.clone()).or_default().push(Row {
+                command: command.id.clone(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            });
+        }
+    }
+    let router = DeviceIn {
+        device_id: "pe-1".into(),
+        host: CORE_A.into(),
+        os: Some("cisco_iosxr".into()),
+        role: Some("router".into()),
+        prompt: "RP/0/RSP0/CPU0:pe-1#".into(),
+        version_text: String::new(),
+        tables,
+    };
+    let listed: Vec<&str> = router
+        .rows("device")
+        .iter()
+        .filter_map(|r| r.get("serial"))
+        .collect();
+    assert_eq!(
+        (listed.first(), listed.last()),
+        (Some(&"M9YXCZV9QF"), Some(&"JCY98XR393D")),
+        "the capture lists the route processor first and the chassis last"
+    );
+    let g = build(&[router]);
+    let n = node(&g, "pe-1");
+    assert_eq!(n.serials.iter().collect::<Vec<_>>(), vec!["JCY98XR393D"]);
+    assert_eq!(n.model.as_deref(), Some("ASR-9006"));
+    let view = crawl_view::view(&g);
+    assert_eq!(view.devices[0].serial.as_deref(), Some("JCY98XR393D"));
+    assert_eq!(view.devices[0].platform.as_deref(), Some("ASR-9006"));
+}
+
+/// Which row is the chassis is said by the item's name and by nothing
+/// else. A power supply and a fan are described as the chassis's (`…
+/// Chassis Power Supply`) and are parts; a rack is the chassis of a router
+/// that names it so; and an inventory that names no chassis is known by
+/// its first item, as before.
+#[test]
+fn the_chassis_is_the_item_named_so_never_one_described_as_the_chassis_s() {
+    let with = |items: Vec<Row>| {
+        build(&[device(
+            "edge-1",
+            CORE_A,
+            "cisco_nxos",
+            vec![(
+                "device",
+                std::iter::once(row("show_hostname", &[("hostname", "edge-1")]))
+                    .chain(items)
+                    .collect(),
+            )],
+        )])
+    };
+    let serials = |g: &Graph| -> Vec<String> { node(g, "edge-1").serials.iter().cloned().collect() };
+
+    // The power supply listed first, described as the chassis's.
+    let g = with(vec![
+        inventory_item("\"Power Supply 1\"", "NXA-PAC-500W-PE", "FAKEPSU0001"),
+        inventory_item("\"Chassis\"", "N9K-C93180YC-FX", "FAKECHAS001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKECHAS001"]);
+    assert_eq!(node(&g, "edge-1").model.as_deref(), Some("N9K-C93180YC-FX"));
+
+    // A rack is the chassis of a router that calls it one.
+    let g = with(vec![
+        inventory_item("0/RP0", "NCS-55A1-24H", "FAKERP00001"),
+        inventory_item("Rack 0", "NCS-55A1-24H", "FAKERACK001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKERACK001"]);
+
+    // No item is named the chassis: the first one listed, as before.
+    let g = with(vec![
+        inventory_item("module 0/RSP0/CPU0", "A9K-RSP440-TR", "FAKERSP0001"),
+        inventory_item("module 0/1/CPU0", "A9K-MOD160-TR", "FAKEMOD0001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKERSP0001"]);
+
+    // An extender's own chassis, listed by the switch it hangs off, is
+    // not the switch's, wherever it is listed.
+    let g = with(vec![
+        inventory_item("FEX 101 CHASSIS", "N2K-C2248TP-E-1GE", "FAKEFEX0101"),
+        inventory_item("Chassis", "N9K-C93180YC-FX", "FAKECHAS001"),
+    ]);
+    assert_eq!(serials(&g), ["FAKECHAS001"]);
+}

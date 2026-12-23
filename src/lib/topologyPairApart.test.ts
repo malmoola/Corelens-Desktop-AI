@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { t } from '../i18n';
+import { reconcile } from './reconcile';
 import { buildTopology } from './topology';
 import type { CrawledDevice } from './ipc';
 import type { DeviceNodeData } from '../types/domain';
@@ -127,5 +129,95 @@ describe('a redundant pair once drawn as one device, discovered again', () => {
     const t = buildTopology(src, 'p', { existingNodes: [first as never] });
     const patch = t.updated.find((u) => u.id === 'pair')?.data;
     expect(patch?.addresses === undefined || addressesOf(patch).includes('192.0.2.12')).toBe(true);
+  });
+
+  it('says in the review which addresses it takes off, and why', () => {
+    const drawn = drawnAsOne('FAKECHASSA1, FAKECHASSB1');
+    const src = pair();
+    const topo = buildTopology(src, 'p', { existingNodes: [drawn as never] });
+    const changes = reconcile({ page: { nodes: [drawn as never], edges: [] }, topo, devices: src.devices, inScope: null });
+    const change = changes.find((c) => c.id === 'change:pair');
+    expect(change?.details).toContain(t('reconcile.addressesTakenOff', { addresses: '192.0.2.12, 10.10.10.3' }));
+  });
+});
+
+describe('an address a person typed onto a device, discovered again', () => {
+  /** A firewall pair drawn as one device by hand: the active unit's
+   *  address as its primary, and the standby unit's typed as a second row. */
+  const drawnByHand = (rows: { id: string; label: string; address: string; isPrimary: boolean }[]) => ({
+    id: 'fw',
+    type: 'device',
+    position: { x: 400, y: 300 },
+    data: {
+      label: 'EDGE-FW',
+      deviceType: 'firewall',
+      tags: [],
+      addresses: rows,
+      locked: false,
+      maintenance: false,
+      showDetails: true,
+    } as DeviceNodeData,
+  });
+  /** Both units read whole, each at its own address. */
+  const units = () => ({
+    devices: [
+      read('FW-A', '192.0.2.1', 'FAKEFWA0001', [
+        ['mgmt', '192.0.2.1'],
+        ['inside', '10.0.0.1'],
+      ]),
+      read('FW-B', '192.0.2.2', 'FAKEFWB0001', [
+        ['mgmt', '192.0.2.2'],
+        ['inside', '10.0.0.2'],
+      ]),
+    ],
+    notVisited: [],
+  });
+  const primary = { id: 'a1', label: 'Management', address: '192.0.2.1', isPrimary: true };
+
+  it('stays, under the label it was given, though the run read it on another device', () => {
+    for (const hostname of [undefined, 'FW-A']) {
+      const drawn = drawnByHand([primary, { id: 'a2', label: 'Standby unit', address: '192.0.2.2', isPrimary: false }]);
+      if (hostname) drawn.data.hostname = hostname;
+      const topo = buildTopology(units(), 'p', { existingNodes: [drawn as never] });
+      // The standby unit is read as a device of its own.
+      expect(topo.nodes.map((n) => (n.data as DeviceNodeData).label)).toEqual(['FW-B']);
+      const patch = topo.updated.find((u) => u.id === 'fw')?.data;
+      const rows = patch?.addresses ?? drawn.data.addresses!;
+      expect(rows.find((a) => a.address === '192.0.2.2')).toEqual({ id: 'a2', label: 'Standby unit', address: '192.0.2.2', isPrimary: false });
+      expect(rows.map((a) => a.address)).toEqual(['192.0.2.1', '192.0.2.2', '10.0.0.1']);
+    }
+  });
+
+  it('stays under the label a new row starts with, and goes only under one a discovery gives', () => {
+    const after = (label: string) => {
+      const drawn = drawnByHand([primary, { id: 'a2', label, address: '192.0.2.2', isPrimary: false }]);
+      const topo = buildTopology(units(), 'p', { existingNodes: [drawn as never] });
+      return addressesOf(topo.updated.find((u) => u.id === 'fw')?.data ?? drawn.data);
+    };
+    // A row added in the inspector and never renamed.
+    expect(after('Management')).toContain('192.0.2.2');
+    expect(after('standby')).toContain('192.0.2.2');
+    // The labels a discovery writes: the interface the other device has
+    // the address on, or its stand-in where the interface was not named.
+    expect(after('mgmt')).not.toContain('192.0.2.2');
+    expect(after('Interface')).not.toContain('192.0.2.2');
+    expect(after('Discovered')).not.toContain('192.0.2.2');
+  });
+
+  it('stays, whatever its label, while one of the device\'s checks is aimed at it', () => {
+    const drawn = drawnByHand([primary, { id: 'a2', label: 'mgmt', address: '192.0.2.2', isPrimary: false }]);
+    const check = (objectId: string, target: string) => ({ objectKind: 'node' as const, objectId, target });
+    const kept = (checks: { objectKind: 'node' | 'edge'; objectId: string; target: string }[]) => {
+      const topo = buildTopology(units(), 'p', { existingNodes: [drawn as never], checks });
+      return addressesOf(topo.updated.find((u) => u.id === 'fw')?.data ?? drawn.data).includes('192.0.2.2');
+    };
+    expect(kept([])).toBe(false);
+    expect(kept([check('fw', '192.0.2.2')])).toBe(true);
+    expect(kept([check('fw', '192.0.2.2:443')])).toBe(true);
+    expect(kept([check('fw', 'https://192.0.2.2/status')])).toBe(true);
+    // A check of another device, or one aimed at another address, keeps nothing.
+    expect(kept([check('other', '192.0.2.2')])).toBe(false);
+    expect(kept([check('fw', '192.0.2.20')])).toBe(false);
+    expect(kept([check('fw', '192.0.2.1')])).toBe(false);
   });
 });

@@ -826,6 +826,8 @@ export function CrawlPanel({
       // do weekly instead of once. Scoped to the active page.
       existingNodes: page.nodes,
       existingEdges: page.edges,
+      // An address a check is aimed at stays on its device.
+      checks: doc.probes,
       // Cables on the Physical view, layer-3 hops on the Logical one,
       // where the page has them.
       views: {

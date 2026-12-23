@@ -148,10 +148,15 @@ function Flow({ ask }: { ask: Ask }) {
       setNote(t('neighbours.nothingToAdd'));
       return;
     }
-    store.applyCrawlChanges(plan.changes, t('neighbours.undo'));
+    // To the page this was opened on, which something else may have taken
+    // from the front since (an assistant's edit is carried out whatever is
+    // open). That page is brought in front first, so the undo step goes
+    // back to it; and what is said is what was written, not what was planned.
+    if (store.doc.activePageId !== ask.pageId) store.setActivePage(ask.pageId);
+    const written = store.applyCrawlChanges(plan.changes, t('neighbours.undo'), ask.pageId);
     const said = t('neighbours.added', {
-      devices: t('neighbours.devices', { count: plan.devices }),
-      links: t('neighbours.links', { count: plan.links }),
+      devices: t('neighbours.devices', { count: written.added.length }),
+      links: t('neighbours.links', { count: written.links }),
       name,
     });
     setNote(said);

@@ -203,6 +203,30 @@ await settle(page);
   check("and the list says so again", (await cells())[2][6] === "Not in the project", JSON.stringify((await cells())[2]));
 }
 
+// ------------------------------------------------------------- another page brought in front meanwhile
+
+// Something else can bring another page in front while the list is open (an
+// assistant's edit is carried out whatever is open). What is ticked still
+// goes to the page the list was opened on.
+await row("ACC-2").locator('input[type="checkbox"]').check();
+await settle(page);
+await st(() => window.__cvStore.getState().setActivePage("p2"));
+await settle(page);
+await dialog.locator('[data-action="neighbours-add"]').click();
+await settle(page);
+{
+  const after = await pageOf("p1");
+  const acc2 = after.nodes.find((n) => n.label === "ACC-2");
+  check("with another page in front, the device is added to the page the list was opened on, with its link",
+    after.nodes.length === before.nodes.length + 1 && acc2 !== undefined && between(after, "core", acc2.id).length === 1, JSON.stringify({ nodes: after.nodes.map((n) => n.label), edges: after.edges.length }));
+  check("the page that was in front is as it was", JSON.stringify(await pageOf("p2")) === JSON.stringify(edgeBefore));
+  check("it says what was written", (await dialog.locator('[data-field="neighbours-note"]').innerText().catch(() => "")) === "Added 1 device and 1 link round CORE-A.", await dialog.locator('[data-field="neighbours-note"]').innerText().catch(() => ""));
+  check("and the page it was written to is in front again", (await st(() => window.__cvStore.getState().doc.activePageId)) === "p1");
+}
+await st(() => window.__cvStore.getState().undo());
+await settle(page);
+check("one undo takes it back, with that page still in front", JSON.stringify(await pageOf("p1")) === JSON.stringify(before) && (await st(() => window.__cvStore.getState().doc.activePageId)) === "p1");
+
 // ------------------------------------------------------------- read now
 
 await dialog.locator('[data-action="neighbours-read-now"]').click();
