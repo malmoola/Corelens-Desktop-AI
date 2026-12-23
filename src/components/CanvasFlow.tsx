@@ -42,6 +42,7 @@ import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
+import { CULL_MIN_NODES, sizeHints } from '../lib/flowCull';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
@@ -524,7 +525,10 @@ export const CanvasFlow = memo(function CanvasFlow({
         const inked = ink
           ? { ...n, style: { ...n.style, '--label-ink': ink.ink, '--label-muted': ink.muted, '--label-halo': ink.halo } as TopoNode['style'] }
           : n;
-        const base = locked ? { ...inked, draggable: false, zIndex, ariaLabel } : { ...inked, zIndex, ariaLabel };
+        // Its size and handles, said up front: a large page is drawn only
+        // where it is in sight, and what is out of sight is never measured.
+        const known = sizeHints(n, n.type === 'device' && (n.data as { deviceType?: string }).deviceType !== 'text');
+        const base = locked ? { ...inked, draggable: false, zIndex, ariaLabel, ...known } : { ...inked, zIndex, ariaLabel, ...known };
         // A collapsed device is marked, or a folded branch is
         // indistinguishable from a device that was never connected to
         // anything. How many it holds is in the menu item and the status
@@ -894,6 +898,9 @@ export const CanvasFlow = memo(function CanvasFlow({
          strict mode a link's end is looked for only among target handles,
          and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
+      /* A large page keeps elements only for what the window shows
+         (lib/flowCull.ts). */
+      onlyRenderVisibleElements={!printing && nodes.length >= CULL_MIN_NODES}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}
