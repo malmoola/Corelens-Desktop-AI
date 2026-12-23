@@ -34,6 +34,7 @@
 //   input costs. For an engine too slow to draw more than a few frames of a
 //   paced gesture, where a mean over four frames says little.
 // - ZOOM (0.6). SCALE (1): device pixel ratio; 2 is a Retina screen.
+//   VIEWPORT (1728x1050): the window.
 // - ART=0, LABELS=0, LEGEND=0, HOPS=0, PATH_TYPE: the page without its
 //   drawings, port names, legend, line hops; or with another link shape.
 // - PANELS=0: every gesture with the inspector and the dock closed.
@@ -79,6 +80,8 @@ const cfg = {
   trace: env.TRACE === "all" ? "all" : env.TRACE || null,
   runs: Math.max(1, Number(env.RUNS ?? 1)),
   browser: env.BROWSER || "chromium",
+  // The window of a 16-inch laptop at its default scaling, less its title bar.
+  viewport: (([w, h]) => ({ width: Number(w), height: Number(h) }))((env.VIEWPORT || "1728x1050").split("x")),
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r1 = (x) => (x === null || x === undefined || Number.isNaN(x) ? null : +x.toFixed(1));
@@ -346,7 +349,7 @@ async function panels(page, open) {
 async function benchOnce(browser, engine, runNo) {
   const p = siteProject({ art: cfg.art, labels: cfg.labels, legend: cfg.legend, pathType: cfg.pathType, lineJumps: cfg.hops });
   const leaf = siteLeaf(p);
-  const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `site, run ${runNo}`, answers: siteCollection(p.meta.id), scale: cfg.scale });
+  const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `site, run ${runNo}`, answers: siteCollection(p.meta.id), scale: cfg.scale, viewport: cfg.viewport });
   if (cfg.commits) await page.addInitScript(commitCounter);
   await page.addInitScript((side) => {
     try { localStorage.setItem("corelens.view.dockPlacements", JSON.stringify({ crawl: side, discover: side })); } catch { /* the default */ }
@@ -418,9 +421,11 @@ async function benchOnce(browser, engine, runNo) {
       } else if (name === "boxSelect" || name === "dragBox") {
         state = await stage(!shut, leaf);
         // A box round about thirty devices: from empty canvas left of and
-        // above the middle, six columns by five rows of the page's grid.
-        const w = 6 * SITE.dx * cfg.zoom;
-        const h = 5 * SITE.dy * cfg.zoom;
+        // above the middle, over some five columns and four rows of the
+        // page's grid (a device the box touches is caught).
+        // Kept inside the pane: a box taken to its edge pans the page.
+        const w = Math.min(6.5 * SITE.dx * cfg.zoom, centre.box.width * 0.8);
+        const h = Math.min(4.5 * SITE.dy * cfg.zoom, centre.box.height * 0.8);
         const start = await emptySpot(page, { x: centre.x - w / 2, y: centre.y - h / 2 });
         const boxBy = (i) => ({ x: (w * Math.min(i, cfg.steps)) / cfg.steps, y: (h * Math.min(i, cfg.steps)) / cfg.steps });
         const box = (send) => gestures.drag(page, start, send, cfg.steps, boxBy);
@@ -432,8 +437,16 @@ async function benchOnce(browser, engine, runNo) {
           await box(async (fn) => fn());
           await quiet(page, 500);
           const selected = await page.locator(".react-flow__node.selected").count();
-          const rect = await page.locator(".react-flow__nodesselection-rect").boundingBox();
-          const from = rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : centre;
+          // Held by one of the selected devices, the one nearest the middle.
+          const from = await page.evaluate(({ x, y }) => {
+            let best = null;
+            for (const el of document.querySelectorAll(".react-flow__node.selected")) {
+              const r = (el.querySelector(".cv-glyph-hit, .cv-glyph-art") ?? el).getBoundingClientRect();
+              const d = Math.hypot(r.x + r.width / 2 - x, r.y + r.height / 2 - y);
+              if (!best || d < best.d) best = { d, x: r.x + r.width / 2, y: r.y + r.height / 2 };
+            }
+            return best;
+          }, centre) ?? centre;
           await page.mouse.move(from.x, from.y);
           await quiet(page, 300);
           out[name] = { ...(await measure(page, cdp, name, (send) => gestures.drag(page, from, send, cfg.steps, moveBy(2, 1)))), panels: state, selected };
@@ -457,7 +470,8 @@ function brief(name, s) {
   console.log(`BRIEF ${(env.TAG ?? "").padEnd(14)} ${name.padEnd(15)} mean ${fmt(s.meanMs).padStart(6)} p95 ${fmt(s.p95Ms).padStart(6)} worst ${fmt(s.maxMs).padStart(7)} fps ${fmt(s.fps).padStart(5)} ` +
     `>50 ${fmt(s.over50).padStart(3)}/${fmt(s.frames)} long ${fmt(s.longTasks)}/${fmt(s.longTaskMs)}ms perInput ${fmt(s.perInputMs)} lag ${s.lagMs} writes ${s.styleWrites}` +
     (s.taskMs !== null ? ` | per frame: script ${per(s.scriptMs)} style ${per(s.styleMs)} layout ${per(s.layoutMs)} rest ${per(s.taskMs - s.scriptMs - s.styleMs - s.layoutMs)}; script per input ${(s.scriptMs / Math.max(1, s.moves)).toFixed(1)}` : "") +
-    (st ? ` | traced: paint ${st.paint} layerize ${st.layerize} raster ${st.raster} hit ${st["hit-test"]} gc ${st.gc}` : ""));
+    (st ? ` | traced: paint ${st.paint} layerize ${st.layerize} raster ${st.raster} hit ${st["hit-test"]} gc ${st.gc}` : "") +
+    (s.selected !== undefined ? ` | ${s.selected} selected` : "") + ` | pane ${s.panels?.pane}`);
 }
 function print(name, s) {
   if (env.BRIEF === "1") return brief(name, s);
@@ -480,7 +494,8 @@ function print(name, s) {
 const { browser, engine } = await launch(cfg.browser);
 const runs = [];
 console.log(`S1: ${SITE.devices} devices, ${SITE.links} links, ${cfg.pathType}, art ${cfg.art ? "on" : "off"}, labels ${cfg.labels ? "on" : "off"}, ` +
-  `legend ${cfg.legend ? "on" : "off"}, hops ${cfg.hops ? "on" : "off"}, zoom ${cfg.zoom}, scale ${cfg.scale}, ${cfg.steps} steps ${cfg.pace} ms apart, ${cfg.browser}`);
+  `legend ${cfg.legend ? "on" : "off"}, hops ${cfg.hops ? "on" : "off"}, zoom ${cfg.zoom}, window ${cfg.viewport.width}x${cfg.viewport.height} at scale ${cfg.scale}, ` +
+  `${cfg.steps} steps ${cfg.stepped ? "each drawn before the next" : `${cfg.pace} ms apart`}, ${cfg.browser}`);
 for (let i = 1; i <= cfg.runs; i++) {
   const r = await benchOnce(browser, engine, i);
   runs.push(r);
