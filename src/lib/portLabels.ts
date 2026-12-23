@@ -185,6 +185,9 @@ const PUSH_STEP = 6;
 const PUSH_STEPS = 16;
 const PUSH_GAP = 2;
 const CELL = 96;
+/** Cells either side of the origin that a cell's number tells apart: far
+ *  more than any page is wide. */
+const CELL_SPAN = 1 << 20;
 
 /**
  * Pushes overlapping port chips apart, in one greedy pass.
@@ -206,29 +209,42 @@ export function pushChips(
   obstacles: readonly { x: number; y: number; w: number; h: number }[] = [],
 ): Map<string, ChipAt> {
   const order = [...chips].sort((a, b) => (a.fixed === b.fixed ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.fixed ? -1 : 1));
-  const grid = new Map<string, { x: number; y: number; w: number; h: number }[]>();
-  const cellsOf = (x: number, y: number, w: number, h: number) => {
-    const out: string[] = [];
-    for (let cx = Math.floor((x - w / 2) / CELL); cx <= Math.floor((x + w / 2) / CELL); cx += 1) {
-      for (let cy = Math.floor((y - h / 2) / CELL); cy <= Math.floor((y + h / 2) / CELL); cy += 1) out.push(`${cx},${cy}`);
-    }
-    return out;
-  };
+  // The boxes placed so far, by the cells of a coarse grid each lies over.
+  // A cell is named by one number: a place is tried for every chip in the
+  // way of another, and a name made of text for each try was most of the
+  // pass.
+  type Placed = { x: number; y: number; w: number; h: number };
+  const grid = new Map<number, Placed[]>();
+  const cellAt = (cx: number, cy: number) => (cx + CELL_SPAN) * (2 * CELL_SPAN) + cy + CELL_SPAN;
   const hits = (x: number, y: number, w: number, h: number) => {
-    for (const cell of cellsOf(x, y, w, h)) {
-      for (const o of grid.get(cell) ?? []) {
-        if (Math.abs(o.x - x) * 2 < o.w + w + PUSH_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + PUSH_GAP * 2) return true;
+    const x2 = Math.floor((x + w / 2) / CELL);
+    const y1 = Math.floor((y - h / 2) / CELL);
+    const y2 = Math.floor((y + h / 2) / CELL);
+    for (let cx = Math.floor((x - w / 2) / CELL); cx <= x2; cx += 1) {
+      for (let cy = y1; cy <= y2; cy += 1) {
+        const list = grid.get(cellAt(cx, cy));
+        if (!list) continue;
+        for (const o of list) {
+          if (Math.abs(o.x - x) * 2 < o.w + w + PUSH_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + PUSH_GAP * 2) return true;
+        }
       }
     }
     return false;
   };
-  for (const o of obstacles) {
-    for (const cell of cellsOf(o.x, o.y, o.w, o.h)) {
-      const list = grid.get(cell);
-      if (list) list.push(o);
-      else grid.set(cell, [o]);
+  const place = (o: Placed) => {
+    const x2 = Math.floor((o.x + o.w / 2) / CELL);
+    const y1 = Math.floor((o.y - o.h / 2) / CELL);
+    const y2 = Math.floor((o.y + o.h / 2) / CELL);
+    for (let cx = Math.floor((o.x - o.w / 2) / CELL); cx <= x2; cx += 1) {
+      for (let cy = y1; cy <= y2; cy += 1) {
+        const cell = cellAt(cx, cy);
+        const list = grid.get(cell);
+        if (list) list.push(o);
+        else grid.set(cell, [o]);
+      }
     }
-  }
+  };
+  for (const o of obstacles) place(o);
   const out = new Map<string, ChipAt>();
   for (const c of order) {
     let { x, y } = c;
@@ -250,12 +266,7 @@ export function pushChips(
         }
       }
     }
-    const placed = { x, y, w: c.w, h: c.h };
-    for (const cell of cellsOf(x, y, c.w, c.h)) {
-      const list = grid.get(cell);
-      if (list) list.push(placed);
-      else grid.set(cell, [placed]);
-    }
+    place({ x, y, w: c.w, h: c.h });
     out.set(c.key, { x, y });
   }
   return out;
