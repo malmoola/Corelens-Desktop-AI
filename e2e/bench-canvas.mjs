@@ -236,7 +236,7 @@ async function benchRow(browser, engine, n, runNo) {
       if (!target) return { error: "no device on screen to drag" };
       await pointAt(target);
       const sel = `.react-flow__node[data-id="${target.id}"]`;
-      return { ...(await styleWrites(page, sel, () => measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step)))), device: target.id };
+      return { ...(await styleWrites(page, sel, () => measure(page, cdp, (step) => gestures.drag(page, target, cfg.steps, step)), target.id)), device: target.id };
     };
     scenarios.drag = await dragAt(view);
     if (cfg.drag2) scenarios[`drag@${cfg.drag2}`] = await dragAt(await viewAt(cfg.drag2));

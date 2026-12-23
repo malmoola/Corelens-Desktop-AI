@@ -390,7 +390,26 @@ export async function deviceNear(page, { x, y }) {
       const d = Math.hypot(r.x + r.width / 2 - x, r.y + r.height / 2 - y);
       if (!best || d < best.d) best = { d, x: r.x + r.width / 2, y: r.y + r.height / 2, id: el.getAttribute("data-id") };
     }
-    return best;
+    if (best || !window.__cvFar || !window.__cvStore) return best;
+    // A page drawn from far out has no element per device: the nearest one
+    // the far view says a press would land on, from where the document has
+    // it.
+    const flow = document.querySelector(".react-flow");
+    const vp = document.querySelector(".react-flow__viewport");
+    if (!flow || !vp) return null;
+    const box = flow.getBoundingClientRect();
+    const m = new DOMMatrixReadOnly(getComputedStyle(vp).transform);
+    const st = window.__cvStore.getState();
+    const nodes = st.doc.pages.find((p) => p.id === st.doc.activePageId)?.nodes ?? [];
+    const near = [];
+    for (const n of nodes) {
+      const px = box.left + (n.position.x + (n.width ?? 76) / 2) * m.a + m.e;
+      const py = box.top + (n.position.y + (n.height ?? 76) / 2) * m.a + m.f;
+      if (px < box.left + 20 || py < box.top + 20 || px > box.right - 20 || py > box.bottom - 20) continue;
+      near.push({ d: Math.hypot(px - x, py - y), x: px, y: py, id: n.id });
+    }
+    near.sort((a, b) => a.d - b.d);
+    return near.slice(0, 50).find((c) => window.__cvFar.at(c.x, c.y) === c.id) ?? null;
   }, { x, y });
 }
 
