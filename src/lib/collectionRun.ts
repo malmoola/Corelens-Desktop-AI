@@ -6,10 +6,12 @@
  * of what the collector said, and which run just finished live in the
  * store, so the panel shows them whenever it is mounted. One listener,
  * started the first time the panel asks and never removed: the events must
- * be heard with no panel. The same move as the Discover run.
+ * be heard with no panel. The same move as the Discover run, and like it
+ * the lines are written to the store together, a batch at a time.
  */
 import { sweptLine } from './subnetScan';
 import { ipc, type CollectionEvent } from './ipc';
+import { onProjectLeft } from './projectLeft';
 import { useStore } from '../state/store';
 import { t } from '../i18n';
 
@@ -42,23 +44,57 @@ export function describeCollectionEvent(e: CollectionEvent): string | null {
 
 let watching = false;
 
+/** The longest a run's lines wait before the store is written. A large run
+ *  says tens of things a second, and a write for each redrew the window. */
+export const LOG_FLUSH_MS = 100;
+/** How many lines of the log are kept. */
+const KEPT_LINES = 200;
+/** Lines heard since the store was last written. */
+let waiting: string[] = [];
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+/** The log with the lines that were waiting, and none waiting any more. */
+function takeWaiting(live: string[]): string[] {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  if (!waiting.length) return live;
+  const lines = waiting;
+  waiting = [];
+  return [...live, ...lines].slice(-KEPT_LINES);
+}
+
+/** Writes the lines heard since the last write, together. */
+export function flushCollectionLog(): void {
+  const store = useStore.getState();
+  const live = takeWaiting(store.collectionRun.live);
+  if (live !== store.collectionRun.live) store.setCollectionRun({ live });
+}
+
+// A closed project's lines are never written into the next one's log.
+onProjectLeft(() => {
+  waiting = [];
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+});
+
 /** Start listening, once. Safe to call from every mount. */
 export function watchCollectionRuns(): void {
   if (watching) return;
   watching = true;
   void ipc.onCollectionEvent((e: CollectionEvent) => {
     if (e.kind === 'device') hosts.set(e.deviceId, e.host);
-    const store = useStore.getState();
     const line = describeCollectionEvent(e);
-    const run = store.collectionRun;
-    const live = line ? [...run.live.slice(-199), line] : run.live;
-    if (e.kind === 'failed') {
+    if (line) waiting.push(line);
+    if (e.kind === 'failed' || e.kind === 'finished') {
+      // The end is written at once, with every line heard before it.
+      const store = useStore.getState();
+      const run = store.collectionRun;
+      const live = takeWaiting(run.live);
       // A run collected again that failed has nothing to compare.
-      store.setCollectionRun({ live, busy: false, finished: run.finished, again: null });
-    } else if (e.kind === 'finished') {
-      store.setCollectionRun({ live, busy: false, finished: e.runId });
-    } else if (line) {
-      store.setCollectionRun({ live });
+      if (e.kind === 'failed') store.setCollectionRun({ live, busy: false, finished: run.finished, again: null });
+      else store.setCollectionRun({ live, busy: false, finished: e.runId });
+    } else if (line && timer === null) {
+      timer = setTimeout(flushCollectionLog, LOG_FLUSH_MS);
     }
   });
 }
