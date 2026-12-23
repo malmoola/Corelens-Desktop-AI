@@ -168,7 +168,7 @@ function report(row, title, runs, { base, head, config, missing }) {
     const get = (k) => (r) => r.scenarios[name]?.[k];
     lines.push([`${name} mean`, b.meanMs, h.meanMs, "band", get("meanMs")]);
     lines.push([`${name} p95`, b.p95Ms, h.p95Ms, "step", get("p95Ms")]);
-    if (kindOf(name) === "drag") {
+    if (kindOf(name) === "drag" || kindOf(name) === "box") {
       lines.push([`${name} worst`, b.maxMs, h.maxMs, "info", get("maxMs")]);
       lines.push([`${name} press`, b.pressMs, h.pressMs, "step", get("pressMs")]);
       lines.push([`${name} release`, b.releaseMs, h.releaseMs, "step", get("releaseMs")]);

@@ -316,6 +316,160 @@ export function siteProject({ art = true, labels = true, legend = true, pathType
 }
 
 /**
+ * An estate of sites, each drawn as the site row is: for the rows that
+ * measure scale (1,000 and 5,000 devices). Invented end to end.
+ *
+ * Every site is a star of 150 devices on its own block of the page (the
+ * last one holds what is left of the count): two cores with about seventy
+ * links each, two firewalls, two routers, four distribution stacks and the
+ * access devices, 190 links with a port name at both ends, bundles between
+ * the cores and the stacks. Names of 33 to 44 characters, an address under
+ * each, a drawing on six devices in seven, from twelve drawings. The first
+ * core of every site is joined to both cores of the first site, and to the
+ * first core of the next site: links that cross the whole page.
+ *
+ * `SCALE.core(p)` and `scaleLeaf(p, near)` name a device with many links
+ * and one with a single link for the gestures.
+ */
+export const SCALE = { perSite: 150, cols: 15, rows: 10, dx: 210, dy: 200, gapX: 4, gapY: 3 };
+
+/** How many sites across the page: blocks laid out as near a 16:10 page as
+ *  whole sites allow. */
+export const siteColumns = (sites) => Math.max(1, Math.round(Math.sqrt((sites * SCALE.rows * SCALE.dy * 1.6) / (SCALE.cols * SCALE.dx))));
+
+export function scaleProject(n, { art = true, labels = true, pathType = "bezier", lineJumps = true } = {}) {
+  const id = `bench-scale-${n}`;
+  const arts = art
+    ? [11, 23, 37, 41, 59, 67, 71, 83, 97, 101, 113, 127].map((seed) => `data:image/svg+xml;base64,${Buffer.from(benchArt(20261203 + seed), "utf8").toString("base64")}`)
+    : [];
+  const { perSite, cols, rows, dx, dy, gapX, gapY } = SCALE;
+  const sites = Math.ceil(n / perSite);
+  const across = siteColumns(sites);
+  const nodes = [];
+  const edges = [];
+  const nextPort = new Map();
+  const port = (nid, stem) => {
+    const k = (nextPort.get(nid) ?? 0) + 1;
+    nextPort.set(nid, k);
+    return `${stem}${Math.floor((k - 1) / 48) + 1}/0/${((k - 1) % 48) + 1}`;
+  };
+  const link = (a, b, { bundle = null, media = "sfp" } = {}) => {
+    const k = edges.length;
+    edges.push({
+      id: `xl${k}`, source: a, target: b, sourceHandle: "b", targetHandle: "t", type: "live",
+      data: {
+        sourcePortLabel: labels ? (bundle ? `Po${bundle}` : port(a, "Te")) : "", targetPortLabel: labels ? (bundle ? `Po${bundle}` : port(b, "Gi")) : "",
+        label: labels && bundle ? `Po${bundle} 2x10G` : "", pathType, direction: "none", width: 2, color: "#2fbf6b",
+        enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" },
+        drawnCheck: "met", media, ...(bundle ? { linkKind: "bundle" } : {}),
+      },
+    });
+  };
+  const kinds = ["access-switch", "access-switch", "access-switch", "l2-switch", "access-point", "wireless-controller"];
+  const tails = ["ACCESS-STACK", "ACCESS-SW", "IDF-ACCESS-SWITCH", "EDGE-L2-SWITCH", "WIFI-AP", "WLC"];
+  const cores = [];
+  for (let s = 0; s < sites; s++) {
+    const count = Math.min(perSite, n - s * perSite);
+    const ox = (s % across) * (cols + gapX) * dx;
+    const oy = Math.floor(s / across) * (rows + gapY) * dy;
+    const code = `XQ-S${String(s + 1).padStart(2, "0")}`;
+    const pre = `x${s}-`;
+    const at = new Map();
+    const taken = new Set();
+    const dev = (nid, label, deviceType, c, r) => {
+      const k = nodes.length;
+      taken.add(`${c},${r}`);
+      const position = { x: ox + c * dx, y: oy + r * dy };
+      at.set(nid, position);
+      const data = {
+        label, deviceType, tags: [], locked: false, maintenance: false, showDetails: true,
+        addresses: [{ id: `a-${nid}`, label: "Management", address: docAddress(k), isPrimary: true }],
+        vendor: "Fabrikam", model: `FX-${1000 + (k % 9) * 100}`, role: deviceType,
+      };
+      if (arts.length && k % 7 !== 3) Object.assign(data, { imageDataUrl: arts[k % arts.length], iconRef: `bench-art-${k % arts.length}`, ownArtwork: true });
+      nodes.push({ id: nid, type: "device", position, width: 76, height: 76, data });
+    };
+    // The middle of the block is kept for what everything hangs off; a
+    // site cut short keeps its middle and loses access devices.
+    const middle = [
+      ["core-a", `${code}-DATAHALL-ROW04-CORE-SWITCH-A-PRIMARY`, "core-switch", 6, 4],
+      ["core-b", `${code}-DATAHALL-ROW04-CORE-SWITCH-B-SECONDARY`, "core-switch", 8, 4],
+      ["fw-a", `${code}-DATAHALL-ROW02-PERIMETER-FIREWALL-A`, "firewall", 6, 5],
+      ["fw-b", `${code}-DATAHALL-ROW02-PERIMETER-FIREWALL-B`, "firewall", 8, 5],
+      ["rtr-a", `${code}-DATAHALL-ROW01-WAN-EDGE-ROUTER-A`, "router", 7, 5],
+      ["rtr-b", `${code}-DATAHALL-ROW01-WAN-EDGE-ROUTER-B`, "router", 7, 4],
+      ["dist-0", `${code}-BLDG02-MDF-DISTRIBUTION-STACK-01`, "distribution-switch", 2, 2],
+      ["dist-1", `${code}-BLDG03-MDF-DISTRIBUTION-STACK-02`, "distribution-switch", 12, 2],
+      ["dist-2", `${code}-BLDG04-MDF-DISTRIBUTION-STACK-03`, "distribution-switch", 2, 7],
+      ["dist-3", `${code}-BLDG05-MDF-DISTRIBUTION-STACK-04`, "distribution-switch", 12, 7],
+    ].slice(0, Math.max(2, Math.min(10, count)));
+    for (const [nid, label, type, c, r] of middle) dev(pre + nid, label, type, c, r);
+    const has = (nid) => at.has(pre + nid);
+    const free = [];
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (!taken.has(`${c},${r}`)) free.push([c, r]);
+    const acc = [];
+    for (let i = 0; i < count - middle.length; i++) {
+      const [c, r] = free[i];
+      const b = String((i % 12) + 1).padStart(2, "0");
+      const nid = `${pre}acc-${String(i).padStart(3, "0")}`;
+      dev(nid, `${code}-BLDG${b}-FLOOR${String((i % 5) + 1).padStart(2, "0")}-IDF${(i % 3) + 1}-${tails[i % 6]}-${String(i + 1).padStart(3, "0")}`, kinds[i % 6], c, r);
+      acc.push(nid);
+    }
+    const core = [`${pre}core-a`, `${pre}core-b`];
+    cores.push(core);
+    link(core[0], core[1], { bundle: 1, media: "qsfp" });
+    link(core[0], core[1], { bundle: 2, media: "qsfp" });
+    for (const fw of ["fw-a", "fw-b"]) if (has(fw)) for (const c of core) link(c, pre + fw);
+    for (const rtr of ["rtr-a", "rtr-b"]) if (has(rtr)) for (const fw of ["fw-a", "fw-b"]) if (has(fw)) link(pre + fw, pre + rtr, { media: "ethernet" });
+    const dists = [0, 1, 2, 3].filter((i) => has(`dist-${i}`));
+    for (const i of dists) for (const c of core) link(c, `${pre}dist-${i}`, { bundle: 10 + i, media: "qsfp" });
+    // Twelve by each distribution stack: the twelve nearest it. The rest
+    // hang off the middle, turn about; about a quarter have a second way in.
+    const under = new Map();
+    for (const d of dists) {
+      const p = at.get(`${pre}dist-${d}`);
+      const near = acc.filter((a) => !under.has(a))
+        .sort((x, y) => Math.hypot(at.get(x).x - p.x, at.get(x).y - p.y) - Math.hypot(at.get(y).x - p.x, at.get(y).y - p.y)).slice(0, 12);
+      for (const a of near) under.set(a, `${pre}dist-${d}`);
+    }
+    let turn = 0;
+    for (const a of acc) link(under.get(a) ?? core[turn++ % 2], a, { media: a.endsWith("4") || a.endsWith("9") ? "ethernet" : "sfp" });
+    let second = 0;
+    for (let i = 0; i < acc.length && second < 32; i += 3) {
+      if (under.has(acc[i])) continue;
+      link(core[(i + 1) % 2], acc[i]);
+      second++;
+    }
+    for (let i = 1, extra = 0; acc.length > 0 && extra < 6; i += 5, extra++) link(core[0], acc[i % acc.length]);
+  }
+  // Between sites: each to the first, and to the next one.
+  for (let s = 1; s < sites; s++) {
+    link(cores[0][0], cores[s][0], { media: "qsfp" });
+    link(cores[0][1], cores[s][0], { media: "qsfp" });
+    if (s + 1 < sites) link(cores[s][0], cores[s + 1][0], { media: "qsfp" });
+  }
+  return {
+    meta: { id, name: `Bench estate ${n}`, customer: "", site: "", ticket: "", engineer: "", description: "",
+      createdAt: NOW, updatedAt: NOW, archived: false },
+    documentVersion: 1,
+    document: { nodes, edges, probes: [], canvas: { ...(lineJumps ? {} : { lineJumps: false }) } },
+  };
+}
+
+/** The device with one link nearest a point of the page, and the first
+ *  core of the site that point is in. */
+export function scaleLeaf(p, near) {
+  const links = new Map();
+  for (const e of p.document.edges) for (const end of [e.source, e.target]) links.set(end, (links.get(end) ?? 0) + 1);
+  return p.document.nodes.filter((n) => links.get(n.id) === 1)
+    .sort((a, b) => Math.hypot(a.position.x - near.x, a.position.y - near.y) - Math.hypot(b.position.x - near.x, b.position.y - near.y))[0].id;
+}
+export function scaleCore(p, near) {
+  return p.document.nodes.filter((n) => n.id.endsWith("-core-a"))
+    .sort((a, b) => Math.hypot(a.position.x - near.x, a.position.y - near.y) - Math.hypot(b.position.x - near.x, b.position.y - near.y))[0].id;
+}
+
+/**
  * A finished collection run of the size such a site gives, as the backend
  * answers for it: 400 devices, each with the plan it was collected by, the
  * command log, and the tables the run filled. Invented; answers by command
