@@ -52,7 +52,7 @@ import { shapeDefaultFields } from '../lib/shapeCatalog';
 import { frameAround, withBoxAtBack } from '../lib/groupBox';
 import { useDragOverlay } from '../state/dragOverlay';
 import { restack, sameOrder, type Restack } from '../lib/zOrder';
-import { addPoint, insideBox, insidePolygon, lassoed, linksThrough, type LinkLine, type Point } from '../lib/lasso';
+import { addPoint, insidePolygon, lassoed, linkLinesOf, linksAcrossBox, linksThrough, type LinkLine, type Point } from '../lib/lasso';
 import { ManyLinksSelected } from './edges/manyLinks';
 import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { ART_VECTOR, artScaleStep, setArtScale } from '../lib/artBitmap';
@@ -352,20 +352,10 @@ interface MenuState {
 
 /** Every link on the canvas as the points along its drawn line, in the
  *  page's own coordinates: what a selection box or a lasso is tested
- *  against. Read off what is drawn, so a curve, a route round a device and
- *  a straight run are each tested as they look. */
-function linkLines(root: HTMLElement | null): LinkLine[] {
-  const lines: LinkLine[] = [];
-  for (const g of root?.querySelectorAll<SVGGElement>('.react-flow__edge[data-id]') ?? []) {
-    const path = g.querySelector<SVGPathElement>('path.react-flow__edge-path');
-    const id = g.getAttribute('data-id');
-    if (!path || !id) continue;
-    const length = path.getTotalLength();
-    const pieces = Math.max(2, Math.min(300, Math.ceil(length / 6)));
-    lines.push({ id, points: Array.from({ length: pieces + 1 }, (_, i) => { const p = path.getPointAtLength((length * i) / pieces); return { x: p.x, y: p.y }; }) });
-  }
-  return lines;
-}
+ *  against. From the path each drawn link registered, so a curve, a route
+ *  round a device and a straight run are each tested as they look, and
+ *  nothing is asked of the engine. */
+const linkLines = (): LinkLine[] => linkLinesOf(allPaths());
 
 /** One thing done from a menu: a step of its own to undo, then the thing.
  *  These took none, so Undo skipped them and took back whatever came
@@ -404,9 +394,9 @@ export function Canvas() {
       const box = s.userSelectionRect;
       if (box === before.userSelectionRect) return;
       if (box && s.userSelectionActive && (box.width > 0 || box.height > 0)) {
-        lines ??= linkLines(wrapper.current);
+        lines ??= linkLines();
         const [tx, ty, zoom] = s.transform;
-        const next = new Set(linksThrough(lines, insideBox({ x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom })));
+        const next = new Set(linksAcrossBox(lines, { x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom }));
         if (next.size !== caught.size || [...next].some((id) => !caught.has(id))) mark(next);
         return;
       }
@@ -2132,7 +2122,7 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))
