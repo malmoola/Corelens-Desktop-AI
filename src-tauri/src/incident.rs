@@ -524,7 +524,10 @@ fn next_of(r: &Report) -> Vec<Next> {
     for s in r.plan.iter().filter(|s| {
         matches!(
             s.status,
-            StepStatus::Ready | StepStatus::Suggested | StepStatus::Manual
+            StepStatus::Ready
+                | StepStatus::Suggested
+                | StepStatus::Manual
+                | StepStatus::NotProposed
         )
     }) {
         out.push(Next {

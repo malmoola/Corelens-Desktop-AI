@@ -927,7 +927,7 @@ export interface DiagnosePlanStep {
   impact: string;
   rollback: string;
   risk: string;
-  status: 'ready' | 'proposed' | 'suggested' | 'manual';
+  status: 'ready' | 'proposed' | 'suggested' | 'manual' | 'notProposed';
   note: string;
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */

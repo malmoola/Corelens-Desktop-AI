@@ -1925,6 +1925,10 @@ pub async fn propose_step(
         {
             return Err("That step has no commands Corelens can propose; it is for the engineer to do by hand.".into());
         }
+        // What an earlier try could not do is no longer what the step says.
+        if step.status == StepStatus::NotProposed {
+            step.note.clear();
+        }
         step.status = StepStatus::Proposed;
         step.proposal_id = Some(id.clone());
         let out = step_arguments(&report, seq).ok_or("That diagnosis has no such step.")?;
@@ -1945,7 +1949,68 @@ pub async fn propose_step(
         FixKind::Change => changes::propose_as(host, project_id, &arguments, id.clone()).await,
         FixKind::Api => return Err("That step is not proposed to a device.".into()),
     };
-    raw.result.map(|_| id)
+    match raw.result {
+        Ok(_) => Ok(id),
+        Err(why) => {
+            not_proposed(host, project_id, report_id, seq, &id, &why);
+            Err(why)
+        }
+    }
+}
+
+/// The most of a reason a step's note keeps.
+const NOT_PROPOSED_CHARS: usize = 300;
+
+/// A step whose proposal ended in an error before any change was recorded
+/// under `id` (the device's login failed, the vault was locked, the
+/// platform is not one a change is written for): nothing waits for the
+/// engineer, so the step says so, with the reason, and can be proposed
+/// again. Where a change was recorded the step keeps naming it, and that
+/// record says how it ended.
+fn not_proposed(host: &Host<'_>, project_id: &str, report_id: &str, seq: u32, id: &str, why: &str) {
+    let secrets = crate::mcp::vault_secrets(host.state);
+    let reason = crate::mcp::redact::cut(
+        &crate::mcp::redact::gate(why.trim(), &secrets)
+            .unwrap_or_else(|_| crate::mcp::redact::WITHHELD.to_string())
+            .replace('\n', " "),
+        NOT_PROPOSED_CHARS,
+    );
+    let device = {
+        let Ok(conn) = host.state.db.lock() else {
+            return;
+        };
+        if changes::store::get(&conn, id).ok().flatten().is_some() {
+            return;
+        }
+        let Some((_, mut report)) = store::get(&conn, report_id).ok().flatten() else {
+            return;
+        };
+        // Only while the step still names this try: one proposed again
+        // since belongs to that proposal.
+        let Some(step) = report
+            .plan
+            .iter_mut()
+            .find(|s| s.seq == seq && s.proposal_id.as_deref() == Some(id))
+        else {
+            return;
+        };
+        step.status = StepStatus::NotProposed;
+        step.proposal_id = None;
+        step.note = reason.clone();
+        let device = step.device.clone();
+        if store::put(&conn, project_id, "diagnose", &report).is_err() {
+            return;
+        }
+        device
+    };
+    crate::mcp::ledger::note_logged(
+        host.state,
+        &secrets,
+        Some(project_id),
+        "diagnose.step_not_proposed",
+        &host.source.describe(),
+        json!({ "report": report_id, "step": seq, "device": device, "why": reason }),
+    );
 }
 
 /// The steps whose proposal has begun, by report: what a test reads to see

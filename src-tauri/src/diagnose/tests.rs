@@ -2667,3 +2667,117 @@ async fn a_diagnosis_asked_by_a_diagnose_only_ai_proposes_nothing() {
     mcp.source = Source::Mcp { client: None };
     assert!(crate::diagnose::proposes_plan(&mcp));
 }
+
+/// Moves a device of the lab's project to another address.
+fn move_device(lab: &Lab, label: &str, address: &str) {
+    let conn = lab.state.db.lock().unwrap();
+    let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+    let node = package.document["pages"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|n| n["data"]["label"] == label)
+        .unwrap_or_else(|| panic!("{label} is on the page"));
+    node["data"]["addresses"][0]["address"] = json!(address);
+    db::upsert_project(&conn, &package).unwrap();
+}
+
+/// A plan step whose proposal cannot be made (its device does not answer
+/// when the proposal reads it) is not left looking as if it waited for
+/// approval: no change was recorded, so the step says it was not proposed
+/// and why, the report says the same, the ledger notes it, and the step
+/// can be proposed again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_step_whose_proposal_cannot_be_made_says_so_and_can_be_proposed_again() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    b.hsrp = vec![
+        ("Vl10", "10", "Standby", "192.0.2.65"),
+        ("Vl20", "20", "Active", "192.0.2.129"),
+    ];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let r = lab
+        .diagnose(
+            json!({ "scope": "project", "symptom": "phones in VLAN 20 cannot reach anything" }),
+        )
+        .await;
+    let step = r.plan[0].clone();
+    assert_eq!(
+        (step.device.as_str(), step.status),
+        ("SW2", StepStatus::Ready),
+        "{step:?}"
+    );
+    assert!(step.note.is_empty(), "{step:?}");
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let host = lab.host(&emit_change);
+    let kept = || {
+        store::get(&lab.state.db.lock().unwrap(), &r.id)
+            .unwrap()
+            .unwrap()
+            .1
+            .plan
+            .into_iter()
+            .find(|s| s.seq == step.seq)
+            .unwrap()
+    };
+
+    // Nothing answers where SW2 now is.
+    move_device(&lab, "SW2", "127.0.0.3");
+    let why = tokio::time::timeout(
+        Duration::from_secs(120),
+        propose_step(&host, "p1", &r.id, step.seq),
+    )
+    .await
+    .expect("a proposal that cannot be made does not wait")
+    .expect_err("SW2 could not be read");
+    let after = kept();
+    assert_eq!(after.status, StepStatus::NotProposed, "{why}");
+    assert_eq!(after.proposal_id, None, "it names no change");
+    assert!(
+        !after.note.is_empty() && why.trim().replace('\n', " ").starts_with(&after.note),
+        "the note says why: {:?} for {why:?}",
+        after.note
+    );
+    assert!(
+        crate::mcp::changes::store::list(&lab.state.db.lock().unwrap(), None, 10)
+            .unwrap()
+            .is_empty(),
+        "and no change was recorded"
+    );
+    assert!(lab.shown.lock().unwrap().is_empty(), "nothing was shown");
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let noted: Vec<Value> =
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.1 == "diagnose.step_not_proposed")
+                .map(|r| r.3)
+                .collect();
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert_eq!(noted[0]["step"], step.seq);
+        assert_eq!(noted[0]["device"], "SW2");
+        let (_, report) = store::get(&conn, &r.id).unwrap().unwrap();
+        let told = corelens_diagnose::report::for_model("Example project", &report);
+        assert!(told.contains("on SW2 (not proposed: "), "{told}");
+        assert!(!told.contains("waiting for approval in Corelens"), "{told}");
+    }
+
+    // Reachable again, it is proposed as any step is.
+    move_device(&lab, "SW2", "127.0.0.2");
+    let proposing = propose_step(&host, "p1", &r.id, step.seq);
+    tokio::pin!(proposing);
+    let c = lab.pending(&mut proposing).await;
+    let again = kept();
+    assert_eq!(again.status, StepStatus::Proposed);
+    assert_eq!(again.proposal_id.as_deref(), Some(c.id.as_str()));
+    assert!(
+        again.note.is_empty(),
+        "the old reason is gone: {:?}",
+        again.note
+    );
+    decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], None).unwrap();
+    let _ = proposing.await;
+    assert!(lab.configured().is_empty(), "{:?}", lab.configured());
+}

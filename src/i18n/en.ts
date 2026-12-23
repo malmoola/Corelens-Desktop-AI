@@ -3114,6 +3114,7 @@ export const en = {
   'diagnose.step.manual': 'by hand',
   'diagnose.step.ready': 'being proposed',
   'diagnose.step.suggested': 'a suggestion: nothing was proposed',
+  'diagnose.step.notProposed': 'not proposed: the proposal could not be made, and nothing waits for you',
   'diagnose.proposeSuggested': 'Propose',
   'diagnose.step.pending': 'waiting for your approval',
   'diagnose.step.running': 'running',
