@@ -70,6 +70,7 @@ async function reconnect(held: Held) {
     // used to stay logged in with no tab, kept awake and written to a
     // transcript until the application was closed.
     if (!useStore.getState().sshSessions.some((x) => x.id === tab.id) || terminals.get(tab.id) !== held) {
+      dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }

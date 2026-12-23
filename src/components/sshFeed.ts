@@ -19,7 +19,7 @@ import type { Terminal } from '@xterm/xterm';
 import { t } from '../i18n';
 import type { Colouriser } from '../lib/colourise';
 import { ipc, type SshEvent } from '../lib/ipc';
-import { useStore } from '../state/store';
+import { useStore, type SshTab } from '../state/store';
 
 export type Held = {
   term: Terminal;
@@ -108,8 +108,58 @@ export function hold(held: Held) {
   }
 }
 
-/** Drops a session's screen and everything it was holding. */
+/**
+ * Sessions that ended before the window had a tab for them, with why.
+ *
+ * The page learns a session's id only when the call that opened it
+ * answers, and a device that lets a login in and hangs up at once (every
+ * line in use, a shell refused) has said so before then. Dropped, that
+ * hang-up left a tab reading "open" over a session that had gone, and
+ * threw away the device's last words, which say why.
+ */
+const endedEarly = new Map<string, string>();
+/** Sessions whose tab was closed here: their hang-up is expected, and is
+ *  nobody's to show. */
+const dismissed = new Set<string>();
+const REMEMBERED = 64;
+
+function remember<T>(kept: { size: number; delete(key: T): boolean; keys(): IterableIterator<T> }, add: () => void) {
+  add();
+  while (kept.size > REMEMBERED) kept.delete(kept.keys().next().value as T);
+}
+
+/** The lines a session's screen ends with: why it ended, and how to get it
+ *  back where that is possible. */
+function lastWords(ended: SshTab | undefined, reason: string): string {
+  let line = `\r\n\x1b[2m${reason}\x1b[0m\r\n`;
+  if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+  return line;
+}
+
+/**
+ * Ends the tabs of sessions that had ended before their tab was opened:
+ * each is shown as closed, with why, in place of an open tab nothing
+ * answers in.
+ */
+function settleEarlyEnds(tabs: SshTab[]) {
+  for (const tab of tabs) {
+    if (tab.status !== 'open') continue;
+    const reason = endedEarly.get(tab.id);
+    if (reason === undefined) continue;
+    endedEarly.delete(tab.id);
+    const line = lastWords(tab, reason);
+    const held = terminals.get(tab.id);
+    if (held) say(held, line);
+    else keep(tab.id, line);
+    useStore.getState().endSshTab(tab.id, reason);
+  }
+}
+
+/** Drops a session's screen and everything it was holding. Also for a
+ *  session that is closed without ever having had a tab. */
 export function dispose(id: string) {
+  remember(dismissed, () => dismissed.add(id));
+  endedEarly.delete(id);
   waiting.delete(id);
   const held = terminals.get(id);
   if (!held) return;
@@ -152,12 +202,17 @@ export function onSessionEvent(e: SshEvent) {
   }
   if (e.kind === 'closed') {
     const ended = store.sshSessions.find((x) => x.id === e.id);
-    let line = `\r\n\x1b[2m${e.reason}\x1b[0m\r\n`;
-    // And how to get it back, where that is possible.
-    if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+    if (!ended && !held) {
+      // No tab yet, and none closed here: the session ended before the
+      // call that opened it answered. What it said is kept, and why it
+      // ended, for the tab that is on its way.
+      if (dismissed.has(e.id)) waiting.delete(e.id);
+      else remember(endedEarly, () => endedEarly.set(e.id, e.reason));
+      return;
+    }
+    const line = lastWords(ended, e.reason);
     if (held) say(held, line);
-    else if (ended) keep(e.id, line);
-    else waiting.delete(e.id);
+    else keep(e.id, line);
     store.endSshTab(e.id, e.reason);
     return;
   }
@@ -174,6 +229,27 @@ export function onSessionEvent(e: SshEvent) {
 }
 
 let hearing: Promise<() => void> | null = null;
+let watching: (() => void) | null = null;
+
+/**
+ * Watches for the tab of a session that had already ended, once for the
+ * window: whoever opens the tab, it is closed with the reason at once.
+ */
+export function watchEarlyEnds() {
+  if (watching) return;
+  watching = useStore.subscribe((now, before) => {
+    if (now.sshSessions === before.sshSessions) return;
+    // A tab that has gone, closed by hand or with its project: what its
+    // session says from here on is nobody's to show.
+    const live = new Set(now.sshSessions.map((tab) => tab.id));
+    for (const tab of before.sshSessions) {
+      if (!live.has(tab.id)) remember(dismissed, () => dismissed.add(tab.id));
+    }
+    // And one that is there is not a tab that has gone.
+    for (const id of live) dismissed.delete(id);
+    if (endedEarly.size > 0) settleEarlyEnds(now.sshSessions);
+  });
+}
 
 /**
  * Starts listening to the sessions, once for the window. Asked for again it
@@ -181,6 +257,7 @@ let hearing: Promise<() => void> | null = null;
  */
 export function hearSessions() {
   if (hearing) return;
+  watchEarlyEnds();
   hearing = ipc.onSshEvent(onSessionEvent);
   hearing.catch(() => {
     hearing = null;
@@ -191,6 +268,7 @@ export function hearSessions() {
 // the old one listening beside it.
 if (import.meta.hot) {
   import.meta.hot.dispose(() => {
+    watching?.();
     void hearing?.then((off) => off()).catch(() => undefined);
   });
 }

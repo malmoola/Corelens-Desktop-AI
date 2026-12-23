@@ -10,6 +10,7 @@ import { planSsh, sshAddress, sshLabel } from '../lib/sshLaunch';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
 import { usePolicy } from '../state/policy';
+import { dispose } from './sshFeed';
 import type { DeviceNodeData } from '../types/domain';
 
 /**
@@ -45,6 +46,7 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // closed meanwhile has no tab for it to open in: the session is closed,
     // where it used to stay logged in under whatever was opened next.
     if (useStore.getState().meta?.id !== project) {
+      dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }
@@ -91,6 +93,7 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
     const project = store.meta?.id;
     const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, nodeId);
     if (useStore.getState().meta?.id !== project) {
+      dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }
@@ -132,6 +135,7 @@ export async function openSshToAddress(o: { host: string; port?: number; credent
       ? await ipc.telnetOpen(o.host, o.credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, undefined, o.port)
       : await ipc.sshOpen(o.host, o.credentialId!, { cols: 120, rows: 30 }, o.port, keepaliveSeconds, undefined, keepAwake);
     if (useStore.getState().meta?.id !== project) {
+      dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return null;
     }
