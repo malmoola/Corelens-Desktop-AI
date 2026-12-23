@@ -543,6 +543,25 @@ fn start_session(
     // On unless switched off: the device's own idle timer counts only what
     // arrives in the session, which the SSH keepalive is not.
     let mut awake = corelens_discover::awake::KeepAwake::new(keep_awake.unwrap_or(true));
+    // In the registry before its task runs: the task takes the session out
+    // when the line ends, and a line that ended at once, taken out before
+    // it was put in, was put in afterwards and listed for ever.
+    let project = crate::commands::open_project(state);
+    let closer = to_device.clone();
+    if let Err(why) = state.sessions.insert(
+        id.clone(),
+        Session {
+            to_device,
+            address: who.address,
+            device: who.device,
+            tail,
+            project,
+        },
+    ) {
+        // Nothing can reach the session, so it is not left logged in.
+        tauri::async_runtime::spawn(shell.close());
+        return Err(why);
+    }
     tauri::async_runtime::spawn(async move {
         // The transcript, when one is asked for: the file it is appended to
         // and the state machine that makes it readable.
@@ -666,18 +685,6 @@ fn start_session(
         registry.remove(&session_id);
     });
 
-    let project = crate::commands::open_project(state);
-    let closer = to_device.clone();
-    state.sessions.insert(
-        id.clone(),
-        Session {
-            to_device,
-            address: who.address,
-            device: who.device,
-            tail,
-            project,
-        },
-    )?;
     // The licence may have ended while it was being opened, after the open
     // sessions were ended.
     if let Err(why) = crate::licence::permit(state, crate::licence::Action::Connect) {
@@ -772,6 +779,26 @@ pub async fn console_open(
     // A serial line has no connection to keep up, so the tick is only the
     // nudge, and with the nudge off it sends nothing at all.
     let mut awake = corelens_discover::awake::KeepAwake::new(keep_awake.unwrap_or(true));
+    // A console's cable goes wherever it was plugged in: the device is the
+    // one the engineer opened it from, which an excerpt says.
+    let device = project_device(&state, device_id.as_deref());
+    let project = crate::commands::open_project(&state);
+    let closer = to_device.clone();
+    // In the registry before its task runs, as a shell is: a port that
+    // fails its first read is taken out by the task, not put in after it.
+    if let Err(why) = state.sessions.insert(
+        id.clone(),
+        Session {
+            to_device,
+            address: port,
+            device,
+            tail,
+            project,
+        },
+    ) {
+        console.close();
+        return Err(why);
+    }
     tauri::async_runtime::spawn(async move {
         let mut log: Option<(PathBuf, std::fs::File)> = None;
         let mut shaper = SessionLog::new();
@@ -887,21 +914,6 @@ pub async fn console_open(
         registry.remove(&session_id);
     });
 
-    // A console's cable goes wherever it was plugged in: the device is the
-    // one the engineer opened it from, which an excerpt says.
-    let device = project_device(&state, device_id.as_deref());
-    let project = crate::commands::open_project(&state);
-    let closer = to_device.clone();
-    state.sessions.insert(
-        id.clone(),
-        Session {
-            to_device,
-            address: port,
-            device,
-            tail,
-            project,
-        },
-    )?;
     // The licence may have ended while it was being opened, after the open
     // sessions were ended.
     if let Err(why) = crate::licence::permit(&state, crate::licence::Action::Connect) {
@@ -2681,6 +2693,34 @@ mod clipboard_tests {
         ] {
             let why = clipboard_text(|| Err(e)).unwrap_err();
             assert!(why.starts_with("The clipboard could not be read"), "{why}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    /// A session is in the registry before its task can take it out: put
+    /// in afterwards, one whose line ended at once stayed listed with
+    /// nothing behind it.
+    #[test]
+    fn a_session_is_registered_before_its_task_runs() {
+        let src = include_str!("terminal.rs");
+        for head in ["fn start_session(", "pub async fn console_open("] {
+            let at = src.find(head).unwrap_or_else(|| panic!("{head} not found"));
+            let rest = &src[at..];
+            let text = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
+            let put = text
+                .find("state.sessions.insert(")
+                .unwrap_or_else(|| panic!("{head} registers nothing"));
+            let run = text
+                .find("tauri::async_runtime::spawn(async move {")
+                .unwrap_or_else(|| panic!("{head} runs no task"));
+            assert!(
+                put < run,
+                "{head}: the task is started before the session is registered"
+            );
+            let out = text.find("registry.remove(&session_id)").unwrap();
+            assert!(run < out);
         }
     }
 }
