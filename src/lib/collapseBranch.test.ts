@@ -136,3 +136,77 @@ describe('collapsing a branch', () => {
     expect(collapseLabel('dist1', nodes, edges, new Set(['dist1']))).toBe('Expand — 2 devices hidden');
   });
 });
+
+describe('a large estate', () => {
+  /** What folds below a device, said the plain way: each way out of it is
+   *  walked to its end, and folds when nothing down it is as high as the
+   *  device or higher. */
+  const plain = (id: string, ns: TopoNode[], es: TopoEdge[]): Set<string> => {
+    const kinds = ['firewall', 'core-switch', 'distribution-switch', 'access-switch'];
+    const tier = (x: string) => {
+      const type = (ns.find((n) => n.id === x)!.data as { deviceType: string }).deviceType;
+      const at = kinds.indexOf(type);
+      return at < 0 ? kinds.length : at;
+    };
+    const near = new Map<string, string[]>();
+    for (const e of es) {
+      near.set(e.source, [...(near.get(e.source) ?? []), e.target]);
+      near.set(e.target, [...(near.get(e.target) ?? []), e.source]);
+    }
+    const hidden = new Set<string>();
+    const claimed = new Set([id]);
+    for (const first of near.get(id) ?? []) {
+      if (claimed.has(first)) continue;
+      const branch: string[] = [];
+      const queue = [first];
+      claimed.add(first);
+      let above = false;
+      while (queue.length) {
+        const at = queue.pop()!;
+        branch.push(at);
+        if (tier(at) <= tier(id)) above = true;
+        for (const next of near.get(at) ?? []) {
+          if (next === id || claimed.has(next)) continue;
+          claimed.add(next);
+          queue.push(next);
+        }
+      }
+      if (!above) for (const x of branch) hidden.add(x);
+    }
+    return hidden;
+  };
+
+  // Two cores joined to each other, four distribution switches each on
+  // both, access switches on two distribution switches each (so rings), a
+  // few endpoints under every access switch, and one access switch with a
+  // way back up through a second firewall.
+  const ns: TopoNode[] = [node('fw', 'firewall'), node('fw2', 'firewall'), node('c1', 'core-switch'), node('c2', 'core-switch')];
+  const es: TopoEdge[] = [link('fw', 'c1'), link('fw', 'c2'), link('c1', 'c2')];
+  for (let d = 0; d < 4; d += 1) {
+    ns.push(node(`d${d}`, 'distribution-switch'));
+    es.push(link('c1', `d${d}`), link('c2', `d${d}`));
+    for (let a = 0; a < 6; a += 1) {
+      const sw = `d${d}a${a}`;
+      ns.push(node(sw, 'access-switch'));
+      es.push(link(`d${d}`, sw));
+      if (a % 3 === 0) es.push(link(`d${(d + 1) % 4}`, sw));
+      for (let h = 0; h < 4; h += 1) {
+        ns.push(node(`${sw}h${h}`));
+        es.push(link(sw, `${sw}h${h}`));
+      }
+    }
+  }
+  es.push(link('d2a1h0', 'fw2'));
+
+  it('folds below every device what walking each way out to its end folds', () => {
+    for (const n of ns) {
+      expect([...hiddenByCollapsing(n.id, ns, es)].sort(), n.id).toEqual([...plain(n.id, ns, es)].sort());
+    }
+  });
+
+  it('folds an access switch\'s endpoints and nothing above it', () => {
+    expect([...hiddenByCollapsing('d0a1', ns, es)].sort()).toEqual(['d0a1h0', 'd0a1h1', 'd0a1h2', 'd0a1h3']);
+    // The one whose endpoint leads back up to a firewall keeps that way open.
+    expect([...hiddenByCollapsing('d2a1', ns, es)].sort()).toEqual(['d2a1h1', 'd2a1h2', 'd2a1h3']);
+  });
+});
