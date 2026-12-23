@@ -165,6 +165,25 @@ describe('a collection run with no panel on the screen', () => {
     expect(useStore.getState().pendingCrawlResult, 'only a Discover run is handed to the review').toBeNull();
   });
 
+  it('starts a new list with each run, and keeps the one its own start made a moment before', async () => {
+    void watchDiscoverRuns();
+    await settle();
+    speak({ kind: 'started', runId: 'col-7', targets: 1 });
+    speak(device('col-7', 1));
+    speak(finished('col-7'));
+    expect(useStore.getState().discoverDevices).toMatchObject({ runId: 'col-7', ended: true });
+    speak({ kind: 'started', runId: 'col-8', targets: 1 });
+    expect(useStore.getState().discoverDevices).toMatchObject({ runId: 'col-8', ended: false });
+    expect(useStore.getState().discoverDevices?.rows.size).toBe(0);
+    // The start's answer names the run before the run's first event does.
+    vi.spyOn(ipc, 'startCollection').mockResolvedValue('col-9');
+    await startDiscoverRun(input, undefined);
+    const made = useStore.getState().discoverDevices;
+    expect(made?.runId).toBe('col-9');
+    speak({ kind: 'started', runId: 'col-9', targets: 1 });
+    expect(useStore.getState().discoverDevices, 'the list the start made is the one kept').toBe(made);
+  });
+
   it('names the rows from what the finished run read each device as', async () => {
     vi.spyOn(ipc, 'startCollection').mockResolvedValue('col-1');
     vi.spyOn(ipc, 'collectionTopology').mockResolvedValue(topology([{ address: '192.0.2.1', hostname: 'core-example-1' }]));

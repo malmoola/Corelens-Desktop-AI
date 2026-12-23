@@ -146,8 +146,11 @@ function hear(e: CollectionEvent): void {
     hosts.clear();
     const now = useStore.getState();
     const patch: Partial<Store> = {};
-    // A run that starts is a new list, and the older engine's table is not this run's.
-    if (now.discoverDevices?.runId !== e.runId) patch.discoverDevices = newDiscoverDevices(e.runId);
+    // A run that starts is a new list, and the older engine's table is not
+    // this run's. The one exception is the list the start's own answer made
+    // a moment ago, where that came before this event.
+    const made = now.discoverDevices;
+    if (!made || made.runId !== e.runId || made.ended || made.rows.size) patch.discoverDevices = newDiscoverDevices(e.runId);
     if (now.discoverRun?.runId === 'pending') patch.discoverRun = { ...now.discoverRun, runId: e.runId };
     if (Object.keys(patch).length) useStore.setState(patch);
     crawlTable.set((table) => (table.size ? new Map() : table));

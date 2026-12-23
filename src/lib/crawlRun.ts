@@ -147,6 +147,8 @@ export async function startCrawlRun(...args: Parameters<typeof ipc.startCrawl>):
   crawlPush.set(null);
   crawlResult.set(null);
   crawlTable.set(new Map());
+  // The collector's list of an earlier run is not this run's either.
+  if (useStore.getState().discoverDevices) useStore.getState().setDiscoverDevices(null);
   classicRunning.set(true);
   try {
     await ipc.startCrawl(...args);
