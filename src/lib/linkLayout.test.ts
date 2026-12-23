@@ -15,6 +15,7 @@ import {
   facingSide,
   laneOffsetSquare,
   layoutLinks,
+  layoutLinksAfterDrop,
   layoutLinksAfterMove,
   nextLayoutPass,
   nextRoutes,
@@ -23,6 +24,7 @@ import {
   outlineAnchor,
   projectToOutline,
   sameButSelection,
+  sameLayout,
   ringSnap,
   sideAt,
   slotPoint,
@@ -704,6 +706,120 @@ describe('layoutLinksAfterMove', () => {
   });
 });
 
+describe('layoutLinksAfterDrop', () => {
+  // A seeded page of curved and straight links: devices on a loose grid,
+  // some with ports, links between near ones, some ends placed by hand or
+  // pinned, some links twice between the same two, some cables written
+  // into the page twice.
+  const page = (seed: number, kinds: readonly string[] = ['bezier', 'straight']) => {
+    let x = seed;
+    const rnd = () => {
+      x = (x * 1103515245 + 12345) % 2147483648;
+      return x / 2147483648;
+    };
+    const nodes = Array.from({ length: 48 }, (_, i) => ({
+      id: `n${i}`,
+      type: 'device',
+      position: { x: (i % 8) * 220 + Math.round(rnd() * 60), y: Math.floor(i / 8) * 180 + Math.round(rnd() * 60) },
+      width: 76,
+      height: 76,
+      data: { label: `n${i}`, deviceType: (['router', 'access-switch', 'access-switch', 'cloud', 'diamond', 'rectangle'] as const)[Math.floor(rnd() * 6)]!, ...(rnd() < 0.3 ? { portCount: 24, portNaming: 'Gi1/0/{n}' } : {}) },
+    }));
+    const edges: { id: string; source: string; target: string; sourceHandle?: string; targetHandle?: string; data: Record<string, unknown> }[] = [];
+    for (let i = 0; i < 130; i++) {
+      const a = Math.floor(rnd() * 48);
+      const b = Math.min(47, Math.max(0, a + [1, 8, 9, 7, -1, -8, 2, 16][Math.floor(rnd() * 8)]!));
+      if (a === b) continue;
+      const data: Record<string, unknown> = { pathType: kinds[Math.floor(rnd() * kinds.length)] };
+      const roll = rnd();
+      if (roll < 0.12) data.sourceAnchor = { x: 0, y: 0.5 };
+      else if (roll < 0.2) data.targetAnchor = { x: 0.5, y: 1 };
+      else if (roll < 0.28) data.pinnedSides = true;
+      else if (roll < 0.4) data.sourcePortLabel = `Gi1/0/${1 + Math.floor(rnd() * 24)}`;
+      edges.push({ id: `e${i}`, source: `n${a}`, target: `n${b}`, sourceHandle: 'r', targetHandle: 'l', data });
+      // The same two devices again; or the very same cable, either way round.
+      if (rnd() < 0.15) edges.push({ id: `e${i}b`, source: `n${a}`, target: `n${b}`, data: { ...data } });
+      if (rnd() < 0.08) edges.push({ id: `e${i}c`, source: `n${b}`, target: `n${a}`, data: { pathType: data.pathType, sourcePortLabel: 'Gi1/0/3', targetPortLabel: 'Gi1/0/4' } }, { id: `e${i}d`, source: `n${a}`, target: `n${b}`, data: { pathType: data.pathType, sourcePortLabel: 'Gi1/0/4', targetPortLabel: 'Gi1/0/3' } });
+    }
+    return { nodes, edges, rnd };
+  };
+  const opts = (style: 'glyph' | 'card' = 'glyph') => ({ shapeOf: canvasShapeOf(style) });
+  const move = (nodes: ReturnType<typeof page>['nodes'], ids: ReadonlySet<string>, dx: number, dy: number) =>
+    nodes.map((n) => (ids.has(n.id) ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } } : n));
+
+  for (const seed of [1, 7, 42, 99, 1234, 2026, 31337, 500, 501, 502, 503, 504]) {
+    it(`is the layout a full pass gives, from the links near what moved alone (seed ${seed})`, () => {
+      const { nodes, edges, rnd } = page(seed);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+      const count = 1 + Math.floor(rnd() * 3);
+      const ids = new Set(Array.from({ length: count }, () => `n${Math.floor(rnd() * 48)}`));
+      const after = move(nodes, ids, Math.round((rnd() - 0.5) * 700), Math.round((rnd() - 0.5) * 500));
+      const dropped = layoutLinksAfterDrop(base, after, edges, opts());
+      const full = layoutLinks(after, edges, opts());
+      expect(dropped).not.toBeNull();
+      expect([...dropped!.keys()].sort()).toEqual([...full.keys()].sort());
+      let same = 0;
+      for (const [id, lay] of full) {
+        expect(dropped!.get(id), `link ${id}`).toEqual(lay);
+        // A link that is where it was is the object it was.
+        if (sameLayout(base.layout.get(id), lay)) {
+          expect(dropped!.get(id), `link ${id}`).toBe(base.layout.get(id));
+          same++;
+        }
+      }
+      expect(same).toBeGreaterThan(0);
+      expect(same).toBeLessThan(full.size);
+    });
+  }
+
+  it('is the full pass\'s layout on a page drawn as cards too', () => {
+    for (const seed of [21, 22, 23, 24]) {
+      const { nodes, edges, rnd } = page(seed);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts('card')) };
+      const after = move(nodes, new Set([`n${Math.floor(rnd() * 48)}`, `n${Math.floor(rnd() * 48)}`]), -130, 75);
+      expect(layoutLinksAfterDrop(base, after, edges, opts('card')), `seed ${seed}`).toEqual(layoutLinks(after, edges, opts('card')));
+    }
+  });
+
+  it('leaves the page to a full pass where a link near the move shares a channel, or a link anywhere is routed', () => {
+    const { nodes, edges } = page(3);
+    const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+    const mover = edges[0]!.source;
+    const after = move(nodes, new Set([mover]), 40, 25);
+    expect(layoutLinksAfterDrop(base, after, edges, opts())).not.toBeNull();
+    // One of the moved device's links square: its track is the channel's.
+    const squared = edges.map((e, i) => (i === 0 ? { ...e, data: { ...e.data, pathType: 'smoothstep' } } : e));
+    const squaredBase = { nodes, layout: layoutLinks(nodes, squared, opts()) };
+    expect(layoutLinksAfterDrop(squaredBase, after, squared, opts())).toBeNull();
+    // A link with no kind of its own is square too.
+    const unnamed = edges.map((e, i) => (i === 0 ? { ...e, data: { ...e.data, pathType: undefined } } : e));
+    expect(layoutLinksAfterDrop({ nodes, layout: layoutLinks(nodes, unnamed, opts()) }, after, unnamed, opts())).toBeNull();
+    // A routed link far from the move may have the moved device in its way.
+    const far = edges.find((e) => e.source !== mover && e.target !== mover && !edges.some((o) => (o.source === mover || o.target === mover) && [o.source, o.target].some((id) => id === e.source || id === e.target)))!;
+    const routed = edges.map((e) => (e === far ? { ...e, data: { ...e.data, pathType: 'auto' } } : e));
+    const withObstacles = { ...opts(), obstacles: () => obstaclesFor(after) };
+    expect(layoutLinksAfterDrop({ nodes, layout: layoutLinks(nodes, routed, { ...opts(), obstacles: () => obstaclesFor(nodes) }) }, after, routed, withObstacles)).toBeNull();
+  });
+
+  it('is exact beside square links that are not near the move', () => {
+    for (const seed of [11, 12, 13, 14, 15, 16]) {
+      const { nodes, edges, rnd } = page(seed, ['bezier', 'straight', 'smoothstep', 'step']);
+      const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+      const after = move(nodes, new Set([`n${Math.floor(rnd() * 48)}`]), 90, -60);
+      const dropped = layoutLinksAfterDrop(base, after, edges, opts());
+      if (dropped) expect(dropped, `seed ${seed}`).toEqual(layoutLinks(after, edges, opts()));
+    }
+  });
+
+  it('leaves the page to a full pass when a device changed in more than its place', () => {
+    const { nodes, edges } = page(5);
+    const base = { nodes, layout: layoutLinks(nodes, edges, opts()) };
+    const other = nodes.map((n, i) => (i === 4 ? { ...n, data: { ...n.data, portCount: 48, portNaming: 'Gi1/0/{n}' } } : n));
+    expect(layoutLinksAfterDrop(base, other, edges, opts())).toBeNull();
+    expect(layoutLinksAfterDrop(base, nodes.slice(1), edges, opts())).toBeNull();
+  });
+});
+
 describe('nextLayoutPass', () => {
   const nodes = [
     { id: 'a', type: 'device', position: { x: 0, y: 0 }, width: 76, height: 76, data: { label: 'a', deviceType: 'router' } },
@@ -779,6 +895,11 @@ describe('nextLayoutPass', () => {
     const settled = nextLayoutPass(drop, dropNodes, edges, 'glyph', false, opts());
     expect(settled.frozen || settled.dropped).toBe(false);
     expect(settled.layout).toEqual(layoutLinks(dropNodes, edges, opts()));
+    // The link that touches nothing near the move is the object it was: the
+    // pass after a drop looks only at the links near it.
+    expect(settled.layout.get('ac')).toBe(first.layout.get('ac'));
+    expect(settled.full.layout).toBe(settled.layout);
+    expect(settled.full.nodes).toBe(dropNodes);
   });
 
   it('keeps the layout for a change of selection, but not a drop held against an earlier pass', () => {

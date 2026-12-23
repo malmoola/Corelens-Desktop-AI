@@ -1362,6 +1362,87 @@ export function layoutLinksAfterMove(
   return out;
 }
 
+/**
+ * The page laid out in full after a drop, from the links near what moved
+ * alone; `null` where that cannot be the full pass's answer, and the full
+ * pass has to be made.
+ *
+ * A device that moved changes its own links, and through the sides and
+ * slots they take, the other links of the devices they reach. Nothing
+ * further: a link's end at a device is placed among that device's links by
+ * where their other ends' devices stand. So the links at the moved devices
+ * and at their neighbours are laid out again, among every link of every
+ * device those reach, and every other link keeps its entry from `base`. On
+ * a page of thousands a full pass after every drop was most of what the
+ * drop cost.
+ *
+ * Two things reach further, and send the page to the full pass: a square
+ * link near the move, whose track is its whole channel's, and a routed link
+ * anywhere, which a moved device may now stand in the way of. So does a
+ * device that changed in more than its place.
+ *
+ * `base` is a full pass over the page before the move, with the same links.
+ */
+export function layoutLinksAfterDrop(
+  base: { nodes: readonly LayoutNode[]; layout: ReadonlyMap<string, LinkLayout> },
+  nodes: readonly LayoutNode[],
+  edges: readonly LayoutEdge[],
+  opts: LayoutOptions,
+): Map<string, LinkLayout> | null {
+  if (base.nodes.length !== nodes.length) return null;
+  const before = new Map<string, LayoutNode>();
+  for (const n of base.nodes) before.set(n.id, n);
+  const moved = new Set<string>();
+  for (const n of nodes) {
+    const was = before.get(n.id);
+    if (!was) return null;
+    if (was === n) continue;
+    if (was.type !== n.type || (was.data !== n.data && !sameDetailsForLayout(was.data, n.data))) return null;
+    const a = opts.shapeOf(was);
+    const b = opts.shapeOf(n);
+    if (a.round !== b.round || a.outline !== b.outline) return null;
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h) moved.add(n.id);
+  }
+  const out = new Map(base.layout);
+  if (moved.size === 0) return out;
+  const kindOf = (e: LayoutEdge) => {
+    const data = (e.data ?? {}) as LinkData;
+    return data.waypoints?.length ? null : (data.pathType ?? 'smoothstep');
+  };
+  // The devices the moved links meet, and the links at any of them.
+  const touched = new Set<string>();
+  for (const e of edges) {
+    if (opts.obstacles) {
+      const kind = kindOf(e);
+      if (kind === 'auto' || kind === 'avoid') return null;
+    }
+    if (moved.has(e.source) || moved.has(e.target)) {
+      touched.add(e.source);
+      touched.add(e.target);
+    }
+  }
+  const around: LayoutEdge[] = [];
+  // Every device those links reach: a link's end is placed among all the
+  // links of its device, so all of them are in the pass.
+  const reached = new Set<string>(touched);
+  for (const e of edges) {
+    if (!touched.has(e.source) && !touched.has(e.target)) continue;
+    const kind = kindOf(e);
+    if (kind !== null && ORTHO.has(kind)) return null;
+    around.push(e);
+    reached.add(e.source);
+    reached.add(e.target);
+  }
+  const among = edges.filter((e) => reached.has(e.source) || reached.has(e.target));
+  const fresh = layoutLinks(nodes, among, { ...opts, routes: undefined, obstacles: undefined, search: undefined });
+  for (const e of around) {
+    const lay = fresh.get(e.id);
+    if (!lay) out.delete(e.id);
+    else if (!sameLayout(out.get(e.id), lay)) out.set(e.id, lay);
+  }
+  return out;
+}
+
 /** One pass of the canvas's link layout, and what the next pass needs of it. */
 export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutEdge = LayoutEdge> {
   nodes: readonly N[];
@@ -1386,7 +1467,8 @@ export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutE
  *   (`layoutLinksAfterMove`), against the last full pass.
  * - The drop is drawn the same way, so the frame that lets go is not also the
  *   one that lays out every link; the pass after it, asked for once the drop
- *   is on screen, is a full one.
+ *   is on screen, is a full one, made from the links near the drop where
+ *   that gives the same answer (`layoutLinksAfterDrop`).
  * - Anything else is a full pass.
  */
 export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
@@ -1404,7 +1486,9 @@ export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
   if (against && (dragging || (against.frozen && !against.dropped))) {
     return { ...against, nodes, layout: layoutLinksAfterMove(against.full, nodes, edges, opts), frozen: true, dropped: !dragging };
   }
-  const layout = layoutLinks(nodes, edges, opts);
+  // The pass after a drop: from the links near what moved where that is
+  // the whole answer, and in full where it is not.
+  const layout = (against?.dropped ? layoutLinksAfterDrop(against.full, nodes, edges, opts) : null) ?? layoutLinks(nodes, edges, opts);
   return { nodes, edges, nodeStyle, layout, full: { nodes, layout }, frozen: false, dropped: false };
 }
 
