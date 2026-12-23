@@ -179,6 +179,120 @@ await settle();
   check("with no text selected it copies the device", tookDevice === true && /^Copied 1 object/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")), `prevented=${tookDevice} ${await st(() => window.__cvStore.getState().statusMessage ?? "")}`);
 }
 
+// --------------------------------- Space: the hand on the diagram, or a press
+// Space held grabs the diagram. It is also how a button is pressed from the
+// keyboard, and the hand took every Space pressed anywhere in an open
+// project: no button, tab or menu item could be pressed with it.
+{
+  // Counts the presses of whatever has the keyboard, without letting them act.
+  const counting = () => st(() => {
+    const a = document.activeElement;
+    window.__pressed = 0;
+    const count = (e) => { window.__pressed += 1; e.preventDefault(); e.stopImmediatePropagation(); };
+    a.addEventListener("click", count, { capture: true });
+    window.__stopCounting = () => a.removeEventListener("click", count, { capture: true });
+    return `${a.tagName} ${(a.getAttribute("aria-label") || a.textContent || "").trim().slice(0, 30)}`;
+  });
+  const pressed = () => st(() => { window.__stopCounting?.(); return window.__pressed; });
+  const grabbing = async () => (await page.locator(".cv-canvas.is-panning").count()) === 1;
+  const onControl = () => st(() => Boolean(document.activeElement?.closest?.('button, a[href], summary, [role="tab"], [role="button"]')));
+  /** Space held, what it did while down, then let go. */
+  const space = async () => {
+    await page.keyboard.down("Space");
+    await settle();
+    const grabbed = await grabbing();
+    await page.keyboard.up("Space");
+    await settle();
+    return { grabbed, pressed: await pressed() };
+  };
+
+  // A control the keyboard was moved to with Tab.
+  await rail("Diagram").click();
+  await settle();
+  await offEverything();
+  for (let n = 0; n < 6 && !(await onControl()); n += 1) await page.keyboard.press("Tab");
+  const tabbedTo = await counting();
+  let did = await space();
+  check("Space presses the button the keyboard was moved to with Tab", (await onControl()) && did.pressed === 1, `${tabbedTo}: ${JSON.stringify(did)}`);
+  check("and does not grab the diagram meanwhile", did.grabbed === false, JSON.stringify(did));
+
+  // A menu is opened by its summary, which is neither a button nor a link.
+  await offEverything();
+  for (let n = 0; n < 80 && !(await st(() => document.activeElement?.tagName === "SUMMARY")); n += 1) await page.keyboard.press("Tab");
+  const menu = await st(() => { const a = document.activeElement; return a?.tagName === "SUMMARY" ? (a.textContent || a.getAttribute("aria-label") || "").trim().slice(0, 30) : null; });
+  await page.keyboard.press("Space");
+  await settle();
+  check("Space opens the menu the keyboard was moved to", menu !== null && (await st(() => document.activeElement?.closest("details")?.open === true)), `menu=${JSON.stringify(menu)}`);
+  await page.keyboard.press("Escape");
+  await settle();
+  await st(() => { const d = document.activeElement?.closest("details"); if (d) d.open = false; });
+  await settle();
+
+  // A button that only kept the focus after a click: Space is still the hand.
+  await page.locator('.cv-topbar [data-region="save"]').click();
+  await settle();
+  const clicked = await counting();
+  did = await space();
+  check("over a button that was clicked with the mouse, Space still grabs the diagram", did.grabbed === true && did.pressed === 0, `${clicked}: ${JSON.stringify(did)}`);
+  check("and lets go of it with the key", (await grabbing()) === false);
+  // Nothing focused at all: the hand, as ever.
+  await offEverything();
+  await page.keyboard.down("Space");
+  await settle();
+  const bare = await grabbing();
+  await page.keyboard.up("Space");
+  await settle();
+  check("with the keyboard on nothing, Space grabs the diagram", bare === true);
+
+  // Another screen: there is no diagram to grab, and Space is a press there
+  // however the button came by the focus.
+  await rail("Addresses").click();
+  await settle();
+  const railButton = await counting();
+  did = await space();
+  check("on another screen Space presses the focused button", did.pressed === 1 && did.grabbed === false, `${railButton}: ${JSON.stringify(did)}`);
+  await rail("Diagram").click();
+  await settle();
+
+  // A dialog over the diagram.
+  await offEverything();
+  await page.keyboard.press("?");
+  await settle();
+  const dialog = page.locator('[role="dialog"]').first();
+  await dialog.locator("button").first().focus();
+  const inDialog = await counting();
+  did = await space();
+  check("in a dialog Space presses the focused button", did.pressed === 1 && did.grabbed === false, `${inDialog}: ${JSON.stringify(did)}`);
+  await page.keyboard.press("Escape");
+  await settle();
+
+  // Presenting: Space is the next page, as PageDown is.
+  const at = () => st(() => { const s = window.__cvStore.getState(); return s.doc.pages.findIndex((p) => p.id === s.doc.activePageId); });
+  await st(() => {
+    const s = window.__cvStore.getState();
+    const first = s.doc.activePageId;
+    s.addPage("Second");
+    window.__cvStore.getState().setActivePage(first);
+    window.__cvStore.getState().setPresenting(true);
+  });
+  await settle();
+  await offEverything();
+  const from = await at();
+  await page.keyboard.press("Space");
+  await settle();
+  check("while presenting, Space turns to the next page", from === 0 && (await at()) === 1, `${from} -> ${await at()}`);
+  await page.keyboard.press("Escape");
+  await settle();
+  await st(() => {
+    const s = window.__cvStore.getState();
+    const [first, second] = s.doc.pages;
+    s.setActivePage(first.id);
+    window.__cvStore.getState().removePage(second.id);
+  });
+  await settle();
+  check("(the fixture is as it was: one page, three devices)", (await st(() => window.__cvStore.getState().doc.pages.length)) === 1 && (await devices()) === "a,b,c" && (await st(() => window.__cvStore.getState().presenting)) === false);
+}
+
 // ----------------------------------------------- the diagram itself, as ever
 {
   await named("SW-C").click();
