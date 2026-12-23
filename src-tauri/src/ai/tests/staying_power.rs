@@ -151,8 +151,12 @@ async fn a_busy_provider_is_asked_again_until_it_answers() {
         .events()
         .into_iter()
         .filter_map(|e| match e {
-            ChatEvent::Waiting { message, discard } => {
-                assert!(!discard, "nothing had been shown");
+            ChatEvent::Waiting {
+                message,
+                discard,
+                for_you,
+            } => {
+                assert!(!discard && !for_you, "nothing had been shown");
                 Some(message)
             }
             _ => None,
@@ -822,7 +826,7 @@ async fn a_turn_stopped_among_its_calls_keeps_the_results_of_those_that_ran() {
     );
     // The panel was told what the answer was waiting for.
     assert!(desk.events().iter().any(
-        |e| matches!(e, ChatEvent::Waiting { message, discard: false } if message == chat::WAITING_FOR_YOU)
+        |e| matches!(e, ChatEvent::Waiting { message, discard: false, for_you: true } if message == chat::WAITING_FOR_YOU)
     ));
     // As it is sent with the next question: the call that ran has its own
     // result, and only the one that did not is said to have been stopped.
@@ -931,6 +935,7 @@ fn a_panel_opened_during_a_reply_is_handed_the_text_so_far_once() {
         &ChatEvent::Waiting {
             message: "Trying again".into(),
             discard: true,
+            for_you: false,
         },
     );
     assert_eq!(
@@ -966,4 +971,65 @@ async fn a_fault_inside_a_turn_is_reported() {
     .unwrap_err();
     assert!(why.contains("fault inside Corelens"), "{why}");
     assert_eq!(crate::ai::guarded(async {}).await, Ok(()));
+}
+
+// Three approved changes failed in this answer, so no more are proposed.
+// A model that goes on proposing is told so twice and then stopped: each
+// such round was a paid request with the whole conversation, counted by
+// no limit, and went on until the engineer pressed Stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_that_goes_on_proposing_after_its_changes_failed_is_stopped() {
+    let desk = desk().await;
+    let propose = |id: &str, line: &str| {
+        anthropic_calls(
+            id,
+            "propose_config_change",
+            json!({ "target": "SW1", "commands": ["interface Gi1/0/24", format!(" description {line}")], "reason": "label it" }),
+            10,
+            5,
+        )
+    };
+    for line in ["REFUSED-A", "REFUSED-B", "REFUSED-C"] {
+        desk.dev.refuse(line);
+    }
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            propose("toolu_1", "REFUSED-A"),
+            propose("toolu_2", "REFUSED-B"),
+            propose("toolu_3", "REFUSED-C"),
+            // And again, for as long as it is asked.
+            propose("toolu_4", "ANOTHER-TRY"),
+        ],
+    )
+    .await;
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        desk.run(&anthropic_on(&fake), "label the spare port", PLAIN),
+    )
+    .await
+    .expect("the turn ends by itself");
+    ended.unwrap();
+    assert_eq!(
+        sent(&fake).len(),
+        5,
+        "three failures, and two rounds told to stop"
+    );
+    let changes = store::list(&desk.state.db.lock().unwrap(), None, 20).unwrap();
+    assert_eq!(
+        changes.iter().filter(|c| c.parent.is_none()).count(),
+        3,
+        "nothing more reached the engineer"
+    );
+    let said = desk.notes();
+    assert!(
+        said.iter().any(|(kind, text)| kind == "notice"
+            && text.starts_with("Stopped: 3 change(s)")
+            && text.contains("went on proposing")),
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|(_, text)| text.contains("does not exist")),
+        "not the notice about tools that do not exist: {said:?}"
+    );
 }

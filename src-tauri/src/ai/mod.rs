@@ -262,7 +262,9 @@ impl AiState {
                 l.text.push_str(text);
                 l.waiting = None;
             }
-            chat::ChatEvent::Waiting { message, discard } => {
+            chat::ChatEvent::Waiting {
+                message, discard, ..
+            } => {
                 let l = live.entry(project.to_string()).or_default();
                 if *discard {
                     l.text.clear();
@@ -1767,7 +1769,9 @@ pub async fn ai_chat_send(
     context: Option<String>,
     attachment: Option<copilot::Attachment>,
 ) -> CmdResult<()> {
-    begin(app, text, context, attachment, false).await
+    let state = app.state::<AppState>();
+    let ready = ready(state.inner(), &text, attachment.as_ref())?;
+    begin(app.clone(), ready, text, context, false).await
 }
 
 /// Goes on with the open project's conversation from where its last turn
@@ -1776,17 +1780,21 @@ pub async fn ai_chat_send(
 /// the tools returned up to there is kept and is not asked for again.
 #[tauri::command]
 pub async fn ai_chat_resume(app: AppHandle) -> CmdResult<()> {
-    begin(app, RESUME.into(), None, None, true).await
+    let state = app.state::<AppState>();
+    let ready = ready(state.inner(), RESUME, None)?;
+    begin(app.clone(), ready, RESUME.into(), None, true).await
 }
 
 /// What stands for the question when a turn is carried on; never sent.
 const RESUME: &str = "(carry on)";
 
+/// Starts the turn a command was found ready for: a question, or the
+/// conversation carried on.
 async fn begin(
     app: AppHandle,
+    ready: Ready,
     text: String,
     context: Option<String>,
-    attachment: Option<copilot::Attachment>,
     resume: bool,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -1797,7 +1805,7 @@ async fn begin(
         provider,
         library,
         copilot,
-    } = ready(state.inner(), &text, attachment.as_ref())?;
+    } = ready;
     // What the model can hold: a local AI server is asked what it was loaded
     // with (its model list, nothing of the question).
     let loaded = if which == "local" {

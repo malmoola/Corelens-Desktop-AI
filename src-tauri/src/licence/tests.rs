@@ -1370,6 +1370,16 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         first.contains("= ready(state.inner()"),
         "ai_chat_send asks ready() before it starts a turn: {first}"
     );
+    // Carrying a stopped turn on is a turn like any other.
+    let resume = body(src("ai/mod.rs"), "pub async fn ai_chat_resume(");
+    let first = resume
+        .lines()
+        .find(|l| l.contains("ready(") || l.contains("begin(") || l.contains("spawn("))
+        .unwrap_or_default();
+    assert!(
+        first.contains("= ready(state.inner()"),
+        "ai_chat_resume asks ready() before it starts a turn: {first}"
+    );
     for (file, head) in [
         ("commands.rs", "pub fn list_projects("),
         ("commands.rs", "pub fn load_project("),

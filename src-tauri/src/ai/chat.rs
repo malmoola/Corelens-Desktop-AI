@@ -527,10 +527,13 @@ pub enum ChatEvent {
     /// after a wait, or the turn is waiting for the engineer to decide in
     /// a dialog. The line stands until the next thing happens. With
     /// `discard`, the part of an answer shown since the last tool call is
-    /// dropped: it is being asked for again from its start.
+    /// dropped: it is being asked for again from its start. With
+    /// `for_you`, what it waits for is the engineer.
+    #[serde(rename_all = "camelCase")]
     Waiting {
         message: String,
         discard: bool,
+        for_you: bool,
     },
 }
 
@@ -1234,6 +1237,7 @@ async fn turn(
             emit(ChatEvent::Waiting {
                 message: w.says(),
                 discard: w.shown,
+                for_you: false,
             });
         };
         sent_one = true;
@@ -1605,6 +1609,7 @@ async fn turn(
                     emit(ChatEvent::Waiting {
                         message: WAITING_FOR_YOU.into(),
                         discard: false,
+                        for_you: true,
                     });
                     draw_attention(host);
                 }
