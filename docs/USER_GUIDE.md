@@ -1586,8 +1586,24 @@ saved logins in turn if that is refused — and opens as a tab in
 the bottom panel's **SSH** section, beside every other shell you have open —
 a real terminal, so line editing, colour and `?` completion all work as they do
 on the device. Switching tabs keeps everything the device has said. A device
-with no address, or no login of its own, says so rather than waiting to time
-out. Sessions are never saved: closing the project closes them all.
+with no address says so rather than waiting to time out. A device with no
+saved login, and none saved for the project, opens the SSH section's Connect
+form with its address filled in, for you to type its user name and password.
+Sessions are never saved: closing the project closes them all.
+
+**An address, a user name and a password, typed.** In the **SSH** section,
+**Connect to an address…** opens a form: the address or host name, SSH or
+Telnet, a port if it is not the usual one, and the login. Type a **User
+name** and a **Password**, or choose a **Saved login**; typing takes the
+saved choice away, and choosing a saved login empties what you typed, so it
+is always clear which one is used. A typed login works with the vault locked,
+and for a device that is not on the diagram at all; nothing is added to the
+diagram. **A typed login is used for that one session and is not saved**: it
+is not put in the vault, the project or any log, the password is taken out of
+the form as soon as it is sent, and the device is offered that login once,
+with no other tried after it. When such a session ends, Enter in its tab
+brings the form back with the address filled in, and you type the login
+again. A typed login is not used for a session through a neighbour.
 
 **Telnet, for equipment that offers nothing better.** Right-click a device
 and choose **Telnet to this device**. The session opens in the same **SSH**
@@ -1597,6 +1613,10 @@ login, or the project's, and only that one: trying the others would send
 more passwords in the clear. A device with no saved login is opened anyway,
 and its own *Username:* and *Password:* questions are on the screen for you to
 answer, which is also how a device with only a line password is reached.
+From the Connect form, Telnet takes a typed user name and password as SSH
+does, and answers the device's two questions with them; a password typed with
+no user name answers a device that asks for a password alone, once; and with
+nothing typed or chosen the device asks on the screen.
 **Everything you type, the password among it, crosses the network
 unencrypted**, and the status line says so each time. Telnet is never used
 unless you choose it; prefer SSH wherever the device has it.

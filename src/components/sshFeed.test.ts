@@ -66,4 +66,22 @@ describe('a session that ends', () => {
     useStore.getState().openSshTab(tab('ssh-shut'));
     expect(tabNow('ssh-shut')?.status).toBe('open');
   });
+
+  // Nothing of a typed login is kept, so there is nothing to reconnect with.
+  it('with a typed login says the login is typed again, not that Enter reconnects', () => {
+    useStore.getState().openSshTab(tab('ssh-typed', { typed: true }));
+    const { held, written } = screen('ssh-typed');
+    hold(held);
+    onSessionEvent({ kind: 'closed', id: 'ssh-typed', reason: 'The device closed the session.' });
+    expect(written()).toContain('Press Enter to type the login again.');
+    expect(written()).not.toContain('Press Enter to reconnect.');
+  });
+
+  it('over telnet with a typed login reconnects with the device asking', () => {
+    useStore.getState().openSshTab(tab('telnet-typed', { typed: true, telnet: true }));
+    const { held, written } = screen('telnet-typed');
+    hold(held);
+    onSessionEvent({ kind: 'closed', id: 'telnet-typed', reason: 'The device closed the session.' });
+    expect(written()).toContain('Press Enter to reconnect.');
+  });
 });

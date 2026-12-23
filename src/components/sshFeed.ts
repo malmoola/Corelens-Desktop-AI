@@ -132,7 +132,10 @@ function remember<T>(kept: { size: number; delete(key: T): boolean; keys(): Iter
  *  back where that is possible. */
 function lastWords(ended: SshTab | undefined, reason: string): string {
   let line = `\r\n\x1b[2m${reason}\x1b[0m\r\n`;
-  if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
+  // A session whose login was typed keeps nothing to log in with again:
+  // Enter brings the form back, for the login to be typed again.
+  if (ended?.typed && !ended.telnet) line += `\x1b[2m${t('ssh.typedAgain')}\x1b[0m\r\n`;
+  else if (ended?.credentialId || ended?.console || ended?.telnet) line += `\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`;
   return line;
 }
 

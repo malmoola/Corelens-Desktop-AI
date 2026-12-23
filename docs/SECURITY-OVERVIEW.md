@@ -133,7 +133,12 @@ deleted rows are overwritten in the database; exports of the vault or of a
 project saved earlier still hold those logins, under the vault's passphrase.
 Every use of a saved login is logged on this computer: which login, what for,
 on which device, when and how often, and never the secret. A workspace's
-logins have a log of their own, erased with the workspace.
+logins have a log of their own, erased with the workspace. A user name and
+password typed into the terminal's Connect form are not a saved login: they
+are used to open that one session and are kept nowhere, not in the vault, the
+project, this log or any other, and the password is taken out of the form as
+it is sent. Because it is not in the vault, such a password is not among the
+values the redaction finds by value.
 
 **Local only** keeps every question on this computer. It holds for a project
 when this computer's switch or the switch of the project's workspace is on.

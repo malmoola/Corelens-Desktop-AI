@@ -230,6 +230,10 @@ export interface SshTab {
   /** The saved login it was opened with — its id, never a secret —
    *  so an ended session can be opened again from its own tab. */
   credentialId?: string;
+  /** It was opened with a login typed in the Connect form. Only that it
+   *  was: nothing of the login is kept, so opening it again means typing
+   *  the login again. */
+  typed?: boolean;
   /** The neighbour it was reached through, when it was not reached
    *  directly: that device's address and name. Reopening goes the same way. */
   via?: { address: string; label: string };
@@ -245,6 +249,20 @@ export interface SshTab {
   /** The device's name as its transcript is filed, where the tab's label
    *  says more than the name (a telnet tab). */
   device?: string;
+}
+
+/** An address handed to the terminal's Connect form to be filled in:
+ *  where to, and, when it is a device of the diagram, which. Never a
+ *  login. */
+export interface TerminalConnectRequest {
+  address: string;
+  label?: string;
+  /** The device the address is of, so the session is opened as that
+   *  device's and its tab carries the device's name. */
+  nodeId?: string;
+  /** A port that is not the protocol's own. */
+  port?: number;
+  telnet?: boolean;
 }
 
 /** A `.corelens` file as exported: the project's details, its document,
@@ -685,8 +703,8 @@ interface Store {
   requestWhereIs: (query: string | null) => void;
   /** An address handed to the terminal's Connect form, for a device that
    *  is not drawn: the form is filled in and the login is chosen there. */
-  terminalConnectRequest: { address: string; label?: string } | null;
-  requestTerminalConnect: (req: { address: string; label?: string } | null) => void;
+  terminalConnectRequest: TerminalConnectRequest | null;
+  requestTerminalConnect: (req: TerminalConnectRequest | null) => void;
   /** Something asked the canvas to bring one drawn device (and the link
    *  on one of its ports) into view; `n` makes two requests in a row both
    *  take effect. */

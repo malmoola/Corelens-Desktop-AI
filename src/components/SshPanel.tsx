@@ -50,7 +50,20 @@ import { dispose, hold, terminals, warningsTo, type Held } from './sshFeed';
 async function reconnect(held: Held) {
   if (held.reconnecting) return;
   const tab = useStore.getState().sshSessions.find((t) => t.id === held.id);
-  if (!tab || tab.status !== 'closed' || (!tab.credentialId && !tab.console && !tab.telnet)) return;
+  if (!tab || tab.status !== 'closed') return;
+  // A session whose login was typed kept nothing to log in with again:
+  // the Connect form comes back with where it went filled in, for the
+  // login to be typed again. Nothing is sent from here. (Over telnet it
+  // opens again below with the device asking on the screen.)
+  if (tab.typed && !tab.telnet && !tab.console) {
+    useStore.getState().requestTerminalConnect({
+      address: tab.address,
+      ...(tab.nodeId ? { nodeId: tab.nodeId } : {}),
+      ...(tab.port ? { port: tab.port } : {}),
+    });
+    return;
+  }
+  if (!tab.credentialId && !tab.console && !tab.telnet) return;
   held.reconnecting = true;
   // Whether what it said was being written down when it ended.
   const logged = Boolean(tab.logPath);
@@ -64,7 +77,7 @@ async function reconnect(held: Held) {
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
       : tab.telnet
       ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, tab.port)
-      : await ipc.sshOpen(tab.address, tab.credentialId!, { cols: held.term.cols, rows: held.term.rows }, tab.port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
+      : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, tab.port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it
     // used to stay logged in with no tab, kept awake and written to a

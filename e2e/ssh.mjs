@@ -3,9 +3,11 @@
 //
 // Right-click a device, choose SSH to this device, and the session opens as a
 // tab in the bottom panel beside every other shell. What is checked here is
-// the whole path through the window: the menu entry, the two ways it refuses
-// before anything is sent, the terminal that draws what the device says, the
-// keystrokes that go back, the PTY resize, and closing.
+// the whole path through the window: the menu entry, the refusal before
+// anything is sent for a device with no address, the form a device with no
+// saved login is handed to so its login can be typed, the terminal that
+// draws what the device says, the keystrokes that go back, the PTY resize,
+// and closing.
 //
 // The backend is stubbed — a real device is not available in a test — but the
 // stub is the real protocol: base64 in `ssh_send`, base64 out on
@@ -218,9 +220,32 @@ check("and nothing was sent", (await st(() => window.__opened)).length === 0);
 await rightClick("NO-LOGIN");
 await (await menuItem("SSH to this device")).click();
 await settle(page);
-check("a device with no login of its own says which half is missing",
-  /No login for this device, and none saved for the project/i.test(await message()), await message());
+check("a device with no saved login says so and asks for its login to be typed",
+  /NO-LOGIN has no saved login\. Type its user name and password/i.test(await message()), await message());
+const typeForm = page.locator('[data-region="ssh-connect"]');
+check("and the Connect form is in front with that device's address in it",
+  (await typeForm.count()) === 1 && (await typeForm.locator('[data-field="connect-address"]').inputValue()) === "192.0.2.12",
+  await typeForm.locator('[data-field="connect-address"]').inputValue().catch(() => "no form"));
 check("and still nothing was sent", (await st(() => window.__opened)).length === 0);
+await typeForm.locator('[data-field="connect-user"]').fill("typed-user");
+await typeForm.locator('[data-field="connect-password"]').fill("not-a-real-password");
+await typeForm.locator('[data-action="connect-open"]').click();
+await settle(page);
+const typedOpen = await st(() => window.__opened);
+check("connecting from the form opens the session as that device's, with the typed login and no saved one",
+  typedOpen.length === 1 && typedOpen[0].address === "192.0.2.12" && typedOpen[0].deviceId === "c" &&
+  typedOpen[0].login?.username === "typed-user" && typedOpen[0].login?.password === "not-a-real-password" && !("credentialId" in typedOpen[0]),
+  JSON.stringify(typedOpen[0]));
+check("in a tab named after the device", (await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).count()) === 1,
+  (await page.locator(".cv-ssh-tab").allInnerTexts()).join(" | "));
+const typedTab = await st(() => window.__cvStore.getState().sshSessions.find((x) => x.nodeId === "c"));
+check("the tab knows its device and that the login was typed, and holds nothing of the login",
+  typedTab?.typed === true && !("credentialId" in typedTab) && !JSON.stringify(typedTab).includes("typed-user") &&
+  !JSON.stringify(typedTab).includes("not-a-real-password"), JSON.stringify(typedTab));
+// Back to a clean slate for the checks below, which count sessions.
+await page.locator(".cv-ssh-tab", { hasText: "NO-LOGIN" }).locator(".cv-ssh-close").click();
+await settle(page);
+await st(() => window.__resetSessions());
 
 // ------------------------------------------------ inheriting one
 
