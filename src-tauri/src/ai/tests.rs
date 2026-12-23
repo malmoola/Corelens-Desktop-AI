@@ -5837,3 +5837,157 @@ fn a_value_the_model_or_the_question_wrote_gets_no_tag() {
         }
     }
 }
+
+/// The tool results a turn showed: the tool, whether an error, the text.
+fn results_shown(events: &[ChatEvent]) -> Vec<(String, bool, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::ToolResult {
+                name,
+                is_error,
+                text,
+                ..
+            } => Some((name.clone(), *is_error, text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The window, for a turn that draws: answers the first diagram request
+/// that arrives and hands it back.
+async fn the_window_answers(hub: &ChangeHub, ok: bool, text: &str) -> crate::mcp::diagram::Request {
+    loop {
+        if let Some(r) = hub.diagrams.list().into_iter().next() {
+            hub.diagrams
+                .done(
+                    &r.id,
+                    crate::mcp::diagram::Answer {
+                        ok,
+                        text: text.into(),
+                    },
+                )
+                .unwrap();
+            return r;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+/// Asked to draw, the chat reads the diagram and changes it in the same
+/// answer, with no dialog and no approval: the edit reaches the window
+/// with its devices resolved, the window's answer goes back to the model,
+/// and the turn ends with the model's own words.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_reads_the_diagram_and_draws_on_it_without_an_approval() {
+    let desk = desk().await;
+    let edit = json!({
+        "new_page": "Server ports",
+        "place": ["SW1"],
+        "add": [{ "name": "SRV-1", "kind": "server", "address": "198.51.100.21", "mac": "0200.5e00.5301" }],
+        "connect": [{ "a": "SRV-1", "a_port": "eth0", "b": "SW1", "b_port": "Gi1/0/5" }]
+    });
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls("toolu_1", "get_diagram", json!({}), 100, 20),
+            anthropic_calls("toolu_2", "edit_diagram", edit, 100, 20),
+            anthropic_says("## Summary\nDrew SRV-1 on SW1 Gi1/0/5 on the new page Server ports.\n\n## Could not check\n- Nothing: every check ran."),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
+    p.base = fake.base.clone();
+    let drawn = "Page \"Server ports\" (new, now in front): placed 1 device of the project, added 1, drew 1 link, removed 0.";
+    let (turn, asked) = tokio::join!(
+        desk.turn(&p, "draw SRV-1 on its switch on a new page", 15),
+        the_window_answers(&desk.hub, true, drawn)
+    );
+    turn.unwrap();
+    assert_eq!(asked.tool, "edit_diagram");
+    assert_eq!(asked.project_id, "p1");
+    assert_eq!(
+        asked.known.get("SW1").map(String::as_str),
+        Some("n1"),
+        "the device is the project's own: {:?}",
+        asked.known
+    );
+    assert!(!asked.known.contains_key("SRV-1"), "what is added is new");
+    assert_eq!(asked.args["add"][0]["mac"], "02:00:5e:00:53:01");
+    assert_eq!(asked.args["connect"][0]["bPort"], "Gi1/0/5");
+    let events = desk.events.lock().unwrap().clone();
+    let results = results_shown(&events);
+    assert_eq!(
+        results
+            .iter()
+            .map(|(n, e, _)| (n.as_str(), *e))
+            .collect::<Vec<_>>(),
+        [("get_diagram", false), ("edit_diagram", false)],
+        "{results:?}"
+    );
+    assert!(
+        results[0].2.contains("- Core (open in the window)"),
+        "{}",
+        results[0].2
+    );
+    assert!(results[1].2.contains(drawn), "{}", results[1].2);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Waiting { for_you: true, .. })),
+        "no dialog waits for the engineer: {events:?}"
+    );
+    // The model was sent what the window answered.
+    let last = fake.bodies.lock().unwrap().last().cloned().unwrap();
+    assert!(last.contains("placed 1 device of the project"), "{last}");
+    // Recorded like any other tool call.
+    let logged: i64 = desk
+        .state
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM mcp_audit WHERE tool = 'edit_diagram' AND outcome = 'ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(logged, 1);
+}
+
+/// What the window could not do is the tool's error, in the window's own
+/// words, and the model answers from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drawing_the_window_refuses_is_an_error_the_model_is_told() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_calls("toolu_1", "edit_diagram", json!({ "place": ["SW1"], "diagram_page": "Attic" }), 100, 20),
+            anthropic_says("## Summary\nThere is no page called Attic.\n\n## Could not check\n- Nothing: every check ran."),
+        ],
+    )
+    .await;
+    let mut p = anthropic::Anthropic::new(
+        zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+        "claude-opus-5-5".into(),
+    );
+    p.base = fake.base.clone();
+    let why = "The diagram has no page called \"Attic\". Its pages: \"Core\", \"Branch\".";
+    let (turn, _) = tokio::join!(
+        desk.turn(&p, "put SW1 on the attic page", 15),
+        the_window_answers(&desk.hub, false, why)
+    );
+    turn.unwrap();
+    let results = results_shown(&desk.events.lock().unwrap());
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(
+        results[0].1 && results[0].2.contains("no page called"),
+        "{results:?}"
+    );
+    let last = fake.bodies.lock().unwrap().last().cloned().unwrap();
+    assert!(last.contains("no page called"), "{last}");
+}

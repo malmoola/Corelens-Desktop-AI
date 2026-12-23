@@ -30,4 +30,4 @@ pub use adapt::{
     adapt, analyse, device_name, Adapted, Analysed, Outcome, Source, State, DIAGRAM,
     NEEDS_PREVIOUS, NOT_KEPT, TABLE_MAP,
 };
-pub use queries::{ask, Answer, Fact, Gap, Query, Run, QUERIES};
+pub use queries::{ask, ask_all, Answer, Fact, Gap, Query, Run, QUERIES};

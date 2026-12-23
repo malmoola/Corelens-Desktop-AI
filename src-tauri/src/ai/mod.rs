@@ -80,6 +80,7 @@ pub(crate) const KEYS: &[&str] = &[
     "aiContext.local",
     crate::connected::AI_TOOLS_KEY,
     crate::mcp::discovery::AI_TOOLS_KEY,
+    crate::mcp::diagram::MCP_TOOLS_KEY,
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
@@ -436,9 +437,13 @@ pub struct AiSettings {
     /// The AI may read connected devices and write their workbook; off
     /// unless the engineer ticks it.
     pub connected_tools: bool,
-    /// The AI may propose discovery runs, each approved by the engineer;
-    /// off unless the engineer ticks it.
+    /// An assistant over the bridge may propose discovery runs, each
+    /// approved by the engineer; off unless the engineer ticks it. The
+    /// application's own chat starts one without it.
     pub discovery_tools: bool,
+    /// An assistant over the bridge may change the diagram; off unless the
+    /// engineer ticks it. The application's own chat does without it.
+    pub diagram_tools: bool,
     /// Local only: questions go to a model on this computer and nowhere
     /// else, whatever else is set. On while this computer's switch or the
     /// open project's workspace's is.
@@ -653,6 +658,10 @@ fn settings_with(
         connected_tools: s.get(crate::connected::AI_TOOLS_KEY).map(String::as_str) == Some("1"),
         discovery_tools: s
             .get(crate::mcp::discovery::AI_TOOLS_KEY)
+            .map(String::as_str)
+            == Some("1"),
+        diagram_tools: s
+            .get(crate::mcp::diagram::MCP_TOOLS_KEY)
             .map(String::as_str)
             == Some("1"),
         local_only: local_only.on(),

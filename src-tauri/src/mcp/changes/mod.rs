@@ -214,6 +214,9 @@ pub struct ChangeHub {
     pub discoveries: super::discovery::Waits,
     /// The Meraki live-tool runs the AI asked for, waiting for the engineer.
     pub meraki_live: super::meraki_tools::Waits,
+    /// What an assistant asked the window to draw, until the window says
+    /// what it drew.
+    pub diagrams: super::diagram::Waits,
     waiting: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
     devices: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Woken whenever a change moves, for `get_change_status`.

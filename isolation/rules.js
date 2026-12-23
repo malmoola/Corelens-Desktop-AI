@@ -313,6 +313,8 @@
     discovery_proposals: [],
     meraki_live_proposals: [],
     discovery_decide: ["id", "approve", "runId", "problem", "note"],
+    diagram_requests: [],
+    diagram_done: ["id", "ok", "text"],
     meraki_live_decide: ["id", "approve", "note"],
     start_sweep: ["subnets", "options"],
     start_validation: ["projectId", "operator", "probes"],

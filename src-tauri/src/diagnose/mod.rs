@@ -483,15 +483,17 @@ pub(crate) fn resolve(
     scope: &Scope,
     port: Option<u16>,
 ) -> Result<Resolved, String> {
-    let (package, previous) = {
+    // The devices by every name the other tools take, the hostnames
+    // discovery found at their addresses too.
+    let (package, previous, all) = {
         let conn = state.db.lock().map_err(db_err)?;
         let p = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
         let prev = store::latest_project(&conn, project_id).ok().flatten();
-        (p, prev)
+        let all = crate::mcp::devices_named(&conn, project_id, &p.document);
+        (p, prev, all)
     };
-    let all = project::devices(&package.document);
     let links = topo_links(&package.document, &all);
     let pick = |d: &project::Device| {
         d.target().map(|address| Target {
@@ -501,10 +503,11 @@ pub(crate) fn resolve(
     };
     let mut note = String::new();
     let (chosen, path): (Vec<&project::Device>, Option<(PathPlan, PathValues)>) = match scope {
-        Scope::Project => (all.iter().collect(), None),
+        // Each device once, however many pages it is drawn on.
+        Scope::Project => (project::distinct(&all), None),
         Scope::Site { site } => {
-            let s: Vec<&project::Device> = all
-                .iter()
+            let s: Vec<&project::Device> = project::distinct(&all)
+                .into_iter()
                 .filter(|d| d.field("site").eq_ignore_ascii_case(site.trim()))
                 .collect();
             if s.is_empty() {

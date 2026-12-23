@@ -1554,10 +1554,22 @@ fn interfaces(ctx: &Ctx, on: Option<&str>, state: Option<&str>) -> Result<Said, 
     Ok((facts, ctx.gaps(&scope, &["interface"]), Vec::new()))
 }
 
-/// `query` asked of `run`.
+/// `query` asked of `run`: at most [`MAX_FACTS`] facts, the rest counted.
 pub fn ask(run: &Run<'_>, query: &Query) -> Result<Answer, String> {
+    let mut a = ask_all(run, query)?;
+    if a.total > MAX_FACTS {
+        a.facts.truncate(MAX_FACTS);
+        a.shown = a.facts.len();
+        a.more = Some(format!("{} more facts not shown: narrow the question (a device, a state, a VLAN or a longer prefix).", a.total - MAX_FACTS));
+    }
+    Ok(a)
+}
+
+/// `query` asked of `run`, with every fact: for a reader that takes a long
+/// answer in parts.
+pub fn ask_all(run: &Run<'_>, query: &Query) -> Result<Answer, String> {
     let ctx = Ctx::new(run);
-    let (mut facts, coverage, notes) = match query {
+    let (facts, coverage, notes) = match query {
         Query::Locate { what } => locate(&ctx, what),
         Query::PortsInVlan { vlan } => ports_in_vlan(&ctx, *vlan)?,
         Query::TrunkVlanNotOnFarSide { vlan } => trunk_vlan_not_on_far_side(&ctx, *vlan)?,
@@ -1567,8 +1579,6 @@ pub fn ask(run: &Run<'_>, query: &Query) -> Result<Answer, String> {
         Query::Interfaces { on, state } => interfaces(&ctx, on.as_deref(), state.as_deref())?,
     };
     let total = facts.len();
-    facts.truncate(MAX_FACTS);
-    let more = (total > MAX_FACTS).then(|| format!("{} more facts not shown: narrow the question (a device, a state, a VLAN or a longer prefix).", total - MAX_FACTS));
     Ok(Answer {
         query: query.name().to_string(),
         run: run.id.to_string(),
@@ -1581,7 +1591,7 @@ pub fn ask(run: &Run<'_>, query: &Query) -> Result<Answer, String> {
         coverage,
         notes,
         total,
-        more,
+        more: None,
     })
 }
 

@@ -526,6 +526,14 @@ fn main() {
                     use tauri::Emitter;
                     let _ = meraki_live_window.emit(mcp::meraki_tools::EVENT, list);
                 });
+            // What an assistant asks the window to draw reaches it here.
+            let diagrams_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>()
+                .diagrams
+                .report_to(move |list| {
+                    use tauri::Emitter;
+                    let _ = diagrams_window.emit(mcp::diagram::EVENT, list);
+                });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());
@@ -805,6 +813,8 @@ fn main() {
             connected::connected_device_note_set,
             mcp::discovery::discovery_proposals,
             mcp::discovery::discovery_decide,
+            mcp::diagram::diagram_requests,
+            mcp::diagram::diagram_done,
             mcp::meraki_tools::meraki_live_proposals,
             mcp::meraki_tools::meraki_live_decide,
             discovery::cancel_crawl,

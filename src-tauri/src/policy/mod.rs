@@ -684,7 +684,7 @@ pub fn permit_setting(key: &str, value: Option<&str>) -> Result<(), String> {
             "AI is held to this computer by your organisation, so local only stays on.",
         )),
         "aiProvider" if on => permit_provider(value.unwrap_or_default().trim()),
-        "aiConnectedTools" | "aiDiscoveryTools" if on && p.ai_off() => {
+        "aiConnectedTools" | "aiDiscoveryTools" | "aiDiagramTools" if on && p.ai_off() => {
             Err(p.refusal("aiMode", "AI is turned off on this computer."))
         }
         k if on && k.starts_with("aiMayChange.") && p.changes_off => Err(p.refusal(

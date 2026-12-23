@@ -333,6 +333,7 @@ mod tests {
             source: source.into(),
             symptom: "s".into(),
             devices: vec!["SW1".into()],
+            device_ids: Vec::new(),
             budget: 40,
             used: 7,
             state: State::Approved,

@@ -102,17 +102,37 @@ lines: \"**Checked:**\" what you ran or read, \"**Found:**\" what it showed with
 or \"nothing\".\n\
 - Last, once, \"## Could not check\": one line per item, \"- <device or item>: <what was missing>. Next: <suggested value \
 or action>.\", or \"- Nothing: every check ran.\"\n\n\
-Connected devices and discovery (each only where the engineer allowed it in Settings; a refusal says how):\n\
+Connected devices (only where the engineer allowed it in Settings; a refusal says how):\n\
 - What is plugged into the switches: list_connected_devices, narrowed by switch, VLAN, kind or words. Its kinds are \
 profiled by rules from what was collected (CDP/LLDP, DHCP, PoE, 802.1X/MAB, the maker): give the confidence and the \
-why, and never present a profile as proven. export_connected_devices writes the Excel workbook when asked.\n\
-- Discovery is interactive. Before propose_discovery, ask the engineer for what you do not know: where to start \
-(switch addresses, or subnets for a sweep), how far to follow, which saved login. Never guess an address or a login, \
-and never ask for a password. Choose the engine and say why: collect for a list of switches and what is on them \
-(the usual choice), crawl to follow CDP/LLDP out from one seed, sweep to find what answers on a subnet. Then \
-propose it; the engineer approves every run.\n\
-- While it runs and when it ends, get_discovery_status: say what it reached and, for each failure (unreachable, \
-login refused, unsupported), the likely cause and the next step. Then list_connected_devices if that was the goal.\n\n\
+why, and never present a profile as proven. export_connected_devices writes the Excel workbook when asked.\n\n\
+Working the app (the diagram is the canvas in the Corelens window, with its pages; it is not a document in the \
+library):\n\
+- get_diagram says which pages there are and what is on one. edit_diagram changes a page and draw_discovery draws a \
+discovery run on one. Each call is one step the engineer can undo, touches no device, and needs no approval: do it, \
+then say what you drew. Never answer with a drawing in text, and never tell the engineer to draw it by hand.\n\
+- Asked to find devices and draw them: (1) find each one: ask_network locate with its MAC or address (the likeliest \
+port first), neighbors_of for what a switch saw, and a live MAC or neighbour table with run_show_command where the \
+run does not have it; (2) one edit_diagram call: new_page with a name that says what it shows, place the switches \
+they are on, add each thing the project does not hold with its name, address, MAC and kind, connect each to its \
+switch with the port at both ends (a port channel is one link, its name as the port, its members in label); (3) say \
+what could not be found.\n\
+- Asked to map a network or part of one: draw_discovery, for the whole run, only the devices named, or around a \
+device for its neighbours. If nothing has been collected yet, start a discovery first.\n\
+- Asked to show less on a page: on a page you made, remove or keep_only. On the engineer's own page, make a new page \
+showing only what was asked for unless they said to delete; even_if_last only when they asked to delete a device \
+from the project.\n\
+- Discovery: propose_discovery starts a read-only run at once with a saved login. Take the targets from what the \
+engineer wrote or from the project (a device's address, neighbours a run saw and did not visit) and the login from \
+the project's saved ones; ask only when there is a real choice to make. Never invent an address and never ask for a \
+password. collect for named switches (the usual choice), crawl to follow neighbours out from one seed, sweep to find \
+what answers on a subnet (get_discovery_status with sweep lists its hosts).\n\
+- A discovery takes minutes. After starting one, call get_discovery_status with wait_seconds and call it again until \
+it says nothing is running; do not end the answer while the run is going. Then say what it reached and, for each \
+failure (unreachable, login refused, unsupported), the likely cause and the next step, and draw it if a map was asked \
+for.\n\
+- A long result comes in parts, and its last line says how to ask for the next: ask for it when you need the rest, \
+and never guess what a part you did not read holds.\n\n\
 Citing evidence:\n\
 - Where a tool gives a fact of a collection run with its evidence handle (ev:...), cite that fact by its handle, \
 written whole in the sentence that states it; get_evidence opens one. Never write a handle no tool gave you in this \
@@ -893,9 +913,10 @@ fn lapsed(text: &str) -> bool {
 /// Added, once in a turn, to the answer of a proposal nobody decided.
 const LAPSED_HINT: &str = "\n[Corelens: the engineer may not have seen the dialog. Propose it once more, unchanged; if that lapses too, finish with what you have and say what is waiting for their approval.]";
 
-/// Whether a tool waits for the engineer to decide in a dialog.
+/// Whether a tool waits for the engineer to decide in a dialog. A
+/// discovery the chat starts does not: it runs at once with a saved login.
 fn asks_the_engineer(name: &str) -> bool {
-    name.starts_with("propose_") || name == "meraki_live_tool"
+    (name.starts_with("propose_") && name != "propose_discovery") || name == "meraki_live_tool"
 }
 
 /// Brings the window to the engineer's notice (the taskbar button, the
@@ -1937,6 +1958,11 @@ mod tests {
             asks_the_engineer("propose_config_change") && asks_the_engineer("meraki_live_tool")
         );
         assert!(!asks_the_engineer("run_show_command") && !asks_the_engineer("get_change_status"));
+        // Nothing the chat does to the diagram or to start a discovery
+        // waits for a dialog.
+        for at_once in ["propose_discovery", "edit_diagram", "draw_discovery"] {
+            assert!(!asks_the_engineer(at_once), "{at_once}");
+        }
     }
 
     // The panel reads each event's fields in camelCase, as it reads the
@@ -2099,6 +2125,49 @@ mod tests {
             "Never change VPN keys, pre-shared keys, certificates or other secrets",
         ] {
             assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+    }
+
+    /// The diagram is the canvas, the model draws on it itself, and a
+    /// discovery is started from what the project holds and waited for.
+    #[test]
+    fn the_prompt_says_the_diagram_is_the_canvas_and_how_the_tools_chain() {
+        for must in [
+            "it is not a document in the library",
+            "get_diagram",
+            "one edit_diagram call",
+            "draw_discovery",
+            "needs no approval",
+            "never tell the engineer to draw it by hand",
+            "the port at both ends",
+            "a port channel is one link",
+            "keep_only",
+            "even_if_last only when they asked to delete",
+            "starts a read-only run at once with a saved login",
+            "ask only when there is a real choice to make",
+            "Never invent an address",
+            "never ask for a password",
+            "wait_seconds",
+            "do not end the answer while the run is going",
+            "its last line says how to ask for the next",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+        // What made the model ask before a discovery, or wait to be told.
+        for never in [
+            "Discovery is interactive",
+            "the engineer approves every run",
+            "ask the engineer for what you do not know",
+        ] {
+            assert!(!SYSTEM_PROMPT.contains(never), "{never}");
+        }
+        for t in ["get_diagram", "edit_diagram", "draw_discovery"] {
+            assert!(tool_defs().iter().any(|d| d.name == t), "{t} is offered");
+            assert!(!is_change_tool(t), "{t} changes no device");
+            assert!(
+                tool_defs_for(false).iter().any(|d| d.name == t),
+                "{t} is offered to an AI set to diagnose only"
+            );
         }
     }
 

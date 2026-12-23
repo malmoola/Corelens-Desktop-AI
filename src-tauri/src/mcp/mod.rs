@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod diagram;
 pub mod discovery;
 #[cfg(test)]
 pub mod fake_device;
@@ -231,6 +232,19 @@ pub(crate) fn discovered_names(
     out
 }
 
+/// The project's devices with the hostnames discovery found at their
+/// addresses: what every tool that takes a device by name resolves it
+/// against, so a name one of them accepts is a name all of them accept.
+pub(crate) fn devices_named(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    document: &Value,
+) -> Vec<project::Device> {
+    let mut all = project::devices(document);
+    project::with_discovered_names(&mut all, &discovered_names(conn, project_id));
+    all
+}
+
 /// The device a call names, the address to dial, and the logins to try:
 /// the device's own first, then the project's.
 pub(crate) fn login_for(
@@ -243,15 +257,13 @@ pub(crate) fn login_for(
     if open_project(state).as_deref() != Some(project_id) {
         return Err("That belongs to a project other than the one that is open.".into());
     }
-    let (package, names) = {
+    let all = {
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        (package, discovered_names(&conn, project_id))
+        devices_named(&conn, project_id, &package.document)
     };
-    let mut all = project::devices(&package.document);
-    project::with_discovered_names(&mut all, &names);
     let device = project::resolve(&all, target)?.clone();
     let address = device.target().ok_or_else(|| {
         format!(
@@ -487,18 +499,20 @@ fn investigated<'h>(
             .map(|t| vec![t.to_string()])
             .unwrap_or_default()
     };
-    let labels = {
+    // By the same names every other tool takes, and as the devices they
+    // are: an investigation covers devices, not whatever shares a name.
+    let wanted = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        let all = project::devices(&package.document);
+        let all = devices_named(&conn, project_id, &package.document);
         names
             .iter()
-            .map(|n| project::resolve(&all, n).map(|d| d.label().to_string()))
+            .map(|n| project::resolve(&all, n).map(investigations::Wanted::of))
             .collect::<Result<Vec<_>, _>>()?
     };
-    investigations::admit(host, project_id, arguments, &labels)
+    investigations::admit_devices(host, project_id, arguments, &wanted)
 }
 
 /// A call's arguments without the investigation, for the tool behind it.
@@ -534,7 +548,15 @@ fn diagnosis_inside(
                 .collect()
         })
         .filter(|t: &Vec<String>| !t.is_empty())
-        .unwrap_or_else(|| ticket.devices.clone());
+        // By id where the investigation keeps them: a name two devices
+        // share would not say which of them it covers.
+        .unwrap_or_else(|| {
+            if ticket.ids.is_empty() {
+                ticket.devices.clone()
+            } else {
+                ticket.ids.clone()
+            }
+        });
     let share = ticket.left as usize / targets.len().max(1);
     if share < crate::diagnose::MIN_BUDGET {
         return Err(format!(
@@ -740,7 +762,8 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
-        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
+        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments).await,
+        Some(p) if diagram::TOOLS.contains(&tool) => diagram::tool(host, p, tool, &arguments).await,
         Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,
         Some(p) => run_read(state, p, tool, &arguments),
     };

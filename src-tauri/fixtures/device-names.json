@@ -1,0 +1,56 @@
+{
+  "about": "Which device a name means, for the assistant's tools and for the window alike. One device drawn on several pages is one device: the drawing with a saved login stands for it, then the one discovery read, then one with an address, then the first in page order. Two things of one name on one page, or with addresses that differ, are two. Invented names, documentation-range addresses.",
+  "document": {
+    "pages": [
+      { "id": "p0", "name": "Overview", "nodes": [
+        { "id": "n0", "type": "device", "data": { "label": "SW1", "deviceType": "access-switch", "tags": [], "addresses": [] } },
+        { "id": "n9", "type": "note", "data": { "text": "SW1 is drawn by hand here" } }
+      ], "edges": [] },
+      { "id": "p1", "name": "Core", "nodes": [
+        { "id": "n1", "type": "device", "data": { "label": "SW1", "deviceType": "access-switch", "hostname": "sw1.example.test", "sshCredentialId": "cred-1", "tags": [],
+            "addresses": [{ "id": "a1", "label": "Management", "address": "192.0.2.10", "isPrimary": true }] } },
+        { "id": "n2", "type": "device", "data": { "label": "RTR1", "deviceType": "router", "tags": [],
+            "addresses": [{ "id": "a2", "label": "", "address": "192.0.2.1", "isPrimary": true }] } },
+        { "id": "n5", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
+            "addresses": [{ "id": "a5", "label": "", "address": "192.0.2.21", "isPrimary": true }] } },
+        { "id": "n6", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
+            "addresses": [{ "id": "a6", "label": "", "address": "192.0.2.22", "isPrimary": true }] } }
+      ], "edges": [
+        { "id": "e1", "source": "n1", "target": "n2", "data": { "sourcePortLabel": "Gi1/0/1", "targetPortLabel": "Gi0/0", "label": "" } }
+      ] },
+      { "id": "p2", "name": "Servers", "nodes": [
+        { "id": "n7", "type": "device", "data": { "label": "SW1", "deviceType": "access-switch", "hostname": "sw1.example.test", "sshCredentialId": "cred-1", "tags": [],
+            "addresses": [{ "id": "a7", "label": "Management", "address": "192.0.2.10", "isPrimary": true }] } },
+        { "id": "n8", "type": "device", "data": { "label": "SRV-1", "deviceType": "server", "mac": "02:00:5e:00:53:01", "tags": [],
+            "addresses": [{ "id": "a8", "label": "", "address": "198.51.100.21", "isPrimary": true }] } },
+        { "id": "n10", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
+            "addresses": [{ "id": "a10", "label": "", "address": "192.0.2.22", "isPrimary": true }] } }
+      ], "edges": [
+        { "id": "e2", "source": "n8", "target": "n7", "data": { "sourcePortLabel": "eth0", "targetPortLabel": "Gi1/0/5", "label": "" } }
+      ] }
+    ],
+    "activePageId": "p1",
+    "probes": []
+  },
+  "devices": 5,
+  "cases": [
+    { "name": "SW1", "expect": "n1" },
+    { "name": "sw1", "expect": "n1" },
+    { "name": " SW1 ", "expect": "n1" },
+    { "name": "192.0.2.10", "expect": "n1" },
+    { "name": "sw1.example.test", "expect": "n1" },
+    { "name": "sw1.other.example", "expect": "n1" },
+    { "name": "n0", "expect": "n1" },
+    { "name": "n7", "expect": "n1" },
+    { "name": "RTR1", "expect": "n2" },
+    { "name": "rtr1.corp.example", "expect": "n2" },
+    { "name": "192.0.2.22", "expect": "n6" },
+    { "name": "n10", "expect": "n6" },
+    { "name": "192.0.2.21", "expect": "n5" },
+    { "name": "SRV-1", "expect": "n8" },
+    { "name": "FW-EDGE", "expect": "ambiguous" },
+    { "name": "203.0.113.9", "expect": "none" },
+    { "name": "SW", "expect": "none" },
+    { "name": "", "expect": "none" }
+  ]
+}

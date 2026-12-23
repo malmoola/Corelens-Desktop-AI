@@ -134,6 +134,22 @@ pub fn answer(
     catalogs: &[corelens_catalog::Catalog],
     secrets: &Secrets,
 ) -> Result<Answer, String> {
+    answer_with(conn, project, run, query, args, catalogs, secrets, false)
+}
+
+/// [`answer`], with every fact when `whole`: for the tool, which hands a
+/// long answer over in parts.
+#[allow(clippy::too_many_arguments)]
+fn answer_with(
+    conn: &Connection,
+    project: &str,
+    run: Option<&str>,
+    query: &str,
+    args: &Value,
+    catalogs: &[corelens_catalog::Catalog],
+    secrets: &Secrets,
+    whole: bool,
+) -> Result<Answer, String> {
     let q = Query::parse(query, args)?;
     let r = run_of(conn, project, run)?;
     let devices = cdb::query_input(conn, &r.id).map_err(|e| e.to_string())?;
@@ -163,7 +179,12 @@ pub fn answer(
         links: &links,
         coverage: &coverage,
     };
-    corelens_query::ask(&run, &q).map(|a| cleaned(a, secrets))
+    if whole {
+        corelens_query::ask_all(&run, &q)
+    } else {
+        corelens_query::ask(&run, &q)
+    }
+    .map(|a| cleaned(a, secrets))
 }
 
 /// A question asked from the window, of one of the open project's runs
@@ -201,6 +222,8 @@ struct AskArgs {
     args: Option<Value>,
     #[serde(default)]
     run: Option<String>,
+    #[serde(default)]
+    part: Option<usize>,
 }
 
 /// The `ask_network` tool: `list`, or one of the questions over the open
@@ -228,7 +251,7 @@ pub(crate) fn ask_tool(
     let catalogs = crate::asbuilt::catalogs(app)?;
     let secrets = crate::mcp::vault_secrets(state);
     let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let answer = answer(
+    let answer = answer_with(
         &conn,
         project,
         a.run.as_deref(),
@@ -236,26 +259,62 @@ pub(crate) fn ask_tool(
         &a.args.unwrap_or(Value::Null),
         &catalogs,
         &secrets,
+        true,
     )?;
-    fitted(answer, ANSWER_CHARS)
+    paged(answer, ANSWER_CHARS, a.part.unwrap_or(1))
 }
 
-/// The most an assistant's answer holds, under the tool result's own cap
-/// so the answer stays whole JSON.
-const ANSWER_CHARS: usize = corelens_mcp::tools::MAX_RESULT_CHARS * 5 / 6;
+/// The most one part of an assistant's answer holds: whole JSON, under
+/// what the application's own chat hands its model at a time and under
+/// the tool result's cap.
+const ANSWER_CHARS: usize = crate::mcp::tools::PART_CHARS;
 
-/// `a` as JSON of at most `budget` characters: the first facts kept, the
-/// rest counted, and how to narrow it said.
-fn fitted(mut a: Answer, budget: usize) -> Result<String, String> {
-    let mut text = serde_json::to_string(&a).map_err(|e| e.to_string())?;
-    while text.len() > budget && !a.facts.is_empty() {
-        let keep = (a.facts.len() * budget / text.len()).min(a.facts.len() - 1);
-        a.facts.truncate(keep);
-        a.shown = a.facts.len();
-        a.more = Some(format!("{} more facts not shown: narrow the question (a device, a state, a VLAN or a longer prefix).", a.total - a.shown));
-        text = serde_json::to_string(&a).map_err(|e| e.to_string())?;
+/// Part `part` (from 1) of `a` as JSON of about `budget` characters. Every
+/// fact is in exactly one part, in order; an answer that is one part says
+/// nothing of parts. What the run does not cover and the notes are given
+/// with the first part.
+fn paged(mut a: Answer, budget: usize, part: usize) -> Result<String, String> {
+    let facts = std::mem::take(&mut a.facts);
+    let text = |a: &Answer| serde_json::to_string(a).map_err(|e| e.to_string());
+    // What a part weighs before its facts, with room for the line that
+    // says which part it is.
+    let base = text(&a)?.len() + 160;
+    let room = budget.saturating_sub(base).max(budget / 4);
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let (mut from, mut held) = (0usize, 0usize);
+    for (i, f) in facts.iter().enumerate() {
+        let len = serde_json::to_string(f).map_err(|e| e.to_string())?.len() + 1;
+        if held + len > room && i > from {
+            runs.push((from, i));
+            from = i;
+            held = 0;
+        }
+        held += len;
     }
-    Ok(text)
+    if from < facts.len() || runs.is_empty() {
+        runs.push((from, facts.len()));
+    }
+    let n = runs.len();
+    let part = part.max(1);
+    let Some(&(from, to)) = runs.get(part - 1) else {
+        return Err(format!(
+            "ask_network: this answer has {n} part(s); part {part} is past the end."
+        ));
+    };
+    a.facts = facts[from..to].to_vec();
+    a.shown = a.facts.len();
+    if n > 1 {
+        a.more = Some(if part < n {
+            format!("part {part} of {n}: pass part: {} for the next, or narrow the question (a device, a state, a VLAN or a longer prefix).", part + 1)
+        } else {
+            format!("part {n} of {n}: the end.")
+        });
+        if part > 1 {
+            a.coverage.clear();
+            a.notes = vec!["What the run does not cover and the notes are in part 1.".to_string()];
+        }
+    }
+    text(&a)
 }
 
 #[cfg(test)]
@@ -449,6 +508,72 @@ mod tests {
             "{a}"
         );
         assert!(facts.iter().all(|f| f["device"] == "DIST-1"), "{a}");
+    }
+
+    /// A long answer is read to its end in parts: every fact in exactly
+    /// one part, each part whole JSON that says which it is.
+    #[test]
+    fn a_long_answer_is_read_in_parts_with_every_fact_once() {
+        let (state, _run) = with_run();
+        let ask = |part: Option<usize>| {
+            let mut args = json!({ "query": "interfaces" });
+            if let Some(p) = part {
+                args["part"] = json!(p);
+            }
+            call(&state, chat(), args)
+        };
+        let first = json_of(&ask(None));
+        let total = first["total"].as_u64().unwrap() as usize;
+        let n: usize = first["more"]
+            .as_str()
+            .and_then(|m| m.strip_prefix("part 1 of "))
+            .and_then(|m| m.split(':').next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("the first part says how many there are: {}", first["more"]));
+        assert!(n > 1, "the campus has more interfaces than one part holds");
+        assert!(first["more"]
+            .as_str()
+            .unwrap()
+            .contains("pass part: 2 for the next"));
+        let mut seen: Vec<String> = Vec::new();
+        for part in 1..=n {
+            let out = ask(Some(part));
+            assert!(
+                out.text.len() <= crate::mcp::tools::PART_CHARS * 2,
+                "part {part} is {} long",
+                out.text.len()
+            );
+            let a = json_of(&out);
+            assert_eq!(a["total"].as_u64().unwrap() as usize, total);
+            let facts = a["facts"].as_array().unwrap();
+            assert_eq!(a["shown"].as_u64().unwrap() as usize, facts.len());
+            assert!(!facts.is_empty(), "part {part} holds facts");
+            let more = a["more"].as_str().unwrap();
+            if part < n {
+                assert!(
+                    more.starts_with(&format!("part {part} of {n}: pass part: {}", part + 1)),
+                    "{more}"
+                );
+            } else {
+                assert_eq!(more, format!("part {n} of {n}: the end."));
+            }
+            seen.extend(facts.iter().map(Value::to_string));
+        }
+        assert_eq!(seen.len(), total, "every fact is in a part");
+        let mut once = seen.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), total, "and in one part only");
+        let past = ask(Some(n + 1));
+        assert!(
+            past.is_error && past.text.contains("past the end"),
+            "{}",
+            past.text
+        );
+        // An answer that fits is one part and says nothing of parts.
+        let small = json_of(&call(&state, chat(), json!({ "query": "devices" })));
+        assert!(small["more"].is_null(), "{}", small["more"]);
+        assert_eq!(small["shown"], small["total"]);
     }
 
     /// A keyword secret no vault holds and a vault secret, planted in what
