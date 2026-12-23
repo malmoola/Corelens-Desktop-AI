@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../i18n';
-import { applyEvent, canCarryOn, costNote, diagnosisIdOf, isChatShortcut, itemsFromHistory, tokens, withoutUnsent, withoutWaiting, type ChatItem, type Table } from '../lib/aiChat';
+import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, tokens, withoutUnsent, withoutWaiting, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { clampButton, clampSize, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
@@ -847,11 +847,16 @@ function Answer({ text, projectId, onExport }: { text: string; projectId: string
   );
 }
 
-/** The marks the check left on an answer once its turn ended. */
+/**
+ * The marks the check left on an answer once its turn ended: one line
+ * under the answer saying how many of each, which opens to the statements
+ * themselves. Closed until it is opened, so the check never takes more
+ * room than the answer it is about.
+ */
 function Grounding({ item }: { item: Extract<ChatItem, { kind: 'grounding' }> }) {
   return (
-    <div className="cv-ai-grounding" data-kind="grounding">
-      <strong>{t('aiChat.groundingTitle')}</strong>
+    <details className="cv-ai-grounding" data-kind="grounding">
+      <summary data-field="grounding-line">{groundingLine(item)}</summary>
       <p className="cv-help">{t('aiChat.groundingHint')}</p>
       {item.invented.length > 0 && (
         <div data-mark="invented">
@@ -887,7 +892,7 @@ function Grounding({ item }: { item: Extract<ChatItem, { kind: 'grounding' }> })
           </ul>
         </div>
       )}
-    </div>
+    </details>
   );
 }
 

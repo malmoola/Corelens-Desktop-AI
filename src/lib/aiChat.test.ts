@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, type ChatItem } from './aiChat';
+import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, groundingLine, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, type ChatItem } from './aiChat';
 import type { AiChatRow } from './ipc';
 import { readText } from './sourceText.fixture';
 
@@ -176,6 +176,28 @@ describe('the chat panel', () => {
     expect(deviceContext({ label: 'SW1', addresses: [{ address: '192.0.2.9' }, { address: '192.0.2.10', isPrimary: true }] })).toBe('device SW1 (192.0.2.10)');
     expect(deviceContext({ hostname: 'rtr1.example.test' })).toBe('device rtr1.example.test');
     expect(linkContext('SW1', 'Gi1/0/1', 'RTR1', '')).toBe('link SW1 Gi1/0/1 to RTR1');
+  });
+});
+
+describe('the evidence check under an answer', () => {
+  const miss = (n: number) => Array.from({ length: n }, (_, i) => ({ sentence: `s${i}`, handles: ['ev:col-1/dev-a/3/arp/0123456789ab'], missing: ['Gi1/0/9'] }));
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `x${i}`);
+
+  it('is one line however many marks it has, naming only the kinds it found', () => {
+    const all = groundingLine({ invented: many(10), uncited: many(35), mismatched: miss(9) });
+    expect(all).toBe('Evidence check: 10 citations no tool returned, 35 statements naming something not in this conversation\u2019s results, 9 statements their cited rows do not hold. Open for the details.');
+    expect(all).not.toContain('\n');
+    expect(groundingLine({ invented: [], uncited: many(1), mismatched: [] })).toBe('Evidence check: 1 statement naming something not in this conversation\u2019s results. Open for the details.');
+    expect(groundingLine({ invented: many(1), uncited: [], mismatched: miss(1) })).toBe('Evidence check: 1 citation no tool returned, 1 statement its cited row does not hold. Open for the details.');
+  });
+
+  it('is drawn closed, as one summary line that opens to the marks', () => {
+    const panel = readText('src/components/AiChat.tsx');
+    const at = panel.indexOf('function Grounding(');
+    const body = panel.slice(at, panel.indexOf('\nfunction ', at + 1));
+    expect(body).toMatch(/<details className="cv-ai-grounding" data-kind="grounding">\s*<summary data-field="grounding-line">\{groundingLine\(item\)\}<\/summary>/);
+    // Never open by itself: the answer is what the engineer reads first.
+    expect(body).not.toMatch(/<details[^>]*\bopen\b/);
   });
 });
 

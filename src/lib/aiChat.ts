@@ -5,6 +5,7 @@
  * its target and command, the rows a template parsed, and the proposals it
  * made.
  */
+import { t } from '../i18n';
 import type { Suggestion } from './copilot';
 import type { AiChatEvent, AiChatNote, AiChatRow, AiMismatch } from './ipc';
 
@@ -247,4 +248,18 @@ export function deviceContext(data: { label?: string; hostname?: string; address
 export function linkContext(a: string, aPort: string | undefined, b: string, bPort: string | undefined): string {
   const end = (n: string, p?: string) => (p && p.trim() ? `${n} ${p.trim()}` : n);
   return `link ${end(a, aPort)} to ${end(b, bPort)}`;
+}
+
+/**
+ * The evidence check of an answer in one line: how many of each mark it
+ * left, the kinds with none left out. The statements themselves are behind
+ * it, shown when the line is opened.
+ */
+export function groundingLine(g: { invented: string[]; uncited: string[]; mismatched: AiMismatch[] }): string {
+  const marks = [
+    g.invented.length > 0 ? t('aiChat.groundingInvented', { count: g.invented.length }) : '',
+    g.uncited.length > 0 ? t('aiChat.groundingUncited', { count: g.uncited.length }) : '',
+    g.mismatched.length > 0 ? t('aiChat.groundingMismatched', { count: g.mismatched.length }) : '',
+  ].filter((m) => m !== '');
+  return t('aiChat.groundingLine', { marks: marks.join(', ') });
 }

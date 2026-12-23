@@ -365,8 +365,17 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 10, outputTokens: 5 }, session: { inputTokens: 1210, outputTokens: 85 } });
   await settle(page);
   const marks = chat.locator('[data-kind="grounding"]');
-  check("when the turn ends its three marks are shown, one of each",
-    (await marks.count()) === 1 && /1 handle no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
+  const line = marks.locator('[data-field="grounding-line"]');
+  check("when the turn ends the check is one line under the answer, closed",
+    (await marks.count()) === 1 && (await marks.evaluate((d) => d.open)) === false && /^Evidence check: 1 citation no tool returned, 1 statement naming something not in this conversation’s results, 1 statement its cited row does not hold\. Open for the details\.$/.test((await line.innerText()).trim()) && !(await marks.locator('[data-mark="invented"]').isVisible()),
+    (await marks.count()) ? await line.innerText() : "no marks");
+  const answerBox = await chat.locator('[data-kind="assistant"]').last().boundingBox();
+  const lineBox = await marks.boundingBox();
+  check("closed, the check is shorter than the answer it is about", !!answerBox && !!lineBox && lineBox.height < answerBox.height, `${lineBox?.height} against ${answerBox?.height}`);
+  await line.click();
+  await settle(page);
+  check("when the line is opened its three marks are shown, one of each",
+    (await marks.evaluate((d) => d.open)) === true && (await marks.locator('[data-mark="invented"]').isVisible()) && /1 citation no tool returned[\s\S]*ffffffffffff/.test(await marks.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await marks.locator('[data-mark="uncited"]').innerText()) && /not in the cited row: Gi1\/0\/9/.test(await marks.locator('[data-mark="mismatched"]').innerText()) && /cannot prove/.test(await marks.innerText()),
     (await marks.count()) ? await marks.innerText() : "no marks");
 }
 
@@ -382,6 +391,8 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await page.keyboard.press("Control+Shift+A");
   await settle(page);
   const kept = chat.locator('[data-kind="grounding"]');
+  if ((await kept.count()) === 1) await kept.locator('[data-field="grounding-line"]').click();
+  await settle(page);
   check("a conversation opened again shows the marks kept with its answer",
     (await kept.count()) === 1 && /ffffffffffff/.test(await kept.locator('[data-mark="invented"]').innerText()) && /192\.0\.2\.1\./.test(await kept.locator('[data-mark="uncited"]').innerText()),
     (await kept.count()) ? await kept.innerText() : "no marks");
