@@ -91,6 +91,7 @@ await page.addInitScript(({ p, devices }) => {
       if (cmd === "discovery_decide") { window.__waiting = []; return Promise.resolve(null); }
       if (cmd === "start_collection") return Promise.resolve("col-ai-7");
       if (cmd === "start_sweep") return Promise.resolve(1);
+      if (cmd === "collection_topology") return Promise.resolve({ devices: [], notVisited: [], leftOut: null });
       return Promise.resolve([]);
     },
   };
@@ -204,6 +205,20 @@ check("and hands the run back to the AI", decided && decided.args.id === "disc-1
 await page.evaluate(() => window.__emit("corelens://discovery-proposals", []));
 await settle(page);
 check("the dialog closes once nothing waits", (await dialog.count()) === 0);
+// The run the engineer approved is followed to its end although no Discover
+// panel has been on the screen: its devices are listed, and when it ends it
+// is not left looking under way.
+await page.evaluate(() => {
+  const say = (e) => window.__emit("corelens://collection", { runId: "col-ai-7", ...e });
+  say({ kind: "started", targets: 1 });
+  say({ kind: "device", deviceId: "dev-a", host: "192.0.2.11", phase: "connecting" });
+  say({ kind: "deviceDone", deviceId: "dev-a", host: "192.0.2.11", os: null, failure: null, commands: 1 });
+  say({ kind: "finished", devices: 1, failed: 0, cancelled: false });
+});
+await page.waitForFunction(() => window.__cvStore.getState().discoverRun === null);
+const followed = await page.evaluate(() => { const s = window.__cvStore.getState(); return { topology: window.__calls.filter((c) => c.cmd === "collection_topology").length, list: s.discoverDevices && { run: s.discoverDevices.runId, ended: s.discoverDevices.ended, states: [...s.discoverDevices.rows.values()].map((r) => r.state) } }; });
+check("an approved run is followed to its end with no Discover panel shown: its devices listed, its result read",
+  followed.topology === 1 && followed.list?.run === "col-ai-7" && followed.list.ended === true && JSON.stringify(followed.list.states) === JSON.stringify(["collected"]), JSON.stringify(followed));
 
 // ------------------------------------------------ a sweep, declined
 await page.evaluate((p) => { window.__waiting = [p]; window.__emit("corelens://discovery-proposals", [p]); }, proposal("disc-2", "sweep", { targets: ["192.0.2.0/24"], credentialId: null, credentialLabel: null, maxHops: 0, within: [] }));
