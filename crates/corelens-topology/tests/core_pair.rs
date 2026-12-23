@@ -65,10 +65,14 @@ fn nexus(id: &str, host: &str, replies: &[(&str, String)]) -> DeviceIn {
 /// A fixed Nexus's replies: its own chassis, line card and power supplies,
 /// and fabric extender 101 with the serials given, which is cabled to both
 /// switches of the pair and so is in the inventory of both.
-fn nexus_replies(name: &str, chassis: &str, psu: &str, mgmt: &str, svi: &str) -> Vec<(&'static str, String)> {
-    let item = |item: &str, desc: &str, pid: &str, serial: &str| {
-        serde_json::json!({ "name": format!("\"{item}\""), "desc": format!("\"{desc}\""), "productid": pid, "vendorid": "V01", "serialnum": serial })
-    };
+fn nexus_replies(
+    name: &str,
+    chassis: &str,
+    psu: &str,
+    mgmt: &str,
+    svi: &str,
+) -> Vec<(&'static str, String)> {
+    let item = |item: &str, desc: &str, pid: &str, serial: &str| serde_json::json!({ "name": format!("\"{item}\""), "desc": format!("\"{desc}\""), "productid": pid, "vendorid": "V01", "serialnum": serial });
     let inventory = serde_json::json!({ "TABLE_inv": { "ROW_inv": [
         item("Chassis", "Nexus9000 C93180YC-FX Chassis", "N9K-C93180YC-FX", chassis),
         item("Slot 1", "48x10/25G/32G + 6x40/100G Ethernet/FC Module", "N9K-C93180YC-FX", chassis),
@@ -88,7 +92,10 @@ fn nexus_replies(name: &str, chassis: &str, psu: &str, mgmt: &str, svi: &str) ->
     ] } });
     vec![
         ("show version", version.to_string()),
-        ("show hostname", serde_json::json!({ "hostname": name }).to_string()),
+        (
+            "show hostname",
+            serde_json::json!({ "hostname": name }).to_string(),
+        ),
         ("show inventory", inventory.to_string()),
         ("show ip interface brief vrf all", addresses.to_string()),
     ]
@@ -266,7 +273,10 @@ fn a_cable_whose_two_ends_give_one_serial_does_not_make_two_switches_one() {
                     "device",
                     vec![
                         row("show_version", &[("hostname", id), ("serial", chassis)]),
-                        row("show_inventory", &[("model", "C9500-48Y4C"), ("serial", chassis)]),
+                        row(
+                            "show_inventory",
+                            &[("model", "C9500-48Y4C"), ("serial", chassis)],
+                        ),
                         row(
                             "show_inventory",
                             &[("model", "SFP-H25G-CU1M"), ("serial", "FAKEDAC0001")],
@@ -299,9 +309,18 @@ fn a_device_s_serial_is_its_chassis_not_the_first_part_in_its_inventory() {
         vec![(
             "device",
             vec![
-                row("show_version", &[("hostname", "edge-1"), ("serial", "FAKEZZCHAS1")]),
-                row("show_inventory", &[("model", "C9300-48P"), ("serial", "FAKEZZCHAS1")]),
-                row("show_inventory", &[("model", "PWR-C1-715WAC"), ("serial", "FAKEAAPSU01")]),
+                row(
+                    "show_version",
+                    &[("hostname", "edge-1"), ("serial", "FAKEZZCHAS1")],
+                ),
+                row(
+                    "show_inventory",
+                    &[("model", "C9300-48P"), ("serial", "FAKEZZCHAS1")],
+                ),
+                row(
+                    "show_inventory",
+                    &[("model", "PWR-C1-715WAC"), ("serial", "FAKEAAPSU01")],
+                ),
             ],
         )],
     )]);
@@ -445,19 +464,34 @@ fn one_switch_reached_on_two_addresses_is_still_one_device() {
                 (
                     "device",
                     vec![
-                        row("show_version", &[("hostname", "core-1"), ("serial", "FAKECORE001")]),
-                        row("show_inventory", &[("model", "C9500-48Y4C"), ("serial", "FAKECORE001")]),
-                        row("show_inventory", &[("model", "C9K-PWR-650WAC-R"), ("serial", "FAKEPSU0001")]),
+                        row(
+                            "show_version",
+                            &[("hostname", "core-1"), ("serial", "FAKECORE001")],
+                        ),
+                        row(
+                            "show_inventory",
+                            &[("model", "C9500-48Y4C"), ("serial", "FAKECORE001")],
+                        ),
+                        row(
+                            "show_inventory",
+                            &[("model", "C9K-PWR-650WAC-R"), ("serial", "FAKEPSU0001")],
+                        ),
                     ],
                 ),
                 (
                     "ip_address",
-                    vec![address("Vlan99", CORE_A), address("Loopback0", "10.255.0.1")],
+                    vec![
+                        address("Vlan99", CORE_A),
+                        address("Loopback0", "10.255.0.1"),
+                    ],
                 ),
             ],
         )
     };
-    let g = build(&[reached("by-vlan", CORE_A), reached("by-loopback", "10.255.0.1")]);
+    let g = build(&[
+        reached("by-vlan", CORE_A),
+        reached("by-loopback", "10.255.0.1"),
+    ]);
     assert_eq!(collected(&g).len(), 1, "{:?}", g.nodes);
     let mut ids = g.nodes[0].device_ids.clone();
     ids.sort();
