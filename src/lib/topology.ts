@@ -181,7 +181,7 @@ function hasLess(now: DeviceInventory | undefined, earlier: DeviceInventory): bo
  * out by DHCP, a name is whatever somebody typed.
  */
 export function findDrawnNode(
-  existing: TopoNode[],
+  existing: readonly TopoNode[],
   by: { mac?: string | null; address?: string | null; name?: string | null },
 ): string | undefined {
   const wanted: string[] = [];

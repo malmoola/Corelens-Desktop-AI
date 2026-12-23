@@ -32,6 +32,16 @@ const ALWAYS_ON_SCREEN = [
   './StatusPanel.tsx',
 ];
 
+/** The tabs of the dock that are open beside the canvas while the page is
+ *  worked on, and the login chooser two of them hold. */
+const OPEN_BESIDE_THE_CANVAS = [
+  './CrawlPanel.tsx',
+  './CredentialPicker.tsx',
+  './DiscoverPanel.tsx',
+  './BackupPanel.tsx',
+  './PathCheckPanel.tsx',
+];
+
 /** A subscription to something every page write, or every batch of results, replaces. */
 const WHOLE = /useStore\(\s*\(s\)\s*=>\s*(?:s\.doc|s\.doc\.pages|activePage\(s\.doc\)(?:\.(?:nodes|edges))?|s\.runtime)\s*\)/g;
 
@@ -42,6 +52,18 @@ describe('the frame round the canvas', () => {
       expect(found).toEqual([]);
     });
   }
+
+  for (const file of OPEN_BESIDE_THE_CANVAS) {
+    it(`${file}, a tab left open, follows no whole document, page or list`, () => {
+      const found = readText(new URL(file, import.meta.url)).match(WHOLE) ?? [];
+      expect(found).toEqual([]);
+    });
+  }
+
+  it('leaves the drawer\'s host alone on a selection while no drawer follows it', () => {
+    const drawer = readText(new URL('./Drawer.tsx', import.meta.url));
+    expect(drawer).not.toMatch(/useStore\(\s*\(s\)\s*=>\s*s\.selectedNodeId\s*\)/);
+  });
 
   it('is told apart from a narrow subscription by the rule above', () => {
     const narrow = [

@@ -10,8 +10,8 @@ import { ipc } from '../lib/ipc';
 import { pathCheckCsv } from '../lib/resultsCsv';
 import { newProbe } from '../lib/probes';
 import { drawnPath, judgePath } from '../lib/pathCheck';
-import { activePage } from '../lib/pages';
 import { targetOf } from '../lib/probeTemplates';
+import { pageEdgesAsDrawn, pageNodesAsDrawn } from '../state/chromeSelectors';
 import { useRuntimeSlowly, useStore } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
 import { SavedCredentialSelect } from './CredentialPicker';
@@ -20,18 +20,22 @@ import { t } from '../i18n';
 const THIS_MACHINE = '';
 
 export function PathCheckPanel() {
-  const page = useStore((s) => activePage(s.doc));
+  // What the open page's devices and links are and say, not where each
+  // stands or whether it is selected: a click or a drop on the canvas
+  // leaves these lists as they were.
+  const nodes = useStore(pageNodesAsDrawn);
+  const edges = useStore(pageEdgesAsDrawn);
   const meta = useStore((s) => s.meta);
   const nodeStatus = useStore((s) => s.nodeStatus);
   const linkStatus = useStore((s) => s.linkStatus);
   useRuntimeSlowly();
   const devices = useMemo(
     () =>
-      page.nodes
+      nodes
         .filter((n) => n.type === 'device' && targetOf(n.data as DeviceNodeData))
         .map((n) => ({ id: n.id, label: (n.data as DeviceNodeData).label, address: targetOf(n.data as DeviceNodeData) }))
         .sort((a, b) => a.label.localeCompare(b.label)),
-    [page.nodes],
+    [nodes],
   );
   const [from, setFrom] = useState(THIS_MACHINE);
   // The destination, protocol and port are the shared question's.
@@ -54,9 +58,9 @@ export function PathCheckPanel() {
 
   const source = devices.find((d) => d.id === from);
   const target = devices.find((d) => d.id === to);
-  const path = source && target ? drawnPath(page.nodes, page.edges, source.id, target.id) : null;
+  const path = source && target ? drawnPath(nodes, edges, source.id, target.id) : null;
   const verdict = path ? judgePath(path, nodeStatus, linkStatus) : null;
-  const labelOf = (id: string) => (page.nodes.find((n) => n.id === id)?.data as DeviceNodeData | undefined)?.label ?? id;
+  const labelOf = (id: string) => (nodes.find((n) => n.id === id)?.data as DeviceNodeData | undefined)?.label ?? id;
   const [saved, setSaved] = useState<string | null>(null);
 
   /** The check, its verdict and the drawn path, through the save dialog. */
