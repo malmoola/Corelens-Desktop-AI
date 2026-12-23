@@ -22,6 +22,8 @@
 //   bench-site has it), objects (the monitored objects' table), folded.
 //   INSPECTOR=0: the inspector closed.
 // - REPEAT (10): clicks and keys measured; DROPS (5); SECONDS (5) of checks.
+// - PROFILE=select|drop|type|checks PROFILE_OUT=file.cpuprofile: a CPU
+//   profile of that action, for profile-site.mjs.
 // - Names of components want an unminified build (`--minify false`).
 // - RUNS (1), OUT=file.json.
 import { writeFileSync } from "node:fs";
@@ -126,7 +128,13 @@ async function panels(page) {
 }
 
 /** What the page did between `start` and the value returned by it. */
-async function counter(page, cdp) {
+async function counter(page, cdp, name = "") {
+  const profiling = env.PROFILE === name && env.PROFILE_OUT;
+  if (profiling) {
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 100 });
+    await cdp.send("Profiler.start");
+  }
   const metrics = async () => Object.fromEntries((await cdp.send("Performance.getMetrics")).metrics.map((m) => [m.name, m.value]));
   await page.evaluate(() => {
     window.__writes = 0;
@@ -137,6 +145,7 @@ async function counter(page, cdp) {
   const m0 = await metrics();
   return async (per) => {
     const m1 = await metrics();
+    if (profiling) writeFileSync(env.PROFILE_OUT, JSON.stringify((await cdp.send("Profiler.stop")).profile));
     const got = await page.evaluate(() => {
       window.__unsub?.();
       window.__unsub = null;
@@ -197,7 +206,7 @@ async function benchOnce(browser, engine, runNo) {
       await page.mouse.click(a.x, a.y);
       await settle();
       await saved();
-      const stop = await counter(page, cdp);
+      const stop = await counter(page, cdp, "select");
       for (let i = 0; i < cfg.repeat; i++) {
         const at = i % 2 === 0 ? b : a;
         await page.mouse.click(at.x, at.y);
@@ -218,7 +227,7 @@ async function benchOnce(browser, engine, runNo) {
         await page.mouse.down();
         for (let k = 1; k <= 6; k++) { await page.mouse.move(at.x + (dx * k) / 6, at.y + (10 * k) / 6); await frames(page, 1); }
         await sleep(200);
-        const stop = await counter(page, cdp);
+        const stop = await counter(page, cdp, i === 0 ? "drop" : "");
         await page.mouse.up();
         // The drop, and what follows it by itself within the second: the
         // registers settling, the sheet growing.
@@ -247,7 +256,7 @@ async function benchOnce(browser, engine, runNo) {
       await page.keyboard.press("End");
       await settle();
       await saved();
-      const stop = await counter(page, cdp);
+      const stop = await counter(page, cdp, "type");
       for (let i = 0; i < cfg.repeat; i++) {
         await page.keyboard.type(String(i % 10));
         await frames(page, 2);
@@ -265,7 +274,7 @@ async function benchOnce(browser, engine, runNo) {
       const perSecond = Math.max(10, Math.round(p.document.probes.length / 5));
       await startSamples(page, perSecond);
       await sleep(6500);
-      const stop = await counter(page, cdp);
+      const stop = await counter(page, cdp, "checks");
       await sleep(cfg.seconds * 1000);
       out.checks = { ...(await stop(cfg.seconds)), resultsPerSecond: perSecond };
       await stopSamples(page);
@@ -284,7 +293,7 @@ async function benchOnce(browser, engine, runNo) {
         }, a.id);
       }
       await frames(page, 2);
-      const stop = await counter(page, cdp);
+      const stop = await counter(page, cdp, "save");
       await page.evaluate(() => window.__cvStore.getState().saveProject({ auto: true }));
       await frames(page, 2);
       await sleep(300);
