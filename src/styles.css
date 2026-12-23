@@ -951,6 +951,9 @@ select.cv-input option { background: var(--bg-raised); color: var(--text); }
 .cv-minimap.is-quiet { opacity: 0.4; }
 .cv-minimap.is-quiet:hover { opacity: 1; }
 .cv-minimap svg { border-radius: var(--radius); }
+/* A large page's overview, drawn on one canvas (CanvasMiniMap). */
+.cv-minimap-canvas { display: block; width: 100%; height: 100%; border-radius: var(--radius); cursor: grab; touch-action: none; }
+.cv-minimap-canvas:active { cursor: grabbing; }
 
 /* Near the minimum window size (1100x700) the canvas viewport is only about
    590x380, and React Flow's default 200x150 minimap covers a third of it.
@@ -4528,8 +4531,13 @@ td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--war
    breadcrumb at the top-left of the pane. Chrome, not canvas: they are
    controls over the drawing, not part of it. */
 .cv-cluster-chips { position: absolute; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; }
+/* The chips' own layer, moved by the pan; each chip stands at the zoom
+   times its place on the page (ClusterChips writes both to the layer). */
+.cv-cluster-layer { position: absolute; left: 0; top: 0; width: 0; height: 0; --cv-chip-zoom: 1; }
 .cv-cluster-chip {
   position: absolute; transform: translate(-50%, 0); pointer-events: auto;
+  --cv-chip-x: 0px; --cv-chip-y: 0px;
+  left: calc(var(--cv-chip-zoom) * var(--cv-chip-x)); top: calc(var(--cv-chip-zoom) * var(--cv-chip-y) + 6px);
   height: 22px; display: inline-flex; align-items: center; gap: 0.38461538rem;
   padding: 0 0.61538462rem 0 0.46153846rem; border-radius: 999px;
   font-size: var(--text-xs); font-weight: 600; line-height: 1; white-space: nowrap;
@@ -4598,6 +4606,16 @@ td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--war
 }
 .cv-link-dots.is-live { will-change: transform; }
 @media print { .cv-link-dots { display: none; } }
+
+/* --- a large page from far out, drawn on one canvas over the pane
+   (lib/farView.ts). A picture like the dots above: it takes no pointer
+   events, and the pane under it pans, zooms and draws the selection box as
+   it always did. Under the dots, the chips and the panels. --- */
+.cv-far-view {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; z-index: 4;
+}
+@media print { .cv-far-view { display: none; } }
 
 /* Text read from a device, set apart so it cannot pass for the application's own. */
 .cv-quoted { display: inline-block; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); }

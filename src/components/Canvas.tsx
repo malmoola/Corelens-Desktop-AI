@@ -22,7 +22,10 @@ import { GuidePanel } from './GuidePanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { hidingUnmatched, litNodes } from '../lib/canvasFilter';
 import { branchFolder, collapseLabel, hiddenByAll, worthCollapsing } from '../lib/collapseBranch';
-import { AUTO_FOLD_ZOOM, holdersBelow, keepChips, lowestHolders } from '../lib/clusters';
+import { AUTO_FOLD_ZOOM, fanHolders, keepChips } from '../lib/clusters';
+import { FAR_VIEW_MIN, boundsOf, deviceAt, devicesInBox, farAsked, farLines, fitFor } from '../lib/farView';
+import { useFarView } from '../state/farView';
+import { farHand } from './FarView';
 import { CLOSE_ZOOM } from '../lib/linkCounts';
 import { deviceContext, linkContext } from '../lib/aiChat';
 import { CanvasCrumbs, ClusterChips, type ChipSpec, type Crumb } from './ClusterChips';
@@ -35,7 +38,8 @@ import { effectivePage, pageForContent } from '../lib/pageRect';
 import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
-import { pageBounds, pageHealthKey } from '../state/chromeSelectors';
+import { pageHealthKey } from '../state/chromeSelectors';
+import { CanvasMiniMap, useWholePageInView } from './CanvasMiniMap';
 import { sameItems, sameMap, sameSet, useSteady } from '../lib/useSteady';
 import { activePage, withPage } from '../lib/pages';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
@@ -146,7 +150,7 @@ export function makeDeviceNode(type: DeviceType, x: number, y: number): TopoNode
  * Health is carried by shape as well as colour: a down device is outlined
  * dashed, a warning one outlined solid.
  */
-const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: boolean; ground: Ground }) {
+const HealthMiniMap = memo(function HealthMiniMap({ health, ground, nodes, large }: { health: boolean; ground: Ground; nodes: readonly TopoNode[]; large: boolean }) {
   // What a device's health is read from: the probe results, whether the
   // session is running, and the document (its probes, a device in
   // maintenance). They key the colouring below, so the minimap redraws its
@@ -178,18 +182,11 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   // Read from the flow's own store as one yes-or-no, so a pan re-renders the
   // overview only when the answer changes — it used to re-render on every
   // step of one, measuring every device and the pane again each time.
-  const bounds = useStore(pageBounds);
-  const quiet = useFlowStore((s) => {
-    if (!bounds) return true;
-    if (!s.width || !s.height) return false;
-    const [x, y, zoom] = s.transform;
-    return (
-      bounds.x * zoom + x >= -8 &&
-      bounds.y * zoom + y >= -8 &&
-      (bounds.x + bounds.width) * zoom + x <= s.width + 8 &&
-      (bounds.y + bounds.height) * zoom + y <= s.height + 8
-    );
-  });
+  const quiet = useWholePageInView();
+  // A large page's overview is one canvas: an element per device was a
+  // fifth of every frame at five thousand, and React Flow's own overview
+  // draws nothing of a page drawn from far out.
+  if (large) return <CanvasMiniMap nodes={nodes} health={health} ground={ground} quiet={quiet} />;
   return (
     <MiniMap<TopoNode>
       pannable
@@ -215,6 +212,9 @@ const ZoomBands = memo(function ZoomBands({
   panning,
   foldFans,
   structure,
+  large,
+  shown,
+  farOff,
   printing,
   presenting,
 }: {
@@ -227,6 +227,12 @@ const ZoomBands = memo(function ZoomBands({
   foldFans: boolean;
   /** The page's shape: its devices and what links them. */
   structure: string;
+  /** Whether the page is a large one, the objects of it that are drawn,
+   *  and whether it may be drawn far at all: what the far view is asked of
+   *  (see CanvasFlow, which asks the same). */
+  large: boolean;
+  shown: readonly TopoNode[];
+  farOff: boolean;
   printing: boolean;
   presenting: boolean;
 }) {
@@ -254,6 +260,17 @@ const ZoomBands = memo(function ZoomBands({
   // drawings themselves.
   const art = useFlowStore((s) => (printing ? ART_VECTOR : artScaleStep(s.transform[2], window.devicePixelRatio || 1)));
 
+  // Whether the page asks to be drawn far (lib/farView.ts). The canvas
+  // draws it far the moment it asks; here it is let go of again, with
+  // everything else the zoom decides, once the view has come to rest.
+  const farAllowed = large && !printing && !farOff;
+  const wantFar = useFlowStore(
+    (s) => farAllowed && farAsked(true, shown, { x: s.transform[0], y: s.transform[1], zoom: s.transform[2] }, s.width, s.height, useFarView.getState().held),
+  );
+  // The fans fold and open with the classes: where the zoom last came to
+  // rest, not where a turn of the wheel happens to be passing.
+  const [folding, setFolding] = useState(zoomedOut);
+
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
   // Close up is set on the labels' host as well, which is all it changes
@@ -263,69 +280,88 @@ const ZoomBands = memo(function ZoomBands({
   // on the flow, see CanvasFlow) the classes wait, and follow once it stops,
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
+  // The page let go of by the far view waits the same way, and for a glide
+  // the program makes as well (`data-gliding`): the elements take the page
+  // back where the view lands, not along the way. One wait for both, so
+  // that fans opening and elements coming back are one piece of work.
   const flowStore = useStoreApi();
-  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number; art: number } | null>(null);
+  const held = useFarView((s) => s.held);
+  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number; art: number; out: boolean } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean; star: number; portK: number; art: number }) => {
+    const write = (v: { far: boolean; close: boolean; star: number; portK: number; art: number; out: boolean }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
       labels?.classList.toggle('is-close', v.close);
       el.style.setProperty('--cv-star-k', String(v.star));
       setPortScale(v.portK);
       setArtScale(v.art);
+      setFolding(v.out);
       applied.current = v;
     };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
+    const gliding = () => flow?.hasAttribute('data-gliding') === true;
+    const now = { far, close, star, portK, art, out: zoomedOut };
     const was = applied.current;
-    if (!was || printing || !flow || !moving()) {
-      write({ far, close, star, portK, art });
-      return;
+    let bands = false;
+    if (!was || printing || !flow || !moving()) write(now);
+    else {
+      write(was);
+      bands = !(was.far === far && was.close === close && was.star === star && was.portK === portK && was.art === art && was.out === zoomedOut);
     }
-    write(was);
-    if (was.far === far && was.close === close && was.star === star && was.portK === portK && was.art === art) return;
+    // Asked for, the far view is held at once; no longer asked for, it is
+    // let go when the view is still.
+    let letGo = false;
+    const farView = useFarView.getState();
+    if (wantFar) farView.setHeld(true);
+    else if (farView.held) {
+      if (!flow || !(moving() || gliding())) farView.setHeld(false);
+      else letGo = true;
+    }
+    if ((!bands && !letGo) || !flow) return;
     // A wheel turned slowly, or a frame slow enough to part two of its
     // steps, ends one gesture and starts the next: the classes wait for the
     // view to stay still a moment after the end too.
     let timer: number | undefined;
     const watch = new MutationObserver(() => {
       window.clearTimeout(timer);
-      if (moving()) return;
+      if (moving() || (!bands && gliding())) return;
       timer = window.setTimeout(() => {
         if (moving()) return;
-        watch.disconnect();
-        write({ far, close, star, portK, art });
+        if (bands) {
+          bands = false;
+          write(now);
+        }
+        if (letGo && !gliding()) {
+          letGo = false;
+          useFarView.getState().setHeld(false);
+        }
+        if (!bands && !letGo) watch.disconnect();
       }, ZOOM_SETTLE_MS);
     });
-    watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
+    watch.observe(flow, { attributes: true, attributeFilter: ['data-moving', 'data-gliding'] });
     return () => {
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, star, portK, art, panning, printing, flowStore]);
+  }, [root, labels, far, close, star, portK, art, zoomedOut, wantFar, held, panning, printing, flowStore]);
+  useEffect(() => () => useFarView.getState().setHeld(false), []);
 
-  // The holders of one shape are worked out once, however often the zoom
-  // goes in and out over it. Which devices sit higher than which also
-  // follows their kinds, so a kind changed is a new shape.
-  const holders = useRef<{ key: string; ids: string[] } | null>(null);
   // Folds as the zoom crosses the line, not on every change after: a fan
   // opened from its chip, or everything opened from the menu, stays open
-  // until the view goes out and comes back.
+  // until the view goes out and comes back. The holders of one shape are
+  // worked out once, however often that happens (`fanHolders`).
   useEffect(() => {
     const s = useStore.getState();
-    if (!foldFans || !zoomedOut || printing || presenting) {
+    if (!foldFans || !folding || printing || presenting) {
       s.setAutoCollapsed([]);
       return;
     }
     const page = activePage(s.doc);
-    const key = `${structure}|${page.nodes.map((n) => `${n.type}:${(n.data as { deviceType?: string }).deviceType ?? ''}`).join('\u0000')}`;
-    if (holders.current?.key !== key) {
-      holders.current = { key, ids: lowestHolders(holdersBelow(page.nodes, page.edges)) };
-    }
-    s.setAutoCollapsed(holders.current.ids.filter((id) => !s.drill.includes(id)));
-  }, [foldFans, zoomedOut, structure, printing, presenting]);
+    s.setAutoCollapsed(fanHolders(page.nodes, page.edges).filter((id) => !s.drill.includes(id)));
+  }, [foldFans, folding, structure, printing, presenting]);
   return null;
 });
 
@@ -394,9 +430,57 @@ export function Canvas() {
       }
       caught = next;
     };
+    /** The same box over a page drawn from far out, where React Flow holds
+     *  no device to catch: what the box touches is marked on the far view
+     *  as it is drawn, and selected when it is let go, with the links that
+     *  end on it, as the box selects on a page of elements. */
+    let farCaught: Set<string> | null = null;
+    const farBox = (s: ReturnType<typeof rfStore.getState>, box: typeof s.userSelectionRect, before: typeof s.userSelectionRect): boolean => {
+      const far = useFarView.getState();
+      if (!far.far || !far.scene) {
+        if (farCaught) {
+          farCaught = null;
+          far.setCaught(null);
+        }
+        return false;
+      }
+      if (box && s.userSelectionActive && (box.width > 0 || box.height > 0)) {
+        const [tx, ty, zoom] = s.transform;
+        const ids = devicesInBox(far.scene, { x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom });
+        if (!farCaught || ids.length !== farCaught.size || ids.some((id) => !farCaught!.has(id))) {
+          farCaught = new Set(ids);
+          far.setCaught(farCaught);
+        }
+        return true;
+      }
+      if (box || !farCaught) return true;
+      const ids = farCaught;
+      farCaught = null;
+      far.setCaught(null);
+      const st = useStore.getState();
+      const page = activePage(st.doc);
+      const drawn = far.scene.at;
+      st.onNodesChange(page.nodes.filter((n) => Boolean(n.selected) !== ids.has(n.id)).map((n) => ({ type: 'select' as const, id: n.id, selected: ids.has(n.id) })));
+      // The links that end on what was caught, and those the box was
+      // drawn across.
+      const [tx, ty, zoom] = s.transform;
+      const area = before ? { x1: (before.x - tx) / zoom, y1: (before.y - ty) / zoom, x2: (before.x + before.width - tx) / zoom, y2: (before.y + before.height - ty) / zoom } : null;
+      const lines = area ? farLines(far.scene).filter((l) => l.bounds.maxX >= area.x1 && l.bounds.minX <= area.x2 && l.bounds.maxY >= area.y1 && l.bounds.minY <= area.y2) : [];
+      const across = new Set(area ? linksThrough(lines, (p) => p.x >= area.x1 && p.x <= area.x2 && p.y >= area.y1 && p.y <= area.y2, 4 / zoom) : []);
+      const on = (e: TopoEdge) => across.has(e.id) || (drawn.has(e.source) && drawn.has(e.target) && (ids.has(e.source) || ids.has(e.target)));
+      const links = activePage(useStore.getState().doc).edges.filter((e) => Boolean(e.selected) !== on(e));
+      if (links.length) st.onEdgesChange(links.map((e) => ({ type: 'select' as const, id: e.id, selected: on(e) })));
+      // Links alone: said, and the one of them opened, as on any page.
+      if (ids.size === 0 && across.size > 0) {
+        st.select(null, across.size === 1 ? [...across][0]! : null);
+        st.setStatusMessage(t('canvas.linksSelected', { links: t('plural.link', { count: across.size }) }));
+      }
+      return true;
+    };
     return rfStore.subscribe((s, before) => {
       const box = s.userSelectionRect;
       if (box === before.userSelectionRect) return;
+      if (farBox(s, box, before.userSelectionRect)) return;
       if (box && s.userSelectionActive && (box.width > 0 || box.height > 0)) {
         lines ??= linkLines();
         const [tx, ty, zoom] = s.transform;
@@ -474,6 +558,9 @@ export function Canvas() {
   /** The devices drawn now: the page's, less what a view, a fold or a
    *  filter has taken off it. Read by what selects (Ctrl+A, the lasso). */
   const drawnNow = useRef<ReadonlySet<string>>(new Set());
+  /** The page as looked at: every object of the views in sight, a folded
+   *  site as its box. What a fit of the whole page fits. */
+  const viewedNow = useRef<readonly TopoNode[]>([]);
   /** React Flow has a device, or a selection of them, in a drag. */
   const dragHeld = useRef(false);
   /** Where the left button went down on the canvas and is still held — so
@@ -593,6 +680,27 @@ export function Canvas() {
   const presenting = useStore((s) => s.presenting);
   // The page being drawn — this component renders exactly one.
   const pg = activePage(doc);
+  // A large page is fitted here, before anything of it is drawn: what the
+  // fitted view folds away or draws from far out is then never drawn as
+  // elements first, which was most of what opening one took. Any other
+  // page is fitted by React Flow as it draws, as it always was.
+  const [opening, setOpening] = useState(() => activePage(useStore.getState().doc).nodes.length >= FAR_VIEW_MIN);
+  const openAt = useCallback(
+    (width: number, height: number) => {
+      const st = useStore.getState();
+      const page = activePage(st.doc);
+      const b = boundsOf(viewedNow.current);
+      const fitted = b ? fitFor(b, width, height, 0.1, 2, rfStore.getState().minZoom) : null;
+      // The fans fold for the view the page opens at, as the zoom would
+      // fold them a moment after.
+      if (fitted && fitted.zoom < AUTO_FOLD_ZOOM && st.settings.foldFans && !st.printing && !st.presenting) {
+        st.setAutoCollapsed(fanHolders(page.nodes, page.edges).filter((id) => !st.drill.includes(id)));
+      }
+      if (fitted) void rf.setViewport(fitted);
+      setOpening(false);
+    },
+    [rf, rfStore],
+  );
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -1150,6 +1258,19 @@ export function Canvas() {
       // dropping a text box on the thing being renamed is a surprise.
       if (!target?.classList.contains('react-flow__pane')) return;
       const at = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      // From far out a double-click goes in: to the device under it, which
+      // it selects, or to the spot, close enough to read. Text written at
+      // that distance would be a speck nobody meant to leave.
+      const far = useFarView.getState();
+      if (far.far) {
+        // And not the pane's own doubling of the zoom as well, which would
+        // start a second move against this one.
+        event.stopPropagation();
+        const hit = far.scene ? deviceAt(far.scene, at.x, at.y, rf.getZoom()) : null;
+        if (hit) useStore.getState().selectOnly(hit.id, null);
+        void rf.setCenter(hit ? hit.x + hit.w / 2 : at.x, hit ? hit.y + hit.h / 2 : at.y, { zoom: 1, duration: 250 });
+        return;
+      }
       const node = makeDeviceNode('text', at.x - 60, at.y - 14);
       (node.data as DeviceNodeData).label = 'Text';
       node.width = 140;
@@ -1161,6 +1282,20 @@ export function Canvas() {
     return () => el.removeEventListener('dblclick', write, true);
   }, [rf]);
 
+  /** Fits the view to what the page draws, or to the objects named, from
+   *  where the document has them. React Flow's own fit reads the devices
+   *  it holds, and of a large page drawn from far out it holds none. */
+  const fitDrawn = useCallback(
+    (padding: number, opts: { maxZoom?: number; duration?: number; ids?: ReadonlySet<string> } = {}) => {
+      const page = activePage(useStore.getState().doc).nodes;
+      const b = boundsOf(opts.ids ? page.filter((n) => opts.ids!.has(n.id)) : viewedNow.current);
+      const { width, height, minZoom, maxZoom } = rfStore.getState();
+      if (!b || !width || !height) return;
+      void rf.setViewport(fitFor(b, width, height, padding, opts.maxZoom ?? maxZoom, minZoom), opts.duration ? { duration: opts.duration } : undefined);
+    },
+    [rf, rfStore],
+  );
+
   /** Fit the sheet, not just what is on it.
    *
    *  Fitting to the devices alone puts the page edge off-screen, so the one
@@ -1171,14 +1306,14 @@ export function Canvas() {
       // A fit keeps the old ceiling: the wheel's walls were opened, and
       // unbounded fitting turns two close devices into a monitor-filling
       // glyph.
-      rf.fitView({ padding: 0.2, maxZoom: 2 });
+      fitDrawn(0.2, { maxZoom: 2 });
       return;
     }
     // The same rect the page renderer draws — one function, not two copies.
     const sheet = effectivePage(pg.canvas.sheetRect, pg.nodes);
     rf.fitBounds({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, { padding: 0.08 });
     if (rf.getZoom() > 2) rf.zoomTo(2);
-  }, [pg.canvas.sheet, pg.canvas.sheetRect, pg.nodes, rf]);
+  }, [pg.canvas.sheet, pg.canvas.sheetRect, pg.nodes, rf, fitDrawn]);
 
   /** Fit what is selected, not the whole sheet. */
   const zoomToSelection = useCallback(() => {
@@ -1766,6 +1901,8 @@ export function Canvas() {
   // selected or moved, and nothing that reads the links need run for that.
   const viewedEdges = useSteady(viewed.edges, sameItems);
   const view = useMemo(() => (viewedEdges === viewed.edges ? viewed : { nodes: viewed.nodes, edges: viewedEdges }), [viewed, viewedEdges]);
+  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
+  viewedNow.current = view.nodes;
 
   // What the filter or focus leaves lit. Status is only
   // listened to when the filter asks about it.
@@ -1902,6 +2039,10 @@ export function Canvas() {
     s.setAutoCollapsed(s.autoCollapsed.filter((id) => !open.has(id)));
   }, [diagFolds]);
   const diagOnChip = diagFolds?.onChip ?? NO_CHIPS;
+  // A diagnosis is drawn over the elements, from where React Flow has
+  // them: while one is on the map the page is not drawn far.
+  // And not when the person has switched the overview off.
+  const farOff = diagnosis !== null || !settings.farView;
   const chipsNow = useRef(chips);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   chipsNow.current = chips;
@@ -1963,16 +2104,16 @@ export function Canvas() {
       }
       s.setDrill(s.drill.slice(0, index + 1));
       const target = s.drill[index];
-      if (target === undefined) rf.fitView({ padding: 0.1, duration: 250 });
+      if (target === undefined) fitDrawn(0.1, { duration: 250 });
       else if (!isCollapsed(target)) fitTo([target, ...folderNow.current(target)]);
     },
-    [rf, fitTo, setFolded, setBranchFolded],
+    [fitDrawn, fitTo, setFolded, setBranchFolded],
   );
   /** Everything folded opens again, and the view takes in the page. */
   const expandAll = useCallback(() => {
     useStore.getState().expandAll();
-    rf.fitView({ padding: 0.1, duration: 250 });
-  }, [rf]);
+    fitDrawn(0.1, { duration: 250 });
+  }, [fitDrawn]);
   const trail = useMemo<Crumb[]>(
     () =>
       drill.map((id) => ({ id, label: crumbLabel(id, pg.nodes) })),
@@ -2056,6 +2197,12 @@ export function Canvas() {
     // on the nodes themselves.
     const chosen = activePage(s.doc).nodes.filter((n) => n.selected);
     if (chosen.length) s.onNodesChange(chosen.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
+    // And the links', on a page drawn from far out: React Flow lets go of
+    // the links it holds, and there it holds none.
+    if (useFarView.getState().far) {
+      const links = activePage(s.doc).edges.filter((e) => e.selected);
+      if (links.length) s.onEdgesChange(links.map((e) => ({ type: 'select' as const, id: e.id, selected: false })));
+    }
     setMenu(null);
   }, []);
   const onNodeContextMenu = useCallback((e: React.MouseEvent, n: TopoNode) => {
@@ -2090,8 +2237,24 @@ export function Canvas() {
   const onPaneContextMenu = useCallback((e: MouseEvent | React.MouseEvent) => {
     e.preventDefault();
     const ev = e as React.MouseEvent;
+    // On a device of a page drawn from far out, the device's menu: there
+    // is no element of it to be asked.
+    const far = useFarView.getState();
+    if (far.far && far.scene) {
+      const at = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
+      const hit = deviceAt(far.scene, at.x, at.y, rf.getZoom());
+      if (hit) {
+        const st = useStore.getState();
+        const page = activePage(st.doc);
+        const marked = page.nodes.filter((x) => x.selected).length + page.edges.filter((x) => x.selected).length;
+        const several = Boolean(page.nodes.find((x) => x.id === hit.id)?.selected) && marked > 1;
+        if (!several) st.selectOnly(hit.id, null);
+        setMenu({ x: ev.clientX, y: ev.clientY, items: menus.current.nodeMenu(hit.id) });
+        return;
+      }
+    }
     setMenu({ x: ev.clientX, y: ev.clientY, items: menus.current.paneMenu(ev.clientX, ev.clientY) });
-  }, []);
+  }, [rf]);
 
   // What is drawn inside React Flow over the diagram, made here as one
   // element: while it is the same element, a render of CanvasFlow alone (a
@@ -2121,12 +2284,12 @@ export function Canvas() {
             onExpandAll={expandAll}
           />
         )}
-        {minimap && <HealthMiniMap health={minimapHealth} ground={ground} />}
+        {minimap && <HealthMiniMap health={minimapHealth} ground={ground} nodes={shownNodes} large={view.nodes.length >= FAR_VIEW_MIN} />}
         {titleBlock && <BlueprintTitleBlock />}
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, titleBlock],
+    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, titleBlock, shownNodes, view.nodes.length],
   );
 
   return (
@@ -2146,6 +2309,13 @@ export function Canvas() {
           (['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) || active.isContentEditable)
         ) {
           active.blur();
+        }
+        // A press on a device of a page drawn from far out is the far
+        // view's: a click that selects it or a drag that moves it. The pane
+        // never hears of it, or it would start a selection box.
+        if (farHand.press?.(e)) {
+          e.stopPropagation();
+          return;
         }
         // Alt+drag on empty canvas draws a lasso instead of a box;
         // with Shift as well, what it catches is added to the selection.
@@ -2179,7 +2349,10 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
+            // Far out the links are the far view's straight lines.
+            const far = useFarView.getState();
+            const lines = far.far && far.scene ? farLines(far.scene) : linkLines();
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(lines, (p) => insidePolygon(p, flow), far.far ? 4 / rf.getZoom() : undefined)), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))
@@ -2193,6 +2366,14 @@ export function Canvas() {
           followPointer(window, move, up, () => setLasso(null));
         }
       }}
+      onClickCapture={(e) => {
+        // The click that ends a press the far view took is not a click on
+        // empty canvas.
+        if (farHand.swallowClick) {
+          farHand.swallowClick = false;
+          e.stopPropagation();
+        }
+      }}
       onDrop={onDrop}
       onDragOver={(e) => e.preventDefault()}
     >
@@ -2202,6 +2383,9 @@ export function Canvas() {
         panning={panning}
         foldFans={foldFans}
         structure={structure}
+        large={view.nodes.length >= FAR_VIEW_MIN}
+        shown={shownNodes}
+        farOff={farOff}
         printing={printing}
         presenting={presenting}
       />
@@ -2224,6 +2408,9 @@ export function Canvas() {
         altDown={altDown}
         guidesLive={guidesLive}
         dragHeld={dragHeld}
+        opening={opening}
+        onOpen={openAt}
+        farOff={farOff}
         onEdgeDoubleClick={onEdgeDoubleClick}
         onPaneClick={onPaneClick}
         onNodeContextMenu={onNodeContextMenu}
@@ -2288,7 +2475,7 @@ export function Canvas() {
               const nodes = s.doc.pages.find((p) => p.id === s.doc.activePageId)?.nodes ?? [];
               s.onNodesChange(nodes.map((n) => ({ type: 'select' as const, id: n.id, selected: n.id === id })));
               s.select(id, null);
-              void rf.fitView({ nodes: [{ id }], maxZoom: 1.5, duration: 300 });
+              fitDrawn(0.1, { ids: new Set([id]), maxZoom: 1.5, duration: 300 });
             }, 60);
           }}
           onAddShape={(type) => {

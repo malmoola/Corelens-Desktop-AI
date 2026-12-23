@@ -47,10 +47,15 @@ const packageOf = (id, name, nodes, edges) => ({
 });
 
 const browser = await chromium.launch();
-/** A page with one project behind a stubbed backend, opened. */
-const open = async (p) => {
+/** A page with one project behind a stubbed backend, opened. `overview`
+ *  off is the view setting "Draw a large page as an overview when far out"
+ *  switched off before the project opens: a page of five hundred devices or
+ *  more is then drawn as devices and links at every zoom, which is where
+ *  hops are. */
+const open = async (p, { overview = true } = {}) => {
   const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
-  await page.addInitScript(({ p }) => {
+  await page.addInitScript(({ p, overview }) => {
+    if (!overview) localStorage.setItem("corelens.view.farView", "0");
     let next = 1;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
@@ -75,7 +80,7 @@ const open = async (p) => {
       }
       if (paths.size) window.__hopTurns.push(paths.size);
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["d"] });
-  }, { p });
+  }, { p, overview });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await settle(page);
@@ -229,7 +234,9 @@ const open = async (p) => {
     nodes.push(device(`cn${i}`, `COL-N${i}`, at, 0), device(`cs${i}`, `COL-S${i}`, at, END));
     edges.push(link(`col${i}`, `cn${i}`, `cs${i}`, "straight", { sourceHandle: "b", targetHandle: "t" }));
   }
-  const page = await open(packageOf("hops", "Hops", nodes, edges));
+  // Six hundred devices: fitted, the page would be drawn as an overview,
+  // which draws no hop. The hops are held on the links themselves.
+  const page = await open(packageOf("hops", "Hops", nodes, edges), { overview: false });
   const st = (fn, arg) => page.evaluate(fn, arg);
   const drawn = () => st(() => {
     const paths = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => e.getAttribute("d") ?? "");
@@ -288,7 +295,7 @@ const open = async (p) => {
     nodes.push(device(`cn${i}`, `COL-N${i}`, FIRST + i * STEP, 0), device(`cs${i}`, `COL-S${i}`, FIRST + i * STEP, FIRST + ROWS * STEP + 400));
     edges.push(link(`col${i}`, `cn${i}`, `cs${i}`, "straight", { sourceHandle: "b", targetHandle: "t" }));
   }
-  const page = await open(packageOf("limit", "Limit", nodes, edges));
+  const page = await open(packageOf("limit", "Limit", nodes, edges), { overview: false });
   const st = (fn, arg) => page.evaluate(fn, arg);
   const SAID = "more crossings than are drawn with hops";
   const drawn = () => st(() => {
