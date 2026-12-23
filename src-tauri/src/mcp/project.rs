@@ -259,6 +259,138 @@ fn short_name(name: &str) -> &str {
     name.split('.').next().unwrap_or(name)
 }
 
+/// Whether a person asking for `wanted` (already lower case) means the name
+/// `name`: the same, or the same host name with its domain or without.
+fn means(wanted: &str, name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    name == wanted
+        || ((name.contains('.') || wanted.contains('.'))
+            && name.parse::<std::net::IpAddr>().is_err()
+            && wanted.parse::<std::net::IpAddr>().is_err()
+            && short_name(&name) == short_name(wanted))
+}
+
+impl Device {
+    /// The names the device carries itself, without what discovery found
+    /// at its addresses: its label, hostname, DNS name and the hostname its
+    /// prompt showed.
+    fn own_names(&self) -> Vec<&str> {
+        let mut n = vec![self.label(), self.field("hostname"), self.field("dnsName")];
+        if let Some(h) = self
+            .data
+            .pointer("/evidence/hostname/detail")
+            .and_then(Value::as_str)
+        {
+            n.push(h);
+        }
+        n.into_iter()
+            .map(str::trim)
+            .filter(|x| !x.is_empty())
+            .collect()
+    }
+
+    /// Whether `wanted` is this device's own: its id, a name it carries
+    /// itself, or the address it is managed on.
+    fn owns(&self, wanted: &str) -> bool {
+        let lower = wanted.to_lowercase();
+        self.id == wanted
+            || self.own_names().iter().any(|n| n.to_lowercase() == lower)
+            || self
+                .addresses()
+                .first()
+                .is_some_and(|(_, a)| a.eq_ignore_ascii_case(wanted))
+    }
+}
+
+/// Where a session to `device` goes when it was asked for as `wanted`: the
+/// address it is managed on, with one exception. A device entry can hold
+/// an address that another device is managed on (the two switches of a
+/// redundant pair once drawn as one device, each of whose addresses the
+/// entry then lists). Asked for by such an address, or by the host name
+/// discovery found there and nowhere on the entry itself, the session goes
+/// to that address: what is addressed to a management address reaches the
+/// device that owns it, not the one the entry happens to list first.
+///
+/// `found` is `(address, hostname)` as discovery met them. An address of
+/// the entry that discovery never logged in to (an interface's) is not
+/// dialled for being named: the session goes where the device is managed.
+pub fn session_address(
+    device: &Device,
+    wanted: &str,
+    found: &[(String, String)],
+) -> Option<String> {
+    let primary = device.target()?;
+    let wanted = wanted.trim();
+    if wanted.is_empty() || device.owns(wanted) {
+        return Some(primary);
+    }
+    let lower = wanted.to_lowercase();
+    let own_names: Vec<String> = device
+        .own_names()
+        .iter()
+        .map(|n| n.to_lowercase())
+        .collect();
+    // A name discovery found at the address the device is managed on is
+    // the device's as well.
+    let at_primary = |name: &str| {
+        found
+            .iter()
+            .any(|(a, n)| a.trim().eq_ignore_ascii_case(&primary) && means(&name.to_lowercase(), n))
+    };
+    if own_names.iter().any(|n| means(&lower, n)) || at_primary(wanted) {
+        return Some(primary);
+    }
+    let other = device
+        .addresses()
+        .into_iter()
+        .map(|(_, a)| a)
+        .filter(|a| !a.eq_ignore_ascii_case(&primary))
+        .find(|a| {
+            found.iter().any(|(at, name)| {
+                at.trim().eq_ignore_ascii_case(a)
+                    && !name.trim().is_empty()
+                    && (a.eq_ignore_ascii_case(wanted) || means(&lower, name))
+                    // The same device met again on another of its addresses
+                    // is still reached where it is managed.
+                    && !own_names.iter().any(|own| means(own, name))
+                    && !at_primary(name)
+            })
+        });
+    Some(other.unwrap_or(primary))
+}
+
+/// What the device a session reaches is called, for the person reading the
+/// answer: the entry's label, or, where the session goes to another
+/// address of the entry than the one it is managed on, the host name
+/// discovery found there with the entry it is listed under.
+pub fn label_at(device: &Device, address: &str, found: &[(String, String)]) -> String {
+    let label = device.label().to_string();
+    if device
+        .target()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case(address))
+    {
+        return label;
+    }
+    match found
+        .iter()
+        .find(|(at, name)| at.trim().eq_ignore_ascii_case(address) && !name.trim().is_empty())
+    {
+        Some((_, name)) => format!("{} (listed under {label} in the project)", name.trim()),
+        None => label,
+    }
+}
+
+/// `label_at` for a device prepared for a session to `address`, whose
+/// aliases are then the names discovery found at that address.
+pub fn called(device: &Device, address: &str) -> String {
+    let found: Vec<(String, String)> = device
+        .aliases
+        .iter()
+        .map(|name| (address.to_string(), name.clone()))
+        .collect();
+    label_at(device, address, &found)
+}
+
 /// The device a person meant, or why there is not exactly one.
 pub fn resolve<'a>(devices: &'a [Device], name: &str) -> Result<&'a Device, String> {
     let wanted = name.trim();
@@ -290,6 +422,17 @@ pub fn resolve<'a>(devices: &'a [Device], name: &str) -> Result<&'a Device, Stri
                 })
             })
             .collect();
+    }
+    // Several devices can carry one address or one discovered name: a
+    // device lists every address on its interfaces, and an entry that once
+    // stood for both switches of a pair lists its peer's. The one whose own
+    // it is (its id, its own name, the address it is managed on) is the
+    // one meant; where that is not exactly one device, nothing is guessed.
+    if exact.len() > 1 {
+        let owners: Vec<&Device> = exact.iter().copied().filter(|d| d.owns(wanted)).collect();
+        if let [one] = owners.as_slice() {
+            return Ok(one);
+        }
     }
     match exact.as_slice() {
         [one] => Ok(one),
@@ -421,6 +564,127 @@ mod tests {
             resolve(&devices(&doc), "core-sw-01").map(|x| x.id.as_str()),
             Ok("n1")
         );
+    }
+
+    /// A project drawn while the two switches of a redundant pair were
+    /// taken for one device: the entry CORE-A is managed on its own address
+    /// and lists its peer's among its interface addresses. Discovery logged
+    /// in at both and met a different host name at each.
+    fn pair_drawn_as_one() -> (Value, Vec<(String, String)>) {
+        let mut doc = fixture::document();
+        doc["pages"][0]["nodes"][0]["data"] = serde_json::json!({
+            "label": "CORE-A", "hostname": "CORE-A", "deviceType": "switch", "sshCredentialId": "cred-1", "tags": [],
+            "addresses": [
+                { "id": "a1", "label": "mgmt0", "address": "192.0.2.11", "isPrimary": true },
+                { "id": "a2", "label": "Vlan10", "address": "10.10.10.2", "isPrimary": false },
+                { "id": "a3", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": false },
+                { "id": "a4", "label": "Vlan10", "address": "10.10.10.3", "isPrimary": false }
+            ]
+        });
+        let found = vec![
+            ("192.0.2.11".to_string(), "CORE-A".to_string()),
+            ("192.0.2.12".to_string(), "CORE-B".to_string()),
+        ];
+        (doc, found)
+    }
+
+    /// A command addressed to the second switch's management address, or to
+    /// its name, goes to that address and not to the first switch, whose
+    /// entry lists it. Asked for as the first switch, by any of its own
+    /// names or by an interface address nobody logged in at, the session
+    /// goes where the first switch is managed, as it always did.
+    #[test]
+    fn a_command_addressed_to_a_management_address_goes_to_that_address() {
+        let (doc, found) = pair_drawn_as_one();
+        let mut d = devices(&doc);
+        with_discovered_names(&mut d, &found);
+        for (asked, dialled, called) in [
+            (
+                "192.0.2.12",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            (
+                "CORE-B",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            (
+                "core-b.example.test",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            ("192.0.2.11", "192.0.2.11", "CORE-A"),
+            ("CORE-A", "192.0.2.11", "CORE-A"),
+            ("n1", "192.0.2.11", "CORE-A"),
+            // An interface address: discovery never logged in there.
+            ("10.10.10.3", "192.0.2.11", "CORE-A"),
+            ("10.10.10.2", "192.0.2.11", "CORE-A"),
+        ] {
+            let device = resolve(&d, asked).unwrap_or_else(|e| panic!("{asked}: {e}"));
+            assert_eq!(device.id, "n1", "{asked}");
+            let address = session_address(device, asked, &found).unwrap();
+            assert_eq!(address, dialled, "{asked}");
+            assert_eq!(label_at(device, &address, &found), called, "{asked}");
+        }
+    }
+
+    /// One device that discovery reached on two of its own addresses is
+    /// still reached where it is managed, whichever address is named.
+    #[test]
+    fn one_device_met_on_two_of_its_addresses_is_reached_where_it_is_managed() {
+        let (mut doc, _) = pair_drawn_as_one();
+        doc["pages"][0]["nodes"][0]["data"]["addresses"][2]["label"] = "Loopback0".into();
+        let found = vec![
+            ("192.0.2.11".to_string(), "core-a.example.test".to_string()),
+            ("192.0.2.12".to_string(), "CORE-A".to_string()),
+        ];
+        let mut d = devices(&doc);
+        with_discovered_names(&mut d, &found);
+        for asked in ["192.0.2.12", "CORE-A", "core-a"] {
+            let device = resolve(&d, asked).unwrap();
+            assert_eq!(
+                session_address(device, asked, &found).as_deref(),
+                Some("192.0.2.11"),
+                "{asked}"
+            );
+        }
+    }
+
+    /// Once the second switch has an entry of its own, its management
+    /// address and its name mean that entry, although the first switch's
+    /// entry still lists the address and discovery's name for it. An
+    /// address both hold and neither is managed on still names neither.
+    #[test]
+    fn a_management_address_names_the_device_managed_on_it() {
+        let (mut doc, found) = pair_drawn_as_one();
+        doc["pages"][0]["nodes"][1]["data"] = serde_json::json!({
+            "label": "CORE-B", "hostname": "CORE-B", "deviceType": "switch", "tags": [],
+            "addresses": [
+                { "id": "b1", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": true },
+                { "id": "b2", "label": "Vlan10", "address": "10.10.10.3", "isPrimary": false },
+                { "id": "b3", "label": "Vlan10", "address": "10.10.10.1", "isPrimary": false }
+            ]
+        });
+        doc["pages"][0]["nodes"][0]["data"]["addresses"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": "a5", "label": "Vlan10", "address": "10.10.10.1", "isPrimary": false }));
+        let mut d = devices(&doc);
+        with_discovered_names(&mut d, &found);
+        for asked in ["192.0.2.12", "CORE-B", "core-b"] {
+            let device = resolve(&d, asked).unwrap_or_else(|e| panic!("{asked}: {e}"));
+            assert_eq!(device.id, "n2", "{asked}");
+            assert_eq!(
+                session_address(device, asked, &found).as_deref(),
+                Some("192.0.2.12"),
+                "{asked}"
+            );
+        }
+        assert_eq!(resolve(&d, "CORE-A").unwrap().id, "n1");
+        assert_eq!(resolve(&d, "192.0.2.11").unwrap().id, "n1");
+        let err = resolve(&d, "10.10.10.1").unwrap_err();
+        assert!(err.contains("names 2 devices"), "{err}");
     }
 
     #[test]
