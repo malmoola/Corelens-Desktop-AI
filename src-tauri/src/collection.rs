@@ -442,11 +442,13 @@ pub enum CollectionEvent {
         run_id: String,
         targets: usize,
     },
+    /// `name`: what a neighbour called the device, where one named it.
     Device {
         run_id: String,
         device_id: String,
         host: String,
         phase: String,
+        name: Option<String>,
     },
     Identified {
         run_id: String,
@@ -478,6 +480,8 @@ pub enum CollectionEvent {
         duration_ms: u64,
         context: Option<String>,
     },
+    /// `name`: what the device is called, as far as its session showed:
+    /// the name in its prompt, else what a neighbour called it.
     DeviceDone {
         run_id: String,
         device_id: String,
@@ -485,6 +489,7 @@ pub enum CollectionEvent {
         os: Option<String>,
         failure: Option<String>,
         commands: usize,
+        name: Option<String>,
     },
     /// `not_visited`: addresses devices named that the run did not go to;
     /// `device_limit`: the limit, when it ended the run with addresses left.
@@ -564,6 +569,7 @@ impl RunSink for Emit<'_> {
                 device_id: self.device_id.clone(),
                 host: self.host.clone(),
                 phase: "retrying".into(),
+                name: None,
             }),
             RunEvent::Log(_) => {}
         }
@@ -2096,6 +2102,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             device_id: device_id.clone(),
             host: host.clone(),
             phase: "connecting".into(),
+            name: self.said.get(&host).and_then(|s| s.name.clone()),
         });
         let known_host_key = self
             .host_keys
@@ -2307,6 +2314,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         if run.failure.is_some() {
             self.failed += 1;
         }
+        let name = watched_name(&run.prompt, self.said.get(host.as_str()));
         (self.send)(CollectionEvent::DeviceDone {
             run_id: self.run_id.to_string(),
             device_id: job.device_id.clone(),
@@ -2314,9 +2322,18 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             os: run.os.clone(),
             failure: run.failure.clone(),
             commands,
+            name,
         });
         true
     }
+}
+
+/// What a device is called, for whoever watches the run: the name in its
+/// own prompt where a session opened, else what a neighbour called it. The
+/// run's tables may name it better once they are read; this is for the
+/// meantime.
+fn watched_name(prompt: &str, said: Option<&corelens_collect::follow::Said>) -> Option<String> {
+    corelens_topology::identity::prompt_name(prompt).or_else(|| said.and_then(|s| s.name.clone()))
 }
 
 /// A run's OS hint or role override, for a target the person named and
@@ -2873,6 +2890,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         device_id: job.device_id.clone(),
                         host: host.clone(),
                         phase,
+                        name: None,
                     });
                     if let Some(id) = &login.rule {
                         crate::vault_commands::note_use(
@@ -2985,6 +3003,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     device_id: job.device_id.clone(),
                     host: host.clone(),
                     phase: "comparing session engines".into(),
+                    name: None,
                 });
                 let accepted = job.logins[used].auth.clone();
                 let Some(found) = slot
@@ -7389,6 +7408,29 @@ mod tests {
         }
     }
 
+    /// A device is named for the watcher by its own prompt, by a
+    /// neighbour's word where no session opened, and not at all otherwise.
+    #[test]
+    fn a_device_is_named_for_the_watcher_by_its_prompt_then_by_a_neighbour() {
+        let said = corelens_collect::follow::Said {
+            name: Some("core-example-1.example.net".into()),
+            platform: None,
+        };
+        assert_eq!(
+            watched_name("core-example-1#", Some(&said)).as_deref(),
+            Some("core-example-1")
+        );
+        assert_eq!(
+            watched_name("", Some(&said)).as_deref(),
+            Some("core-example-1.example.net")
+        );
+        assert_eq!(watched_name("", None), None);
+        assert_eq!(
+            watched_name("", Some(&corelens_collect::follow::Said::default())),
+            None
+        );
+    }
+
     /// What the interface reads is what Rust sends — `runId`,
     /// `deviceId`, not `run_id`. Every variant, every key.
     #[test]
@@ -7403,6 +7445,7 @@ mod tests {
                 device_id: "d".into(),
                 host: "192.0.2.1".into(),
                 phase: "connecting".into(),
+                name: Some("core-example-1".into()),
             },
             CollectionEvent::Identified {
                 run_id: "col-1".into(),
@@ -7441,6 +7484,7 @@ mod tests {
                 os: None,
                 failure: None,
                 commands: 1,
+                name: None,
             },
             CollectionEvent::Finished {
                 run_id: "col-1".into(),

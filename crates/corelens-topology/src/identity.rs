@@ -603,7 +603,9 @@ fn first<'a>(rows: &'a [Row], col: &str) -> Option<&'a str> {
     rows.iter().find_map(|r| r.get(col))
 }
 
-fn prompt_name(prompt: &str) -> Option<String> {
+/// The name a device's prompt shows, where its own tables give none: enough
+/// to tell devices apart before a run's tables are read.
+pub fn prompt_name(prompt: &str) -> Option<String> {
     let p = prompt.trim().trim_end_matches(['#', '>', '$', ' ']);
     let p = p.rsplit('@').next().unwrap_or(p);
     let p = p
