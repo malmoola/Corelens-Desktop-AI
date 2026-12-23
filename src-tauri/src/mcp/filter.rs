@@ -56,7 +56,10 @@ fn syntax(family: Option<Family>) -> Syntax {
 }
 
 /// Stages that only change the output's form, left to the device while
-/// no filter comes before them.
+/// no filter comes before them. Every one is a keyword of a device's own
+/// command line. Not `sort`, `uniq` or `wc`: those are programs of a shell,
+/// which a platform that hands an unknown stage to its shell would run with
+/// whatever options and file names follow.
 const SENT: &[&str] = &[
     "json",
     "json-pretty",
@@ -67,9 +70,6 @@ const SENT: &[&str] = &[
     "ConvertTo-Json",
     "format-json",
     "refresh",
-    "sort",
-    "uniq",
-    "wc",
 ];
 
 /// The words that ask for the output in a structured form: a stage of
@@ -706,6 +706,43 @@ mod tests {
         let s = split("show ip arp", Some(Family::CiscoIos)).unwrap();
         assert_eq!(s.sent, "show ip arp");
         assert!(s.local.is_none());
+    }
+
+    #[test]
+    fn a_stage_that_is_a_program_of_the_devices_shell_is_never_sent() {
+        for family in [
+            Family::AristaEos,
+            Family::CiscoNxOs,
+            Family::CiscoIos,
+            Family::Junos,
+        ] {
+            // IOS reads everything after its one `|` as one stage.
+            let chained: &[&str] = if family == Family::CiscoIos {
+                &[]
+            } else {
+                &["show version | json | sort -u"]
+            };
+            for command in [
+                "show running-config | sort --o=/mnt/flash/startup-config",
+                "show version | sort",
+                "show version | uniq -c",
+                "show version | wc -l",
+            ]
+            .iter()
+            .chain(chained)
+            {
+                let refused = split(command, Some(family)).err();
+                assert!(
+                    refused
+                        .as_deref()
+                        .is_some_and(|why| why.contains("is not a filter Corelens can apply")),
+                    "{command} on {family:?}: {refused:?}"
+                );
+            }
+            // After a filter the words are part of its pattern, applied here.
+            let s = split("show version | include x | sort -o f", Some(family)).unwrap();
+            assert_eq!(s.sent, "show version", "{family:?}");
+        }
     }
 
     #[test]

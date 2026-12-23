@@ -217,11 +217,10 @@ const DIAGNOSTIC_INFORMATION: &str = "diagnostic-information";
 /// substitution or a redirection. `|` is a pipe and is checked apart.
 const SHELL: &[&str] = &["&&", "||", "&", "`", "$(", ">", "<"];
 
-/// Pipe targets that only filter what comes back, with the options of the
-/// shell's `find`, `sort` and `uniq` that write or run something refused
-/// apart, in [`pipe_writes`]. Not Junos's `trim`, which cuts the start off
-/// every line: a line holding a secret, without the words before it, is no
-/// longer known to hold one.
+/// Pipe targets that only filter what comes back, with the shell's `find`,
+/// `sort`, `uniq` and `wc` held to their harmless forms in [`pipe_writes`].
+/// Not Junos's `trim`, which cuts the start off every line: a line holding
+/// a secret, without the words before it, is no longer known to hold one.
 const FILTERS: &[&str] = &[
     "include",
     "inc",
@@ -267,21 +266,96 @@ const FIND_WRITES: &[&str] = &[
     "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
 ];
 
-/// Whether a pipe stage into `find`, `sort` or `uniq` would write a file or run
-/// a program: `find`'s actions, `sort -o FILE` (alone or among other short
-/// options), `--output` and `--compress-program`, and `uniq`'s output file,
-/// the second of its file names. A number is an option's value, as in `uniq -f 2`.
+/// Characters a shell reads rather than passes on: quotes and a backslash
+/// (an option written `'-o'` or `-\o` is still that option), an expansion,
+/// a file-name pattern, a brace list and a home folder.
+const SHELL_CHARS: &[char] = &['\'', '"', '\\', '$', '*', '?', '{', '~'];
+
+/// `sort`'s options that only say how lines are ordered, and `uniq`'s and
+/// `wc`'s that only say what is compared or counted.
+const SORT_FLAGS: &str = "bdfghiMnRruVz";
+const UNIQ_FLAGS: &str = "cdDiuz";
+const WC_FLAGS: &str = "clmwL";
+
+fn sort_key() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*(,[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*)?$")
+            .expect("a fixed regex")
+    })
+}
+
+/// Whether every argument is a group of the short options in `flags`, or
+/// one of the options in `valued` with a value `value_ok` accepts, attached
+/// or as the next argument. No long option (the tools take any unambiguous
+/// start of one), no file name, nothing a shell would rewrite.
+fn only_options(
+    args: &[&str],
+    flags: &str,
+    valued: &str,
+    value_ok: impl Fn(char, &str) -> bool,
+) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        i += 1;
+        if a.contains(SHELL_CHARS) || !a.starts_with('-') || a.starts_with("--") || a.len() < 2 {
+            return false;
+        }
+        for (at, c) in a.char_indices().skip(1) {
+            if flags.contains(c) {
+                continue;
+            }
+            if !valued.contains(c) {
+                return false;
+            }
+            let attached = &a[at + c.len_utf8()..];
+            let value = if attached.is_empty() {
+                i += 1;
+                match args.get(i - 1) {
+                    Some(v) => *v,
+                    None => return false,
+                }
+            } else {
+                attached
+            };
+            if value.contains(SHELL_CHARS) || !value_ok(c, value) {
+                return false;
+            }
+            break;
+        }
+    }
+    true
+}
+
+/// Whether a pipe stage into `find`, `sort`, `uniq` or `wc` could write a
+/// file, run a program or read a file of its own. `sort`, `uniq` and `wc`
+/// are held to what is known to be harmless and not to a list of what is
+/// not: short options that order, compare or count, `sort -k` and `-t` and
+/// `uniq -f`, `-s` and `-w` with their value, and nothing else. `find` is
+/// also a platform's own filter whose argument is a pattern, so it is
+/// refused its actions however they are quoted, and anything a shell would
+/// expand into one.
 fn pipe_writes(target: &str, args: &[&str]) -> bool {
     match target {
-        "find" => args.iter().any(|a| FIND_WRITES.contains(a)),
-        "sort" => args.iter().any(|a| {
-            a.starts_with("--output")
-                || a.starts_with("--compress-program")
-                || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+        "find" => args.iter().any(|a| {
+            let bare: String = a
+                .chars()
+                .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+                .collect();
+            a.contains('$')
+                || a.contains('{')
+                || FIND_WRITES.contains(&bare.as_str())
+                || (bare.starts_with('-') && bare.contains(['*', '?', '[']))
         }),
-        "uniq" => args
-            .iter()
-            .any(|a| !a.starts_with('-') && !a.chars().all(|c| c.is_ascii_digit())),
+        "sort" => !only_options(args, SORT_FLAGS, "kt", |option, value| match option {
+            'k' => sort_key().is_match(value),
+            _ => value.len() == 1,
+        }),
+        "uniq" => !only_options(args, UNIQ_FLAGS, "fsw", |_, value| {
+            value.bytes().all(|b| b.is_ascii_digit())
+        }),
+        "wc" => !only_options(args, WC_FLAGS, "", |_, _| false),
         _ => false,
     }
 }
@@ -429,6 +503,43 @@ mod tests {
             "first word is not a read verb"
         );
         assert_eq!(verdict("reload").reason(), "first word is not a read verb");
+    }
+
+    #[test]
+    fn a_shell_program_after_a_pipe_takes_only_its_harmless_options() {
+        for command in [
+            "show running-config | sort --o=/mnt/flash/startup-config",
+            "show version | sort --out /mnt/flash/x",
+            "show version | sort '-o' /mnt/flash/x",
+            "show version | sort \"--output=/mnt/flash/x\"",
+            "show version | sort -S 1k --compress=/bin/sh",
+            "show version | sort \\-o x",
+            "show version | sort --\\output=x",
+            "show version | sort -T /tmp",
+            "show version | sort --files0-from=F",
+            "show version | sort /mnt/flash/startup-config",
+            "show version | uniq 1 2",
+            "show version | wc --files0-from=F",
+            "ip -j addr | find / '-delete'",
+            "ip -j addr | find / -\\delete",
+            "ip -j addr | find / \"-exec\" rm x +",
+        ] {
+            assert!(
+                verdict(command)
+                    .reason()
+                    .ends_with("writes a file or runs a command"),
+                "{command:?}: {}",
+                verdict(command).reason()
+            );
+        }
+        for command in [
+            "show version | sort -k2n,3 -t , -ru",
+            "show version | uniq -c -w 8",
+            "show version | wc -l",
+            "show interfaces | find \"Physical interface\"",
+        ] {
+            assert!(verdict(command).is_ok(), "{command:?}");
+        }
     }
 
     #[test]

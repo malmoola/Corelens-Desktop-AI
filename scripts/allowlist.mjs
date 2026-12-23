@@ -135,16 +135,65 @@ const SHELL = ['&&', '||', '&', '`', '$(', '>', '<'];
 /** `find`'s actions that delete, run a program or write a file. */
 const FIND_WRITES = new Set(['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls']);
 
-/** Whether a pipe stage into `find`, `sort` or `uniq` would write a file or run
- *  a program: `find`'s actions, `sort -o FILE` (alone or among other short
- *  options), `--output` and `--compress-program`, and `uniq`'s output file. A
- *  number is an option's value, as in `uniq -f 2`. */
-function pipeWrites(target, args) {
-  if (target === 'find') return args.some((a) => FIND_WRITES.has(a));
-  if (target === 'sort') {
-    return args.some((a) => a.startsWith('--output') || a.startsWith('--compress-program') || (a.startsWith('-') && !a.startsWith('--') && a.includes('o')));
+/** Characters a shell reads rather than passes on: quotes and a backslash
+ *  (an option written `'-o'` or `-\o` is still that option), an expansion,
+ *  a file-name pattern, a brace list and a home folder. */
+const SHELL_CHARS = /['"\\$*?{~]/;
+
+/** `sort`'s options that only say how lines are ordered, and `uniq`'s and
+ *  `wc`'s that only say what is compared or counted. */
+const SORT_FLAGS = 'bdfghiMnRruVz';
+const UNIQ_FLAGS = 'cdDiuz';
+const WC_FLAGS = 'clmwL';
+const SORT_KEY = /^[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*(,[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*)?$/;
+
+/** Whether every argument is a group of the short options in `flags`, or
+ *  one of the options in `valued` with a value `valueOk` accepts, attached
+ *  or as the next argument. No long option (the tools take any unambiguous
+ *  start of one), no file name, nothing a shell would rewrite. */
+function onlyOptions(args, flags, valued, valueOk) {
+  let i = 0;
+  while (i < args.length) {
+    const a = args[i];
+    i += 1;
+    if (SHELL_CHARS.test(a) || !a.startsWith('-') || a.startsWith('--') || a.length < 2) return false;
+    for (let at = 1; at < a.length; at += 1) {
+      const c = a[at];
+      if (flags.includes(c)) continue;
+      if (!valued.includes(c)) return false;
+      let value = a.slice(at + 1);
+      if (value === '') {
+        if (i >= args.length) return false;
+        value = args[i];
+        i += 1;
+      }
+      if (SHELL_CHARS.test(value) || !valueOk(c, value)) return false;
+      break;
+    }
   }
-  if (target === 'uniq') return args.some((a) => !a.startsWith('-') && !/^[0-9]+$/.test(a));
+  return true;
+}
+
+/** Whether a pipe stage into `find`, `sort`, `uniq` or `wc` could write a
+ *  file, run a program or read a file of its own. `sort`, `uniq` and `wc`
+ *  are held to what is known to be harmless and not to a list of what is
+ *  not: short options that order, compare or count, `sort -k` and `-t` and
+ *  `uniq -f`, `-s` and `-w` with their value, and nothing else. `find` is
+ *  also a platform's own filter whose argument is a pattern, so it is
+ *  refused its actions however they are quoted, and anything a shell would
+ *  expand into one. */
+function pipeWrites(target, args) {
+  if (target === 'find') {
+    return args.some((a) => {
+      const bare = a.replace(/['"\\]/g, '');
+      return a.includes('$') || a.includes('{') || FIND_WRITES.has(bare) || (bare.startsWith('-') && /[*?[]/.test(bare));
+    });
+  }
+  if (target === 'sort') {
+    return !onlyOptions(args, SORT_FLAGS, 'kt', (option, value) => (option === 'k' ? SORT_KEY.test(value) : value.length === 1 && value.charCodeAt(0) < 128));
+  }
+  if (target === 'uniq') return !onlyOptions(args, UNIQ_FLAGS, 'fsw', (_, value) => /^[0-9]+$/.test(value));
+  if (target === 'wc') return !onlyOptions(args, WC_FLAGS, '', () => false);
   return false;
 }
 

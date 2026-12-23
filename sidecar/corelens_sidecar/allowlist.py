@@ -104,20 +104,77 @@ SHELL = ("&&", "||", "&", "`", "$(", ">", "<")
 FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
 
 
+# Characters a shell reads rather than passes on: quotes and a backslash (an
+# option written '-o' or -\o is still that option), an expansion, a
+# file-name pattern, a brace list and a home folder.
+SHELL_CHARS = frozenset("'\"\\$*?{~")
+
+# sort's options that only say how lines are ordered, and uniq's and wc's
+# that only say what is compared or counted.
+SORT_FLAGS = "bdfghiMnRruVz"
+UNIQ_FLAGS = "cdDiuz"
+WC_FLAGS = "clmwL"
+SORT_KEY = re.compile(r"^[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*(,[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*)?$")
+
+
+def _shell(text) -> bool:
+    return any(c in SHELL_CHARS for c in text)
+
+
+def only_options(args, flags, valued, value_ok) -> bool:
+    """Whether every argument is a group of the short options in flags, or one
+    of the options in valued with a value value_ok accepts, attached or as the
+    next argument. No long option (the tools take any unambiguous start of
+    one), no file name, nothing a shell would rewrite."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if _shell(a) or not a.startswith("-") or a.startswith("--") or len(a) < 2:
+            return False
+        for at in range(1, len(a)):
+            c = a[at]
+            if c in flags:
+                continue
+            if c not in valued:
+                return False
+            value = a[at + 1:]
+            if value == "":
+                if i >= len(args):
+                    return False
+                value = args[i]
+                i += 1
+            if _shell(value) or not value_ok(c, value):
+                return False
+            break
+    return True
+
+
 def pipe_writes(target, args) -> bool:
-    """Whether a pipe stage into find, sort or uniq would write a file or run a
-    program: find's actions, sort -o FILE (alone or among other short options),
-    --output and --compress-program, and uniq's output file. A number is an
-    option's value, as in `uniq -f 2`."""
+    """Whether a pipe stage into find, sort, uniq or wc could write a file, run
+    a program or read a file of its own. sort, uniq and wc are held to what is
+    known to be harmless and not to a list of what is not: short options that
+    order, compare or count, sort -k and -t and uniq -f, -s and -w with their
+    value, and nothing else. find is also a platform's own filter whose
+    argument is a pattern, so it is refused its actions however they are
+    quoted, and anything a shell would expand into one."""
     if target == "find":
-        return any(a in FIND_WRITES for a in args)
+        for a in args:
+            bare = a.replace("'", "").replace('"', "").replace("\\", "")
+            if "$" in a or "{" in a or bare in FIND_WRITES:
+                return True
+            if bare.startswith("-") and any(c in bare for c in "*?["):
+                return True
+        return False
     if target == "sort":
-        return any(
-            a.startswith("--output") or a.startswith("--compress-program") or (a.startswith("-") and not a.startswith("--") and "o" in a)
-            for a in args
+        return not only_options(
+            args, SORT_FLAGS, "kt",
+            lambda option, value: bool(SORT_KEY.match(value)) if option == "k" else len(value) == 1 and value.isascii(),
         )
     if target == "uniq":
-        return any(not a.startswith("-") and not (a.isascii() and a.isdigit()) for a in args)
+        return not only_options(args, UNIQ_FLAGS, "fsw", lambda _, value: value.isascii() and value.isdigit())
+    if target == "wc":
+        return not only_options(args, WC_FLAGS, "", lambda _, value: False)
     return False
 
 
