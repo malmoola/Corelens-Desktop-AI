@@ -168,6 +168,16 @@ describe('the ticked neighbours onto the page', () => {
     expect(doc.pages[1]!.nodes).toHaveLength(1);
   });
 
+  it('draws a device locked on another page free to move here, and leaves that one locked', () => {
+    const doc = project();
+    doc.pages[1]!.nodes = (doc.pages[1]!.nodes as TopoNode[]).map((n) => ({ ...n, data: { ...n.data, locked: true } })) as never;
+    const p = plan(doc, ['Te1/1/1|edge-fw-renamed|port1']);
+    const [added] = nodesOf(p);
+    expect((added!.data as DeviceNodeData).label).toBe('EDGE-FW');
+    expect((added!.data as DeviceNodeData).locked).toBeFalsy();
+    expect((doc.pages[1]!.nodes[0]!.data as DeviceNodeData).locked).toBe(true);
+  });
+
   it('places what it adds round the device, clear of everything drawn', () => {
     const doc = project();
     const many = Array.from({ length: 14 }, (_, i) => heard(`LEAF-${i + 1}`, `Gi1/0/${20 + i}`, 'Gi0/1', `198.51.100.${i + 1}`));

@@ -110,6 +110,27 @@ describe('a page drawn from one call', () => {
     expect(plan.summary).toContain('Undo in Corelens takes all of it back as one step.');
   });
 
+  it('gives a locked device a place of its own on the new page, free to move, and leaves the original locked', () => {
+    const before = project();
+    before.pages[0]!.nodes = before.pages[0]!.nodes.map((n) => (n.id === 'n1' || n.id === 'n2' ? ({ ...n, data: { ...n.data, locked: true } } as TopoNode) : n));
+    const plan = done(planEdit(before, { newPage: 'Locked', place: ['SW-A', 'SW-B', 'SW-C'], add: [{ name: 'SRV-1', kind: 'server', address: '198.51.100.21' }], connect: [{ a: 'SRV-1', b: 'SW-A', bPort: 'Gi1/0/1' }] }, {}, uid));
+    const page = pageOf(plan.doc, 'Locked');
+    expect(page.nodes).toHaveLength(4);
+    for (const n of page.nodes) {
+      expect(data(n).locked, data(n).label).toBeFalsy();
+      expect(n.position, data(n).label).not.toEqual({ x: 0, y: 0 });
+      for (const other of page.nodes) {
+        if (other.id === n.id) continue;
+        const apart = Math.abs(n.position.x - other.position.x) >= 76 || Math.abs(n.position.y - other.position.y) >= 76;
+        expect(apart, `${data(n).label} over ${data(other).label}`).toBe(true);
+      }
+    }
+    // The originals are as they were.
+    const core = pageOf(plan.doc, 'Core');
+    expect(core.nodes.filter((n) => data(n).locked).map((n) => n.id)).toEqual(['n1', 'n2']);
+    expect(core.nodes).toEqual(before.pages[0]!.nodes);
+  });
+
   it('gives a new page a free name when the one asked for is taken', () => {
     const plan = done(planEdit(project(), { newPage: 'Core', place: ['SW-A'] }, {}, uid));
     expect(plan.pageName).not.toBe('Core');
@@ -223,6 +244,22 @@ describe('an edit of a page that is there', () => {
     const plan = done(planEdit(doc, { diagramPage: 'Servers', renameTo: 'Server ports' }, {}, uid));
     expect(plan.doc.pages.map((p) => p.name)).toEqual(['Core', 'Server ports']);
     expect(refused(planEdit(doc, { diagramPage: 'Servers', renameTo: 'core' }, {}, uid))).toContain('Another page is already called "core"');
+  });
+
+  it('lays out a locked device it has just placed, and leaves one that was locked there', () => {
+    const doc = withServers();
+    doc.pages[0]!.nodes = doc.pages[0]!.nodes.map((n) => (n.id === 'n4' ? ({ ...n, data: { ...n.data, locked: true } } as TopoNode) : n));
+    const servers = pageOf(doc, 'Servers');
+    const kept = servers.nodes.find((n) => data(n).label === 'SW-B')!;
+    servers.nodes = servers.nodes.map((n) => (n.id === kept.id ? ({ ...n, data: { ...n.data, locked: true } } as TopoNode) : n));
+    const plan = done(planEdit(doc, { diagramPage: 'Servers', place: ['PC-9'], arrange: 'layers' }, {}, uid));
+    const page = pageOf(plan.doc, 'Servers');
+    const pc = page.nodes.find((n) => data(n).label === 'PC-9')!;
+    expect(data(pc).locked).toBeFalsy();
+    expect(pc.position).not.toEqual({ x: 0, y: 0 });
+    const still = page.nodes.find((n) => n.id === kept.id)!;
+    expect(data(still).locked).toBe(true);
+    expect(still.position).toEqual(kept.position);
   });
 
   it('lays the whole page out when asked, leaving what was placed by hand', () => {

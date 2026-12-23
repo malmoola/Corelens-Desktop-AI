@@ -290,9 +290,11 @@ export function planNeighbours(input: {
     const source = hit ? elsewhere.find((x) => x.id === hit) : undefined;
     if (!source) return n;
     const copy = { ...(source.data as Record<string, unknown>) };
-    // Its own box on this page: in no group and no rack unit of the other.
+    // Its own box on this page: in no group and no rack unit of the other,
+    // and not locked where a person has not yet put it.
     delete copy.groupId;
     delete copy.rackU;
+    delete copy.locked;
     return { ...n, type: source.type, width: source.width ?? n.width, height: source.height ?? n.height, data: copy } as TopoNode;
   };
 
