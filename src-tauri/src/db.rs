@@ -1877,6 +1877,16 @@ pub fn close_crawl_run(
     Ok(())
 }
 
+/// Closes a crawl's run as failed if it is still marked running: one that
+/// was written down for a crawl that then did not start. How many rows
+/// that was.
+pub fn fail_crawl_run_if_running(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE crawl_runs SET status = 'failed', result = '{}' WHERE id = ?1 AND status = 'running'",
+        params![id],
+    )
+}
+
 /// Run once at startup: nothing can still be running, so a run left `running`
 /// is one the process died under. Marked rather than removed — its devices
 /// are the whole point of writing them as they arrive.
