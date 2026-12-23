@@ -9,6 +9,7 @@
 
 pub mod audit;
 pub mod changes;
+pub mod diagram;
 pub mod discovery;
 #[cfg(test)]
 pub mod fake_device;
@@ -16,6 +17,7 @@ pub mod filter;
 pub mod forward;
 pub mod investigation_cost;
 pub mod investigations;
+pub mod known;
 pub mod ledger;
 pub mod ledger_bundle;
 pub mod ledger_file;
@@ -231,6 +233,19 @@ pub(crate) fn discovered_names(
     out
 }
 
+/// The project's devices with the hostnames discovery found at their
+/// addresses: what every tool that takes a device by name resolves it
+/// against, so a name one of them accepts is a name all of them accept.
+pub(crate) fn devices_named(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    document: &Value,
+) -> Vec<project::Device> {
+    let mut all = project::devices(document);
+    project::with_discovered_names(&mut all, &discovered_names(conn, project_id));
+    all
+}
+
 /// The device a call names, the address to dial, and the logins to try:
 /// the device's own first, then the project's.
 pub(crate) fn login_for(
@@ -243,22 +258,48 @@ pub(crate) fn login_for(
     if open_project(state).as_deref() != Some(project_id) {
         return Err("That belongs to a project other than the one that is open.".into());
     }
-    let (package, names) = {
+    let (all, names, document) = {
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        (package, discovered_names(&conn, project_id))
+        let names = discovered_names(&conn, project_id);
+        let mut all = project::devices(&package.document);
+        project::with_discovered_names(&mut all, &names);
+        (all, names, package.document)
     };
-    let mut all = project::devices(&package.document);
-    project::with_discovered_names(&mut all, &names);
-    let device = project::resolve(&all, target)?.clone();
-    let address = device.target().ok_or_else(|| {
+    let mut device = project::resolve(&all, target)?.clone();
+    // Where it is managed, or, asked for by another device's management
+    // address that this entry lists, that address.
+    let address = project::session_address(&device, target, &names).ok_or_else(|| {
         format!(
             "{} has no address in the project, so Corelens cannot reach it.",
             device.label()
         )
     })?;
+    // A device the assistant drew carries an address the assistant wrote.
+    // The project's logins go to it only once something other than the
+    // assistant vouches for that address.
+    if device.field("discoveredVia") == "Assistant" && device.field("sshCredentialId").is_empty() {
+        let standing = {
+            let conn = state.db.lock().map_err(db_err)?;
+            known::Known::of(&conn, project_id, &document).standing(&address)
+        };
+        if standing == known::Standing::Unknown {
+            return Err(format!(
+                "{} was added to the drawing by the assistant, and nothing else in the project vouches for its address {address}: no run or sweep has reached it, it is in no subnet of the address register or of a device the project keeps, and the engineer did not write it in the chat. Corelens offers a saved login only to an address the project knows. The engineer can give the device a login of its own in its inspector, or name the address in the chat; propose_discovery for it asks them first.",
+                device.label()
+            ));
+        }
+    }
+    // What discovery found at the address dialled, and nothing found at
+    // the entry's other addresses: `called` names the device by it.
+    device.aliases = names
+        .iter()
+        .filter(|(at, _)| at.trim().eq_ignore_ascii_case(&address))
+        .map(|(_, name)| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
@@ -315,6 +356,12 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     };
     raw.command = args.command.trim().to_string();
     let state = host.state;
+    // Paging off or a wider terminal, asked for in the chat: answered, and
+    // nothing is dialled. Over the bridge it is refused as it always was.
+    if from_chat(&host.source) && show::sets_paging(&args.command) {
+        raw.result = Ok(show::PAGING_NOT_NEEDED.into());
+        return raw;
+    }
     if let Err(why) = show::precheck(&args.command) {
         let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
         ledger::note_logged(
@@ -335,7 +382,9 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             return raw;
         }
     };
-    raw.device = device.label().to_string();
+    // The device the command reaches, which is not the entry's own name
+    // where the entry lists another device's management address.
+    raw.device = project::called(&device, &address);
     raw.address = address.clone();
     let store = match crate::discovery::load_host_keys(state) {
         Ok(s) => s,
@@ -355,7 +404,7 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         );
     }
     let ran = show::run(
-        device.label(),
+        &raw.device,
         &address,
         host.ssh_port,
         &logins,
@@ -454,11 +503,37 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
     }
 }
 
-/// Whether a call reaches devices only inside an approved investigation:
-/// an assistant's, over the bridge or in the chat. The engineer's own work
-/// and a diagnosis's fix plan do not.
+/// Whether a call reaches devices only inside an investigation the
+/// engineer approved: an assistant's over the bridge. The in-app chat reads
+/// devices without one (a read-only command or a diagnosis changes
+/// nothing, and what does change a device waits for the change approval),
+/// and so do the engineer's own work and a diagnosis's fix plan.
 pub(crate) fn needs_investigation(source: &Source) -> bool {
-    matches!(source, Source::Mcp { .. } | Source::Chat { .. })
+    matches!(source, Source::Mcp { .. })
+}
+
+/// Whether a call is the in-app chat's: its reads of a device run at once,
+/// and an investigation it names is a record of the work, not a permission.
+fn from_chat(source: &Source) -> bool {
+    matches!(source, Source::Chat { .. })
+}
+
+/// The investigation a call from the chat names, where it names one that
+/// is open and has budget left: what its commands are counted under. A
+/// call that names none, or one that is closed, spent or of other devices,
+/// runs all the same and is counted under none.
+fn recorded_under<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+    diagnosis: bool,
+) -> Option<investigations::Ticket<'h>> {
+    arguments
+        .get("investigation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    investigated(host, project_id, arguments, diagnosis).ok()
 }
 
 /// The investigation a device-touching call names, admitted for the devices
@@ -487,18 +562,31 @@ fn investigated<'h>(
             .map(|t| vec![t.to_string()])
             .unwrap_or_default()
     };
-    let labels = {
+    // By the same names every other tool takes, and as the devices they
+    // are: an investigation covers devices, not whatever shares a name.
+    let wanted = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        let all = project::devices(&package.document);
+        let all = devices_named(&conn, project_id, &package.document);
+        // A command goes to the address its target leads to, which for an
+        // entry that lists two devices may be the second: that one is
+        // admitted only where the investigation names it. A diagnosis
+        // reads the entry where it is managed.
+        let found = if diagnosis {
+            Vec::new()
+        } else {
+            discovered_names(&conn, project_id)
+        };
         names
             .iter()
-            .map(|n| project::resolve(&all, n).map(|d| d.label().to_string()))
+            .map(|n| {
+                project::resolve(&all, n).map(|d| investigations::Wanted::reached(d, n, &found))
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
-    investigations::admit(host, project_id, arguments, &labels)
+    investigations::admit_devices(host, project_id, arguments, &wanted)
 }
 
 /// A call's arguments without the investigation, for the tool behind it.
@@ -534,7 +622,15 @@ fn diagnosis_inside(
                 .collect()
         })
         .filter(|t: &Vec<String>| !t.is_empty())
-        .unwrap_or_else(|| ticket.devices.clone());
+        // By id where the investigation keeps them: a name two devices
+        // share would not say which of them it covers.
+        .unwrap_or_else(|| {
+            if ticket.ids.is_empty() {
+                ticket.devices.clone()
+            } else {
+                ticket.ids.clone()
+            }
+        });
     let share = ticket.left as usize / targets.len().max(1);
     if share < crate::diagnose::MIN_BUDGET {
         return Err(format!(
@@ -556,21 +652,6 @@ fn diagnosis_inside(
     // here: a call admitted under none carries none.
     args["investigation_id"] = json!(ticket.id);
     Ok(args)
-}
-
-/// The commands the project's newest diagnosis sent.
-fn commands_of_latest(state: &AppState, project_id: &str) -> u32 {
-    state
-        .db
-        .lock()
-        .ok()
-        .and_then(|c| {
-            crate::diagnose::store::latest_project(&c, project_id)
-                .ok()
-                .flatten()
-        })
-        .map(|r| r.devices.iter().map(|d| d.commands_run as u32).sum())
-        .unwrap_or(0)
 }
 
 /// One call, start to finish, against what is open when it arrives.
@@ -713,14 +794,45 @@ pub(crate) async fn execute_in(
             Ok(ticket) => match diagnosis_inside(&ticket, &arguments) {
                 Ok(args) => {
                     investigation = Some(ticket.id.clone());
-                    let raw = crate::diagnose::tool(host, p, &args).await;
-                    investigations::spend(host, &ticket.id, commands_of_latest(state, p));
+                    // What this diagnosis itself sent, and nothing for one
+                    // that ended before any device was asked.
+                    let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+                    if sent > 0 {
+                        investigations::spend(host, &ticket.id, sent);
+                    }
                     raw
                 }
                 Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
             },
             Err(e) => Raw { result: Err(e), device: String::new(), address: String::new(), command: String::new() },
         },
+        // The chat reads a device at once. An investigation it names is
+        // where the command is counted, when it is open; it holds nothing
+        // back.
+        Some(p) if tool == "run_show_command" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, false);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let raw = run_show(host, p, &without_investigation(&arguments)).await;
+            // Counted when a command was sent: an answer that dialled
+            // nothing has no address.
+            if let (Some(t), true) = (&ticket, raw.result.is_ok() && !raw.address.is_empty()) {
+                investigations::spend(host, &t.id, 1);
+            }
+            raw
+        }
+        Some(p) if tool == "run_diagnostic" && from_chat(&host.source) => {
+            let ticket = recorded_under(host, p, &arguments, true);
+            investigation = ticket.as_ref().map(|t| t.id.clone());
+            let mut args = without_investigation(&arguments);
+            if let Some(t) = &ticket {
+                args["investigation_id"] = json!(t.id);
+            }
+            let (raw, sent) = crate::diagnose::tool_counted(host, p, &args).await;
+            if let (Some(t), true) = (&ticket, sent > 0) {
+                investigations::spend(host, &t.id, sent);
+            }
+            raw
+        }
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
@@ -740,7 +852,8 @@ pub(crate) async fn execute_in(
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
-        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments),
+        Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments).await,
+        Some(p) if diagram::TOOLS.contains(&tool) => diagram::tool(host, p, tool, &arguments).await,
         Some(p) if meraki_tools::TOOLS.contains(&tool) => meraki_tools::tool(host, p, tool, &arguments).await,
         Some(p) => run_read(state, p, tool, &arguments),
     };
@@ -781,7 +894,19 @@ pub(crate) async fn execute_in(
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
         Ok(text) => match redact::gate(&text, &secrets) {
-            Ok(clean) => (Outcome::ok(corelens_mcp::tools::cap(clean)), "ok"),
+            // The chat reads a long result in parts, so it is handed the
+            // result whole (up to a far higher limit); a client over the
+            // bridge is handed what its own limit takes.
+            Ok(clean) => (
+                Outcome::ok(match &host.source {
+                    Source::Chat { .. } => corelens_mcp::tools::cap_at(
+                        clean,
+                        corelens_mcp::tools::MAX_CHAT_RESULT_CHARS,
+                    ),
+                    _ => corelens_mcp::tools::cap(clean),
+                }),
+                "ok",
+            ),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
         },
         Err(message) => match redact::gate(&message, &secrets) {
@@ -2386,6 +2511,139 @@ mod tests {
         let mut ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["cred-1", "cred-3"]);
+    }
+
+    /// A device the assistant drew carries an address the assistant wrote,
+    /// which it may have read from a neighbour's description or a banner.
+    /// The project's logins are not offered there until something other
+    /// than the assistant vouches for the address: the engineer's word in
+    /// the chat, a login of the device's own, or the project itself.
+    #[test]
+    fn a_device_the_assistant_drew_is_offered_no_login_at_an_address_nobody_named() {
+        let state = super::roundtrip::app_state();
+        let draw = |address: &str, own: &str| {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            let nodes = package.document["pages"][0]["nodes"]
+                .as_array_mut()
+                .unwrap();
+            nodes.retain(|n| n["id"] != "drawn");
+            nodes.push(json!({ "id": "drawn", "type": "device", "data": {
+                "label": "EDGE-X", "discoveredVia": "Assistant", "sshCredentialId": own,
+                "addresses": [{ "id": "x1", "label": "", "address": address, "isPrimary": true }]
+            } }));
+            db::upsert_project(&conn, &package).unwrap();
+        };
+        draw("203.0.113.50", "");
+        let Err(why) = login_for(&state, "p1", "EDGE-X") else {
+            panic!("the project's logins were offered to an address only the assistant named")
+        };
+        assert!(
+            why.contains("added to the drawing by the assistant") && why.contains("203.0.113.50"),
+            "{why}"
+        );
+        // By its address too: the address resolves to the same drawing.
+        assert!(login_for(&state, "p1", "203.0.113.50").is_err());
+        // A device the engineer drew is unchanged by this.
+        assert!(login_for(&state, "p1", "SW1").is_ok());
+        // A login of its own is the engineer's choice for it.
+        draw("203.0.113.50", "cred-1");
+        let (_, address, chain) = login_for(&state, "p1", "EDGE-X").unwrap();
+        assert_eq!(address, "203.0.113.50");
+        assert_eq!(chain[0].0, "cred-1");
+        // So is the address written in the chat.
+        draw("203.0.113.50", "");
+        crate::ai::transcript::add(
+            &state.db.lock().unwrap(),
+            "p1",
+            1,
+            "ollama",
+            "m",
+            Default::default(),
+            &crate::ai::provider::Message::User {
+                text: "Add the edge router at 203.0.113.50 and read its version.".into(),
+            },
+        )
+        .unwrap();
+        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
+        // And an address a run of this project reached.
+        draw("10.90.0.7", "");
+        assert!(login_for(&state, "p1", "EDGE-X").is_err());
+        {
+            let conn = state.db.lock().unwrap();
+            crate::collection_db::open_run(&conn, "col-k", "p1", "10.90.0.7", false, None, "live")
+                .unwrap();
+        }
+        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
+    }
+
+    /// A project drawn while the two switches of a redundant pair were
+    /// taken for one device: the first switch's entry lists the second's
+    /// management address among its own, and a collection logged in at
+    /// both. A command addressed to the second switch, by that address or
+    /// by its name, is sent there and not to the first.
+    #[test]
+    fn a_command_for_the_second_switch_of_a_pair_drawn_as_one_goes_to_its_own_address() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            let data = &mut package.document["pages"][0]["nodes"][0]["data"];
+            data["label"] = json!("CORE-A");
+            data["hostname"] = json!("CORE-A");
+            data["addresses"] = json!([
+                { "id": "a1", "label": "mgmt0", "address": "192.0.2.11", "isPrimary": true },
+                { "id": "a2", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": false },
+                { "id": "a3", "label": "Vlan10", "address": "10.10.10.3", "isPrimary": false }
+            ]);
+            db::upsert_project(&conn, &package).unwrap();
+            crate::collection_db::open_run(&conn, "col-1", "p1", "192.0.2.11", false, None, "live")
+                .unwrap();
+            for (host, prompt) in [("192.0.2.11", "CORE-A#"), ("192.0.2.12", "CORE-B#")] {
+                crate::collection_db::write_device(
+                    &conn,
+                    "col-1",
+                    host,
+                    host,
+                    None,
+                    None,
+                    &[],
+                    "",
+                    prompt,
+                    None,
+                    &[],
+                    None,
+                    &[],
+                    None,
+                )
+                .unwrap();
+            }
+            crate::collection_db::finish_run(&conn, "col-1", "finished").unwrap();
+        }
+        for (asked, dialled, called) in [
+            (
+                "192.0.2.12",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            (
+                "CORE-B",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            ("CORE-A", "192.0.2.11", "CORE-A"),
+            ("192.0.2.11", "192.0.2.11", "CORE-A"),
+            ("10.10.10.3", "192.0.2.11", "CORE-A"),
+        ] {
+            let (device, address, _) = login_for(&state, "p1", asked).unwrap();
+            assert_eq!(address, dialled, "{asked}");
+            assert_eq!(project::called(&device, &address), called, "{asked}");
+            assert_eq!(
+                device.label(),
+                "CORE-A",
+                "{asked}: the entry it is listed under"
+            );
+        }
     }
 
     /// A login kept for every project of a workspace is known to the gate

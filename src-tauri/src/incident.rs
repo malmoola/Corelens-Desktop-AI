@@ -197,6 +197,7 @@ fn event_text(tool: &str) -> Option<&'static str> {
         "propose_investigation" => "proposed",
         "investigation_approved" => "approved by the engineer",
         "investigation_approved_live" => "approved inside the engineer's live session",
+        "investigation_opened" => "opened by the in-app assistant, with no approval needed",
         "investigation_denied" => "denied by the engineer",
         "investigation_timed_out" => "not decided in time",
         "investigation_withdrawn" => "withdrawn",
@@ -524,7 +525,10 @@ fn next_of(r: &Report) -> Vec<Next> {
     for s in r.plan.iter().filter(|s| {
         matches!(
             s.status,
-            StepStatus::Ready | StepStatus::Suggested | StepStatus::Manual
+            StepStatus::Ready
+                | StepStatus::Suggested
+                | StepStatus::Manual
+                | StepStatus::NotProposed
         )
     }) {
         out.push(Next {
@@ -549,7 +553,7 @@ fn open_window(recs: &[record::Rec], id: &str) -> Option<(i64, i64)> {
         .find(|x| {
             matches!(
                 x.kind.as_str(),
-                "investigation.approved" | "investigation.approved_live"
+                "investigation.approved" | "investigation.approved_live" | "investigation.opened"
             )
         })
         .map(|x| x.seq)?;
@@ -593,7 +597,7 @@ fn proposed_while_open(
         .filter(|x| {
             matches!(
                 x.kind.as_str(),
-                "investigation.approved" | "investigation.approved_live"
+                "investigation.approved" | "investigation.approved_live" | "investigation.opened"
             )
         })
         .filter_map(|x| x.body["investigation"].as_str())
@@ -797,7 +801,11 @@ pub fn engineer_markdown(
         cell(&inv.proposer),
         inv.source,
         when(inv.created_ms),
-        inv.decided_ms.map(when).unwrap_or_else(|| "not decided".into()),
+        if inv.unasked {
+            "nobody was asked: the in-app assistant opened it as the record of its reads, which need no approval".into()
+        } else {
+            inv.decided_ms.map(when).unwrap_or_else(|| "not decided".into())
+        },
         if inv.note.is_empty() { String::new() } else { format!(" (note: {})", cell(&inv.note)) },
         inv.state,
         inv.devices.join(", "),
@@ -1251,14 +1259,15 @@ pub fn customer_markdown(
         who_wrote(summary.is_some()),
     );
     head.push_str(&format!(
-        "- Complaint: {}\n- Asked for by: {}, at {}; {} by the engineer{}\n- Devices it could reach: {}\n- Commands sent: {} to {}\n",
+        "- Complaint: {}\n- Asked for by: {}, at {}; {}{}\n- Devices it could reach: {}\n- Commands sent: {} to {}\n",
         cell(&inv.symptom),
         cell(&inv.proposer),
         when(inv.created_ms),
         match inv.decided_ms {
-            Some(_) if matches!(inv.state, investigations::State::Denied) => "denied",
-            Some(_) => "approved",
-            None => "not decided",
+            _ if inv.unasked => "opened as a record of read-only work, which needs no approval",
+            Some(_) if matches!(inv.state, investigations::State::Denied) => "denied by the engineer",
+            Some(_) => "approved by the engineer",
+            None => "not decided by the engineer",
         },
         inv.decided_ms.map(|d| format!(" at {}", when(d))).unwrap_or_default(),
         inv.devices.join(", "),
@@ -1825,6 +1834,38 @@ mod tests {
         );
     }
 
+    /// An investigation the in-app assistant opened for its own record is
+    /// never reported as approved by the engineer, for either reader, even
+    /// once it is closed.
+    #[test]
+    fn an_investigation_nobody_was_asked_about_is_not_reported_as_approved() {
+        let mut i = incident();
+        i.investigation.source = "chat".into();
+        i.investigation.proposer = "The chat in Corelens (fixture, model)".into();
+        i.investigation.unasked = true;
+        i.investigation.decided_ms = None;
+        let secrets = redact::Secrets::default();
+        let customer = markdown(&i, Audience::Customer, &secrets, None).unwrap();
+        assert!(
+            customer.contains("; opened as a record of read-only work, which needs no approval\n"),
+            "{customer}"
+        );
+        let engineer = markdown(&i, Audience::Engineer, &secrets, None).unwrap();
+        assert!(
+            engineer.contains("- Decided: nobody was asked: the in-app assistant opened it as the record of its reads, which need no approval"),
+            "{engineer}"
+        );
+        for md in [&customer, &engineer] {
+            assert!(!md.contains("approved by the engineer"), "{md}");
+        }
+        // One the engineer approved still says so.
+        let approved = markdown(&incident(), Audience::Customer, &secrets, None).unwrap();
+        assert!(
+            approved.contains("; approved by the engineer at "),
+            "{approved}"
+        );
+    }
+
     fn incident() -> Incident {
         let inv = Investigation {
             id: "inv-1".into(),
@@ -1833,6 +1874,7 @@ mod tests {
             source: "mcp".into(),
             symptom: "phones get no address".into(),
             devices: vec!["SW1".into()],
+            device_ids: Vec::new(),
             budget: 10,
             used: 1,
             state: investigations::State::Closed,
@@ -1843,6 +1885,7 @@ mod tests {
             note: String::new(),
             live: None,
             bridge: false,
+            unasked: false,
         };
         let reply = "Vlan20 is up, line protocol is up\n  Internet address is 192.0.2.130/26";
         let mut quoted = BTreeSet::new();

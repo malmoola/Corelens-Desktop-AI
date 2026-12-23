@@ -241,6 +241,101 @@ describe('labels kept off devices, names, other labels and lines', () => {
     expect(placeLabels([a], cleared, { spots: new Map([['A', a]]), shifts: before }).get('A')).toEqual(fresh.get('A'));
   });
 
+  it('come back when what stood on their place has gone, however far it had sent them', () => {
+    // A label sent four hundred along its link by a device on its middle.
+    const a: LabelSpot = { id: 'A', x: 1000, y: 100, w: 60, h: 14, movable: true, alts: [{ x: 600, y: 100, nx: 0, ny: -1 }] };
+    const blocked = { boxes: [{ l: 970, t: 90, r: 1030, b: 110 }], lines: new Map() };
+    const before = placeLabels([a], blocked);
+    expect(before.get('A')).toEqual({ dx: -400, dy: 0 });
+    // The device goes. What changed is where it stood, with a little reach
+    // round it: nowhere near where the label now is.
+    const region = [{ l: 950, t: 70, r: 1050, b: 130 }];
+    const after = placeLabels([a], { boxes: [], lines: new Map() }, { spots: new Map([['A', a]]), shifts: before, region });
+    expect(after.get('A')).toBeUndefined();
+  });
+
+  it('are worked out again only near the pieces of the page that changed, not across the box round them all', () => {
+    // Two labels far apart, each beside a device that would take its place
+    // were it asked again; what changed is a long line running past the
+    // first only, given piece by piece.
+    const a: LabelSpot = { id: 'A', x: 100, y: 100, w: 60, h: 14, movable: true, alts: [{ x: 300, y: 100, nx: 0, ny: -1 }] };
+    const b: LabelSpot = { id: 'B', x: 100, y: 3000, w: 60, h: 14, movable: true, alts: [{ x: 300, y: 3000, nx: 0, ny: -1 }] };
+    const scene = { boxes: [], lines: new Map() };
+    const before = placeLabels([a, b], scene);
+    expect(before.size).toBe(0);
+    // Now a device stands on each. The line changed along the top of the
+    // page and down its far side: its pieces touch A's place and not B's,
+    // though the box round the whole line holds both.
+    const now = { boxes: [{ l: 80, t: 90, r: 120, b: 110 }, { l: 80, t: 2990, r: 120, b: 3010 }], lines: new Map() };
+    const pieces = [{ l: 0, t: 0, r: 4000, b: 200 }, { l: 3800, t: 0, r: 4000, b: 4000 }];
+    const previous = { spots: new Map([['A', a], ['B', b]]), shifts: before };
+    const byPieces = placeLabels([a, b], now, { ...previous, region: pieces });
+    expect(byPieces.get('A')).toEqual({ dx: 200, dy: 0 });
+    expect(byPieces.has('B')).toBe(false);
+    // The one box round both pieces reaches B, which is then asked again.
+    const byBox = placeLabels([a, b], now, { ...previous, region: { l: 0, t: 0, r: 4000, b: 4000 } });
+    expect(byBox.get('B')).toEqual({ dx: 200, dy: 0 });
+  });
+
+  it('ask for the scene only near the labels being placed', () => {
+    const a: LabelSpot = { id: 'A', x: 100, y: 100, w: 60, h: 14, movable: true };
+    const b: LabelSpot = { id: 'B', x: 9000, y: 9000, w: 60, h: 14, movable: true };
+    const before = placeLabels([a, b], { boxes: [], lines: new Map() });
+    const asked: boolean[] = [];
+    const shifts = placeLabels(
+      [a, b],
+      (near) => {
+        // Beside A, and beside B: only A is being placed.
+        asked.push(near({ l: 90, t: 90, r: 110, b: 110 }), near({ l: 8990, t: 8990, r: 9010, b: 9010 }));
+        return { boxes: [], lines: new Map() };
+      },
+      { spots: new Map([['A', a], ['B', b]]), shifts: before, region: [{ l: 0, t: 0, r: 300, b: 300 }] },
+    );
+    expect(asked).toEqual([true, false]);
+    expect(shifts.size).toBe(0);
+    // With nothing to place, the scene is not asked for at all.
+    let calls = 0;
+    placeLabels([a, b], () => { calls += 1; return { boxes: [], lines: new Map() }; }, { spots: new Map([['A', a], ['B', b]]), shifts: before, region: [] });
+    expect(calls).toBe(0);
+  });
+
+  it('placed piece by piece after a device moved, are where a placement from nothing puts them', () => {
+    // The dense page, one device after another moved, each time placed from
+    // what was there before and the pieces that changed: the same answer
+    // as the page placed from nothing.
+    const cache: SpotCache = new WeakMap();
+    let ns = nodes;
+    let layout = layoutLinks(ns as never, edges as never, { shapeOf });
+    let spots = labelSpots(edges, layout, (_id, lay) => lay.sBottom + 22, cache);
+    let shifts = placeLabels(spots, sceneOf(ns, edges, layout, shapeOf as never, () => 22));
+    const moves: [string, number, number][] = [['b2', 0, 40], ['t1', 35, 10], ['b0', -50, -30], ['t3', 20, 60], ['b2', 15, -40]];
+    for (const [id, dx, dy] of moves) {
+      const before = ns;
+      ns = ns.map((n) => (n.id === id ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } } : n));
+      const next = layoutLinks(ns as never, edges as never, { shapeOf });
+      const region: { l: number; t: number; r: number; b: number }[] = [];
+      const reach = 220;
+      const add = (l: number, t: number, r: number, b: number) => region.push({ l: l - reach, t: t - reach, r: r + reach, b: b + reach });
+      for (const n of [before.find((x) => x.id === id)!, ns.find((x) => x.id === id)!]) add(n.position.x, n.position.y, n.position.x + 76, n.position.y + 76 + 80);
+      for (const [eid, lay] of next) {
+        const was = layout.get(eid)!;
+        if (sameLayout(was, lay)) {
+          next.set(eid, was);
+          continue;
+        }
+        for (const l of [was, lay]) add(Math.min(l.s.x, l.t.x), Math.min(l.s.y, l.t.y), Math.max(l.s.x, l.t.x), Math.max(l.s.y, l.t.y));
+      }
+      const nextSpots = labelSpots(edges, next, (_id, lay) => lay.sBottom + 22, cache);
+      for (const sp of nextSpots) if (!spots.includes(sp)) add(sp.x - sp.w / 2, sp.y - sp.h / 2, sp.x + sp.w / 2, sp.y + sp.h / 2);
+      const scene = sceneOf(ns, edges, next, shapeOf as never, () => 22);
+      const stepped = placeLabels(nextSpots, scene, { spots: new Map(spots.map((sp) => [sp.id, sp])), shifts, region });
+      expect([...stepped].sort(), `after ${id}`).toEqual([...placeLabels(nextSpots, scene)].sort());
+      layout = next;
+      spots = nextSpots;
+      shifts = stepped;
+    }
+  });
+
   it('placed by hand, stay where they were put', () => {
     const fixed = { id: 'f', x: 100, y: 100, w: 60, h: 14, movable: false };
     const shifts = placeLabels([fixed], { boxes: [{ l: 80, t: 90, r: 120, b: 110 }], lines: new Map() });

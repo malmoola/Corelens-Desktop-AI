@@ -55,7 +55,7 @@ await page.addInitScript(({ p, devices }) => {
   let next = 1;
   window.__calls = [];
   window.__listeners = {};
-  window.__ai = { connectedTools: false, discoveryTools: false };
+  window.__ai = { connectedTools: false, discoveryTools: false, diagramTools: false };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
@@ -80,6 +80,7 @@ await page.addInitScript(({ p, devices }) => {
       if (cmd === "ai_setting_set") {
         if (args.key === "aiConnectedTools") window.__ai.connectedTools = args.value === "1";
         if (args.key === "aiDiscoveryTools") window.__ai.discoveryTools = args.value === "1";
+        if (args.key === "aiDiagramTools") window.__ai.diagramTools = args.value === "1";
       }
       if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ ...window.__ai, localOnly: false, localOnlyApp: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
@@ -91,6 +92,7 @@ await page.addInitScript(({ p, devices }) => {
       if (cmd === "discovery_decide") { window.__waiting = []; return Promise.resolve(null); }
       if (cmd === "start_collection") return Promise.resolve("col-ai-7");
       if (cmd === "start_sweep") return Promise.resolve(1);
+      if (cmd === "collection_topology") return Promise.resolve({ devices: [], notVisited: [], leftOut: null });
       return Promise.resolve([]);
     },
   };
@@ -124,6 +126,17 @@ check("and the discovery tick stays off", !(await discoveryTick.isChecked()));
 await connectedTick.click();
 await settle(page);
 check("unticking clears it", (await calls("ai_setting_set")).at(-1).args.value === null);
+// The tick that lets an assistant over the bridge change the diagram: off,
+// saved under its own key, and nothing else moves with it.
+const diagramTick = page.locator('[data-field="ai-diagram-tools"]');
+check("the diagram tick is there and starts off", (await diagramTick.count()) === 1 && !(await diagramTick.isChecked()));
+await diagramTick.click();
+await settle(page);
+check("ticking it saves aiDiagramTools as \"1\" and shows it",
+  (await calls("ai_setting_set")).at(-1).args.key === "aiDiagramTools" && (await calls("ai_setting_set")).at(-1).args.value === "1" && (await diagramTick.isChecked()) && !(await discoveryTick.isChecked()) && !(await connectedTick.isChecked()));
+await diagramTick.click();
+await settle(page);
+check("and unticking clears it", (await calls("ai_setting_set")).at(-1).args.key === "aiDiagramTools" && (await calls("ai_setting_set")).at(-1).args.value === null && !(await diagramTick.isChecked()));
 await page.keyboard.press("Escape");
 await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);
@@ -204,6 +217,20 @@ check("and hands the run back to the AI", decided && decided.args.id === "disc-1
 await page.evaluate(() => window.__emit("corelens://discovery-proposals", []));
 await settle(page);
 check("the dialog closes once nothing waits", (await dialog.count()) === 0);
+// The run the engineer approved is followed to its end although no Discover
+// panel has been on the screen: its devices are listed, and when it ends it
+// is not left looking under way.
+await page.evaluate(() => {
+  const say = (e) => window.__emit("corelens://collection", { runId: "col-ai-7", ...e });
+  say({ kind: "started", targets: 1 });
+  say({ kind: "device", deviceId: "dev-a", host: "192.0.2.11", phase: "connecting" });
+  say({ kind: "deviceDone", deviceId: "dev-a", host: "192.0.2.11", os: null, failure: null, commands: 1 });
+  say({ kind: "finished", devices: 1, failed: 0, cancelled: false });
+});
+await page.waitForFunction(() => window.__cvStore.getState().discoverRun === null);
+const followed = await page.evaluate(() => { const s = window.__cvStore.getState(); return { topology: window.__calls.filter((c) => c.cmd === "collection_topology").length, list: s.discoverDevices && { run: s.discoverDevices.runId, ended: s.discoverDevices.ended, states: [...s.discoverDevices.rows.values()].map((r) => r.state) } }; });
+check("an approved run is followed to its end with no Discover panel shown: its devices listed, its result read",
+  followed.topology === 1 && followed.list?.run === "col-ai-7" && followed.list.ended === true && JSON.stringify(followed.list.states) === JSON.stringify(["collected"]), JSON.stringify(followed));
 
 // ------------------------------------------------ a sweep, declined
 await page.evaluate((p) => { window.__waiting = [p]; window.__emit("corelens://discovery-proposals", [p]); }, proposal("disc-2", "sweep", { targets: ["192.0.2.0/24"], credentialId: null, credentialLabel: null, maxHops: 0, within: [] }));

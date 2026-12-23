@@ -446,20 +446,24 @@ fn two_boxes_that_share_a_mac_and_name_different_chassis_are_two_nodes() {
             n.serials
         );
     }
-    // The same box seen twice with no serial read the second time is still one.
-    let again = device(
-        "hq-again",
-        "192.0.2.9",
-        "fortinet",
-        "firewall",
-        vec![(
-            "interface",
-            vec![row(
+    // The same box seen twice with no serial read the second time is still
+    // one. It shows the prompt it showed the first time: its own name.
+    let again = DeviceIn {
+        prompt: "HQ-FW # ".into(),
+        ..device(
+            "hq-again",
+            "192.0.2.9",
+            "fortinet",
+            "firewall",
+            vec![(
                 "interface",
-                &[("name", "port1"), ("mac", "00:09:0f:0a:00:00")],
+                vec![row(
+                    "interface",
+                    &[("name", "port1"), ("mac", "00:09:0f:0a:00:00")],
+                )],
             )],
-        )],
-    );
+        )
+    };
     let first = device(
         "hq1",
         "192.0.2.1",

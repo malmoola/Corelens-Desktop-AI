@@ -2,6 +2,91 @@
 
 Newest first.
 
+## 2.31.0 — 2026-12-23
+
+A much faster diagram, an assistant that works the application itself, and a
+discovery you can watch.
+
+**Added**
+- **Ask AI can draw.** It reads the diagram and changes it through its own
+  tools: add a page, place devices, connect them, remove what you name, keep
+  only what you name, arrange the result, and draw what a discovery found,
+  whole or around a device. Each request is one undo step. Locked devices,
+  and devices that hold notes, comments, attachments or an SNMP login, are
+  kept when it removes from a page.
+- **Ask AI can discover.** With a saved login it starts a discovery at
+  addresses you typed in the conversation or that the project already holds,
+  follows the run to its end and draws the result. Anything else, and any
+  wide run, opens the approval dialog first. The ledger records who asked.
+- **Ask AI reads and diagnoses without an approval step**, and can run a
+  bounded ping or traceroute from a device. A configuration change still
+  shows every line it would send and waits for your approval; nothing about
+  that has changed.
+- **Neighbours on a device.** Select a device, choose Neighbours, and its
+  LLDP and CDP neighbours are read from the newest run or from the device
+  itself. Tick the ones you want and they are added round it, linked, as one
+  undo step.
+- **A typed login in the terminal.** The Connect form takes an address, a
+  user name and a password, over SSH or Telnet. What you type is offered to
+  the device once and kept nowhere.
+- **Large pages from far out.** A page of 500 objects or more opens as one
+  overview and is on screen in well under a second; zoom in and the devices
+  come back. The Arrange menu has the switch.
+
+**Changed**
+- **The diagram is much faster.** On a discovered site of 150 devices a
+  drag, a box select and a zoom now keep up with the hand; the freeze of
+  several seconds when a box select crossed many links is gone. Pages of
+  1,000 and 5,000 devices open in about half a second and pan, zoom and drag
+  smoothly, far out and close in.
+- **Routed links no longer slow a drag.** A link that finds its way round
+  devices is drawn straight while its device is held and routed again after
+  the drop, and the search itself is about twenty times faster.
+- **Typing, selecting and dropping do less work.** Panels are drawn again
+  only for what they show, health is not worked out again for a change that
+  cannot alter it, and autosave waits for a pause instead of landing in a
+  drag.
+- **Saving a diagram drawn with stencils is quicker**, and its undo history
+  and crash copy are far smaller.
+- **Ask AI answers are shorter and lead with the answer.** The evidence
+  check under an answer is one line that opens to its details.
+- **Ask AI keeps going.** It waits out a busy provider, carries a failed
+  turn on, reads long results in parts and makes room in a long
+  conversation instead of stopping. Stop works at once, and a question is
+  sent once.
+- **A discovery on the default engine lists its devices live**, each with
+  its progress, as the older engine did.
+
+**Fixed**
+- The two switches of a redundant pair were drawn and listed as one device
+  when they shared a part, a system MAC or an address. They are two again;
+  a project that already holds the merged entry is put right at its next
+  discovery.
+- A device's serial and model are taken from its chassis, wherever the
+  inventory lists it.
+- An address you typed onto a device, or one a check is aimed at, is kept
+  when a rediscovery reads it on another device.
+- A collection that was aborted or failed is no longer stored as a complete
+  one, and a crawl that fails to start no longer stays marked as running.
+- A change is pushed, saved and rolled back at the address it was proposed
+  on.
+- Undo takes back racks, stacks, templates, rules and the lifecycle table
+  after a project is reopened.
+- Compare keeps the chosen runs across a save.
+- Saves of a project kept in a shared folder take turns and wait for the
+  two-copies answer; a failed autosave is tried again.
+- An update download that goes silent is called off and says so.
+- A terminal session that ended before its tab opened is shown as closed,
+  with the reason.
+- Space presses the button the keyboard was moved to.
+- Opening a project no longer resets the size of devices drawn as cards.
+
+**Not yet proven**
+- Speed was measured in Chromium and in Linux WebKit, not on a Mac.
+- The assistant's drawing and discovery, the Neighbours dialog and the
+  bounded ping and traceroute were tested against stand-ins, not yet against
+  real hardware or a live AI provider.
+
 ## 2.30.9 — 2026-12-21
 
 View only after the trial or the licence ends, and a switch for the Ask AI

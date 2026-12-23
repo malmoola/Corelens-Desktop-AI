@@ -1,13 +1,13 @@
 import { followPointer } from '../lib/pointerDrag';
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useStableList } from '../lib/useStableList';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
 import { findNodes } from '../lib/findNodes';
 import { dockOwnerWindow } from '../lib/dockWindow';
 import { ErrorBoundary } from './ErrorBoundary';
 import { t } from '../i18n';
 
-import { useRuntimeSlowly, useStore, type DockTab } from '../state/store';
+import { useRuntimeSlowly, useStore, type DockTab, type TopoEdge, type TopoNode } from '../state/store';
+import { monitoredEdges, monitoredNodes } from '../state/chromeSelectors';
 import { JobsBar } from './JobsBar';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
@@ -29,12 +29,45 @@ import { dockSideFor, dockWidthClass } from '../lib/dockPlacement';
 import { attachDock, detachDock } from './DockHost';
 import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../types/domain';
 import { STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
-import { activePage, allEdges, allNodes } from '../lib/pages';
+import { activePage, pageNodeById } from '../lib/pages';
 import { roleOf } from '../lib/clusters';
 import { buildTree, flattenTree, LEAF_WINDOW, leafWindow, openForFit, type LeafWindow, type TreeBranch, type TreeLeafRow } from '../lib/objectTree';
 import { dockRowMatches, parseDockQuery } from '../lib/dockQuery';
 import { ComparePanel } from './ComparePanel';
 import { matchesQuery, plainText } from '../lib/queryGrammar';
+
+/*
+ * The dock's tabs, each drawn again only for what it reads itself. The dock
+ * round them is drawn again for a status message, for an event, and once a
+ * second while checks run, and without this the open tab (a terminal, the
+ * discovery form) was drawn again with it each time.
+ */
+const CompareTab = memo(ComparePanel);
+const DiscoverTab = memo(DiscoverPanel);
+const CrawlTab = memo(CrawlPanel);
+const BackupTab = memo(BackupPanel);
+const PathCheckTab = memo(PathCheckPanel);
+const PathTraceTab = memo(PathTracePanel);
+const TracertTab = memo(TracertPanel);
+const WhereIsTab = memo(WhereIsPanel);
+const SshTab = memo(SshPanel);
+
+const NO_NODES: TopoNode[] = [];
+
+/** How many links end at each device of a page, counted once per list. */
+const linkEnds = new WeakMap<readonly TopoEdge[], Map<string, number>>();
+function linksAt(edges: readonly TopoEdge[]): Map<string, number> {
+  let counts = linkEnds.get(edges);
+  if (!counts) {
+    counts = new Map();
+    for (const e of edges) {
+      counts.set(e.source, (counts.get(e.source) ?? 0) + 1);
+      if (e.target !== e.source) counts.set(e.target, (counts.get(e.target) ?? 0) + 1);
+    }
+    linkEnds.set(edges, counts);
+  }
+  return counts;
+}
 
 type Row = TreeLeafRow & {
   name: string;
@@ -47,6 +80,7 @@ type Row = TreeLeafRow & {
   rtt: number | null;
   tags: string[];
 };
+const NO_ROWS: Row[] = [];
 
 /**
  * What to say while a device has stopped answering but has not yet missed
@@ -212,8 +246,12 @@ export function StatusPanel() {
   const panelRequest = useStore((s) => s.panelRequest);
   const dockFilterRequest = useStore((s) => s.dockFilterRequest);
   const setOpen = useStore((s) => s.setPanelOpen);
-  // The pages and the probes, not the whole document.
-  const pages = useStore((s) => s.doc.pages);
+  // What the table shows of the devices and links (names, types, what each
+  // says), and the probes: not the pages. The lists are the same ones while
+  // only positions and the selection change, so a click on the diagram and a
+  // device let go draw nothing here.
+  const nodes = useStore(monitoredNodes);
+  const edges = useStore(monitoredEdges);
   const probes = useStore((s) => s.doc.probes);
   const runtime = useRuntimeSlowly();
   const events = useStore((s) => s.events);
@@ -281,13 +319,15 @@ export function StatusPanel() {
   const rf = useReactFlow();
   // The active page only: jumpToFirst below centres the viewport on
   // it, which only works for a node React Flow actually has rendered.
-  const docNodes = useStore((s) => activePage(s.doc).nodes);
+  // Followed only while there are words to match them against.
+  const asking = query.trim() !== '';
+  const docNodes = useStore((s) => (asking ? activePage(s.doc).nodes : NO_NODES));
   const setHighlight = useStore((s) => s.setCanvasHighlight);
   /** Enter goes to the first match: centred, selected, zoom left alone. */
   const jumpToFirst = () => {
     const first = lit[0] ? { id: lit[0] } : undefined;
     if (!first) return;
-    const node = docNodes.find((n) => n.id === first.id);
+    const node = pageNodeById(activePage(useStore.getState().doc), first.id);
     if (!node) return;
     rf.setCenter(
       node.position.x + (node.width ?? node.measured?.width ?? 120) / 2,
@@ -342,37 +382,71 @@ export function StatusPanel() {
   // forever. Only while a session is running: with nothing being checked
   // there is nothing to age, and a timer that re-renders the table once a
   // second for no reason is worse than no timer.
+  // And only while the table that shows the ages is on the screen: the
+  // clock used to tick, and every row to be built again, with the dock
+  // folded or on another tab.
+  const showsTable = tab === 'objects' && (open || detached);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (session.state !== 'running') return;
+    if (session.state !== 'running' || !showsTable) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the clock is read again as the table comes back into sight
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [session.state]);
+  }, [session.state, showsTable]);
 
-  // The table shows names, types and statuses, none of which a drag
-  // changes. Held steady while only positions move, the rows below are not
-  // rebuilt — and two thousand table rows not re-rendered — on every frame.
-  const nodes = useStableList(
-    allNodes({ pages }),
-    (a, b) => a.id === b.id && a.type === b.type && a.data === b.data,
-  );
-  const edges = useStableList(allEdges({ pages }), (a, b) => a === b);
-
-  const rows = useMemo<Row[]>(() => {
-    const out: Row[] = [];
-    // Every page: monitoring is project-wide regardless of which
-    // page a device or link is drawn on.
-    const labelOf = new Map(nodes.map((n) => [n.id, (n.data as DeviceNodeData | undefined)?.label]));
-    const siteOf = new Map(nodes.map((n) => [n.id, ((n.data as DeviceNodeData | undefined)?.site ?? '').trim()]));
-    // Each object's probes, in the project's order, read once: the rows are
-    // built again as results arrive, and searching every probe for every
-    // device and link took longer than drawing the canvas.
+  // Each object's health, counted: what the folded dock, the tab's label
+  // and the strip that says something is down read, on every tab. Worked
+  // out without the rows, and not again for the clock.
+  const health = useMemo(() => {
+    // Each object's probes, in the project's order, read once: searching
+    // every probe for every device and link took longer than drawing the
+    // canvas.
     const probesOf = new Map<string, typeof probes>();
     for (const p of probes) {
       const list = probesOf.get(p.objectId);
       if (list) list.push(p);
       else probesOf.set(p.objectId, [p]);
     }
+    const counts: Record<string, number> = {};
+    // In the order the rows are built in: the devices, then the links.
+    const ofNodes: HealthStatus[] = [];
+    const ofEdges: HealthStatus[] = [];
+    for (const n of nodes) {
+      if (n.type !== 'device') continue;
+      const status = nodeStatusOf(n.id);
+      ofNodes.push(status);
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    for (const e of edges) {
+      const d = e.data as LinkData;
+      const status = linkStatus({
+        link: { enabled: d.enabled, maintenance: d.maintenance, healthRule: d.healthRule },
+        sourceStatus: nodeStatusOf(e.source),
+        targetStatus: nodeStatusOf(e.target),
+        linkProbes: probesOf.get(e.id) ?? [],
+        allProbes: probes,
+        runtime,
+        sessionRunning: session.state === 'running',
+      });
+      ofEdges.push(status);
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    return { probesOf, counts, ofNodes, ofEdges, total: ofNodes.length + ofEdges.length };
+  }, [nodes, edges, probes, runtime, session.state, nodeStatusOf]);
+
+  // The rows are built for the table, and for a filter that lights the
+  // diagram from them; with neither there is nothing to build them for.
+  const wantsRows = showsTable || asking;
+  const rows = useMemo<Row[]>(() => {
+    if (!wantsRows) return NO_ROWS;
+    const out: Row[] = [];
+    // Every page: monitoring is project-wide regardless of which
+    // page a device or link is drawn on.
+    const labelOf = new Map(nodes.map((n) => [n.id, (n.data as DeviceNodeData | undefined)?.label]));
+    const siteOf = new Map(nodes.map((n) => [n.id, ((n.data as DeviceNodeData | undefined)?.site ?? '').trim()]));
+    const { probesOf } = health;
+    let at = 0;
     for (const n of nodes) {
       if (n.type !== 'device') continue;
       const d = n.data as DeviceNodeData;
@@ -387,13 +461,14 @@ export function StatusPanel() {
         name: d.label,
         type: d.deviceType,
         target: primary?.target ?? '',
-        status: nodeStatusOf(n.id),
+        status: health.ofNodes[at++]!,
         detail: missedNote(live) ?? live?.lastSummary ?? '',
         checked: checkedAgo(live, now),
         rtt: live?.lastRttMs ?? null,
         tags: d.tags ?? [],
       });
     }
+    at = 0;
     for (const e of edges) {
       const d = e.data as LinkData;
       const nameOf = (id: string) => labelOf.get(id) ?? id;
@@ -407,15 +482,7 @@ export function StatusPanel() {
         name: `${nameOf(e.source)} ↔ ${nameOf(e.target)}`,
         type: d.healthRule?.type ?? 'manual',
         target: linkProbes[0]?.target ?? '',
-        status: linkStatus({
-          link: { enabled: d.enabled, maintenance: d.maintenance, healthRule: d.healthRule },
-          sourceStatus: nodeStatusOf(e.source),
-          targetStatus: nodeStatusOf(e.target),
-          linkProbes,
-          allProbes: probes,
-          runtime,
-          sessionRunning: session.state === 'running',
-        }),
+        status: health.ofEdges[at++]!,
         detail: missedNote(live) ?? live?.lastSummary ?? '',
         checked: checkedAgo(live, now),
         rtt: live?.lastRttMs ?? null,
@@ -423,7 +490,7 @@ export function StatusPanel() {
       });
     }
     return out;
-  }, [nodes, edges, probes, runtime, session.state, nodeStatusOf, now]);
+  }, [wantsRows, nodes, edges, health, runtime, now]);
 
   // The shared grammar: words, `status:down`, `type:router`, `-tag:lab`.
   const terms = useMemo(() => parseDockQuery(query), [query]);
@@ -471,9 +538,8 @@ export function StatusPanel() {
   // to fold. The branches that will not fit the panel fold first; the one
   // holding what is selected on the canvas is always open; what somebody
   // opened or closed by hand stays as they left it.
-  const selectedNodeId = useStore((s) => s.selectedNodeId);
-  const selectedEdgeId = useStore((s) => s.selectedEdgeId);
-  const selectedId = selectedNodeId ?? selectedEdgeId;
+  // What is selected is followed while the table that marks it is shown.
+  const selectedId = useStore((s) => (showsTable ? (s.selectedNodeId ?? s.selectedEdgeId) : null));
   const tree = useMemo(() => buildTree(filtered, (site) => site || t('dock.noSite')), [filtered]);
   const [manualOpen, setManualOpen] = useState<Map<string, boolean>>(() => new Map());
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -571,14 +637,19 @@ export function StatusPanel() {
     });
   });
 
-  const counts = rows.reduce<Record<string, number>>((acc, r) => {
-    acc[r.status] = (acc[r.status] ?? 0) + 1;
-    return acc;
-  }, {});
+  const counts = health.counts;
+  // What a crawl hands to the Backups tab, and that tab saying it has taken
+  // it: the same two functions at every draw, so the tabs they are given to
+  // are not drawn again with the dock.
+  const handOver = useCallback((targets: { address: string; name: string }[]) => {
+    setHandedOver(targets);
+    setTab('backup');
+  }, [setTab]);
+  const handedOverTaken = useCallback(() => setHandedOver([]), []);
 
   const label = (id: DockTab): string => {
     switch (id) {
-      case 'objects': return `Monitored objects (${rows.length})`;
+      case 'objects': return `Monitored objects (${health.total})`;
       case 'events': return `Event timeline (${events.length})`;
       case 'compare': return t('dock.compare');
       case 'discover': return 'Ping sweep';
@@ -633,11 +704,11 @@ export function StatusPanel() {
   const hasSession = tab === 'console' ? sshSessions.some((x) => x.console) : sshSessions.some((x) => !x.console);
   const dockMax = dockMaxRaw && dockSide === 'bottom';
   const shown = tab === 'objects' ? filtered.length : filteredEvents.length;
-  const total = tab === 'objects' ? rows.length : events.length;
+  const total = tab === 'objects' ? health.total : events.length;
   const down = counts.down ?? 0;
   // No session has ever run and nothing has a live result: the table is a
   // list of targets, not of results, and says so.
-  const neverChecked = session.state === 'stopped' && runtime.size === 0 && rows.length > 0;
+  const neverChecked = session.state === 'stopped' && runtime.size === 0 && health.total > 0;
   const warning = counts.warning ?? 0;
 
   return (
@@ -777,28 +848,23 @@ export function StatusPanel() {
             what was typed when moving between them. */}
         <ErrorBoundary key={tab === 'collect' ? 'crawl' : tab === 'console' ? 'ssh' : tab} what={t('dock.thisTab')}>
         {tab === 'compare' ? (
-          <ComparePanel />
+          <CompareTab />
         ) : tab === 'discover' ? (
-          <DiscoverPanel />
+          <DiscoverTab />
         ) : tab === 'crawl' || tab === 'collect' ? (
-          <CrawlPanel
-            onBackup={(targets) => {
-              setHandedOver(targets);
-              setTab('backup');
-            }}
-          />
+          <CrawlTab onBackup={handOver} />
         ) : tab === 'backup' ? (
-          <BackupPanel fromCrawl={handedOver} onConsumed={() => setHandedOver([])} />
+          <BackupTab fromCrawl={handedOver} onConsumed={handedOverTaken} />
         ) : tab === 'path' ? (
-          <PathCheckPanel />
+          <PathCheckTab />
         ) : tab === 'trace' ? (
-          <PathTracePanel />
+          <PathTraceTab />
         ) : tab === 'tracert' ? (
-          <TracertPanel />
+          <TracertTab />
         ) : tab === 'whereis' ? (
-          <WhereIsPanel />
+          <WhereIsTab />
         ) : tab === 'ssh' || tab === 'console' ? (
-          <SshPanel kind={tab} />
+          <SshTab kind={tab} />
         ) : tab === 'objects' ? (
           <table className="cv-table cv-targets">
             {/* The column contract: what is counted is right-aligned and
@@ -988,13 +1054,12 @@ export function StatusPanel() {
  * one line each, and the clock — which is where the Times setting shows.
  * The clock ticks once a second; nothing else here re-renders for it.
  */
-function DockStrip({ compact = false }: { compact?: boolean }) {
+const DockStrip = memo(function DockStrip({ compact = false }: { compact?: boolean }) {
   // The clock moved to the top bar, where it is in sight on every screen;
-  // the strip is the status line: what is selected, and the jobs.
-  const selectedId = useStore((s) => s.selectedNodeId);
-  const pg = useStore((s) => activePage(s.doc));
-  const node = selectedId ? pg.nodes.find((n) => n.id === selectedId) : undefined;
-  const links = node ? pg.edges.filter((e) => e.source === node.id || e.target === node.id).length : 0;
+  // the strip is the status line: what is selected, and the jobs. The
+  // selected device and how many links it has, not the page they are on.
+  const node = useStore((s) => (!compact && s.selectedNodeId ? pageNodeById(activePage(s.doc), s.selectedNodeId) : undefined));
+  const links = useStore((s) => (!compact && s.selectedNodeId ? linksAt(activePage(s.doc).edges).get(s.selectedNodeId) ?? 0 : 0));
   const address = node && node.type === 'device' ? (node.data as { addresses?: { address: string; isPrimary?: boolean }[] }).addresses?.find((a) => a.isPrimary)?.address ?? (node.data as { addresses?: { address: string }[] }).addresses?.[0]?.address : undefined;
   return (
     <div className={`cv-dock-strip${compact ? ' is-compact' : ''}`} data-region="dock-strip">
@@ -1008,4 +1073,4 @@ function DockStrip({ compact = false }: { compact?: boolean }) {
       <JobsBar compact />
     </div>
   );
-}
+});

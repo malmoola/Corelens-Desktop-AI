@@ -178,7 +178,11 @@ pub fn interface_brief(raw: &str) -> Vec<Value> {
         // Words wider than their column push the rest along: the row is
         // read by its words where the columns no longer line up.
         let words: Vec<&str> = t.split_whitespace().collect();
-        let aligned = l.len() >= enabled && !l[..native].trim().contains(' ');
+        // By bytes, as the header's offsets are: a line with a character
+        // of several bytes across the offset is not one in columns.
+        let aligned = l.len() >= enabled
+            && l.get(..native)
+                .is_some_and(|port| !port.trim().contains(' '));
         if !aligned || words.len() < 7 {
             continue;
         }

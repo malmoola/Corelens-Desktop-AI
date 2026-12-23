@@ -106,6 +106,29 @@ export function doubleWidths(width: number): { outer: number; gap: number } {
 }
 
 /**
+ * The area the mask of a double line covers: the box the line's points lie
+ * in (`bounds`), with room all round for the widest the line is drawn (a
+ * selected one is a unit wider), the mask's own margin and a hop over a
+ * crossing. Null for a line with no points. A mask is an area the engine
+ * paints and keeps for its link: one over the whole plane, for every
+ * bundle, was most of what a drag of bundled links cost.
+ */
+export function doubleMaskBox(
+  bounds: { minX: number; minY: number; maxX: number; maxY: number },
+  width: number,
+  hopRadius: number,
+): { x: number; y: number; w: number; h: number } | null {
+  if (!(bounds.maxX >= bounds.minX) || !(bounds.maxY >= bounds.minY)) return null;
+  const pad = Math.ceil(doubleWidths(width + 1).outer / 2 + 4 + hopRadius + 2);
+  return {
+    x: Math.floor(bounds.minX) - pad,
+    y: Math.floor(bounds.minY) - pad,
+    w: Math.ceil(bounds.maxX - bounds.minX) + 2 * pad,
+    h: Math.ceil(bounds.maxY - bounds.minY) + 2 * pad,
+  };
+}
+
+/**
  * What to draw at each end.
  *
  * `direction` came first and every existing diagram uses it, so it still

@@ -266,7 +266,10 @@ pub fn device_run_from_replies(
     }
     let mut ran: BTreeSet<(String, String)> = BTreeSet::new();
     for pass in 0..2 {
-        let p = plan(catalog, &facts);
+        let mut p = plan(catalog, &facts);
+        if let Some(keep) = options.only {
+            p.steps.retain(keep);
+        }
         if pass == 0 {
             run.plan = Some(p.clone());
         }

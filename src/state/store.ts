@@ -14,9 +14,11 @@ import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } 
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
 import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import type { DiscoverDevices } from '../lib/discoverDevices';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
-import { applyJob } from '../lib/jobs';
+import { describeRejection, reportBoundaryError } from '../lib/unhandled';
+import { applyJob, leavesRun } from '../lib/jobs';
 import { libraryReport } from '../lib/iconLibraryReport';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
@@ -49,6 +51,8 @@ import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
 import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayers, type Layer } from '../lib/layers';
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
+import { keptJson, parseKept } from '../lib/longStrings';
+import { RECOVERY_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
 import { arrangementMark, forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
 import { distinctLinks } from '../lib/sameLinks';
 import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
@@ -60,8 +64,8 @@ import type { AssertionSet } from '../lib/assertions';
 import type { LifecycleRow } from '../lib/lifecycle';
 import type { DrawerContent } from '../components/Drawer';
 import { pagesFor, reportLegs, type HopAt } from '../lib/diagnosisOverlay';
-import { foldEarlierDraws } from '../lib/earlierDraws';
-import { applyChanges, type Change } from '../lib/reconcile';
+import { crawlChangesOn } from '../lib/crawlApply';
+import { type Change } from '../lib/reconcile';
 import { probeFromTemplate, targetOf, withTemplate, type ProbeTemplate } from '../lib/probeTemplates';
 import type { Sample } from '../lib/sparkline';
 import type { CanvasFilter } from '../lib/canvasFilter';
@@ -230,6 +234,10 @@ export interface SshTab {
   /** The saved login it was opened with — its id, never a secret —
    *  so an ended session can be opened again from its own tab. */
   credentialId?: string;
+  /** It was opened with a login typed in the Connect form. Only that it
+   *  was: nothing of the login is kept, so opening it again means typing
+   *  the login again. */
+  typed?: boolean;
   /** The neighbour it was reached through, when it was not reached
    *  directly: that device's address and name. Reopening goes the same way. */
   via?: { address: string; label: string };
@@ -245,6 +253,20 @@ export interface SshTab {
   /** The device's name as its transcript is filed, where the tab's label
    *  says more than the name (a telnet tab). */
   device?: string;
+}
+
+/** An address handed to the terminal's Connect form to be filled in:
+ *  where to, and, when it is a device of the diagram, which. Never a
+ *  login. */
+export interface TerminalConnectRequest {
+  address: string;
+  label?: string;
+  /** The device the address is of, so the session is opened as that
+   *  device's and its tab carries the device's name. */
+  nodeId?: string;
+  /** A port that is not the protocol's own. */
+  port?: number;
+  telnet?: boolean;
 }
 
 /** A `.corelens` file as exported: the project's details, its document,
@@ -386,6 +408,11 @@ export interface AppSettings {
    *  diagram is zoomed out so far that its labels would be unreadable. A
    *  view preference for this machine. */
   foldFans: boolean;
+  /** Whether a large page is drawn as an overview, blocks and lines on one
+   *  canvas, while its devices are too small to read (lib/farView.ts). Off,
+   *  it is drawn as devices and links at every zoom, as a small page is. A
+   *  view preference for this machine. */
+  farView: boolean;
   /** Paper for exports and printing. 'fit' sizes the file to the diagram. */
   paper: string;
   orientation: 'portrait' | 'landscape';
@@ -551,6 +578,11 @@ export interface HistoryEntry {
   racks?: Rack[];
   stacks?: Stack[];
   deviceTemplates?: DeviceTemplate[];
+  /** The intent rules, the assertions and the lifecycle table: each is
+   *  replaced whole as one step, so each is in the step. */
+  intentRules?: IntentRule[];
+  assertions?: AssertionSet;
+  lifecycle?: LifecycleRow[];
 }
 
 interface Store {
@@ -685,8 +717,8 @@ interface Store {
   requestWhereIs: (query: string | null) => void;
   /** An address handed to the terminal's Connect form, for a device that
    *  is not drawn: the form is filled in and the login is chosen there. */
-  terminalConnectRequest: { address: string; label?: string } | null;
-  requestTerminalConnect: (req: { address: string; label?: string } | null) => void;
+  terminalConnectRequest: TerminalConnectRequest | null;
+  requestTerminalConnect: (req: TerminalConnectRequest | null) => void;
   /** Something asked the canvas to bring one drawn device (and the link
    *  on one of its ports) into view; `n` makes two requests in a row both
    *  take effect. */
@@ -918,6 +950,10 @@ interface Store {
    *  them on `corelens://job`. Window state: a job belongs to the process,
    *  not to the document, and the list is rebuilt from `job_list` on load. */
   jobs: JobSnapshot[];
+  /** How many crawls, collections, backups and sweeps have ended since the
+   *  window opened. A panel that lists the project's runs lists them again
+   *  when this moves, so a run that ends while it is in front is shown. */
+  runsEnded: number;
   setJobs: (jobs: JobSnapshot[]) => void;
   applyJobEvent: (snapshot: JobSnapshot) => void;
   openSshTab: (tab: SshTab) => void;
@@ -993,6 +1029,10 @@ interface Store {
   /** `planOnly`: a preview of the run's plan, which draws nothing. */
   discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
   setDiscoverRun: (r: Store['discoverRun']) => void;
+  /** The devices of the collection run being followed, live: one row a
+   *  device. Outlives the panel as the run does. */
+  discoverDevices: DiscoverDevices | null;
+  setDiscoverDevices: (d: DiscoverDevices | null) => void;
   /** A trace on the Tracert tab, and a run on the Collect tab,
    *  which outlive their panels the same way: what is running and what it
    *  found stay here, so a tab change loses nothing. */
@@ -1077,7 +1117,13 @@ interface Store {
    *  step, what earlier draws left on the page is folded: stacked copies
    *  of one inferred switch and discovered links written more than once.
    *  Returns the devices it added and how much it folded. */
-  applyCrawlChanges: (accepted: Change[]) => { added: TopoNode[]; tidied: { devices: number; links: number } };
+  /** Writes a discovery's accepted changes to a page as one undo step: the
+   *  page in front, or the one named, for changes worked out against a page
+   *  that may no longer be in front. Says what was written. */
+  applyCrawlChanges: (accepted: Change[], undoLabel?: string, pageId?: string) => { added: TopoNode[]; links: number; tidied: { devices: number; links: number } };
+  /** Writes the document the assistant's tools worked out (`planEdit`,
+   *  `planDraw`) as one undo step. Refused in view only, and says so. */
+  applyAssistantEdit: (next: ProjectDocument) => boolean;
   /** `applyProbeTemplate` adds the check to each device with an
    *  address, as one undo step, and says how many it added and skipped. */
   saveProbeTemplate: (t: ProbeTemplate) => void;
@@ -1511,6 +1557,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -1629,6 +1676,26 @@ function namedFromMarks(doc: ProjectDocument, s: { selectedNodeId: string | null
   return { selectedNodeId: null, selectedEdgeId: null };
 }
 
+/**
+ * The named object after a step back or forward. The pages come back with
+ * the marks they had, so where the step moved the marks, changed the page
+ * or took the named object away, the name follows the marks as above.
+ * Where it did none of these the name stays: an object named from a list
+ * and never marked is still the one being edited after its edit is undone.
+ */
+function namedAfterStep(before: ProjectDocument, after: ProjectDocument, s: { selectedNodeId: string | null; selectedEdgeId: string | null }): ReturnType<typeof namedFromMarks> {
+  const marks = (doc: ProjectDocument): string => {
+    const page = activePage(doc);
+    return [...page.nodes.filter((n) => n.selected).map((n) => `n ${n.id}`), ...page.edges.filter((e) => e.selected).map((e) => `e ${e.id}`)].join('\n');
+  };
+  const page = activePage(after);
+  const gone =
+    (s.selectedNodeId !== null && !page.nodes.some((n) => n.id === s.selectedNodeId)) ||
+    (s.selectedEdgeId !== null && !page.edges.some((e) => e.id === s.selectedEdgeId));
+  if (!gone && before.activePageId === after.activePageId && marks(before) === marks(after)) return {};
+  return namedFromMarks(after, s);
+}
+
 /** A section given the place and size a layout's refit worked out for it. */
 function withFrame(n: TopoNode, frames: ReadonlyMap<string, { x: number; y: number; width: number; height: number }>): TopoNode {
   const f = frames.get(n.id);
@@ -1667,6 +1734,11 @@ function placePaste(set: (fn: (s: Store) => Partial<Store>) => void, fresh: Clip
 const recoveryKey = (id: string) => `corelens.recovery.${id}`;
 let recoveryTimer: ReturnType<typeof setInterval> | null = null;
 let recoveryUnload: (() => void) | null = null;
+/** The document the slot was last written with, so the same one is not
+ *  written out again minute after minute. */
+let recoveryHolds: { id: string; document: ProjectDocument } | null = null;
+/** Calls off a write of the slot that is waiting for a pause. */
+let recoveryWaiting: (() => void) | null = null;
 
 // A project kept in the company folder: the shared copy's `updatedAt`
 // this machine last saw, and the minute-by-minute refresh of its lock.
@@ -1680,6 +1752,61 @@ let storedAt: { id: string; at: number } | null = null;
  *  is: one at a time. Two sent together could arrive in either order, and
  *  the second would then find a copy it had not read: its own window's. */
 let writing: Promise<void> | null = null;
+/** The write of the open project's shared copy that is under way, if one
+ *  is: one at a time, and apart from `writing`, so a save to this machine
+ *  never waits on a share. Two sent together both named the copy from
+ *  before either, and the second was told it had replaced a colleague's. */
+let keeping: Promise<void> | null = null;
+/** The second try of an autosave that could not be written. */
+let autosaveRetry: ReturnType<typeof setTimeout> | null = null;
+const AUTOSAVE_RETRY_MS = 10_000;
+
+/** The reason of the failed autosave the status line gives, while one is
+ *  owed a second try; and how many in a row have failed. */
+let autosaveSaid: { reason: unknown } | null = null;
+let autosaveFailures = 0;
+
+function stopAutosaveRetry(): void {
+  if (autosaveRetry) clearTimeout(autosaveRetry);
+  autosaveRetry = null;
+  autosaveSaid = null;
+  autosaveFailures = 0;
+}
+
+/**
+ * Whether a save's rejection is the failed autosave the store has already
+ * put in the status line and will try again. Whoever started an autosave
+ * and has nothing else to do about its failure asks this, so that it is
+ * said once; any other rejection is still theirs to report.
+ */
+export function autosaveFailureSaid(reason: unknown): boolean {
+  return autosaveSaid !== null && Object.is(autosaveSaid.reason, reason);
+}
+
+/**
+ * Tries an autosave again after a pause. The autosave is armed by a save
+ * coming back or by the first unsaved edit; one that failed leaves neither,
+ * so without this nothing was saved again until somebody pressed for it.
+ * A try that fails arms the next one through the same path.
+ */
+function retryAutosave(get: () => Store, id: string, reason: unknown): void {
+  if (autosaveRetry) clearTimeout(autosaveRetry);
+  autosaveSaid = { reason };
+  // The app's log is told of the first in a row, not of every try.
+  autosaveFailures += 1;
+  if (autosaveFailures === 1) reportBoundaryError('autosave', reason);
+  autosaveRetry = setTimeout(() => {
+    autosaveRetry = null;
+    const now = get();
+    if (now.meta?.id !== id || !now.dirty || now.viewOnly) {
+      stopAutosaveRetry();
+      return;
+    }
+    void now.saveProject({ auto: true }).catch((err: unknown) => {
+      if (!autosaveFailureSaid(err)) throw err;
+    });
+  }, AUTOSAVE_RETRY_MS);
+}
 /** Whoever is waiting on the answer to `copyQuestion`. */
 let answerCopy: ((use: 'local' | 'shared') => void) | null = null;
 
@@ -1722,7 +1849,7 @@ const andThen = (first: string | null, then: string | null): string | null => (f
  * cached list, which can be stale or, failed to load, empty (and so
  * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window' | 'unsaved', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
@@ -1762,11 +1889,14 @@ function writeRecovery(get: () => Store, about?: ProjectDocument): boolean {
   // Unsaved work from before a crash is on offer and not yet answered:
   // the slot holds it, and is not written over until it is.
   if (!meta || (!dirty && !about) || recovery) return false;
+  const document = about ?? doc;
+  // The slot holds this very document already: not written out again.
+  if (recoveryHolds?.id === meta.id && recoveryHolds.document === document) return true;
   try {
-    localStorage.setItem(
-      recoveryKey(meta.id),
-      JSON.stringify({ savedAt: Date.now(), document: about ?? doc }),
-    );
+    // A picture many devices carry is written once (`keptJson`): written
+    // once per device, a page of devices drawn with stencils did not fit.
+    localStorage.setItem(recoveryKey(meta.id), keptJson({ savedAt: Date.now(), document }));
+    recoveryHolds = { id: meta.id, document };
     return true;
   } catch {
     /* storage full or blocked — the debounced real save still runs */
@@ -1793,6 +1923,7 @@ function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void,
 }
 
 function clearRecovery(id: string): void {
+  if (recoveryHolds?.id === id) recoveryHolds = null;
   try {
     localStorage.removeItem(recoveryKey(id));
   } catch {
@@ -1804,7 +1935,7 @@ function readRecovery(id: string): { savedAt: number; document: ProjectDocument 
   try {
     const raw = localStorage.getItem(recoveryKey(id));
     if (!raw) return null;
-    const slot = JSON.parse(raw) as { savedAt?: number; document?: ProjectDocument };
+    const slot = parseKept(raw) as { savedAt?: number; document?: ProjectDocument };
     // A slot written has no `pages` — pre-migration shape, and
     // restoreRecovery merges this straight onto emptyDocument() without
     // running migrateDocument. Discarding it here is the same "old slot is
@@ -1869,6 +2000,9 @@ function snapshot(doc: ProjectDocument): HistoryEntry {
     racks: doc.racks,
     stacks: doc.stacks,
     deviceTemplates: doc.deviceTemplates,
+    intentRules: doc.intentRules,
+    assertions: doc.assertions,
+    lifecycle: doc.lifecycle,
   };
   if (import.meta.env.DEV) deepFreeze(entry);
   return entry;
@@ -1964,24 +2098,30 @@ function probeById(probes: readonly Probe[]): Map<string, Probe> {
   return probeIndex(probes).byId;
 }
 
-/** Each device's and link's health, worked out once for a given document,
- *  set of results and session. Every link asks for its own and both of its
+/** Each device's and link's health, kept for as long as what it is worked
+ *  out from is the same. Every link asks for its own and both of its
  *  devices', and every device for its own, on every store write: on a page
  *  of 500 devices and 2,000 links that was some 6,000 workings-out for each
- *  batch of monitoring results. All three are replaced, never edited in
- *  place, so the same three mean the same answers. */
+ *  batch of monitoring results.
+ *
+ *  The checks, the results and the session are replaced, never edited in
+ *  place, so the same three mean the same answers and a new one starts
+ *  afresh. The document is not one of them: a click that selects a device
+ *  and a device moved replace the document too, and neither changes any
+ *  health. What a health reads of its own device or link is kept beside the
+ *  answer instead, and the answer stands while that is unchanged. */
 interface StatusMemo {
-  doc: ProjectDocument;
+  probes: readonly Probe[];
   runtime: Map<string, ProbeRuntime>;
   session: Store['session'];
-  nodes: Map<string, HealthStatus>;
-  links: Map<string, HealthStatus>;
+  nodes: Map<string, { status: HealthStatus; maintenance: boolean }>;
+  links: Map<string, { status: HealthStatus; data: unknown; source: string; target: string; from: HealthStatus; to: HealthStatus }>;
 }
 let statusMemo: StatusMemo | null = null;
-function statusMemoFor(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
+function statusMemoFor(probes: readonly Probe[], runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
   const m = statusMemo;
-  if (m && m.doc === doc && m.runtime === runtime && m.session === session) return m;
-  return (statusMemo = { doc, runtime, session, nodes: new Map(), links: new Map() });
+  if (m && m.probes === probes && m.runtime === runtime && m.session === session) return m;
+  return (statusMemo = { probes, runtime, session, nodes: new Map(), links: new Map() });
 }
 
 function nodeStatusOf(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session'], nodeId: string): HealthStatus {
@@ -2162,6 +2302,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   sshSessions: [],
   sshActive: null,
   jobs: [],
+  runsEnded: 0,
   drawer: null,
   drawerPinned: false,
   doc: emptyDocument(),
@@ -2211,6 +2352,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     minimap: viewPref('minimap'),
     askAiButton: viewPref('askAiButton'),
     foldFans: viewPref('foldFans'),
+    farView: viewPref('farView'),
     wheel: (() => {
       try {
         return localStorage.getItem('corelens.view.wheel') === 'scroll' ? 'scroll' : 'zoom';
@@ -2280,6 +2422,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -2374,6 +2517,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // This computer's copy chosen over a different one in the folder: the
     // folder is written once the project is open.
     let writeFolder = false;
+    // The project's workspace, as the backend gave it with the shared copy.
+    let sharedWs: string | undefined;
     // View only, this machine's copy is shown as it is: taking the
     // folder's would write it here.
     if (get().settings.projectFolder && !get().viewOnly) {
@@ -2385,8 +2530,6 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // What reading the shared copy made stricter here, said whichever
       // copy opens.
       let stricter: string | null = null;
-      // The project's workspace, as the backend gave it with the copy.
-      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
           ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
@@ -2464,8 +2607,28 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // Anything left behind by a session that ended badly. Only offered when
     // it is newer than the last real save; an older slot is stale.
     const slot = readRecovery(pkg.meta.id);
-    set({ recovery: slot && slot.savedAt > pkg.meta.updatedAt ? { savedAt: slot.savedAt } : null });
-    if (slot && slot.savedAt <= pkg.meta.updatedAt) clearRecovery(pkg.meta.id);
+    if (pkg !== local) {
+      // The shared copy opened in place of this machine's. The slot is
+      // judged against this machine's own last save, the copy its work was
+      // done on: a colleague's later save does not make it stale. Restoring
+      // it here would put that work over the colleague's, so it is kept as
+      // a project of its own, and said.
+      let offered: { savedAt: number } | null = null;
+      if (slot && slot.savedAt > local.meta.updatedAt) {
+        try {
+          const aside = await keepAside(get, { meta: { ...local.meta, updatedAt: slot.savedAt }, documentVersion: 1, document: slot.document }, 'unsaved', sharedWs);
+          set({ statusMessage: andThen(get().statusMessage, t('shared.unsavedKeptAside', { name: aside })) });
+        } catch {
+          // Not kept: it is the only copy, so it stays where it is, on offer.
+          offered = { savedAt: slot.savedAt };
+        }
+      }
+      set({ recovery: offered });
+      if (slot && !offered) clearRecovery(pkg.meta.id);
+    } else {
+      set({ recovery: slot && slot.savedAt > pkg.meta.updatedAt ? { savedAt: slot.savedAt } : null });
+      if (slot && slot.savedAt <= pkg.meta.updatedAt) clearRecovery(pkg.meta.id);
+    }
 
     if (recoveryTimer) clearInterval(recoveryTimer);
     // Not under automation: the Playwright harness suffers occasional
@@ -2474,7 +2637,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // measurement taken after it. The harness tests recovery by planting
     // slots directly, so it loses no coverage; real sessions are unaffected.
     if (!navigator.webdriver) {
-      recoveryTimer = setInterval(() => writeRecovery(get), 60_000);
+      // Each minute, at the next pause: never in the middle of a drag.
+      recoveryTimer = setInterval(() => {
+        recoveryWaiting?.();
+        recoveryWaiting = whenQuiet(() => writeRecovery(get), RECOVERY_TIMES, windowHands());
+      }, 60_000);
       const onUnload = () => writeRecovery(get);
       window.addEventListener('beforeunload', onUnload);
       recoveryUnload = () => window.removeEventListener('beforeunload', onUnload);
@@ -2575,6 +2742,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (get().meta && get().settings.projectFolder) await ipc.releaseProjectLock(get().meta!.id).catch(() => undefined);
     keptSeenAt = null;
     storedAt = null;
+    stopAutosaveRetry();
     // Nothing that follows may read another project's settings or backups —
     // and what this one chose is dropped rather than left in the form for the
     // next project to inherit, which is the whole.
@@ -2586,6 +2754,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     }
     await setCurrentProject(null).catch(() => undefined);
     set((s) => ({ settings: { ...s.settings, backupFolder: null, exportFolder: null, projectFolder: null, sftpHost: '', sftpPort: '', sftpFolder: '', sftpCredentialId: '' }, sharedNotice: null }));
+    recoveryWaiting?.();
+    recoveryWaiting = null;
     if (recoveryTimer) {
       clearInterval(recoveryTimer);
       recoveryTimer = null;
@@ -2647,6 +2817,17 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       const known = opts?.over ?? (storedAt?.id === meta.id ? storedAt.at : meta.updatedAt);
       theirs = refusedBy(await ipc.saveProject({ meta: updated, documentVersion: 1, document: doc }, known));
       if (theirs === null) storedAt = { id: meta.id, at: updated.updatedAt };
+      // Written, or refused and answered on the banner: no second try is owed.
+      stopAutosaveRetry();
+    } catch (err) {
+      // An autosave nobody pressed for says why it was not made, and is
+      // tried again. View only, a refusal is not something a second try
+      // gets past.
+      if (opts?.auto && !viewOnly && get().meta?.id === meta.id) {
+        set({ statusMessage: t('save.autoFailed', { reason: describeRejection(err) }) });
+        retryAutosave(get, meta.id, err);
+      }
+      throw err;
     } finally {
       writing = null;
       done();
@@ -2677,7 +2858,19 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // And the shared copy, for a project kept in the company folder —
     // the same files the folder export writes, never the vault. A save that
     // replaced somebody's newer copy says so.
-    if (stillOpen() && get().settings.projectFolder) {
+    const toFolder = () => stillOpen() && Boolean(get().settings.projectFolder);
+    if (toFolder()) {
+      // One write of the shared copy at a time, each in its turn: the
+      // stamp it names is then the one the write before it left there.
+      while (keeping) await keeping;
+    }
+    // Asked again: the project may have been closed, or let go from the
+    // folder, while this save waited its turn.
+    if (toFolder()) {
+      let kept: () => void = () => undefined;
+      keeping = new Promise<void>((resolve) => {
+        kept = resolve;
+      });
       const { json, yaml } = projectFolderFiles({ meta: updated, documentVersion: 1, document: doc } as unknown as Record<string, unknown>);
       try {
         const written = await ipc.keepProject(meta.id, json, yaml, keptSeenAt);
@@ -2688,6 +2881,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         }
       } catch (err) {
         if (stillOpen()) set({ statusMessage: `Saved on this machine, but not to the shared folder: ${err instanceof Error ? err.message : String(err)}` });
+      } finally {
+        keeping = null;
+        kept();
       }
     }
     // What the project card says about it, as of now, on this machine.
@@ -2740,7 +2936,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const meta = get().meta;
     if (!meta) throw new Error('No project is open.');
     const dir = await ipc.linkProjectFolder(meta.id, folderName(meta.name, meta.id));
-    set((s) => ({ settings: { ...s.settings, projectFolder: dir } }));
+    // The folder is not the page's yet. A save can come at any moment from
+    // here on, an autosave or Ctrl+S under the question below, and one that
+    // found the folder set wrote over whatever copy it holds before that
+    // copy had been read or asked about.
     keptSeenAt = null;
     // The folder may already hold this project: kept before and let go,
     // or kept from another computer. A copy there that is not this one is
@@ -2780,7 +2979,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       }
     }
     // Written now, whether or not anything has changed, so the folder
-    // holds the project from this moment.
+    // holds the project from this moment: what it held has been read, and
+    // answered for where it was another copy.
+    if (get().meta?.id === meta.id) set((s) => ({ settings: { ...s.settings, projectFolder: dir } }));
     const said = get().statusMessage;
     await get().saveProject();
     if (said && get().meta?.id === meta.id) set({ statusMessage: said });
@@ -2967,6 +3168,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   setDiscoverRun(r) {
     set({ discoverRun: r });
   },
+  setDiscoverDevices(d) {
+    set({ discoverDevices: d });
+  },
   requestDockFilter(f) {
     set({ dockFilterRequest: f });
   },
@@ -3071,7 +3275,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   applyJobEvent(snapshot) {
-    set((s) => ({ jobs: applyJob(s.jobs, snapshot) }));
+    set((s) => ({ jobs: applyJob(s.jobs, snapshot), ...(leavesRun(snapshot) ? { runsEnded: s.runsEnded + 1 } : {}) }));
   },
 
   openSshTab(tab) {
@@ -4412,30 +4616,29 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return { added: probes.length, skipped };
   },
 
-  applyCrawlChanges(accepted) {
-    if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
-    get().commit('Apply a crawl');
-    const page = activePage(get().doc);
-    const before = new Set(page.edges.map((e) => e.id));
-    const applied = applyChanges(page, accepted);
-    // What earlier draws left behind goes with this one. Nothing with a
-    // check on it is folded away.
-    const next = foldEarlierDraws(applied, new Set(get().doc.probes.map((p) => p.objectId)));
-    // New links take the page's link style, as `addEdge` gives them.
-    const style = linkStyleDefaults(page.canvas.linkStyle);
-    const edges = next.edges.map((e) => (before.has(e.id) ? e : ({ ...e, data: { ...style, ...(e.data ?? {}) } } as TopoEdge)));
-    const kept = new Set([...next.nodes.map((n) => n.id), ...edges.map((e) => e.id)]);
-    const removed = new Set([...page.nodes, ...page.edges].map((o) => o.id).filter((id) => !kept.has(id)));
-    set((s) => ({
-      doc: {
-        ...withPage(s.doc, { nodes: next.nodes, edges }),
-        // Checks on anything removed go with it.
-        probes: s.doc.probes.filter((p) => !removed.has(p.objectId)),
-      },
-      dirty: true,
-    }));
+  applyCrawlChanges(accepted, undoLabel = 'Apply a crawl', pageId = activePage(get().doc).id) {
+    const nothing = { added: [], links: 0, tidied: { devices: 0, links: 0 } };
+    if (accepted.length === 0 || !get().doc.pages.some((p) => p.id === pageId)) return nothing;
+    get().commit(undoLabel);
+    // Written the way the assistant's drawing of a run is: `crawlChangesOn`.
+    const applied = crawlChangesOn(get().doc, pageId, accepted);
+    set({ doc: applied.doc, dirty: true });
     for (const c of accepted) if (c.patch && 'addresses' in c.patch.data) get().ensureNodeCheck(c.patch.id);
-    return { added: applied.added.filter((n) => kept.has(n.id)), tidied: { devices: next.devices, links: next.links } };
+    return { added: applied.added, links: applied.links, tidied: applied.tidied };
+  },
+
+  applyAssistantEdit(next) {
+    if (get().refuseViewOnly()) return false;
+    get().commit('Assistant');
+    // Nothing stays named as selected that the edit took away.
+    const there = new Set([...allNodes(next).map((n) => n.id), ...allEdges(next).map((e) => e.id)]);
+    set((s) => ({
+      doc: next,
+      dirty: true,
+      selectedNodeId: s.selectedNodeId && there.has(s.selectedNodeId) ? s.selectedNodeId : null,
+      selectedEdgeId: s.selectedEdgeId && there.has(s.selectedEdgeId) ? s.selectedEdgeId : null,
+    }));
+    return true;
   },
 
   setIntentRules(rules) {
@@ -5570,21 +5773,28 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   nodeStatus(nodeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const maintenance = Boolean((nodeById(doc, nodeId)?.data as DeviceNodeData | undefined)?.maintenance);
     const known = memo.nodes.get(nodeId);
-    if (known) return known;
+    if (known && known.maintenance === maintenance) return known.status;
     const status = nodeStatusOf(doc, runtime, session, nodeId);
-    memo.nodes.set(nodeId, status);
+    memo.nodes.set(nodeId, { status, maintenance });
     return status;
   },
 
   linkStatus(edgeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const edge = edgeById(doc, edgeId);
+    if (!edge) return 'unknown';
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const from = get().nodeStatus(edge.source);
+    const to = get().nodeStatus(edge.target);
     const known = memo.links.get(edgeId);
-    if (known) return known;
+    if (known && known.data === edge.data && known.source === edge.source && known.target === edge.target && known.from === from && known.to === to) {
+      return known.status;
+    }
     const status = linkStatusOf(doc, runtime, session, edgeId, get().nodeStatus);
-    memo.links.set(edgeId, status);
+    memo.links.set(edgeId, { status, data: edge.data, source: edge.source, target: edge.target, from, to });
     return status;
   },
 
@@ -5640,11 +5850,15 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { past, doc } = get();
     const prev = past[past.length - 1];
     if (!prev) return;
+    const back = { ...doc, ...prev };
     set({
-      doc: { ...doc, ...prev },
+      doc: back,
       past: past.slice(0, -1),
       future: [snapshot(doc), ...get().future].slice(0, HISTORY_LIMIT),
       dirty: true,
+      // The pages come back with the marks they had; the object the
+      // inspector is on follows them, or is nobody when it is gone.
+      ...namedAfterStep(doc, back, get()),
     });
   },
 
@@ -5652,11 +5866,13 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { future, doc } = get();
     const next = future[0];
     if (!next) return;
+    const forward = { ...doc, ...next };
     set({
-      doc: { ...doc, ...next },
+      doc: forward,
       future: future.slice(1),
       past: [...get().past, snapshot(doc)].slice(-HISTORY_LIMIT),
       dirty: true,
+      ...namedAfterStep(doc, forward, get()),
     });
   },
 
@@ -5950,6 +6166,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (patch.minimap !== undefined) rememberView('minimap', patch.minimap);
     if (patch.askAiButton !== undefined) rememberView('askAiButton', patch.askAiButton);
     if (patch.foldFans !== undefined) rememberView('foldFans', patch.foldFans);
+    if (patch.farView !== undefined) rememberView('farView', patch.farView);
     // A machine preference, kept like the others.
     if (patch.highContrast !== undefined) rememberView('highContrast', patch.highContrast);
     if (patch.uiScale !== undefined) {

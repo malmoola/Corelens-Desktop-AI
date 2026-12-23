@@ -624,6 +624,14 @@ pub fn personal(text: &str) -> String {
             // so, and RouterOS a neighbour.
             r(r#"(?i)"(?:user|username|userName|user_name|email|dhcpHostname|mdnsName|netbiosName|clientName|client_name|ownerName|owner)"\s*:\s*"(?P<v>[^"]+)""#),
             r(r"(?i)\blogin (?:ok|incorrect|failed):?\s*\[(?P<v>[^\]/]+)"),
+            // A ping sweep's host as Corelens lists it: the name a host
+            // answered with over NetBIOS, mDNS, LLMNR or reverse DNS. The
+            // list keeps no word of which, so every such name is held.
+            r(r"(?m)^- \S+ · name (?P<v>.+?)(?: · |$)"),
+            // A connected device as Corelens lists it, named from DHCP,
+            // DNS or NetBIOS/mDNS: a client's name. One named over LLDP or
+            // CDP named itself as a network device does, and stays.
+            r(r"(?m)^(?P<v>[^\n|]+?) \[(?:dhcp|dns|netbios/mdns)\] \| "),
         ]
     });
     let place = |value: &str| {
@@ -730,7 +738,9 @@ fn person_columns(text: &str, place: &dyn Fn(&str) -> String) -> String {
                     (start, w)
                 })
                 .find(|(start, _)| *start + 2 >= from && *start < to);
-            if let Some((start, w)) = token {
+            // Not one already replaced: a text cleaned twice names each
+            // person by the same placeholder both times.
+            if let Some((start, w)) = token.filter(|(_, w)| !w.starts_with(PERSON)) {
                 out[j] = format!("{}{}{}", &row[..start], place(w), &row[start + w.len()..]);
             }
             j += 1;
@@ -1038,6 +1048,29 @@ mod canary;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A text is cleaned more than once on its way out (whole, before it is
+    // cut into parts, and each part again when it is sent): a person keeps
+    // one placeholder through all of it, in a table's column as on a line.
+    #[test]
+    fn personal_identifiers_held_back_twice_keep_the_same_placeholder() {
+        let table =
+            "IP               MAC                Name               Role       Age(d:h:m)\n\
+---------------  -----------------  -----------------  ---------  ----------\n\
+192.0.2.160      00:11:22:33:44:bb  canary-user-dlee   employee   00:01:02\n\
+192.0.2.161      00:11:22:33:44:bc  canary-user-ekim   guest      00:00:09\n\
+\n\
+            User-Name:  canary-user-dlee\n\
+- 192.0.2.170 · name canary-user-dlee · MAC 00:11:22:33:55:01\n\
+canary-user-dlee [dhcp] | 192.0.2.172 | 00:11:22:33:55:03\n";
+        let once = personal(table);
+        assert!(!once.contains("canary-user"), "{once}");
+        assert_eq!(personal(&once), once, "cleaned twice, it changed");
+        // One person, one placeholder, wherever named.
+        let place = &once[once.find(PERSON).unwrap()..];
+        let place = &place[..place.find(' ').unwrap()];
+        assert_eq!(once.matches(place).count(), 4, "{once}");
+    }
 
     // Junos writes `## SECRET-DATA` after every value it keeps secret. A
     // line cut short before the value's keyword (by `| trim` on the

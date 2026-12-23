@@ -74,11 +74,12 @@ const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.s
 
   // The list is a tab list, each entry a tab that names the panel it shows.
   const list = page.locator(".cv-settings-nav-group");
+  const SECTIONS = ["display", "terminal", "licence", "updates", "shared", "vault", "merakikey", "managers", "ai", "advisories", "audit", "engines", "support"];
   check("the list is a tab list", (await list.getAttribute("role")) === "tablist" && (await list.getAttribute("aria-orientation")) === "vertical");
   const tabs = await page.locator(".cv-settings-nav-item").evaluateAll((els) => els.map((el) => ({
     role: el.getAttribute("role"), id: el.dataset.section, controls: el.getAttribute("aria-controls"), tabindex: el.getAttribute("tabindex"),
   })));
-  check("every entry is a tab that controls its section", tabs.length === 10 && tabs.every((x) => x.role === "tab" && x.controls === `settings-${x.id}`), JSON.stringify(tabs));
+  check("every entry is a tab that controls its section", JSON.stringify(tabs.map((x) => x.id)) === JSON.stringify(SECTIONS) && tabs.every((x) => x.role === "tab" && x.controls === `settings-${x.id}`), JSON.stringify(tabs));
   check("each tab's section is in the page", (await page.evaluate((ids) => ids.every((id) => !!document.getElementById(id)), tabs.map((x) => x.controls))));
   check("one tab stop, on the selected tab", tabs.filter((x) => x.tabindex === "0").map((x) => x.id).join() === "display", JSON.stringify(tabs.map((x) => x.tabindex)));
   const panel = await page.locator("#settings-display").evaluate((el) => ({ role: el.getAttribute("role"), by: el.getAttribute("aria-labelledby") }));
@@ -90,7 +91,7 @@ const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.s
   await settle(page);
   check("clicking AI shows AI, and only AI", JSON.stringify(await shown(page)) === '["ai"]', JSON.stringify(await shown(page)));
   check("and selects it", JSON.stringify(await selected(page)) === '["ai"]' && (await page.locator(".cv-settings-nav-item.is-current").innerText()) === "AI");
-  check("every other section is still there, out of sight", (await page.locator("[data-settings-section]").count()) === 10, String(await page.locator("[data-settings-section]").count()));
+  check("every other section is still there, out of sight", (await page.locator("[data-settings-section]").count()) === SECTIONS.length, String(await page.locator("[data-settings-section]").count()));
   await page.locator('.cv-settings-nav-item[data-section="support"]').click();
   await settle(page);
   check("clicking Support shows Support alone", JSON.stringify(await shown(page)) === '["support"]', JSON.stringify(await shown(page)));

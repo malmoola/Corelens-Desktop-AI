@@ -6,7 +6,11 @@
 //! serials are all its own), another operating system or model family, or
 //! the same name in two sites. A virtual router's, a cluster's or a vPC
 //! domain's MAC, and a MAC two differently named boxes both carry (a
-//! fabric's anycast gateway), never say which box it is.
+//! fabric's anycast gateway), never say which box it is. Nor does the
+//! serial of a part an inventory lists after the chassis (a fabric
+//! extender cabled to both switches of a pair, a cable with one serial at
+//! both ends), and a base MAC or an address that two boxes of different
+//! host names both give joins neither to the other.
 //! A neighbour row names its far end by chassis id, management address and
 //! system name, matched in that order — the strongest first; a name used in
 //! two sites names neither unless the row says which site. A row seldom
@@ -603,7 +607,9 @@ fn first<'a>(rows: &'a [Row], col: &str) -> Option<&'a str> {
     rows.iter().find_map(|r| r.get(col))
 }
 
-fn prompt_name(prompt: &str) -> Option<String> {
+/// The name a device's prompt shows, where its own tables give none: enough
+/// to tell devices apart before a run's tables are read.
+pub fn prompt_name(prompt: &str) -> Option<String> {
     let p = prompt.trim().trim_end_matches(['#', '>', '$', ' ']);
     let p = p.rsplit('@').next().unwrap_or(p);
     let p = p
@@ -614,15 +620,67 @@ fn prompt_name(prompt: &str) -> Option<String> {
     (!p.is_empty()).then(|| p.to_string())
 }
 
+/// The name a prompt shows, folded as `name_key` folds a host name, for
+/// telling two readings apart where a reading's own tables gave no host
+/// name. Not every prompt names its box: an ASA's is followed by its
+/// failover role and state or its context (`fw/pri/act`), which are cut;
+/// an unsaved configuration is marked in front (`* name.3 #`); and IOS
+/// XR's begins with the route processor's location, which is the same on
+/// every router, so such a prompt names nothing.
+fn prompt_key(prompt: &str) -> Option<String> {
+    let p = prompt.trim().trim_start_matches(['*', '!', ' ']);
+    if p.split(':').next().is_some_and(|head| head.contains('/')) && p.contains(':') {
+        return None;
+    }
+    let name = prompt_name(p)?;
+    let name = name_key(name.split('/').next().unwrap_or(""));
+    (!name.is_empty()).then_some(name)
+}
+
+/// How many characters of a host name the shortest prompt shows: IOS cuts
+/// the name in its prompt to twenty.
+const PROMPT_SHOWS: usize = 20;
+
+/// Whether two names, each with whether it is the box's own host name
+/// (not one its prompt shows), can be one box's. Two host names are one
+/// only when they are the same. A name off a prompt is also the same as a
+/// longer one it begins: a prompt may show a host name cut short. Only a
+/// name long enough to have been cut, or `R1` would be `R10`.
+fn names_agree(a: &(String, bool), b: &(String, bool)) -> bool {
+    if a.0 == b.0 {
+        return true;
+    }
+    if a.1 && b.1 {
+        return false;
+    }
+    let (short, long) = if a.0.len() <= b.0.len() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    // The one cut short is the one off a prompt.
+    !short.1 && short.0.len() >= PROMPT_SHOWS && long.0.starts_with(short.0.as_str())
+}
+
 /// What one collection read of the box it reached.
 struct Reading {
     name: String,
-    /// The name is the device's own hostname, not one guessed from a prompt.
-    named: bool,
+    /// What the reading calls its box, for keeping two boxes apart: its
+    /// host name, or the name its prompt shows, and which of the two it
+    /// is. Never the address it was dialled at, which names the dial. None
+    /// where neither names it.
+    called: Option<(String, bool)>,
     site: Option<String>,
     os: Option<String>,
     family: Option<String>,
+    /// The serials that say which box it is: its chassis's, and each
+    /// member's where it is a stack.
     serials: BTreeSet<String>,
+    /// The serials of what is fitted to it or cabled to it, as its
+    /// inventory lists them: a power supply, a transceiver, a fabric
+    /// extender. A neighbour may name it by one; none says which box it is,
+    /// since a part can be listed by two boxes.
+    parts: BTreeSet<String>,
     base_macs: BTreeSet<String>,
     macs: BTreeSet<String>,
     /// MACs of its own that are no interface's in its replies: its own in
@@ -640,10 +698,36 @@ fn reading(d: &DeviceIn) -> Reading {
         .map(str::to_string)
         .or_else(|| prompt_name(&d.prompt))
         .unwrap_or_else(|| d.host.clone());
+    let called = if named {
+        Some((name_key(&name), true)).filter(|(n, _)| !n.is_empty())
+    } else {
+        prompt_key(&d.prompt).map(|n| (n, false))
+    };
+    // An inventory lists the chassis and everything in it and on it. The
+    // device's own account of itself (`show version`) and the inventory's
+    // chassis say which box this is; the rest are parts. A fabric extender
+    // cabled to both switches of a pair is in the inventory of both, and a
+    // direct-attach cable gives one serial at both of its ends: read as
+    // the device's own, either made two switches one.
+    let serials_of = |r: &Row| -> Vec<String> {
+        r.list("serial")
+            .iter()
+            .map(|s| s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase())
+            .filter(|s| s.len() >= 4)
+            .collect()
+    };
+    let chassis = chassis_row(dev, |r| !serials_of(r).is_empty());
     let mut serials: BTreeSet<String> = BTreeSet::new();
-    for r in dev {
-        for s in r.list("serial") {
-            serials.insert(s.trim_matches(['[', ']', '"', '\'']).to_ascii_uppercase());
+    let mut parts: BTreeSet<String> = BTreeSet::new();
+    for (i, r) in dev.iter().enumerate() {
+        let listed = serials_of(r);
+        if listed.is_empty() {
+            continue;
+        }
+        if is_inventory_command(&r.command) && chassis != Some(i) {
+            parts.extend(listed);
+        } else {
+            serials.extend(listed);
         }
     }
     // A stack's members are one switch, so their serials are its
@@ -658,6 +742,7 @@ fn reading(d: &DeviceIn) -> Reading {
         }
     }
     serials.retain(|s| s.len() >= 4);
+    parts.retain(|s| !serials.contains(s));
     let mut macs: BTreeSet<String> = BTreeSet::new();
     for r in dev {
         if let Some(m) = r.get("base_mac").and_then(mac) {
@@ -740,20 +825,77 @@ fn reading(d: &DeviceIn) -> Reading {
                 .map(str::to_ascii_lowercase)
         })
         .or_else(|| site_in_name(&name));
-    let family = first(dev, "model").and_then(model_family);
+    let family = own_model(dev).and_then(model_family);
     Reading {
         name,
-        named,
+        called,
         site,
         os: d.os.as_deref().and_then(os_family),
         family,
         serials,
+        parts,
         base_macs,
         macs,
         other_macs,
         addresses,
         owned,
     }
+}
+
+/// Whether a `device` row came from a command that lists a device's
+/// hardware item by item (`show inventory` and its spellings), by the
+/// catalog step it is recorded under.
+fn is_inventory_command(command: &str) -> bool {
+    command.to_ascii_lowercase().contains("inventory")
+}
+
+/// Which of a device's rows is its inventory's chassis, among the
+/// inventory rows that `counts`: the first whose item is named the chassis
+/// or the rack (`Chassis`, `chassis ASR-9006`, `Rack 0`), and the first
+/// listed where none is, or where the rows were kept without their items'
+/// names. An inventory usually begins with the chassis; a modular router
+/// may list its route processor first and its chassis last.
+///
+/// By the item's name alone, never its description: a power supply and a
+/// fan are described as the chassis's (`… Chassis Power Supply`), and a
+/// fabric extender's own chassis is named after the extender (`FEX 101
+/// CHASSIS`).
+fn chassis_row(dev: &[Row], counts: impl Fn(&Row) -> bool) -> Option<usize> {
+    let listed = || {
+        dev.iter()
+            .enumerate()
+            .filter(|(_, r)| is_inventory_command(&r.command) && counts(r))
+    };
+    let named_so = |r: &Row| {
+        r.extra
+            .get("inventory_item")
+            .and_then(|v| v.as_str())
+            .map(|item| {
+                item.trim_matches(['[', ']', '"', '\'', ' '])
+                    .to_ascii_lowercase()
+            })
+            .is_some_and(|item| item.starts_with("chassis") || item.starts_with("rack"))
+    };
+    listed()
+        .find(|(_, r)| named_so(r))
+        .or_else(|| listed().next())
+        .map(|(i, _)| i)
+}
+
+/// The device's model among its rows: the first row that gives one, and
+/// where that row is an inventory's, the chassis's rather than whatever
+/// item the inventory lists first.
+fn own_model(dev: &[Row]) -> Option<&str> {
+    let (_, first) = dev
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.get("model").is_some())?;
+    if !is_inventory_command(&first.command) {
+        return first.get("model");
+    }
+    chassis_row(dev, |r| r.get("model").is_some())
+        .and_then(|i| dev[i].get("model"))
+        .or_else(|| first.get("model"))
 }
 
 /// The operating system a collection says which kind of box it is by. A
@@ -775,6 +917,11 @@ struct Sets {
     os: Vec<Option<String>>,
     family: Vec<Option<String>>,
     site: Vec<Option<String>>,
+    /// What its collections call their boxes: the host names they gave
+    /// themselves, folded as `name_key` folds them, and, for a collection
+    /// whose tables gave none, the name its prompt shows. Each with
+    /// whether it is a host name.
+    names: Vec<BTreeSet<(String, bool)>>,
 }
 
 impl Sets {
@@ -785,6 +932,10 @@ impl Sets {
             os: r.iter().map(|x| x.os.clone()).collect(),
             family: r.iter().map(|x| x.family.clone()).collect(),
             site: r.iter().map(|x| x.site.clone()).collect(),
+            names: r
+                .iter()
+                .map(|x| x.called.iter().cloned().collect())
+                .collect(),
         }
     }
 
@@ -810,6 +961,21 @@ impl Sets {
 
     /// Joins the sets of `a` and `b` unless an anti-key keeps them apart.
     fn join(&mut self, a: usize, b: usize) -> bool {
+        self.join_by(a, b, false)
+    }
+
+    /// Joins the sets of `a` and `b` on a key a pair of boxes can share
+    /// by design: a base MAC (a pair configured with one system MAC gives
+    /// it as its own) or an address (a gateway address both hold). Such a
+    /// key does not join two sets that call themselves by different
+    /// names, by their own host names or, where no table gave one, by the
+    /// names their prompts show: with a serial read on only one of them,
+    /// or on neither, nothing else would keep a redundant pair apart.
+    fn join_shareable(&mut self, a: usize, b: usize) -> bool {
+        self.join_by(a, b, true)
+    }
+
+    fn join_by(&mut self, a: usize, b: usize, shareable: bool) -> bool {
         let (ra, rb) = (self.root(a), self.root(b));
         if ra == rb {
             return true;
@@ -817,10 +983,21 @@ impl Sets {
         if self.apart(ra, rb) {
             return false;
         }
+        if shareable
+            && !self.names[ra].is_empty()
+            && !self.names[rb].is_empty()
+            && !self.names[ra]
+                .iter()
+                .any(|x| self.names[rb].iter().any(|y| names_agree(x, y)))
+        {
+            return false;
+        }
         let (keep, gone) = if ra < rb { (ra, rb) } else { (rb, ra) };
         self.parent[gone] = keep;
         let s = std::mem::take(&mut self.serials[gone]);
         self.serials[keep].extend(s);
+        let n = std::mem::take(&mut self.names[gone]);
+        self.names[keep].extend(n);
         for v in [&mut self.os, &mut self.family, &mut self.site] {
             if v[keep].is_none() {
                 v[keep] = v[gone].take();
@@ -844,10 +1021,14 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             by_key.entry((1, m.clone())).or_default().push(i);
         }
     }
-    for members in by_key.values() {
+    for ((strength, _), members) in &by_key {
         for (k, a) in members.iter().enumerate() {
             for b in &members[k + 1..] {
-                sets.join(*a, *b);
+                if *strength == 0 {
+                    sets.join(*a, *b);
+                } else {
+                    sets.join_shareable(*a, *b);
+                }
             }
         }
     }
@@ -855,12 +1036,13 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         let host = d.host.trim();
         for (i, r) in readings.iter().enumerate() {
             if i != j && r.owned.contains(host) {
-                sets.join(i, j);
+                sets.join_shareable(i, j);
             }
         }
     }
-    // Interface MACs last, and not between collections whose hostnames
-    // differ: a MAC two differently named boxes carry is a shared one.
+    // Interface MACs last, and not between collections that call
+    // themselves by different names, by host name or by prompt: a MAC two
+    // differently named boxes carry is a shared one.
     let mut carriers: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, r) in readings.iter().enumerate() {
         for m in r.macs.iter().filter(|m| !never_identifies(m)) {
@@ -871,7 +1053,9 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         for (k, a) in members.iter().enumerate() {
             for b in &members[k + 1..] {
                 let (x, y) = (&readings[*a], &readings[*b]);
-                if !(x.named && y.named) || name_key(&x.name) == name_key(&y.name) {
+                let two_names =
+                    matches!((&x.called, &y.called), (Some(x), Some(y)) if !names_agree(x, y));
+                if !two_names {
                     sets.join(*a, *b);
                 }
             }
@@ -882,6 +1066,16 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         let roots: BTreeSet<usize> = members.iter().map(|i| sets.root(*i)).collect();
         if roots.len() > 1 {
             ids.shared_macs.insert(m.clone());
+        }
+    }
+    // A part's serial finds the box that lists it (CDP on a modular
+    // switch may name the chassis where `show version` names the
+    // supervisor), unless two boxes list it.
+    let mut part_roots: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (i, r) in readings.iter().enumerate() {
+        let root = sets.root(i);
+        for p in &r.parts {
+            part_roots.entry(p.clone()).or_default().insert(root);
         }
     }
     let mut node_of_root: BTreeMap<usize, String> = BTreeMap::new();
@@ -911,7 +1105,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             kind: NodeKind::Collected,
             os: d.os.clone(),
             role: d.role.clone(),
-            model: first(dev, "model").map(|m| {
+            model: own_model(dev).map(|m| {
                 m.trim_matches(['[', ']', '"', '\''])
                     .split(',')
                     .next()
@@ -928,7 +1122,7 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             members: Vec::new(),
             pair: None,
             device_ids: vec![d.device_id.clone()],
-            platform: first(dev, "model").map(str::to_string),
+            platform: own_model(dev).map(str::to_string),
             capabilities: Vec::new(),
             routes: routes_of(d),
         };
@@ -937,6 +1131,14 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
         ids.index(&node);
         ids.note_chassis(&node.id, &r.base_macs);
         graph.nodes.push(node);
+    }
+    for (part, roots) in part_roots {
+        let mut roots = roots.into_iter();
+        if let (Some(root), None) = (roots.next(), roots.next()) {
+            if let Some(id) = node_of_root.get(&root) {
+                ids.by_serial.entry(part).or_insert_with(|| id.clone());
+            }
+        }
     }
 }
 
@@ -1732,6 +1934,51 @@ mod tests {
         ] {
             assert_eq!(prefix_len(text), len, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_prompt_names_a_reading_only_as_far_as_it_names_the_box() {
+        let key = |p: &str| prompt_key(p);
+        assert_eq!(key("SW1#").as_deref(), Some("sw1"));
+        assert_eq!(key("[admin@R1] > ").as_deref(), Some("r1"));
+        assert_eq!(key("<HUAWEI-CORE>").as_deref(), Some("huawei-core"));
+        assert_eq!(key("[H3C-1]").as_deref(), Some("h3c-1"));
+        assert_eq!(key("vyos@edge-1:~$ ").as_deref(), Some("edge-1"));
+        // An ASA's failover role and state, and a context, are not its name.
+        assert_eq!(key("edge-fw/pri/act# ").as_deref(), Some("edge-fw"));
+        assert_eq!(key("edge-fw/admin(config)# ").as_deref(), Some("edge-fw"));
+        // The mark of unsaved changes is no name.
+        assert_eq!(key("* X460-1.3 # ").as_deref(), Some("x460-1"));
+        // IOS XR's prompt begins with the route processor's location, the
+        // same on every router; and a prompt with no name gives none.
+        assert_eq!(key("RP/0/RSP0/CPU0:pe-1#"), None);
+        assert_eq!(key("(Cisco Controller) >"), None);
+        assert_eq!(key("> "), None);
+        assert_eq!(key(""), None);
+
+        let firm = |n: &str| (n.to_string(), true);
+        let shown = |n: &str| (n.to_string(), false);
+        assert!(names_agree(&firm("core-1"), &shown("core-1")));
+        assert!(!names_agree(&firm("core-1"), &firm("core-2")));
+        assert!(!names_agree(&shown("core-1"), &shown("core-2")));
+        assert!(!names_agree(&firm("core-1"), &shown("core-2")));
+        // A prompt shows the first twenty characters of a long name.
+        assert!(names_agree(
+            &firm("distribution-switch-building-a"),
+            &shown("distribution-switch-")
+        ));
+        assert!(names_agree(
+            &shown("distribution-switch-"),
+            &firm("distribution-switch-building-a")
+        ));
+        // A short name another begins with is another box's: R1 and R10.
+        assert!(!names_agree(&shown("r1"), &shown("r10")));
+        assert!(!names_agree(&firm("edge"), &shown("edge2")));
+        // Two host names are never the same by one beginning with the other.
+        assert!(!names_agree(
+            &firm("distribution-switch-building-a"),
+            &firm("distribution-switch-")
+        ));
     }
 
     #[test]

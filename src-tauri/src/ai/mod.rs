@@ -25,6 +25,7 @@ pub mod snowflake;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod transcript;
+pub mod window;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -79,6 +80,7 @@ pub(crate) const KEYS: &[&str] = &[
     "aiContext.local",
     crate::connected::AI_TOOLS_KEY,
     crate::mcp::discovery::AI_TOOLS_KEY,
+    crate::mcp::diagram::MCP_TOOLS_KEY,
     transcript::RETENTION_SETTING,
     crate::mcp::audit::RETENTION_SETTING,
     crate::mcp::changes::TIMEOUT_SETTING,
@@ -122,6 +124,28 @@ pub(crate) fn holds_personal(state: &AppState) -> bool {
         .ok()
         .and_then(|c| db::all_settings(&c).ok())
         .is_some_and(|s| s.get(HOLD_PERSONAL).map(String::as_str) == Some("1"))
+}
+
+/// The vault's secrets as they are taken out of anything sent to
+/// `provider`, with personal identifiers held back as well where
+/// [`HOLD_PERSONAL`] is on and the provider's address is not this
+/// computer. Every request to a model is gated with this one set, the
+/// chat's and a summary's alike, so the setting holds for both.
+pub(crate) fn outbound_secrets(
+    state: &AppState,
+    provider: &dyn provider::Provider,
+) -> crate::mcp::redact::Secrets {
+    let away = !provider::is_this_computer(
+        &provider
+            .request(&provider::Turn {
+                system: String::new(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_tokens: 1,
+            })
+            .url,
+    );
+    crate::mcp::vault_secrets(state).holding_personal(away && holds_personal(state))
 }
 
 /// Whether the AI using a provider may propose changes, one setting per
@@ -232,9 +256,69 @@ pub struct AiState {
     /// The projects whose turn is to end as soon as the change it is
     /// carrying out has finished.
     stopping: Mutex<std::collections::HashSet<String>>,
+    /// What the panel has been shown of each project's running turn that
+    /// the conversation does not hold yet, so a panel opened (or a window
+    /// loaded again) in the middle of an answer shows all of it.
+    live: Mutex<HashMap<String, Live>>,
+}
+
+/// The part of a running turn that is on the panel and not yet kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Live {
+    /// The text of the reply being written.
+    pub text: String,
+    /// The line that says what the turn is waiting for, if it is waiting.
+    pub waiting: Option<String>,
 }
 
 impl AiState {
+    /// Follows a turn's events: text is added to, and everything that
+    /// ends a reply (a tool call, a notice, the end of the turn) starts
+    /// it afresh, since the reply is then kept with the conversation.
+    pub(crate) fn follow(&self, project: &str, e: &chat::ChatEvent) {
+        let Ok(mut live) = self.live.lock() else {
+            return;
+        };
+        match e {
+            chat::ChatEvent::Text { text } => {
+                let l = live.entry(project.to_string()).or_default();
+                l.text.push_str(text);
+                l.waiting = None;
+            }
+            chat::ChatEvent::Waiting {
+                message, discard, ..
+            } => {
+                let l = live.entry(project.to_string()).or_default();
+                if *discard {
+                    l.text.clear();
+                }
+                l.waiting = Some(message.clone());
+            }
+            chat::ChatEvent::Done { .. } | chat::ChatEvent::Error { .. } => {
+                live.remove(project);
+            }
+            chat::ChatEvent::Grounding { .. } | chat::ChatEvent::Suggestions { .. } => {}
+            _ => {
+                live.insert(project.to_string(), Live::default());
+            }
+        }
+    }
+
+    /// Forgets what was followed of `project`'s turn: it has ended.
+    pub(crate) fn unfollow(&self, project: &str) {
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(project);
+        }
+    }
+
+    pub(crate) fn live(&self, project: &str) -> Live {
+        self.live
+            .lock()
+            .ok()
+            .and_then(|l| l.get(project).cloned())
+            .unwrap_or_default()
+    }
+
     /// Ends `project`'s turn, unless it is carrying out an approved change:
     /// then it is left to finish that, and `false` comes back. `None` when
     /// no turn of the project is being answered.
@@ -313,6 +397,7 @@ pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
             if let Ok(mut s) = ai.stopping.lock() {
                 s.remove(&project);
             }
+            stopped(&app, &project);
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({ "projectId": project, "kind": "stopped" }),
@@ -322,13 +407,67 @@ pub fn end_turn(app: &AppHandle, project: &str) -> Option<bool> {
     Some(ended)
 }
 
-/// Ends every turn still being answered, for a change of project.
-pub fn stop_all(app: &AppHandle) {
+/// What is kept when the engineer stops a turn: the panel says so when it
+/// is opened again, where it would otherwise show an answer that ends in
+/// the middle with no reason given.
+pub const STOPPED: &str = "Stopped.";
+
+fn stopped(app: &AppHandle, project: &str) {
+    if let Some(ai) = app.try_state::<AiState>() {
+        ai.unfollow(project);
+    }
+    if let Some(state) = app.try_state::<AppState>() {
+        chat::keep_note(state.inner(), project, "stopped", STOPPED);
+    }
+}
+
+/// Runs `turn` so that a failure inside it is reported: a panic there
+/// ended the task without a word, and the panel stayed on "Working" until
+/// Stop was pressed. Stopping this stops the turn.
+pub(crate) async fn guarded<F>(turn: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    struct EndsWith(tokio::task::AbortHandle);
+    impl Drop for EndsWith {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let task = tokio::spawn(turn);
+    let _ends = EndsWith(task.abort_handle());
+    match task.await {
+        Err(e) if e.is_panic() => Err("The answer stopped because of a fault inside Corelens, not the provider or a device. What was done up to there is kept; press Try again to carry on, and send Help → Report a problem if it happens again.".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Ends every turn still being answered, for a change of project, and
+/// says which projects' turns ended there and then. Nothing is written
+/// here: this runs while the open project is being changed, and the note
+/// of why ([`note_left`]) is kept once that is done.
+pub fn stop_all(app: &AppHandle) -> Vec<String> {
     let Some(ai) = app.try_state::<AiState>() else {
-        return;
+        return Vec::new();
     };
-    for project in ai.answering() {
-        end_turn(app, &project);
+    ai.answering()
+        .into_iter()
+        .filter(|project| end_turn(app, project) == Some(true))
+        .collect()
+}
+
+/// Why a turn ended when another project was opened.
+pub const LEFT: &str = "The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.";
+
+/// Keeps, in each project whose turn ended because another was opened, the
+/// reason it ended: the conversation says why it stops where it does, and
+/// can be carried on from there when the project is opened again.
+pub(crate) fn note_left(state: &AppState, ai: Option<&AiState>, projects: &[String]) {
+    for project in projects {
+        if let Some(ai) = ai {
+            ai.unfollow(project);
+        }
+        chat::keep_note(state, project, "error", LEFT);
     }
 }
 
@@ -339,9 +478,13 @@ pub struct AiSettings {
     /// The AI may read connected devices and write their workbook; off
     /// unless the engineer ticks it.
     pub connected_tools: bool,
-    /// The AI may propose discovery runs, each approved by the engineer;
-    /// off unless the engineer ticks it.
+    /// An assistant over the bridge may propose discovery runs, each
+    /// approved by the engineer; off unless the engineer ticks it. The
+    /// application's own chat starts one without it.
     pub discovery_tools: bool,
+    /// An assistant over the bridge may change the diagram; off unless the
+    /// engineer ticks it. The application's own chat does without it.
+    pub diagram_tools: bool,
     /// Local only: questions go to a model on this computer and nowhere
     /// else, whatever else is set. On while this computer's switch or the
     /// open project's workspace's is.
@@ -556,6 +699,10 @@ fn settings_with(
         connected_tools: s.get(crate::connected::AI_TOOLS_KEY).map(String::as_str) == Some("1"),
         discovery_tools: s
             .get(crate::mcp::discovery::AI_TOOLS_KEY)
+            .map(String::as_str)
+            == Some("1"),
+        diagram_tools: s
+            .get(crate::mcp::diagram::MCP_TOOLS_KEY)
             .map(String::as_str)
             == Some("1"),
         local_only: local_only.on(),
@@ -794,7 +941,7 @@ pub(crate) fn may_still_send(
 ) -> Result<(), String> {
     let scope = crate::mcp::Scope::now(state);
     if scope.project.as_deref() != Some(project_id) {
-        return Err("The project this question was asked in is no longer open, so the answer stopped here. Nothing more was sent.".into());
+        return Err(LEFT.into());
     }
     if scope.local_only.on() && !(LOCAL_PROVIDERS.contains(&provider) && on_this_computer(url)) {
         let place = if scope.local_only.app {
@@ -860,6 +1007,7 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
                 openai::Style::Responses
             };
             Ok(Box::new(openai::OpenAi {
+                id: "openai",
                 key,
                 model,
                 base: settings.openai_base_url.clone(),
@@ -876,6 +1024,7 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
                 .unwrap_or(ollama::DEFAULT_NUM_CTX),
         })),
         "local" => Ok(Box::new(openai::OpenAi {
+            id: "local",
             key: keys::read("local")?.unwrap_or_default(),
             model,
             base: settings.local_base_url.clone(),
@@ -1091,6 +1240,8 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
             )
             .await
             .map_err(|e| e.to_string())?;
+            // The list also says how much each model reads and writes.
+            window::learn_from_anthropic(&v);
             Ok(anthropic::models_from(&v)
                 .into_iter()
                 .map(|(id, label)| ModelInfo {
@@ -1108,6 +1259,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 &settings.openai_base_url
             };
             let o = openai::OpenAi {
+                id: if which == "local" { "local" } else { "openai" },
                 key: keys::read(which)?.unwrap_or_default(),
                 model: String::new(),
                 base: base.clone(),
@@ -1218,6 +1370,7 @@ pub(crate) async fn local_context_with(
         return Ok((None, None));
     };
     let o = openai::OpenAi {
+        id: "local",
         key,
         model: String::new(),
         base: settings.local_base_url.clone(),
@@ -1316,6 +1469,7 @@ pub(crate) fn context_check(
         })
     } else {
         Box::new(openai::OpenAi {
+            id: "local",
             key: Default::default(),
             model: model.clone(),
             base: settings.local_base_url.clone(),
@@ -1443,6 +1597,13 @@ pub struct History {
     pub rows: Vec<transcript::Row>,
     pub session: provider::Usage,
     pub running: bool,
+    /// What ended or interrupted a turn, each among the rows by its id.
+    pub notes: Vec<transcript::Note>,
+    /// The reply a running turn is writing, as far as it has come: it is
+    /// in no row yet.
+    pub streaming: String,
+    /// What a running turn is waiting for, if it is waiting.
+    pub waiting: Option<String>,
 }
 
 /// The open project's conversation.
@@ -1457,22 +1618,56 @@ pub fn ai_chat_history(
             rows: Vec::new(),
             session: Default::default(),
             running: false,
+            notes: Vec::new(),
+            streaming: String::new(),
+            waiting: None,
         });
     };
-    let conn = state.db.lock().map_err(db_err)?;
+    let conn = chat::db(&state);
     let rows =
         transcript::list(&conn, &project, limit.unwrap_or(500).clamp(1, 5000)).map_err(db_err)?;
+    let notes =
+        transcript::notes(&conn, &project, rows.first().map_or(0, |r| r.id)).map_err(db_err)?;
     let session = transcript::totals(&conn, &project).map_err(db_err)?;
     let running = ai
         .running
         .lock()
         .map(|r| r.get(&project).is_some_and(|h| !h.inner().is_finished()))
         .unwrap_or(false);
-    Ok(History {
+    let live = if running {
+        ai.live(&project)
+    } else {
+        Live::default()
+    };
+    Ok(shown(rows, notes, session, running, live))
+}
+
+/// The conversation as the panel is handed it. A reply is followed as it
+/// is written and kept when it is whole; in the moment between the two it
+/// is in both, and is handed over once, as the row.
+pub(crate) fn shown(
+    rows: Vec<transcript::Row>,
+    notes: Vec<transcript::Note>,
+    session: provider::Usage,
+    running: bool,
+    live: Live,
+) -> History {
+    let kept_already = matches!(
+        rows.last().map(|r| &r.message),
+        Some(provider::Message::Assistant { text, .. }) if !live.text.is_empty() && *text == live.text
+    );
+    History {
         rows,
         session,
         running,
-    })
+        notes,
+        streaming: if kept_already {
+            String::new()
+        } else {
+            live.text
+        },
+        waiting: live.waiting,
+    }
 }
 
 /// The open project's conversation as Markdown, or, given one, the text of
@@ -1625,6 +1820,34 @@ pub async fn ai_chat_send(
     attachment: Option<copilot::Attachment>,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
+    let ready = ready(state.inner(), &text, attachment.as_ref())?;
+    begin(app.clone(), ready, text, context, false).await
+}
+
+/// Goes on with the open project's conversation from where its last turn
+/// stopped: after an error (the provider could not be reached, the limit
+/// of tries was used up) or a Stop. Nothing is added as a question; what
+/// the tools returned up to there is kept and is not asked for again.
+#[tauri::command]
+pub async fn ai_chat_resume(app: AppHandle) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    let ready = ready(state.inner(), RESUME, None)?;
+    begin(app.clone(), ready, RESUME.into(), None, true).await
+}
+
+/// What stands for the question when a turn is carried on; never sent.
+const RESUME: &str = "(carry on)";
+
+/// Starts the turn a command was found ready for: a question, or the
+/// conversation carried on.
+async fn begin(
+    app: AppHandle,
+    ready: Ready,
+    text: String,
+    context: Option<String>,
+    resume: bool,
+) -> CmdResult<()> {
+    let state = app.state::<AppState>();
     let Ready {
         project,
         settings,
@@ -1632,7 +1855,7 @@ pub async fn ai_chat_send(
         provider,
         library,
         copilot,
-    } = ready(state.inner(), &text, attachment.as_ref())?;
+    } = ready;
     // What the model can hold: a local AI server is asked what it was loaded
     // with (its model list, nothing of the question).
     let loaded = if which == "local" {
@@ -1646,61 +1869,77 @@ pub async fn ai_chat_send(
         context.as_deref(),
         &crate::mcp::vault_secrets(state.inner()),
     );
+    // Asked and answered under one lock, held until the new turn is in
+    // its place: two questions sent at the same moment both found no turn
+    // running, and both ran. Nothing below waits.
+    let ai = app.state::<AiState>();
+    let mut running = ai.running.lock().unwrap_or_else(|e| e.into_inner());
+    if running
+        .get(&project)
+        .is_some_and(|h| !h.inner().is_finished())
     {
-        let ai = app.state::<AiState>();
-        let running = ai.running.lock().map_err(|_| "busy")?;
-        if running
-            .get(&project)
-            .is_some_and(|h| !h.inner().is_finished())
-        {
-            return Err("A question is still being answered; wait for it, or press Stop.".into());
-        }
+        return Err("A question is still being answered; wait for it, or press Stop.".into());
     }
+    ai.unfollow(&project);
     let app2 = app.clone();
     let pid = project.clone();
     let handle = tauri::async_runtime::spawn(async move {
-        let state = app2.state::<AppState>();
-        let hub = app2.state::<crate::mcp::changes::ChangeHub>();
-        let emit_activity = |a: &crate::mcp::Activity| {
-            let _ = app2.emit("corelens://mcp-activity", a);
-        };
-        let emit_change = |c: &crate::mcp::changes::Change| {
-            let _ = app2.emit(crate::mcp::changes::EVENT, c);
-        };
-        let host = crate::mcp::Host {
-            state: state.inner(),
-            templates: crate::collection::templates_dir(&app2).ok(),
-            ssh_port: 22,
-            emit: &emit_activity,
-            changes: Some(hub.inner()),
-            emit_change: &emit_change,
-            source: crate::mcp::Source::Chat {
-                provider: which.clone(),
-                model: provider.model().to_string(),
-            },
-            app: Some(app2.clone()),
-        };
-        let emit = |e: chat::ChatEvent| {
-            let _ = app2.emit(EVENT, chat::event_json(&pid, &e));
-        };
-        // Every call is recorded in `provider::record`, this one too.
-        let keep_body = |_: &Value| {};
-        let cfg = chat::ChatConfig {
-            provider: provider.as_ref(),
-            max_tool_calls: settings.max_tool_calls,
-            tool_output_chars: settings.tool_output_chars,
-            library,
-            copilot,
-            context: limit,
-        };
-        if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
-            crate::applog::warn("chat", &turn_failed(&which, &e));
-            emit(chat::ChatEvent::Error { message: e });
+        let app3 = app2.clone();
+        let project = pid.clone();
+        let failed = guarded(async move {
+            let state = app2.state::<AppState>();
+            let hub = app2.state::<crate::mcp::changes::ChangeHub>();
+            let emit_activity = |a: &crate::mcp::Activity| {
+                let _ = app2.emit("corelens://mcp-activity", a);
+            };
+            let emit_change = |c: &crate::mcp::changes::Change| {
+                let _ = app2.emit(crate::mcp::changes::EVENT, c);
+            };
+            let host = crate::mcp::Host {
+                state: state.inner(),
+                templates: crate::collection::templates_dir(&app2).ok(),
+                ssh_port: 22,
+                emit: &emit_activity,
+                changes: Some(hub.inner()),
+                emit_change: &emit_change,
+                source: crate::mcp::Source::Chat {
+                    provider: which.clone(),
+                    model: provider.model().to_string(),
+                },
+                app: Some(app2.clone()),
+            };
+            let emit = |e: chat::ChatEvent| {
+                app2.state::<AiState>().follow(&pid, &e);
+                let _ = app2.emit(EVENT, chat::event_json(&pid, &e));
+            };
+            // Every call is recorded in `provider::record`, this one too.
+            let keep_body = |_: &Value| {};
+            let cfg = chat::ChatConfig {
+                provider: provider.as_ref(),
+                max_tool_calls: settings.max_tool_calls,
+                tool_output_chars: settings.tool_output_chars,
+                library,
+                copilot,
+                context: limit,
+                resume,
+            };
+            if let Err(e) = chat::run_turn(&host, &pid, &cfg, &message, &emit, &keep_body).await {
+                crate::applog::warn("chat", &turn_failed(&which, &e));
+                emit(chat::ChatEvent::Error { message: e });
+            }
+        })
+        .await;
+        if let Err(message) = failed {
+            crate::applog::warn("chat", "a turn ended on a fault inside the application");
+            if let Some(state) = app3.try_state::<AppState>() {
+                chat::keep_note(state.inner(), &project, "error", &message);
+            }
+            let e = chat::ChatEvent::Error { message };
+            app3.state::<AiState>().follow(&project, &e);
+            let _ = app3.emit(EVENT, chat::event_json(&project, &e));
         }
     });
-    if let Ok(mut r) = app.state::<AiState>().running.lock() {
-        r.insert(project, handle);
-    }
+    running.insert(project, handle);
     Ok(())
 }
 
@@ -1715,15 +1954,18 @@ pub async fn ai_chat_stop(app: AppHandle) -> CmdResult<bool> {
     match end_turn(&app, &project) {
         None => Ok(false),
         Some(true) => {
+            stopped(&app, &project);
             let _ = app.emit(
                 EVENT,
                 serde_json::json!({ "projectId": project, "kind": "stopped" }),
             );
             Ok(true)
         }
-        // Heard, and said: the answer goes on for as long as the change does.
+        // Heard, and said: the answer goes on for as long as the change
+        // does, and the panel is told so (`stopping`), since the turn is
+        // still running and its Stop button has to stay.
         Some(false) => {
-            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "notice", "message": "An approved change is being carried out on a device. This stops as soon as it has finished, so that the device is not left with half of it." }));
+            let _ = app.emit(EVENT, serde_json::json!({ "projectId": project, "kind": "stopping", "message": "An approved change is being carried out on a device. This stops as soon as it has finished, so that the device is not left with half of it." }));
             Ok(true)
         }
     }

@@ -9,15 +9,23 @@ import { memo, useEffect } from 'react';
 import { classicRunning, crawlForm, crawlResult, crawlReview } from '../lib/crawlRun';
 import { guideProgress, newlyDone } from '../lib/guide';
 import { useKept } from '../lib/keptState';
-import { activePage } from '../lib/pages';
 import { useRuntimeSlowly, useStore } from '../state/store';
+import { anyDeviceDrawn, deviceSelected, linkSelected } from '../state/chromeSelectors';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
 
 export const GuidePanel = memo(function GuidePanel() {
+  // Most projects carry no tour, and one hidden stays hidden. What follows
+  // the checks four times a second and reads Discover's form is mounted only
+  // while there is a tour to show.
+  const shown = useStore((s) => Boolean(s.doc.guide && !s.doc.guide.hidden));
+  return shown ? <Tour /> : null;
+});
+
+function Tour() {
   const guide = useStore((s) => s.doc.guide);
-  const selectedDevice = useStore((s) => activePage(s.doc).nodes.some((n) => n.selected && n.type === 'device'));
-  const selectedLink = useStore((s) => activePage(s.doc).edges.some((e) => e.selected));
+  const selectedDevice = useStore(deviceSelected);
+  const selectedLink = useStore(linkSelected);
   const sessionRunning = useStore((s) => s.session.state === 'running');
   // A step is ticked as its answer arrives, not a second later: the tour is
   // watched while it is followed.
@@ -28,7 +36,7 @@ export const GuidePanel = memo(function GuidePanel() {
   const [found] = useKept(crawlResult);
   const [review] = useKept(crawlReview);
   const collecting = useStore((s) => s.discoverRun !== null);
-  const devicesDrawn = useStore((s) => s.doc.pages.some((p) => p.nodes.some((n) => n.type === 'device')));
+  const devicesDrawn = useStore(anyDeviceDrawn);
   const kind = guide?.kind ?? 'sample';
 
   const state = {
@@ -70,4 +78,4 @@ export const GuidePanel = memo(function GuidePanel() {
       {!next && <p className="cv-help">{kind === 'crawl' ? t('tour.crawl.finished') : t('tour.finished')}</p>}
     </aside>
   );
-});
+}

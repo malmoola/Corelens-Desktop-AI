@@ -261,8 +261,37 @@ pub(super) async fn open_session<'h>(
     open_session_as(host, project_id, target, CHANGE_USE, rec).await
 }
 
+/// A session for the push or the save of a proposal, on the device the
+/// proposal read and on no other. It is dialled at the address the
+/// proposal was made on, whatever entry of the project lists that address:
+/// an approval names one device, and an entry that lists both switches of
+/// a pair would otherwise send the second switch's change to the first.
+/// Where that address is no longer where the session goes, or the device
+/// answering is another platform, the session is closed before anything
+/// else is sent.
+pub(super) async fn open_approved<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    t: (&str, &str, Platform),
+    rec: For<'_>,
+) -> Result<Session<'h>, String> {
+    let (device, address, platform) = t;
+    let s = open_session(host, project_id, address, rec).await?;
+    if s.address != address || s.platform != platform {
+        s.wire.close().await;
+        return Err(format!(
+            "{device} was proposed at {address} as {}, and the session reached {} ({}), which identifies as {}; nothing else was sent to it. Propose it again",
+            platform.name(),
+            s.label,
+            s.address,
+            s.platform.name()
+        ));
+    }
+    Ok(s)
+}
+
 /// A session on the device a change was made on, and on no other. Its
-/// name is resolved in the project as it is now: where that no longer
+/// address is resolved in the project as it is now: where that no longer
 /// leads to the address the change was made on, nothing is dialled, and
 /// where the device answering does not identify as the platform the
 /// change was made on, the session is closed before anything else is sent.
@@ -273,11 +302,29 @@ pub(super) async fn open_target<'h>(
     purpose: &str,
     rec: For<'_>,
 ) -> Result<Session<'h>, String> {
-    let (_, address, _) = super::super::login_for(host.state, project_id, &t.device)?;
+    // By the address the change was made on: an entry that lists two
+    // switches of a pair is still two devices, and the change was made on
+    // one of them.
+    let moved = |now: &str| {
+        format!("{} is at {now} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address)
+    };
+    let address = match super::super::login_for(host.state, project_id, &t.address) {
+        Ok((_, address, _)) => address,
+        // No entry lists that address any more: where the device is now,
+        // if the project still has it under its name.
+        Err(gone) => {
+            return Err(
+                match super::super::login_for(host.state, project_id, &t.device) {
+                    Ok((_, now, _)) => moved(&now),
+                    Err(_) => gone,
+                },
+            )
+        }
+    };
     if address != t.address {
-        return Err(format!("{} is at {address} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address));
+        return Err(moved(&address));
     }
-    let mut s = open_session_as(host, project_id, &t.device, purpose, rec).await?;
+    let mut s = open_session_as(host, project_id, &t.address, purpose, rec).await?;
     // Read as the change's own reads were, so that what is read now
     // compares with what was read then.
     s.wire
@@ -347,7 +394,10 @@ pub(super) async fn open_session_as<'h>(
         actor,
         secrets: rec.secrets.clone(),
     };
-    let mut dev = Wire::new(dev, device.label(), &address, trail);
+    // The device this session reaches, by the name discovery found at the
+    // address dialled where an entry lists more than one device.
+    let name = super::super::project::name_at(&device, &address);
+    let mut dev = Wire::new(dev, &name, &address, trail);
     // One spelling at a time, and only those worth asking of what has
     // answered so far.
     let mut probe = corelens_discover::dialect::VersionProbe::new();
@@ -409,7 +459,7 @@ pub(super) async fn open_session_as<'h>(
         wire: dev,
         family,
         platform,
-        label: device.label().to_string(),
+        label: name,
         address,
         admin,
     })

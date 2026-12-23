@@ -17,6 +17,15 @@ FortiOS's `diagnose` is not only a read (`diagnose sys kill`, `diagnose sys
 session clear`, `diagnose vpn tunnel up`, `diagnose debug`, `diagnose
 sniffer`), so a `diagnose` command is refused when a word before its first
 pipe, or a part of a hyphenated word, is one of DIAGNOSE_ACTS.
+`ping` and `traceroute` send packets from the device, so they pass only in
+a bounded form: one target, an address or a name, and after it (or, as
+PAN-OS writes it, before `host <target>`) only the options in PING_OPTIONS
+and TRACEROUTE_OPTIONS, each once and within PROBE_MAX_COUNT,
+PROBE_MAX_WAIT_S and PROBE_MAX_SIZE. A bare `ping`, which asks its
+questions one by one, a protocol keyword in the target's place, a range, a
+broadcast or multicast address, a sweep, a flood, a record-route or
+source-route option, and any option not listed are refused. The keywords
+are each vendor's, from its command reference, and have not met hardware.
 """
 import re
 
@@ -104,21 +113,253 @@ SHELL = ("&&", "||", "&", "`", "$(", ">", "<")
 FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
 
 
+# Characters a shell reads rather than passes on: quotes and a backslash (an
+# option written '-o' or -\o is still that option), an expansion, a
+# file-name pattern, a brace list and a home folder.
+SHELL_CHARS = frozenset("'\"\\$*?{~")
+
+# sort's options that only say how lines are ordered, and uniq's and wc's
+# that only say what is compared or counted.
+SORT_FLAGS = "bdfghiMnRruVz"
+UNIQ_FLAGS = "cdDiuz"
+WC_FLAGS = "clmwL"
+SORT_KEY = re.compile(r"^[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*(,[0-9]+(\.[0-9]+)?[bdfghiMnRrV]*)?$")
+
+
+def _shell(text) -> bool:
+    return any(c in SHELL_CHARS for c in text)
+
+
+def only_options(args, flags, valued, value_ok) -> bool:
+    """Whether every argument is a group of the short options in flags, or one
+    of the options in valued with a value value_ok accepts, attached or as the
+    next argument. No long option (the tools take any unambiguous start of
+    one), no file name, nothing a shell would rewrite."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if _shell(a) or not a.startswith("-") or a.startswith("--") or len(a) < 2:
+            return False
+        for at in range(1, len(a)):
+            c = a[at]
+            if c in flags:
+                continue
+            if c not in valued:
+                return False
+            value = a[at + 1:]
+            if value == "":
+                if i >= len(args):
+                    return False
+                value = args[i]
+                i += 1
+            if _shell(value) or not value_ok(c, value):
+                return False
+            break
+    return True
+
+
 def pipe_writes(target, args) -> bool:
-    """Whether a pipe stage into find, sort or uniq would write a file or run a
-    program: find's actions, sort -o FILE (alone or among other short options),
-    --output and --compress-program, and uniq's output file. A number is an
-    option's value, as in `uniq -f 2`."""
+    """Whether a pipe stage into find, sort, uniq or wc could write a file, run
+    a program or read a file of its own. sort, uniq and wc are held to what is
+    known to be harmless and not to a list of what is not: short options that
+    order, compare or count, sort -k and -t and uniq -f, -s and -w with their
+    value, and nothing else. find is also a platform's own filter whose
+    argument is a pattern, so it is refused its actions however they are
+    quoted, and anything a shell would expand into one."""
     if target == "find":
-        return any(a in FIND_WRITES for a in args)
+        for a in args:
+            bare = a.replace("'", "").replace('"', "").replace("\\", "")
+            if "$" in a or "{" in a or bare in FIND_WRITES:
+                return True
+            if bare.startswith("-") and any(c in bare for c in "*?["):
+                return True
+        return False
     if target == "sort":
-        return any(
-            a.startswith("--output") or a.startswith("--compress-program") or (a.startswith("-") and not a.startswith("--") and "o" in a)
-            for a in args
+        return not only_options(
+            args, SORT_FLAGS, "kt",
+            lambda option, value: bool(SORT_KEY.match(value)) if option == "k" else len(value) == 1 and value.isascii(),
         )
     if target == "uniq":
-        return any(not a.startswith("-") and not (a.isascii() and a.isdigit()) for a in args)
+        return not only_options(args, UNIQ_FLAGS, "fsw", lambda _, value: value.isascii() and value.isdigit())
+    if target == "wc":
+        return not only_options(args, WC_FLAGS, "", lambda _, value: False)
     return False
+
+
+# The most echo requests a ping may send, and the most probes a traceroute
+# may send to each hop; the longest either may wait for each reply, in
+# seconds; the largest packet a ping may send, in bytes.
+PROBE_MAX_COUNT = 5
+PROBE_MAX_WAIT_S = 5
+PROBE_MAX_SIZE = 9216
+
+# A ping's options, under each platform's keyword, by what they set: IOS, EOS
+# and ASA `repeat`, NX-OS, IOS XR, Junos and PAN-OS `count`, AOS-CX and
+# ArubaOS-Switch `repetitions`; `size`, NX-OS `packet-size`, AOS-CX
+# `datagram-size`, ArubaOS-Switch `data-size`; `timeout`, Junos `wait`; `vrf`,
+# Junos `routing-instance`; `source`; Junos `interface`. Each may be set once,
+# under whichever keyword.
+PING_OPTIONS = {
+    "repeat": "count", "count": "count", "repetitions": "count",
+    "size": "size", "packet-size": "size", "datagram-size": "size", "data-size": "size",
+    "timeout": "wait", "wait": "wait",
+    "vrf": "vrf", "routing-instance": "vrf",
+    "source": "source", "interface": "interface",
+}
+
+# A traceroute's options: IOS, IOS XR and ASA `probe`, AOS-CX and
+# ArubaOS-Switch `probes`; `timeout`, Junos `wait`; `vrf`, Junos
+# `routing-instance`; `source`; IOS and ASA `numeric`, Junos `no-resolve`.
+TRACEROUTE_OPTIONS = {
+    "probe": "count", "probes": "count",
+    "timeout": "wait", "wait": "wait",
+    "vrf": "vrf", "routing-instance": "vrf",
+    "source": "source",
+    "numeric": "numeric", "no-resolve": "numeric",
+}
+
+# Words a platform reads as a keyword where a target, a VRF or a source is
+# written here: another protocol's ping, the questions of an extended one, a
+# flood, a sweep, a recorded or a source route. Never a name, as no option
+# keyword is.
+NOT_A_NAME = frozenset(
+    "host ip ipv4 ipv6 inet inet6 mpls tcp udp icmp multicast broadcast ethernet atm sla clns appletalk apollo decnet "
+    "ipx novell vines xns srb tag pim lsp overlay nve vxlan arp sweep rapid flood record-route loose-source "
+    "strict-source strict loose bypass-routing do-not-fragment df-bit donotfrag unlimited interval ttl tos pattern data "
+    "validate monitor gateway port ip-option data-fill detail verbose minttl maxttl dstport ingress egress".split()
+)
+
+PROBE_TARGET = "a ping or traceroute goes to one address or name"
+PROBE_NOT_ONE = "a ping or traceroute is not sent to a broadcast, multicast or unspecified address"
+PROBE_ASCII = "a ping or traceroute is written in plain ASCII"
+PROBE_LIMITS = {"count": PROBE_MAX_COUNT, "size": PROBE_MAX_SIZE, "wait": PROBE_MAX_WAIT_S}
+
+# A catalog's placeholder, filled in before the command is sent.
+PROBE_PLACEHOLDER = re.compile(r"^\{[a-z_]+\}\Z")
+PROBE_DIGITS = re.compile(r"^[0-9.]+\Z")
+PROBE_OCTET = re.compile(r"^(0|[1-9][0-9]{0,2})\Z")
+PROBE_PLAIN_NUMBER = re.compile(r"^[1-9][0-9]{0,4}\Z")
+# A host name: labels of letters, digits, `-` and `_`, the first a letter.
+PROBE_NAME = re.compile(r"^[A-Za-z]([A-Za-z0-9_-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?)*\Z")
+# A VRF's name, a source address or an interface's name.
+PROBE_VALUE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9/._:-]{0,47}\Z")
+PROBE_TEXT = re.compile(r"^[ -~]*\Z")
+
+
+def not_an_option(word) -> str:
+    return f'"{word}" is not an option of a bounded ping or traceroute'
+
+
+def probe_reserved(word) -> bool:
+    lower = word.lower()
+    return lower in NOT_A_NAME or lower in PING_OPTIONS or lower in TRACEROUTE_OPTIONS
+
+
+def probe_target(word):
+    """Why `word` is not a target, or None: an IPv4 address written without
+    leading zeros that is one device's, or a name."""
+    if PROBE_PLACEHOLDER.match(word):
+        return None
+    if PROBE_DIGITS.match(word):
+        parts = word.split(".")
+        if len(parts) != 4 or not all(PROBE_OCTET.match(p) and int(p) <= 255 for p in parts):
+            return PROBE_TARGET
+        first = int(parts[0])
+        return PROBE_NOT_ONE if first == 0 or first >= 224 else None
+    if len(word) <= 253 and PROBE_NAME.match(word) and not probe_reserved(word):
+        return None
+    return PROBE_TARGET
+
+
+def probe_number(word, limit) -> bool:
+    return bool(PROBE_PLAIN_NUMBER.match(word)) and int(word) <= limit
+
+
+def probe_value(word) -> bool:
+    return bool(PROBE_PLACEHOLDER.match(word)) or (bool(PROBE_VALUE.match(word)) and not probe_reserved(word))
+
+
+def probe_option(table, words, at, seen):
+    """One option at words[at] and its value: how many words it took, or the
+    reason it is refused."""
+    word = words[at]
+    sets = table.get(word)
+    if sets is None:
+        return not_an_option(word)
+    if sets in seen:
+        return f'"{word}" repeats an option already given'
+    seen.add(sets)
+    if sets == "numeric":
+        return 1
+    value = words[at + 1] if at + 1 < len(words) else ""
+    limit = PROBE_LIMITS.get(sets)
+    if limit is not None:
+        if not probe_number(value, limit):
+            return f'"{word}" takes a number from 1 to {limit}'
+    elif not probe_value(value):
+        return f'"{word}" takes one name or address'
+    return 2
+
+
+def probe_refusal(command):
+    """Why a ping or traceroute is not in its bounded form, or None: also
+    None for a command that is neither. Only what stands before the first
+    pipe is read."""
+    head = command.split("|")[0]
+    rest = [w for w in head.split(" ") if w]
+    execute = bool(rest) and rest[0] == "execute"
+    if execute:
+        rest = rest[1:]
+    if not rest or rest[0] not in ("ping", "traceroute"):
+        return None
+    table = PING_OPTIONS if rest[0] == "ping" else TRACEROUTE_OPTIONS
+    rest = rest[1:]
+    # The words are split at spaces and nothing else, so nothing else may
+    # stand between them.
+    if not PROBE_TEXT.match(head):
+        return PROBE_ASCII
+    # Alone it asks for its target and its options one by one.
+    if not rest:
+        return PROBE_TARGET
+    seen = set()
+    if execute:
+        # FortiOS: the target and nothing else; its options are a command of their own.
+        refused = probe_target(rest[0])
+        if refused:
+            return refused
+        return not_an_option(rest[1]) if len(rest) > 1 else None
+    at = 0
+    if rest[0] == "vrf":
+        if not probe_value(rest[1] if len(rest) > 1 else ""):
+            return '"vrf" takes one name or address'
+        seen.add("vrf")
+        at = 2
+    elif rest[0] == "host" or rest[0] in table:
+        # PAN-OS: the options first and `host <target>` last.
+        while at < len(rest) and rest[at] != "host":
+            took = probe_option(table, rest, at, seen)
+            if isinstance(took, str):
+                return took
+            at += took
+        if at + 1 >= len(rest):
+            return PROBE_TARGET
+        refused = probe_target(rest[at + 1])
+        if refused:
+            return refused
+        return not_an_option(rest[at + 2]) if len(rest) > at + 2 else None
+    if at >= len(rest):
+        return PROBE_TARGET
+    refused = probe_target(rest[at])
+    if refused:
+        return refused
+    at += 1
+    while at < len(rest):
+        took = probe_option(table, rest, at, seen)
+        if isinstance(took, str):
+            return took
+        at += took
+    return None
 
 
 def verdict(command) -> str:
@@ -162,6 +403,10 @@ def verdict(command) -> str:
         hit = next((part for word in head.split() for part in word.split("-") if part in DIAGNOSE_ACTS), None)
         if hit:
             return f'"{hit}" in a diagnose command acts on the device'
+    if not literal:
+        refused = probe_refusal(trimmed)
+        if refused:
+            return refused
     if not literal and trimmed.startswith("/"):
         # RouterOS runs what is between brackets as a command of its own.
         if "[" in trimmed:

@@ -134,7 +134,11 @@ const tabs = await dialog.locator('[role="tab"]').allInnerTexts();
 check("three tabs: text, did not map, differences", JSON.stringify(tabs) === '["Translated text","Did not map (2)","Differences (2)"]', JSON.stringify(tabs));
 const buttons = (await dialog.locator("button").allInnerTexts()).map((b) => b.toLowerCase());
 check("nothing offers to propose, apply or send the text", !buttons.some((b) => /propose|apply|push|send|deploy/.test(b)), JSON.stringify(buttons));
-check("no proposal or device call was made", (await page.evaluate(() => window.__calls.map((c) => c.cmd))).every((c) => !/propos|approve|apply|collect_start|live|run_show/.test(c)));
+// The approval cards read their two waiting lists when a project opens; those
+// two reads, by name, are the only calls here that may mention a proposal.
+const LISTS = ["discovery_proposals", "meraki_live_proposals"];
+const acted = (await page.evaluate(() => window.__calls.map((c) => c.cmd))).filter((c) => !LISTS.includes(c) && /propos|approve|apply|collect_start|live|run_show/.test(c));
+check("no proposal or device call was made", acted.length === 0, JSON.stringify(acted));
 
 // Did not map.
 await dialog.locator('[data-tab="not-mapped"]').click();

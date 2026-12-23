@@ -82,6 +82,15 @@ await page.mouse.move(one.x + 20, one.y, { steps: 4 });
 await page.mouse.move(two.x + 60, two.y + 40, { steps: 6 });
 await settle();
 check("while the box is drawn, the links it crosses are marked", (await page.locator(".react-flow__edge.is-caught").count()) === 2, String(await page.locator(".react-flow__edge.is-caught").count()));
+// Marked by the line's colour and a faint band round it, not by a filter:
+// a shadow by filter on every link a box crosses was the box's slow frames.
+const caughtLook = await page.evaluate(() => [...document.querySelectorAll(".react-flow__edge.is-caught path.react-flow__edge-path")].map((p) => {
+  const cs = getComputedStyle(p);
+  const band = getComputedStyle(p.parentElement.querySelector("path.react-flow__edge-interaction"));
+  const plain = getComputedStyle(document.querySelector(".react-flow__edge:not(.is-caught) path.react-flow__edge-path"));
+  return { filter: cs.filter, lit: cs.stroke !== plain.stroke, band: Number(band.strokeOpacity) > 0 && band.stroke === cs.stroke };
+}));
+check("each in the selection's colour with a faint band round it, and none by a filter", caughtLook.length === 2 && caughtLook.every((c) => c.filter === "none" && c.lit && c.band), JSON.stringify(caughtLook));
 await page.mouse.up();
 await settle();
 const boxed = await chosen();

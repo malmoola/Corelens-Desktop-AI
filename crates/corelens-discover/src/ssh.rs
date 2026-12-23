@@ -85,7 +85,11 @@ use crate::hostkeys::{changed_key_message, HostKeyStore, HostKeyVerdict};
 /// The point is the `Debug` implementation: a credential struct that derives
 /// `Debug` ends up in a log line or an error message eventually, and this is
 /// the cheapest way to make that impossible rather than merely unlikely.
-#[derive(Clone)]
+///
+/// The value is overwritten when it is dropped, so a password does not sit
+/// in freed memory after the login it was for. A clone is a second value
+/// with its own end.
+#[derive(Clone, zeroize::ZeroizeOnDrop)]
 pub struct Secret(String);
 
 impl Secret {
@@ -3204,6 +3208,22 @@ fn refusal_is_another_family_s(reply: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A password is overwritten when its value is dropped, and printing
+    /// one prints nothing of it.
+    #[test]
+    fn a_secret_is_wiped_when_dropped_and_never_printed() {
+        fn wiped_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        wiped_on_drop::<super::Secret>();
+        let secret = super::Secret::new("not-a-real-password");
+        assert_eq!(format!("{secret:?}"), "Secret(***)");
+        let login = super::Credentials {
+            username: "fake-user".into(),
+            password: secret.clone(),
+            enable_password: Some(secret),
+        };
+        assert!(!format!("{login:?}").contains("not-a-real-password"));
+    }
+
     /// What turns paging off is sent where a device may have it: never to
     /// a FortiOS prompt, the second spelling only after the first was
     /// refused, and not to a Unix shell that said it has no such program.

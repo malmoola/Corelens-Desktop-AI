@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { capPath, capsFor, dashFor, doubleWidths, kindOf, stepAlong, strokeFor } from './linkStyle';
+import { capPath, capsFor, dashFor, doubleMaskBox, doubleWidths, kindOf, stepAlong, strokeFor } from './linkStyle';
+import { measurePath } from './pathMeasure';
+import { readText } from './sourceText.fixture';
+import { fileURLToPath } from 'url';
 
 describe('dashFor', () => {
   it('keeps the health meaning when nothing has been chosen', () => {
@@ -136,5 +139,39 @@ describe('arrows on a traced path', () => {
     expect(capsFor({ direction: 'none' }, -1)).toEqual({ start: 'arrow', end: 'none' });
     expect(capsFor({ direction: 'none', endCap: 'circle' }, 1).end).toBe('circle');
     expect(capsFor({ direction: 'none' }, 0)).toEqual({ start: 'none', end: 'none' });
+  });
+});
+
+describe('the mask a double line is cut with', () => {
+  const path = 'M 100 200 C 100 500 900 300 900 700';
+
+  it('covers the line with room for its stroke and a hop, and no more than that', () => {
+    const m = measurePath(path);
+    const box = doubleMaskBox(m, 2, 5.2)!;
+    const widest = doubleWidths(3).outer / 2 + 5.2;
+    expect(box.x).toBeLessThanOrEqual(m.minX - widest);
+    expect(box.y).toBeLessThanOrEqual(m.minY - widest);
+    expect(box.x + box.w).toBeGreaterThanOrEqual(m.maxX + widest);
+    expect(box.y + box.h).toBeGreaterThanOrEqual(m.maxY + widest);
+    // Within a couple of dozen units of the line's own box on every side.
+    expect(box.w).toBeLessThan(m.maxX - m.minX + 60);
+    expect(box.h).toBeLessThan(m.maxY - m.minY + 60);
+  });
+
+  it('a straight line across still has an area: the stroke gives it height', () => {
+    const box = doubleMaskBox(measurePath('M 0 50 L 400 50'), 2, 5.2)!;
+    expect(box.h).toBeGreaterThan(doubleWidths(3).outer);
+    expect(box.w).toBeGreaterThan(400);
+  });
+
+  it('a line with no points has none', () => {
+    expect(doubleMaskBox(measurePath(''), 2, 5)).toBeNull();
+  });
+
+  it('is what a link draws its mask in: never the whole plane', () => {
+    const source = readText(fileURLToPath(new URL('../components/edges/LiveEdge.tsx', import.meta.url)));
+    const mask = /<mask[^>]*>/.exec(source)?.[0] ?? '';
+    expect(mask).toContain('maskBox');
+    expect(mask).not.toMatch(/1e6|2e6|100%/);
   });
 });

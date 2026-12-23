@@ -8,6 +8,7 @@
 // Imported only; running it does nothing. The `bench-` prefix keeps it out of
 // scripts/run-harnesses.sh.
 import { chromium, webkit } from "playwright";
+import { TAIL_MS, caughtUp, gestureFrames } from "./bench-window.mjs";
 
 export const VIEWPORT = { width: 1500, height: 950 };
 
@@ -28,7 +29,9 @@ export async function launch(name = "chromium") {
  * the long tasks the engine reports where it reports them, and a frame
  * counter for the open.
  */
-function benchInit({ p }) {
+function benchInit({ p, answers, arts }) {
+  // The drawings came once each, not once per device that shows one.
+  if (arts) for (const n of p.document.nodes) if (typeof n.data.imageDataUrl === "number") n.data.imageDataUrl = arts[n.data.imageDataUrl];
   // Past ~5 MB the browser refuses this; the stubbed backend below serves the
   // project either way.
   try {
@@ -48,11 +51,12 @@ function benchInit({ p }) {
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (answers && Object.hasOwn(answers, cmd)) return Promise.resolve(answers[cmd]);
       return Promise.resolve([]);
     },
   };
 
-  const b = (window.__bench = { inputs: [], recording: false, longEnd: 0, longTasks: 0, longtask: false, gapEnd: 0 });
+  const b = (window.__bench = { inputs: [], recording: false, longEnd: 0, longTasks: 0, longList: [], longtask: false, gapEnd: 0 });
   for (const type of ["pointerdown", "pointermove", "pointerup", "wheel"]) {
     addEventListener(type, (e) => {
       if (b.recording) b.inputs.push([type, performance.now(), e.button ?? -1]);
@@ -64,6 +68,7 @@ function benchInit({ p }) {
         for (const e of list.getEntries()) {
           b.longEnd = Math.max(b.longEnd, e.startTime + e.duration);
           b.longTasks += 1;
+          b.longList.push([e.startTime, e.duration]);
         }
       }).observe({ type: "longtask", buffered: true });
       b.longtask = true;
@@ -131,20 +136,32 @@ function benchInit({ p }) {
    * over in a frame, where a late frame is seen, and measured to the end of
    * the last long task (in WebKit, the last late frame).
    */
-  b.watchOpen = (wantNodes, wantEdges) => {
+  /** What a large page from far out is drawn on: one canvas, which says
+   *  how many devices and links its picture holds. */
+  b.far = () => {
+    const el = document.querySelector('[data-region="far-view"]');
+    return el ? { devices: Number(el.dataset.devices ?? 0), links: Number(el.dataset.links ?? 0), paints: el.paints ?? 0, live: el.dataset.live === "true" } : null;
+  };
+  b.watchOpen = (wantNodes, wantEdges, part = false) => {
     const nodes = document.getElementsByClassName("react-flow__node");
     const edges = document.getElementsByClassName("react-flow__edge");
-    const o = (b.open = { wantNodes, wantEdges, clickAt: null, countsAt: null, changedAt: performance.now(), key: "", nodes: 0, edges: 0 });
+    const o = (b.open = { wantNodes, wantEdges, part, clickAt: null, countsAt: null, changedAt: performance.now(), key: "", nodes: 0, edges: 0 });
     addEventListener("pointerdown", () => { if (o.clickAt === null) o.clickAt = performance.now(); }, { capture: true, once: true });
     o.w = () => {
       const now = performance.now();
-      o.nodes = nodes.length;
-      o.edges = edges.length;
+      // Drawn as elements, or on the far view's canvas.
+      const far = b.far();
+      o.nodes = nodes.length + (far?.devices ?? 0);
+      o.edges = edges.length + (far?.links ?? 0);
       const key = `${o.nodes},${o.edges}`;
       if (key !== o.key) { o.key = key; o.changedAt = now; }
-      const full = o.nodes === wantNodes && o.edges === wantEdges;
+      // A page that folds its fans far out, or draws only what is in
+      // sight, never shows every element: there, the counts are in once
+      // devices are drawn and nothing has come or gone for 300 ms, and
+      // they were in when they last changed.
+      const full = part ? o.nodes > 0 && now - o.changedAt >= 300 : o.nodes === wantNodes && o.edges === wantEdges;
       if (!full) o.countsAt = null;
-      else if (o.countsAt === null) o.countsAt = now;
+      else if (o.countsAt === null) o.countsAt = part ? o.changedAt : now;
       if (o.clickAt === null || o.result) return;
       const state = b.openAt(now);
       if (state.done) {
@@ -173,11 +190,29 @@ function benchInit({ p }) {
   };
 }
 
+/**
+ * The project as it is sent to the page: each distinct drawing once, and
+ * every device that shows it naming it by number. Five thousand devices
+ * each carrying its own copy of a 27 KB drawing is more than a browser
+ * takes in one message.
+ */
+function packed(p, answers) {
+  const index = new Map();
+  const nodes = p.document.nodes.map((n) => {
+    const url = n.data?.imageDataUrl;
+    if (typeof url !== "string") return n;
+    if (!index.has(url)) index.set(url, index.size);
+    return { ...n, data: { ...n.data, imageDataUrl: index.get(url) } };
+  });
+  if (index.size === 0) return { p, answers, arts: null };
+  return { p: { ...p, document: { ...p.document, nodes } }, answers, arts: [...index.keys()] };
+}
+
 /** A fresh context and page with the project behind a stubbed backend. */
-export async function newBenchPage(browser, engine, p, { cpu = 1, label = "" } = {}) {
-  const context = await browser.newContext({ viewport: VIEWPORT });
+export async function newBenchPage(browser, engine, p, { cpu = 1, label = "", answers = null, viewport = VIEWPORT, scale = 1 } = {}) {
+  const context = await browser.newContext({ viewport, deviceScaleFactor: scale });
   const page = await context.newPage();
-  await page.addInitScript(benchInit, { p });
+  await page.addInitScript(benchInit, packed(p, answers));
   page.on("pageerror", (e) => console.log(`  PAGE EXCEPTION${label ? ` (${label})` : ""}:`, String(e).slice(0, 300)));
   let cdp = null;
   if (engine === "chromium") {
@@ -196,15 +231,20 @@ export async function newBenchPage(browser, engine, p, { cpu = 1, label = "" } =
  * `ms` is the one the gate uses: until every generated device and link is
  * drawn and no long task (in WebKit, no long frame) has been seen for 500 ms. `full`
  * is false when the drawn counts never reached what was generated.
+ *
+ * `part`: the page is one that does not draw everything it holds when it
+ * opens (fans folded far out, devices out of sight not drawn). The open is
+ * then over when what it draws has stopped changing and the page is quiet,
+ * and the run says whether what is in sight is drawn another way (`inView`).
  */
-export async function openProject(page, { nodes, edges }, { timeoutMs = 240_000 } = {}) {
-  await page.evaluate(({ nodes, edges }) => window.__bench.watchOpen(nodes, edges), { nodes, edges });
+export async function openProject(page, { nodes, edges }, { timeoutMs = 240_000, part = false } = {}) {
+  await page.evaluate(({ nodes, edges, part }) => window.__bench.watchOpen(nodes, edges, part), { nodes, edges, part });
   const opened = Date.now();
   await page.locator(".cv-project-open").first().click();
   let last = -1;
   let stableSince = Date.now();
   for (;;) {
-    const count = await page.locator(".react-flow__node").count();
+    const count = await page.evaluate(() => document.getElementsByClassName("react-flow__node").length + (window.__bench.far()?.devices ?? 0));
     if (count !== last) { last = count; stableSince = Date.now(); }
     else if (count > 0 && Date.now() - stableSince > 1000) break;
     if (Date.now() - opened > timeoutMs) break;
@@ -277,7 +317,9 @@ export async function emptySpot(page, near) {
         const px = x + r * Math.cos(a);
         const py = y + r * Math.sin(a);
         const el = document.elementFromPoint(px, py);
-        if (el && el.classList.contains("react-flow__pane")) return { x: px, y: py };
+        // On a page drawn from far out the pane is under every device:
+        // what the far view says is there is asked as well.
+        if (el && el.classList.contains("react-flow__pane") && !window.__cvFar?.at(px, py)) return { x: px, y: py };
       }
     }
     return null;
@@ -289,13 +331,21 @@ export async function emptySpot(page, near) {
  *  re-measured after each event, so a change there only costs a step. */
 export async function zoomTo(page, zoom, at) {
   let perPx = 0.002;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 24; i++) {
     const v = await viewOf(page);
     const need = Math.log2(zoom / v.zoom);
     if (Math.abs(need) < 0.0015) return v;
     const dy = Math.max(-1500, Math.min(1500, -need / perPx));
     await page.mouse.move(at.x, at.y);
     await page.mouse.wheel(0, dy);
+    // A page of thousands of devices can take seconds over one turn of the
+    // wheel: it is waited for, however long, before the view is read.
+    for (let k = 0; k < 600; k++) {
+      const now = await viewOf(page);
+      if (Math.abs(now.zoom - v.zoom) > 1e-9) break;
+      await page.waitForTimeout(50);
+    }
+    await quiet(page, 300);
     const w = await settledView(page, v);
     const got = Math.log2(w.zoom / v.zoom);
     if (Math.abs(got) > 1e-4 && Math.abs(dy) >= 1) perPx = Math.min(0.02, Math.max(0.0002, -got / dy));
@@ -340,7 +390,26 @@ export async function deviceNear(page, { x, y }) {
       const d = Math.hypot(r.x + r.width / 2 - x, r.y + r.height / 2 - y);
       if (!best || d < best.d) best = { d, x: r.x + r.width / 2, y: r.y + r.height / 2, id: el.getAttribute("data-id") };
     }
-    return best;
+    if (best || !window.__cvFar || !window.__cvStore) return best;
+    // A page drawn from far out has no element per device: the nearest one
+    // the far view says a press would land on, from where the document has
+    // it.
+    const flow = document.querySelector(".react-flow");
+    const vp = document.querySelector(".react-flow__viewport");
+    if (!flow || !vp) return null;
+    const box = flow.getBoundingClientRect();
+    const m = new DOMMatrixReadOnly(getComputedStyle(vp).transform);
+    const st = window.__cvStore.getState();
+    const nodes = st.doc.pages.find((p) => p.id === st.doc.activePageId)?.nodes ?? [];
+    const near = [];
+    for (const n of nodes) {
+      const px = box.left + (n.position.x + (n.width ?? 76) / 2) * m.a + m.e;
+      const py = box.top + (n.position.y + (n.height ?? 76) / 2) * m.a + m.f;
+      if (px < box.left + 20 || py < box.top + 20 || px > box.right - 20 || py > box.bottom - 20) continue;
+      near.push({ d: Math.hypot(px - x, py - y), x: px, y: py, id: n.id });
+    }
+    near.sort((a, b) => a.d - b.d);
+    return near.slice(0, 50).find((c) => window.__cvFar.at(c.x, c.y) === c.id) ?? null;
   }, { x, y });
 }
 
@@ -466,7 +535,9 @@ export function phaseNamer(frames, inputs) {
  * Runs one gesture and measures it from the frames the page drew.
  *
  * The mean, p95, max and share over 50 ms are over every frame interval
- * from the start of the gesture to 250 ms after its last input, as before.
+ * from the start of the gesture to 250 ms after the last input the page
+ * handled (bench-window.mjs): where the page keeps up with its input that
+ * is 250 ms after the last one sent, as it always was.
  * Picked out of those: the press frame (the interval the press was handled
  * in), the release frame (the longer of the interval the release was
  * handled in and the one after, where work it scheduled lands), the first
@@ -501,15 +572,30 @@ export async function measure(page, cdp, run) {
   const busy0 = await taskMs(cdp);
   const started = Date.now();
   await run(step);
-  // Let the last frames of the gesture land before stopping the clock.
-  await page.waitForTimeout(250);
+  // Let the last frames of the gesture land before stopping the clock, and
+  // then wait for the page itself: an engine that queues input it has not
+  // handled yet (WebKit, on a slow page) is still drawing the gesture long
+  // after the last input was sent.
+  await page.waitForTimeout(TAIL_MS);
+  for (let waited = 0; waited < measure.catchUpMs; waited += 50) {
+    const state = await page.evaluate(() => {
+      const b = window.__bench;
+      const now = performance.now();
+      const last = b.inputs.length ? b.inputs[b.inputs.length - 1][1] : 0;
+      return { handled: b.inputs.length, sinceInputMs: now - last, framesAfter: b.frames.filter((t) => t > last).length, sinceBusyMs: now - b.quietFrom() };
+    });
+    if (caughtUp(state)) break;
+    await page.waitForTimeout(50);
+  }
   const wallMs = Date.now() - started;
-  const { frames, inputs } = await page.evaluate(() => {
+  const got = await page.evaluate(() => {
     const b = window.__bench;
     b.framesOn = false;
     b.recording = false;
     return { frames: b.frames, inputs: b.inputs };
   });
+  const inputs = got.inputs;
+  const frames = gestureFrames(got.frames, inputs);
   const busy1 = await taskMs(cdp);
   const intervals = frames.slice(1).map((t, i) => t - frames[i]);
   const ph = phaseNamer(frames, inputs);
@@ -537,22 +623,42 @@ export async function measure(page, cdp, run) {
   };
 }
 measure.budgetMs = 90_000;
+/** How long a page is waited for to work through a gesture it was sent. */
+measure.catchUpMs = 300_000;
 
 /** How many times the element's style was written while `run` ran: a pan or
  *  a zoom writes the flow's transform, a drag the device's. None means the
- *  gesture moved nothing and its frames measured nothing. */
-export async function styleWrites(page, selector, run) {
-  await page.evaluate((selector) => {
+ *  gesture moved nothing and its frames measured nothing.
+ *
+ *  A device of a page drawn from far out has no element: there, a drag is
+ *  counted by the pictures the far view drew while it ran, and only if the
+ *  document has the device (`moved`) somewhere else afterwards. */
+export async function styleWrites(page, selector, run, moved = null) {
+  const before = await page.evaluate(({ selector, moved }) => {
     const el = document.querySelector(selector);
     window.__styleWrites = 0;
     window.__styleObs?.disconnect();
-    if (!el) return;
-    window.__styleObs = new MutationObserver((list) => { window.__styleWrites += list.length; });
-    window.__styleObs.observe(el, { attributes: true, attributeFilter: ["style", "transform"] });
-  }, selector);
+    const at = (id) => {
+      const s = window.__cvStore?.getState();
+      const n = s?.doc.pages.find((p) => p.id === s.doc.activePageId)?.nodes.find((x) => x.id === id);
+      return n ? { x: n.position.x, y: n.position.y } : null;
+    };
+    window.__benchAt = at;
+    if (el) {
+      window.__styleObs = new MutationObserver((list) => { window.__styleWrites += list.length; });
+      window.__styleObs.observe(el, { attributes: true, attributeFilter: ["style", "transform"] });
+    }
+    return { element: Boolean(el), paints: window.__bench.far()?.paints ?? 0, at: moved ? at(moved) : null };
+  }, { selector, moved });
   const out = await run();
-  const writes = await page.evaluate(() => { window.__styleObs?.disconnect(); return window.__styleWrites; });
-  return { ...out, styleWrites: writes };
+  const writes = await page.evaluate(({ before, moved }) => {
+    window.__styleObs?.disconnect();
+    if (before.element || !moved) return window.__styleWrites;
+    const now = window.__benchAt(moved);
+    const went = before.at && now && (now.x !== before.at.x || now.y !== before.at.y);
+    return went ? (window.__bench.far()?.paints ?? 0) - before.paints : 0;
+  }, { before, moved });
+  return { ...out, styleWrites: writes, far: !before.element && Boolean(moved) };
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +670,8 @@ export const BUDGET = {
   pan: { meanMs: 20, p95Ms: 50 },
   zoom: { meanMs: 20, p95Ms: 50 },
   drag: { meanMs: 33, p95Ms: 66 },
+  /** A selection box drawn with the pointer: a drag of another thing. */
+  box: { meanMs: 33, p95Ms: 66 },
   worstFrameMs: 100,
   /** A p95 is a whole number of frame steps give or take scheduling noise;
    *  it passes within this much of its budget. */
@@ -612,6 +720,9 @@ export function judge(runs, med, { steps, monitor }) {
       line(`run ${r.run}: everything generated is drawn`, false,
         `${r.open.drawnNodes}/${r.open.wantNodes} devices, ${r.open.drawnEdges}/${r.open.wantEdges} links`, "all");
     }
+    if (r.inView && r.inView.drawn < r.inView.want) {
+      line(`run ${r.run}: every device in sight is drawn`, false, `${r.inView.drawn}/${r.inView.want} at zoom ${r.inView.zoom}`, "all");
+    }
     if (r.linkSumKnown === false) line(`run ${r.run}: link list as measured before`, false, r.linkSum, "the known sum");
     if (monitor && (!r.monitoring || r.monitoring.error || r.monitoring.answered < r.monitoring.probes)) {
       line(`run ${r.run}: monitoring running`, false,
@@ -631,7 +742,7 @@ export function judge(runs, med, { steps, monitor }) {
     if (!b) continue;
     line(`${name} mean`, m.meanMs !== null && m.meanMs <= b.meanMs, `${m.meanMs} ms`, `${b.meanMs} ms`);
     line(`${name} p95`, m.p95Ms !== null && m.p95Ms <= b.p95Ms + BUDGET.p95SlackMs, `${m.p95Ms} ms`, `${b.p95Ms} ms + ${BUDGET.p95SlackMs}`);
-    if (kindOf(name) === "drag") {
+    if (kindOf(name) === "drag" || kindOf(name) === "box") {
       line(`${name} worst frame, press and release included`, m.maxMs !== null && m.maxMs <= BUDGET.worstFrameMs,
         `${m.maxMs} ms (press ${m.pressMs}, release ${m.releaseMs})`, `${BUDGET.worstFrameMs} ms`);
     } else {
@@ -1301,4 +1412,38 @@ export async function profileMain({ kind }) {
     await context.close();
     await browser.close();
   }
+}
+
+/** Runs in the page before React loads: counts commits and the components
+ *  each one rendered, through the hook React reports its commits to. */
+export function commitCounter() {
+  const c = (window.__commits = { on: false, commits: 0, rendered: new Map() });
+  const RENDERS = new Set([0, 1, 11, 14, 15]);
+  const nameOf = (f) => {
+    const t = f.type;
+    const inner = t && typeof t === "object" ? (t.type ?? t.render ?? t) : t;
+    return (inner && (inner.displayName || inner.name)) || (t && t.displayName) || "(anonymous)";
+  };
+  const walk = (f) => {
+    for (; f; f = f.sibling) {
+      const prev = f.alternate;
+      if (RENDERS.has(f.tag) && (f.flags & 1) !== 0) {
+        const n = nameOf(f);
+        c.rendered.set(n, (c.rendered.get(n) ?? 0) + 1);
+      }
+      // A subtree React did not go into keeps the fibers it had.
+      if (!prev || f.child !== prev.child) walk(f.child);
+    }
+  };
+  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+    supportsFiber: true, renderers: new Map(), checkDCE() {}, inject() { return 1; },
+    onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, onScheduleFiberRoot() {},
+    onCommitFiberRoot(_id, root) {
+      if (!c.on) return;
+      c.commits += 1;
+      try { walk(root.current.child); } catch { /* counting only */ }
+    },
+  };
+  c.start = () => { c.commits = 0; c.rendered = new Map(); c.on = true; };
+  c.stop = (most = 40) => { c.on = false; return { commits: c.commits, rendered: [...c.rendered.entries()].sort((a, b) => b[1] - a[1]).slice(0, most) }; };
 }

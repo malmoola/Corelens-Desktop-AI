@@ -5,6 +5,7 @@
  * what stands inside it: drawn round most of a box, the box is in.
  */
 import type { TopoNode } from '../state/store';
+import { measurePath } from './pathMeasure';
 
 export interface Point {
   x: number;
@@ -48,6 +49,73 @@ export function addPoint(outline: Point[], p: Point, step = 4): Point[] {
 export interface LinkLine {
   id: string;
   points: readonly Point[];
+  /** The box the points lie in, when it is known: a line whose box an area
+   *  does not touch is not looked at point by point. */
+  bounds?: { minX: number; minY: number; maxX: number; maxY: number };
+}
+
+/**
+ * Each link's line from the path it is drawn along, by id: the corners of
+ * its straight runs and a curve cut into short pieces, worked out with
+ * arithmetic (lib/pathMeasure.ts). Asking the engine for a point every few
+ * units along every link held the window for seconds at the first move of
+ * a selection box.
+ */
+export function linkLinesOf(paths: Iterable<readonly [string, string]>): LinkLine[] {
+  const lines: LinkLine[] = [];
+  for (const [id, d] of paths) {
+    const m = measurePath(d);
+    const count = m.pts.length / 2;
+    if (count < 2) continue;
+    const points: Point[] = new Array(count);
+    for (let i = 0; i < count; i++) points[i] = { x: m.pts[i * 2]!, y: m.pts[i * 2 + 1]! };
+    lines.push({ id, points, bounds: { minX: m.minX, minY: m.minY, maxX: m.maxX, maxY: m.maxY } });
+  }
+  return lines;
+}
+
+/** Whether the straight run from a to b touches the box, its edge included. */
+function runTouchesBox(a: Point, b: Point, l: number, t: number, r: number, bottom: number): boolean {
+  // Liang-Barsky: the part of the run inside each pair of sides in turn.
+  let from = 0;
+  let to = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const clip = (p: number, q: number): boolean => {
+    if (p === 0) return q >= 0;
+    const at = q / p;
+    if (p < 0) {
+      if (at > to) return false;
+      if (at > from) from = at;
+    } else {
+      if (at < from) return false;
+      if (at < to) to = at;
+    }
+    return true;
+  };
+  return clip(-dx, a.x - l) && clip(dx, r - a.x) && clip(-dy, a.y - t) && clip(dy, bottom - a.y);
+}
+
+/**
+ * The links whose line passes through a box, in the order given: exactly,
+ * run by run, so a box of any size between two points of a line catches
+ * it. What a selection box is tested with on every move of the pointer.
+ */
+export function linksAcrossBox(lines: readonly LinkLine[], box: { x: number; y: number; width: number; height: number }): string[] {
+  const l = box.x;
+  const t = box.y;
+  const r = box.x + box.width;
+  const bottom = box.y + box.height;
+  const caught: string[] = [];
+  for (const line of lines) {
+    const bb = line.bounds;
+    if (bb && (bb.maxX < l || bb.minX > r || bb.maxY < t || bb.minY > bottom)) continue;
+    const pts = line.points;
+    let hit = pts.length === 1 && insideBox(box)(pts[0]!);
+    for (let i = 1; !hit && i < pts.length; i++) hit = runTouchesBox(pts[i - 1]!, pts[i]!, l, t, r, bottom);
+    if (hit) caught.push(line.id);
+  }
+  return caught;
 }
 
 /** Whether a point is in a box. */

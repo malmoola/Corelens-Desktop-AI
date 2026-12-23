@@ -60,9 +60,9 @@ function toPagesShape(raw: unknown): { doc: ProjectDocument; wrapped: boolean } 
  * Bring a document up to date on open.
  *
  * Two steps, in order: first the page wrapping (above), then the
- * device-glyph squaring, which now runs across every page rather than one
- * flat node list. Both are idempotent, so opening an already-migrated
- * document changes nothing.
+ * device-glyph squaring, which now runs across every page drawn as symbols
+ * rather than one flat node list. Both are idempotent, so opening an
+ * already-migrated document changes nothing.
  */
 export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: number } {
   const { doc: wrappedDoc, wrapped } = toPagesShape(raw);
@@ -71,8 +71,12 @@ export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: 
   /** Links taken out below, whose checks go with them. */
   const dangling = new Set<string>();
   const pages = wrappedDoc.pages.map((page): ProjectPage => {
+    // A page drawn as cards shows every device as a box, resized freely: a
+    // device wider than it is tall there is the size it was given, and
+    // squaring it would undo that at every open.
+    const cards = (page.canvas?.nodeStyle ?? 'glyph') === 'card';
     const nodes = page.nodes.map((n): TopoNode => {
-      if (n.type !== 'device') return n;
+      if (n.type !== 'device' || cards) return n;
       const d = n.data as DeviceNodeData;
       if (BOXY.has(d.deviceType)) return n;
       const w = n.width ?? 0;

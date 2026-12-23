@@ -30,6 +30,8 @@ pub const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// The models the documented server-side fallback applies to.
 fn has_fallback(model: &str) -> bool {
     [
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
         "claude-fable-5-1",
         "claude-opus-5-5",
         "claude-opus-5",
@@ -128,7 +130,10 @@ fn messages(turn: &Turn) -> Vec<Value> {
             Message::Assistant { text, calls, native, provider } => {
                 let content = match native {
                     // Its own blocks, unchanged, when this provider wrote them.
-                    Some(Value::Array(blocks)) if provider == "anthropic" => Value::Array(blocks.clone()),
+                    // An empty list is no turn the API takes (an answer
+                    // that ended with nothing in it): that one goes in its
+                    // plain form below.
+                    Some(Value::Array(blocks)) if provider == "anthropic" && !blocks.is_empty() => Value::Array(blocks.clone()),
                     _ => {
                         let mut blocks = Vec::new();
                         if !text.is_empty() {
@@ -238,6 +243,9 @@ impl Provider for Anthropic {
         if let Some(said) = about_workspace(&message) {
             return ProviderError::Other(said);
         }
+        if says_too_long(status, &kind, &message) {
+            return ProviderError::TooLong(message);
+        }
         match (status, kind.as_str()) {
             (401, _) | (_, "authentication_error") => ProviderError::BadKey(message),
             (402, _) | (_, "billing_error") => ProviderError::Billing(message),
@@ -250,16 +258,29 @@ impl Provider for Anthropic {
             (404, _) | (_, "not_found_error") => {
                 ProviderError::ModelNotFound(format!("{} ({message})", self.model))
             }
+            // The organization's own monthly spend limit answers 429 as a
+            // rate limit does, and no wait this side of next month ends it.
+            (429, _) if spend_limit(body) => ProviderError::Billing(message),
             (429, _) | (_, "rate_limit_error") => ProviderError::RateLimited {
                 retry_after,
                 message,
             },
-            (529, _) | (500, _) | (_, "overloaded_error") | (_, "api_error") => {
-                ProviderError::Overloaded(message)
-            }
+            (529, _)
+            | (500, _)
+            | (502..=504, _)
+            | (_, "overloaded_error")
+            | (_, "api_error")
+            | (_, "timeout_error") => ProviderError::Overloaded(message),
             _ => ProviderError::Other(format!("Anthropic answered {status}: {message}")),
         }
     }
+}
+
+/// Whether a 429's body says the organization's spend limit was reached.
+fn spend_limit(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .is_some_and(|v| v["error"]["details"]["error_code"] == "enforced_spend_limit_reached")
 }
 
 /// Adaptive thinking, which these models use by default, with a thinking
@@ -425,7 +446,9 @@ impl StreamParser for Parser {
                             .unwrap_or("the stream ended with an error"),
                     );
                     self.failed = Some(match t {
-                        "overloaded_error" | "api_error" => ProviderError::Overloaded(m),
+                        "overloaded_error" | "api_error" | "timeout_error" => {
+                            ProviderError::Overloaded(m)
+                        }
                         "rate_limit_error" => ProviderError::RateLimited {
                             retry_after: None,
                             message: m,
@@ -443,7 +466,20 @@ impl StreamParser for Parser {
         if let Some(e) = self.failed {
             return Err(e);
         }
-        let blocks: Vec<Value> = self.blocks.into_iter().filter(|b| !b.is_null()).collect();
+        // Every message ends with the reason it stopped. A stream that
+        // closed without one was cut on the way, whatever it had carried.
+        if self.stop.is_none() {
+            return Err(ended_early("anthropic"));
+        }
+        let mut blocks = self.blocks;
+        // A tool call whose block never closed has arguments that end
+        // wherever the answer was cut.
+        for i in self.partial.keys() {
+            if let Some(block) = blocks.get_mut(*i) {
+                block["input"] = json!({ "__invalid_json": true });
+            }
+        }
+        let blocks: Vec<Value> = blocks.into_iter().filter(|b| !b.is_null()).collect();
         let mut text = String::new();
         let mut calls = Vec::new();
         for b in &blocks {
@@ -464,6 +500,7 @@ impl StreamParser for Parser {
                 self.refusal
                     .unwrap_or_else(|| "declined by the model's safeguards".into()),
             ),
+            Some("model_context_window_exceeded") => Stop::WindowFull,
             Some("end_turn") | Some("stop_sequence") | None => {
                 if calls.is_empty() {
                     Stop::EndTurn
@@ -476,7 +513,9 @@ impl StreamParser for Parser {
         Ok(TurnResult {
             text,
             calls,
-            native: Some(Value::Array(blocks)),
+            // Nothing at all is kept as nothing: an empty list of blocks
+            // is a message the API refuses when it is sent back.
+            native: (!blocks.is_empty()).then_some(Value::Array(blocks)),
             usage: self.usage,
             stop,
         })
@@ -816,6 +855,135 @@ mod tests {
             r.body["messages"][1]["content"],
             json!([{ "type": "text", "text": "(no answer)" }])
         );
+    }
+
+    // An empty list of blocks, kept from a reply that had nothing in it,
+    // is sent as a turn the API takes: sent as it was, the API refused the
+    // request and every question after it until the chat was cleared.
+    #[test]
+    fn an_answer_kept_with_no_blocks_at_all_is_sent_as_a_turn_the_api_takes() {
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        );
+        let turn = Turn {
+            system: String::new(),
+            messages: vec![
+                Message::User { text: "hi".into() },
+                Message::Assistant {
+                    text: String::new(),
+                    calls: Vec::new(),
+                    native: Some(json!([])),
+                    provider: "anthropic".into(),
+                },
+                Message::User {
+                    text: "again".into(),
+                },
+            ],
+            tools: Vec::new(),
+            max_tokens: 100,
+        };
+        let body = p.request(&turn).body;
+        assert_eq!(
+            body["messages"][1]["content"],
+            json!([{ "type": "text", "text": "(no answer)" }])
+        );
+        // And a reply with nothing in it is not kept as an empty list.
+        let mut parser = p.parser();
+        parser
+            .feed(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n")
+            .unwrap();
+        let r = parser.finish().unwrap();
+        assert_eq!(r.native, None);
+        assert!(r.text.is_empty() && r.calls.is_empty());
+    }
+
+    // A stream is whole only when it gave its stop reason.
+    #[test]
+    fn a_stream_that_closes_without_a_stop_reason_is_a_connection_cut_not_an_answer() {
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        );
+        let mut parser = p.parser();
+        parser
+            .feed(b"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"SW1 is\"}}\n\n")
+            .unwrap();
+        let cut = parser.finish().unwrap_err();
+        assert!(
+            matches!(cut, ProviderError::Network(_)) && cut.passes(),
+            "{cut:?}"
+        );
+        // The window's end is a stop reason of its own.
+        let mut parser = p.parser();
+        parser
+            .feed(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}\n\n")
+            .unwrap();
+        assert_eq!(parser.finish().unwrap().stop, Stop::WindowFull);
+    }
+
+    #[test]
+    fn what_may_pass_is_told_from_what_will_not() {
+        let p = Anthropic::new(
+            zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+            "claude-opus-5-5".into(),
+        );
+        for status in [500, 502, 503, 504, 529] {
+            let e = p.error(status, None, "{}");
+            assert!(
+                matches!(e, ProviderError::Overloaded(_)) && e.passes(),
+                "{status}: {e:?}"
+            );
+        }
+        assert!(p.error(429, Some(3), "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}").passes());
+        // The organization's spend limit answers 429 too, and no wait ends it.
+        let spent = p.error(429, None, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"limit reached\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}");
+        assert!(
+            matches!(spent, ProviderError::Billing(_)) && !spent.passes(),
+            "{spent:?}"
+        );
+        let long = p.error(400, None, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"prompt is too long: 250000 tokens > 200000 maximum\"}}");
+        assert!(
+            matches!(long, ProviderError::TooLong(_)) && !long.passes(),
+            "{long:?}"
+        );
+        assert!(matches!(
+            p.error(413, None, "{}"),
+            ProviderError::TooLong(_)
+        ));
+        assert!(!p.error(401, None, "{}").passes() && !p.error(400, None, "{}").passes());
+    }
+
+    // The fallback past a declined answer is asked for on every model the
+    // documentation gives one, the newest included, and on no other.
+    #[test]
+    fn the_fallback_is_asked_for_where_the_model_has_one() {
+        let with = |model: &str| {
+            let p = Anthropic::new(
+                zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
+                model.into(),
+            );
+            let turn = Turn {
+                system: String::new(),
+                messages: vec![Message::User { text: "hi".into() }],
+                tools: Vec::new(),
+                max_tokens: 100,
+            };
+            p.request(&turn).body["fallbacks"].clone()
+        };
+        for model in [
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+            "claude-fable-5-1",
+            "claude-opus-5-5",
+            "claude-opus-5",
+            "claude-sonnet-5-5",
+        ] {
+            assert_eq!(with(model), json!("default"), "{model}");
+        }
+        for model in ["claude-haiku-5-5", "claude-haiku-4-5", "claude-opus-4-8"] {
+            assert_eq!(with(model), Value::Null, "{model}");
+        }
     }
 
     #[test]

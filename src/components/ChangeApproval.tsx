@@ -57,7 +57,6 @@ export function ChangeApproval() {
   const openApproval = useStore((s) => s.openApproval);
   const [shown, setShown] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     // Removed even when it arrives after cleanup (React mounts twice in
@@ -84,11 +83,6 @@ export function ChangeApproval() {
     else if (!shown && toOpen) setShown(toOpen);
   }, [asked, toOpen, shown]);
 
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
   const change = shown ? changes[shown] : undefined;
   if (!change) return null;
   // Opened by the engineer (a fix plan's review, a rollback asked for), or
@@ -108,10 +102,18 @@ export function ChangeApproval() {
     setShown(id);
     openApproval(id);
   };
-  return <Dialog key={change.id} change={change} changes={changes} now={now} byItself={byItself} onClose={close} onOpen={open} />;
+  return <Dialog key={change.id} change={change} changes={changes} byItself={byItself} onClose={close} onOpen={open} />;
 }
 
-function Dialog({ change, changes, now, byItself, onClose, onOpen }: { change: Change; changes: Record<string, Change>; now: number; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
+function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change; changes: Record<string, Change>; byItself: boolean; onClose: () => void; onOpen: (id: string) => void }) {
+  // The clock a countdown is read against. It ticks here, while a change is
+  // open, and not in the component above, which is there all the time: that
+  // one was drawn again every second with nothing to show.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
   const [ticked, setTicked] = useState<Set<number>>(() => initiallyTicked(change, byItself));
   const [typed, setTyped] = useState<Record<number, string>>({});
   // Secrets typed for the lines that wait for one: held in this dialog

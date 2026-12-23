@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 
+import { monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { parsePortList, sweepCsv } from '../lib/sweepCsv';
 import { saveExport, slug } from '../lib/exports';
@@ -7,7 +8,7 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
 import {
   newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSnmpNote, sweepSummary, sweepTable, updateSweepTable,
-  watchSweepRuns,
+  startSweepRun, watchSweepRuns,
 } from '../lib/sweepRun';
 import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
@@ -15,7 +16,7 @@ import { SubnetList } from './SubnetList';
 import type { DeviceNodeData } from '../types/domain';
 import { uid } from '../lib/id';
 import { newProbe } from '../lib/probes';
-import { activePage, allNodes } from '../lib/pages';
+import { activePage } from '../lib/pages';
 import { findDrawnNode, glyphFor } from '../lib/topology';
 import {
   gatewayGuess, KnownIndex, LOGIN_PORTS, machineSubnets, seedsFromHits, snmpSummary, snmpTargets, sweepPatch, sweptFacts, sweptMaker, withSnmp,
@@ -46,7 +47,9 @@ function nameSourceLabel(source: SweepHit['nameSource']): string {
  * of a busy subnet finds printers and laptops nobody wants on a diagram.
  */
 export function DiscoverPanel() {
-  const doc = useStore((s) => s.doc);
+  // What every page's devices are and say: the same list while a click, a
+  // drop or a move on the canvas changes none of that.
+  const drawn = useStore(monitoredNodes);
   const meta = useStore((s) => s.meta);
   const [subnets, setSubnets] = useState<string[]>(['192.168.1.0/24']);
   const [timeoutMs, setTimeoutMs] = useState(1000);
@@ -64,7 +67,7 @@ export function DiscoverPanel() {
   // (lib/sweepRun): they are still here after another tab was shown.
   const [hits, setHits] = useKept(sweepHits);
   const [progress] = useKept(sweepProgress);
-  const [running, setRunning] = useKept(sweepRunning);
+  const [running] = useKept(sweepRunning);
   const [summary, setSummary] = useKept(sweepSummary);
   // The optional gateway ARP read. Off until a saved SNMP credential
   // is picked and the button pressed; the sweep itself takes no credentials.
@@ -85,20 +88,15 @@ export function DiscoverPanel() {
   // One listener that outlives the panel: a sweep goes on while another
   // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
-    watchSweepRuns();
+    void watchSweepRuns();
   }, []);
 
   const start = async () => {
-    newSweepTable();
-    setHits([]);
-    setSummary(null);
     setGatewayNote(null);
-    sweepSeen.set(new Set());
-    setRunning(true);
     try {
-      await ipc.startSweep(subnets, { timeoutMs, concurrency, identify, scanPorts, ports: parsePortList(portList) });
+      // A new table, the sweep noted as running, and its listener first.
+      await startSweepRun(subnets, { timeoutMs, concurrency, identify, scanPorts, ports: parsePortList(portList) });
     } catch (err) {
-      setRunning(false);
       setProblem(err instanceof Error ? err.message : String(err));
     }
   };
@@ -201,7 +199,7 @@ export function DiscoverPanel() {
   // arrive throughout a sweep, and the whole table was searched again for
   // every one of them.
   const [knownIndex] = useState(() => new KnownIndex());
-  const known = useMemo(() => knownIndex.lookup(doc, () => allNodes(doc), hits), [knownIndex, hits, doc]);
+  const known = useMemo(() => knownIndex.lookup(drawn, () => drawn, hits), [knownIndex, hits, drawn]);
 
   // The ticked hosts a crawl could log in to, handed to Discover devices
   // as its seeds. Nothing is dialled here; the person still picks the login
@@ -225,7 +223,7 @@ export function DiscoverPanel() {
    *  in a grid clear of whatever is already there. */
   const addPicked = () => {
     if (!picked.length) return;
-    const existing = activePage(doc).nodes;
+    const existing = activePage(useStore.getState().doc).nodes;
     const bottom = existing.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
     // Placed below whatever is already drawn, so a sweep never lands on top
     // of an existing diagram.

@@ -915,6 +915,31 @@ pub fn finish_run(conn: &Connection, id: &str, status: &str) -> rusqlite::Result
     Ok(())
 }
 
+/// Closes one run as failed if it is still marked running; how many rows
+/// that was, none when the run had ended by itself.
+pub fn fail_if_running(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE collection_runs SET status = 'failed', finished_ms = ?2 WHERE id = ?1 AND status = 'running'",
+        params![id, crate::db::now_ms()],
+    )
+}
+
+/// Run once at start-up, when this is the only copy of the application:
+/// nothing can still be collecting, so a run left `running` is one the
+/// process closed, crashed or was put to sleep under. It is kept with the
+/// devices it had read and marked aborted, which every reader of a run
+/// treats as it treats a cancelled one. Its end is the time its last
+/// device was stored, not now: that time is read as how old the run's
+/// data is.
+pub fn mark_abandoned_runs(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute(
+        "UPDATE collection_runs SET status = 'aborted',
+            finished_ms = COALESCE((SELECT MAX(d.collected_at) FROM collection_devices d WHERE d.run_id = collection_runs.id), started_ms)
+         WHERE status = 'running'",
+        [],
+    )
+}
+
 pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<RunSummary>> {
     let mut stmt = conn.prepare(
         "SELECT r.id, r.project_id, r.seed, r.started_ms, r.finished_ms, r.status, r.plan_only, r.diagnostic_dir, r.source,
@@ -1301,6 +1326,93 @@ mod tests {
         raw_table(&c).unwrap();
         run_marks_table(&c).unwrap();
         c
+    }
+
+    /// A run the application closed or crashed under is still marked
+    /// running at the next start. It is then marked aborted, as old as the
+    /// last device it stored (or its own start, with none), and its devices
+    /// stay; a run that ended by itself is left as it ended.
+    #[test]
+    fn a_run_left_running_is_aborted_at_start_up_as_old_as_its_last_device() {
+        let c = conn();
+        for run in ["died", "empty", "done"] {
+            open_run(&c, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+            c.execute(
+                "UPDATE collection_runs SET started_ms = 1000 WHERE id = ?1",
+                params![run],
+            )
+            .unwrap();
+        }
+        for (device, at) in [("192.0.2.1", 4000_i64), ("192.0.2.2", 7000)] {
+            write_device(
+                &c,
+                "died",
+                device,
+                device,
+                None,
+                None,
+                &[],
+                "",
+                "",
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE collection_devices SET collected_at = ?2 WHERE run_id = 'died' AND device_id = ?1",
+                params![device, at],
+            )
+            .unwrap();
+        }
+        finish_run(&c, "done", "cancelled").unwrap();
+        let ended_at: Option<i64> = c
+            .query_row(
+                "SELECT finished_ms FROM collection_runs WHERE id = 'done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        assert_eq!(mark_abandoned_runs(&c).unwrap(), 2);
+
+        let runs = list_runs(&c, "p1").unwrap();
+        let of = |id: &str| runs.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            (of("died").status.as_str(), of("died").finished_ms),
+            ("aborted", Some(7000))
+        );
+        assert_eq!(of("died").devices, 2, "what it had read is kept");
+        assert_eq!(
+            (of("empty").status.as_str(), of("empty").finished_ms),
+            ("aborted", Some(1000))
+        );
+        assert_eq!(
+            (of("done").status.as_str(), of("done").finished_ms),
+            ("cancelled", ended_at)
+        );
+        // Nothing is left to do a second time.
+        assert_eq!(mark_abandoned_runs(&c).unwrap(), 0);
+    }
+
+    /// Only a run still marked running is closed as failed.
+    #[test]
+    fn only_a_run_still_running_is_closed_as_failed() {
+        let c = conn();
+        open_run(&c, "r1", "p1", "seed", false, None, "live").unwrap();
+        open_run(&c, "r2", "p1", "seed", false, None, "live").unwrap();
+        finish_run(&c, "r2", "finished").unwrap();
+        assert_eq!(fail_if_running(&c, "r1").unwrap(), 1);
+        assert_eq!(fail_if_running(&c, "r2").unwrap(), 0);
+        assert_eq!(fail_if_running(&c, "r1").unwrap(), 0);
+        let runs = list_runs(&c, "p1").unwrap();
+        let status = |id: &str| runs.iter().find(|r| r.id == id).unwrap().status.clone();
+        assert_eq!(
+            (status("r1").as_str(), status("r2").as_str()),
+            ("failed", "finished")
+        );
     }
 
     /// Every reply is kept with its run, redacted by the caller and

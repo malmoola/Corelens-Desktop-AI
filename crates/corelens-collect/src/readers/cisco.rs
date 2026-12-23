@@ -433,6 +433,11 @@ pub fn ios_stp_detail(raw: &str) -> Vec<Value> {
             let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else {
                 continue;
             };
+            // A line cut short or run into another can close a bracket
+            // before it opens one: it names no port.
+            if open >= close {
+                continue;
+            }
             let Some(tail) = after(&rest[close..], " of ") else {
                 continue;
             };

@@ -8,8 +8,8 @@
  * and the worst of it: "12 access · 2 down". Clicking it opens the fan and
  * brings the view to it; the breadcrumb then names the way back.
  */
-import { memo } from 'react';
-import { useViewport } from '@xyflow/react';
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import { useStoreApi } from '@xyflow/react';
 
 import { t } from '../i18n';
 import { chipSummary } from '../lib/clusters';
@@ -29,46 +29,81 @@ export interface ChipSpec {
   label?: string;
 }
 
+/** Past this many chips each casts a hard edge of shadow and not a soft
+ *  one (styles.css): a blurred shadow is painted again for every chip on
+ *  every step of a zoom, and where the engine paints on the processor a
+ *  few hundred of them were most of the frame. */
+const MANY_CHIPS = 40;
+
 export const ClusterChips = memo(function ClusterChips({ chips, onOpen }: { chips: ChipSpec[]; onOpen: (chip: ChipSpec) => void }) {
-  const { x: vx, y: vy, zoom } = useViewport();
+  const flow = useStoreApi();
+  const layer = useRef<HTMLDivElement>(null);
   // A chip's health is its devices' health, which the runtime changes, and
   // the probes the document gives them (all of a device's turned off reads
   // as disabled while nothing runs).
-  useRuntimeSlowly();
-  useStore((s) => s.session.state);
-  useStore((s) => s.doc.probes);
+  const runtime = useRuntimeSlowly();
+  const session = useStore((s) => s.session.state);
+  const probes = useStore((s) => s.doc.probes);
   const moved = useDragOverlay((s) => s.moved);
-  const statusOf = (id: string): HealthStatus => useStore.getState().nodeStatus(id);
+  // What each chip says, worked out when what it holds or its health
+  // changes: not for every frame the view moves in.
+  const sums = useMemo(() => {
+    void runtime;
+    void session;
+    void probes;
+    const statusOf = (id: string): HealthStatus => useStore.getState().nodeStatus(id);
+    return new Map(chips.map((c) => [c.id, chipSummary(c.held, statusOf)]));
+  }, [chips, runtime, session, probes]);
+  // The chips keep their size on screen and follow the drawing: each is
+  // placed by the zoom times its place on the page, and the layer they are
+  // in is moved by the pan. Both are written to the layer as the view
+  // moves, so a pan or a zoom changes one element's style and no chip is
+  // rendered again for it. With a few hundred chips on a page of
+  // thousands, rendering each of them on every frame was most of what a
+  // frame took far out.
+  useLayoutEffect(() => {
+    const el = layer.current;
+    if (!el) return;
+    const place = () => {
+      const [x, y, zoom] = flow.getState().transform;
+      el.style.transform = `translate(${x}px, ${y}px)`;
+      el.style.setProperty('--cv-chip-zoom', String(zoom));
+    };
+    place();
+    return flow.subscribe((s, prev) => {
+      if (s.transform !== prev.transform) place();
+    });
+  }, [flow]);
   return (
     <div className="cv-cluster-chips" data-region="cluster-chips">
-      {chips.map((c) => {
-        const n = moved?.get(c.node.id) ?? c.node;
-        const w = n.width ?? n.measured?.width ?? 76;
-        const h = n.height ?? n.measured?.height ?? 76;
-        const left = (n.position.x + w / 2) * zoom + vx;
-        const top = (n.position.y + h) * zoom + vy + 6;
-        const sum = chipSummary(c.held, statusOf);
-        const text = c.kind === 'site' && c.label ? `${c.label} · ${sum.text}` : sum.text;
-        return (
-          <button
-            key={c.id}
-            type="button"
-            className={`cv-cluster-chip is-${sum.worst}`}
-            style={{ left, top }}
-            data-region="cluster-chip"
-            data-id={c.id}
-            data-worst={sum.worst}
-            title={t('cluster.openHint')}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen(c);
-            }}
-          >
-            <span className="cv-cluster-dot" aria-hidden="true" />
-            {text}
-          </button>
-        );
-      })}
+      <div className="cv-cluster-layer" ref={layer} data-many={chips.length > MANY_CHIPS ? '' : undefined}>
+        {chips.map((c) => {
+          const n = moved?.get(c.node.id) ?? c.node;
+          const w = n.width ?? n.measured?.width ?? 76;
+          const h = n.height ?? n.measured?.height ?? 76;
+          const sum = sums.get(c.id)!;
+          const text = c.kind === 'site' && c.label ? `${c.label} · ${sum.text}` : sum.text;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              className={`cv-cluster-chip is-${sum.worst}`}
+              style={{ '--cv-chip-x': `${n.position.x + w / 2}px`, '--cv-chip-y': `${n.position.y + h}px` } as React.CSSProperties}
+              data-region="cluster-chip"
+              data-id={c.id}
+              data-worst={sum.worst}
+              title={t('cluster.openHint')}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(c);
+              }}
+            >
+              <span className="cv-cluster-dot" aria-hidden="true" />
+              {text}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 });

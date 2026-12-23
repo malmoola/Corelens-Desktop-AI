@@ -11,6 +11,7 @@ mod icons;
 mod ipc_contract;
 mod jobs;
 mod keychain;
+mod lean;
 mod metafile;
 mod pdf;
 mod ratelimit;
@@ -53,8 +54,10 @@ mod mcp;
 mod meraki;
 mod meraki_scope;
 mod migrate;
+mod neighbours;
 mod policy;
 mod query;
+mod samples;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
 mod session_shadow;
@@ -330,6 +333,19 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
         ),
         Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
     }
+    match collection_db::mark_abandoned_runs(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info(
+            "db",
+            &format!(
+                "{n} collection run(s) were still running when the app last closed; kept as aborted"
+            ),
+        ),
+        Err(e) => applog::warn(
+            "db",
+            &format!("could not mark abandoned collection runs: {e}"),
+        ),
+    }
 }
 
 /// A release build on Windows is a windowed program and has no console of
@@ -526,6 +542,14 @@ fn main() {
                     use tauri::Emitter;
                     let _ = meraki_live_window.emit(mcp::meraki_tools::EVENT, list);
                 });
+            // What an assistant asks the window to draw reaches it here.
+            let diagrams_window = app.handle().clone();
+            app.state::<mcp::changes::ChangeHub>()
+                .diagrams
+                .report_to(move |list| {
+                    use tauri::Emitter;
+                    let _ = diagrams_window.emit(mcp::diagram::EVENT, list);
+                });
             mcp::investigations::keep_time(app.handle().clone());
             commands::pump_events(app.handle().clone(), rx);
             register_snmp_uptime(app.handle().clone());
@@ -650,6 +674,7 @@ fn main() {
             ai::ai_chat_export,
             ai::ai_chat_send,
             ai::ai_chat_stop,
+            ai::ai_chat_resume,
             ai::ai_last_request,
             library::library_status,
             library::library_folder_set,
@@ -804,12 +829,16 @@ fn main() {
             connected::connected_device_note_set,
             mcp::discovery::discovery_proposals,
             mcp::discovery::discovery_decide,
+            mcp::diagram::diagram_requests,
+            mcp::diagram::diagram_done,
             mcp::meraki_tools::meraki_live_proposals,
             mcp::meraki_tools::meraki_live_decide,
             discovery::cancel_crawl,
             discovery::ping_from_device,
             discovery::get_device_info,
             discovery::get_device_links,
+            neighbours::device_neighbours,
+            neighbours::device_neighbours_live,
             discovery::traceroute_from_device,
             discovery::ecmp_leg_from_device,
             discovery::read_snmp_walk,

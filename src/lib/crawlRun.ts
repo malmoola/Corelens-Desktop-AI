@@ -23,6 +23,7 @@ import { reasonWithoutAddress } from './failures';
 import { kept } from './keptState';
 import type { Change } from './reconcile';
 import { sweptLine } from './subnetScan';
+import { useStore } from '../state/store';
 import { t } from '../i18n';
 
 /** One line of the results table. */
@@ -126,17 +127,49 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
   return next;
 }
 
-let watching = false;
+let listening: Promise<void> | null = null;
 
-/** Start listening to the classic crawler, once. Safe to call from every mount. */
-export function watchCrawlRuns(): void {
-  if (watching) return;
-  watching = true;
-  void ipc.onCrawlEvent((e: CrawlEvent) => {
+/**
+ * Start a classic crawl and follow it, wherever it is started from: the
+ * listeners first, so nothing it says is missed; what the run before left
+ * is let go of; and the run is noted as under way, so the panel shows it
+ * and its Stop whenever it is on the screen.
+ */
+export async function startCrawlRun(...args: Parameters<typeof ipc.startCrawl>): Promise<void> {
+  // One at a time: a second would be refused, and must not clear the first one's table here.
+  if (classicRunning.get()) throw new Error(t('discover.alreadyRunning'));
+  await watchCrawlRuns();
+  crawlRows.set([]);
+  crawlSeenKeys.set(new Set());
+  crawlFailures.set([]);
+  crawlLiveFailed.set(0);
+  crawlLeftOut.set(null);
+  crawlPush.set(null);
+  crawlResult.set(null);
+  crawlTable.set(new Map());
+  // The collector's list of an earlier run is not this run's either.
+  if (useStore.getState().discoverDevices) useStore.getState().setDiscoverDevices(null);
+  classicRunning.set(true);
+  try {
+    await ipc.startCrawl(...args);
+  } catch (err) {
+    classicRunning.set(false);
+    throw err;
+  }
+}
+
+/** Start listening to the classic crawler, once. Safe to call from every
+ *  mount. The promise is kept when both listeners are in place: registering
+ *  them is a round trip, and a crawl started before it lands is not heard. */
+export function watchCrawlRuns(): Promise<void> {
+  if (listening) return listening;
+  const events = ipc.onCrawlEvent((e: CrawlEvent) => {
     // Every event also moves a row of the live table.
     crawlTable.set((table) => reduceCrawlTable(table, e));
     switch (e.kind) {
       case 'started':
+        // The collector's list of an earlier run is not this run's.
+        if (useStore.getState().discoverDevices) useStore.getState().setDiscoverDevices(null);
         crawlStatus.set(`Walking the network from ${e.seed}…`);
         break;
       case 'ssh': {
@@ -170,7 +203,7 @@ export function watchCrawlRuns(): void {
         break;
     }
   });
-  void ipc.onCrawlResult((r: CrawlResult) => {
+  const results = ipc.onCrawlResult((r: CrawlResult) => {
     // Every crawl is kept, so two can be compared later — written
     // by the crawl itself as it goes, so nothing is sent back.
     const next = resultRows(r, crawlSeenKeys.get());
@@ -184,4 +217,6 @@ export function watchCrawlRuns(): void {
     // to be a grid of unconnected boxes.
     crawlResult.set({ devices: r.devices, notVisited: r.notVisited, firstSeenKeys: r.firstSeenKeys });
   });
+  listening = Promise.all([events, results]).then(() => undefined, () => undefined);
+  return listening;
 }

@@ -517,6 +517,7 @@ fn parse_preference(kind: &str, interface: Option<&str>) -> AddressPreference {
 /// A crawl's first ledger record, written before any device is dialled:
 /// its seeds, its login and how far it may go. An error means it must not
 /// start.
+#[allow(clippy::too_many_arguments)]
 fn crawl_started(
     state: &AppState,
     project: Option<&str>,
@@ -525,6 +526,7 @@ fn crawl_started(
     credential_id: Option<&str>,
     options: &CrawlOptions,
     typed: &[String],
+    asked: Option<&crate::device_ledger::Asked>,
 ) -> CmdResult<()> {
     let body = serde_json::json!({
         "run": run_id,
@@ -537,12 +539,13 @@ fn crawl_started(
         "maxHops": options.max_hops,
         "maxDevices": options.max_devices,
     });
-    crate::device_ledger::started(
+    crate::device_ledger::started_for(
         state,
         project,
         crate::device_ledger::CRAWL_STARTED,
         body,
         typed,
+        asked,
     )
     .map(|_| ())
 }
@@ -556,6 +559,7 @@ fn crawl_ended(
     status: &str,
     result: &corelens_discover::crawl::CrawlResult,
     typed: &[String],
+    asked: Option<&crate::device_ledger::Asked>,
 ) {
     let body = serde_json::json!({
         "run": run_id,
@@ -564,13 +568,57 @@ fn crawl_ended(
         "failed": result.failures.len(),
         "notVisited": result.not_visited.len(),
     });
-    crate::device_ledger::ended(
+    crate::device_ledger::ended_for(
         state,
         project,
         crate::device_ledger::CRAWL_ENDED,
         body,
         typed,
+        asked,
     );
+}
+
+/// A crawl's run from the moment it is written down until the crawl's own
+/// task has it. Dropped before that (an error on the way to starting the
+/// crawl), it closes the run as failed: a crawl that did not start leaves
+/// no run marked running, and takes no place among the kept runs as one.
+pub(crate) struct OpenedCrawlRun<'a> {
+    db: &'a std::sync::Mutex<rusqlite::Connection>,
+    run_id: Option<String>,
+    started: bool,
+}
+
+impl<'a> OpenedCrawlRun<'a> {
+    pub(crate) fn new(
+        db: &'a std::sync::Mutex<rusqlite::Connection>,
+        run_id: Option<&str>,
+    ) -> Self {
+        OpenedCrawlRun {
+            db,
+            run_id: run_id.map(str::to_string),
+            started: false,
+        }
+    }
+
+    /// The crawl is starting: its task closes the run from here.
+    pub(crate) fn started(mut self) {
+        self.started = true;
+    }
+}
+
+impl Drop for OpenedCrawlRun<'_> {
+    fn drop(&mut self) {
+        if self.started {
+            return;
+        }
+        if let Some(id) = &self.run_id {
+            let conn = match self.db.lock() {
+                Ok(conn) => conn,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = crate::db::fail_crawl_run_if_running(&conn, id);
+        }
+    }
 }
 
 /// Starts a crawl. Returns as soon as it is scheduled; everything else arrives
@@ -766,6 +814,10 @@ pub async fn start_crawl(
         &input_bindings,
     );
     let store = load_host_keys(&state)?;
+    // The login is read before the crawl is written down: a saved login
+    // that is no longer there, or a locked vault, refuses the crawl and
+    // leaves no run behind.
+    let credentials = resolve_ssh(&state, input.credential_id.as_deref(), credentials)?;
     // One crawl at a time, and a second is refused rather than
     // silently replacing the first.
     let ticket = state.jobs.start(crate::jobs::Kind::Crawl)?;
@@ -790,6 +842,9 @@ pub async fn start_crawl(
         }
         None => None,
     };
+    // From here until the crawl's own task has it, an error closes the run
+    // it would leave marked running.
+    let opened = OpenedCrawlRun::new(&state.db, run_id.as_deref());
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(1024);
     let emitter = app.clone();
@@ -890,7 +945,6 @@ pub async fn start_crawl(
 
     let seed = input.seed;
     let reverse_dns = input.reverse_dns;
-    let credentials = resolve_ssh(&state, input.credential_id.as_deref(), credentials)?;
     let persist_store = Arc::clone(&store);
 
     // The support capture, opened now for the same reason as the
@@ -982,6 +1036,18 @@ pub async fn start_crawl(
 
     // In the ledger before the first device is dialled; a crawl that
     // cannot be recorded does not start.
+    // Whether this is the run of an assistant's proposal, which still
+    // waits to hear what came of it: its records then say who asked.
+    let asked = {
+        use tauri::Manager;
+        ledger_project.as_deref().and_then(|project| {
+            app.try_state::<crate::mcp::changes::ChangeHub>()
+                .and_then(|hub| {
+                    hub.discoveries
+                        .asked(project, "crawl", &[seed.trim().to_string()])
+                })
+        })
+    };
     let started = crawl_started(
         &state,
         ledger_project.as_deref(),
@@ -990,16 +1056,13 @@ pub async fn start_crawl(
         input_credential_id.as_deref(),
         &options,
         &typed,
+        asked.as_ref(),
     );
     if let Err(e) = started {
-        if let Some(run_id) = &run_id {
-            if let Ok(conn) = state.db.lock() {
-                let _ = crate::db::close_crawl_run(&conn, run_id, "failed", "{}");
-            }
-        }
         corelens_discover::debuglog::stop();
         return Err(e);
     }
+    opened.started();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         // Addresses, names and ranges, resolved and narrowed to what
@@ -1092,6 +1155,7 @@ pub async fn start_crawl(
                 status,
                 &result,
                 &typed,
+                asked.as_ref(),
             );
         }
         crate::commands::emit_in(
@@ -2563,6 +2627,58 @@ pub(crate) async fn crawl_with_three_logins(
 mod tests {
     use super::*;
 
+    /// A crawl that fails to start after its run was written down (its
+    /// support capture or its debug log cannot be opened, say) does not
+    /// leave that run marked running: it is closed as failed. A crawl that
+    /// starts keeps its run running, and one that ended is left as it ended.
+    #[test]
+    fn a_crawl_that_does_not_start_leaves_no_run_marked_running() {
+        let kept = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&kept.path().join("crawl-runs.db")).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
+        for (n, id) in ["crawl-refused", "crawl-started", "crawl-ended"]
+            .iter()
+            .enumerate()
+        {
+            crate::db::open_crawl_run(&conn, id, "p1", 1000 + n as i64, "192.0.2.1").unwrap();
+        }
+        let db = std::sync::Mutex::new(conn);
+        let status = |id: &str| {
+            crate::db::list_crawl_runs(&db.lock().unwrap(), "p1")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap()
+                .status
+        };
+
+        fn refused(db: &std::sync::Mutex<rusqlite::Connection>) -> Result<(), String> {
+            let _opened = OpenedCrawlRun::new(db, Some("crawl-refused"));
+            std::fs::File::open("/nonexistent-folder/debug.log")
+                .map_err(|e| format!("could not open the debug log: {e}"))?;
+            Ok(())
+        }
+        assert!(refused(&db).is_err());
+        assert_eq!(status("crawl-refused"), "failed");
+
+        OpenedCrawlRun::new(&db, Some("crawl-started")).started();
+        assert_eq!(status("crawl-started"), "running");
+
+        {
+            let _opened = OpenedCrawlRun::new(&db, Some("crawl-ended"));
+            crate::db::close_crawl_run(&db.lock().unwrap(), "crawl-ended", "cancelled", "{}")
+                .unwrap();
+        }
+        assert_eq!(status("crawl-ended"), "cancelled");
+
+        // A crawl with no project keeps no run, and there is nothing to close.
+        drop(OpenedCrawlRun::new(&db, None));
+    }
+
     /// A root shell that refuses `show version` is asked only the version
     /// spellings a shell runs, and what it said in refusing is not kept as
     /// its version.
@@ -3006,6 +3122,7 @@ mod ledger_tests {
             Some("cred-1"),
             &options,
             &typed,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3039,6 +3156,7 @@ mod ledger_tests {
             "complete",
             &result,
             &typed,
+            None,
         );
         let records = ledger_of(&state, &["crawl."]);
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();

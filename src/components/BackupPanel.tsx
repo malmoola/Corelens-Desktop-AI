@@ -24,6 +24,7 @@ import {
   type CommandSet,
 } from '../lib/commandSets';
 
+import { monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import {
   ipc,
@@ -69,7 +70,6 @@ import { BackupChecks } from './BackupChecks';
 import { BackupSearch } from './BackupSearch';
 import { BackupBaselines, type BaselineStart } from './BackupBaselines';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
-import { allNodes } from '../lib/pages';
 
 import { FILE_TOKENS, describeCapture, describeStamp, patternProblem, previewFileName } from '../lib/fileNames';
 import { t } from '../i18n';
@@ -98,8 +98,13 @@ export function BackupPanel({
   fromCrawl?: { address: string; name: string }[];
   onConsumed?: () => void;
 } = {}) {
-  const doc = useStore((s) => s.doc);
+  // What every page's devices are and say: the same list while a click, a
+  // drop or a move on the canvas changes none of that.
+  const drawn = useStore(monitoredNodes);
   const meta = useStore((s) => s.meta);
+  // The one detail of the project the lists below are made from. The
+  // details as a whole are a new object after every save.
+  const site = meta?.site ?? '';
   const settings = useStore((s) => s.settings);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -187,9 +192,9 @@ export function BackupPanel({
     // Every page: a device's config doesn't care which page it is
     // drawn on, the same reasoning as the Monitored Objects table.
     const fromDiagram = diagramTargets(
-      allNodes(doc).filter((n) => n.type === 'device').map((n) => n.data as DrawnDevice),
+      drawn.filter((n) => n.type === 'device').map((n) => n.data as DrawnDevice),
       sets,
-      meta?.site ?? '',
+      site,
     );
 
     const seen = new Set(fromDiagram.map((t) => t.address));
@@ -206,10 +211,10 @@ export function BackupPanel({
           commands: [] as string[],
           own: 0,
           setNames: [] as string[],
-          site: meta?.site ?? '',
+          site,
         })),
     ];
-  }, [doc, meta, handed, sets]);
+  }, [drawn, site, handed, sets]);
 
   // The ticked devices that are in the list: what a press will back up,
   // which is what the button counts.
@@ -233,9 +238,9 @@ export function BackupPanel({
         commands: [] as string[],
         own: 0,
         setNames: [] as string[],
-        site: meta?.site ?? '',
+        site,
       })),
-    [failed, targets, meta],
+    [failed, targets, site],
   );
   // Devices read side by side finish in any order; shown by name.
   const savedShown = useMemo(() => byName(saved), [saved]);

@@ -263,6 +263,12 @@ backend.projects = [project];
 await start({ welcomeSeen: "1", lastSeenVersion: "0" });
 check("a database that has the marker shows no welcome", (await welcome().count()) === 0);
 check("and its projects as before", (await page.locator('[data-region="projects"] .cv-project-card').count()) === 1);
+// Upgraded from an older version, it says what is new instead, once.
+const news = page.locator(".cv-modal-backdrop");
+check("what is new is shown in its place", (await news.count()) === 1 && /^What.s new in Corelens/.test(await news.innerText()));
+await page.keyboard.press("Escape");
+await settle(page);
+check("and Escape closes that", (await news.count()) === 0);
 
 // ---------------------------------- shown again: the start screen, and Help
 const again = page.locator('[data-action="welcome-again"]');

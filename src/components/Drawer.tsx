@@ -36,14 +36,16 @@ export type DrawerContent =
 export function DrawerHost() {
   const drawer = useStore((s) => s.drawer);
   const pinned = useStore((s) => s.drawerPinned);
-  const selectedNodeId = useStore((s) => s.selectedNodeId);
+  // Which device is selected matters only to an open, unpinned device
+  // drawer, which follows it. Closed, the host hears of no selection.
+  const selectedNodeId = useStore((s) => (s.drawer?.kind === 'device' && !s.drawerPinned ? s.selectedNodeId : undefined));
   const close = useStore((s) => s.closeDrawer);
   const setPinned = useStore((s) => s.setDrawerPinned);
   const closeButton = useRef<HTMLButtonElement>(null);
 
   // Unpinned, a device drawer follows the selection and goes with it.
   useEffect(() => {
-    if (!drawer || pinned || drawer.kind !== 'device') return;
+    if (!drawer || pinned || drawer.kind !== 'device' || selectedNodeId === undefined) return;
     if (selectedNodeId === null) close();
     else if (selectedNodeId !== drawer.nodeId) useStore.getState().openDrawer({ kind: 'device', nodeId: selectedNodeId });
   }, [selectedNodeId, drawer, pinned, close]);

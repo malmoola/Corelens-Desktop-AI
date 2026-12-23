@@ -63,13 +63,37 @@ export function flattenPath(d: string): number[] {
   return out;
 }
 
+/** Paths remembered, in two halves: when the newer half is full the older
+ *  is let go and the newer becomes it, and a path asked for from the older
+ *  half goes back into the newer. A link moving under a drag is a new path
+ *  on every frame, and a device with many links filled the memory in a
+ *  second or two; emptied whole, every other link on the page was measured
+ *  again. This way the paths in use stay and the frames gone by go. */
 const CACHE_LIMIT = 6000;
-const cache = new Map<string, Measured>();
+let cache = new Map<string, Measured>();
+let older = new Map<string, Measured>();
+
+/** How many paths are remembered; for the test of the bound. */
+export const measuredPaths = (): number => cache.size + older.size;
+
+function remember(d: string, m: Measured): void {
+  if (cache.size >= CACHE_LIMIT) {
+    older = cache;
+    cache = new Map();
+  }
+  cache.set(d, m);
+}
 
 /** The path cut up and measured; remembered by its text. */
 export function measurePath(d: string): Measured {
   const hit = cache.get(d);
   if (hit) return hit;
+  const kept = older.get(d);
+  if (kept) {
+    older.delete(d);
+    remember(d, kept);
+    return kept;
+  }
   const pts = Float64Array.from(flattenPath(d));
   const count = pts.length / 2;
   const cum = new Float64Array(Math.max(1, count));
@@ -87,14 +111,19 @@ export function measurePath(d: string): Measured {
     if (y > maxY) maxY = y;
   }
   const out = { pts, cum, total: count > 1 ? cum[count - 1]! : 0, minX, minY, maxX, maxY };
-  if (cache.size >= CACHE_LIMIT) cache.clear();
-  cache.set(d, out);
+  remember(d, out);
   return out;
 }
+
+let read = 0;
+/** How many points along paths have been asked for so far: a count of the
+ *  work done, for tests that hold a caller to how much it may ask. */
+export const pointsRead = (): number => read;
 
 /** The point `length` along a measured path, clamped to its ends; null for a
  *  path with no length. */
 export function pointAtLength(m: Measured, length: number): { x: number; y: number } | null {
+  read += 1;
   if (m.total <= 0) return null;
   const want = Math.min(m.total, Math.max(0, length));
   const cum = m.cum;

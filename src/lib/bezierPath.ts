@@ -40,8 +40,9 @@ function outward(side: Side | undefined, fallbackX: number, fallbackY: number): 
   }
 }
 
-/** `[path, labelX, labelY]`, the shape React Flow's own helpers return. */
-export function bezierPath(input: BezierInput): [string, number, number] {
+/** The two control points of the curve between the ends: where each end's
+ *  reach along its own direction stops. */
+export function bezierControls(input: BezierInput): { c1: { x: number; y: number }; c2: { x: number; y: number } } {
   const { sourceX: sx, sourceY: sy, targetX: tx, targetY: ty } = input;
   const c = input.curvature ?? 0.5;
   const dx = tx - sx;
@@ -56,12 +57,38 @@ export function bezierPath(input: BezierInput): [string, number, number] {
   // An end leaving on a slant reaches by the span measured along its own
   // direction, which is the same thing for a side.
   const axis = (v: { x: number; y: number }) => Math.max(1, Math.abs(dx * v.x + dy * v.y));
-  const c1 = { x: sx + s.x * axis(s) * c, y: sy + s.y * axis(s) * c };
-  const c2 = { x: tx + t.x * axis(t) * c, y: ty + t.y * axis(t) * c };
-  const round = (n: number) => Math.round(n * 100) / 100;
+  return {
+    c1: { x: sx + s.x * axis(s) * c, y: sy + s.y * axis(s) * c },
+    c2: { x: tx + t.x * axis(t) * c, y: ty + t.y * axis(t) * c },
+  };
+}
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+/** `[path, labelX, labelY]`, the shape React Flow's own helpers return. */
+export function bezierPath(input: BezierInput): [string, number, number] {
+  const { sourceX: sx, sourceY: sy, targetX: tx, targetY: ty } = input;
+  const { c1, c2 } = bezierControls(input);
   const path =
     `M${round(sx)},${round(sy)} C${round(c1.x)},${round(c1.y)} ${round(c2.x)},${round(c2.y)} ${round(tx)},${round(ty)}`;
   // The point at t=0.5 on the cubic, which is where a centre label belongs.
   const mid = (a: number, b: number, d: number, e: number) => (a + 3 * b + 3 * d + e) / 8;
   return [path, round(mid(sx, c1.x, c2.x, tx)), round(mid(sy, c1.y, c2.y, ty))];
+}
+
+/** Points along the curve between the ends, both ends included: `steps`
+ *  equal steps of the curve's own parameter. */
+export function bezierPoints(input: BezierInput, steps = 16): { x: number; y: number }[] {
+  const { sourceX: sx, sourceY: sy, targetX: tx, targetY: ty } = input;
+  const { c1, c2 } = bezierControls(input);
+  const at = (u: number, a: number, b: number, d: number, e: number) => {
+    const v = 1 - u;
+    return v * v * v * a + 3 * v * v * u * b + 3 * v * u * u * d + u * u * u * e;
+  };
+  const out: { x: number; y: number }[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const u = i / steps;
+    out.push({ x: round(at(u, sx, c1.x, c2.x, tx)), y: round(at(u, sy, c1.y, c2.y, ty)) });
+  }
+  return out;
 }

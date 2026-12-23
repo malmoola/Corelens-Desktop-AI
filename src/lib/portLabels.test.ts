@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { centreLabelFraction, chipWidthOf, nameBlockHeight, placePortChip, pushChips } from './portLabels';
+import { centreLabelFraction, chipWidthOf, nameBlockHeight, placePortChip, portChipBox, portLabelAnchors, pushChips } from './portLabels';
+import { pointsRead } from './pathMeasure';
 
 describe('where a port label sits', () => {
   it('is beside the line, a fixed way along, further for each parallel cable', () => {
@@ -106,5 +107,64 @@ describe('a port chip on a device', () => {
   it('stays where it is when it is clear of every device', () => {
     const chip = { key: 'e1:s', x: 300, y: 100, w: 40, h: 14, ux: 1, uy: 0 };
     expect(pushChips([chip], [{ x: 100, y: 100, w: 60, h: 60 }]).get('e1:s')).toEqual({ x: 300, y: 100 });
+  });
+});
+
+describe('what a moving link pays for its port labels', () => {
+  // A long curved link: its track is some dozens of places along it.
+  const path = 'M 0 0 C 0 500 1500 300 1500 800';
+  const link = (p: string) => ({ id: 'l1', path: p, rank: 0, centreW: 0, source: { text: 'Te1/0/1', nameBottom: null }, target: { text: 'Gi1/0/1', nameBottom: null } });
+
+  it('an anchor is its resting place; the places it may be pushed to are worked out when first read', () => {
+    const a = portLabelAnchors(link(path))!;
+    const before = pointsRead();
+    expect(Number.isFinite(a.s.x) && Number.isFinite(a.s.y) && Number.isFinite(a.t.x) && Number.isFinite(a.t.y)).toBe(true);
+    expect(pointsRead()).toBe(before);
+    const track = a.s.track;
+    expect(track.length).toBeGreaterThan(20);
+    expect(pointsRead()).toBeGreaterThan(before);
+    // Worked out once: read again, it is the same list.
+    const after = pointsRead();
+    expect(a.s.track).toBe(track);
+    expect(pointsRead()).toBe(after);
+    // The first place tried is across the line from where the chip rests.
+    expect(Math.hypot(track[0]!.x - a.s.x, track[0]!.y - a.s.y)).toBeGreaterThan(10);
+    expect(Math.hypot(track[0]!.x - a.s.x, track[0]!.y - a.s.y)).toBeLessThan(120);
+  });
+
+  it('placing both ends of a link reads a few dozen points of its path, not hundreds', () => {
+    // A path not measured before: each frame of a drag is one.
+    const moved = 'M 3 1 C 3 501 1503 301 1503 801';
+    const before = pointsRead();
+    const a = portLabelAnchors(link(moved))!;
+    const s = portChipBox('l1:s', a.s, 'Te1/0/1', undefined, moved);
+    const t = portChipBox('l1:t', a.t, 'Gi1/0/1', undefined, moved);
+    expect(s && t).toBeTruthy();
+    const resting = pointsRead() - before;
+    expect(resting).toBeLessThan(80);
+    // The whole track of one end alone is several times that.
+    void a.s.track;
+    expect(pointsRead() - before - resting).toBeGreaterThan(resting * 2);
+  });
+
+  it('a chip clear where it rests is placed without its track being read', () => {
+    let read = 0;
+    const chip = { key: 'a:s', x: 0, y: 0, w: 40, h: 14, ux: 1, uy: 0, get track() { read += 1; return [{ x: 0, y: 0 }, { x: 60, y: 0 }]; } };
+    expect(pushChips([chip]).get('a:s')).toEqual({ x: 0, y: 0 });
+    expect(read).toBe(0);
+    // In the way of another, it is: and moves along it.
+    const fixed = { key: 'b:s', x: 0, y: 0, w: 40, h: 14, ux: 0, uy: 0, fixed: true };
+    expect(pushChips([chip, fixed]).get('a:s')).toEqual({ x: 60, y: 0 });
+    expect(read).toBe(1);
+  });
+
+  it('pushed along a track or without one, a chip lands where it did before tracks were read late', () => {
+    const blocker = { key: 'a:fixed', x: 0, y: 0, w: 40, h: 14, ux: 0, uy: 0, fixed: true };
+    // With a track and no free place on it: not drawn.
+    expect(pushChips([blocker, { key: 'b:s', x: 0, y: 0, w: 40, h: 14, ux: 1, uy: 0, track: [{ x: 0, y: 0 }, { x: 10, y: 0 }] }]).get('b:s')).toEqual({ x: 0, y: 0, hidden: true });
+    // Without one: slid along its own direction until clear.
+    const slid = pushChips([blocker, { key: 'b:s', x: 0, y: 0, w: 40, h: 14, ux: 1, uy: 0 }]).get('b:s')!;
+    expect(slid.x).toBeGreaterThan(40);
+    expect(slid.y).toBe(0);
   });
 });

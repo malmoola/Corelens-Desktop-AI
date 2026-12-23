@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyJob, jobCount, jobLine, jobName } from './jobs';
+import { applyJob, jobCount, jobLine, jobName, leavesRun } from './jobs';
 import type { JobSnapshot } from './ipc';
 import { readText } from './sourceText.fixture';
 
@@ -19,6 +19,19 @@ describe('the running jobs', () => {
     expect(jobs.map((j) => j.id)).toEqual([1]);
     jobs = applyJob(jobs, snap({ id: 1, state: 'complete' }));
     expect(jobs).toEqual([]);
+  });
+
+  it('says which job, ending, leaves a run for the lists of runs to show', () => {
+    for (const kind of ['crawl', 'collect', 'backup', 'sweep'] as const) {
+      expect(leavesRun(snap({ kind, state: 'complete' })), kind).toBe(true);
+      // A run that was stopped is kept too, as far as it got.
+      expect(leavesRun(snap({ kind, state: 'cancelled' })), kind).toBe(true);
+      expect(leavesRun(snap({ kind, state: 'running' })), kind).toBe(false);
+      expect(leavesRun(snap({ kind, state: 'stopping' })), kind).toBe(false);
+    }
+    for (const kind of ['meraki', 'icon-scan', 'sweep-identify'] as const) {
+      expect(leavesRun(snap({ kind, state: 'complete' })), kind).toBe(false);
+    }
   });
 
   it('counts with a total when there is one and without when there is not', () => {

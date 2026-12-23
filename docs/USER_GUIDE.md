@@ -300,6 +300,17 @@ labels are not drawn: they are too small to read, and leaving
 them out keeps a large diagram moving. Devices can still be dragged; zoom in to
 connect, read or click a link.
 
+**Further out still** (below 20%, or with more than 600 devices in the window),
+a page of 500 or more objects is drawn as one overview: each device a small
+block in its colour, each link a line, folded fans as their chips. You can pan,
+zoom, click, box-select, lasso, drag devices, open a device's menu and use
+Find on it. Link labels, port chips and single links are for closer in: zoom
+in, or double-click, and the devices themselves come back, nearest the middle
+of the window first. A large page opens this way, so it is on screen in well
+under a second. Paper and exports are always made from the whole page. To
+have large pages drawn as devices at every zoom, clear **Draw a large page as
+an overview when far out** in the **Arrange** menu.
+
 **Undo** goes back two hundred steps, and the steps are still there after you
 close and reopen the project — unless the project was changed somewhere else in
 between. They are kept on this computer only, never in the project file or an
@@ -1461,6 +1472,40 @@ or vendor** in the crawl panel does the same for a subnet or for every device a
 neighbour reports as, say, a FortiSwitch. The most specific match is tried first.
 Only the vault's reference is sent; the password never leaves the vault.
 
+**One device's neighbours, ticked and added.** Select a device and press
+**Neighbours** in the inspector's row of actions, or right-click it and
+choose **Connect**, then **Neighbours…**. The list is the device's LLDP and
+CDP neighbours as the newest finished collection run holds them, one row a
+cable: the device's own port, the neighbour's name, its port, its address
+and its platform, which of the two protocols reported it, and where the
+project has that neighbour already:
+
+- **On this page**, with the name it is drawn under where that differs from
+  the name it gave. *Already linked* means this cable is a link on the page
+  too, and there is nothing left to add.
+- **On the page …**: the project holds the device on another page.
+- **Not in the project.**
+
+Where the project has no finished run, or the newest one did not collect
+the device, the list says so. **Read now** asks the device itself, over the
+login saved for it or for the project: it is logged in to, recognised, and
+sent only its catalog's CDP and LLDP neighbour commands, which the line
+above the list names afterwards. No neighbour is contacted. A device with
+no address or no saved login says so, and **Read now** cannot be pressed.
+A reading taken this way is over SSH, directly; a device reached only over
+telnet or through another device is read by a collection instead.
+
+Tick the rows you want, or the box at the head of the column for all of
+them, and press **Add to diagram**. The devices are placed round the one
+you asked, clear of what is drawn, each with a link carrying the port at
+each end; two cables of one bundle are one link, as in a crawl. It is one
+undo step. A neighbour already on the page gets its link and is not drawn
+a second time; one the project holds on another page is drawn here as that
+device, with the name, type, address and login the project has for it.
+Nothing already drawn is renamed, moved or removed, and no check is added.
+While the app is view only the list can be read; **Read now** and **Add to
+diagram** are refused.
+
 **A diagram you drew, checked against its own devices.** Right-click an
 empty part of the canvas and choose **Fill in drawn links from the
 devices**. Every device drawn on the page that has an address and a login
@@ -1586,8 +1631,24 @@ saved logins in turn if that is refused — and opens as a tab in
 the bottom panel's **SSH** section, beside every other shell you have open —
 a real terminal, so line editing, colour and `?` completion all work as they do
 on the device. Switching tabs keeps everything the device has said. A device
-with no address, or no login of its own, says so rather than waiting to time
-out. Sessions are never saved: closing the project closes them all.
+with no address says so rather than waiting to time out. A device with no
+saved login, and none saved for the project, opens the SSH section's Connect
+form with its address filled in, for you to type its user name and password.
+Sessions are never saved: closing the project closes them all.
+
+**An address, a user name and a password, typed.** In the **SSH** section,
+**Connect to an address…** opens a form: the address or host name, SSH or
+Telnet, a port if it is not the usual one, and the login. Type a **User
+name** and a **Password**, or choose a **Saved login**; typing takes the
+saved choice away, and choosing a saved login empties what you typed, so it
+is always clear which one is used. A typed login works with the vault locked,
+and for a device that is not on the diagram at all; nothing is added to the
+diagram. **A typed login is used for that one session and is not saved**: it
+is not put in the vault, the project or any log, the password is taken out of
+the form as soon as it is sent, and the device is offered that login once,
+with no other tried after it. When such a session ends, Enter in its tab
+brings the form back with the address filled in, and you type the login
+again. A typed login is not used for a session through a neighbour.
 
 **Telnet, for equipment that offers nothing better.** Right-click a device
 and choose **Telnet to this device**. The session opens in the same **SSH**
@@ -1597,6 +1658,10 @@ login, or the project's, and only that one: trying the others would send
 more passwords in the clear. A device with no saved login is opened anyway,
 and its own *Username:* and *Password:* questions are on the screen for you to
 answer, which is also how a device with only a line password is reached.
+From the Connect form, Telnet takes a typed user name and password as SSH
+does, and answers the device's two questions with them; a password typed with
+no user name answers a device that asks for a password alone, once; and with
+nothing typed or chosen the device asks on the screen.
 **Everything you type, the password among it, crosses the network
 unencrypted**, and the status line says so each time. Telnet is never used
 unless you choose it; prefer SSH wherever the device has it.
@@ -2728,16 +2793,48 @@ Every proposal and what became of it is kept under the project's
 **Settings** → **AI in this project** → **Configuration changes**, which
 exports with **Export as Markdown…** or **Export as CSV…**.
 
-## Investigations: how the chat or an assistant reaches a device
+## What Ask AI does without asking, and what waits for you
 
-Reading the project needs no approval. Reaching a device does. Before the
-chat, or an assistant connected through MCP, may run a show command or a
+Ask AI reads your devices without asking you: it runs read-only commands
+and diagnoses with the logins you saved, and no dialog opens. Corelens, not
+the model, decides what is read-only, and refuses everything else before
+anything is sent: a second command after a semicolon or a new line, a pipe
+that saves or redirects, a `do` prefix, terminal settings and configuration
+mode.
+
+A ping or a traceroute from a device is a read too, in a bounded form
+only: one address or name, at most 5 probes, a timeout of at most 5
+seconds, a packet of at most 9216 bytes, and optionally a VRF and a
+source. A flood, a sweep, a range, a record-route or source-route option
+and the extended ping that asks its questions one by one are refused. A
+ping is given 40 seconds and a traceroute 60; a traceroute cut off there
+returns the hops it had printed.
+
+Only what changes a device or a controller waits for you. Ask AI can only
+propose it: the approval dialog shows the exact lines for each device, and
+nothing is sent until you approve them. Saving the configuration is its own
+approval.
+
+A command that changes a device without being configuration (`reload`,
+`clear`, `copy`, `write`, `delete`, `erase`, `debug`) is never sent by Ask
+AI. It tells you what to type, and you run it in the terminal yourself.
+
+Ask AI may open an investigation to keep the work on one problem together.
+There it is a record, not a permission: it opens at once, nobody is asked,
+and the list shows it as "open (Ask AI's own record; no approval was
+needed)". An incident report can be written from it.
+
+## Investigations: how an assistant connected through MCP reaches a device
+
+Reading the project needs no approval. For an assistant connected through
+MCP, reaching a device does. Before it may run a show command or a
 diagnosis on a device, it proposes an investigation, and Corelens asks you:
 **Let an assistant investigate?** The dialog shows who is asking, the
 complaint, every device it may contact and its command budget.
 
-- Only show commands and read-only diagnostics are sent, and only to those
-  devices. Nothing is configured.
+- Only show commands and read-only diagnostics are sent, a ping or a
+  traceroute of at most 5 probes among them, and only to those devices.
+  Nothing is configured.
 - Neither the devices nor the budget can grow without a new proposal. When
   the budget is used, nothing more is sent.
 - An investigation ends when it is closed, or after 30 minutes unused.
@@ -2745,8 +2842,9 @@ complaint, every device it may contact and its command budget.
   decision. A proposal not decided within the time set under
   **A proposal waits** counts as denied.
 
-**Live session.** When you are working through a problem with the chat and
-do not want to be asked each time, open the project's **Settings** → **AI
+**Live session.** When you are working through a problem with such an
+assistant and do not want to be asked each time, open the project's
+**Settings** → **AI
 in this project** → **Live session**, tick the devices, set the minutes (1
 to 480) and press **Start live session**. For that time an investigation
 whose devices are all among those ticked starts without asking you; any
@@ -2899,8 +2997,8 @@ that runs local MCP servers, can use Corelens's tools on the project open
 in the window. The assistant never connects to a device: Corelens does,
 over this computer's connection, with the device's saved login, and gives
 the assistant only what it read, with the secrets it recognises removed.
-A change it proposes waits in the approval dialog like the chat's, and a
-device is reached only inside an investigation you approved.
+A change it proposes waits in the approval dialog like the chat's. Unlike
+the chat, it reaches a device only inside an investigation you approved.
 
 1. Under **Settings** → **AI** → **Use with an AI assistant (MCP)**, tick
    **Let AI assistants use Corelens**. Corelens asks first, saying what an
@@ -3039,13 +3137,14 @@ got. **Start** and **Continue** ask the chat to run that Part, and you can
 also type it, as in "start Window 1 Part A". The chat then works one step
 at a time, in order:
 
-- a check step runs its read-only commands on the device the step names
-  and compares the output with the step's expected lines;
+- a check step runs its read-only commands on the device the step names,
+  a ping or a traceroute in its bounded form among them, and compares the
+  output with the step's expected lines;
 - a configuration step is proposed exactly as written, for you to approve.
   It never changes, adds to or fills in a value; a placeholder stops it and
   it asks;
-- a step to run by hand, such as a ping, a clear or work on a controller,
-  waits for you to say it is done.
+- a step to run by hand, such as a clear or work on a controller, waits
+  for you to say it is done.
 
 Each step's outcome is recorded in the project. A failed check or change
 stops the Part, and the chat gives the Part's rollback and waits. **Start

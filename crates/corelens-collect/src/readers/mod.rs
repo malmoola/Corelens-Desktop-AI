@@ -30,8 +30,25 @@ pub mod vrp;
 
 use serde_json::Value;
 
-/// Read one reply with the named reader.
+/// Read one reply with the named reader. A reader that stops on a reply
+/// it cannot read fails that reply only: it is a parse error for the one
+/// command, and the device's other commands and the run's other devices
+/// go on.
 pub fn read(name: &str, raw: &str) -> Result<Vec<Value>, String> {
+    contained(name, || read_reply(name, raw))
+}
+
+/// What `reading` gives, or, where it panics, an error naming the reader.
+/// The panic is still reported by the process's own hook.
+fn contained<T>(name: &str, reading: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(reading)).unwrap_or_else(|_| {
+        Err(format!(
+            "the reader {name} stopped on a reply it could not read"
+        ))
+    })
+}
+
+fn read_reply(name: &str, raw: &str) -> Result<Vec<Value>, String> {
     match name {
         "ios_interfaces_trunk" => Ok(cisco::ios_interfaces_trunk(raw)),
         "config_hostname" => Ok(cisco::config_hostname(raw)),
@@ -327,5 +344,96 @@ mod tests {
             }
         }
         assert!(seen >= 3);
+    }
+
+    /// A reader that panics fails its own reply with an error, and the
+    /// caller goes on to the next.
+    #[test]
+    fn a_reader_that_panics_is_an_error_for_its_reply_only() {
+        let failed: Result<Vec<serde_json::Value>, String> =
+            super::contained("made_up_reader", || {
+                let cells: Vec<&str> = Vec::new();
+                Ok(vec![serde_json::json!(cells[3])])
+            });
+        let why = failed.unwrap_err();
+        assert!(why.contains("made_up_reader"), "{why}");
+        // The next reply is read as ever.
+        assert!(super::read("sonic_interfaces_status", "").is_ok());
+    }
+
+    /// A line cut short, a console message printed into a table, or a
+    /// name with an accent in it is a line a reader gets nothing from: it
+    /// is passed over, and the lines round it are still read.
+    #[test]
+    fn a_damaged_line_is_passed_over_and_the_rest_is_read() {
+        // A closing bracket before the opening one.
+        let rows = super::read(
+            "ios_stp_detail",
+            " Port 4125 vPC Peer-link) of MST0000 is broken (Bridge Assuran\n Port 1 (GigabitEthernet1/0/1) of VLAN0010 is designated forwarding\n",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["interface"], "GigabitEthernet1/0/1");
+
+        let rows = super::read(
+            "vrp_display_stp",
+            "-------[CIST Global Info][Mode MSTP]-------\n----[Port1)GigabitEthernet0/0/1(][FORWARDING]----\n----[Port2(GigabitEthernet0/0/2)][FORWARDING]----\n",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["interface"], "GigabitEthernet0/0/2");
+
+        // `Admin` before `Oper` under a rule cut short of the last
+        // column: no row of it has all three cells.
+        let rows = super::read(
+            "sonic_interfaces_status",
+            "  Interface    Admin    Oper\n-----------  -------\n  Ethernet0       up\n",
+        )
+        .unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+        // The same table whole is read.
+        let rows = super::read(
+            "sonic_interfaces_status",
+            "  Interface    Admin    Oper\n-----------  -------  ------\n  Ethernet4       up      up\n",
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["name"], "Ethernet4");
+
+        // A two-byte character across the byte the `Native` column starts at.
+        let header = "Port      Native  Mode   Type           Enabled Status  Reason                  Speed    Description";
+        let native = header.find("Native").unwrap();
+        let mut row = String::from("1/1/1");
+        while row.len() < native - 1 {
+            row.push('x');
+        }
+        row.push('\u{00e9}');
+        row.push_str("  1 access 1GbT yes up -- 1000 uplink");
+        // A sound line, each word under its heading.
+        let mut good = String::new();
+        for (heading, word) in [
+            ("Port", "1/1/2"),
+            ("Native", "1"),
+            ("Mode", "access"),
+            ("Type", "1GbT"),
+            ("Enabled", "yes"),
+            ("Status", "up"),
+            ("Speed", "1000"),
+            ("Description", "server"),
+        ] {
+            while good.len() < header.find(heading).unwrap() {
+                good.push(' ');
+            }
+            good.push_str(word);
+        }
+        let rows = super::read(
+            "aoscx_interface_brief",
+            &format!("{header}\n{}\n{row}\n{good}\n", "-".repeat(header.len())),
+        )
+        .unwrap();
+        assert!(
+            rows.iter().any(|r| r["interface"] == "1/1/2"),
+            "the line after the damaged one was not read: {rows:?}"
+        );
     }
 }

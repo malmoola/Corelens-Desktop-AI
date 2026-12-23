@@ -59,7 +59,11 @@ function EvidenceCell({ evidence }: { evidence: TopologyEvidence[] }) {
  *  retries of a login or command that timed out, the gaps between logins
  *  and the pause between commands set under Advanced, for both forms. */
 export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH, pace = {} }: { sessionEngineOverride?: 'rust' | 'sidecar'; olderSsh?: OlderSshChoice; pace?: ReturnType<typeof collectorPace> } = {}) {
-  const meta = useStore((s) => s.meta);
+  // The project by its id: its details are a new object after every save,
+  // and a save is no reason to list the runs or read the settings again.
+  const projectId = useStore((s) => s.meta?.id);
+  // A run that ended wherever it was started: from Discover, by an assistant.
+  const runsEnded = useStore((s) => s.runsEnded);
   const [targets, setTargets] = useState('');
   const [port, setPort] = useState(22);
   const [osHint, setOsHint] = useState('');
@@ -124,8 +128,8 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
 
   /** Lists the runs again; with `compareAfter`, then compares that run with the one before it of the same scope. */
   const refreshRuns = useCallback((compareAfter?: string) => {
-    if (!meta) return;
-    void ipc.listCollectionRuns(meta.id).then((listed) => {
+    if (!projectId) return;
+    void ipc.listCollectionRuns(projectId).then((listed) => {
       setRuns(listed);
       if (!compareAfter) return;
       const after = listed.find((r) => r.id === compareAfter);
@@ -135,14 +139,14 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
       setAgainNote(t('collect.again.compared', { before: before.id, after: compareAfter }));
       setCompareRequest((c) => ({ before: before.id, after: compareAfter, seq: (c?.seq ?? 0) + 1 }));
     }).catch(() => setRuns([]));
-    void ipc.shadowReport(meta.id).then(setShadowLines).catch(() => setShadowLines([]));
-  }, [meta]);
+    void ipc.shadowReport(projectId).then(setShadowLines).catch(() => setShadowLines([]));
+  }, [projectId]);
 
   // The shadow flag is a project setting, so it is on for every run of the project until turned off.
   useEffect(() => {
-    if (!meta) return;
+    if (!projectId) return;
     void ipc.getSettings().then((s) => setShadow(s.collectorShadow === 'true')).catch(() => setShadow(false));
-  }, [meta]);
+  }, [projectId]);
 
   const toggleShadow = (on: boolean) => {
     setShadow(on);
@@ -151,7 +155,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
 
   useEffect(() => {
     refreshRuns();
-  }, [refreshRuns]);
+  }, [refreshRuns, runsEnded]);
 
   useEffect(() => {
     if (!selected) {
@@ -200,9 +204,9 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
   };
 
   const start = (planOnly: boolean) => {
-    if (!meta) { setProblem(t('collect.needProject')); return; }
+    if (!projectId) { setProblem(t('collect.needProject')); return; }
     if (!credentialId && !username.trim()) { setProblem(t('collect.needLogin')); return; }
-    const form: CollectionInput = { projectId: meta.id, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined, ...olderSshForRun(olderSsh, againScope?.scope), ...pace };
+    const form: CollectionInput = { projectId, targets, port, osHint: osHint || undefined, roleOverride: role || undefined, planOnly, lightOnly, credentialId: credentialId || undefined, keepDiagnostic, askAgain, apiCredentialId: apiCredentialId || undefined, fmcHost: fmcHost.trim() || undefined, snmpCredentialId: snmpCredentialId || undefined, sessionShadow: (enginesOn && sessionShadow) || undefined, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined, ...olderSshForRun(olderSsh, againScope?.scope), ...pace };
     // Collecting again: what the form cannot show (how far to follow, the
     // subnets, the saved-login rules) comes from the earlier run's scope.
     const input = againScope ? { ...againScope.scope, ...form } : form;
@@ -214,7 +218,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
   /** The chosen run's scope collected again: one press with a saved login; with a typed one, the form filled for it to be typed. */
   const collectAgain = () => {
     const run = selectedRun;
-    if (!meta || !run?.scope) return;
+    if (!projectId || !run?.scope) return;
     const s = run.scope;
     setTargets(s.targets);
     setPort(s.port || 22);
@@ -241,7 +245,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
     }
     setAgainScope(null);
     setAgainNote(null);
-    launch({ ...againInput(s, meta.id, { keepDiagnostic, askAgain }), ...olderSshForRun(olderSsh, s), ...pace, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
+    launch({ ...againInput(s, projectId, { keepDiagnostic, askAgain }), ...olderSshForRun(olderSsh, s), ...pace, sessionEngineOverride: enginesOn ? sessionEngineOverride : undefined }, undefined, true);
   };
 
   /** The public ranges the scope waiting for Start collection would let the run into. */
@@ -254,10 +258,10 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
   };
 
   const doImport = () => {
-    if (!meta) { setProblem(t('collect.needProject')); return; }
+    if (!projectId) { setProblem(t('collect.needProject')); return; }
     setProblem(null);
     setBusy(true);
-    void ipc.importCaptures(meta.id, importFolder.trim()).then((id) => { setBusy(false); refreshRuns(); setSelected(id); }).catch((e: unknown) => { setBusy(false); setProblem(e instanceof Error ? e.message : String(e)); });
+    void ipc.importCaptures(projectId, importFolder.trim()).then((id) => { setBusy(false); refreshRuns(); setSelected(id); }).catch((e: unknown) => { setBusy(false); setProblem(e instanceof Error ? e.message : String(e)); });
   };
 
   const buildTopology = () => {
@@ -424,7 +428,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
         )}
         {againNote && <p className="cv-help" data-hint="collect-again">{againNote}</p>}
       </section>
-      {meta && <RunTimeline projectId={meta.id} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} compare={compareRequest} />}
+      {projectId && <RunTimeline projectId={projectId} selected={selected} onSelect={setSelected} reloadKey={runsKey} onOpenIntent={openIntent} compare={compareRequest} />}
       <section data-region="collect-shadow">
         <h3>{t('collect.shadowReport')}</h3>
         <p className="cv-help">{t('collect.shadowHelp')}</p>
@@ -557,7 +561,7 @@ export function CollectionPanel({ sessionEngineOverride, olderSsh = NO_OLDER_SSH
                 </span>
               )}
             </div>
-            {meta && <LastResortLinks projectId={meta.id} onProblem={setProblem} />}
+            {projectId && <LastResortLinks projectId={projectId} onProblem={setProblem} />}
             {topo && (
               <>
                 <p className="cv-help" data-region="collect-topology-summary">

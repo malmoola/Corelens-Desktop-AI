@@ -42,11 +42,13 @@ import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { ApiChangeApproval } from './components/ApiChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
+import { DiagramRequests } from './components/DiagramRequests';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { MerakiLiveApproval } from './components/MerakiLiveApproval';
 import { sayMerakiKeyMoved } from './components/MerakiKeySettings';
 import { DiagnosePanel } from './components/DiagnosePanel';
 import { AdvisoryCheck } from './components/AdvisoryCheck';
+import { NeighboursDialog } from './components/NeighboursDialog';
 
 import { DESKTOP_APP_URL } from './components/EmptyState';
 import { hearSessions } from './components/sshFeed';
@@ -68,7 +70,9 @@ export default function App() {
   const dockTab = useStore((s) => s.dockTab);
   const dockPlacements = useStore((s) => s.dockPlacements);
   const dockDetached = useStore((s) => s.dockDetached);
-  const selection = useStore((s) => s.selectedNodeId ?? s.selectedEdgeId);
+  // Whether anything is selected, not which: the columns do not depend on
+  // it, and a click from one device to another drew the whole window again.
+  const selection = useStore((s) => Boolean(s.selectedNodeId ?? s.selectedEdgeId));
   const paletteOpen = useStore((s) => s.paletteOpen);
   const inspectorOpen = useStore((s) => s.inspectorOpen);
   const sshSessions = useStore((s) => s.sshSessions);
@@ -107,7 +111,7 @@ export default function App() {
   const fit = fitColumns({
     body: vw - 4.92307692 * rem, vw, rem,
     dock: dockWidthClass(dockTab, dockHasSession) === 'is-dock-wide' ? 'wide' : 'narrow',
-    selection: Boolean(selection), paletteOpen, inspectorOpen, keepPalette, keepInspector,
+    selection, paletteOpen, inspectorOpen, keepPalette, keepInspector,
   });
   const roomBelow = preferredSide === 'right' && fit.dockBelow;
   useEffect(() => {
@@ -405,12 +409,14 @@ export default function App() {
         <ErrorBoundary what="The API change approval"><ApiChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
+        <ErrorBoundary what="The assistant's drawing"><DiagramRequests /></ErrorBoundary>
         <ErrorBoundary what="The Meraki live tool approval"><MerakiLiveApproval /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
         <ErrorBoundary what={t('advisories.title')}><AdvisoryCheck /></ErrorBoundary>
+        <ErrorBoundary what={t('neighbours.button')}><NeighboursDialog /></ErrorBoundary>
       </div>
     </ReactFlowProvider>
   );

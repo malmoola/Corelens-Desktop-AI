@@ -382,10 +382,16 @@ pub fn classify(command: &str, family: Option<Family>) -> Suggestion {
         Some(f) => show::platform_allows(f, &shown),
     });
     if checked.is_ok() {
+        // A ping or traceroute sends packets, in a form both lists bound.
+        let probe = corelens_catalog::allowlist::probe(shown.trim()).is_some();
         return say(
             Class::ReadOnly,
-            "Only reads: the read-only allowlist and this platform's list of reads both allow it."
-                .into(),
+            if probe {
+                "A ping or traceroute in its bounded form: it sends a few packets from the device and changes nothing. The read-only allowlist and this platform's list both allow it."
+            } else {
+                "Only reads: the read-only allowlist and this platform's list of reads both allow it."
+            }
+            .into(),
         );
     }
     let verbs = verbs(family);
@@ -492,6 +498,23 @@ pub fn block_of(excerpt: &Excerpt, text: &str) -> String {
     out
 }
 
+/// How the note that stands for a terminal's lines ends. The panel knows a
+/// terminal question by it too (`TERMINAL_NOTE_TAIL` in `aiChat.ts`).
+pub const NOTE_TAIL: &str = "sent with this question and not kept]";
+
+/// What Carry on is answered after a question from the terminal.
+pub const NOT_CARRIED_ON: &str = "The last question was asked from the terminal with its lines, which Corelens sent once and did not keep, so it cannot be carried on. Ask it again from the terminal.";
+
+/// Whether a kept question is one asked from the terminal: it ends with
+/// the note that stands for the lines sent with it.
+pub fn is_terminal_question(kept: &str) -> bool {
+    let end = kept.trim_end();
+    end.ends_with(NOTE_TAIL)
+        && end
+            .rsplit_once('\n')
+            .is_some_and(|(_, note)| note.starts_with("[Terminal: "))
+}
+
 /// The note the conversation's record keeps in place of the excerpt.
 fn note_of(excerpt: &Excerpt) -> String {
     let who = excerpt
@@ -499,7 +522,7 @@ fn note_of(excerpt: &Excerpt) -> String {
         .clone()
         .unwrap_or_else(|| excerpt.address.clone());
     format!(
-        "[Terminal: {who}, lines {}–{}, sent with this question and not kept]",
+        "[Terminal: {who}, lines {}–{}, {NOTE_TAIL}",
         excerpt.from_line, excerpt.to_line
     )
 }
@@ -597,6 +620,25 @@ pub fn record_sent(state: &AppState, project: &str, c: &Copilot) {
 mod tests {
     use super::*;
 
+    // A kept question is known for the terminal's by the note on its last
+    // line, not by the note's words anywhere in it.
+    #[test]
+    fn a_question_from_the_terminal_is_known_by_its_note() {
+        assert!(is_terminal_question(&format!(
+            "Explain these lines\n[Terminal: SW1, lines 10\u{2013}42, {NOTE_TAIL}"
+        )));
+        assert!(is_terminal_question(&format!(
+            "Why?\n[Terminal: 192.0.2.10, lines 1\u{2013}9, {NOTE_TAIL}\n"
+        )));
+        assert!(!is_terminal_question("How is SW1?"));
+        assert!(!is_terminal_question(&format!(
+            "Is what I type {NOTE_TAIL}"
+        )));
+        assert!(!is_terminal_question(&format!(
+            "[Terminal: SW1, lines 1\u{2013}2, {NOTE_TAIL}\nand then what?"
+        )));
+    }
+
     const IOS: Option<Family> = Some(Family::CiscoIos);
 
     fn class(command: &str, family: Option<Family>) -> Class {
@@ -631,7 +673,20 @@ mod tests {
         ] {
             assert_eq!(class(read, IOS), Class::ReadOnly, "{read}");
         }
-        assert_eq!(class("ping 192.0.2.1", IOS), Class::Unknown);
+        // A ping in its bounded form is a read, and says what it does;
+        // in any other form it is not vouched for.
+        assert_eq!(class("ping 192.0.2.1", IOS), Class::ReadOnly);
+        assert!(classify("ping 192.0.2.1 repeat 5", IOS)
+            .reason
+            .contains("sends a few packets"));
+        for unbounded in [
+            "ping",
+            "ping 192.0.2.1 repeat 100000",
+            "ping 192.0.2.1 count 5",
+            "ping 192.0.2.0/24",
+        ] {
+            assert_eq!(class(unbounded, IOS), Class::Unknown, "{unbounded}");
+        }
     }
 
     #[test]

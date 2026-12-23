@@ -12,6 +12,7 @@ import type { SweepEvent, SweepHit } from './ipc';
 import { kept } from './keptState';
 import { onProjectLeft } from './projectLeft';
 import type { SweptHost } from './sweepKnown';
+import { t } from '../i18n';
 
 /** One address that answered, and whether it is ticked to be drawn.
  *  `macFromGateway`: the MAC was read from that gateway's ARP table.
@@ -52,7 +53,7 @@ export function updateSweepTable(table: object, change: (prev: Hit[]) => Hit[]):
   return true;
 }
 
-let watching = false;
+let listening: Promise<void> | null = null;
 
 /**
  * Rows heard since the table last took any. A big subnet answers in bursts,
@@ -92,11 +93,36 @@ function dropPending(): void {
 // Rows of a closed project are never added to the next one's table.
 onProjectLeft(dropPending);
 
-/** Start listening to the sweep, once. Safe to call from every mount. */
-export function watchSweepRuns(): void {
-  if (watching) return;
-  watching = true;
-  void ipc.onSweepEvent((e: SweepEvent) => {
+/**
+ * Start a sweep and follow it, wherever it is started from: the listener
+ * first, so no address that answers is missed; a new table; and the sweep
+ * noted as under way, so its panel shows it and its Stop whenever it is on
+ * the screen.
+ */
+export async function startSweepRun(...args: Parameters<typeof ipc.startSweep>): Promise<void> {
+  // One at a time: a second would be refused, and must not clear the first one's rows here.
+  if (sweepRunning.get()) throw new Error(t('sweep.alreadyRunning'));
+  await watchSweepRuns();
+  dropPending();
+  newSweepTable();
+  sweepHits.set([]);
+  sweepSummary.set(null);
+  sweepSeen.set(new Set());
+  sweepRunning.set(true);
+  try {
+    await ipc.startSweep(...args);
+  } catch (err) {
+    sweepRunning.set(false);
+    throw err;
+  }
+}
+
+/** Start listening to the sweep, once. Safe to call from every mount. The
+ *  promise is kept when the listener is in place: registering it is a round
+ *  trip, and a sweep started before it lands is not heard. */
+export function watchSweepRuns(): Promise<void> {
+  if (listening) return listening;
+  listening = ipc.onSweepEvent((e: SweepEvent) => {
     if (e.kind === 'started') {
       // A sweep that starts is a new table: the backend says so once, at
       // its beginning. What the one before found is not carried into it,
@@ -134,5 +160,6 @@ export function watchSweepRuns(): void {
       sweepRunning.set(false);
       sweepSummary.set(e.cancelled ? `Stopped after ${e.scanned} addresses — ${e.alive} answered` : `${e.alive} of ${e.scanned} addresses answered`);
     }
-  });
+  }).then(() => undefined, () => { listening = null; });
+  return listening;
 }

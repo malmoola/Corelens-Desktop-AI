@@ -100,6 +100,35 @@ describe('migrateDocument — glyph squaring', () => {
   });
 });
 
+describe('migrateDocument, a page drawn as cards', () => {
+  const cardPage = (nodes: unknown[]) => ({
+    pages: [{ id: 'p1', name: 'Page 1', nodes, edges: [], canvas: { nodeStyle: 'card' } }],
+    activePageId: 'p1',
+    probes: [],
+  });
+
+  it('leaves a device resized as a card at the size and place it was given', () => {
+    // A card is a box and is resized freely, so one wider than it is tall
+    // is what the engineer drew, not a symbol from before squaring.
+    const { doc: out, changed } = migrateDocument(cardPage([node({ width: 220, height: 110 })]));
+    expect(changed).toBe(0);
+    const n = out.pages[0]!.nodes[0]!;
+    expect(n.width).toBe(220);
+    expect(n.height).toBe(110);
+    expect(n.position).toEqual({ x: 100, y: 100 });
+  });
+
+  it('still squares the same device on a page drawn as symbols beside it', () => {
+    const doc = cardPage([node({ width: 220, height: 110 })]);
+    doc.pages.push({ id: 'p2', name: 'Page 2', nodes: [node({ id: 'm', width: 220, height: 110 })], edges: [], canvas: { nodeStyle: 'glyph' } });
+    const { doc: out, changed } = migrateDocument(doc);
+    expect(changed).toBe(1);
+    expect(out.pages[0]!.nodes[0]!.width).toBe(220);
+    expect(out.pages[1]!.nodes[0]!.width).toBe(76);
+    expect(out.pages[1]!.nodes[0]!.height).toBe(76);
+  });
+});
+
 describe('the address register', () => {
   it('turns held addresses into records with a kind', () => {
     const raw = {

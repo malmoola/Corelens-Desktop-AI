@@ -165,7 +165,11 @@ export interface ChipBox {
    *  order, each beside the line as its resting place is. A chip with a
    *  track is moved only along it, and is hidden where no place on it is
    *  free, rather than being put somewhere off its link. */
-  track?: readonly { x: number; y: number }[];
+  readonly track?: readonly { x: number; y: number }[];
+  /** What the track was worked out from, when it is worked out on being
+   *  read: two chips from one of these have the same track, which is then
+   *  told without reading either. */
+  from?: object;
 }
 
 /** Where a chip went: its place, and whether it found no free place on its
@@ -181,6 +185,9 @@ const PUSH_STEP = 6;
 const PUSH_STEPS = 16;
 const PUSH_GAP = 2;
 const CELL = 96;
+/** Cells either side of the origin that a cell's number tells apart: far
+ *  more than any page is wide. */
+const CELL_SPAN = 1 << 20;
 
 /**
  * Pushes overlapping port chips apart, in one greedy pass.
@@ -202,53 +209,64 @@ export function pushChips(
   obstacles: readonly { x: number; y: number; w: number; h: number }[] = [],
 ): Map<string, ChipAt> {
   const order = [...chips].sort((a, b) => (a.fixed === b.fixed ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.fixed ? -1 : 1));
-  const grid = new Map<string, { x: number; y: number; w: number; h: number }[]>();
-  const cellsOf = (x: number, y: number, w: number, h: number) => {
-    const out: string[] = [];
-    for (let cx = Math.floor((x - w / 2) / CELL); cx <= Math.floor((x + w / 2) / CELL); cx += 1) {
-      for (let cy = Math.floor((y - h / 2) / CELL); cy <= Math.floor((y + h / 2) / CELL); cy += 1) out.push(`${cx},${cy}`);
-    }
-    return out;
-  };
+  // The boxes placed so far, by the cells of a coarse grid each lies over.
+  // A cell is named by one number: a place is tried for every chip in the
+  // way of another, and a name made of text for each try was most of the
+  // pass.
+  type Placed = { x: number; y: number; w: number; h: number };
+  const grid = new Map<number, Placed[]>();
+  const cellAt = (cx: number, cy: number) => (cx + CELL_SPAN) * (2 * CELL_SPAN) + cy + CELL_SPAN;
   const hits = (x: number, y: number, w: number, h: number) => {
-    for (const cell of cellsOf(x, y, w, h)) {
-      for (const o of grid.get(cell) ?? []) {
-        if (Math.abs(o.x - x) * 2 < o.w + w + PUSH_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + PUSH_GAP * 2) return true;
+    const x2 = Math.floor((x + w / 2) / CELL);
+    const y1 = Math.floor((y - h / 2) / CELL);
+    const y2 = Math.floor((y + h / 2) / CELL);
+    for (let cx = Math.floor((x - w / 2) / CELL); cx <= x2; cx += 1) {
+      for (let cy = y1; cy <= y2; cy += 1) {
+        const list = grid.get(cellAt(cx, cy));
+        if (!list) continue;
+        for (const o of list) {
+          if (Math.abs(o.x - x) * 2 < o.w + w + PUSH_GAP * 2 && Math.abs(o.y - y) * 2 < o.h + h + PUSH_GAP * 2) return true;
+        }
       }
     }
     return false;
   };
-  for (const o of obstacles) {
-    for (const cell of cellsOf(o.x, o.y, o.w, o.h)) {
-      const list = grid.get(cell);
-      if (list) list.push(o);
-      else grid.set(cell, [o]);
+  const place = (o: Placed) => {
+    const x2 = Math.floor((o.x + o.w / 2) / CELL);
+    const y1 = Math.floor((o.y - o.h / 2) / CELL);
+    const y2 = Math.floor((o.y + o.h / 2) / CELL);
+    for (let cx = Math.floor((o.x - o.w / 2) / CELL); cx <= x2; cx += 1) {
+      for (let cy = y1; cy <= y2; cy += 1) {
+        const cell = cellAt(cx, cy);
+        const list = grid.get(cell);
+        if (list) list.push(o);
+        else grid.set(cell, [o]);
+      }
     }
-  }
+  };
+  for (const o of obstacles) place(o);
   const out = new Map<string, ChipAt>();
   for (const c of order) {
     let { x, y } = c;
-    if (!c.fixed && c.track) {
-      if (hits(x, y, c.w, c.h)) {
-        const free = c.track.find((p) => !hits(p.x, p.y, c.w, c.h));
+    // A chip that is clear where it rests stays there, and its track is
+    // never read: a track is worked out when it is first asked for.
+    if (!c.fixed && hits(x, y, c.w, c.h)) {
+      const track = c.track;
+      if (track) {
+        const free = track.find((p) => !hits(p.x, p.y, c.w, c.h));
         if (!free) {
           out.set(c.key, { x, y, hidden: true });
           continue;
         }
         ({ x, y } = free);
-      }
-    } else if (!c.fixed) {
-      for (let i = 0; i < PUSH_STEPS && hits(x, y, c.w, c.h); i += 1) {
-        x += c.ux * PUSH_STEP;
-        y += c.uy * PUSH_STEP;
+      } else {
+        for (let i = 0; i < PUSH_STEPS && hits(x, y, c.w, c.h); i += 1) {
+          x += c.ux * PUSH_STEP;
+          y += c.uy * PUSH_STEP;
+        }
       }
     }
-    const placed = { x, y, w: c.w, h: c.h };
-    for (const cell of cellsOf(x, y, c.w, c.h)) {
-      const list = grid.get(cell);
-      if (list) list.push(placed);
-      else grid.set(cell, [placed]);
-    }
+    place({ x, y, w: c.w, h: c.h });
     out.set(c.key, { x, y });
   }
   return out;
@@ -256,13 +274,15 @@ export function pushChips(
 
 /** A chip's resting place beside its link, the way along the link away from
  *  its device there, and the further places along the link it may be
- *  pushed to. */
+ *  pushed to. The track is worked out when it is first read: it is most of
+ *  what an anchor costs, and only a chip that has to move needs it, so a
+ *  link moving under a drag pays for its two resting places and no more. */
 export interface PortAnchor {
   x: number;
   y: number;
   ux: number;
   uy: number;
-  track: { x: number; y: number }[];
+  readonly track: { x: number; y: number }[];
 }
 
 /** How far along its link, as a share of the length, a chip may be pushed:
@@ -335,15 +355,19 @@ export function portAnchors(
     // before going further along: the nearer its own end, the better, and
     // where links fan out of one device the space between two of them is
     // often taken while the far side of the last is free.
-    const track: { x: number; y: number }[] = [];
-    for (let a = rest; a <= Math.max(rest, len * TRACK_REACH); a += PUSH_STEP) {
-      if (!straight(a) && a !== rest) continue;
-      for (const other of a === rest ? [true] : [false, true]) {
-        const p = beside(a, other);
-        track.push({ x: p.x, y: p.y });
+    const along = (): { x: number; y: number }[] => {
+      const track: { x: number; y: number }[] = [];
+      for (let a = rest; a <= Math.max(rest, len * TRACK_REACH); a += PUSH_STEP) {
+        if (!straight(a) && a !== rest) continue;
+        for (const other of a === rest ? [true] : [false, true]) {
+          const p = beside(a, other);
+          track.push({ x: p.x, y: p.y });
+        }
       }
-    }
-    return { ...beside(rest), track };
+      return track;
+    };
+    let track: { x: number; y: number }[] | null = null;
+    return { ...beside(rest), get track() { return (track ??= along()); } };
   };
   return { s: place('source'), t: place('target') };
 }
@@ -419,7 +443,8 @@ export function portChipBox(
   if (!text || !anchor) return null;
   const w = chipWidthOf(text, k);
   const h = CHIP_H * k;
-  if (at === undefined) return { key, x: anchor.x, y: anchor.y, w, h, ux: anchor.ux, uy: anchor.uy, track: anchor.track };
+  // The chip's track is its anchor's, read when the chip has to move.
+  if (at === undefined) return { key, x: anchor.x, y: anchor.y, w, h, ux: anchor.ux, uy: anchor.uy, from: anchor, get track() { return anchor.track; } };
   const p = pointAtFraction(path, at);
   return p ? { key, x: p.x, y: p.y, w, h, ux: 0, uy: 0, fixed: true } : null;
 }

@@ -281,10 +281,14 @@ pub(super) async fn save_on(
         );
         return false;
     }
-    let mut s = match open_session(
+    let (address, platform) = (
+        change.targets[0].address.clone(),
+        change.targets[0].platform,
+    );
+    let mut s = match open_approved(
         host,
         project_id,
-        &target,
+        (&target, &address, platform),
         For {
             change: &change.id,
             step: "save",

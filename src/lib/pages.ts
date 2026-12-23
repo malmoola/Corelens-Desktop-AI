@@ -98,6 +98,19 @@ export function pageNodeById(page: ProjectPage, id: string): TopoNode | undefine
   return index.get(id);
 }
 
+const pageEdgeIndexes = new WeakMap<TopoEdge[], Map<string, TopoEdge>>();
+
+/** A link on one page by id, without searching. See pageNodeById. */
+export function pageEdgeById(page: ProjectPage, id: string): TopoEdge | undefined {
+  let index = pageEdgeIndexes.get(page.edges);
+  if (!index) {
+    index = new Map();
+    for (const e of page.edges) if (!index.has(e.id)) index.set(e.id, e);
+    pageEdgeIndexes.set(page.edges, index);
+  }
+  return index.get(id);
+}
+
 /** A node on any page by id, without searching. The first page's
  *  wins if an id were ever repeated, as `allNodes(doc).find` did. */
 export function nodeById(doc: ProjectDocument, id: string): TopoNode | undefined {

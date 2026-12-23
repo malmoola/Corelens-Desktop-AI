@@ -422,6 +422,7 @@ mod tests {
             page: "p".into(),
             data,
             aliases: Vec::new(),
+            drawings: Vec::new(),
         }
     }
 

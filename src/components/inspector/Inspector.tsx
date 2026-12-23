@@ -15,7 +15,6 @@ import { incompleteNote } from '../../lib/incomplete';
 import { defaultPort, portForKind } from '../../lib/probePort';
 // The catalogue's `t`, aliased: this file already has a `t` of its own.
 import { t as tr } from '../../i18n';
-import { allEdges, allNodes } from '../../lib/pages';
 import { ProbeHistory } from './ProbeHistory';
 import { AttachmentsSection, NeighboursSection } from './DeviceRelations';
 import { PortView } from './PortView';
@@ -42,7 +41,8 @@ import type { Shared } from '../../lib/bulkEdit';
 import { buildTimeline, shortDuration, totals } from '../../lib/statusHistory';
 import { capsFor, kindOf } from '../../lib/linkStyle';
 import { layersOf, toggleOn, type Layer } from '../../lib/layers';
-import { activePage } from '../../lib/pages';
+import { activePage, allEdges, pageEdgeById, pageNodeById } from '../../lib/pages';
+import { deviceCount, deviceHealthCounts, selectedEdgeIds, selectedNodeIds } from '../../state/chromeSelectors';
 import type {
   DeviceNodeData,
   DeviceType,
@@ -58,11 +58,11 @@ import {
   PROBE_DEFAULTS,
   STATUS_GLYPH,
   STATUS_LABEL,
-  SHAPE_DEVICE_TYPES,
 } from '../../types/domain';
 
 import { ChromeIcon } from '../chromeIcons';
 import { advisoryDeviceOf, checkAdvisories } from '../AdvisoryCheck';
+import { openNeighbours } from '../NeighboursDialog';
 const CAP_OPTIONS: [string, string][] = [
   ['none', 'Nothing'],
   ['arrow', 'Arrow'],
@@ -489,20 +489,20 @@ export function Inspector() {
   const selectedNodeId = useStore((s) => s.selectedNodeId);
   const selectedEdgeId = useStore((s) => s.selectedEdgeId);
   const meta = useStore((s) => s.meta);
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const edges = useStore((s) => activePage(s.doc).edges);
-
-  const many = nodes.filter((n) => n.selected);
-  const manyLinks = edges.filter((e) => e.selected);
+  // Which devices and links are selected, by id: the same lists until the
+  // selection changes. Read as the page's devices, the inspector was drawn
+  // again from the top for every device moved and every letter typed.
+  const many = useStore(selectedNodeIds);
+  const manyLinks = useStore(selectedEdgeIds);
 
   if (!meta) return null;
 
   return (
     <aside className="cv-inspector" aria-label={tr('inspector.inspector')}>
       {many.length > 1 ? (
-        <MultiInspector ids={many.map((n) => n.id)} />
+        <MultiInspector ids={[...many]} />
       ) : manyLinks.length > 1 && many.length === 0 ? (
-        <MultiLinkInspector ids={manyLinks.map((e) => e.id)} />
+        <MultiLinkInspector ids={[...manyLinks]} />
       ) : selectedNodeId ? (
         <NodeInspector nodeId={selectedNodeId} />
       ) : selectedEdgeId ? (
@@ -1207,31 +1207,30 @@ function LayerPicker({
  * report, and a form nobody is filling in is a worse first screen than a
  * diagram.
  */
+const NO_VIEWS: Layer[] = [];
+
 function DiagramInspector() {
   const meta = useStore((s) => s.meta)!;
   const updateMeta = useStore((s) => s.updateMeta);
-  const doc = useStore((s) => s.doc);
+  // The counts, not the document they are counted from: the summary is
+  // what the inspector shows with nothing selected, and it counted every
+  // device again for each one moved.
+  const counts = useStore(deviceHealthCounts);
+  const devices = useStore(deviceCount);
+  const links = useStore((s) => allEdges(s.doc).length);
+  const pageCount = useStore((s) => s.doc.pages.length);
+  const probes = useStore((s) => s.doc.probes);
   const session = useStore((s) => s.session);
   const runtime = useRuntimeSlowly();
-  const nodeStatus = useStore((s) => s.nodeStatus);
   const filter = useStore((s) => s.canvasFilter);
   const timeFormat = useStore((s) => s.settings.timeFormat);
-  const probes = doc.probes;
-  const counts: Record<HealthStatus, number> = { unknown: 0, healthy: 0, warning: 0, down: 0, disabled: 0, maintenance: 0 };
-  let devices = 0;
-  for (const n of allNodes(doc)) {
-    if (n.type !== 'device' || SHAPE_DEVICE_TYPES.has((n.data as DeviceNodeData).deviceType)) continue;
-    devices += 1;
-    counts[nodeStatus(n.id)] += 1;
-  }
-  const links = allEdges(doc).length;
   let lastCheck: number | null = null;
   for (const r of runtime.values()) {
     const at = Math.max(r.lastSuccessMs ?? 0, r.lastFailureMs ?? 0);
     if (at > 0 && (lastCheck === null || at > lastCheck)) lastCheck = at;
   }
   // The views, which are chosen in the palette, reported here.
-  const views: Layer[] = activePage(doc).canvas.layers ?? [];
+  const views: Layer[] = useStore((s) => activePage(s.doc).canvas.layers) ?? NO_VIEWS;
   const hiddenViews = new Set(views.filter((v) => v.visible === false).map((v) => v.id));
   const detailsFilled = Boolean(meta.customer || meta.site || meta.ticket || meta.engineer || meta.description);
   const every = probes.length ? probes[0]!.intervalSeconds : PROBE_DEFAULTS.intervalSeconds;
@@ -1262,7 +1261,7 @@ function DiagramInspector() {
       </div>
       <dl className="cv-diagram-facts">
         <div><dt>{tr('inspector.lastCheck')}</dt><dd>{lastCheck ? formatTime(lastCheck, timeFormat) : tr('inspector.never')}</dd></div>
-        <div><dt>{tr('inspector.onThePage')}</dt><dd>{tr('inspector.devicesLinks', { devices, links })} · {tr('plural.page', { count: doc.pages.length })}</dd></div>
+        <div><dt>{tr('inspector.onThePage')}</dt><dd>{tr('inspector.devicesLinks', { devices, links })} · {tr('plural.page', { count: pageCount })}</dd></div>
         {views.length > 0 && (
           <div><dt>{tr('inspector.views')}</dt><dd>{views.map((v) => (hiddenViews.has(v.id) ? tr('inspector.viewHidden', { name: v.name }) : v.name)).join(' · ')}</dd></div>
         )}
@@ -1395,7 +1394,7 @@ function ProjectCheckTiming() {
 }
 
 function NodeInspector({ nodeId }: { nodeId: string }) {
-  const node = useStore((s) => activePage(s.doc).nodes.find((n) => n.id === nodeId));
+  const node = useStore((s) => pageNodeById(activePage(s.doc), nodeId));
   // A person's edit: a step to undo, typing in one field being one.
   const update = useStore((s) => s.editNodeData);
   const status = useStore((s) => s.nodeStatus(nodeId));
@@ -1555,6 +1554,12 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           <button type="button" className="cv-btn cv-btn-small" data-action="advisories-device" title={tr('advisories.checkDeviceHint')}
             onClick={() => checkAdvisories([advisoryDeviceOf(nodeId, d)])}>
             {tr('advisories.checkDevice')}
+          </button>
+        )}
+        {isDesktop && (
+          <button type="button" className="cv-btn cv-btn-small" data-action="neighbours-device" title={tr('neighbours.buttonHint')}
+            onClick={() => openNeighbours(nodeId)}>
+            {tr('neighbours.button')}
           </button>
         )}
         {/* The same sections, at a width this rail cannot give. */}
@@ -2092,8 +2097,13 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
   // The device against its group's golden configurations, as last judged;
   // judged once here when nothing has judged them yet this session.
   const [verdicts] = useKept(baselineVerdicts);
+  // A moment after the panel is shown, not in the turn that shows it:
+  // judging reads every device of the project, and on a large one that
+  // was a tenth of the frame in which a press selected the device.
   useEffect(() => {
-    if (isDesktop && baselineVerdicts.get() === null) void judgeBaselinesNow();
+    if (!isDesktop || baselineVerdicts.get() !== null) return;
+    const later = window.setTimeout(() => void judgeBaselinesNow(), 250);
+    return () => window.clearTimeout(later);
   }, []);
   const golden = verdicts ? baselineSummary(verdictsFor(verdicts, d)) : '';
   const rows: [string, string, boolean][] = [
@@ -2126,7 +2136,7 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
 }
 
 function AddressList({ nodeId }: { nodeId: string }) {
-  const node = useStore((s) => activePage(s.doc).nodes.find((n) => n.id === nodeId));
+  const node = useStore((s) => pageNodeById(activePage(s.doc), nodeId));
   // A person's edit: a step to undo, typing in one field being one.
   const update = useStore((s) => s.editNodeData);
   const d = node?.data as DeviceNodeData | undefined;
@@ -2218,13 +2228,12 @@ function ProbeList({ objectKind, objectId }: { objectKind: 'node' | 'link'; obje
   // Start a new node probe on the address the node already carries. Leaving it
   // blank means "Add probe" produces something that checks nothing, which
   // reads as the app being broken rather than as a field left to fill in.
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const suggestedTarget = useMemo(() => {
+  const suggestedTarget = useStore((s) => {
     if (objectKind !== 'node') return '';
-    const data = nodes.find((n) => n.id === objectId)?.data as DeviceNodeData | undefined;
+    const data = pageNodeById(activePage(s.doc), objectId)?.data as DeviceNodeData | undefined;
     const addrs = data?.addresses ?? [];
     return (addrs.find((a) => a.isPrimary) ?? addrs[0])?.address ?? '';
-  }, [nodes, objectId, objectKind]);
+  });
 
   return (
     <section className="cv-section">
@@ -2612,7 +2621,7 @@ function ProbeEditor({
 }
 
 function LinkInspector({ edgeId }: { edgeId: string }) {
-  const edge = useStore((s) => activePage(s.doc).edges.find((e) => e.id === edgeId));
+  const edge = useStore((s) => pageEdgeById(activePage(s.doc), edgeId));
   // The probes and the page's nodes, not the whole document.
   const probes = useStore((s) => s.doc.probes);
   const pageNodes = useStore((s) => activePage(s.doc).nodes);

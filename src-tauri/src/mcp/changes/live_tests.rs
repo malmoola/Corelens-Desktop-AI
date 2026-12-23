@@ -30,6 +30,7 @@ mod keep_deadline;
 mod keep_owner;
 mod ledger;
 mod nothing_planned;
+mod pair_as_one;
 mod panos;
 mod plan_in_window;
 mod platform_id;

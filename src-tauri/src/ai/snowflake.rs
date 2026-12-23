@@ -78,6 +78,7 @@ impl Snowflake {
     pub fn new(token: zeroize::Zeroizing<String>, model: String, host: &str) -> Self {
         Snowflake {
             inner: OpenAi {
+                id: "snowflake",
                 key: token,
                 model,
                 base: format!("{host}/api/v2/cortex/v1"),
@@ -725,6 +726,7 @@ mod tests {
             &crate::mcp::redact::Secrets::default(),
             &|_| {},
             &|_| {},
+            &|| Ok(()),
         )
         .await
         .map_err(|e| e.to_string());
@@ -917,6 +919,7 @@ mod tests {
             &crate::mcp::redact::Secrets::default(),
             &|_| {},
             &|_| {},
+            &|| Ok(()),
         )
         .await;
         shown("POST /api/v2/cortex/v1/chat/completions (what the chat sends)");

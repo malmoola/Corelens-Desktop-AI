@@ -75,26 +75,45 @@ function hiddenBelow(id: string, ids: Set<string>, near: Map<string, string[]>, 
   // everything down it is further from the top than the device is — which is
   // why collapsing an access switch cannot take the core with it, and why a
   // ring that comes back round to the core is kept rather than folded.
+  //
+  // A way that leads up is left as soon as it is known to: a device near
+  // the bottom of a large estate is joined, through its parent, to all of
+  // it, and walking all of it for every device asked about took a second
+  // at five thousand. What was walked on such a way is remembered, so
+  // another way out that meets it is known to lead up too.
   const hidden = new Set<string>();
-  const claimed = new Set<string>([id]);
+  const seen = new Set<string>([id]);
+  const up = new Set<string>();
   for (const first of near.get(id) ?? []) {
-    if (claimed.has(first)) continue;
+    if (seen.has(first)) continue;
     const branch: string[] = [];
     const queue = [first];
-    claimed.add(first);
+    seen.add(first);
     let above = false;
-    while (queue.length > 0) {
+    walk: while (queue.length > 0) {
       const at = queue.pop()!;
       branch.push(at);
-      if (tierOf(at) <= mine) above = true;
+      if (tierOf(at) <= mine) {
+        above = true;
+        break;
+      }
       for (const next of near.get(at) ?? []) {
         // The collapsed device is the wall: nothing passes through it.
-        if (next === id || claimed.has(next)) continue;
-        claimed.add(next);
+        if (next === id) continue;
+        if (up.has(next)) {
+          above = true;
+          break walk;
+        }
+        if (seen.has(next)) continue;
+        seen.add(next);
         queue.push(next);
       }
     }
-    if (above) continue;
+    if (above) {
+      for (const x of branch) up.add(x);
+      for (const x of queue) up.add(x);
+      continue;
+    }
     for (const x of branch) hidden.add(x);
   }
   return hidden;

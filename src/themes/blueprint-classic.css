@@ -108,13 +108,20 @@
   overflow-wrap: anywhere;
   text-align: center;
   margin-top: 4px;
-  /* A two-pixel halo in the sheet's colour. Drawn as a shadow rather than a
-     stroke painted under the fill: an engine without paint-order on HTML
-     text would paint that stroke over the letters and thin them. */
+  /* A two-pixel halo in the sheet's colour. Drawn as shadows where an
+     engine would paint an outline over the letters and thin them; as one
+     outline under the fill where it is known to order the two (see the
+     same test in styles.css). */
   text-shadow:
     0 0 2px var(--bp-canvas), 0 0 2px var(--bp-canvas),
     1px 1px 0 var(--bp-canvas), -1px -1px 0 var(--bp-canvas),
     1px -1px 0 var(--bp-canvas), -1px 1px 0 var(--bp-canvas);
+}
+@supports (paint-order: stroke fill) and ((color: light-dark(#000, #fff)) or (font: -apple-system-body)) {
+  .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label {
+    text-shadow: none;
+    -webkit-text-stroke: 4px var(--bp-canvas);
+  }
 }
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > :is(.cv-glyph-addr, .cv-glyph-status, .cv-node-links, .cv-node-maint) {
   font-family: var(--bp-font);

@@ -330,11 +330,36 @@ fn every_reader_reads_reaches_nothing_and_is_offered_as_it_should_be() {
     ];
     after.extend(crate::mcp::meraki_tools::TOOLS);
     after.extend(crate::managers::TOOLS);
+    // Last, the diagram: one tool that reads it and two that change it in
+    // the window, each change one step the engineer can undo.
+    after.push("get_diagram");
+    after.extend(crate::mcp::diagram::TOOLS);
     assert_eq!(
         &names[names.iter().position(|n| *n == "intents").unwrap() + 1..],
         after.as_slice(),
         "a tool appended to the list is held by a test too"
     );
+    let reads = mcp_tools::find("get_diagram").unwrap();
+    assert!(
+        !reads.open_world && !reads.changes && !reads.records && !reads.long_running,
+        "get_diagram only reads"
+    );
+    assert!(crate::ai::copilot::offered(reads));
+    for name in crate::mcp::diagram::TOOLS {
+        let t = mcp_tools::find(name).unwrap();
+        assert!(
+            t.records && !t.open_world && !t.changes && !t.long_running,
+            "{name} writes the project and touches no device"
+        );
+        assert!(
+            !crate::licence::DEVICE_TOOLS.contains(name),
+            "{name}: the licence refuses it in view only by what it does, an edit"
+        );
+        assert!(
+            !crate::ai::copilot::offered(t),
+            "{name} is not the terminal copilot's to call"
+        );
+    }
     // The Meraki, FMC and ISE tools reach the network the engineer saved a
     // login for, and change nothing: the one that runs a live tool waits for
     // the engineer's approval in the window.
@@ -903,28 +928,57 @@ async fn read_only_keeps_the_reads_and_refuses_a_draft_and_a_model() {
     assert_eq!(row, ("error".to_string(), 0), "nothing was sent");
 }
 
-/// An assistant drafts an assertion only inside an investigation the
-/// engineer approved for the open project; the chat as well as the
-/// bridge.
+/// An assistant over the bridge drafts an assertion only inside an
+/// investigation the engineer approved for the open project. The in-app
+/// chat needs none: a draft is an offer only the engineer can add, and it
+/// touches no device.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_draft_needs_an_investigation_approved_for_the_open_project() {
+async fn a_draft_over_the_bridge_needs_an_approved_investigation_and_the_chat_s_needs_none() {
     let w = world();
     let state = &w.t.state;
-    for source in [bridge_source(), chat_source()] {
-        for id in [Value::Null, json!("i-nothere"), json!("i-approved-p2")] {
-            let (out, _) = call_on(state, source.clone(), 9, "intents", json!({ "op": "draft", "investigation_id": id, "assertion": { "kind": "no_half_duplex" } })).await;
-            assert!(
-                out.is_error
-                    && out
-                        .text
-                        .contains("only inside an investigation the engineer approved"),
-                "{id}: {}",
-                out.text
-            );
-        }
-        let (out, _) = call_on(state, source, 9, "intents", json!({ "op": "draft", "investigation_id": investigations::TEST_ID, "assertion": { "kind": "no_half_duplex" } })).await;
-        assert!(!out.is_error, "{}", out.text);
+    let joined = || {
+        let conn = state.db.lock().unwrap();
+        let pkg = db::load_project(&conn, "p1").unwrap().unwrap();
+        pkg.document["assertions"]["assertions"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    let before = joined();
+    let draft = |id: Value| json!({ "op": "draft", "investigation_id": id, "assertion": { "kind": "no_half_duplex" } });
+    for id in [Value::Null, json!("i-nothere"), json!("i-approved-p2")] {
+        let (out, _) = call_on(state, bridge_source(), 9, "intents", draft(id.clone())).await;
+        assert!(
+            out.is_error
+                && out
+                    .text
+                    .contains("only inside an investigation the engineer approved"),
+            "{id}: {}",
+            out.text
+        );
     }
+    let (out, _) = call_on(
+        state,
+        bridge_source(),
+        9,
+        "intents",
+        draft(json!(investigations::TEST_ID)),
+    )
+    .await;
+    assert!(!out.is_error, "{}", out.text);
+
+    // The chat: with none, with one that is not the project's, with one.
+    for id in [
+        Value::Null,
+        json!("i-nothere"),
+        json!(investigations::TEST_ID),
+    ] {
+        let (out, _) = call_on(state, chat_source(), 9, "intents", draft(id.clone())).await;
+        assert!(!out.is_error, "{id}: {}", out.text);
+    }
+    // A draft is an offer: none of them joined the project.
+    assert_eq!(joined(), before);
+    assert_eq!(crate::intent::drafts_of(state, "p1").len(), 4);
 }
 
 // ----------------------------------------------------- the largest answer
@@ -1154,24 +1208,21 @@ fn change_lines() -> Vec<String> {
 async fn the_evidence_for_a_row_late_in_a_long_reply_shows_its_own_lines() {
     let w = world();
     let state = &w.t.state;
-    // Asked by state too, so the answers together reach past the first
-    // ports one answer has room for.
+    // The answer is read to its end, part by part, so its rows reach past
+    // the first ports one part has room for.
     let mut handles = Vec::new();
-    for s in [None, Some("up"), Some("down"), Some("admin-down")] {
-        let args = match s {
-            Some(s) => json!({ "on": "DIST-1", "state": s }),
-            None => json!({ "on": "DIST-1" }),
-        };
+    for part in 1..=40 {
         let out = call(
             state,
             "ask_network",
-            json!({ "query": "interfaces", "args": args, "run": w.after }),
+            json!({ "query": "interfaces", "args": { "on": "DIST-1" }, "run": w.after, "part": part }),
         )
         .await;
-        handles.extend(crate::ai::grounding::handles_in(&answer(
-            "ask_network",
-            &out,
-        )));
+        let text = answer("ask_network", &out);
+        handles.extend(crate::ai::grounding::handles_in(&text));
+        if !text.contains(&format!("pass part: {}", part + 1)) {
+            break;
+        }
     }
     handles.sort();
     handles.dedup();

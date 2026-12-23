@@ -112,6 +112,7 @@ fn contract<T: DeserializeOwned>(name: &str) {
 fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<ProbeConfig>("probe_config");
     contract::<ProjectPackage>("project_package");
+    contract::<crate::lean::LeanDocument>("lean_document");
     contract::<EventRow>("event_row");
     contract::<CredentialInput>("credential_input");
     contract::<CrawlInput>("crawl_input");
@@ -130,6 +131,8 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<crate::connected::ConnectedScope>("connected_scope");
     contract::<crate::connected::DeviceNote>("device_note");
     contract::<corelens_advisories::DeviceIn>("advisory_device");
+    contract::<crate::terminal::TerminalLogin>("terminal_login");
+    contract::<crate::neighbours::NeighboursInput>("neighbours_input");
 }
 
 /// Arbitrary JSON, a few levels deep.
@@ -178,13 +181,15 @@ proptest! {
         survives::<crate::applog::ClientError>(&v);
         survives::<crate::baselines::BaselineInput>(&v);
         survives::<corelens_discover::baseline::DeviceKeys>(&v);
+        survives::<crate::terminal::TerminalLogin>(&v);
+        survives::<crate::neighbours::NeighboursInput>(&v);
     }
 
     /// Each fixture with one of its values replaced by something arbitrary:
     /// closer to a real mistake than random JSON, and still never a panic.
     #[test]
-    fn a_payload_with_any_one_value_replaced_is_handled(which in 0usize..17, key in 0usize..32, v in any_json()) {
-        let names = ["probe_config", "project_package", "event_row", "credential_input", "crawl_input", "backup_input", "sweep_options", "save_credential", "check", "visio_drawing", "collection_input", "topology_view_options", "path_request", "path_live_input", "client_error", "baseline_input", "device_keys"];
+    fn a_payload_with_any_one_value_replaced_is_handled(which in 0usize..18, key in 0usize..32, v in any_json()) {
+        let names = ["probe_config", "project_package", "event_row", "credential_input", "crawl_input", "backup_input", "sweep_options", "save_credential", "check", "visio_drawing", "collection_input", "topology_view_options", "path_request", "path_live_input", "client_error", "baseline_input", "device_keys", "terminal_login"];
         let mut payload = fixture(names[which]);
         if let Value::Object(m) = &mut payload {
             let keys: Vec<String> = m.keys().cloned().collect();
@@ -205,5 +210,6 @@ proptest! {
         survives::<crate::applog::ClientError>(&payload);
         survives::<crate::baselines::BaselineInput>(&payload);
         survives::<corelens_discover::baseline::DeviceKeys>(&payload);
+        survives::<crate::terminal::TerminalLogin>(&payload);
     }
 }

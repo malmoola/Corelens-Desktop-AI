@@ -118,11 +118,108 @@ pub fn add(
     Ok(conn.last_insert_rowid())
 }
 
-/// The project's messages, oldest first; the last `limit`.
+/// What ended or interrupted a turn, in the words the panel showed: the
+/// provider's error, an answer cut at its limit, a turn stopped at the
+/// tool limit or by the engineer. Kept in the conversation's own table,
+/// between the messages it happened among, so that it is still there when
+/// the panel is opened again; never a message, so no provider is sent it
+/// ([`list`] leaves it out).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: i64,
+    pub at_ms: i64,
+    /// `error`, `notice` or `stopped`.
+    pub kind: String,
+    pub text: String,
+}
+
+/// How a note's body begins: what tells it from a message.
+const NOTE_BODY: &str = r#"{"role":"note","#;
+
+#[derive(Serialize, Deserialize)]
+struct NoteBody {
+    role: String,
+    kind: String,
+    text: String,
+}
+
+/// Keeps a note at the end of the conversation.
+pub fn add_note(
+    conn: &Connection,
+    project_id: &str,
+    at_ms: i64,
+    kind: &str,
+    text: &str,
+) -> rusqlite::Result<i64> {
+    add_note_spent(
+        conn,
+        project_id,
+        at_ms,
+        kind,
+        text,
+        ("", "", Usage::default()),
+    )
+}
+
+/// [`add_note`], for a note that stands where a reply would have: what
+/// the request cost (`spent`: the provider, the model, the usage) is
+/// counted with it, since no message is kept for it.
+pub fn add_note_spent(
+    conn: &Connection,
+    project_id: &str,
+    at_ms: i64,
+    kind: &str,
+    text: &str,
+    spent: (&str, &str, Usage),
+) -> rusqlite::Result<i64> {
+    let body = serde_json::to_string(&NoteBody {
+        role: "note".into(),
+        kind: kind.into(),
+        text: text.into(),
+    })
+    .unwrap_or_default();
+    debug_assert!(body.starts_with(NOTE_BODY));
+    let (provider, model, usage) = spent;
+    conn.execute(
+        "INSERT INTO ai_chat (project_id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![project_id, at_ms, provider, model, usage.input_tokens as i64, usage.output_tokens as i64, body, usage.cache_read_tokens as i64, usage.cache_write_tokens as i64, usage.cost_micros.map(|c| c as i64)],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// The project's notes from row `from` on, oldest first.
+pub fn notes(conn: &Connection, project_id: &str, from: i64) -> rusqlite::Result<Vec<Note>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at_ms, body FROM ai_chat WHERE project_id = ?1 AND id >= ?2 AND substr(body, 1, 15) = ?3 ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map(params![project_id, from, NOTE_BODY], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|(id, at_ms, body)| {
+            let b: NoteBody = serde_json::from_str(&body).ok()?;
+            Some(Note {
+                id,
+                at_ms,
+                kind: b.kind,
+                text: b.text,
+            })
+        })
+        .collect())
+}
+
+/// The project's messages, oldest first; the last `limit`. Notes are not
+/// messages and are not among them.
 pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Row>> {
     let mut stmt = conn.prepare(
         "SELECT id, at_ms, provider, model, input_tokens, output_tokens, body, cache_read_tokens, cache_write_tokens, cost_micros, grounding FROM (
-            SELECT * FROM ai_chat WHERE project_id = ?1 ORDER BY id DESC LIMIT ?2
+            SELECT * FROM ai_chat WHERE project_id = ?1 AND substr(body, 1, 15) <> '{\"role\":\"note\",' ORDER BY id DESC LIMIT ?2
          ) ORDER BY id ASC",
     )?;
     let rows = stmt.query_map(params![project_id, limit], |r| {
@@ -257,6 +354,64 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_note_is_kept_among_the_messages_and_is_never_one_of_them() {
+        let conn = Connection::open_in_memory().unwrap();
+        tables(&conn).unwrap();
+        cost_columns(&conn).unwrap();
+        grounding_column(&conn).unwrap();
+        let said = |t: &str| Message::User { text: t.into() };
+        let first = add(
+            &conn,
+            "p1",
+            1,
+            "anthropic",
+            "m",
+            Usage::default(),
+            &said("one"),
+        )
+        .unwrap();
+        let note = add_note(
+            &conn,
+            "p1",
+            2,
+            "error",
+            "Could not reach the provider: \"reset\"",
+        )
+        .unwrap();
+        add(
+            &conn,
+            "p1",
+            3,
+            "anthropic",
+            "m",
+            Usage::default(),
+            &said("two"),
+        )
+        .unwrap();
+        add_note(&conn, "p2", 4, "notice", "another project's").unwrap();
+        // No provider is sent it, and it does not count against the limit.
+        let listed = list(&conn, "p1", 2).unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.message.clone()).collect::<Vec<_>>(),
+            [said("one"), said("two")]
+        );
+        // The panel is: in its place, in its words.
+        assert_eq!(
+            notes(&conn, "p1", first).unwrap(),
+            [Note {
+                id: note,
+                at_ms: 2,
+                kind: "error".into(),
+                text: "Could not reach the provider: \"reset\"".into()
+            }]
+        );
+        assert!(notes(&conn, "p1", note + 1).unwrap().is_empty());
+        // It costs nothing and goes with its conversation.
+        assert_eq!(totals(&conn, "p1").unwrap().input_tokens, 0);
+        assert_eq!(clear(&conn, Some("p1")).unwrap(), 3);
+    }
 
     #[test]
     fn a_transcript_reads_back_in_order_counts_its_tokens_and_is_pruned_and_cleared() {

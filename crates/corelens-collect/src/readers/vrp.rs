@@ -65,6 +65,9 @@ pub fn display_stp(raw: &str) -> Vec<Value> {
             let (Some(open), Some(close)) = (rest.find('('), rest.find(')')) else {
                 continue;
             };
+            if open >= close {
+                continue;
+            }
             flush(&mut port, &mut number, &mut priority, &mut rows);
             let state = rest[close..]
                 .split_once('[')

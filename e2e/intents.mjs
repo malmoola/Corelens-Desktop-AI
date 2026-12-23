@@ -234,7 +234,8 @@ await english.locator('[data-action="intent-english"]').click();
 await settle(page);
 const chatInput = page.locator('[data-field="ai-chat-input"]');
 const asked = (await chatInput.count()) ? await chatInput.inputValue() : "";
-check("the chat opens with the words and the instruction to draft", asked.includes("VLAN 20 never reaches the cameras") && asked.includes("op draft") && asked.includes("investigation"), asked.slice(0, 200));
+// The chat drafts with no investigation: a draft is an offer and touches no device.
+check("the chat opens with the words and the instruction to draft, and asks for no investigation", asked.includes("VLAN 20 never reaches the cameras") && asked.includes("op draft") && asked.includes("Do not add it yourself") && !asked.includes("investigation"), asked.slice(0, 400));
 check("nothing was sent to a provider by that alone", (await calls("ai_chat_send")).length === 0);
 await page.locator('[data-region="ai-chat-collapse"]').click();
 

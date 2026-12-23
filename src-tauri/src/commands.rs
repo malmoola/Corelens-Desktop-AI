@@ -137,12 +137,16 @@ pub fn set_open_project(
     use tauri::Manager;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
+    let mut left: Vec<String> = Vec::new();
     open_in(&state, project_id, || {
         if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
             hub.cancel_all();
         }
-        crate::ai::stop_all(&app);
+        left = crate::ai::stop_all(&app);
     })?;
+    // Written once the open project is settled, not while it is changed.
+    let ai = app.try_state::<crate::ai::AiState>();
+    crate::ai::note_left(&state, ai.as_ref().map(|a| a.inner()), &left);
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Opened, &before, &after);
     Ok(())
@@ -362,14 +366,22 @@ pub fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<ProjectMeta>> 
 ///
 /// `workspace_id` is where a project this save makes goes; with none, it
 /// goes into Unassigned. A project already stored stays where it is.
+///
+/// `lean` is the document when the page sent it with each long string once
+/// (see [`crate::lean`]); the package's own document is then empty and this
+/// one, whole again, is what is stored.
 #[tauri::command(async)]
 pub fn save_project(
     state: State<'_, AppState>,
-    package: ProjectPackage,
+    mut package: ProjectPackage,
     known_updated_at: Option<i64>,
     workspace_id: Option<String>,
+    lean: Option<crate::lean::LeanDocument>,
 ) -> CmdResult<Option<i64>> {
     crate::licence::permit(&state, crate::licence::Action::Save)?;
+    // A document whose pictures repeat is sent with each once, and made
+    // whole here, before the database is held.
+    package.document = crate::lean::document_to_store(package.document, lean)?;
     let conn = state.db.lock().map_err(db_err)?;
     let workspace = workspace_id
         .as_deref()
@@ -899,50 +911,28 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
 }
 
 /// Forward engine events to the webview. Runs for the life of the process.
+///
+/// Every result is kept for the history sparklines on the way. The results
+/// that arrive close together are written in one transaction, so the
+/// database lock is taken and the disk synced once for the batch and not
+/// once for each; the window is then sent each event of the batch, one by
+/// one and in the order the engine gave them.
 pub fn pump_events(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<EngineEvent>) {
     tauri::async_runtime::spawn(async move {
-        let mut since_prune = 0usize;
-        while let Some(event) = rx.recv().await {
-            // Every result is kept for the history sparklines. The
-            // table existed; nothing wrote to it.
-            if let EngineEvent::Sample {
-                session_id,
-                result,
-                status,
-            } = &event
-            {
+        let mut batch = Vec::new();
+        let mut pruning = crate::samples::Pruning::default();
+        while crate::samples::next_batch(&mut rx, &mut batch).await {
+            if crate::samples::any(&batch) {
                 use tauri::Manager;
                 let state = app.state::<AppState>();
                 let guard = state.db.lock();
                 if let Ok(conn) = guard {
-                    let status = serde_json::to_value(status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .unwrap_or_default();
-                    let outcome = serde_json::to_value(result.outcome)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .unwrap_or_default();
-                    let _ = db::insert_sample(
-                        &conn,
-                        &db::NewSample {
-                            session_id,
-                            probe_id: &result.probe_id,
-                            timestamp_ms: result.timestamp_ms,
-                            status: &status,
-                            outcome: &outcome,
-                            rtt_ms: result.rtt_ms,
-                            summary: &result.summary,
-                        },
-                    );
-                    since_prune += 1;
-                    if since_prune >= 5_000 {
-                        since_prune = 0;
-                        let _ = db::prune_samples(&conn, &result.probe_id);
-                    }
+                    let _ = crate::samples::keep(&conn, &batch, &mut pruning);
                 }
             }
-            let _ = app.emit("corelens://engine", &event);
+            for event in batch.drain(..) {
+                let _ = app.emit("corelens://engine", &event);
+            }
         }
     });
 }

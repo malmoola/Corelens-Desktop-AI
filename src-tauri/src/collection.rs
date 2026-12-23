@@ -428,6 +428,64 @@ pub(crate) fn open_live_run(
     cdb::set_scope(conn, run_id, &RunScope::of(input))
 }
 
+/// What a run that ended without finishing tells the person.
+const RUN_ENDED_EARLY: &str =
+    "The collection stopped before it finished, because of a fault inside the application. What it had read by then is kept.";
+
+/// A run from the moment its row is written until it has ended. Dropped
+/// while the row still says `running` (an error on the way to starting the
+/// run, or its task unwinding from a panic), it closes the run as failed
+/// and says so where it has a way to: no run is left marked running that
+/// nothing is running.
+pub(crate) struct RunWatch<'a> {
+    db: &'a std::sync::Mutex<rusqlite::Connection>,
+    run_id: String,
+    send: Option<SendEvent<'a>>,
+    handed_over: bool,
+}
+
+impl<'a> RunWatch<'a> {
+    pub(crate) fn new(
+        db: &'a std::sync::Mutex<rusqlite::Connection>,
+        run_id: &str,
+        send: Option<SendEvent<'a>>,
+    ) -> Self {
+        RunWatch {
+            db,
+            run_id: run_id.to_string(),
+            send,
+            handed_over: false,
+        }
+    }
+
+    /// The run is another watch's from here: its own task's.
+    pub(crate) fn hand_over(mut self) {
+        self.handed_over = true;
+    }
+}
+
+impl Drop for RunWatch<'_> {
+    fn drop(&mut self) {
+        if self.handed_over {
+            return;
+        }
+        let closed = {
+            // Also after a panic that held the lock: the row is one statement.
+            let conn = match self.db.lock() {
+                Ok(conn) => conn,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cdb::fail_if_running(&conn, &self.run_id).unwrap_or(0) > 0
+        };
+        if let (true, Some(send)) = (closed, self.send) {
+            send(CollectionEvent::Failed {
+                run_id: self.run_id.clone(),
+                error: RUN_ENDED_EARLY.into(),
+            });
+        }
+    }
+}
+
 /// One event on `corelens://collection`. 5: `rename_all` names the
 /// variants; `rename_all_fields` is what makes `run_id` reach the interface
 /// as the `runId` it reads.
@@ -442,11 +500,13 @@ pub enum CollectionEvent {
         run_id: String,
         targets: usize,
     },
+    /// `name`: what a neighbour called the device, where one named it.
     Device {
         run_id: String,
         device_id: String,
         host: String,
         phase: String,
+        name: Option<String>,
     },
     Identified {
         run_id: String,
@@ -478,6 +538,8 @@ pub enum CollectionEvent {
         duration_ms: u64,
         context: Option<String>,
     },
+    /// `name`: what the device is called, as far as its session showed:
+    /// the name in its prompt, else what a neighbour called it.
     DeviceDone {
         run_id: String,
         device_id: String,
@@ -485,6 +547,7 @@ pub enum CollectionEvent {
         os: Option<String>,
         failure: Option<String>,
         commands: usize,
+        name: Option<String>,
     },
     /// `not_visited`: addresses devices named that the run did not go to;
     /// `device_limit`: the limit, when it ended the run with addresses left.
@@ -564,6 +627,7 @@ impl RunSink for Emit<'_> {
                 device_id: self.device_id.clone(),
                 host: self.host.clone(),
                 phase: "retrying".into(),
+                name: None,
             }),
             RunEvent::Log(_) => {}
         }
@@ -690,7 +754,7 @@ pub fn sidecar_location(app: &AppHandle) -> CmdResult<SidecarLocation> {
 /// only where one of its sessions would go through it, an OS on the
 /// sidecar (`engines`) or the two engines compared (`compared`). Otherwise
 /// the reason is kept for a session that would still ask for it.
-fn sidecar_for_run(
+pub(crate) fn sidecar_for_run(
     found: CmdResult<SidecarLocation>,
     templates: impl FnOnce() -> CmdResult<PathBuf>,
     engines: &corelens_collect::engine::Choice,
@@ -714,7 +778,9 @@ fn sidecar_for_run(
 /// before it starts. Data the app ships is still checked at the
 /// door, because a resource folder is a folder.
 /// The Rust TextFSM engine over the same templates the sidecar reads.
-fn rust_engine(app: &AppHandle) -> CmdResult<std::sync::Arc<corelens_catalog::textfsm::Engine>> {
+pub(crate) fn rust_engine(
+    app: &AppHandle,
+) -> CmdResult<std::sync::Arc<corelens_catalog::textfsm::Engine>> {
     Ok(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
         templates_dir(app)?,
     )))
@@ -793,7 +859,7 @@ pub(crate) struct Offered {
     pub auth: Auth,
 }
 
-fn auth_of(c: &corelens_discover::ssh::Credentials) -> Auth {
+pub(crate) fn auth_of(c: &corelens_discover::ssh::Credentials) -> Auth {
     let s = c.secrets();
     Auth {
         username: c.username.clone(),
@@ -2096,6 +2162,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             device_id: device_id.clone(),
             host: host.clone(),
             phase: "connecting".into(),
+            name: self.said.get(&host).and_then(|s| s.name.clone()),
         });
         let known_host_key = self
             .host_keys
@@ -2307,6 +2374,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         if run.failure.is_some() {
             self.failed += 1;
         }
+        let name = watched_name(&run.prompt, self.said.get(host.as_str()));
         (self.send)(CollectionEvent::DeviceDone {
             run_id: self.run_id.to_string(),
             device_id: job.device_id.clone(),
@@ -2314,9 +2382,18 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             os: run.os.clone(),
             failure: run.failure.clone(),
             commands,
+            name,
         });
         true
     }
+}
+
+/// What a device is called, for whoever watches the run: the name in its
+/// own prompt where a session opened, else what a neighbour called it. The
+/// run's tables may name it better once they are read; this is for the
+/// meantime.
+fn watched_name(prompt: &str, said: Option<&corelens_collect::follow::Said>) -> Option<String> {
+    corelens_topology::identity::prompt_name(prompt).or_else(|| said.and_then(|s| s.name.clone()))
 }
 
 /// A run's OS hint or role override, for a target the person named and
@@ -2465,6 +2542,8 @@ struct RunPlan {
     progress: crate::jobs::Progress,
     /// The run's login as its ledger records name it.
     login: Value,
+    /// The assistant's proposal this is the run of, where it is one.
+    asked: Option<crate::device_ledger::Asked>,
 }
 
 /// How a run ended, for its ledger record.
@@ -2478,10 +2557,11 @@ struct RunEnded {
 /// contacted and again when it ends. A run that cannot be recorded fails
 /// before anything is dialled.
 async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
-    let (project, run_id, typed) = (
+    let (project, run_id, typed, asked) = (
         plan.project_id.clone(),
         plan.run_id.clone(),
         plan.secrets.clone(),
+        plan.asked.clone(),
     );
     let body = serde_json::json!({
         "run": run_id,
@@ -2520,12 +2600,13 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         // The jump server devices were reached through, by address only.
         "jumpServer": plan.jump.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
     });
-    if let Err(e) = crate::device_ledger::started(
+    if let Err(e) = crate::device_ledger::started_for(
         state,
         Some(&project),
         crate::device_ledger::COLLECTION_STARTED,
         body,
         &typed,
+        asked.as_ref(),
     ) {
         if let Ok(conn) = state.db.lock() {
             let _ = cdb::finish_run(&conn, &run_id, "failed");
@@ -2535,12 +2616,13 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
     }
     let ended = collect(plan, state, send).await;
     let body = serde_json::json!({ "run": run_id, "status": ended.status, "devices": ended.devices, "failed": ended.failed });
-    crate::device_ledger::ended(
+    crate::device_ledger::ended_for(
         state,
         Some(&project),
         crate::device_ledger::COLLECTION_ENDED,
         body,
         &typed,
+        asked.as_ref(),
     );
 }
 
@@ -2581,6 +2663,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         token,
         progress,
         login: _,
+        asked: _,
     } = plan;
     // Each OS on its engine: the sidecar, unless its catalog, a choice in
     // Settings (with the switch on), CORELENS_SESSION_ENGINE=rust or the
@@ -2873,6 +2956,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         device_id: job.device_id.clone(),
                         host: host.clone(),
                         phase,
+                        name: None,
                     });
                     if let Some(id) = &login.rule {
                         crate::vault_commands::note_use(
@@ -2985,6 +3069,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     device_id: job.device_id.clone(),
                     host: host.clone(),
                     phase: "comparing session engines".into(),
+                    name: None,
                 });
                 let accepted = job.logins[used].auth.clone();
                 let Some(found) = slot
@@ -3281,6 +3366,13 @@ pub async fn start_collection(
     if project_id.is_empty() {
         return Err("A collection belongs to a project; open one first.".into());
     }
+    // Whether this is the run of an assistant's proposal, which still waits
+    // to hear what came of it: its records then say who asked.
+    let asked = {
+        use tauri::Manager;
+        app.try_state::<crate::mcp::changes::ChangeHub>()
+            .and_then(|hub| hub.discoveries.asked(&project_id, "collect", &targets))
+    };
     // The login: a saved one (checked against the open project) or the typed one.
     let creds = match input
         .credential_id
@@ -3491,6 +3583,22 @@ pub async fn start_collection(
         (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
+    // Everything typed that can be refused is read before the run is
+    // written down, so a subnet that is not one refuses the run and leaves
+    // none behind. A subnet too large to sweep is refused here as well.
+    let engine = rust_engine(&app)?;
+    let legacy_ssh = legacy_ssh_hosts(&input.legacy_ssh_hosts)?;
+    let scan_subnets = corelens_discover::subnetscan::parse_scan_subnets(&input.scan_subnets)?;
+    let subnet_limit = input
+        .follow
+        .as_ref()
+        .and_then(|f| f.subnet_limit.as_deref())
+        .unwrap_or("")
+        .split([',', ';', ' ', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(corelens_collect::follow::parse_subnet)
+        .collect::<Result<Vec<_>, _>>()?;
     let ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
     let token = ticket.token();
     let progress = ticket.progress();
@@ -3525,6 +3633,8 @@ pub async fn start_collection(
         )
         .map_err(db_err)?;
     }
+    // From here to the run's own task, an error closes the run it leaves.
+    let opened = RunWatch::new(&state.db, &run_id, None);
     // What each host refused last time is not asked again, unless
     // the operator ticked "ask everything again".
     // And each host's OS, as its last run identified it, is opened as
@@ -3545,12 +3655,12 @@ pub async fn start_collection(
         probe_ms: corelens_collect::run::PROBE_MS,
         light_only: input.light_only,
         plan_only: input.plan_only,
-        engine: Some(rust_engine(&app)?),
+        engine: Some(engine),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
         remembered_os,
         api: read_through_api(api_login.as_ref()),
-        legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
+        legacy_ssh,
         forbid_older_ssh: input.forbid_older_ssh,
         // Filled from what earlier runs noted when the run starts.
         older_ssh_needed: Default::default(),
@@ -3566,10 +3676,8 @@ pub async fn start_collection(
         session_retries: input.session_retries.unwrap_or(0).min(3),
         pace: run_pace(&input),
         keeps_capture: diagnostic.is_some(),
+        only: None,
     };
-    // Parsed before anything starts, so a subnet too large to sweep
-    // is refused with its reason rather than cut short.
-    let scan_subnets = corelens_discover::subnetscan::parse_scan_subnets(&input.scan_subnets)?;
     // Following neighbours, when asked; otherwise the targets alone.
     let following = input.follow.is_some();
     // Hopping only means something while neighbours are followed: a target
@@ -3580,15 +3688,7 @@ pub async fn start_collection(
             login_classes: crate::discovery::parse_classes(&input.login_classes),
             max_hops: f.max_hops.min(16),
             max_devices: f.max_devices.clamp(1, 500),
-            subnets: f
-                .subnet_limit
-                .as_deref()
-                .unwrap_or("")
-                .split([',', ';', ' ', '\n'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(corelens_collect::follow::parse_subnet)
-                .collect::<Result<Vec<_>, _>>()?,
+            subnets: subnet_limit,
             follow_anywhere: f.follow_anywhere,
         },
         // A scan, or a range among the targets, adds devices of its own,
@@ -3656,8 +3756,10 @@ pub async fn start_collection(
             Some(&project_id),
             input.credential_id.as_deref(),
         ),
+        asked,
     };
     let (finished_project, finished_run) = (project_id.clone(), run_id.clone());
+    opened.hand_over();
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let _ticket = ticket;
@@ -3665,7 +3767,12 @@ pub async fn start_collection(
         let send = |ev: CollectionEvent| {
             crate::commands::emit_in(&app2, epoch, "corelens://collection", &ev)
         };
+        // A panic anywhere in the run unwinds this task: the watch then
+        // closes the run and tells the page, which would otherwise go on
+        // showing a collection that nothing is doing.
+        let watch = RunWatch::new(&state.db, &finished_run, Some(&send));
         run_collection(plan, &state, &send).await;
+        drop(watch);
         crate::intent::run_finished(&app2, &state, epoch, &finished_project, &finished_run);
     });
     Ok(run_id)
@@ -3859,6 +3966,14 @@ fn import_folder(
     options: &RunOptions,
 ) -> CmdResult<(String, usize)> {
     let root = PathBuf::from(folder);
+    // Read before the run is written down: a folder that cannot be read
+    // imports nothing and leaves no run.
+    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    hosts.sort();
     let run_id = format!("imp-{}", crate::db::now_ms());
     {
         let conn = state.db.lock().map_err(db_err)?;
@@ -3873,12 +3988,9 @@ fn import_folder(
         )
         .map_err(db_err)?;
     }
-    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    hosts.sort();
+    // A device that cannot be stored ends the import: the run is closed
+    // as failed, not left running.
+    let _opened = RunWatch::new(&state.db, &run_id, None);
     let mut imported = 0usize;
     for host_dir in hosts {
         let host = host_dir
@@ -4333,6 +4445,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: json!({ "typed": true }),
+            asked: None,
         };
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
@@ -4452,6 +4565,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
+            asked: None,
         };
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
@@ -4663,6 +4777,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: crate::device_ledger::login(state, Some("p1"), Some("cred-1")),
+            asked: None,
         }
     }
 
@@ -7058,6 +7173,88 @@ mod tests {
         );
     }
 
+    /// A run that did not read the whole network is stored as one that was
+    /// cut short, however it ended: stopped by hand, left by a closed app,
+    /// failed, or still going. Only a finished run is a complete crawl, the
+    /// kind two of which are compared for what changed.
+    #[test]
+    fn a_run_cut_short_is_never_stored_as_a_complete_crawl() {
+        let (_kept, conn) = collected("cut-short");
+        let stored_as = |run: &str| -> (String, serde_json::Value) {
+            let (status, result): (String, String) = conn
+                .query_row(
+                    "SELECT status, result FROM crawl_runs WHERE id = ?1",
+                    [format!("topo-{run}")],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (
+                status,
+                serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"].clone(),
+            )
+        };
+        for (n, (ended, crawl, cut)) in [
+            ("aborted", "cancelled", true),
+            ("failed", "cancelled", true),
+            ("cancelled", "cancelled", true),
+            ("running", "cancelled", true),
+            ("finished", "complete", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let run = format!("col-{}", n + 2);
+            a_run(&conn, &run);
+            if ended == "running" {
+                conn.execute(
+                    "UPDATE collection_runs SET status = 'running', finished_ms = NULL WHERE id = ?1",
+                    [&run],
+                )
+                .unwrap();
+            } else {
+                cdb::finish_run(&conn, &run, ended).unwrap();
+            }
+            super::store_topology(&conn, &run, None).unwrap();
+            assert_eq!(
+                stored_as(&run),
+                (crawl.to_string(), serde_json::json!(cut)),
+                "a collection run that ended {ended}"
+            );
+        }
+
+        // A run looked at while it was going is stored again, as the whole
+        // run it became, the next time it is looked at through any view.
+        let narrow = || {
+            Some(corelens_topology::crawl_view::ViewOptions {
+                placeholders: false,
+                ..Default::default()
+            })
+        };
+        cdb::finish_run(&conn, "col-5", "finished").unwrap();
+        super::store_topology(&conn, "col-5", narrow()).unwrap();
+        assert_eq!(
+            stored_as("col-5"),
+            ("complete".to_string(), serde_json::json!(false))
+        );
+        // And one stored as complete before it was known to have been cut
+        // short does not keep that.
+        conn.execute(
+            "UPDATE crawl_runs SET status = 'complete' WHERE id = 'topo-col-2'",
+            [],
+        )
+        .unwrap();
+        super::store_topology(&conn, "col-2", narrow()).unwrap();
+        assert_eq!(
+            stored_as("col-2"),
+            ("cancelled".to_string(), serde_json::json!(true))
+        );
+        // The narrowed look stored the whole run, not the view asked for.
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-2", "p1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored["notVisited"].as_array().unwrap().len(), 1);
+    }
+
     /// What a run did not visit, and why, is kept with the run and comes
     /// back with its topology, on the day and from a kept run.
     #[test]
@@ -7100,6 +7297,102 @@ mod tests {
 
     fn input_of(v: serde_json::Value) -> super::CollectionInput {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A run whose task ends in a panic (one device's reading stopping on
+    /// something it could not read, say) is not left marked running: it is
+    /// closed as failed and the page is told once. A run that ended by
+    /// itself is left as it ended and nothing more is said, and a run
+    /// handed over to its task is the task's to close.
+    #[test]
+    fn a_run_that_ends_without_finishing_is_closed_as_failed_and_says_so() {
+        use std::sync::Mutex;
+        let (_kept, conn) = collected("watch");
+        for run in [
+            "col-panics",
+            "col-cancelled",
+            "col-handed",
+            "col-not-started",
+        ] {
+            cdb::open_run(&conn, run, "p1", "192.0.2.10", false, None, "live").unwrap();
+        }
+        let db = Mutex::new(conn);
+        let said: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        let send = |ev: super::CollectionEvent| {
+            if let super::CollectionEvent::Failed { run_id, error } = ev {
+                said.lock().unwrap().push((run_id, error));
+            }
+        };
+        let status = |run: &str| {
+            cdb::list_runs(&db.lock().unwrap(), "p1")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == run)
+                .unwrap()
+                .status
+        };
+
+        // The task unwinds while the run is still running.
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _watch = super::RunWatch::new(&db, "col-panics", Some(&send));
+            let cells: Vec<&str> = Vec::new();
+            cells[3].len()
+        }));
+        assert!(ended.is_err());
+        assert_eq!(status("col-panics"), "failed");
+        assert_eq!(
+            said.lock().unwrap().as_slice(),
+            &[("col-panics".to_string(), super::RUN_ENDED_EARLY.to_string())]
+        );
+
+        // The run ended by itself before its watch went.
+        {
+            let _watch = super::RunWatch::new(&db, "col-cancelled", Some(&send));
+            cdb::finish_run(&db.lock().unwrap(), "col-cancelled", "cancelled").unwrap();
+        }
+        assert_eq!(status("col-cancelled"), "cancelled");
+
+        // Handed over: the one that started it no longer closes it.
+        super::RunWatch::new(&db, "col-handed", None).hand_over();
+        assert_eq!(status("col-handed"), "running");
+
+        // An error on the way to starting it: closed, with nobody to tell
+        // but the caller, who has the error.
+        fn refused(db: &Mutex<rusqlite::Connection>) -> Result<(), String> {
+            let _opened = super::RunWatch::new(db, "col-not-started", None);
+            "192.0.2.300"
+                .parse::<std::net::IpAddr>()
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        assert!(refused(&db).is_err());
+        assert_eq!(status("col-not-started"), "failed");
+        assert_eq!(said.lock().unwrap().len(), 1, "nothing more was said");
+        // The finished run the project had is untouched.
+        assert_eq!(status("col-1"), "finished");
+    }
+
+    /// A captures folder that cannot be read imports nothing, and leaves
+    /// no run behind marked running.
+    #[test]
+    fn an_import_from_a_folder_that_cannot_be_read_leaves_no_run() {
+        let state = routed_state();
+        let gone = tempfile::tempdir().unwrap().path().join("not-there");
+        let refused = super::import_folder(
+            &state,
+            "p1",
+            &gone.to_string_lossy(),
+            &[],
+            &corelens_collect::RunOptions::default(),
+        );
+        assert!(refused.is_err());
+        let runs = cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap();
+        assert_eq!(
+            runs.iter()
+                .map(|r| (r.id.as_str(), r.status.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("run-r", "finished")]
+        );
     }
 
     /// A live run is stamped with what it was pointed at: the targets,
@@ -7389,6 +7682,29 @@ mod tests {
         }
     }
 
+    /// A device is named for the watcher by its own prompt, by a
+    /// neighbour's word where no session opened, and not at all otherwise.
+    #[test]
+    fn a_device_is_named_for_the_watcher_by_its_prompt_then_by_a_neighbour() {
+        let said = corelens_collect::follow::Said {
+            name: Some("core-example-1.example.net".into()),
+            platform: None,
+        };
+        assert_eq!(
+            watched_name("core-example-1#", Some(&said)).as_deref(),
+            Some("core-example-1")
+        );
+        assert_eq!(
+            watched_name("", Some(&said)).as_deref(),
+            Some("core-example-1.example.net")
+        );
+        assert_eq!(watched_name("", None), None);
+        assert_eq!(
+            watched_name("", Some(&corelens_collect::follow::Said::default())),
+            None
+        );
+    }
+
     /// What the interface reads is what Rust sends — `runId`,
     /// `deviceId`, not `run_id`. Every variant, every key.
     #[test]
@@ -7403,6 +7719,7 @@ mod tests {
                 device_id: "d".into(),
                 host: "192.0.2.1".into(),
                 phase: "connecting".into(),
+                name: Some("core-example-1".into()),
             },
             CollectionEvent::Identified {
                 run_id: "col-1".into(),
@@ -7441,6 +7758,7 @@ mod tests {
                 os: None,
                 failure: None,
                 commands: 1,
+                name: None,
             },
             CollectionEvent::Finished {
                 run_id: "col-1".into(),
@@ -8854,16 +9172,29 @@ pub(crate) fn store_topology(
     let view = corelens_topology::crawl_view::view_with(&graph, &options);
 
     let crawl_run_id = format!("topo-{run_id}");
-    let stored: bool = conn
+    // A run that did not read the whole network is a crawl that was cut
+    // short, however it ended: stopped by hand, left by a closed app,
+    // failed, or still going when it is looked at. The statuses are named
+    // one by one: only those say a run is partial.
+    let cancelled = run.as_ref().is_some_and(|r| {
+        matches!(
+            r.status.as_str(),
+            "cancelled" | "aborted" | "failed" | "running"
+        )
+    });
+    let status = if cancelled { "cancelled" } else { "complete" };
+    let stored: Option<String> = conn
         .query_row(
-            "SELECT 1 FROM crawl_runs WHERE id = ?1",
+            "SELECT status FROM crawl_runs WHERE id = ?1",
             [&crawl_run_id],
-            |_| Ok(true),
+            |r| r.get(0),
         )
         .optional()
-        .map_err(db_err)?
-        .unwrap_or(false);
-    if whole_view(&options) || !stored {
+        .map_err(db_err)?;
+    // Stored again, too, when what is kept says otherwise than the run now
+    // does: looked at while it ran, or kept as complete by a version that
+    // did not know the run had been cut short.
+    if whole_view(&options) || stored.as_deref() != Some(status) {
         let whole = if whole_view(&options) {
             None
         } else {
@@ -8874,7 +9205,6 @@ pub(crate) fn store_topology(
             Some(corelens_topology::crawl_view::view_with(&graph, &defaults))
         };
         let keep = whole.as_ref().unwrap_or(&view);
-        let cancelled = run.as_ref().is_some_and(|r| r.status == "cancelled");
         // When the estate was read, which is what puts runs in order.
         let taken_at = run
             .as_ref()
@@ -8909,13 +9239,8 @@ pub(crate) fn store_topology(
             "findings": graph.findings,
             "leftOut": left_out,
         });
-        crate::db::close_crawl_run(
-            conn,
-            &crawl_run_id,
-            if cancelled { "cancelled" } else { "complete" },
-            &summary.to_string(),
-        )
-        .map_err(db_err)?;
+        crate::db::close_crawl_run(conn, &crawl_run_id, status, &summary.to_string())
+            .map_err(db_err)?;
     }
     Ok(TopologyBuilt {
         crawl_run_id,

@@ -7,6 +7,7 @@ import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
 import { incompleteNote } from '../lib/incomplete';
+import { monitoredEdges, monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
 import {
@@ -22,12 +23,13 @@ import {
 } from '../lib/ipc';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
 import { CollectionPanel } from './CollectionPanel';
+import { DiscoverDeviceList } from './DiscoverDeviceList';
 import { bindingsFor, ruleProblem, type CredentialRule } from '../lib/credentialBindings';
 import { leftOutGroups, leftOutLine, withSeeds } from '../lib/leftOut';
 import { UnreachedList } from './UnreachedList';
 import {
   classicRunning, crawlDebugLogPath, crawlFailures, crawlForm, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
-  resultRows, watchCrawlRuns,
+  resultRows, startCrawlRun, watchCrawlRuns,
 } from '../lib/crawlRun';
 import { useKept } from '../lib/keptState';
 import { uid } from '../lib/id';
@@ -40,7 +42,6 @@ import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
 import { onKnownEndpointsSaved, readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
-import { allEdges, allNodes } from '../lib/pages';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
 import { publicRangeNote } from '../lib/subnetReach';
@@ -218,7 +219,9 @@ export function CrawlPanel({
    *  right. */
   onBackup: (targets: { address: string; name: string }[]) => void;
 }) {
-  const doc = useStore((s) => s.doc);
+  // The document is read when a button is pressed, never followed: the form
+  // shows nothing of the page, and following it drew the whole form again
+  // for every click, drop and key on the canvas.
   const meta = useStore((s) => s.meta);
   const [seed, setSeed] = useState('');
   const [subnets, setSubnets] = useState<string[]>([]);
@@ -290,13 +293,15 @@ export function CrawlPanel({
   // A collector run lives in the store, so it is still here after a
   // tab change; The controls only the classic crawler reads.
   const discoverRun = useStore((s) => s.discoverRun);
+  // The devices of the collection run being followed, one row each, live.
+  const discoverDevices = useStore((s) => s.discoverDevices);
   const [status, setStatus] = useKept(crawlStatus);
   const running = runningClassic || discoverRun !== null;
   // The collector chosen: the controls only the classic crawler reads say
   // so, and the ones only the collector reads are offered.
   const collectorChosen = engine === 'collector';
   useEffect(() => {
-    watchDiscoverRuns();
+    void watchDiscoverRuns();
   }, []);
   useEffect(() => {
     if (discoverRun) setStatus(discoverRun.status);
@@ -387,6 +392,9 @@ export function CrawlPanel({
   // referenced by id. Loaded once on mount; `restored` keeps the save effect
   // below from writing empty defaults over what was just read.
   const [restored, setRestored] = useState(false);
+  // What the settings hold of each of the form's keys: read with the form,
+  // then kept up with what is written, so only a value that changed is sent.
+  const scanWritten = useRef<Map<string, string | null> | null>(null);
   // A seed handed over by the start screen's "Map a network" wins over the
   // one remembered from the last scan — once it has been read.
   const requestedSeed = useStore((s) => s.requestedSeed);
@@ -402,6 +410,7 @@ export function CrawlPanel({
       .getSettings()
       .then((st) => {
         if (cancelled) return;
+        scanWritten.current = new Map(Object.entries(st).map(([key, value]): [string, string | null] => [key, typeof value === 'string' ? value : null]));
         if (st.scanSeed) setSeed(st.scanSeed);
         if (st.scanSubnets) setSubnets(st.scanSubnets.split(',').filter(Boolean));
         if (st.scanSweep) setSweep(st.scanSweep.split(',').filter(Boolean));
@@ -483,7 +492,14 @@ export function CrawlPanel({
       ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
       ['scanPace', paceToSetting(runPace)],
     ];
-    for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
+    // One write for the key that changed, not one for each key at every
+    // keystroke, and none for a form that still says what was read.
+    const written = scanWritten.current;
+    for (const [key, value] of save) {
+      if (written && (written.get(key) ?? null) === value) continue;
+      void ipc.setSetting(key, value).catch(() => {});
+    }
+    scanWritten.current = new Map([...(written ?? []), ...save]);
   }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh, runPace]);
 
   // Whether the form could start a run, for the first-crawl tour: the
@@ -516,7 +532,7 @@ export function CrawlPanel({
   // outlives the panel: a crawl goes on while another tab is shown, and
   // what it did meanwhile is here when this one is shown again.
   useEffect(() => {
-    watchCrawlRuns();
+    void watchCrawlRuns();
   }, []);
 
   /** Saved snmpwalk files, one device each, read into the table as if
@@ -630,9 +646,9 @@ export function CrawlPanel({
       }
       return;
     }
-    setRunning(true);
     try {
-      await ipc.startCrawl(
+      // Its listeners first, then the run noted as under way.
+      await startCrawlRun(
         {
           seed: seed.trim(),
           subnets,
@@ -800,7 +816,7 @@ export function CrawlPanel({
     // the topology keys devices by, and `identitiesOfNode` is its inverse.
     // A name two rows share is two devices' name: `keptIdentities`.
     const keep = keptIdentities(picked, rows);
-    const page = activePage(doc);
+    const page = activePage(useStore.getState().doc);
     const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
 
     const topo = buildTopology(result, meta.id, {
@@ -812,6 +828,8 @@ export function CrawlPanel({
       // do weekly instead of once. Scoped to the active page.
       existingNodes: page.nodes,
       existingEdges: page.edges,
+      // An address a check is aimed at stays on its device.
+      checks: useStore.getState().doc.probes,
       // Cables on the Physical view, layer-3 hops on the Logical one,
       // where the page has them.
       views: {
@@ -1616,7 +1634,7 @@ export function CrawlPanel({
             line below has room. */}
         <span className="cv-discover-run-summary">{problem ? problem : (status ?? (running ? t('crawl.running') : t('crawl.ready')))}</span>
         {running ? (
-          <button type="button" className="cv-btn cv-btn-stop" onClick={() => void (engine === 'collector' ? ipc.cancelCollection() : ipc.cancelCrawl())}>
+          <button type="button" className="cv-btn cv-btn-stop" onClick={() => void (discoverRun ? ipc.cancelCollection() : ipc.cancelCrawl())}>
             Stop
           </button>
         ) : (
@@ -1636,7 +1654,7 @@ export function CrawlPanel({
       {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)}
         onPreview={plan.collector && !running ? () => { setPlan(null); void start(true); } : undefined}
         previewDisabled={!credentialId && (!username || !password)} />}
-      {table.size > 0 && <LiveCrawlTable table={table} />}
+      {discoverDevices ? <DiscoverDeviceList list={discoverDevices} reveal={discoverRun?.runId === discoverDevices.runId} /> : table.size > 0 && <LiveCrawlTable table={table} />}
       {result && <CrawlFindingsList result={result} />}
 
       <p className="cv-discover-status">
@@ -2182,8 +2200,10 @@ const NO_RULES: IntentRule[] = [];
 
 /** What the crawl says is wrong, worst first. */
 function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'> }) {
-  // The pages and the rules, not the whole document.
-  const pages = useStore((s) => s.doc.pages);
+  // What the devices and links are and say, and the rules: not the pages,
+  // which are new with every click and drop on the canvas.
+  const drawnNodes = useStore(monitoredNodes);
+  const drawnEdges = useStore(monitoredEdges);
   const intentRules = useStore((s) => s.doc.intentRules) ?? NO_RULES;
   const projectId = useStore((s) => s.meta?.id);
   // The project's list of known devices; none kept, nothing is unknown.
@@ -2204,19 +2224,19 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
   const findings = useMemo(() => {
     // Links already drawn between devices, by the names a crawl knows them by.
     const nameOf = new Map(
-      allNodes({ pages })
+      drawnNodes
         .filter((n) => n.type === 'device')
         .map((n) => {
           const d = n.data as DeviceNodeData;
           return [n.id, d.hostname || d.label] as const;
         }),
     );
-    const drawn: DrawnLink[] = allEdges({ pages })
+    const drawn: DrawnLink[] = drawnEdges
       .map((e) => ({ a: nameOf.get(e.source) ?? '', b: nameOf.get(e.target) ?? '' }))
       .filter((l) => l.a && l.b);
     // The user's own rules, judged against the same crawl.
     return [...crawlFindings(result, drawn, known), ...intentFindings(result.devices, intentRules)];
-  }, [pages, intentRules, result, known]);
+  }, [drawnNodes, drawnEdges, intentRules, result, known]);
   const unjudged = useMemo(() => intentUnjudged(result.devices, intentRules), [intentRules, result]);
   return (
     <>

@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, saveCredential, saveProjectArgs, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput, terminalLogin } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -927,7 +927,7 @@ export interface DiagnosePlanStep {
   impact: string;
   rollback: string;
   risk: string;
-  status: 'ready' | 'proposed' | 'suggested' | 'manual';
+  status: 'ready' | 'proposed' | 'suggested' | 'manual' | 'notProposed';
   note: string;
   proposalId: string | null;
   /** The API change (Meraki, FMC) this step was proposed as. */
@@ -1260,7 +1260,7 @@ export interface ChangeRequestEdit {
 /** An assistant's investigation (`src-tauri/src/mcp/investigations.rs`):
  *  the only way it reaches a device, read-only, held to the devices and
  *  the command budget the engineer approved. */
-export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn';
+export type InvestigationState = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'closed' | 'expired' | 'withdrawn' | 'opened';
 
 export interface Investigation {
   id: string;
@@ -1283,6 +1283,8 @@ export interface Investigation {
   live: number | null;
   /** An assistant over the AI bridge has worked in it. */
   bridge?: boolean;
+  /** Ask AI opened it for its own record; nobody was asked to approve it. */
+  unasked?: boolean;
 }
 
 /** A live session: investigations inside its devices start without a
@@ -1329,7 +1331,7 @@ export interface InvestigationSummary {
 }
 
 /** What Rust says happened, on `corelens://investigations-changed`. */
-export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
+export type InvestigationChange = 'proposed' | 'approved' | 'denied' | 'timedOut' | 'withdrawn' | 'expired' | 'closed' | 'opened' | 'used' | 'liveStarted' | 'liveStopped' | 'liveEnded';
 
 export interface InvestigationsChanged {
   what: InvestigationChange;
@@ -1437,6 +1439,28 @@ export interface DiscoveryProposal {
   why: string;
   askedBy: string;
   createdMs: number;
+  /** Asked by the application's own chat: started here at once, with no
+   *  dialog. One an assistant over the bridge asked for waits for a decision. */
+  auto?: boolean;
+  /** The targets the application's own chat chose that the engineer did not
+   *  write in the chat and the project does not hold: why such a run waits
+   *  for a decision. Empty for an assistant over the bridge. */
+  unvouched?: string[];
+}
+
+/** A change to the diagram an assistant's tool asked for: the window makes
+ *  it, as one undo step, and answers with what it did. */
+export interface DiagramRequest {
+  id: string;
+  projectId: string;
+  tool: 'edit_diagram' | 'draw_discovery';
+  askedBy: string;
+  createdMs: number;
+  /** The call's arguments, checked by the backend. */
+  args: Record<string, unknown>;
+  /** The devices the call names that the saved project holds: the name as
+   *  given, and the id of its drawing. */
+  known: Record<string, string>;
 }
 
 /** A Meraki live-tool run the AI asked for, waiting for the engineer's approval. */
@@ -1458,8 +1482,10 @@ export interface AiSettingsDto {
   chatEnabled: boolean;
   /** The AI may read connected devices and write their workbook (off unless ticked). */
   connectedTools?: boolean;
-  /** The AI may propose discovery runs, each approved by the engineer (off unless ticked). */
+  /** An assistant over the bridge may propose discovery runs, each approved by the engineer (off unless ticked). */
   discoveryTools?: boolean;
+  /** An assistant over the bridge may change the diagram (off unless ticked). */
+  diagramTools?: boolean;
   /** Questions go only to Ollama or a local AI server on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
   /** This computer's own local-only switch, which holds in every workspace. */
@@ -1554,10 +1580,23 @@ export interface AiChatRow {
    *  nothing was marked and on a message written before they were kept. */
   grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
+/** What ended or interrupted a turn, kept with the conversation: it sits
+ *  among the rows by its id. */
+export interface AiChatNote {
+  id: number;
+  atMs: number;
+  kind: 'error' | 'notice' | 'stopped';
+  text: string;
+}
 export interface AiChatHistory {
   rows: AiChatRow[];
   session: AiUsage;
   running: boolean;
+  notes: AiChatNote[];
+  /** The reply a running turn is writing, as far as it has come. */
+  streaming: string;
+  /** What a running turn is waiting for, if it is waiting. */
+  waiting: string | null;
 }
 /** A cited sentence of a chat answer whose names and numbers the cited
  *  rows do not hold. */
@@ -1577,6 +1616,13 @@ export type AiChatEvent = { projectId: string } & (
   | { kind: 'suggestions'; device: string | null; items: Suggestion[] }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
+  /** A request is being sent again after a wait, or the turn waits for the
+   *  engineer (`forYou`). With `discard` the answer shown since the last
+   *  tool call is dropped: it is asked for again from its start. */
+  | { kind: 'waiting'; message: string; discard: boolean; forYou: boolean }
+  /** Stop was pressed while a change is carried out: the turn runs on
+   *  until the change has finished. */
+  | { kind: 'stopping'; message: string }
   | { kind: 'stopped' }
 );
 export interface AppLogInfo {
@@ -2631,6 +2677,30 @@ export type PortUse = {
 };
 export type PortPage = { runs: HistoryRunRef[]; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
 
+/**
+ * One device's CDP and LLDP neighbours (`device_neighbours`,
+ * `device_neighbours_live`): as the newest collection run holds them
+ * (`run`), or as the device answered now (`live`). `noRun`: the project
+ * has no collection run; `notInRun`: its newest run did not collect the
+ * device; `failed`: the device was dialled and could not be read.
+ */
+export type DeviceNeighbours = {
+  state: 'run' | 'live' | 'noRun' | 'notInRun' | 'failed';
+  runId: string | null;
+  /** When it was read: the run's end, or now. */
+  readMs: number | null;
+  /** What the device calls itself. */
+  hostname: string | null;
+  os: string | null;
+  neighbors: Neighbor[];
+  /** Its bundles whose members are among the neighbours' ports. */
+  portChannels: { name: string; protocol: string; members: string[] }[];
+  /** Every neighbour command a live reading sent, and how each was answered. */
+  commands: { command: string; status: string }[];
+  /** Why a live reading ended early, as a collection names it. */
+  failure: string | null;
+};
+
 /** A question asked of a collection run (`query_run`): its facts, each cited, and why a table in its scope is empty. */
 export type QueryName = 'locate' | 'ports_in_vlan' | 'trunk_vlan_not_on_far_side' | 'who_routes' | 'devices' | 'neighbors_of' | 'interfaces';
 export type QueryFact = { device: string; says: string; fields: Record<string, string>; cites: Cite[]; likeliest?: boolean };
@@ -2711,12 +2781,14 @@ export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: C
 
 export type CollectionEvent =
   | { kind: 'started'; runId: string; targets: number }
-  | { kind: 'device'; runId: string; deviceId: string; host: string; phase: string }
+  /** `name`: what a neighbour called the device, where one named it. */
+  | { kind: 'device'; runId: string; deviceId: string; host: string; phase: string; name?: string | null }
   | { kind: 'identified'; runId: string; deviceId: string; os: string; probe: string }
   | { kind: 'probe'; runId: string; deviceId: string; id: string; cmd: string; status: string; flags: string[] }
   | { kind: 'planned'; runId: string; deviceId: string; steps: number; skipped: number }
   | { kind: 'step'; runId: string; deviceId: string; stepId: string; cmd: string; status: string; rows: number; durationMs: number; context: string | null }
-  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number }
+  /** `name`: what the device is called, as far as its session showed. */
+  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number; name?: string | null }
   /** `notVisited`: addresses devices named that the run did not go to;
    *  `deviceLimit`: the limit, when it ended the run with addresses left. */
   | { kind: 'finished'; runId: string; devices: number; failed: number; cancelled: boolean; notVisited?: number; deviceLimit?: number | null }
@@ -3775,7 +3847,7 @@ export const ipc = {
       lsWrite(all);
       return null;
     }
-    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null }));
+    return refusedBy(await invoke<unknown>('save_project', saveProjectArgs(pkg, known, workspaceId)));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {
@@ -4264,6 +4336,20 @@ export const ipc = {
   discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
     return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
   },
+  /** The diagram changes the assistant's tools are waiting on. */
+  diagramRequests() {
+    if (!isDesktop) return Promise.resolve([] as DiagramRequest[]);
+    return invoke<DiagramRequest[]>('diagram_requests');
+  },
+  /** What came of one: done, or why not, in words for the assistant. */
+  diagramDone(id: string, ok: boolean, text: string) {
+    return invoke<void>('diagram_done', { id, ok, text });
+  },
+  async onDiagramRequests(handler: (list: DiagramRequest[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://diagram-requests', (e) => handler(e.payload as DiagramRequest[]));
+  },
   merakiLiveProposals() {
     if (!isDesktop) return Promise.resolve([] as MerakiLiveProposal[]);
     return invoke<MerakiLiveProposal[]>('meraki_live_proposals');
@@ -4455,7 +4541,7 @@ export const ipc = {
     return invoke<AiContextCheck>('ai_context_check', { provider, read });
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
-    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false };
+    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: '', waiting: null };
     return invoke<AiChatHistory>('ai_chat_history', { limit });
   },
   aiChatClear(allProjects: boolean) {
@@ -4473,6 +4559,11 @@ export const ipc = {
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');
+  },
+  /** Goes on with the conversation from where its last turn stopped, after
+   *  an error or a Stop. Nothing is added as a question. */
+  aiChatResume() {
+    return invoke<void>('ai_chat_resume');
   },
   /** The documents folders and what is in them. Read by Rust, on this
    *  computer; nothing is sent anywhere. */
@@ -4662,6 +4753,19 @@ export const ipc = {
   collectionDiff(before: string, after: string) {
     return invoke<CollectionDiff>('collection_diff', { before, after });
   },
+  /** A device's CDP and LLDP neighbours as the project's newest collection
+   *  run holds them, by its address or its name. No device is asked. */
+  async deviceNeighbours(projectId: string, address: string, name: string): Promise<DeviceNeighbours> {
+    if (!isDesktop) throw new BackendUnavailable('Reading a device\'s neighbours');
+    return invoke('device_neighbours', { projectId, address, name });
+  },
+  /** One device asked now who CDP and LLDP say is on its ports, over SSH
+   *  with a saved login by id. One login to the one address; no neighbour
+   *  is contacted. */
+  async deviceNeighboursLive(input: { projectId: string; address: string; credentialId: string; port?: number }): Promise<DeviceNeighbours> {
+    if (!isDesktop) throw new BackendUnavailable('Reading a device\'s neighbours');
+    return invoke('device_neighbours_live', { input: neighboursInput(input) });
+  },
   /** Two runs of the open project compared, with the command and time behind each side of every fact. */
   runDiff(before: string, after: string) {
     return invoke<SourcedDiff>('run_diff', { before, after });
@@ -4844,11 +4948,14 @@ export const ipc = {
 
   // ---------------------------------------------------- SSH sessions
 
-  /** Opens a shell on a device and returns the session's id. The password
-   *  never crosses this boundary: the credential is named by its vault id. */
+  /** Opens a shell on a device and returns the session's id. A saved
+   *  login is named by its vault id and its password never crosses this
+   *  boundary. A login typed in the Connect form crosses once, in `login`,
+   *  for this session: it is offered to the device alone and kept nowhere.
+   *  One or the other, never both. */
   sshOpen(
     address: string,
-    credentialId: string,
+    credentialId: string | undefined,
     size: { cols: number; rows: number },
     port?: number,
     keepaliveSeconds?: number,
@@ -4861,10 +4968,17 @@ export const ipc = {
     /** The project device the session is opened from, so that what it
      *  says can be quoted as that device's. */
     deviceId?: string,
+    /** A user name and password typed for this session, in place of a
+     *  saved login. */
+    login?: { username: string; password: string },
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
-      address, credentialId, port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
+      address,
+      // A typed login goes without the id, and a saved one without a
+      // `login` key at all.
+      ...(login ? { login: terminalLogin(login) } : { credentialId }),
+      port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       // Left out, not null, when the session is direct.
       ...(via ? { via } : {}),
       ...(deviceId ? { deviceId } : {}),
@@ -4872,8 +4986,9 @@ export const ipc = {
   },
   /** Opens a telnet session on a device and returns the session's id. With
    *  a saved login (its vault id, never the password) the session logs in
-   *  with it; with none, the device asks on the screen. Typed into, logged
-   *  and closed as an SSH session is. */
+   *  with it; with a login typed in the Connect form, in `login`, with
+   *  that, once, and it is kept nowhere; with neither, the device asks on
+   *  the screen. Typed into, logged and closed as an SSH session is. */
   telnetOpen(
     address: string,
     credentialId: string | undefined,
@@ -4883,11 +4998,14 @@ export const ipc = {
     deviceId?: string,
     /** Left out for telnet's own, 23. */
     port?: number,
+    /** A login typed for this session, in place of a saved one: a user
+     *  name and password, or a password alone for a line password. */
+    login?: { username: string; password: string },
   ) {
     if (!isDesktop) throw new BackendUnavailable('A telnet session');
     return invoke<string>('telnet_open', {
       address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
-      ...(credentialId ? { credentialId } : {}),
+      ...(login ? { login: terminalLogin(login) } : credentialId ? { credentialId } : {}),
       ...(deviceId ? { deviceId } : {}),
       ...(port ? { port } : {}),
     });

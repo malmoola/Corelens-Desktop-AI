@@ -70,6 +70,14 @@ struct DeviceArgs {
 #[serde(deny_unknown_fields)]
 struct TopologyArgs {
     target: Option<String>,
+    part: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagramArgs {
+    diagram_page: Option<String>,
+    part: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +96,60 @@ struct ConfigArgs {
 }
 
 const PAGE: usize = 200;
+
+/// The most characters one part of a long answer holds: under what the
+/// application's own chat hands its model at a time, and well under what a
+/// client over the bridge is given.
+pub(crate) const PART_CHARS: usize = 10_000;
+
+/// `lines` in runs of whole lines, each run at most `max` characters; a
+/// line longer than that is a run of its own.
+pub(crate) fn runs_by_size(lines: &[String], max: usize) -> Vec<&[String]> {
+    let mut out = Vec::new();
+    let (mut from, mut held) = (0usize, 0usize);
+    for (i, line) in lines.iter().enumerate() {
+        let len = line.len() + 1;
+        if held + len > max && i > from {
+            out.push(&lines[from..i]);
+            from = i;
+            held = 0;
+        }
+        held += len;
+    }
+    if from < lines.len() {
+        out.push(&lines[from..]);
+    }
+    out
+}
+
+/// Part `part` (from 1) of an answer: `head`, that part's lines, and which
+/// part it is with how to ask for the next. Every line is in exactly one
+/// part; an answer of one part says nothing about parts.
+pub(crate) fn part_of(head: &str, runs: &[&[String]], part: usize) -> Result<String, String> {
+    let n = runs.len().max(1);
+    let part = part.max(1);
+    if part > n {
+        return Err(format!(
+            "This answer has {n} part(s); part {part} is past the end."
+        ));
+    }
+    let mut out = String::from(head);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    for line in runs.get(part - 1).copied().unwrap_or_default() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if n > 1 {
+        out.push_str(&if part < n {
+            format!("part {part} of {n}: pass part: {} for the next\n", part + 1)
+        } else {
+            format!("part {n} of {n}: the end\n")
+        });
+    }
+    Ok(out)
+}
 
 /// A crawl run as listed: id, when, seed, devices reached, status.
 type CrawlRow = (String, i64, String, i64, String);
@@ -122,7 +184,11 @@ pub fn run(ctx: &Ctx, tool: &str, arguments: &Value) -> Result<String, String> {
         }
         "get_topology" => {
             let a: TopologyArgs = args(tool, arguments)?;
-            get_topology(ctx, a.target.as_deref())
+            get_topology(ctx, a.target.as_deref(), a.part.unwrap_or(1))
+        }
+        "get_diagram" => {
+            let a: DiagramArgs = args(tool, arguments)?;
+            get_diagram(ctx, a.diagram_page.as_deref(), a.part.unwrap_or(1))
         }
         "get_discovery_results" => {
             let a: RunArgs = args(tool, arguments)?;
@@ -149,17 +215,14 @@ pub fn run(ctx: &Ctx, tool: &str, arguments: &Value) -> Result<String, String> {
 }
 
 fn devices(ctx: &Ctx) -> Vec<Device> {
-    let mut all = project::devices(&ctx.project.document);
-    project::with_discovered_names(
-        &mut all,
-        &super::discovered_names(ctx.conn, &ctx.project.meta.id),
-    );
-    all
+    super::devices_named(ctx.conn, &ctx.project.meta.id, &ctx.project.document)
 }
 
 fn status(ctx: &Ctx) -> Result<String, String> {
     let m = &ctx.project.meta;
-    let devs = devices(ctx);
+    // Devices, not drawings: one shown on two pages is one device.
+    let every = devices(ctx);
+    let devs = project::distinct(&every);
     let links = project::links(&ctx.project.document);
     let mut out = format!("Project open in Corelens: {}", m.name);
     for (label, v) in [
@@ -220,7 +283,9 @@ fn list_devices(ctx: &Ctx, filter: Option<&str>, page: usize) -> String {
     let wanted = filter
         .map(|f| f.trim().to_lowercase())
         .filter(|f| !f.is_empty());
-    let all: Vec<Device> = devices(ctx)
+    // One line for each device, however many pages it is drawn on.
+    let every = devices(ctx);
+    let all: Vec<&Device> = project::distinct(&every)
         .into_iter()
         .filter(|d| {
             wanted
@@ -448,10 +513,44 @@ fn get_device(ctx: &Ctx, name: &str) -> Result<String, String> {
     Ok(out)
 }
 
-fn get_topology(ctx: &Ctx, scope: Option<&str>) -> Result<String, String> {
+/// One link as a line: both ends by name, the port at each, what kind of
+/// link it is and its label.
+fn link_line(l: &project::Link, name_of: &dyn Fn(&str) -> String) -> String {
+    let port = |k: &str| {
+        l.data
+            .get(k)
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(|p| format!(" {p}"))
+            .unwrap_or_default()
+    };
+    let kind = if l.data.get("overlay").and_then(Value::as_bool) == Some(true) {
+        " (tunnel)"
+    } else if l.data.get("layer3").and_then(Value::as_bool) == Some(true) {
+        " (layer 3)"
+    } else {
+        ""
+    };
+    let label = l
+        .data
+        .get("label")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" \"{s}\""))
+        .unwrap_or_default();
+    format!(
+        "- {}{} — {}{}{kind}{label}",
+        name_of(&l.source),
+        port("sourcePortLabel"),
+        name_of(&l.target),
+        port("targetPortLabel")
+    )
+}
+
+fn get_topology(ctx: &Ctx, scope: Option<&str>, part: usize) -> Result<String, String> {
     let all = devices(ctx);
     let only = match scope.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(name) => Some(project::resolve(&all, name)?.id.clone()),
+        Some(name) => Some(project::resolve(&all, name)?),
         None => None,
     };
     let name_of = |id: &str| {
@@ -460,67 +559,120 @@ fn get_topology(ctx: &Ctx, scope: Option<&str>) -> Result<String, String> {
             .map(|d| d.label().to_string())
             .unwrap_or_else(|| id.to_string())
     };
-    let links: Vec<_> = project::links(&ctx.project.document)
-        .into_iter()
-        .filter(|l| {
-            only.as_ref()
-                .map(|o| &l.source == o || &l.target == o)
-                .unwrap_or(true)
-        })
-        .collect();
-    let mut out = format!(
-        "{} link(s){}:\n",
-        links.len(),
-        only.as_ref()
-            .map(|o| format!(" of {}", name_of(o)))
-            .unwrap_or_default()
-    );
-    for l in &links {
-        let port = |k: &str| {
-            l.data
-                .get(k)
-                .and_then(Value::as_str)
-                .filter(|p| !p.is_empty())
-                .map(|p| format!(" {p}"))
-                .unwrap_or_default()
-        };
-        let kind = if l.data.get("overlay").and_then(Value::as_bool) == Some(true) {
-            " (tunnel)"
-        } else if l.data.get("layer3").and_then(Value::as_bool) == Some(true) {
-            " (layer 3)"
-        } else {
-            ""
-        };
-        let label = l
-            .data
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!(" \"{s}\""))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "- {}{} — {}{}{kind}{label}\n",
-            name_of(&l.source),
-            port("sourcePortLabel"),
-            name_of(&l.target),
-            port("targetPortLabel")
-        ));
-    }
-    let neighbours = latest_neighbours(
-        ctx,
-        only.as_ref().and_then(|o| all.iter().find(|d| &d.id == o)),
-    )
-    .map_err(|e| e.to_string())?;
-    if !neighbours.is_empty() {
-        out.push_str(&format!(
-            "Neighbours seen by the latest collection run ({}):\n",
-            neighbours.len()
-        ));
-        for n in neighbours {
-            out.push_str(&format!("- {n}\n"));
+    // A link of the device on any page it is drawn on; and one cable drawn
+    // on two pages is one link.
+    let mut lines: Vec<String> = Vec::new();
+    for l in project::links(&ctx.project.document) {
+        if only.is_some_and(|o| !o.is_drawing(&l.source) && !o.is_drawing(&l.target)) {
+            continue;
+        }
+        let line = link_line(&l, &name_of);
+        if !lines.contains(&line) {
+            lines.push(line);
         }
     }
-    Ok(out)
+    let head = format!(
+        "{} link(s){}:",
+        lines.len(),
+        only.map(|o| format!(" of {}", o.label()))
+            .unwrap_or_default()
+    );
+    let neighbours = latest_neighbours(ctx, only).map_err(|e| e.to_string())?;
+    if !neighbours.is_empty() {
+        lines.push(format!(
+            "Neighbours seen by the latest collection run ({}):",
+            neighbours.len()
+        ));
+        lines.extend(neighbours.into_iter().map(|n| format!("- {n}")));
+    }
+    part_of(&head, &runs_by_size(&lines, PART_CHARS), part)
+}
+
+/// `get_diagram`: the pages, or one page's devices and links.
+fn get_diagram(ctx: &Ctx, page: Option<&str>, part: usize) -> Result<String, String> {
+    let doc = &ctx.project.document;
+    let pages = project::pages(doc);
+    let Some(wanted) = page.map(str::trim).filter(|p| !p.is_empty()) else {
+        let mut out = format!(
+            "The diagram in the Corelens window has {} page(s):\n",
+            pages.len()
+        );
+        for p in &pages {
+            out.push_str(&format!(
+                "- {}{}: {} device(s), {} link(s)\n",
+                p.name,
+                if p.active {
+                    " (open in the window)"
+                } else {
+                    ""
+                },
+                p.devices,
+                p.links
+            ));
+        }
+        out.push_str("Pass diagram_page for what is on one.\n");
+        return Ok(out);
+    };
+    let Some(found) = pages
+        .iter()
+        .find(|p| p.name.trim().eq_ignore_ascii_case(wanted))
+    else {
+        return Err(format!(
+            "The diagram has no page called \"{wanted}\". Its pages: {}.",
+            pages
+                .iter()
+                .map(|p| format!("\"{}\"", p.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    };
+    let all = devices(ctx);
+    let here: Vec<&Device> = all.iter().filter(|d| d.page == found.name).collect();
+    let mut lines: Vec<String> = Vec::new();
+    for d in &here {
+        let mut parts = vec![format!("{} [{}]", d.label(), d.id)];
+        let kind = d.field("deviceType");
+        if !kind.is_empty() {
+            parts.push(kind.to_string());
+        }
+        if let Some((_, a)) = d.addresses().into_iter().next() {
+            parts.push(a);
+        }
+        let mac = d.field("mac");
+        if !mac.is_empty() {
+            parts.push(format!("MAC {mac}"));
+        }
+        let elsewhere: Vec<&str> = d.pages().into_iter().filter(|p| *p != found.name).collect();
+        if !elsewhere.is_empty() {
+            parts.push(format!("also drawn on: {}", elsewhere.join(", ")));
+        }
+        lines.push(format!("- {}", parts.join(" · ")));
+    }
+    let name_of = |id: &str| {
+        here.iter()
+            .find(|d| d.id == id)
+            .map(|d| d.label().to_string())
+            .unwrap_or_else(|| id.to_string())
+    };
+    let links = project::links_on(doc, &found.name);
+    if !links.is_empty() {
+        lines.push("Links:".to_string());
+        lines.extend(links.iter().map(|l| link_line(l, &name_of)));
+    }
+    let head = format!(
+        "Page \"{}\"{}: {} device(s), {} link(s).{}",
+        found.name,
+        if found.active {
+            " (open in the window)"
+        } else {
+            ""
+        },
+        here.len(),
+        links.len(),
+        if here.is_empty() { "" } else { "\nDevices:" }
+    );
+    let runs: Vec<&[String]> = lines.chunks(PAGE).collect();
+    part_of(&head, &runs, part)
 }
 
 /// CDP/LLDP neighbours from the newest collection run, as lines.
@@ -1169,6 +1321,170 @@ mod tests {
         )
         .unwrap();
         assert!(rest.contains("interface Vlan10"), "{rest}");
+    }
+
+    fn drawn_twice() -> ProjectPackage {
+        let mut p = package();
+        p.document = project::fixture::document_drawn_twice();
+        p
+    }
+
+    /// One device shown on two pages is one device to the tools: one line
+    /// in the list that names both pages, one in the count, and its name
+    /// answers where it used to be refused as naming two.
+    #[test]
+    fn a_device_drawn_on_two_pages_is_listed_once_and_found_by_name() {
+        let c = conn();
+        let p = drawn_twice();
+        let cx = ctx(&c, &p, None);
+        let all = run(&cx, "list_devices", &json!({})).unwrap();
+        assert!(all.starts_with("4 device(s); page 1 of 1:"), "{all}");
+        assert_eq!(
+            all.lines().filter(|l| l.starts_with("- SW1 ")).count(),
+            1,
+            "{all}"
+        );
+        assert!(all.contains("drawn on: Core, Servers"), "{all}");
+        let status = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(
+            status.contains("4 device(s), 2 link(s), 1 with a saved login"),
+            "{status}"
+        );
+        let one = run(&cx, "get_device", &json!({ "target": "SW1" })).unwrap();
+        assert!(one.starts_with("SW1 [n1] on page Core"), "{one}");
+        // Its links on either page are its links.
+        let links = run(&cx, "get_topology", &json!({ "target": "SW1" })).unwrap();
+        assert!(links.starts_with("2 link(s) of SW1:"), "{links}");
+        assert!(
+            links.contains("- SW1 Gi1/0/1 — RTR1 Gi0/0")
+                && links.contains("- SRV-1 eth0 — SW1 Gi1/0/5"),
+            "{links}"
+        );
+    }
+
+    #[test]
+    fn the_diagram_s_pages_and_what_is_on_one() {
+        let c = conn();
+        let p = drawn_twice();
+        let cx = ctx(&c, &p, None);
+        let pages = run(&cx, "get_diagram", &json!({})).unwrap();
+        assert!(
+            pages.starts_with("The diagram in the Corelens window has 3 page(s):"),
+            "{pages}"
+        );
+        assert!(
+            pages.contains("- Core (open in the window): 2 device(s), 1 link(s)"),
+            "{pages}"
+        );
+        assert!(
+            pages.contains("- Servers: 2 device(s), 1 link(s)"),
+            "{pages}"
+        );
+        let one = run(&cx, "get_diagram", &json!({ "diagram_page": "servers" })).unwrap();
+        assert!(
+            one.starts_with("Page \"Servers\": 2 device(s), 1 link(s).\nDevices:\n"),
+            "{one}"
+        );
+        assert!(
+            one.contains("- SW1 [n7] · switch · 192.0.2.10 · also drawn on: Core"),
+            "{one}"
+        );
+        assert!(
+            one.contains("- SRV-1 [n8] · server · 198.51.100.21 · MAC 02:00:5e:00:53:01"),
+            "{one}"
+        );
+        assert!(one.contains("Links:\n- SRV-1 eth0 — SW1 Gi1/0/5"), "{one}");
+        assert!(
+            !one.contains("part 1 of"),
+            "one part says nothing of parts: {one}"
+        );
+        let none = run(&cx, "get_diagram", &json!({ "diagram_page": "Attic" })).unwrap_err();
+        assert!(
+            none.contains("no page called \"Attic\"")
+                && none.contains("\"Core\", \"Branch\", \"Servers\""),
+            "{none}"
+        );
+        assert!(run(&cx, "get_diagram", &json!({ "page": "Core" }))
+            .unwrap_err()
+            .contains("do not match its schema"));
+    }
+
+    /// A long answer goes in parts of whole lines: every line in exactly
+    /// one part, each part saying which it is and how to ask for the next.
+    #[test]
+    fn a_long_answer_is_in_parts_with_every_line_once() {
+        let lines: Vec<String> = (0..1000)
+            .map(|i| format!("- link {i} of a long list"))
+            .collect();
+        let runs = runs_by_size(&lines, 2_000);
+        let n = runs.len();
+        assert!(n > 5);
+        let mut seen = Vec::new();
+        for part in 1..=n {
+            let out = part_of("1000 link(s):", &runs, part).unwrap();
+            assert!(
+                out.len() <= 2_000 + 120,
+                "part {part} is {} long",
+                out.len()
+            );
+            assert!(out.starts_with("1000 link(s):\n"));
+            let last = out.lines().last().unwrap();
+            if part < n {
+                assert_eq!(
+                    last,
+                    format!("part {part} of {n}: pass part: {} for the next", part + 1)
+                );
+            } else {
+                assert_eq!(last, format!("part {n} of {n}: the end"));
+            }
+            seen.extend(
+                out.lines()
+                    .filter(|l| l.starts_with("- "))
+                    .map(str::to_string),
+            );
+        }
+        assert_eq!(seen, lines, "every line once, in order");
+        assert!(part_of("h", &runs, n + 1)
+            .unwrap_err()
+            .contains("past the end"));
+        // What fits is one part and says nothing of parts.
+        let few = vec!["- one".to_string()];
+        assert_eq!(
+            part_of("1 link(s):", &runs_by_size(&few, 2_000), 1).unwrap(),
+            "1 link(s):\n- one\n"
+        );
+        assert_eq!(
+            part_of("0 link(s):", &runs_by_size(&[], 2_000), 1).unwrap(),
+            "0 link(s):\n"
+        );
+    }
+
+    /// The links of a large project are read to their end through the tool.
+    #[test]
+    fn a_large_topology_is_read_in_parts() {
+        let c = conn();
+        let mut p = package();
+        let edges = p.document["pages"][0]["edges"].as_array_mut().unwrap();
+        for i in 0..600 {
+            edges.push(json!({ "id": format!("x{i}"), "source": "n1", "target": "n2", "data": { "sourcePortLabel": format!("Gi2/0/{i}"), "targetPortLabel": format!("Gi3/0/{i}"), "label": "" } }));
+        }
+        let cx = ctx(&c, &p, None);
+        let first = run(&cx, "get_topology", &json!({})).unwrap();
+        assert!(first.starts_with("601 link(s):"), "{}", &first[..40]);
+        assert!(first.len() <= PART_CHARS + 200);
+        let n: usize = first
+            .lines()
+            .last()
+            .and_then(|l| l.strip_prefix("part 1 of "))
+            .and_then(|l| l.split(':').next())
+            .and_then(|n| n.parse().ok())
+            .expect("the first part says how many there are");
+        let mut links = 0;
+        for part in 1..=n {
+            let out = run(&cx, "get_topology", &json!({ "part": part })).unwrap();
+            links += out.lines().filter(|l| l.starts_with("- SW1 ")).count();
+        }
+        assert_eq!(links, 601);
     }
 
     #[test]

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 
-import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
+import { autosaveFailureSaid, useStore, type ProjectDocument } from '../state/store';
+import { AUTOSAVE_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
+import { healthCounts } from '../state/chromeSelectors';
 import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
@@ -49,6 +51,8 @@ import { artworkSummary, vendorSafeDocument, vendorSafeNodes } from '../lib/thir
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice, useLicence } from './LicenceSettings';
 import { licenceNotice, licenceSentence } from '../lib/licence';
+import { artSettled } from '../lib/artBitmap';
+import { linksSettled } from './edges/linksSettled';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
@@ -59,7 +63,6 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const recovery = useStore((s) => s.recovery);
   const lastSavedAt = useStore((s) => s.lastSavedAt);
   const savedAck = useStore((s) => s.savedAck);
-  const session = useStore((s) => s.session);
   const settings = useStore((s) => s.settings);
   // Which page of how many, for a title block that says so.
   const pageInfoOf = (id: string) => {
@@ -70,16 +73,23 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   // The dock's strip shows every job; this line stands in only while
   // a screen covers the dock and the strip is off-screen with it.
   const dockCovered = useStore((s) => s.registerOpen || s.toolsOpen || s.helpOpen);
-  const doc = useStore((s) => s.doc);
-  const events = useStore((s) => s.events);
   const linkStatus = useStore((s) => s.linkStatus);
   const nodeStatus = useStore((s) => s.nodeStatus);
-  // The live results are read when an export is asked for, not listened to:
-  // listening re-rendered the whole bar every time a probe answered. The
-  // health strip still has to follow them, so the bar is redrawn when they
-  // change, at most four times a second.
-  useRuntimeSlowly(250);
+  // The document, the events and the live results are read when an export
+  // is asked for, not listened to: listening drew the whole bar again for
+  // every click that selected a device, every device let go and every
+  // letter typed, and four times a second while checks ran. The health
+  // strip and the run pill, which do follow them, are components of their
+  // own below.
+  const docNow = () => useStore.getState().doc;
+  const eventsNow = () => useStore.getState().events;
+  const pageCount = useStore((s) => s.doc.pages.length);
   const exportMenu = useRef<HTMLDetailsElement>(null);
+  // What the Export menu says about the page (the artwork it holds, the
+  // sheets it prints on) is worked out while the menu is open, and follows
+  // the document only then.
+  const [exportOpen, setExportOpen] = useState(false);
+  const menuDoc = useStore((s) => (exportOpen ? s.doc : null));
   // The Export menu's sections: one open at a time, the one used last
   // (remembered on this computer) or none; the browser harnesses that drive
   // every export ask for them all open.
@@ -121,10 +131,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
   // And the backup runs it offers the before-and-after.
   const [reportBackupRuns, setReportBackupRuns] = useState<BackupRunSummary[]>([]);
+  // For the project and not for each save of it: the project's details are
+  // a new object after every save. Listed again when a run ends.
+  const projectId = meta?.id;
+  const runsEnded = useStore((s) => s.runsEnded);
   useEffect(() => {
-    if (!reporting || !meta || !isDesktop) return;
+    if (!reporting || !projectId || !isDesktop) return;
     let live = true;
-    void collectedRuns(meta.id).then((runs) => {
+    void collectedRuns(projectId).then((runs) => {
       if (live) setReportRuns(runs);
     });
     void ipc.listBackupRuns().catch(() => [] as BackupRunSummary[]).then((runs) => {
@@ -133,15 +147,25 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     return () => {
       live = false;
     };
-  }, [reporting, meta]);
+  }, [reporting, projectId, runsEnded]);
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which
-  // belongs to a save somebody pressed for.
+  // belongs to a save somebody pressed for. It waits for a pause: writing
+  // the project out in the middle of a drag made the drag stutter.
   useEffect(() => {
     if (!meta || !dirty) return;
-    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }), 2500);
-    return () => clearTimeout(t);
+    // One that could not be written is said by the store, which tries it
+    // again: this timer is armed by a save coming back, and a failed one
+    // leaves nothing to arm it. Any other rejection is still reported.
+    return whenQuiet(
+      () =>
+        void useStore.getState().saveProject({ auto: true }).catch((err: unknown) => {
+          if (!autosaveFailureSaid(err)) throw err;
+        }),
+      AUTOSAVE_TIMES,
+      windowHands(),
+    );
   }, [meta, dirty]);
 
   // The acknowledgement goes stale on a clock rather than on an
@@ -186,22 +210,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   if (!meta) return null;
 
-  const counts = statusCounts();
-  const checkedCount = counts.healthy + counts.warning + counts.down + counts.unknown;
-  const every = Math.min(...(doc.probes.length ? doc.probes.map((p) => p.intervalSeconds) : [5]));
-
   /** Runs an export and reports where it landed, or that it failed. */
   const paper = paperById(settings.paper);
   const sheet = sheetSize(paper, settings.orientation);
   // Named `pg` rather than `page` — this file already uses "page" to mean
   // the paper an export is sized to, a different thing from a Pages
   // ProjectPage, and the two must not be confused inside this one file.
-  const pg = activePage(doc);
+  const pgNow = () => activePage(docNow());
   /** Said in the menu, because "A3 landscape" does not tell anyone whether
    *  their diagram will still be readable on it. */
   const pageNote = (() => {
+    if (!menuDoc) return '';
     if (paper.width === 0) return 'The file is sized to the diagram.';
-    const bounds = pg.nodes.reduce(
+    const bounds = activePage(menuDoc).nodes.reduce(
       (acc, n) => ({
         w: Math.max(acc.w, n.position.x + (n.width ?? 176)),
         h: Math.max(acc.h, n.position.y + (n.height ?? 96)),
@@ -219,26 +240,27 @@ export function TopBar({ onExit }: { onExit: () => void }) {
    *  left out. The active page is what is being looked at; Exports
    *  every page the same way. */
   const printedOf = (page: ProjectPage) => printedPage(page);
-  const shown = printedOf(pg);
   /** The pages a drawing export covers. */
-  const exportPages = () => (pageScope === 'all' ? doc.pages : [pg]);
+  const exportPages = () => (pageScope === 'all' ? docNow().pages : [pgNow()]);
   /** The document an export reads — every page, or the open one alone:
    *  its nodes, links and probes, with the project-wide rest. The tables
    *  and the package follow the same choice as the drawings. */
   // A stored document is brought up to date before it is scoped: one saved
   // before pages existed has no page list to narrow.
-  const scopeOf = (d: ProjectDocument) => (pageScope === 'all' || d.pages.length <= 1 ? d : documentForPages(d, [pg.id]));
-  const scopedDoc = () => scopeOf(doc);
+  const scopeOf = (d: ProjectDocument) => (pageScope === 'all' || d.pages.length <= 1 ? d : documentForPages(d, [pgNow().id]));
+  const scopedDoc = () => scopeOf(docNow());
   /** A file name for one page of several, no two pages' the same. */
   const pageFile = (page: ProjectPage, ext: string) => {
     const pages = exportPages();
-    return pageFileNames(meta.name, pages.map((p) => p.name), ext)[Math.max(0, pages.indexOf(page))]!;
+    // By id: the pages are read afresh, and a write while a long export runs
+    // gives each a new object.
+    return pageFileNames(meta.name, pages.map((p) => p.name), ext)[Math.max(0, pages.findIndex((p) => p.id === page.id))]!;
   };
 
   // What the project holds of other people's artwork. Every page: a
   // package carries them all.
-  const artwork = artworkSummary(allNodes(doc));
-  const exportNodes = vendorSafe ? vendorSafeNodes(shown.nodes) : shown.nodes;
+  const artworkNow = () => artworkSummary(allNodes(docNow()));
+  const artwork = menuDoc ? artworkSummary(allNodes(menuDoc)) : null;
   const exportNodesOf = (page: ProjectPage) => (vendorSafe ? vendorSafeNodes(printedOf(page).nodes) : printedOf(page).nodes);
 
   const runExport = async (
@@ -251,7 +273,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       const content = build();
       if (content === null) return;
       const path = await saveExport(filename, content, mime, settings.exportFolder);
-      const warn = path && carriesArtwork && artwork.devices > 0 && !vendorSafe;
+      const warn = path && carriesArtwork && !vendorSafe && artworkNow().devices > 0;
       useStore.getState().setStatusMessage(path ? t(warn ? 'export.savedWithArtwork' : 'export.saved', { path }) : null);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -310,6 +332,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   // How many sheets the diagram spans at full size on the chosen paper.
   const contentBounds = () => {
+    const pg = pgNow();
+    const shown = printedOf(pg);
     if (pg.canvas.sheet ?? true) {
       const p = effectivePage(pg.canvas.sheetRect, shown.nodes);
       return { x: p.x, y: p.y, width: p.w, height: p.h };
@@ -324,6 +348,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   };
   const sheetTiles = () => tileRects(contentBounds(), sheet, 36);
+  // Said on the menu's own button, so counted while the menu is open.
+  const sheetsShown = menuDoc ? sheetTiles().length : 0;
 
   /** One SVG per sheet, each a full-size slice of the diagram. Needs
    *  an export folder so the files land somewhere without one dialog per
@@ -339,6 +365,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     }
     setBusy('sheets');
     try {
+      // The page as it is when the sheets are asked for, for every one of them.
+      const pg = pgNow();
+      const shown = printedOf(pg);
+      const exportNodes = vendorSafe ? vendorSafeNodes(shown.nodes) : shown.nodes;
       let last: string | null = null;
       for (const t of tiles) {
         const svg = renderDiagramSvg({
@@ -386,7 +416,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     try {
       // Every page asked for goes into one PDF, a page each.
       const pages = exportPages();
-      const bytes = pages.length > 1 ? await ipc.diagramPdfPages(pages.map((p) => svgFor(p))) : await ipc.diagramPdf(svgFor(pg));
+      const bytes = pages.length > 1 ? await ipc.diagramPdfPages(pages.map((p) => svgFor(p))) : await ipc.diagramPdf(svgFor(pgNow()));
       await runExport(`${slug(meta.name)}-diagram.pdf`, () => bytes, 'application/pdf', true);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
@@ -461,6 +491,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         if (sessions.length >= 2) {
           const [after, before] = [await ipc.sessionSummary(sessions[0]!.id), await ipc.sessionSummary(sessions[1]!.id)];
           const probeName = (id: string) => {
+            const doc = docNow();
             const p = doc.probes.find((x) => x.id === id);
             const owner = p ? (allNodes(doc).find((n) => n.id === p.objectId)?.data as DeviceNodeData | undefined)?.label : undefined;
             return p ? `${owner ?? 'Link'} — ${p.name}` : id;
@@ -501,7 +532,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       }
       if (pair && isDesktop && sections.includes('backupChecks')) {
         const checks = parseChecks((await ipc.getSettings()).backupChecks).filter(isComplete);
-        const roles = rolesByNameAndAddress(doc.pages.flatMap((p) => p.nodes.map((n) => n.data as Parameters<typeof rolesByNameAndAddress>[0][number])));
+        const roles = rolesByNameAndAddress(docNow().pages.flatMap((p) => p.nodes.map((n) => n.data as Parameters<typeof rolesByNameAndAddress>[0][number])));
         const results = checks.length ? await ipc.runBackupChecks(pair.after, checks, roles, true) : [];
         backupChecks = backupChecksView(pair.after, checks, results);
       }
@@ -509,14 +540,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // window of the session in progress, which is empty once checks stop.
       let history: { events: EventRow[]; sessions: ReturnType<typeof monitoredSpans>; now: number } | undefined;
       if (isDesktop && (sections.includes('results') || sections.includes('summary'))) {
-        const [all, kept] = await Promise.all([ipc.listEvents(meta.id, 200_000).catch(() => events), ipc.listSessions(meta.id).catch(() => [])]);
+        const [all, kept] = await Promise.all([ipc.listEvents(meta.id, 200_000).catch(() => eventsNow()), ipc.listSessions(meta.id).catch(() => [])]);
         const live = useStore.getState().session;
         history = { events: all, sessions: monitoredSpans(kept, all, live.state === 'running' ? live.id : null, made), now: made };
       }
       const svgs = reportPages(
         reportInput({
-          meta, doc: doc, template, sections, generatedAt: new Date(made),
-          runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: events, history,
+          meta, doc: docNow(), template, sections, generatedAt: new Date(made),
+          runtime: useStore.getState().runtime, samples: useStore.getState().recentSamples, events: eventsNow(), history,
           nodeStatus: (id) => nodeStatus(id),
           typeLabel: (t) => DEVICE_LABEL[t as keyof typeof DEVICE_LABEL] ?? t,
           diagrams,
@@ -608,13 +639,13 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   };
 
   const exportCsv = () => {
-    void runExport(`${slug(meta.name)}-events.csv`, () => eventsToCsv(events), 'text/csv');
+    void runExport(`${slug(meta.name)}-events.csv`, () => eventsToCsv(eventsNow()), 'text/csv');
   };
 
   /** What every check did, organised for a customer: the whole recorded
    *  history, not only what the dock has loaded. */
   const exportAvailability = async () => {
-    const history = isDesktop ? await ipc.listEvents(meta.id, 200_000).catch(() => events) : events;
+    const history = isDesktop ? await ipc.listEvents(meta.id, 200_000).catch(() => eventsNow()) : eventsNow();
     // When checks were running. A check's last state says nothing of the
     // night after they were stopped, and is not counted through it.
     const kept = isDesktop ? await ipc.listSessions(meta.id).catch(() => []) : [];
@@ -735,6 +766,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // A page drawn as a paper size prints on that paper; at 1:1 the
     // canvas is given the sheet's size on paper and the viewport is set by
     // the canvas (PRINT_ACTUAL_ZOOM) while `printing` is on.
+    const pg = pgNow();
     const drawn = pg.canvas.pageSize;
     const sheetName = drawn ? `${PAGE_SIZES.find((x) => x.id === drawn.id)?.name ?? 'A4'} ${drawn.orientation}` : paper.width === 0 ? '' : `${paper.name} ${settings.orientation}`;
     const actual = settings.printScale === 'actual';
@@ -753,6 +785,13 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // Two frames: one for React to render the new ground, one for the
     // browser to paint it. Printing before the paint captures the old one.
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    // On paper a device's drawing is its vector, not the picture of it the
+    // screen is drawn with: the drawings are waited for.
+    await artSettled();
+    // A large page keeps off the screen what is out of sight, and has just
+    // drawn all of it for paper: the links that were not there find their
+    // hops and push their port chips apart a moment after they are drawn.
+    await linksSettled();
     try {
       // In WebView2 this returns when the print dialog has closed. On a Mac
       // the page has no print of its own and this is the application's,
@@ -773,17 +812,18 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   };
 
   const exportReport = () => {
+    const session = useStore.getState().session;
     const md = buildMarkdownReport({
       meta,
-      events: events,
-      counts,
+      events: eventsNow(),
+      counts: healthCounts(useStore.getState()),
       // Every page: a validation report is a record, not a drawing.
       nodeCount: allNodes(scopedDoc()).filter((n) => n.type === 'device').length,
       linkCount: allEdges(scopedDoc()).length,
       sessionStart: session.startedAt,
       // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
       sessionEnd: session.state === 'stopped' ? Date.now() : null,
-      cables: cableSchedule(doc),
+      cables: cableSchedule(docNow()),
       // The pages asked for, drawn into the report.
       diagrams: exportPages().map((page) => ({ name: page.name, svg: svgFor(page) })),
     });
@@ -942,46 +982,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           is on the canvas (CanvasToolbar); the machine preferences are in
           Settings. */}
       <div className="cv-topbar-centre">
-<div className="cv-counts" role="group" aria-label={t('topbar.health')}>
-          {STRIP.map((st) => (
-            <button key={st} type="button" data-region={`count-${st}`}
-              className={`cv-count is-${st}${counts[st] > 0 ? ' is-hot' : ''}`}
-              title={t('topbar.countFilter', { status: STATUS_LABEL[st] })}
-              onClick={() => {
-                const s = useStore.getState();
-                s.setPanelOpen(true);
-                // Down to the Down list; Warning to problems; the rest just
-                // open the full list the count stands for.
-                s.requestDockFilter(st === 'down' ? 'down' : st === 'warning' ? 'problems' : 'all');
-              }}>
-              <span className="cv-count-dot" aria-hidden="true" />
-              <span className="cv-sr">{STATUS_LABEL[st]} </span>
-              {counts[st]}
-            </button>
-          ))}
-        </div>
-        {session.state === 'running' || session.state === 'stopping' || session.state === 'starting' ? (
-          <span className={`cv-run-pill is-${session.state}`} data-region="run-pill">
-            <span className="cv-run-state">
-              <span className="cv-run-dot" aria-hidden="true" />
-              {session.state === 'running'
-                ? t('topbar.checking', { count: checkedCount, seconds: every })
-                : session.state === 'starting' ? t('topbar.starting') : t('topbar.stopping')}
-            </span>
-            <button type="button" className="cv-run-stop" onClick={() => void useStore.getState().stopValidation()} disabled={session.state !== 'running'}>
-              {t('topbar.stop')}
-            </button>
-          </span>
-        ) : (
-          <button
-            type="button"
-            className="cv-btn cv-btn-primary cv-btn-start"
-            onClick={() => void useStore.getState().startValidation()}
-            title={session.state === 'error' ? t('topbar.sessionError') : t('topbar.startChecksHint')}
-          >
-            {t('topbar.startChecks')}
-          </button>
-        )}
+<HealthStrip />
+        <RunControl />
       </div>
 
       <div className="cv-topbar-actions">
@@ -1005,7 +1007,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         <button type="button" className="cv-btn" data-region="import" onClick={() => useStore.getState().setImportOpen('choose')}>
           {t('import.open')}
         </button>
-        <details className="cv-dropdown" ref={exportMenu}>
+        <details className="cv-dropdown" ref={exportMenu} onToggle={(e) => setExportOpen(e.currentTarget.open)}>
           <summary className="cv-btn">Export</summary>
           <div
             className="cv-dropdown-menu"
@@ -1015,7 +1017,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           >
             {/* The operator is responsible for imported artwork
                 leaving the organisation, so the menu says it is there. */}
-            {artwork.devices > 0 && (
+            {artwork && artwork.devices > 0 && (
               <div className="cv-dropdown-field cv-export-artwork" onClick={(e) => e.stopPropagation()}>
                 <p className="cv-help" role="note">
                   <ChromeIcon name="alert" size={12} /> {t('plural.deviceUses', { count: artwork.devices })} imported stencils —
@@ -1044,12 +1046,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
               />
               Print-friendly — greys on white, less ink
             </label>
-            {doc.pages.length > 1 && (
+            {pageCount > 1 && (
               <label className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
                 Pages
                 <select className="cv-input" aria-label="Pages to export" value={pageScope} onChange={(e) => setPageScope(e.target.value as 'page' | 'all')}>
                   <option value="page">This page</option>
-                  <option value="all">All {doc.pages.length} pages</option>
+                  <option value="all">All {pageCount} pages</option>
                 </select>
               </label>
             )}
@@ -1078,7 +1080,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                   {t('export.html')}
                 </button>
                 <button type="button" onClick={() => void exportSheets()} disabled={busy === 'sheets'}>
-                  {sheetTiles().length > 1 ? t('export.sheetsCount', { count: sheetTiles().length }) : t('export.sheets')}
+                  {sheetsShown > 1 ? t('export.sheetsCount', { count: sheetsShown }) : t('export.sheets')}
                 </button>
                 <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
                   <label>
@@ -1184,10 +1186,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                 {/* Devices, interfaces, addresses, cables and VLANs the
                     way NetBox and Nautobot read them, which is also what the NetBox import
                     reads back in. */}
-                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.json`, () => netboxJson(doc, meta), 'application/json')}>
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.json`, () => netboxJson(docNow(), meta), 'application/json')}>
                   For NetBox (JSON)
                 </button>
-                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.yaml`, () => netboxYaml(doc, meta), 'application/yaml')}>
+                <button type="button" onClick={() => void runExport(`${slug(meta.name)}-netbox.yaml`, () => netboxYaml(docNow(), meta), 'application/yaml')}>
                   For NetBox (YAML)
                 </button>
                 </>
@@ -1263,7 +1265,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
       {about && <AboutDialog onClose={() => setAbout(false)} />}
       {reporting && (
-        <ReportDialog pages={exportPages().length} runs={reportRuns} backupRuns={reportBackupRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary, pair) => void makeReport(t, sections, runId, summary, pair)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
+        <ReportDialog pages={pageScope === 'all' ? pageCount : 1} runs={reportRuns} backupRuns={reportBackupRuns} busy={busy === 'report'} onMake={(t, sections, runId, summary, pair) => void makeReport(t, sections, runId, summary, pair)} onSummarise={(runId) => ipc.asbuiltSummary(runId)} onClose={() => setReporting(false)} />
       )}
     </header>
     </div>
@@ -1276,23 +1278,73 @@ async function collectedRuns(projectId: string): Promise<CollectionRunSummary[]>
   return documentableRuns(Array.isArray(runs) ? runs : []);
 }
 
-function statusCounts(): Record<HealthStatus, number> {
-  const s = useStore.getState();
-  const counts: Record<HealthStatus, number> = {
-    unknown: 0,
-    healthy: 0,
-    warning: 0,
-    down: 0,
-    disabled: 0,
-    maintenance: 0,
-  };
-  // Every page: these counts are monitoring, not a drawing.
-  for (const n of allNodes(s.doc)) {
-    if (n.type !== 'device') continue;
-    counts[s.nodeStatus(n.id)] += 1;
+/**
+ * The four numbers looked at all day, dim when zero. A component of its own,
+ * drawn again when one of the numbers changes and for nothing else: the bar
+ * round it is 1,300 lines and used to be drawn again with it.
+ */
+const HealthStrip = memo(function HealthStrip() {
+  const counts = useStore(healthCounts);
+  return (
+    <div className="cv-counts" role="group" aria-label={t('topbar.health')}>
+      {STRIP.map((st) => (
+        <button key={st} type="button" data-region={`count-${st}`}
+          className={`cv-count is-${st}${counts[st] > 0 ? ' is-hot' : ''}`}
+          title={t('topbar.countFilter', { status: STATUS_LABEL[st] })}
+          onClick={() => {
+            const s = useStore.getState();
+            s.setPanelOpen(true);
+            // Down to the Down list; Warning to problems; the rest just
+            // open the full list the count stands for.
+            s.requestDockFilter(st === 'down' ? 'down' : st === 'warning' ? 'problems' : 'all');
+          }}>
+          <span className="cv-count-dot" aria-hidden="true" />
+          <span className="cv-sr">{STATUS_LABEL[st]} </span>
+          {counts[st]}
+        </button>
+      ))}
+    </div>
+  );
+});
+
+/** Start checks, which becomes the running pill while they run. */
+const RunControl = memo(function RunControl() {
+  const state = useStore((s) => s.session.state);
+  const running = state === 'running' || state === 'stopping' || state === 'starting';
+  // How many are checked and how often, read only while the pill says so.
+  const checkedCount = useStore((s) => {
+    if (s.session.state !== 'running') return 0;
+    const counts = healthCounts(s);
+    return counts.healthy + counts.warning + counts.down + counts.unknown;
+  });
+  const probes = useStore((s) => s.doc.probes);
+  if (!running) {
+    return (
+      <button
+        type="button"
+        className="cv-btn cv-btn-primary cv-btn-start"
+        onClick={() => void useStore.getState().startValidation()}
+        title={state === 'error' ? t('topbar.sessionError') : t('topbar.startChecksHint')}
+      >
+        {t('topbar.startChecks')}
+      </button>
+    );
   }
-  return counts;
-}
+  const every = Math.min(...(probes.length ? probes.map((p) => p.intervalSeconds) : [5]));
+  return (
+    <span className={`cv-run-pill is-${state}`} data-region="run-pill">
+      <span className="cv-run-state">
+        <span className="cv-run-dot" aria-hidden="true" />
+        {state === 'running'
+          ? t('topbar.checking', { count: checkedCount, seconds: every })
+          : state === 'starting' ? t('topbar.starting') : t('topbar.stopping')}
+      </span>
+      <button type="button" className="cv-run-stop" onClick={() => void useStore.getState().stopValidation()} disabled={state !== 'running'}>
+        {t('topbar.stop')}
+      </button>
+    </span>
+  );
+});
 
 /** Now, in the format chosen under Settings, always in sight; a click
  *  copies it, which is what a change record wants. */

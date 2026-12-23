@@ -133,7 +133,12 @@ deleted rows are overwritten in the database; exports of the vault or of a
 project saved earlier still hold those logins, under the vault's passphrase.
 Every use of a saved login is logged on this computer: which login, what for,
 on which device, when and how often, and never the secret. A workspace's
-logins have a log of their own, erased with the workspace.
+logins have a log of their own, erased with the workspace. A user name and
+password typed into the terminal's Connect form are not a saved login: they
+are used to open that one session and are kept nowhere, not in the vault, the
+project, this log or any other, and the password is taken out of the form as
+it is sent. Because it is not in the vault, such a password is not among the
+values the redaction finds by value.
 
 **Local only** keeps every question on this computer. It holds for a project
 when this computer's switch or the switch of the project's workspace is on.
@@ -165,8 +170,12 @@ configuration to show you the commands and what they would change, and no
 configuration command is sent until you approve that exact proposal in the
 Corelens window. A change that you approve is checked afterwards against what
 was read before and after, and a rollback, and a keep, are proposals of their
-own that you approve. An assistant works only inside an investigation you
-approved, on the devices it names and within its command budget. While the
+own that you approve. An assistant connected through the AI bridge works
+only inside an investigation you approved, on the devices it names and
+within its command budget. The chat inside Corelens runs read-only commands
+and diagnoses without asking; Corelens decides what is read-only and
+refuses everything else before anything is sent, and the chat never sends a
+command that changes a device outside an approved proposal. While the
 licence is read-only none of this can start.
 
 Every change, every decision on it and every call an assistant made is a

@@ -188,7 +188,7 @@ pub fn interfaces_status(raw: &str) -> Vec<Value> {
     };
     let mut out = Vec::new();
     for c in table(raw, &["Interface", "Oper", "Admin"]) {
-        if c.len() <= ai || c[ii].is_empty() {
+        if c.len() <= ai.max(oi).max(ii) || c[ii].is_empty() {
             continue;
         }
         let mut row = json!({"name": c[ii], "oper": c[oi], "admin": c[ai]});

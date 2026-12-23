@@ -7,6 +7,7 @@
  * status line says about it, and what a lock held by somebody else means
  * are decided here, in words the screen shows as they are.
  */
+import { t } from '../i18n';
 import type { KeptStatus, KeptWritten, LockView } from './ipc';
 
 /** How a time is written into a notice. */
@@ -72,8 +73,8 @@ export function refusedBy(answer: unknown): number | null {
 }
 
 /** The name a copy set aside is kept under. */
-export function asideName(name: string, which: 'local' | 'shared' | 'window', when: Clock, at: number): string {
-  const what = which === 'shared' ? 'shared copy' : which === 'window' ? "this window's copy" : "this computer's copy";
+export function asideName(name: string, which: 'local' | 'shared' | 'window' | 'unsaved', when: Clock, at: number): string {
+  const what = which === 'shared' ? 'shared copy' : which === 'window' ? "this window's copy" : which === 'unsaved' ? t('shared.aside.unsaved') : "this computer's copy";
   return `${name} (${what}, ${when(at)})`;
 }
 
