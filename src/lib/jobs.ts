@@ -17,6 +17,16 @@ export function applyJob(jobs: readonly JobSnapshot[], snapshot: JobSnapshot): J
   return [...rest, snapshot].sort((a, b) => a.id - b.id);
 }
 
+/** The jobs that keep a run of what they did: a crawl, a collection, a
+ *  backup, a sweep. */
+const KEEPS_A_RUN: ReadonlySet<JobKind> = new Set(['crawl', 'collect', 'backup', 'sweep']);
+
+/** Whether this is the end of a job that leaves a run behind, finished or
+ *  stopped: the moment a list of the project's runs is out of date. */
+export function leavesRun(snapshot: Pick<JobSnapshot, 'kind' | 'state'>): boolean {
+  return (snapshot.state === 'complete' || snapshot.state === 'cancelled') && KEEPS_A_RUN.has(snapshot.kind);
+}
+
 /** What the job is called, for a header. */
 export function jobName(kind: JobKind): string {
   switch (kind) {

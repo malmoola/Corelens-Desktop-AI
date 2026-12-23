@@ -55,6 +55,7 @@ mod meraki_scope;
 mod migrate;
 mod policy;
 mod query;
+mod samples;
 #[cfg(feature = "sandbox-check")]
 mod sandbox_check;
 mod session_shadow;

@@ -89,6 +89,29 @@ pub struct Progress {
 #[cfg(feature = "updater")]
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a download may go without anything arriving before it is
+/// called off. Not a limit on the whole download: an installer is large
+/// and a slow line is a working one, so only silence is timed.
+#[cfg(feature = "updater")]
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+
+/// The waits no request of the updater's may exceed: `connect` to reach
+/// the host, and `stall` with nothing arriving once it is reached, counted
+/// again from each piece that does arrive.
+///
+/// The check has a limit on the whole request as well. The download cannot
+/// have one, and without these a connection that goes silent part way (the
+/// network changed, a firewall dropped the flow without a word) is waited
+/// on for ever: no error, and a progress bar that never moves again.
+#[cfg(feature = "updater")]
+fn never_left_waiting(
+    client: reqwest::ClientBuilder,
+    connect: Duration,
+    stall: Duration,
+) -> reqwest::ClientBuilder {
+    client.connect_timeout(connect).read_timeout(stall)
+}
+
 /// The host a check asks, as the messages name it. The address itself is
 /// `plugins.updater.endpoints` in tauri.conf.json, and a test holds the two
 /// together.
@@ -139,9 +162,13 @@ pub async fn check_for_update(
 ) -> CmdResult<UpdateCheck> {
     crate::policy::permit_update_check()?;
     let current = env!("CARGO_PKG_VERSION").to_string();
+    // The release a check finds is downloaded with the client configured
+    // here: the plugin hands this on to the download, which the limit on
+    // the whole request is not.
     let updater = app
         .updater_builder()
         .timeout(NETWORK_TIMEOUT)
+        .configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))
         .build()
         .map_err(explain)?;
     let found = updater.check().await.map_err(explain)?;
@@ -217,6 +244,11 @@ pub async fn install_update(_app: AppHandle, _pending: State<'_, Pending>) -> Cm
 pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
+        // Called off by this side: the host was not reached in time, or
+        // the download went quiet part way.
+        E::Reqwest(err) if err.is_timeout() => {
+            "The update's download was called off: the connection went quiet and nothing more arrived. Check the connection and try again. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com.".into()
+        }
         E::Reqwest(err) => format!(
             "The update could not be downloaded: {}. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com. If this network does not let both through, ask the publisher for the installer.",
             err.without_url()
@@ -297,6 +329,138 @@ mod tests {
             !said.contains("Could not reach"),
             "the address was reached; it is the installer that was not given: {said}"
         );
+    }
+
+    /// A server on this machine that answers one request with a body of
+    /// `pieces` pieces sent `gap` apart. `then_silent` makes it promise one
+    /// piece more than it sends: the line is then left open with nothing
+    /// arriving, as a flow dropped part way leaves it, until the returned
+    /// sender is dropped.
+    fn a_host_sending(
+        pieces: usize,
+        gap: Duration,
+        then_silent: bool,
+    ) -> (String, std::sync::mpsc::Sender<()>) {
+        use std::io::{Read, Write};
+        const PIECE: [u8; 1024] = [b'x'; 1024];
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (open, until_done) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let Ok((mut line, _)) = listener.accept() else {
+                return;
+            };
+            let mut asked = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                match line.read(&mut buf) {
+                    Ok(n) if n > 0 => asked.extend_from_slice(&buf[..n]),
+                    _ => return,
+                }
+            }
+            let promised = PIECE.len() * (pieces + usize::from(then_silent));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {promised}\r\n\r\n"
+            );
+            if line.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            for _ in 0..pieces {
+                if line.write_all(&PIECE).and_then(|_| line.flush()).is_err() {
+                    return;
+                }
+                std::thread::sleep(gap);
+            }
+            // Nothing more is said, and the line is not closed.
+            let _ = until_done.recv();
+        });
+        (format!("http://{address}/installer"), open)
+    }
+
+    /// Downloads as the plugin does: one request, then the body piece by
+    /// piece. Gives the number of bytes that arrived.
+    async fn download(client: &reqwest::Client, address: &str) -> Result<usize, reqwest::Error> {
+        let mut response = client.get(address).send().await?;
+        let mut arrived = 0;
+        while let Some(piece) = response.chunk().await? {
+            arrived += piece.len();
+        }
+        Ok(arrived)
+    }
+
+    fn client(stall: Duration) -> reqwest::Client {
+        never_left_waiting(
+            reqwest::Client::builder().no_proxy(),
+            Duration::from_secs(30),
+            stall,
+        )
+        .build()
+        .unwrap()
+    }
+
+    /// A download whose connection goes silent part way ends, with an
+    /// error the person is told in words; it is not waited on for ever.
+    #[tokio::test]
+    async fn a_download_that_goes_silent_is_called_off_and_says_so() {
+        let (address, _open) = a_host_sending(3, Duration::ZERO, true);
+        let client = client(Duration::from_millis(300));
+        // Far longer than the silence allowed, on however busy a machine:
+        // reached only when nothing calls the download off at all.
+        let ended = tokio::time::timeout(Duration::from_secs(30), download(&client, &address))
+            .await
+            .expect("a download with nothing arriving was still being waited on");
+        let err = ended.expect_err("the body never arrived in full");
+        assert!(err.is_timeout(), "{err:?}");
+        let said = explain_install(E::Reqwest(err));
+        assert!(
+            said.starts_with("The update's download was called off: the connection went quiet"),
+            "{said}"
+        );
+        assert!(said.contains("try again"), "{said}");
+        assert!(!said.contains("Could not reach"), "{said}");
+    }
+
+    /// Only silence is timed. A download that takes longer than the
+    /// silence allowed, with pieces arriving all the while, is a slow line
+    /// and is let finish.
+    #[tokio::test]
+    async fn a_slow_download_that_keeps_arriving_is_let_finish() {
+        let stall = Duration::from_secs(2);
+        let (pieces, gap) = (15, Duration::from_millis(150));
+        assert!(
+            gap * pieces > stall,
+            "longer in all than the silence allowed"
+        );
+        let (address, _open) = a_host_sending(pieces as usize, gap, false);
+        let began = std::time::Instant::now();
+        let arrived = download(&client(stall), &address)
+            .await
+            .expect("a slow download is not called off");
+        assert_eq!(arrived, pieces as usize * 1024);
+        assert!(began.elapsed() > stall, "{:?}", began.elapsed());
+    }
+
+    /// The check's client carries the waits to the download, and the
+    /// release it found is given no limit on the whole download, which
+    /// would cut a slow one off.
+    #[test]
+    fn the_download_is_given_the_waits_and_no_limit_on_the_whole() {
+        let source = include_str!("updater.rs");
+        let body = |head: &str| {
+            let rest = &source[source.find(head).expect(head)..];
+            &rest[..rest.find("\n}\n").expect("the end of the command")]
+        };
+        let check = body("pub async fn check_for_update(\n    app: AppHandle");
+        assert!(
+            check.contains(
+                ".configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))"
+            ),
+            "{check}"
+        );
+        let install = body("pub async fn install_update(app: AppHandle");
+        assert!(!install.contains("timeout"), "{install}");
+        // Long enough for a line that only hesitates.
+        assert!(DOWNLOAD_STALL >= Duration::from_secs(30));
     }
 
     #[test]

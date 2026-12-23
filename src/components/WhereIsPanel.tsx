@@ -109,7 +109,9 @@ const COLLECTED = 'collected:';
 const ASK_AFTER_MS = 250;
 
 export function WhereIsPanel() {
-  const meta = useStore((s) => s.meta);
+  // The project by its id: its details are a new object after every save.
+  const projectId = useStore((s) => s.meta?.id);
+  const runsEnded = useStore((s) => s.runsEnded);
   const [runs, setRuns] = useState<{ id: string; takenAt: number; seed: string; devices: number }[]>([]);
   const [collected, setCollected] = useState<CollectionRunSummary | null>(null);
   const [source, setSource] = useState('');
@@ -132,24 +134,34 @@ export function WhereIsPanel() {
     useStore.getState().requestWhereIs(null);
   }, [requested]);
 
+  // The runs there are to search: listed for the project, and again when
+  // a run ends.
   useEffect(() => {
-    if (!meta) return;
+    if (!projectId) return;
+    let live = true;
     void Promise.all([
-      ipc.listCrawlRuns(meta.id),
+      ipc.listCrawlRuns(projectId),
       // A project without collection runs, or a build that cannot list
       // them, searches its crawls as before.
-      ipc.listCollectionRuns(meta.id).catch(() => [] as CollectionRunSummary[]),
+      ipc.listCollectionRuns(projectId).catch(() => [] as CollectionRunSummary[]),
     ])
       .then(([crawls, collections]) => {
+        if (!live) return;
         const run = askableRun(Array.isArray(collections) ? collections : []);
         setRuns(crawls);
         setCollected(run);
         setSource((was) => was || (run ? `${COLLECTED}${run.id}` : (crawls[0]?.id ?? '')));
       })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
-  }, [meta]);
+      .catch((e: unknown) => { if (live) setProblem(e instanceof Error ? e.message : String(e)); });
+    return () => {
+      live = false;
+    };
+  }, [projectId, runsEnded]);
 
   const onRun = collected !== null && source === `${COLLECTED}${collected.id}`;
+  // The run that is asked, by its id: listing the runs again gives the
+  // same run as another object, which is no reason to ask again.
+  const collectedId = collected?.id;
 
   useEffect(() => {
     if (!source || source.startsWith(COLLECTED)) return;
@@ -162,7 +174,7 @@ export function WhereIsPanel() {
   useEffect(() => {
     const q = query.trim();
     const n = ++asked.current;
-    if (!onRun || !meta || !collected || q === '') {
+    if (!onRun || !projectId || !collectedId || q === '') {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setAnswer(null);
       setRefused(null);
@@ -172,7 +184,7 @@ export function WhereIsPanel() {
     setAsking(true);
     const timer = window.setTimeout(() => {
       void ipc
-        .queryRun(meta.id, 'locate', { what: q }, collected.id)
+        .queryRun(projectId, 'locate', { what: q }, collectedId)
         .then((a) => {
           if (n !== asked.current) return;
           setAnswer(a);
@@ -188,7 +200,7 @@ export function WhereIsPanel() {
         });
     }, ASK_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [query, onRun, meta, collected]);
+  }, [query, onRun, projectId, collectedId]);
 
   // Its own memo: a fresh [] each render would re-run every search below.
   const devices = useMemo(() => result?.devices ?? [], [result]);
@@ -211,7 +223,7 @@ export function WhereIsPanel() {
 
   return (
     <div className="cv-whereis">
-      {collected && meta && (
+      {collected && projectId && (
         <div className="cv-seg cv-whereis-views" role="group" aria-label={t('whereis.views')} data-region="whereis-views">
           {VIEWS.map((v) => (
             <button key={v.id} type="button" data-view={v.id} className={shown === v.id ? 'is-on' : ''} aria-pressed={shown === v.id} onClick={() => setView(v.id)}>
@@ -220,9 +232,9 @@ export function WhereIsPanel() {
           ))}
         </div>
       )}
-      {shown === 'history' && meta && <EndpointHistoryView projectId={meta.id} />}
-      {shown === 'ports' && meta && <UnusedPortsView projectId={meta.id} />}
-      {shown === 'known' && meta && <KnownDevicesView projectId={meta.id} />}
+      {shown === 'history' && projectId && <EndpointHistoryView projectId={projectId} />}
+      {shown === 'ports' && projectId && <UnusedPortsView projectId={projectId} />}
+      {shown === 'known' && projectId && <KnownDevicesView projectId={projectId} />}
       {shown === 'find' && (
         <>
           <div className="cv-discover-form">
@@ -260,7 +272,7 @@ export function WhereIsPanel() {
           {onRun && collected ? (
             <>
               <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} saved={saved} onSaved={setSaved} />
-              {askedMac && meta && <MacHistory projectId={meta.id} mac={askedMac} />}
+              {askedMac && projectId && <MacHistory projectId={projectId} mac={askedMac} />}
             </>
           ) : (
             <>

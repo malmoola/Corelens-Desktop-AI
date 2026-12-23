@@ -1,5 +1,6 @@
 import { followPointer } from '../lib/pointerDrag';
 import { nodeForDrop } from '../lib/paletteDrop';
+import { diagramCover, focusMoves, spaceIs, type SpaceIs } from '../lib/handKey';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   MiniMap,
@@ -1301,6 +1302,16 @@ export function Canvas() {
   // below because it has to watch both the press and the release, and must
   // not fire while someone is typing a device name.
   useEffect(() => {
+    // How the focus last moved: Space presses a control the keyboard was
+    // moved to, and is the hand over one that only kept the focus after a
+    // click.
+    const moves = focusMoves();
+    /** What Space is where the keyboard is now. */
+    const spaceNow = (e: KeyboardEvent): SpaceIs => {
+      const now = useStore.getState();
+      const el = e.target as HTMLElement | null;
+      return spaceIs({ cover: diagramCover(el, now, document), presenting: now.presenting, target: el, focusedBy: moves.by() });
+    };
     const typing = (t: EventTarget | null) => {
       const el = t as HTMLElement | null;
       return Boolean(
@@ -1325,6 +1336,11 @@ export function Canvas() {
         if (!panFrom.current) setPanning(false);
       }
       if (!hand(e) || e.repeat || typing(e.target)) return;
+      // Space is the hand only where there is a diagram to grab and the
+      // keyboard is not on something Space presses. Left alone otherwise:
+      // taken here, no button, tab or menu item in an open project could
+      // be pressed with it, and it did not turn the page while presenting.
+      if (e.code === 'Space' && spaceNow(e) !== 'hand') return;
       // Space scrolls the page otherwise, which on a canvas means nothing
       // visible happens and the diagram jumps.
       e.preventDefault();
@@ -1338,6 +1354,18 @@ export function Canvas() {
         rfStore.getState().resetSelectedElements();
         grabAt(held.x, held.y);
       }
+    };
+    // React Flow listens on the window for Space too, as a hand of its own,
+    // and marks the key taken unless it is on a button or a link: a menu
+    // opened by its summary, and any other control that is neither, could
+    // still not be pressed. The document hears a key before the window
+    // does, so a Space that is a press, or nothing of the diagram's, stops
+    // here, and reaches the browser as any key does on a page without a
+    // diagram.
+    const keepFromTheHand = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || typing(e.target)) return;
+      const is = spaceNow(e);
+      if (is === 'press' || is === 'unused') e.stopPropagation();
     };
     const up = (e: KeyboardEvent) => {
       if (e.key === 'Alt') altDown.current = false;
@@ -1368,6 +1396,12 @@ export function Canvas() {
     const release = () => {
       pointerHeld.current = null;
     };
+    // Ahead of anything that might stop them on the way: what is wanted is
+    // every key, every press and every move of the focus.
+    window.addEventListener('keydown', moves.key, true);
+    window.addEventListener('pointerdown', moves.pointer, true);
+    window.addEventListener('focusin', moves.focused, true);
+    document.addEventListener('keydown', keepFromTheHand);
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
     window.addEventListener('blur', blur);
@@ -1375,6 +1409,10 @@ export function Canvas() {
     window.addEventListener('pointerup', release);
     window.addEventListener('pointercancel', release);
     return () => {
+      window.removeEventListener('keydown', moves.key, true);
+      window.removeEventListener('pointerdown', moves.pointer, true);
+      window.removeEventListener('focusin', moves.focused, true);
+      document.removeEventListener('keydown', keepFromTheHand);
       window.removeEventListener('pointercancel', release);
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
@@ -1460,10 +1498,16 @@ export function Canvas() {
   // own only while the diagram is what is in use.
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      // Taken already — the arrows moving between a table's rows, say,
-      // which must not also nudge the device that row selected.
-      if (e.defaultPrevented) return;
       const el = e.target as HTMLElement | null;
+      // Taken already: the arrows moving between a table's rows, say,
+      // which must not also nudge the device that row selected. One key
+      // is heard all the same: React Flow marks Space taken for its own
+      // hand before this is reached, and while presenting Space is the
+      // next page.
+      const nextPage =
+        e.code === 'Space' &&
+        spaceIs({ cover: diagramCover(el, useStore.getState(), document), presenting, target: el, focusedBy: 'pointer' }) === 'page';
+      if (e.defaultPrevented && !nextPage) return;
       if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return;
       const mod = e.ctrlKey || e.metaKey;
       // This listener is the window's, and the canvas stays mounted, with
@@ -1473,10 +1517,7 @@ export function Canvas() {
       // screen, and with a menu or a dialog open over the diagram, only
       // what is the project's is heard: save, undo and redo.
       const now = useStore.getState();
-      const elsewhere = now.registerOpen || now.toolsOpen || now.helpOpen;
-      const over =
-        Boolean(el?.closest?.('.cv-menu, [role="menu"], [role="listbox"], [role="dialog"]:not(.cv-drawer)')) ||
-        document.querySelector('.cv-modal-backdrop, .cv-modal, [aria-modal="true"]') !== null;
+      const { elsewhere, over } = diagramCover(el, now, document);
       if (elsewhere || over) {
         const key = e.key.toLowerCase();
         if (mod && key === 's') {

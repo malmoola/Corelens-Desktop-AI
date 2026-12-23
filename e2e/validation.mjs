@@ -305,6 +305,31 @@ await settle(page);
 const csvOut = await page.evaluate(() => (window.__exports ?? []).at(-1) ?? "");
 check("and save as CSV", csvOut === "What,Change,First,Second\r\nSW-A,Firmware changed,15.2(6)E,15.2(7)E", JSON.stringify(csvOut));
 
+// A save is not a new project. The autosave follows every edit by a few
+// seconds, and what is chosen and compared here used to be cleared, and the
+// runs read from the backend again, each time it did.
+{
+  const asked = (cmd) => st((cmd) => window.__calls.filter((c) => c.cmd === cmd).length, cmd);
+  const chosen = () => cmp.locator("select").evaluateAll((els) => els.map((e) => e.value));
+  const listedBefore = await asked("list_crawl_runs");
+  await st(() => window.__cvStore.getState().saveProject());
+  await settle(page);
+  await st(() => { window.__cvStore.getState().addPage("Drawn later"); return window.__cvStore.getState().saveProject({ auto: true }); });
+  await settle(page);
+  check("the project was saved meanwhile", (await asked("save_project")) >= 2);
+  check("a save leaves the two runs chosen", JSON.stringify(await chosen()) === JSON.stringify(["c1", "c2"]), JSON.stringify(await chosen()));
+  check("and the comparison on screen", (await cmp.locator("tbody tr").count()) === 1);
+  check("and does not list the runs again", (await asked("list_crawl_runs")) === listedBefore, `${listedBefore} -> ${await asked("list_crawl_runs")}`);
+  // A crawl that ends while the tab is in front is one more run to choose.
+  await st(() => window.__cvEmit("corelens://job", { id: 91, kind: "crawl", state: "complete", phase: "Done", done: 1, total: 1, startedMs: 1 }));
+  await settle(page);
+  check("a crawl that ends is listed", (await asked("list_crawl_runs")) === listedBefore + 1, `${listedBefore} -> ${await asked("list_crawl_runs")}`);
+  check("with what was chosen and compared still there", JSON.stringify(await chosen()) === JSON.stringify(["c1", "c2"]) && (await cmp.locator("tbody tr").count()) === 1, JSON.stringify(await chosen()));
+  await cmp.locator("button", { hasText: /^Validation sessions$/ }).click();
+  await settle(page);
+  check("another kind of run starts with nothing chosen", JSON.stringify(await chosen()) === JSON.stringify(["", ""]), JSON.stringify(await chosen()));
+}
+
 // ------------------------------------------------ macOS local network
 // macOS refuses every send to a private address until the program is
 // allowed onto the local network, while the internet still answers. Each

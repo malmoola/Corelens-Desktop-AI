@@ -100,6 +100,9 @@ export function BackupPanel({
 } = {}) {
   const doc = useStore((s) => s.doc);
   const meta = useStore((s) => s.meta);
+  // The one detail of the project the lists below are made from. The
+  // details as a whole are a new object after every save.
+  const site = meta?.site ?? '';
   const settings = useStore((s) => s.settings);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -189,7 +192,7 @@ export function BackupPanel({
     const fromDiagram = diagramTargets(
       allNodes(doc).filter((n) => n.type === 'device').map((n) => n.data as DrawnDevice),
       sets,
-      meta?.site ?? '',
+      site,
     );
 
     const seen = new Set(fromDiagram.map((t) => t.address));
@@ -206,10 +209,10 @@ export function BackupPanel({
           commands: [] as string[],
           own: 0,
           setNames: [] as string[],
-          site: meta?.site ?? '',
+          site,
         })),
     ];
-  }, [doc, meta, handed, sets]);
+  }, [doc, site, handed, sets]);
 
   // The ticked devices that are in the list: what a press will back up,
   // which is what the button counts.
@@ -233,9 +236,9 @@ export function BackupPanel({
         commands: [] as string[],
         own: 0,
         setNames: [] as string[],
-        site: meta?.site ?? '',
+        site,
       })),
-    [failed, targets, meta],
+    [failed, targets, site],
   );
   // Devices read side by side finish in any order; shown by name.
   const savedShown = useMemo(() => byName(saved), [saved]);

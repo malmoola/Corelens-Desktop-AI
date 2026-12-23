@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
+import { autosaveFailureSaid, useRuntimeSlowly, useStore, type ProjectDocument } from '../state/store';
 import { useFoldView } from '../state/foldView';
 import { migrateDocument } from '../lib/migrate';
 import { ipc } from '../lib/ipc';
@@ -121,10 +121,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
   // And the backup runs it offers the before-and-after.
   const [reportBackupRuns, setReportBackupRuns] = useState<BackupRunSummary[]>([]);
+  // For the project and not for each save of it: the project's details are
+  // a new object after every save. Listed again when a run ends.
+  const projectId = meta?.id;
+  const runsEnded = useStore((s) => s.runsEnded);
   useEffect(() => {
-    if (!reporting || !meta || !isDesktop) return;
+    if (!reporting || !projectId || !isDesktop) return;
     let live = true;
-    void collectedRuns(meta.id).then((runs) => {
+    void collectedRuns(projectId).then((runs) => {
       if (live) setReportRuns(runs);
     });
     void ipc.listBackupRuns().catch(() => [] as BackupRunSummary[]).then((runs) => {
@@ -133,14 +137,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     return () => {
       live = false;
     };
-  }, [reporting, meta]);
+  }, [reporting, projectId, runsEnded]);
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which
   // belongs to a save somebody pressed for.
   useEffect(() => {
     if (!meta || !dirty) return;
-    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }), 2500);
+    // One that could not be written is said by the store, which tries it
+    // again: this timer is armed by a save coming back, and a failed one
+    // leaves nothing to arm it. Any other rejection is still reported.
+    const t = setTimeout(() => void useStore.getState().saveProject({ auto: true }).catch((err: unknown) => {
+      if (!autosaveFailureSaid(err)) throw err;
+    }), 2500);
     return () => clearTimeout(t);
   }, [meta, dirty]);
 

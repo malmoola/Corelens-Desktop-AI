@@ -16,7 +16,8 @@ import { applyChange as applyInvestigationChangeTo } from '../lib/investigations
 import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
-import { applyJob } from '../lib/jobs';
+import { describeRejection, reportBoundaryError } from '../lib/unhandled';
+import { applyJob, leavesRun } from '../lib/jobs';
 import { libraryReport } from '../lib/iconLibraryReport';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
@@ -551,6 +552,11 @@ export interface HistoryEntry {
   racks?: Rack[];
   stacks?: Stack[];
   deviceTemplates?: DeviceTemplate[];
+  /** The intent rules, the assertions and the lifecycle table: each is
+   *  replaced whole as one step, so each is in the step. */
+  intentRules?: IntentRule[];
+  assertions?: AssertionSet;
+  lifecycle?: LifecycleRow[];
 }
 
 interface Store {
@@ -918,6 +924,10 @@ interface Store {
    *  them on `corelens://job`. Window state: a job belongs to the process,
    *  not to the document, and the list is rebuilt from `job_list` on load. */
   jobs: JobSnapshot[];
+  /** How many crawls, collections, backups and sweeps have ended since the
+   *  window opened. A panel that lists the project's runs lists them again
+   *  when this moves, so a run that ends while it is in front is shown. */
+  runsEnded: number;
   setJobs: (jobs: JobSnapshot[]) => void;
   applyJobEvent: (snapshot: JobSnapshot) => void;
   openSshTab: (tab: SshTab) => void;
@@ -1629,6 +1639,26 @@ function namedFromMarks(doc: ProjectDocument, s: { selectedNodeId: string | null
   return { selectedNodeId: null, selectedEdgeId: null };
 }
 
+/**
+ * The named object after a step back or forward. The pages come back with
+ * the marks they had, so where the step moved the marks, changed the page
+ * or took the named object away, the name follows the marks as above.
+ * Where it did none of these the name stays: an object named from a list
+ * and never marked is still the one being edited after its edit is undone.
+ */
+function namedAfterStep(before: ProjectDocument, after: ProjectDocument, s: { selectedNodeId: string | null; selectedEdgeId: string | null }): ReturnType<typeof namedFromMarks> {
+  const marks = (doc: ProjectDocument): string => {
+    const page = activePage(doc);
+    return [...page.nodes.filter((n) => n.selected).map((n) => `n ${n.id}`), ...page.edges.filter((e) => e.selected).map((e) => `e ${e.id}`)].join('\n');
+  };
+  const page = activePage(after);
+  const gone =
+    (s.selectedNodeId !== null && !page.nodes.some((n) => n.id === s.selectedNodeId)) ||
+    (s.selectedEdgeId !== null && !page.edges.some((e) => e.id === s.selectedEdgeId));
+  if (!gone && before.activePageId === after.activePageId && marks(before) === marks(after)) return {};
+  return namedFromMarks(after, s);
+}
+
 /** A section given the place and size a layout's refit worked out for it. */
 function withFrame(n: TopoNode, frames: ReadonlyMap<string, { x: number; y: number; width: number; height: number }>): TopoNode {
   const f = frames.get(n.id);
@@ -1680,6 +1710,61 @@ let storedAt: { id: string; at: number } | null = null;
  *  is: one at a time. Two sent together could arrive in either order, and
  *  the second would then find a copy it had not read: its own window's. */
 let writing: Promise<void> | null = null;
+/** The write of the open project's shared copy that is under way, if one
+ *  is: one at a time, and apart from `writing`, so a save to this machine
+ *  never waits on a share. Two sent together both named the copy from
+ *  before either, and the second was told it had replaced a colleague's. */
+let keeping: Promise<void> | null = null;
+/** The second try of an autosave that could not be written. */
+let autosaveRetry: ReturnType<typeof setTimeout> | null = null;
+const AUTOSAVE_RETRY_MS = 10_000;
+
+/** The reason of the failed autosave the status line gives, while one is
+ *  owed a second try; and how many in a row have failed. */
+let autosaveSaid: { reason: unknown } | null = null;
+let autosaveFailures = 0;
+
+function stopAutosaveRetry(): void {
+  if (autosaveRetry) clearTimeout(autosaveRetry);
+  autosaveRetry = null;
+  autosaveSaid = null;
+  autosaveFailures = 0;
+}
+
+/**
+ * Whether a save's rejection is the failed autosave the store has already
+ * put in the status line and will try again. Whoever started an autosave
+ * and has nothing else to do about its failure asks this, so that it is
+ * said once; any other rejection is still theirs to report.
+ */
+export function autosaveFailureSaid(reason: unknown): boolean {
+  return autosaveSaid !== null && Object.is(autosaveSaid.reason, reason);
+}
+
+/**
+ * Tries an autosave again after a pause. The autosave is armed by a save
+ * coming back or by the first unsaved edit; one that failed leaves neither,
+ * so without this nothing was saved again until somebody pressed for it.
+ * A try that fails arms the next one through the same path.
+ */
+function retryAutosave(get: () => Store, id: string, reason: unknown): void {
+  if (autosaveRetry) clearTimeout(autosaveRetry);
+  autosaveSaid = { reason };
+  // The app's log is told of the first in a row, not of every try.
+  autosaveFailures += 1;
+  if (autosaveFailures === 1) reportBoundaryError('autosave', reason);
+  autosaveRetry = setTimeout(() => {
+    autosaveRetry = null;
+    const now = get();
+    if (now.meta?.id !== id || !now.dirty || now.viewOnly) {
+      stopAutosaveRetry();
+      return;
+    }
+    void now.saveProject({ auto: true }).catch((err: unknown) => {
+      if (!autosaveFailureSaid(err)) throw err;
+    });
+  }, AUTOSAVE_RETRY_MS);
+}
 /** Whoever is waiting on the answer to `copyQuestion`. */
 let answerCopy: ((use: 'local' | 'shared') => void) | null = null;
 
@@ -1722,7 +1807,7 @@ const andThen = (first: string | null, then: string | null): string | null => (f
  * cached list, which can be stale or, failed to load, empty (and so
  * Unassigned).
  */
-async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window', workspaceId?: string): Promise<string> {
+async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window' | 'unsaved', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
   const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
@@ -1869,6 +1954,9 @@ function snapshot(doc: ProjectDocument): HistoryEntry {
     racks: doc.racks,
     stacks: doc.stacks,
     deviceTemplates: doc.deviceTemplates,
+    intentRules: doc.intentRules,
+    assertions: doc.assertions,
+    lifecycle: doc.lifecycle,
   };
   if (import.meta.env.DEV) deepFreeze(entry);
   return entry;
@@ -2162,6 +2250,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   sshSessions: [],
   sshActive: null,
   jobs: [],
+  runsEnded: 0,
   drawer: null,
   drawerPinned: false,
   doc: emptyDocument(),
@@ -2374,6 +2463,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // This computer's copy chosen over a different one in the folder: the
     // folder is written once the project is open.
     let writeFolder = false;
+    // The project's workspace, as the backend gave it with the shared copy.
+    let sharedWs: string | undefined;
     // View only, this machine's copy is shown as it is: taking the
     // folder's would write it here.
     if (get().settings.projectFolder && !get().viewOnly) {
@@ -2385,8 +2476,6 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // What reading the shared copy made stricter here, said whichever
       // copy opens.
       let stricter: string | null = null;
-      // The project's workspace, as the backend gave it with the copy.
-      let sharedWs: string | undefined;
       if (choice.use !== 'local') {
         try {
           ({ pkg: shared, stricter, workspaceId: sharedWs } = await readSharedCopy(get, id));
@@ -2464,8 +2553,28 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // Anything left behind by a session that ended badly. Only offered when
     // it is newer than the last real save; an older slot is stale.
     const slot = readRecovery(pkg.meta.id);
-    set({ recovery: slot && slot.savedAt > pkg.meta.updatedAt ? { savedAt: slot.savedAt } : null });
-    if (slot && slot.savedAt <= pkg.meta.updatedAt) clearRecovery(pkg.meta.id);
+    if (pkg !== local) {
+      // The shared copy opened in place of this machine's. The slot is
+      // judged against this machine's own last save, the copy its work was
+      // done on: a colleague's later save does not make it stale. Restoring
+      // it here would put that work over the colleague's, so it is kept as
+      // a project of its own, and said.
+      let offered: { savedAt: number } | null = null;
+      if (slot && slot.savedAt > local.meta.updatedAt) {
+        try {
+          const aside = await keepAside(get, { meta: { ...local.meta, updatedAt: slot.savedAt }, documentVersion: 1, document: slot.document }, 'unsaved', sharedWs);
+          set({ statusMessage: andThen(get().statusMessage, t('shared.unsavedKeptAside', { name: aside })) });
+        } catch {
+          // Not kept: it is the only copy, so it stays where it is, on offer.
+          offered = { savedAt: slot.savedAt };
+        }
+      }
+      set({ recovery: offered });
+      if (slot && !offered) clearRecovery(pkg.meta.id);
+    } else {
+      set({ recovery: slot && slot.savedAt > pkg.meta.updatedAt ? { savedAt: slot.savedAt } : null });
+      if (slot && slot.savedAt <= pkg.meta.updatedAt) clearRecovery(pkg.meta.id);
+    }
 
     if (recoveryTimer) clearInterval(recoveryTimer);
     // Not under automation: the Playwright harness suffers occasional
@@ -2575,6 +2684,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (get().meta && get().settings.projectFolder) await ipc.releaseProjectLock(get().meta!.id).catch(() => undefined);
     keptSeenAt = null;
     storedAt = null;
+    stopAutosaveRetry();
     // Nothing that follows may read another project's settings or backups —
     // and what this one chose is dropped rather than left in the form for the
     // next project to inherit, which is the whole.
@@ -2647,6 +2757,17 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       const known = opts?.over ?? (storedAt?.id === meta.id ? storedAt.at : meta.updatedAt);
       theirs = refusedBy(await ipc.saveProject({ meta: updated, documentVersion: 1, document: doc }, known));
       if (theirs === null) storedAt = { id: meta.id, at: updated.updatedAt };
+      // Written, or refused and answered on the banner: no second try is owed.
+      stopAutosaveRetry();
+    } catch (err) {
+      // An autosave nobody pressed for says why it was not made, and is
+      // tried again. View only, a refusal is not something a second try
+      // gets past.
+      if (opts?.auto && !viewOnly && get().meta?.id === meta.id) {
+        set({ statusMessage: t('save.autoFailed', { reason: describeRejection(err) }) });
+        retryAutosave(get, meta.id, err);
+      }
+      throw err;
     } finally {
       writing = null;
       done();
@@ -2677,7 +2798,19 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // And the shared copy, for a project kept in the company folder —
     // the same files the folder export writes, never the vault. A save that
     // replaced somebody's newer copy says so.
-    if (stillOpen() && get().settings.projectFolder) {
+    const toFolder = () => stillOpen() && Boolean(get().settings.projectFolder);
+    if (toFolder()) {
+      // One write of the shared copy at a time, each in its turn: the
+      // stamp it names is then the one the write before it left there.
+      while (keeping) await keeping;
+    }
+    // Asked again: the project may have been closed, or let go from the
+    // folder, while this save waited its turn.
+    if (toFolder()) {
+      let kept: () => void = () => undefined;
+      keeping = new Promise<void>((resolve) => {
+        kept = resolve;
+      });
       const { json, yaml } = projectFolderFiles({ meta: updated, documentVersion: 1, document: doc } as unknown as Record<string, unknown>);
       try {
         const written = await ipc.keepProject(meta.id, json, yaml, keptSeenAt);
@@ -2688,6 +2821,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         }
       } catch (err) {
         if (stillOpen()) set({ statusMessage: `Saved on this machine, but not to the shared folder: ${err instanceof Error ? err.message : String(err)}` });
+      } finally {
+        keeping = null;
+        kept();
       }
     }
     // What the project card says about it, as of now, on this machine.
@@ -2740,7 +2876,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const meta = get().meta;
     if (!meta) throw new Error('No project is open.');
     const dir = await ipc.linkProjectFolder(meta.id, folderName(meta.name, meta.id));
-    set((s) => ({ settings: { ...s.settings, projectFolder: dir } }));
+    // The folder is not the page's yet. A save can come at any moment from
+    // here on, an autosave or Ctrl+S under the question below, and one that
+    // found the folder set wrote over whatever copy it holds before that
+    // copy had been read or asked about.
     keptSeenAt = null;
     // The folder may already hold this project: kept before and let go,
     // or kept from another computer. A copy there that is not this one is
@@ -2780,7 +2919,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       }
     }
     // Written now, whether or not anything has changed, so the folder
-    // holds the project from this moment.
+    // holds the project from this moment: what it held has been read, and
+    // answered for where it was another copy.
+    if (get().meta?.id === meta.id) set((s) => ({ settings: { ...s.settings, projectFolder: dir } }));
     const said = get().statusMessage;
     await get().saveProject();
     if (said && get().meta?.id === meta.id) set({ statusMessage: said });
@@ -3071,7 +3212,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   applyJobEvent(snapshot) {
-    set((s) => ({ jobs: applyJob(s.jobs, snapshot) }));
+    set((s) => ({ jobs: applyJob(s.jobs, snapshot), ...(leavesRun(snapshot) ? { runsEnded: s.runsEnded + 1 } : {}) }));
   },
 
   openSshTab(tab) {
@@ -5640,11 +5781,15 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { past, doc } = get();
     const prev = past[past.length - 1];
     if (!prev) return;
+    const back = { ...doc, ...prev };
     set({
-      doc: { ...doc, ...prev },
+      doc: back,
       past: past.slice(0, -1),
       future: [snapshot(doc), ...get().future].slice(0, HISTORY_LIMIT),
       dirty: true,
+      // The pages come back with the marks they had; the object the
+      // inspector is on follows them, or is nobody when it is gone.
+      ...namedAfterStep(doc, back, get()),
     });
   },
 
@@ -5652,11 +5797,13 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const { future, doc } = get();
     const next = future[0];
     if (!next) return;
+    const forward = { ...doc, ...next };
     set({
-      doc: { ...doc, ...next },
+      doc: forward,
       future: future.slice(1),
       past: [...get().past, snapshot(doc)].slice(-HISTORY_LIMIT),
       dirty: true,
+      ...namedAfterStep(doc, forward, get()),
     });
   },
 

@@ -10,6 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { packHistory, unpackHistory } from '../lib/historyStore';
 import { useStore } from './store';
 
 const dev = (id: string, label: string) =>
@@ -122,5 +123,110 @@ describe('a step taken twice with nothing between', () => {
     expect(steps(), 'an empty step was left to be undone into nothing').toBe(1);
     useStore.getState().undo();
     expect(data('a').label).toBe('SW-A');
+  });
+});
+
+describe('the tables a project keeps beside its pages', () => {
+  const row = (model: string) => ({ model, endOfSale: '', endOfSupport: '', note: '' });
+  const rule = (id: string) => ({ id, name: id }) as never;
+  const assertions = (...ids: string[]) => ({ version: 1, assertions: ids.map((id) => ({ id, kind: 'no_half_duplex' })) }) as never;
+  afterEach(() => useStore.setState((st) => ({ doc: { ...st.doc, lifecycle: undefined, intentRules: undefined, assertions: undefined } })));
+
+  it('come back with Undo: a lifecycle table read over another', () => {
+    page([dev('a', 'SW-A')]);
+    useStore.getState().setLifecycle([row('OLD-1')]);
+    useStore.getState().setLifecycle([row('NEW-1')]);
+    useStore.getState().undo();
+    expect(useStore.getState().doc.lifecycle, 'the table replaced by mistake did not come back').toEqual([row('OLD-1')]);
+    useStore.getState().undo();
+    expect(useStore.getState().doc.lifecycle, 'a first table could not be taken away').toBeUndefined();
+    useStore.getState().redo();
+    useStore.getState().redo();
+    expect(useStore.getState().doc.lifecycle).toEqual([row('NEW-1')]);
+  });
+
+  it('take a step of their own: undoing new rules leaves the edit before them', () => {
+    page([dev('a', 'SW-A')]);
+    useStore.getState().editNodeData('a', { label: 'CORE-A' });
+    useStore.getState().setIntentRules([rule('r1')]);
+    expect(steps()).toBe(2);
+    useStore.getState().undo();
+    expect(useStore.getState().doc.intentRules, 'the press changed nothing and used a step').toBeUndefined();
+    expect(data('a').label).toBe('CORE-A');
+    expect(steps()).toBe(1);
+  });
+
+  it('come back with Undo: an assertion removed', () => {
+    page([dev('a', 'SW-A')]);
+    useStore.getState().setAssertions(assertions('a1', 'a2'));
+    useStore.getState().setAssertions(assertions('a2'));
+    useStore.getState().undo();
+    expect(useStore.getState().doc.assertions).toEqual(assertions('a1', 'a2'));
+  });
+});
+
+describe('history kept across a reopen', () => {
+  afterEach(() => useStore.setState((st) => ({ doc: { ...st.doc, racks: undefined } })));
+
+  it('undoes a rack given another name whole: the rack and the devices in it', () => {
+    page([{ ...(dev('a', 'SW-A') as object), data: { label: 'SW-A', deviceType: 'switch', tags: [], addresses: [], rackUnits: 1 } }]);
+    useStore.setState((st) => ({ doc: { ...st.doc, racks: undefined } }));
+    expect(useStore.getState().addRack('R1', 42)).toBeNull();
+    const rackId = useStore.getState().doc.racks![0]!.id;
+    expect(useStore.getState().placeInRack('a', rackId, 1)).toBeNull();
+    expect(useStore.getState().updateRack(rackId, { name: 'Row-A-1' })).toBeNull();
+    // What a save keeps and the next open reads back.
+    const { past, future } = useStore.getState();
+    const kept = unpackHistory(JSON.parse(JSON.stringify(packHistory(1, past, future))));
+    useStore.setState({ past: kept.past, future: kept.future });
+    useStore.getState().undo();
+    const doc = useStore.getState().doc;
+    expect((doc.pages[0]!.nodes[0]!.data as { rack?: string }).rack).toBe('R1');
+    expect(doc.racks?.map((r) => r.name), 'the devices went back to a rack name the rack no longer has').toEqual(['R1']);
+  });
+});
+
+describe('the object the inspector is on', () => {
+  const marked = () => useStore.getState().doc.pages[0]!.nodes.filter((n) => n.selected).map((n) => n.id);
+  afterEach(() => useStore.setState({ selectedNodeId: null, selectedEdgeId: null }));
+
+  it('is the one Undo leaves highlighted, and Redo after it', () => {
+    page([dev('a', 'SW-A'), dev('b', 'SW-B')]);
+    const st = () => useStore.getState();
+    st().selectOnly('a', null);
+    st().commit();
+    st().updateNodeData('a', { label: 'A2' });
+    st().selectOnly('b', null);
+    st().commit();
+    st().updateNodeData('b', { label: 'B2' });
+    st().undo();
+    st().undo();
+    expect(marked()).toEqual(['a']);
+    expect(st().selectedNodeId, 'the inspector stayed on a device that is not the one highlighted').toBe('a');
+    st().redo();
+    expect(marked()).toEqual(['b']);
+    expect(st().selectedNodeId).toBe('b');
+  });
+
+  it('stays where it is when the step moved no mark: a device named from a list, then edited', () => {
+    page([dev('a', 'SW-A'), dev('b', 'SW-B')]);
+    const st = () => useStore.getState();
+    // Found by name, or shown from a report: named for the inspector, not marked.
+    st().select('b', null);
+    st().editNodeData('b', { serial: 'FAKE0000002' });
+    st().undo();
+    expect(data('b').serial).toBe('');
+    expect(marked()).toEqual([]);
+    expect(st().selectedNodeId, 'undoing what was typed closed the inspector it was typed in').toBe('b');
+  });
+
+  it('is nobody once Undo has taken the named device away', () => {
+    page([dev('a', 'SW-A')]);
+    const st = () => useStore.getState();
+    st().commit();
+    useStore.setState((s) => ({ doc: { ...s.doc, pages: s.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [...p.nodes, { ...(dev('b', 'SW-B') as object), selected: true } as never] } : p)) }, selectedNodeId: 'b' }));
+    st().undo();
+    expect(st().doc.pages[0]!.nodes.map((n) => n.id)).toEqual(['a']);
+    expect(st().selectedNodeId).toBeNull();
   });
 });

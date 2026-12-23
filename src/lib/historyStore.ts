@@ -31,10 +31,25 @@ interface PackedEntry {
   customShapes: number | null;
   /** Null for every entry written before the register existed. */
   ipam?: number | null;
+  /** The rest of what a step holds, each null where the project has none. */
+  racks: number | null;
+  stacks: number | null;
+  deviceTemplates: number | null;
+  intentRules: number | null;
+  assertions: number | null;
+  lifecycle: number | null;
 }
 
+/** The parts of a step that are one object each, written once and referred
+ *  to by index like everything else. */
+const WHOLE = ['racks', 'stacks', 'deviceTemplates', 'intentRules', 'assertions', 'lifecycle'] as const;
+
 export interface PackedHistory {
-  version: 1;
+  /** 2 since a kept step holds all of a step. A history written as 1 held
+   *  the pages, checks, shapes and register only; undone over a document it
+   *  put those back and left the racks, stacks and tables as they are now,
+   *  so it is not read. */
+  version: 2;
   /** The `updatedAt` of the save this history belongs to. */
   stamp: number;
   /** Every distinct device, link, page, probe list and shape list, once. */
@@ -56,6 +71,7 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
     pool[slot] = make();
     return slot;
   };
+  const whole = (obj: object | undefined): number | null => (obj ? put(obj, () => obj) : null);
   const packEntry = (e: HistoryEntry): PackedEntry => ({
     activePageId: e.activePageId,
     pages: e.pages.map((page) =>
@@ -71,8 +87,14 @@ export function packHistory(stamp: number, past: HistoryEntry[], future: History
     probes: put(e.probes, () => e.probes),
     customShapes: e.customShapes ? put(e.customShapes, () => e.customShapes) : null,
     ipam: e.ipam ? put(e.ipam, () => e.ipam) : null,
+    racks: whole(e.racks),
+    stacks: whole(e.stacks),
+    deviceTemplates: whole(e.deviceTemplates),
+    intentRules: whole(e.intentRules),
+    assertions: whole(e.assertions),
+    lifecycle: whole(e.lifecycle),
   });
-  return { version: 1, stamp, pool, past: past.map(packEntry), future: future.map(packEntry) };
+  return { version: 2, stamp, pool, past: past.map(packEntry), future: future.map(packEntry) };
 }
 
 export function unpackHistory(packed: PackedHistory): { past: HistoryEntry[]; future: HistoryEntry[] } {
@@ -90,13 +112,22 @@ export function unpackHistory(packed: PackedHistory): { past: HistoryEntry[]; fu
     }
     return page;
   };
-  const unpackEntry = (e: PackedEntry): HistoryEntry => ({
-    activePageId: e.activePageId,
-    pages: e.pages.map(pageAt),
-    probes: packed.pool[e.probes] as HistoryEntry['probes'],
-    customShapes: e.customShapes === null ? undefined : (packed.pool[e.customShapes] as HistoryEntry['customShapes']),
-    ipam: e.ipam == null ? undefined : (packed.pool[e.ipam] as HistoryEntry['ipam']),
-  });
+  const unpackEntry = (e: PackedEntry): HistoryEntry => {
+    const entry: HistoryEntry = {
+      activePageId: e.activePageId,
+      pages: e.pages.map(pageAt),
+      probes: packed.pool[e.probes] as HistoryEntry['probes'],
+      customShapes: e.customShapes === null ? undefined : (packed.pool[e.customShapes] as HistoryEntry['customShapes']),
+      ipam: e.ipam == null ? undefined : (packed.pool[e.ipam] as HistoryEntry['ipam']),
+    };
+    // Each as its own key even when empty: Undo spreads a step over the
+    // document, and a key left out would leave today's value standing.
+    for (const key of WHOLE) {
+      const at = e[key];
+      (entry as unknown as Record<string, unknown>)[key] = at == null ? undefined : packed.pool[at];
+    }
+    return entry;
+  };
   return { past: packed.past.map(unpackEntry), future: packed.future.map(unpackEntry) };
 }
 
@@ -154,11 +185,20 @@ export async function loadHistory(
   try {
     let packed = (await withStore('readonly', (s) => s.get(projectId))) as PackedHistory | undefined;
     if (!packed) packed = await fromPreviousName(projectId);
-    if (!packed || packed.version !== 1 || packed.stamp !== stamp) return null;
-    return unpackHistory(packed);
+    return keptHistory(packed, stamp);
   } catch {
     return null;
   }
+}
+
+/** What was kept, unpacked, when it is in the form read today and belongs
+ *  to the save stamped `stamp`; otherwise none. */
+export function keptHistory(
+  packed: PackedHistory | undefined,
+  stamp: number,
+): { past: HistoryEntry[]; future: HistoryEntry[] } | null {
+  if (!packed || packed.version !== 2 || packed.stamp !== stamp) return null;
+  return unpackHistory(packed);
 }
 
 async function fromPreviousName(projectId: string): Promise<PackedHistory | undefined> {

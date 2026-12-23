@@ -55,7 +55,7 @@ serde_json = "1"
 ed25519-dalek = "3"
 getrandom = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
-tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 svg2pdf = "0.13.0"
@@ -86,7 +86,9 @@ zeroize = "1"
 # app panics at first use. The plugin's HTTP client gets its TLS from the
 # same reqwest the collectors use, named here so that does not depend on
 # feature unification happening to hold.
-tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
+# Held to 2.14: updater.rs configures the plugin's own HTTP client, whose
+# crate the plugin may change in a minor release.
+tauri-plugin-updater = { version = "~2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
 regex = "1"
 # `system-proxy` is named here and not left to the updater plugin's own
 # feature to turn on: the App Store edition is built without that plugin,
@@ -139,6 +141,12 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# Time that stands still in a test until the code under test waits on it,
+# so a wait is measured exactly and never against the machine's clock.
+tokio = { version = "1", features = ["test-util"] }
+# Counts the commits a write makes (`hooks`), for the test that a batch of
+# probe results is one.
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 # The policy tests read managed preferences plists, as on a Mac.
 plist = "1"
 # Signs the licences the licence tests check, with keys made at run time.
