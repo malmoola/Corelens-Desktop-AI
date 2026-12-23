@@ -1504,6 +1504,8 @@ export const en = {
   'discoveryAsk.within': 'inside {subnets}',
   'discoveryAsk.anywhere': 'with no subnet boundary',
   'discoveryAsk.why': 'Why',
+  'discoveryAsk.unvouched': 'Chosen by the AI',
+  'discoveryAsk.unvouchedWhy': 'You did not write these in the chat, and nothing in this project holds them: no device, run, sweep or register subnet (or the range is wider than the project vouches for). A saved login is offered to whatever answers there, so check each one before you approve.',
   'discoveryAsk.askedBy': 'Asked by',
   'discoveryAsk.sessionEngine': 'It runs with the session engine chosen in Settings > Session engines, as a run from Discover would.',
   'discoveryAsk.note': 'A note for the AI (optional)',

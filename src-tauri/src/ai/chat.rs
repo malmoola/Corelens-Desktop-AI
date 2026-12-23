@@ -139,7 +139,7 @@ from the project.\n\
 - Discovery: propose_discovery starts a read-only run at once with a saved login. Take the targets from what the \
 engineer wrote or from the project (a device's address, neighbours a run saw and did not visit) and the login from \
 the project's saved ones; ask only when there is a real choice to make. Never invent an address and never ask for a \
-password. collect for named switches (the usual choice), crawl to follow neighbours out from one seed, sweep to find \
+password. A target that is neither the engineer's nor the project's waits for their approval in the window. collect for named switches (the usual choice), crawl to follow neighbours out from one seed, sweep to find \
 what answers on a subnet (get_discovery_status with sweep lists its hosts).\n\
 - A discovery takes minutes. After starting one, call get_discovery_status with wait_seconds and call it again until \
 it says nothing is running; do not end the answer while the run is going. Then say what it reached and, for each \
@@ -1006,7 +1006,7 @@ fn asks_the_engineer(name: &str) -> bool {
 
 /// Brings the window to the engineer's notice (the taskbar button, the
 /// dock icon): a dialog is waiting in it.
-fn draw_attention(host: &Host<'_>) {
+pub(crate) fn draw_attention(host: &Host<'_>) {
     use tauri::Manager;
     if let Some(window) = host.app.as_ref().and_then(|a| a.get_webview_window("main")) {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));

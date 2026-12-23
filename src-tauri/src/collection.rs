@@ -2542,6 +2542,8 @@ struct RunPlan {
     progress: crate::jobs::Progress,
     /// The run's login as its ledger records name it.
     login: Value,
+    /// The assistant's proposal this is the run of, where it is one.
+    asked: Option<crate::device_ledger::Asked>,
 }
 
 /// How a run ended, for its ledger record.
@@ -2555,10 +2557,11 @@ struct RunEnded {
 /// contacted and again when it ends. A run that cannot be recorded fails
 /// before anything is dialled.
 async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
-    let (project, run_id, typed) = (
+    let (project, run_id, typed, asked) = (
         plan.project_id.clone(),
         plan.run_id.clone(),
         plan.secrets.clone(),
+        plan.asked.clone(),
     );
     let body = serde_json::json!({
         "run": run_id,
@@ -2597,12 +2600,13 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
         // The jump server devices were reached through, by address only.
         "jumpServer": plan.jump.as_ref().map(|j| format!("{}:{}", j.host, j.port)),
     });
-    if let Err(e) = crate::device_ledger::started(
+    if let Err(e) = crate::device_ledger::started_for(
         state,
         Some(&project),
         crate::device_ledger::COLLECTION_STARTED,
         body,
         &typed,
+        asked.as_ref(),
     ) {
         if let Ok(conn) = state.db.lock() {
             let _ = cdb::finish_run(&conn, &run_id, "failed");
@@ -2612,12 +2616,13 @@ async fn run_collection(plan: RunPlan, state: &AppState, send: SendEvent<'_>) {
     }
     let ended = collect(plan, state, send).await;
     let body = serde_json::json!({ "run": run_id, "status": ended.status, "devices": ended.devices, "failed": ended.failed });
-    crate::device_ledger::ended(
+    crate::device_ledger::ended_for(
         state,
         Some(&project),
         crate::device_ledger::COLLECTION_ENDED,
         body,
         &typed,
+        asked.as_ref(),
     );
 }
 
@@ -2658,6 +2663,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
         token,
         progress,
         login: _,
+        asked: _,
     } = plan;
     // Each OS on its engine: the sidecar, unless its catalog, a choice in
     // Settings (with the switch on), CORELENS_SESSION_ENGINE=rust or the
@@ -3360,6 +3366,13 @@ pub async fn start_collection(
     if project_id.is_empty() {
         return Err("A collection belongs to a project; open one first.".into());
     }
+    // Whether this is the run of an assistant's proposal, which still waits
+    // to hear what came of it: its records then say who asked.
+    let asked = {
+        use tauri::Manager;
+        app.try_state::<crate::mcp::changes::ChangeHub>()
+            .and_then(|hub| hub.discoveries.asked(&project_id, "collect", &targets))
+    };
     // The login: a saved one (checked against the open project) or the typed one.
     let creds = match input
         .credential_id
@@ -3743,6 +3756,7 @@ pub async fn start_collection(
             Some(&project_id),
             input.credential_id.as_deref(),
         ),
+        asked,
     };
     let (finished_project, finished_run) = (project_id.clone(), run_id.clone());
     opened.hand_over();
@@ -4431,6 +4445,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: json!({ "typed": true }),
+            asked: None,
         };
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
@@ -4550,6 +4565,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: crate::device_ledger::login(&state, Some("p1"), Some("cred-1")),
+            asked: None,
         };
         let events: Mutex<Vec<CollectionEvent>> = Mutex::new(Vec::new());
         let send = |ev: CollectionEvent| events.lock().unwrap().push(ev);
@@ -4761,6 +4777,7 @@ mod tests {
             token: ticket.token(),
             progress: ticket.progress(),
             login: crate::device_ledger::login(state, Some("p1"), Some("cred-1")),
+            asked: None,
         }
     }
 

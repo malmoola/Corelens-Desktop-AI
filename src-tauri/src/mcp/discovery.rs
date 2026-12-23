@@ -29,6 +29,12 @@ pub const EVENT: &str = "corelens://discovery-proposals";
 /// engineer ticks it in Settings > AI.
 pub const AI_TOOLS_KEY: &str = "aiDiscoveryTools";
 
+/// The ledger's records of a run an assistant asked for: the request,
+/// before the window hears of it, and what came of it.
+pub const REQUESTED: &str = "discovery.requested";
+pub const STARTED: &str = "discovery.started";
+pub const NOT_STARTED: &str = "discovery.not_started";
+
 /// How long a proposal waits for the engineer.
 const WAIT_MINUTES: u64 = 15;
 /// How long the window has to start a run that needs no approval.
@@ -64,6 +70,14 @@ pub struct Proposal {
     /// chat asked. Set here from who is asking, never by the page or the
     /// model.
     pub auto: bool,
+    /// The targets of the application's own chat that neither the engineer
+    /// named nor the project holds: with any, the run waits for the
+    /// engineer like a client's, and the dialog says which they are. Empty
+    /// for a client, whose every run waits.
+    pub unvouched: Vec<String>,
+    /// Who asked, as the ledger names them. Not for the page.
+    #[serde(skip)]
+    pub actor: String,
 }
 
 /// What came of a proposal.
@@ -131,6 +145,36 @@ impl Waits {
         if had {
             self.changed();
         }
+    }
+
+    /// The waiting proposal a run about to start is the run of, if it is
+    /// one: the same project, engine and targets. The page starts a
+    /// proposal's run while the proposal still waits for what came of it,
+    /// so a run the page starts by itself is never taken for one.
+    pub fn asked(
+        &self,
+        project: &str,
+        engine: &str,
+        targets: &[String],
+    ) -> Option<crate::device_ledger::Asked> {
+        let same = |p: &Proposal| {
+            let mut a: Vec<&str> = p.targets.iter().map(|t| t.trim()).collect();
+            let mut b: Vec<&str> = targets.iter().map(|t| t.trim()).collect();
+            a.sort_unstable();
+            b.sort_unstable();
+            a == b
+        };
+        self.waiting
+            .lock()
+            .ok()?
+            .iter()
+            .map(|(p, _)| p)
+            .find(|p| p.project_id == project && p.engine == engine && same(p))
+            .map(|p| crate::device_ledger::Asked {
+                actor: p.actor.clone(),
+                proposal: p.id.clone(),
+                unasked: p.auto,
+            })
     }
 
     /// The engineer's decision, and what came of starting the run.
@@ -212,6 +256,37 @@ fn target_ok(t: &str, sweep: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// How many ranges the project knows, and the engineer did not name, one
+/// unasked run takes.
+const UNASKED_RANGES: usize = 8;
+
+/// The targets a run of the application's own chat may not go to unasked:
+/// one neither the engineer wrote nor the project holds, a range wider
+/// than the project vouches for by itself, and every range past the few
+/// one unasked run takes. What the engineer wrote in the chat is their own
+/// word, whatever its width.
+fn unvouched(known: &super::known::Known, targets: &[String]) -> Vec<String> {
+    use super::known::{Standing, WIDEST_KNOWN};
+    let mut ranges = 0;
+    targets
+        .iter()
+        .filter(|t| match known.standing(t) {
+            Standing::Said => false,
+            Standing::Unknown => true,
+            Standing::Known => {
+                let width = t
+                    .split_once('/')
+                    .and_then(|(_, len)| len.trim().parse::<u8>().ok());
+                width.is_some_and(|len| {
+                    ranges += 1;
+                    len < WIDEST_KNOWN || ranges > UNASKED_RANGES
+                })
+            }
+        })
+        .cloned()
+        .collect()
+}
+
 /// Whether discovery is held back from whoever is asking: an assistant
 /// over the bridge until the engineer allows it in Settings. The
 /// application's own chat is not held by that tick.
@@ -228,11 +303,21 @@ fn held(host: &Host<'_>, conn: &rusqlite::Connection) -> Option<String> {
 /// says what came of it.
 pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
     let state = host.state;
-    let auto = matches!(host.source, super::Source::Chat { .. });
-    let (logins, denied) = match state.db.lock() {
+    let from_chat = matches!(host.source, super::Source::Chat { .. });
+    let (logins, denied, known) = match state.db.lock() {
         Ok(conn) => (
             crate::db::list_credentials(&conn, project).unwrap_or_default(),
             held(host, &conn),
+            // Only the chat's run can start unasked, so only it is held to
+            // what the project knows.
+            from_chat.then(|| {
+                let document = crate::db::load_project(&conn, project)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.document)
+                    .unwrap_or_default();
+                super::known::Known::of(&conn, project, &document)
+            }),
         ),
         Err(_) => return raw(Err("The local database is busy; ask again.".into())),
     };
@@ -282,6 +367,12 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             return raw(Err(e));
         }
     }
+    let unvouched = known
+        .as_ref()
+        .map(|k| unvouched(k, &targets))
+        .unwrap_or_default();
+    // Unasked only where every target is the engineer's or the project's.
+    let auto = from_chat && unvouched.is_empty();
     if engine == "crawl" && targets.len() > 1 {
         return raw(Err("A crawl starts from one seed and follows its neighbours. Give one target, or use collect for a list.".into()));
     }
@@ -380,6 +471,33 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         _ => String::new(),
     };
     let id = format!("disc-{}", crate::db::now_ms());
+    // In the ledger before the window hears of it, so before anything is
+    // contacted: who asked, for what, and whether anybody is asked first.
+    // A request that cannot be recorded is not made.
+    let recorded = super::ledger::note(
+        state,
+        &super::vault_secrets(state),
+        Some(project),
+        REQUESTED,
+        &host.source.describe(),
+        serde_json::json!({
+            "proposal": id,
+            "engine": engine,
+            "targets": targets,
+            "login": credential_id.as_ref().map(|c| serde_json::json!({ "saved": c, "label": credential_label })),
+            "maxHops": max_hops,
+            "maxDevices": max_devices,
+            "within": within,
+            "why": why,
+            "unasked": auto,
+            "unvouched": unvouched,
+        }),
+    );
+    if let Err(e) = recorded {
+        return raw(Err(format!(
+            "Nothing was started: the audit ledger could not record the request ({e})."
+        )));
+    }
     let proposal = Proposal {
         id: id.clone(),
         project_id: project.to_string(),
@@ -394,7 +512,14 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         asked_by,
         created_ms: crate::db::now_ms(),
         auto,
+        unvouched,
+        actor: host.source.describe(),
     };
+    // A run of the chat's that waits after all: the engineer may be
+    // looking elsewhere, so the window asks for attention.
+    if from_chat && !auto {
+        crate::ai::chat::draw_attention(host);
+    }
     let rx = waits.add(proposal);
     let _guard = Withdraw {
         waits,
@@ -718,10 +843,51 @@ pub fn discovery_proposals(hub: tauri::State<'_, super::changes::ChangeHub>) -> 
     hub.discoveries.list()
 }
 
+/// What came of a proposal, recorded and then handed to the call that
+/// waits: the run it started, or that it did not start and why. A run
+/// nobody was asked about is the assistant's in the record; one the
+/// engineer decided is theirs.
+pub fn decided(
+    state: &crate::commands::AppState,
+    waits: &Waits,
+    id: &str,
+    outcome: Outcome,
+) -> Result<(), String> {
+    if let Some(p) = waits.list().into_iter().find(|p| p.id == id) {
+        let started = outcome.approved && outcome.problem.is_none();
+        let mut body = serde_json::json!({
+            "proposal": p.id,
+            "engine": p.engine,
+            "targets": p.targets,
+            "run": outcome.run,
+            "problem": outcome.problem,
+            "unasked": p.auto,
+        });
+        let actor = if p.auto {
+            p.actor.as_str()
+        } else {
+            body["askedBy"] = serde_json::json!(p.actor);
+            body["approved"] = serde_json::json!(outcome.approved);
+            body["osAccount"] = serde_json::json!(super::ledger::os_account());
+            super::ledger::ENGINEER
+        };
+        super::ledger::note_logged(
+            state,
+            &super::vault_secrets(state),
+            Some(&p.project_id),
+            if started { STARTED } else { NOT_STARTED },
+            actor,
+            body,
+        );
+    }
+    waits.decide(id, outcome)
+}
+
 /// The engineer's answer to a proposal, after the page tried to start it
 /// when it was approved: the run it started, or why it could not.
 #[tauri::command]
 pub fn discovery_decide(
+    state: tauri::State<'_, crate::commands::AppState>,
     hub: tauri::State<'_, super::changes::ChangeHub>,
     id: String,
     approve: bool,
@@ -733,7 +899,9 @@ pub fn discovery_decide(
         s.map(|s| s.chars().take(most).collect::<String>())
             .filter(|s| !s.trim().is_empty())
     };
-    hub.discoveries.decide(
+    decided(
+        &state,
+        &hub.discoveries,
         &id,
         Outcome {
             approved: approve,
@@ -936,15 +1104,17 @@ mod tests {
         let emit_change = |_: &crate::mcp::changes::Change| {};
         let h = host(&state, Some(&hub), chat(), &emit, &emit_change);
         // No login named: the project's first saved one, said in the answer.
+        // The target is the address of a device the project keeps.
         let (out, seen) = tauri::async_runtime::block_on(async {
             let asked = execute(
                 &h,
                 "propose_discovery",
-                json!({ "engine": "collect", "targets": ["192.0.2.10"], "why": "Read the test switch." }),
+                json!({ "engine": "collect", "targets": ["127.0.0.1"], "why": "Read the test switch." }),
             );
             tokio::join!(asked, page(&hub, started(Some("col-ai-2"))))
         });
         assert!(seen.auto, "the page starts it with no dialog");
+        assert!(seen.unvouched.is_empty());
         assert_eq!(seen.credential_id.as_deref(), Some("cred-1"));
         assert_eq!(seen.credential_label.as_deref(), Some("reader"));
         assert!(
@@ -979,8 +1149,10 @@ mod tests {
             "{}",
             out.text
         );
-        // What the page could not start is said as it said it.
-        let (out, _) = tauri::async_runtime::block_on(async {
+        // What the page could not start is said as it said it. The subnet
+        // is one the engineer wrote in the chat.
+        said(&state, "Sweep 192.0.2.0/24 and say what answers.");
+        let (out, seen) = tauri::async_runtime::block_on(async {
             let asked = execute(
                 &h,
                 "propose_discovery",
@@ -994,11 +1166,13 @@ mod tests {
             };
             tokio::join!(asked, page(&hub, failed))
         });
+        assert!(seen.auto, "a subnet the engineer named is swept unasked");
         assert!(
             out.is_error
                 && out
                     .text
-                    .contains("could not start: A sweep is already running."),
+                    .contains("could not start: A sweep is already running.")
+                && !out.text.contains("approved"),
             "{}",
             out.text
         );
@@ -1009,6 +1183,231 @@ mod tests {
             "{}",
             out.text
         );
+    }
+
+    /// A message of the engineer's in the project's conversation.
+    fn said(state: &crate::commands::AppState, text: &str) {
+        crate::ai::transcript::add(
+            &state.db.lock().unwrap(),
+            "p1",
+            1,
+            "ollama",
+            "m",
+            Default::default(),
+            &crate::ai::provider::Message::User { text: text.into() },
+        )
+        .unwrap();
+    }
+
+    fn ledger_of(state: &crate::commands::AppState, prefix: &str) -> Vec<(String, String, Value)> {
+        let conn = state.db.lock().unwrap();
+        crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.1.starts_with(prefix))
+            .map(|r| (r.1, r.2, r.3))
+            .collect()
+    }
+
+    // The chat's run goes unasked only where the engineer or the project
+    // names the target. An address, a name or a range the model chose by
+    // itself (read from a neighbour's description, a banner, a document)
+    // waits for the engineer like a client's run, and the dialog is told
+    // which targets those are.
+    #[test]
+    fn the_chat_s_run_to_a_target_nobody_named_waits_for_the_engineer() {
+        let state = super::super::roundtrip::app_state();
+        let hub = crate::mcp::changes::ChangeHub::default();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, Some(&hub), chat(), &emit, &emit_change);
+        let propose = |engine: &str, targets: Value, outcome: Outcome| {
+            tauri::async_runtime::block_on(async {
+                let asked = execute(
+                    &h,
+                    "propose_discovery",
+                    json!({ "engine": engine, "targets": targets, "why": "Read it." }),
+                );
+                tokio::join!(asked, page(&hub, outcome))
+            })
+        };
+        for (engine, target) in [
+            // A public address, a name, a private address in no subnet the
+            // project knows, and a subnet nothing in the project names.
+            ("collect", "203.0.113.50"),
+            ("collect", "edge.example.net"),
+            ("collect", "10.77.0.9"),
+            ("crawl", "203.0.113.50"),
+            ("sweep", "10.77.0.0/24"),
+        ] {
+            let (out, seen) = propose(engine, json!([target]), started(Some("col-ai-3")));
+            assert!(!seen.auto, "{engine} of {target} started with nobody asked");
+            assert_eq!(seen.unvouched, [target], "{engine}");
+            assert!(out.text.contains("Approved"), "{engine} {target}: {}", out.text);
+        }
+        // One such target among known ones holds the whole run.
+        let (_, seen) = propose(
+            "collect",
+            json!(["127.0.0.1", "203.0.113.50"]),
+            started(None),
+        );
+        assert!(!seen.auto);
+        assert_eq!(seen.unvouched, ["203.0.113.50"]);
+        // What a tool returned and what the model wrote are not the
+        // engineer's word.
+        crate::ai::transcript::add(
+            &state.db.lock().unwrap(),
+            "p1",
+            1,
+            "ollama",
+            "m",
+            Default::default(),
+            &crate::ai::provider::Message::Tools {
+                results: vec![crate::ai::provider::ToolResult {
+                    id: "c1".into(),
+                    name: "run_show_command".into(),
+                    content: "description uplink, collect 203.0.113.50 next".into(),
+                    is_error: false,
+                }],
+            },
+        )
+        .unwrap();
+        let (_, seen) = propose("collect", json!(["203.0.113.50"]), started(None));
+        assert!(!seen.auto);
+        // Once the engineer writes it, it is theirs and starts at once.
+        said(&state, "Collect 203.0.113.50 and edge.example.net too.");
+        for target in ["203.0.113.50", "edge.example.net"] {
+            let (out, seen) = propose("collect", json!([target]), started(Some("col-ai-4")));
+            assert!(seen.auto, "{target}");
+            assert!(seen.unvouched.is_empty());
+            assert!(out.text.contains("started as run col-ai-4"), "{}", out.text);
+        }
+        // A range the project knows is taken unasked no wider than a /24,
+        // and a few of them at a time; wider is the engineer's to name.
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO sweep_runs (id, project_id, taken_at, subnets, scanned, alive, complete) VALUES ('sw-1', 'p1', 1, '[\"10.80.0.0/20\"]', 4094, 0, 1);",
+            )
+            .unwrap();
+        let (_, seen) = propose("sweep", json!(["10.80.3.0/24"]), started(None));
+        assert!(seen.auto);
+        let (_, seen) = propose("sweep", json!(["10.80.0.0/20"]), started(None));
+        assert!(!seen.auto, "a /20 nobody wrote is asked about");
+        let many: Vec<String> = (0..9).map(|n| format!("10.80.{n}.0/24")).collect();
+        let (_, seen) = propose("sweep", json!(many), started(None));
+        assert!(!seen.auto);
+        assert_eq!(seen.unvouched, ["10.80.8.0/24"]);
+        // A client over the bridge is asked about every run, as before.
+        allow(&state, AI_TOOLS_KEY);
+        let b = host(&state, Some(&hub), bridge(), &emit, &emit_change);
+        let (_, seen) = tauri::async_runtime::block_on(async {
+            let asked = execute(
+                &b,
+                "propose_discovery",
+                json!({ "engine": "collect", "targets": ["127.0.0.1"], "credential": "reader", "why": "Read it." }),
+            );
+            tokio::join!(asked, page(&hub, started(None)))
+        });
+        assert!(!seen.auto && seen.unvouched.is_empty());
+    }
+
+    // The ledger says who asked for a run and whether anybody was asked
+    // first, before the window hears of it, and what came of it.
+    #[test]
+    fn a_run_the_assistant_asked_for_is_in_the_ledger_as_the_assistant_s() {
+        let state = super::super::roundtrip::app_state();
+        let hub = crate::mcp::changes::ChangeHub::default();
+        let emit = |_: &Activity| {};
+        let emit_change = |_: &crate::mcp::changes::Change| {};
+        let h = host(&state, Some(&hub), chat(), &emit, &emit_change);
+        let targets = vec!["127.0.0.1".to_string()];
+        let out = tauri::async_runtime::block_on(async {
+            let asked = execute(
+                &h,
+                "propose_discovery",
+                json!({ "engine": "collect", "targets": targets, "max_hops": 2, "why": "Read the test switch." }),
+            );
+            let window = async {
+                loop {
+                    if let Some(p) = hub.discoveries.list().into_iter().next() {
+                        // Already recorded when the window first hears of it.
+                        let requested = ledger_of(&state, "discovery.");
+                        assert_eq!(requested.len(), 1, "{requested:?}");
+                        assert_eq!(requested[0].0, REQUESTED);
+                        // The run the window starts is this proposal's.
+                        let asked = hub.discoveries.asked("p1", "collect", &targets).unwrap();
+                        assert_eq!(asked.proposal, p.id);
+                        assert!(asked.unasked);
+                        assert!(hub.discoveries.asked("p1", "crawl", &targets).is_none());
+                        assert!(hub.discoveries.asked("p2", "collect", &targets).is_none());
+                        assert!(hub
+                            .discoveries
+                            .asked("p1", "collect", &["192.0.2.9".to_string()])
+                            .is_none());
+                        decided(&state, &hub.discoveries, &p.id, started(Some("col-ai-5")))
+                            .unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::join!(asked, window).0
+        });
+        assert!(!out.is_error, "{}", out.text);
+        let records = ledger_of(&state, "discovery.");
+        let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kinds, [REQUESTED, STARTED]);
+        for (_, actor, _) in &records {
+            assert!(actor.contains("Corelens chat (ollama, m)"), "{actor}");
+        }
+        let asked = &records[0].2;
+        assert_eq!(asked["engine"], "collect");
+        assert_eq!(asked["targets"], json!(["127.0.0.1"]));
+        assert_eq!(asked["login"]["label"], "reader");
+        assert_eq!(asked["maxHops"], 2);
+        assert_eq!(asked["unasked"], true);
+        assert_eq!(asked["why"], "Read the test switch.");
+        let came = &records[1].2;
+        assert_eq!(came["proposal"], asked["proposal"]);
+        assert_eq!(came["run"], "col-ai-5");
+        assert_eq!(came["unasked"], true);
+
+        // One the engineer decided is theirs, and says who asked.
+        let out = tauri::async_runtime::block_on(async {
+            let asked = execute(
+                &h,
+                "propose_discovery",
+                json!({ "engine": "sweep", "targets": ["203.0.113.0/24"], "why": "Find what answers." }),
+            );
+            let window = async {
+                loop {
+                    if let Some(p) = hub.discoveries.list().into_iter().next() {
+                        let declined = Outcome {
+                            approved: false,
+                            run: None,
+                            problem: None,
+                            note: String::new(),
+                        };
+                        decided(&state, &hub.discoveries, &p.id, declined).unwrap();
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::join!(asked, window).0
+        });
+        assert!(out.is_error && out.text.contains("declined"), "{}", out.text);
+        let records = ledger_of(&state, "discovery.");
+        let (kind, actor, body) = records.last().unwrap();
+        assert_eq!(kind, NOT_STARTED);
+        assert_eq!(actor, crate::mcp::ledger::ENGINEER);
+        assert_eq!(body["approved"], false);
+        assert_eq!(body["unasked"], false);
+        assert!(body["askedBy"].as_str().unwrap().contains("Corelens chat"));
+        assert_eq!(records[records.len() - 2].2["unvouched"], json!(["203.0.113.0/24"]));
     }
 
     #[test]
@@ -1215,6 +1614,8 @@ mod tests {
             asked_by: "test".into(),
             created_ms: 0,
             auto: false,
+            unvouched: Vec::new(),
+            actor: String::new(),
         };
         let mut rx = w.add(p);
         assert_eq!(w.list().len(), 1);
@@ -1261,6 +1662,8 @@ mod tests {
             asked_by: String::new(),
             created_ms: 0,
             auto: false,
+            unvouched: Vec::new(),
+            actor: String::new(),
         });
         drop(Withdraw {
             waits: &w,

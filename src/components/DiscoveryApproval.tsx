@@ -6,8 +6,11 @@
  * engine only reads, and a sweep pings and names, never scans ports.
  *
  * A discovery the application's own chat asked for is not put to the
- * engineer: it is read-only, uses a saved login, and was asked for in the
- * chat, so it is started here at once and the chat is told the run.
+ * engineer where every target is one they wrote in the chat or one the
+ * project already holds: it is read-only and uses a saved login, so it is
+ * started here at once and the chat is told the run. A target the model
+ * chose by itself makes it wait for a decision like any other, and the
+ * dialog says which targets those are.
  */
 import { useEffect, useRef, useState } from 'react';
 
@@ -177,6 +180,17 @@ function Dialog({ proposal: p, more }: { proposal: DiscoveryProposal; more: numb
               {p.targets.map((x) => <li key={x} className="cv-mono">{x}</li>)}
             </ul>
           </dd>
+          {!!p.unvouched?.length && (
+            <>
+              <dt>{t('discoveryAsk.unvouched')}</dt>
+              <dd>
+                <ul className="cv-investigation-devices" data-field="discovery-unvouched">
+                  {p.unvouched.map((x) => <li key={x} className="cv-mono">{x}</li>)}
+                </ul>
+                <p className="cv-help" role="note">{t('discoveryAsk.unvouchedWhy')}</p>
+              </dd>
+            </>
+          )}
           {p.credentialLabel && (<><dt>{t('discoveryAsk.login')}</dt><dd data-field="discovery-login">{p.credentialLabel}</dd></>)}
           {p.engine !== 'sweep' && (
             <>
