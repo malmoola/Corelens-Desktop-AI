@@ -131,6 +131,7 @@ export function planDraw(
     origin: { x: 80, y: bottom + 80 },
     existingNodes: page.nodes,
     existingEdges: page.edges,
+    checks: doc.probes,
     views: { physical: layer('physical'), logical: layer('logical') },
   });
   // A device the project already holds elsewhere arrives as that device.

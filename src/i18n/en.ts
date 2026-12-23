@@ -784,6 +784,7 @@ export const en = {
   'reconcile.tidiedDevices': { one: '{count} repeated copy of an unmanaged switch folded into the one kept', other: '{count} repeated copies of unmanaged switches folded into the ones kept' },
   'reconcile.tidiedLinks': { one: '{count} link written more than once removed', other: '{count} links written more than once removed' },
   'reconcile.readInFull': 'Read in full this time',
+  'reconcile.addressesTakenOff': 'No longer listed on it: {addresses}. This run read them on another device and not on this one. An address typed onto it, or one a check of it is aimed at, is kept',
   'reconcile.locationTitle': '{name}: its location as its rack',
   'reconcile.locationDetail': 'The device says it is at “{location}” (SNMP sysLocation, as typed on it). Ticked, that becomes its rack, which Build racks from devices builds racks from.',
   'reconcile.locationReplaces': 'Rack: {was} → {now}',

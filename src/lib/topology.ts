@@ -122,6 +122,9 @@ export interface TopologyOptions {
   existingNodes?: TopoNode[];
   /** Links already drawn, so a cable found again is not drawn twice. */
   existingEdges?: TopoEdge[];
+  /** The project's checks. An address one of a device's own checks is
+   *  aimed at is never taken off that device, whatever a run read. */
+  checks?: readonly { objectKind: string; objectId: string; target: string }[];
   /** Silent devices to place, each linked to the port it was learned on.
    *  Nothing is drawn unless it was asked for: a flat /24 can hold two
    *  hundred of these and drawing them all buries the topology. */
@@ -428,6 +431,10 @@ interface LinkEnd {
   key: string;
   iface: string;
 }
+
+/** The labels a discovery gives an address row where the interface it is
+ *  on was not named (`withInterfaceAddresses`), folded to lower case. */
+const DISCOVERY_LABELS: ReadonlySet<string> = new Set(['interface', 'discovered']);
 
 /**
  * Whether two sightings name different chassis.
@@ -1248,14 +1255,31 @@ export function buildTopology(
   // this device that reported its own addresses: nothing is removed on the
   // strength of what was not read. An address both hold stays on both, and
   // one read on neither is somebody's, and stays.
+  //
+  // An address row a person typed stays as well, though the run read that
+  // address on another device: the standby unit's address typed onto a
+  // pair drawn as one is theirs to keep. A row says nothing of who wrote
+  // it, so it is told by its label. A discovery labels a row with the
+  // interface the address is on, or with a stand-in where none was named
+  // (`withInterfaceAddresses`); a row goes only when its label is the
+  // interface the other device has that address on in this run, or one of
+  // the stand-ins. And an address one of the device's own checks is aimed
+  // at never goes: the check would be left watching an address its device
+  // no longer lists.
   {
-    const readOn = new Map<string, { addresses: Set<string>; serials: Set<string>; whole: boolean }>();
+    const readOn = new Map<string, { addresses: Set<string>; serials: Set<string>; whole: boolean; on: Map<string, Set<string>> }>();
     for (const e of placed) {
       const id = nodeFor.get(e.key);
       if (!id || !e.read) continue;
-      const own = readOn.get(id) ?? { addresses: new Set<string>(), serials: new Set<string>(), whole: true };
+      const own = readOn.get(id) ?? { addresses: new Set<string>(), serials: new Set<string>(), whole: true, on: new Map<string, Set<string>>() };
       for (const ip of [e.address, ...(e.interfaces ?? []).map((i) => i.ip)]) {
         if (ip?.trim()) own.addresses.add(bareAddress(ip));
+      }
+      for (const i of e.interfaces ?? []) {
+        const name = i.interface?.trim().toLowerCase();
+        if (!name || !i.ip?.trim()) continue;
+        const ip = bareAddress(i.ip);
+        own.on.set(ip, (own.on.get(ip) ?? new Set<string>()).add(name));
       }
       for (const serial of parseSerials(e.serial ?? '')) own.serials.add(serial.toUpperCase());
       if (e.incomplete || !(e.interfaces ?? []).length) own.whole = false;
@@ -1263,6 +1287,23 @@ export function buildTopology(
     }
     const elsewhere = (id: string, pick: (r: { addresses: Set<string>; serials: Set<string> }) => Set<string>, value: string) =>
       [...readOn].some(([other, r]) => other !== id && pick(r).has(value));
+    /** Whether a row's label is one a discovery gives an address read on another device. */
+    const discoveryWrote = (id: string, label: string, ip: string) => {
+      const said = label.trim().toLowerCase();
+      if (DISCOVERY_LABELS.has(said)) return true;
+      return [...readOn].some(([other, r]) => other !== id && r.on.get(ip)?.has(said));
+    };
+    /** Whether a check's target is this address: alone, with a port, or inside a URL. */
+    const aimedAt = (target: string, ip: string) => {
+      for (let at = target.indexOf(ip); at !== -1; at = target.indexOf(ip, at + 1)) {
+        const [before, after] = [target[at - 1] ?? '', target[at + ip.length] ?? ''];
+        const part = ip.includes(':') ? /[0-9a-f:]/i : /[0-9.]/;
+        if (!part.test(before) && !part.test(after)) return true;
+      }
+      return false;
+    };
+    const watched = (id: string, ip: string) =>
+      ip !== '' && (opts.checks ?? []).some((c) => c.objectKind === 'node' && c.objectId === id && aimedAt(c.target ?? '', ip));
     for (const [id, own] of readOn) {
       const had = drawnDataById.get(id);
       if (!had || !own.whole) continue;
@@ -1270,7 +1311,8 @@ export function buildTopology(
       const listed = patch?.addresses ?? had.addresses ?? [];
       const addresses = listed.filter((a) => {
         const ip = bareAddress(a.address ?? '');
-        return a.isPrimary || own.addresses.has(ip) || !elsewhere(id, (r) => r.addresses, ip);
+        if (a.isPrimary || own.addresses.has(ip) || !elsewhere(id, (r) => r.addresses, ip)) return true;
+        return !discoveryWrote(id, a.label ?? '', ip) || watched(id, ip);
       });
       const serials = parseSerials(patch?.serial ?? had.serial ?? '');
       const kept = serials.filter((x) => own.serials.has(x.toUpperCase()) || !elsewhere(id, (r) => r.serials, x.toUpperCase()));
