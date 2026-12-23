@@ -1041,10 +1041,11 @@ pub async fn start_crawl(
     let asked = {
         use tauri::Manager;
         ledger_project.as_deref().and_then(|project| {
-            app.try_state::<crate::mcp::changes::ChangeHub>().and_then(|hub| {
-                hub.discoveries
-                    .asked(project, "crawl", &[seed.trim().to_string()])
-            })
+            app.try_state::<crate::mcp::changes::ChangeHub>()
+                .and_then(|hub| {
+                    hub.discoveries
+                        .asked(project, "crawl", &[seed.trim().to_string()])
+                })
         })
     };
     let started = crawl_started(

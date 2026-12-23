@@ -2163,7 +2163,10 @@ mod tests {
         for part in 1..=n {
             // As it is sent: the part alone through the gate again.
             let sent = clean(&part_of("run_show_command", &whole, max, part).unwrap());
-            assert!(!sent.contains("canary-user-"), "part {part} names a user:\n{sent}");
+            assert!(
+                !sent.contains("canary-user-"),
+                "part {part} names a user:\n{sent}"
+            );
             let of_0007: Vec<&str> = sent
                 .lines()
                 .filter(|l| l.contains("33:00:07 ") || l.contains("33:01:47 "))
@@ -2175,12 +2178,18 @@ mod tests {
         }
         // Rows 7 and 327 are one user (0007), in the first part and a later one.
         assert!(placeholders.len() >= 2, "{placeholders:?}");
-        assert!(placeholders.iter().all(|p| p == &placeholders[0]), "{placeholders:?}");
+        assert!(
+            placeholders.iter().all(|p| p == &placeholders[0]),
+            "{placeholders:?}"
+        );
         // And the same as on a line of its own.
         let line = clean("User-Name: canary-user-0007\n");
         assert!(line.contains(&placeholders[0]), "{line} {placeholders:?}");
         // A result that fits is left for the one cleaning when it is sent.
-        assert_eq!(whole_for_parts("User-Name: canary-user-0007\n", max, &clean), "User-Name: canary-user-0007\n");
+        assert_eq!(
+            whole_for_parts("User-Name: canary-user-0007\n", max, &clean),
+            "User-Name: canary-user-0007\n"
+        );
     }
 
     #[test]
@@ -2218,7 +2227,11 @@ mod tests {
         // And no tool of the registry has an argument of that name: it is
         // taken out before the tool is called.
         for t in corelens_mcp::tools::TOOLS {
-            assert!((t.schema)()["properties"].get(PART_ARG).is_none(), "{}", t.name);
+            assert!(
+                (t.schema)()["properties"].get(PART_ARG).is_none(),
+                "{}",
+                t.name
+            );
         }
     }
 

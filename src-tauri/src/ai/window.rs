@@ -236,7 +236,10 @@ pub fn keeping(before: &Message, after: &Message) -> Message {
 /// line that says so and nothing under it.
 pub fn as_sent(mut m: Message) -> Message {
     if let Message::Tools { results } = &mut m {
-        for r in results.iter_mut().filter(|r| r.content.starts_with(REMOVED)) {
+        for r in results
+            .iter_mut()
+            .filter(|r| r.content.starts_with(REMOVED))
+        {
             if let Some(end) = r.content.find('\n') {
                 r.content.truncate(end);
             }

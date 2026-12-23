@@ -631,7 +631,9 @@ mod tests {
             "Why?\n[Terminal: 192.0.2.10, lines 1\u{2013}9, {NOTE_TAIL}\n"
         )));
         assert!(!is_terminal_question("How is SW1?"));
-        assert!(!is_terminal_question(&format!("Is what I type {NOTE_TAIL}")));
+        assert!(!is_terminal_question(&format!(
+            "Is what I type {NOTE_TAIL}"
+        )));
         assert!(!is_terminal_question(&format!(
             "[Terminal: SW1, lines 1\u{2013}2, {NOTE_TAIL}\nand then what?"
         )));

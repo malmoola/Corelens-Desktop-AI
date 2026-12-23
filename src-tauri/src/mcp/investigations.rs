@@ -2592,7 +2592,8 @@ mod tests {
                 super::super::discovered_names(&conn, "p1"),
             )
         };
-        let reached = |name: &str| Wanted::reached(project::resolve(&all, name).unwrap(), name, &found);
+        let reached =
+            |name: &str| Wanted::reached(project::resolve(&all, name).unwrap(), name, &found);
         assert_eq!(reached("CORE-B"), w[1]);
         assert_eq!(reached("192.0.2.12"), w[1]);
         assert_eq!(reached("CORE-A").label, "CORE-A");
@@ -2607,7 +2608,10 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(refused.contains(SECOND) && refused.contains("is not in it"), "{refused}");
+        assert!(
+            refused.contains(SECOND) && refused.contains("is not in it"),
+            "{refused}"
+        );
         assert!(admit_devices(
             &bridge,
             "p1",

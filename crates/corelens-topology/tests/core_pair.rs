@@ -503,10 +503,9 @@ fn one_switch_reached_on_two_addresses_is_still_one_device() {
 /// command's layout, not captured: RouterOS prints no host name in either,
 /// so the router is known by the name its prompt shows.
 fn routeros(name: &str, host: &str, own: &str, shared: &str) -> DeviceIn {
-    let catalog: Catalog = corelens_catalog::load::load_file(
-        &repo().join("resources/catalog/mikrotik_routeros.yaml"),
-    )
-    .unwrap();
+    let catalog: Catalog =
+        corelens_catalog::load::load_file(&repo().join("resources/catalog/mikrotik_routeros.yaml"))
+            .unwrap();
     let options = corelens_collect::RunOptions {
         engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
             repo().join("resources/templates/ntc"),
@@ -690,7 +689,10 @@ fn one_box_dialled_twice_is_one_whatever_its_prompt_makes_of_its_name() {
                 ),
                 (
                     "ip_address",
-                    vec![address("Vlan99", CORE_A), address("Loopback0", "10.255.0.1")],
+                    vec![
+                        address("Vlan99", CORE_A),
+                        address("Loopback0", "10.255.0.1"),
+                    ],
                 ),
             ],
         )
@@ -762,7 +764,10 @@ fn a_device_s_serial_is_its_chassis_wherever_its_inventory_lists_it() {
     let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
     for (cmd, reply) in [
         ("show inventory", capture),
-        ("show running-config hostname", "hostname pe-1\n".to_string()),
+        (
+            "show running-config hostname",
+            "hostname pe-1\n".to_string(),
+        ),
     ] {
         let command = catalog
             .commands
@@ -829,7 +834,8 @@ fn the_chassis_is_the_item_named_so_never_one_described_as_the_chassis_s() {
             )],
         )])
     };
-    let serials = |g: &Graph| -> Vec<String> { node(g, "edge-1").serials.iter().cloned().collect() };
+    let serials =
+        |g: &Graph| -> Vec<String> { node(g, "edge-1").serials.iter().cloned().collect() };
 
     // The power supply listed first, described as the chassis's.
     let g = with(vec![

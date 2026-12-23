@@ -96,7 +96,8 @@ impl Known {
         if let Ok(a) = text.trim().parse::<Ipv4Addr>() {
             self.hosts.insert(a);
             if private(a) {
-                self.nets.push((u32::from(a) & mask(WIDEST_KNOWN), WIDEST_KNOWN));
+                self.nets
+                    .push((u32::from(a) & mask(WIDEST_KNOWN), WIDEST_KNOWN));
             }
         }
     }
@@ -177,7 +178,9 @@ impl Known {
             let v: Value = serde_json::from_str(&device).unwrap_or_default();
             k.host(v["address"].as_str().unwrap_or(""));
         }
-        for subnets in column("SELECT subnets FROM sweep_runs WHERE project_id = ?1 ORDER BY taken_at DESC LIMIT 200") {
+        for subnets in column(
+            "SELECT subnets FROM sweep_runs WHERE project_id = ?1 ORDER BY taken_at DESC LIMIT 200",
+        ) {
             let v: Value = serde_json::from_str(&subnets).unwrap_or_default();
             for s in v.as_array().into_iter().flatten() {
                 k.net(s.as_str().unwrap_or(""));

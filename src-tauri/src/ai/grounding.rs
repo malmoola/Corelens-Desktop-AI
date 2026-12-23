@@ -517,9 +517,8 @@ fn forms_of(text: &str, out: &mut HashSet<String>) {
 
 /// The dotted mask of an IPv4 prefix length.
 fn dotted_mask(len: u32) -> Option<String> {
-    (len <= 32).then(|| {
-        std::net::Ipv4Addr::from(u32::MAX.checked_shl(32 - len).unwrap_or(0)).to_string()
-    })
+    (len <= 32)
+        .then(|| std::net::Ipv4Addr::from(u32::MAX.checked_shl(32 - len).unwrap_or(0)).to_string())
 }
 
 /// An address and its mask as one line holds them, in the other way of

@@ -43,7 +43,10 @@ async fn a_change_for_the_second_switch_of_a_pair_drawn_as_one_is_made_on_that_s
     assert!(!outcome.is_error, "{}", outcome.text);
     let t = &c.targets[0];
     // The approval names the switch the session goes to, at its address.
-    assert_eq!((t.device.as_str(), t.address.as_str()), ("CORE-B", "127.0.0.2"));
+    assert_eq!(
+        (t.device.as_str(), t.address.as_str()),
+        ("CORE-B", "127.0.0.2")
+    );
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
     assert!(
         second.running().join("\n").contains("description LAB-PORT"),
@@ -74,7 +77,13 @@ async fn a_change_for_the_second_switch_of_a_pair_drawn_as_one_is_made_on_that_s
         )
         .await;
     let s = &lab.stored(&id).targets[0];
-    assert_eq!(s.status, TargetStatus::Saved, "{}: {}", s.message, saved.text);
+    assert_eq!(
+        s.status,
+        TargetStatus::Saved,
+        "{}: {}",
+        s.message,
+        saved.text
+    );
     assert!(second.startup().join("\n").contains("description LAB-PORT"));
     assert_eq!(lab.dev.startup(), startup);
     // And rolled back there.
@@ -93,7 +102,8 @@ async fn a_change_for_the_second_switch_of_a_pair_drawn_as_one_is_made_on_that_s
     );
     // The ledger names the second switch throughout.
     let conn = lab.state.db.lock().unwrap();
-    let records = crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap();
+    let records =
+        crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1")).unwrap();
     let pushed = records
         .iter()
         .find(|r| r.1 == "change.push_started")
@@ -111,7 +121,10 @@ async fn a_change_for_the_first_switch_of_the_pair_is_made_on_the_first() {
     let (outcome, c) = lab.propose_and(label_on("CORE-A"), all).await;
     assert!(!outcome.is_error, "{}", outcome.text);
     let t = &c.targets[0];
-    assert_eq!((t.device.as_str(), t.address.as_str()), ("CORE-A", "127.0.0.1"));
+    assert_eq!(
+        (t.device.as_str(), t.address.as_str()),
+        ("CORE-A", "127.0.0.1")
+    );
     assert_eq!(t.status, TargetStatus::Verified, "{}", t.message);
     assert!(lab.running_text().contains("description LAB-PORT"));
     assert!(second.asked().is_empty(), "{:?}", second.asked());

@@ -1054,7 +1054,8 @@ mod tests {
     // one placeholder through all of it, in a table's column as on a line.
     #[test]
     fn personal_identifiers_held_back_twice_keep_the_same_placeholder() {
-        let table = "IP               MAC                Name               Role       Age(d:h:m)\n\
+        let table =
+            "IP               MAC                Name               Role       Age(d:h:m)\n\
 ---------------  -----------------  -----------------  ---------  ----------\n\
 192.0.2.160      00:11:22:33:44:bb  canary-user-dlee   employee   00:01:02\n\
 192.0.2.161      00:11:22:33:44:bc  canary-user-ekim   guest      00:00:09\n\

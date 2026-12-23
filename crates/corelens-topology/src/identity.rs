@@ -653,7 +653,11 @@ fn names_agree(a: &(String, bool), b: &(String, bool)) -> bool {
     if a.1 && b.1 {
         return false;
     }
-    let (short, long) = if a.0.len() <= b.0.len() { (a, b) } else { (b, a) };
+    let (short, long) = if a.0.len() <= b.0.len() {
+        (a, b)
+    } else {
+        (b, a)
+    };
     // The one cut short is the one off a prompt.
     !short.1 && short.0.len() >= PROMPT_SHOWS && long.0.starts_with(short.0.as_str())
 }

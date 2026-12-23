@@ -2524,7 +2524,9 @@ mod tests {
         let draw = |address: &str, own: &str| {
             let conn = state.db.lock().unwrap();
             let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
-            let nodes = package.document["pages"][0]["nodes"].as_array_mut().unwrap();
+            let nodes = package.document["pages"][0]["nodes"]
+                .as_array_mut()
+                .unwrap();
             nodes.retain(|n| n["id"] != "drawn");
             nodes.push(json!({ "id": "drawn", "type": "device", "data": {
                 "label": "EDGE-X", "discoveredVia": "Assistant", "sshCredentialId": own,

@@ -1243,7 +1243,11 @@ mod tests {
             let (out, seen) = propose(engine, json!([target]), started(Some("col-ai-3")));
             assert!(!seen.auto, "{engine} of {target} started with nobody asked");
             assert_eq!(seen.unvouched, [target], "{engine}");
-            assert!(out.text.contains("Approved"), "{engine} {target}: {}", out.text);
+            assert!(
+                out.text.contains("Approved"),
+                "{engine} {target}: {}",
+                out.text
+            );
         }
         // One such target among known ones holds the whole run.
         let (_, seen) = propose(
@@ -1399,7 +1403,11 @@ mod tests {
             };
             tokio::join!(asked, window).0
         });
-        assert!(out.is_error && out.text.contains("declined"), "{}", out.text);
+        assert!(
+            out.is_error && out.text.contains("declined"),
+            "{}",
+            out.text
+        );
         let records = ledger_of(&state, "discovery.");
         let (kind, actor, body) = records.last().unwrap();
         assert_eq!(kind, NOT_STARTED);
@@ -1407,7 +1415,10 @@ mod tests {
         assert_eq!(body["approved"], false);
         assert_eq!(body["unasked"], false);
         assert!(body["askedBy"].as_str().unwrap().contains("Corelens chat"));
-        assert_eq!(records[records.len() - 2].2["unvouched"], json!(["203.0.113.0/24"]));
+        assert_eq!(
+            records[records.len() - 2].2["unvouched"],
+            json!(["203.0.113.0/24"])
+        );
     }
 
     #[test]

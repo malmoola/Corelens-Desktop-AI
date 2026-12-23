@@ -4918,11 +4918,9 @@ mod tests {
             // It is kept as what it is, the item's name: it says which of
             // the rows is the chassis.
             assert!(
-                got.iter().all(|n| n
-                    .extra
-                    .get("inventory_item")
-                    .and_then(|v| v.as_str())
-                    == Some("module 0/RSP0/CPU0")),
+                got.iter()
+                    .all(|n| n.extra.get("inventory_item").and_then(|v| v.as_str())
+                        == Some("module 0/RSP0/CPU0")),
                 "{cmd}: {got:#?}"
             );
         }

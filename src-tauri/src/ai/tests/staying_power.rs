@@ -907,12 +907,18 @@ async fn an_answer_may_stand_on_a_result_taken_out_to_make_room() {
             _ => None,
         })
         .unwrap();
-    assert!(oldest.starts_with(crate::ai::window::REMOVED), "{}", &oldest[..200]);
+    assert!(
+        oldest.starts_with(crate::ai::window::REMOVED),
+        "{}",
+        &oldest[..200]
+    );
     assert!(
         oldest.contains(crate::ai::window::KEPT) && oldest.contains("Gi1/0/0  srv0"),
         "what it held is kept under the line"
     );
-    desk.run(&p, "Put that in a line each.", PLAIN).await.unwrap();
+    desk.run(&p, "Put that in a line each.", PLAIN)
+        .await
+        .unwrap();
     let second = fake.bodies.lock().unwrap()[1].clone();
     assert!(
         !second.contains("srv0") && !second.contains("Kept on this computer"),
@@ -945,7 +951,11 @@ async fn room_made_at_every_round_of_a_turn_is_said_once() {
     let call = |id: &str| anthropic_calls(id, "get_device", json!({ "target": "SW1" }), 38_000, 20);
     let fake = fake_provider(
         "text/event-stream",
-        vec![call("toolu_a"), call("toolu_b"), anthropic_says("SW1 is a switch.")],
+        vec![
+            call("toolu_a"),
+            call("toolu_b"),
+            anthropic_says("SW1 is a switch."),
+        ],
     )
     .await;
     // 40,000 tokens: the instructions and the tools are most of it.
@@ -954,7 +964,11 @@ async fn room_made_at_every_round_of_a_turn_is_said_once() {
     assert_eq!(sent(&fake).len(), 3);
     // Room was made at each of the three requests: the round that had just
     // left the newest two went each time.
-    let gone = |body: &Value| body.to_string().matches("Removed by Corelens to make room").count();
+    let gone = |body: &Value| {
+        body.to_string()
+            .matches("Removed by Corelens to make room")
+            .count()
+    };
     let bodies = sent(&fake);
     assert!(
         gone(&bodies[0]) < gone(&bodies[1]) && gone(&bodies[1]) < gone(&bodies[2]),
@@ -984,7 +998,12 @@ async fn a_turn_ended_by_opening_another_project_leaves_the_reason() {
     let ai = crate::ai::AiState::default();
     let turn = tauri::async_runtime::spawn(std::future::pending::<()>());
     ai.running.lock().unwrap().insert("p1".into(), turn);
-    ai.follow("p1", &ChatEvent::Text { text: "So far".into() });
+    ai.follow(
+        "p1",
+        &ChatEvent::Text {
+            text: "So far".into(),
+        },
+    );
     // What opening another project does to each turn being answered.
     assert_eq!(ai.end_now(None, "p1"), Some(true));
     assert!(desk.notes().is_empty(), "nothing said why, until now");
@@ -993,7 +1012,10 @@ async fn a_turn_ended_by_opening_another_project_leaves_the_reason() {
         desk.notes(),
         [("error".to_string(), crate::ai::LEFT.to_string())]
     );
-    assert!(ai.live("p1").text.is_empty(), "nothing is shown as still being written");
+    assert!(
+        ai.live("p1").text.is_empty(),
+        "nothing is shown as still being written"
+    );
 }
 
 // A question asked from the terminal went with the terminal's lines, which
@@ -1024,7 +1046,8 @@ async fn a_question_from_the_terminal_is_not_carried_on_without_its_lines() {
     keep(
         &other,
         &Message::User {
-            text: "How is SW1? I read that its lines are sent with this question and not kept.".into(),
+            text: "How is SW1? I read that its lines are sent with this question and not kept."
+                .into(),
         },
     );
     other
