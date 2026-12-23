@@ -483,6 +483,70 @@ pub struct Support {
     tables: HashSet<String>,
     /// The devices those handles name, as a run knows them.
     devices: HashSet<String>,
+    /// Each result and each message by itself, line by line: what was
+    /// returned together, which the pool cannot say.
+    units: Vec<Unit>,
+}
+
+/// One result or one message of the conversation.
+#[derive(Debug, Default, Clone)]
+struct Unit {
+    /// The forms of every word of it.
+    all: HashSet<String>,
+    /// The forms of each line, with those of the lines it is indented
+    /// under: a configuration's `ip address` stands with its `interface`.
+    lines: Vec<HashSet<String>>,
+    /// Its text in lower case, for a name of several words.
+    text: String,
+}
+
+/// The forms of every word of a text, read both as prose and as JSON or a
+/// table parts its values (`"vlan":120,`).
+fn forms_of(text: &str, out: &mut HashSet<String>) {
+    for w in words(text) {
+        word_forms(w, out);
+    }
+    for w in text
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '_' | '%')))
+        .map(|w| w.trim_matches(['.', ':', '/', '-', '_']))
+        .filter(|w| !w.is_empty())
+    {
+        word_forms(w, out);
+    }
+}
+
+/// The dotted mask of an IPv4 prefix length.
+fn dotted_mask(len: u32) -> Option<String> {
+    (len <= 32).then(|| {
+        std::net::Ipv4Addr::from(u32::MAX.checked_shl(32 - len).unwrap_or(0)).to_string()
+    })
+}
+
+/// An address and its mask as one line holds them, in the other way of
+/// writing them too: `10.1.1.1 255.255.255.0` is also `10.1.1.1/24`, and
+/// `10.1.1.1/24` also its dotted mask. Only an address with the mask right
+/// after it on the same line, and only a mask that is one (a wildcard is
+/// not).
+fn masked_forms(line: &str, out: &mut HashSet<String>) {
+    let ws: Vec<&str> = words(line).collect();
+    for (i, w) in ws.iter().enumerate() {
+        if let Some((ip, len)) = w.split_once('/') {
+            if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+                if let Some(mask) = len.parse::<u32>().ok().and_then(dotted_mask) {
+                    out.insert(mask);
+                }
+            }
+            continue;
+        }
+        let (Ok(_), Some(mask)) = (w.parse::<std::net::Ipv4Addr>(), ws.get(i + 1)) else {
+            continue;
+        };
+        if mask.parse::<std::net::Ipv4Addr>().is_ok() && !mask.starts_with("0.") {
+            if let Some(len) = prefix_length(mask).filter(|n| *n > 0) {
+                out.insert(format!("{w}/{len}"));
+            }
+        }
+    }
 }
 
 /// The words a short citation's part may begin with besides its value.
@@ -503,22 +567,32 @@ impl Support {
         if text.trim().is_empty() {
             return;
         }
-        for w in words(text) {
-            word_forms(w, &mut self.pool);
+        let mut unit = Unit {
+            text: text.to_lowercase(),
+            ..Unit::default()
+        };
+        // The lines a line is indented under, nearest last.
+        let mut over: Vec<(usize, usize)> = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let indent = line.len() - line.trim_start().len();
+            while over.last().is_some_and(|(i, _)| *i >= indent) {
+                over.pop();
+            }
+            let mut forms = HashSet::new();
+            forms_of(line, &mut forms);
+            masked_forms(line, &mut forms);
+            unit.all.extend(forms.iter().cloned());
+            // The nearest holds those above it already.
+            if let Some((_, at)) = over.last() {
+                let above: Vec<String> = unit.lines[*at].iter().cloned().collect();
+                forms.extend(above);
+            }
+            over.push((indent, unit.lines.len()));
+            unit.lines.push(forms);
         }
-        // JSON and tables part their values with marks the prose splitter
-        // keeps (`"vlan":120,`), so each run of what a value is made of is
-        // a word as well.
-        for w in text
-            .split(|c: char| {
-                !(c.is_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '_' | '%'))
-            })
-            .map(|w| w.trim_matches(['.', ':', '/', '-', '_']))
-            .filter(|w| !w.is_empty())
-        {
-            word_forms(w, &mut self.pool);
-        }
-        self.texts.push(text.to_lowercase());
+        self.pool.extend(unit.all.iter().cloned());
+        self.texts.push(unit.text.clone());
+        self.units.push(unit);
     }
 
     /// What a tool returned, as the model was given it. A failed call's
@@ -555,6 +629,48 @@ impl Support {
         self.pool.contains(form)
             || self.pool.contains(&word.to_ascii_lowercase())
             || (form.contains(' ') && self.texts.iter().any(|t| t.contains(form)))
+    }
+
+    /// Whether what a sentence puts together was returned together. A
+    /// sentence that names an interface with a device is held by one
+    /// result or message that holds both; one that names an address with
+    /// an interface, by one line holding both, in a result that also
+    /// holds a device the sentence names. Every word of "the server is on
+    /// core-2 Eth1/14" can be in the conversation while nothing in it
+    /// says so. A sentence that names no interface puts nothing together
+    /// here.
+    fn together(&self, tokens: &[(String, Kind, String)]) -> bool {
+        let of = |kind: Kind| -> Vec<(&str, &str)> {
+            tokens
+                .iter()
+                .filter(|(_, k, _)| *k == kind)
+                .map(|(w, _, f)| (w.as_str(), f.as_str()))
+                .collect()
+        };
+        let (interfaces, devices, addresses) =
+            (of(Kind::Interface), of(Kind::Device), of(Kind::Address));
+        if interfaces.is_empty() || (devices.is_empty() && addresses.is_empty()) {
+            return true;
+        }
+        let in_set = |set: &HashSet<String>, (w, f): &(&str, &str)| {
+            set.contains(*f) || set.contains(&w.to_ascii_lowercase())
+        };
+        let names = |u: &Unit, d: &(&str, &str)| {
+            in_set(&u.all, d) || (d.1.contains(' ') && u.text.contains(d.1))
+        };
+        let with_device = |u: &Unit| devices.is_empty() || devices.iter().any(|d| names(u, d));
+        interfaces.iter().all(|i| {
+            self.units
+                .iter()
+                .any(|u| in_set(&u.all, i) && with_device(u))
+        }) && addresses.iter().all(|a| {
+            self.units.iter().any(|u| {
+                with_device(u)
+                    && u.lines
+                        .iter()
+                        .any(|l| in_set(l, a) && interfaces.iter().any(|i| in_set(l, i)))
+            })
+        })
     }
 
     /// Whether some result or message holds `part` as written.
@@ -726,7 +842,11 @@ pub fn check_with(
             // No handle: it stands when the conversation holds every name
             // and number in it, and is marked when one is in nothing a tool
             // returned or the engineer wrote.
-            if tokens.iter().any(|(w, _, form)| !support.holds(w, form)) {
+            // And when what it puts together (an address on a port, a
+            // port of a device) was returned together.
+            if tokens.iter().any(|(w, _, form)| !support.holds(w, form))
+                || !support.together(&tokens)
+            {
                 g.uncited_sentences.push(sentence);
             }
             continue;
@@ -748,7 +868,12 @@ pub fn check_with(
                 || cited
                     .iter()
                     .any(|r| r.contains(form) || r.contains(&w.to_ascii_lowercase()))
-                || (!cited.is_empty() && support.holds(w, form));
+                // A device or an interface is held by a row cited, not by
+                // the conversation at large: citing one switch's row does
+                // not hold another switch's port.
+                || (!cited.is_empty()
+                    && !matches!(kind, Kind::Device | Kind::Interface)
+                    && support.holds(w, form));
             if !held && !missing.iter().any(|m| m == w) {
                 missing.push(w.to_string());
             }
@@ -1518,6 +1643,124 @@ mod tests {
                 "(SW1 \u{b7} show spanning-tree summary)",
             ],
             "a group of words in brackets is not a citation: {g:#?}"
+        );
+    }
+
+    /// A "where is it connected" job: the engineer's servers with their
+    /// MACs, the MAC table of one core switch, the ports of both.
+    fn two_cores() -> Support {
+        let mut s = Support::default();
+        s.add_written("Where are these plugged in?\nsrv-03 0200.5e00.5303\nsrv-04 0200.5e00.5304");
+        s.add_result(
+            "core-1 (192.0.2.1) \u{b7} cisco_nxos \u{b7} `show mac address-table`\n* 120  0200.5e00.5303  dynamic  0  F  F  Eth1/15\n* 120  0200.5e00.5304  dynamic  0  F  F  Eth1/16",
+            true,
+        );
+        for core in ["core-1", "core-2"] {
+            s.add_result(
+                &format!("{core} (192.0.2.1) \u{b7} cisco_nxos \u{b7} `show interface status`\nEth1/14  --  connected  120  full  10G\nEth1/15  --  connected  120  full  10G\nEth1/16  --  connected  120  full  10G"),
+                true,
+            );
+        }
+        s
+    }
+
+    // Every word of a wrong pairing is somewhere in the conversation: the
+    // MAC in the engineer's message, the switch and the port in that
+    // switch's port list. It is held only when one result puts them
+    // together.
+    #[test]
+    fn a_true_value_put_on_the_wrong_switch_or_port_is_marked() {
+        let s = two_cores();
+        let devices = ["core-1".to_string(), "core-2".to_string()];
+        let check = |answer: &str| check_with(answer, &[], &devices, &|_| None, &s);
+        let clean = check(
+            "srv-03 (0200.5e00.5303) is on core-1 Eth1/15.\n\
+             | srv-04 | 0200.5e00.5304 | core-1 | Eth1/16 |\n\
+             core-2 Eth1/14 is connected in VLAN 120.\n\
+             Eth1/15 is connected at 10G.",
+        );
+        assert_eq!(clean, Grounding::default(), "{clean:#?}");
+        let wrong = check(
+            "srv-03 (0200.5e00.5303) is on core-2 Eth1/14.\n\
+             | srv-04 | 0200.5e00.5304 | core-2 | Eth1/16 |\n\
+             0200.5e00.5303 was learned on Eth1/16.\n\
+             core-3 is not in the project.",
+        );
+        assert_eq!(
+            wrong.uncited_sentences,
+            [
+                "srv-03 (0200.5e00.5303) is on core-2 Eth1/14.",
+                "| srv-04 | 0200.5e00.5304 | core-2 | Eth1/16 |",
+                "0200.5e00.5303 was learned on Eth1/16.",
+            ],
+            "{wrong:#?}"
+        );
+    }
+
+    // Citing one switch's row does not hold another switch's port, though
+    // the conversation holds that switch and that port somewhere.
+    #[test]
+    fn a_cited_row_holds_its_own_device_and_port_and_no_other() {
+        let s = two_cores();
+        let h = "ev:col-1/core-1/3/mac_table/0123456789ab";
+        let rows = |x: &str| {
+            (x == h).then(|| forms(serde_json::json!({ "_device": "core-1", "vlan": "120", "mac": "0200.5e00.5303", "interface": "Ethernet1/15" })))
+        };
+        let devices = ["core-1".to_string(), "core-2".to_string()];
+        let returned = [h.to_string()];
+        let good = check_with(
+            &format!("srv-03 is on core-1 Eth1/15 in VLAN 120 [{h}]."),
+            &returned,
+            &devices,
+            &rows,
+            &s,
+        );
+        assert_eq!(good, Grounding::default(), "{good:#?}");
+        let wrong = check_with(
+            &format!("srv-03 is on core-2 Eth1/14 in VLAN 120 [{h}]."),
+            &returned,
+            &devices,
+            &rows,
+            &s,
+        );
+        assert_eq!(wrong.mismatched.len(), 1, "{wrong:#?}");
+        assert_eq!(wrong.mismatched[0].missing, ["core-2", "Eth1/14"]);
+    }
+
+    // A device prints an address with a dotted mask and the answer writes
+    // the prefix length, or the other way round: the same thing, when the
+    // mask stands right after the address on its line. An interface's
+    // address stands with the interface it is indented under.
+    #[test]
+    fn an_address_is_held_with_its_mask_however_the_two_are_written() {
+        let mut s = Support::default();
+        s.add_result(
+            "SW1 (192.0.2.10) \u{b7} cisco_ios \u{b7} `show running-config`\ninterface Vlan120\n ip address 10.1.1.1 255.255.255.0\ninterface Vlan130\n ip address 10.1.3.1/25\naccess-list 10 permit 10.9.0.0 0.0.255.255\nrouter ospf 1\n network 10.7.0.0 255.255.0.0",
+            true,
+        );
+        let devices = ["SW1".to_string()];
+        let check = |answer: &str| check_with(answer, &[], &devices, &|_| None, &s);
+        let clean = check(
+            "Vlan120 is 10.1.1.1/24 on SW1.\n\
+             Vlan130 is 10.1.3.1 255.255.255.128 on SW1.\n\
+             Vlan120 is 10.1.1.1 255.255.255.0.",
+        );
+        assert_eq!(clean, Grounding::default(), "{clean:#?}");
+        let wrong = check(
+            "Vlan120 is 10.1.1.1/25 on SW1.\n\
+             Vlan130 is 10.1.1.1/24 on SW1.\n\
+             The list permits 10.9.0.0/16.\n\
+             Vlan130 is 10.1.3.1/16.",
+        );
+        assert_eq!(
+            wrong.uncited_sentences,
+            [
+                "Vlan120 is 10.1.1.1/25 on SW1.",
+                "Vlan130 is 10.1.1.1/24 on SW1.",
+                "The list permits 10.9.0.0/16.",
+                "Vlan130 is 10.1.3.1/16.",
+            ],
+            "{wrong:#?}"
         );
     }
 
