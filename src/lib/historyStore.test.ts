@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { HistoryEntry, ProjectPage, TopoNode } from '../state/store';
-import { packHistory, unpackHistory } from './historyStore';
+import { packHistory, unpackHistory, type PooledHistory } from './historyStore';
 
 const node = (id: string, x: number): TopoNode =>
   ({ id, type: 'device', position: { x, y: 0 }, data: { label: id } }) as unknown as TopoNode;
@@ -27,8 +27,10 @@ describe('undo history kept between sessions', () => {
 
   it('writes each shared object once', () => {
     const packed = packHistory(42, past, future);
-    // a once, b three ways, three pages, one probe list, one shape list.
-    expect(packed.pool.length).toBe(1 + 3 + 3 + 1 + 1);
+    const kept = JSON.parse(packed.text) as { pool: Record<string, unknown>; pages: Record<string, unknown> };
+    // a once, b three ways, one probe list, one shape list; and three pages.
+    expect(Object.keys(kept.pool).length).toBe(1 + 3 + 1 + 1);
+    expect(Object.keys(kept.pages).length).toBe(3);
     expect(packed.stamp).toBe(42);
   });
 
@@ -53,6 +55,97 @@ describe('undo history kept between sessions', () => {
     expect(first!.probes).toBe(back.future[0]!.probes);
     expect(back.past[0]!.customShapes).toBeUndefined();
     expect(back.future[0]!.customShapes).toEqual([]);
+  });
+
+  it('carries the racks, the stacks and the device templates, so a change to one is undone after reopening', () => {
+    const racks = [{ id: 'r1', name: 'Row A 01', units: 42 }];
+    const stacks = [{ id: 's1', name: 'Stack one', members: [] }];
+    const deviceTemplates = [{ id: 't1', name: 'Access switch' }];
+    const entry = { pages: [p1], activePageId: 'p1', probes, racks, stacks, deviceTemplates } as unknown as HistoryEntry;
+    const back = unpackHistory(JSON.parse(JSON.stringify(packHistory(1, [entry], []))));
+    expect(back.past[0]!.racks).toEqual(racks);
+    expect(back.past[0]!.stacks).toEqual(stacks);
+    expect(back.past[0]!.deviceTemplates).toEqual(deviceTemplates);
+    // A step taken when the project had no rack says so: undoing to it takes
+    // away a rack added since, as it does before the project is closed.
+    const none = unpackHistory(JSON.parse(JSON.stringify(packHistory(1, [{ pages: [p1], activePageId: 'p1', probes }], []))));
+    expect('racks' in none.past[0]!).toBe(true);
+    expect(none.past[0]!.racks).toBeUndefined();
+  });
+
+  it('reads a history kept in the earlier form', () => {
+    const earlier: PooledHistory = {
+      version: 1,
+      stamp: 7,
+      pool: [
+        { shell: { id: 'p1', name: 'p1', canvas: { minimap: true } }, nodes: [1, 2], edges: [] },
+        a,
+        b,
+        [],
+        { shell: { id: 'p1', name: 'p1', canvas: { minimap: true } }, nodes: [1, 5], edges: [] },
+        b2,
+      ],
+      past: [
+        { activePageId: 'p1', pages: [0], probes: 3, customShapes: null, ipam: null },
+        { activePageId: 'p1', pages: [4], probes: 3, customShapes: null },
+      ],
+      future: [],
+    };
+    const back = unpackHistory(JSON.parse(JSON.stringify(earlier)));
+    expect(back.past).toEqual(past);
+    expect(back.past[0]!.pages[0]!.nodes[0]).toBe(back.past[1]!.pages[0]!.nodes[0]);
+    // It says nothing of the racks, and undoing to it leaves them alone.
+    expect('racks' in back.past[0]!).toBe(false);
+  });
+
+  it('writes out at a later save only what changed since the one before', () => {
+    // A page of three hundred devices, and twenty steps that each moved one.
+    const devices = Array.from({ length: 300 }, (_, i) => node(`d${i}`, i * 10));
+    const steps: HistoryEntry[] = [];
+    let now = page('big', devices);
+    for (let i = 0; i < 20; i++) {
+      steps.push({ pages: [now], activePageId: 'big', probes });
+      const nodes = [...now.nodes];
+      nodes[i] = { ...nodes[i]!, position: { x: -1 - i, y: 5 } } as TopoNode;
+      now = { ...now, nodes };
+    }
+    const written = vi.spyOn(JSON, 'stringify');
+    try {
+      const first = packHistory(1, steps, []);
+      // Every device and every version of a moved one, once.
+      const atFirst = written.mock.calls.length;
+      expect(atFirst).toBeGreaterThanOrEqual(300 + 19);
+      expect(atFirst).toBeLessThan(300 + 19 + 20 * 8);
+
+      // One more step, and the save after it.
+      const more = [...steps, { pages: [now], activePageId: 'big', probes }];
+      written.mockClear();
+      const second = packHistory(2, more, []);
+      expect(written.mock.calls.length).toBeLessThan(12);
+
+      written.mockRestore();
+      expect(unpackHistory(first).past).toEqual(steps);
+      const back = unpackHistory(second).past;
+      expect(back).toEqual(more);
+      // Three hundred devices and twenty that moved, each kept once.
+      const kept = JSON.parse(second.text) as { pool: Record<string, unknown> };
+      expect(Object.keys(kept.pool).length).toBe(300 + 20 + 1);
+      expect(back[0]!.pages[0]!.nodes[299]).toBe(back[20]!.pages[0]!.nodes[299]);
+    } finally {
+      written.mockRestore();
+    }
+  });
+
+  it('keeps what a later history no longer holds out of it', () => {
+    // The oldest step falls off the end: what only it held is not written.
+    const only = node('gone', 1);
+    const kept1 = node('stays', 2);
+    const old = page('q', [only, kept1]);
+    const newer = { ...old, nodes: [kept1] };
+    packHistory(1, [{ pages: [old], activePageId: 'q', probes }, { pages: [newer], activePageId: 'q', probes }], []);
+    const later = packHistory(2, [{ pages: [newer], activePageId: 'q', probes }], []);
+    expect(later.text).not.toContain('gone');
+    expect(unpackHistory(later).past[0]!.pages[0]!.nodes).toEqual([kept1]);
   });
 
   it('keeps an empty history as an empty history', () => {

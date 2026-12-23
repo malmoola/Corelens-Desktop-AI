@@ -8,8 +8,15 @@
  * Each history entry shares every object that did not change with its
  * neighbours, so two hundred steps of a large diagram cost little more than
  * the diagram. Packing keeps that sharing: every device, link and page is
- * written once, and entries refer to it by index. Unpacking rebuilds the same
- * sharing.
+ * written once, and entries refer to it by number. Unpacking rebuilds the
+ * same sharing.
+ *
+ * What is kept is one piece of text. An object handed to IndexedDB is copied
+ * part by part on the thread the canvas draws on, which for a thousand
+ * devices held the window still for a sixth of a second at every save. A
+ * piece of text is copied in one go; and each object's part of it is written
+ * out once and kept for as long as the object is, so a save after one edit
+ * writes out the one device that changed.
  *
  * History belongs to one save. It is stored with the save's timestamp and
  * restored only when the project on disk still carries that timestamp — so an
@@ -31,9 +38,15 @@ interface PackedEntry {
   customShapes: number | null;
   /** Null for every entry written before the register existed. */
   ipam?: number | null;
+  /** The racks, the stacks and the device templates: absent from every
+   *  entry written before they were kept, null where the project had none. */
+  racks?: number | null;
+  stacks?: number | null;
+  deviceTemplates?: number | null;
 }
 
-export interface PackedHistory {
+/** The history as it was kept before it was kept as text: still read. */
+export interface PooledHistory {
   version: 1;
   /** The `updatedAt` of the save this history belongs to. */
   stamp: number;
@@ -43,61 +56,181 @@ export interface PackedHistory {
   future: PackedEntry[];
 }
 
-export function packHistory(stamp: number, past: HistoryEntry[], future: HistoryEntry[]): PackedHistory {
-  const pool: unknown[] = [];
-  const index = new Map<object, number>();
-  const put = (obj: object, make: () => unknown): number => {
-    const at = index.get(obj);
-    if (at !== undefined) return at;
-    // Reserved before `make`, which may put children of its own.
-    const slot = pool.length;
-    pool.push(null);
-    index.set(obj, slot);
-    pool[slot] = make();
-    return slot;
-  };
-  const packEntry = (e: HistoryEntry): PackedEntry => ({
-    activePageId: e.activePageId,
-    pages: e.pages.map((page) =>
-      put(page, () => {
-        const { nodes, edges, ...shell } = page;
-        return {
-          shell,
-          nodes: nodes.map((n) => put(n, () => n)),
-          edges: edges.map((ed) => put(ed, () => ed)),
-        } satisfies PackedPage;
-      }),
-    ),
-    probes: put(e.probes, () => e.probes),
-    customShapes: e.customShapes ? put(e.customShapes, () => e.customShapes) : null,
-    ipam: e.ipam ? put(e.ipam, () => e.ipam) : null,
-  });
-  return { version: 1, stamp, pool, past: past.map(packEntry), future: future.map(packEntry) };
+export interface PackedHistory {
+  version: 2;
+  /** The `updatedAt` of the save this history belongs to. */
+  stamp: number;
+  /** A `HistoryText`, as JSON. */
+  text: string;
 }
 
-export function unpackHistory(packed: PackedHistory): { past: HistoryEntry[]; future: HistoryEntry[] } {
+/** What `PackedHistory.text` holds. */
+interface HistoryText {
+  /** Every distinct device, link, probe list and the like, once, by number. */
+  pool: Record<string, unknown>;
+  /** Every distinct page, once, by number. */
+  pages: Record<string, PackedPage>;
+  past: PackedEntry[];
+  future: PackedEntry[];
+}
+
+/*
+ * What is remembered from one save to the next, for as long as the objects
+ * themselves are: the number each was given, and its text. The document's
+ * objects are never changed in place (a change makes a new one), which is
+ * what lets an object's text be kept.
+ */
+let nextNumber = 1;
+const numberOf = new WeakMap<object, number>();
+const textOf = new WeakMap<object, string>();
+const jsonOf = new WeakMap<object, string>();
+interface PageNote {
+  number: number;
+  text: string;
+  nodes: readonly TopoNode[];
+  edges: readonly TopoEdge[];
+  nodeNumbers: number[];
+  edgeNumbers: number[];
+}
+const noteOf = new WeakMap<ProjectPage, PageNote>();
+
+/** A value's JSON, kept for an object so a page's settings are not written
+ *  out again for every step that left them alone. */
+function json(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  let text = jsonOf.get(value);
+  if (text === undefined) {
+    text = JSON.stringify(value);
+    jsonOf.set(value, text);
+  }
+  return text;
+}
+
+export function packHistory(stamp: number, past: HistoryEntry[], future: HistoryEntry[]): PackedHistory {
+  const pool: string[] = [];
+  const pages: string[] = [];
+  const pooled = new Set<number>();
+  // The version of each page packed last, by the page's id: the next version
+  // differs from it by the one or two objects its step changed, and what is
+  // the same object in the same place is not looked up again.
+  const last = new Map<string, PageNote>();
+
+  /** An object's number, and its text into the pool the first time. */
+  const put = (obj: object): number => {
+    let n = numberOf.get(obj);
+    if (n === undefined) {
+      n = nextNumber++;
+      numberOf.set(obj, n);
+    }
+    if (!pooled.has(n)) {
+      pooled.add(n);
+      let text = textOf.get(obj);
+      if (text === undefined) {
+        text = `"${n}":${JSON.stringify(obj)}`;
+        textOf.set(obj, text);
+      }
+      pool.push(text);
+    }
+    return n;
+  };
+  /** The numbers of a page's objects; `was` is the version packed before. */
+  const numbers = <T extends object>(list: readonly T[], was: readonly T[] | undefined, wasNumbers: number[] | undefined): number[] => {
+    const out = new Array<number>(list.length);
+    for (let i = 0; i < list.length; i++) {
+      const x = list[i]!;
+      out[i] = was && wasNumbers && was[i] === x ? wasNumbers[i]! : put(x);
+    }
+    return out;
+  };
+  /** A page packed at an earlier save: only what this pool lacks is put. */
+  const putAgain = <T extends object>(list: readonly T[], was: readonly T[] | undefined): void => {
+    for (let i = 0; i < list.length; i++) if (!was || was[i] !== list[i]) put(list[i]!);
+  };
+  const paged = new Set<number>();
+  const putPage = (page: ProjectPage): number => {
+    let note = noteOf.get(page);
+    if (note && paged.has(note.number)) return note.number;
+    const was = last.get(page.id);
+    if (note) {
+      putAgain(page.nodes, was?.nodes);
+      putAgain(page.edges, was?.edges);
+    } else {
+      const { nodes, edges, ...shell } = page;
+      const nodeNumbers = numbers(nodes, was?.nodes, was?.nodeNumbers);
+      const edgeNumbers = numbers(edges, was?.edges, was?.edgeNumbers);
+      const fields = Object.entries(shell)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => `${JSON.stringify(k)}:${json(v)}`);
+      const number = nextNumber++;
+      note = {
+        number,
+        nodes,
+        edges,
+        nodeNumbers,
+        edgeNumbers,
+        text: `"${number}":{"shell":{${fields.join(',')}},"nodes":[${nodeNumbers.join(',')}],"edges":[${edgeNumbers.join(',')}]}`,
+      };
+      noteOf.set(page, note);
+    }
+    paged.add(note.number);
+    pages.push(note.text);
+    last.set(page.id, note);
+    return note.number;
+  };
+  const orNone = (obj: object | undefined): number | null => (obj ? put(obj) : null);
+  const packEntry = (e: HistoryEntry): PackedEntry => ({
+    activePageId: e.activePageId,
+    pages: e.pages.map(putPage),
+    probes: put(e.probes),
+    customShapes: orNone(e.customShapes),
+    ipam: orNone(e.ipam),
+    racks: orNone(e.racks),
+    stacks: orNone(e.stacks),
+    deviceTemplates: orNone(e.deviceTemplates),
+  });
+  const entries = { past: past.map(packEntry), future: future.map(packEntry) };
+  return {
+    version: 2,
+    stamp,
+    text: `{"pool":{${pool.join(',')}},"pages":{${pages.join(',')}},"past":${JSON.stringify(entries.past)},"future":${JSON.stringify(entries.future)}}`,
+  };
+}
+
+export function unpackHistory(packed: PackedHistory | PooledHistory): { past: HistoryEntry[]; future: HistoryEntry[] } {
+  // The earlier form names its objects by their place in a list, this one by
+  // number: read the same way.
+  const kept: HistoryText | PooledHistory = packed.version === 1 ? packed : (JSON.parse(packed.text) as HistoryText);
+  const pool = kept.pool as Record<number, unknown>;
+  const packedPages = ('pages' in kept ? kept.pages : kept.pool) as Record<number, PackedPage>;
   const pages = new Map<number, ProjectPage>();
   const pageAt = (i: number): ProjectPage => {
     let page = pages.get(i);
     if (!page) {
-      const p = packed.pool[i] as PackedPage;
+      const p = packedPages[i]!;
       page = {
         ...p.shell,
-        nodes: p.nodes.map((n) => packed.pool[n] as TopoNode),
-        edges: p.edges.map((e) => packed.pool[e] as TopoEdge),
+        nodes: p.nodes.map((n) => pool[n] as TopoNode),
+        edges: p.edges.map((e) => pool[e] as TopoEdge),
       } as ProjectPage;
       pages.set(i, page);
     }
     return page;
   };
+  const at = <T>(i: number | null | undefined): T | undefined => (i == null ? undefined : (pool[i] as T));
   const unpackEntry = (e: PackedEntry): HistoryEntry => ({
     activePageId: e.activePageId,
     pages: e.pages.map(pageAt),
-    probes: packed.pool[e.probes] as HistoryEntry['probes'],
-    customShapes: e.customShapes === null ? undefined : (packed.pool[e.customShapes] as HistoryEntry['customShapes']),
-    ipam: e.ipam == null ? undefined : (packed.pool[e.ipam] as HistoryEntry['ipam']),
+    probes: pool[e.probes] as HistoryEntry['probes'],
+    customShapes: at(e.customShapes),
+    ipam: at(e.ipam),
+    // An entry written before these were kept says nothing of them, and
+    // undoing to it leaves them as they are; one written since says what
+    // there was, none included.
+    ...('racks' in e ? { racks: at<HistoryEntry['racks']>(e.racks) } : {}),
+    ...('stacks' in e ? { stacks: at<HistoryEntry['stacks']>(e.stacks) } : {}),
+    ...('deviceTemplates' in e ? { deviceTemplates: at<HistoryEntry['deviceTemplates']>(e.deviceTemplates) } : {}),
   });
-  return { past: packed.past.map(unpackEntry), future: packed.future.map(unpackEntry) };
+  return { past: kept.past.map(unpackEntry), future: kept.future.map(unpackEntry) };
 }
 
 // ---------------------------------------------------------------- IndexedDB
@@ -152,21 +285,24 @@ export async function loadHistory(
   stamp: number,
 ): Promise<{ past: HistoryEntry[]; future: HistoryEntry[] } | null> {
   try {
-    let packed = (await withStore('readonly', (s) => s.get(projectId))) as PackedHistory | undefined;
+    let packed = (await withStore('readonly', (s) => s.get(projectId))) as Kept | undefined;
     if (!packed) packed = await fromPreviousName(projectId);
-    if (!packed || packed.version !== 1 || packed.stamp !== stamp) return null;
+    if (!packed || (packed.version !== 1 && packed.version !== 2) || packed.stamp !== stamp) return null;
     return unpackHistory(packed);
   } catch {
     return null;
   }
 }
 
-async function fromPreviousName(projectId: string): Promise<PackedHistory | undefined> {
+/** What a project's slot may hold: this form or the earlier one. */
+type Kept = PackedHistory | PooledHistory;
+
+async function fromPreviousName(projectId: string): Promise<Kept | undefined> {
   // Opening a database that is not there creates it, so ask first.
   const existing = typeof indexedDB.databases === 'function' ? await indexedDB.databases() : [];
   for (const name of PREVIOUS_DB_NAMES) {
     if (!existing.some((db) => db.name === name)) continue;
-    const packed = (await withStore('readonly', (s) => s.get(projectId), name)) as PackedHistory | undefined;
+    const packed = (await withStore('readonly', (s) => s.get(projectId), name)) as Kept | undefined;
     if (packed) return packed;
   }
   return undefined;
