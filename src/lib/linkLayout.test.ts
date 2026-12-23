@@ -17,6 +17,7 @@ import {
   layoutLinks,
   layoutLinksAfterMove,
   nextLayoutPass,
+  nextRoutes,
   newRouteCache,
   orthoPoints,
   outlineAnchor,
@@ -799,6 +800,142 @@ describe('nextLayoutPass', () => {
     const frame = nextLayoutPass(first, movedB(), fewer, 'glyph', true, opts());
     expect(frame.frozen).toBe(false);
     expect(frame.layout).toEqual(layoutLinks(movedB(), fewer, opts()));
+  });
+});
+
+describe('a routed link while its device is dragged, and after', () => {
+  // A wall of devices between two rows: every link from the top row to the
+  // bottom one has to go round.
+  const page = () => [
+    glyph('a', 0, 0), glyph('b', 300, 0), glyph('c', 600, 0),
+    glyph('w1', 0, 220), glyph('w2', 300, 220), glyph('w3', 600, 220),
+    glyph('x', 0, 480), glyph('y', 300, 480), glyph('z', 600, 480),
+  ];
+  const routed = (id: string, a: string, b: string, data: Record<string, unknown> = {}) => link(id, a, b, { pathType: 'auto', ...data });
+  const edges = [routed('1', 'a', 'x'), routed('2', 'b', 'y'), routed('3', 'c', 'z'), routed('4', 'a', 'y')];
+  const plain = (nodes: ReturnType<typeof glyph>[], list = edges) => layoutLinks(nodes, list, { shapeOf: canvasShapeOf('glyph') });
+
+  it('is drawn as a plain run in a frame of the drag, and nothing looks for a way round', () => {
+    const nodes = page();
+    const base = { nodes, layout: layout(nodes, edges) };
+    const dragged = nodes.map((n) => (n.id === 'a' ? { ...n, position: { x: 40, y: -30 } } : n));
+    let asked = 0;
+    const frame = layoutLinksAfterMove(base, dragged, edges, {
+      shapeOf: canvasShapeOf('glyph'),
+      obstacles: () => {
+        asked++;
+        return obstaclesFor(dragged);
+      },
+      routes: newRouteCache(),
+    });
+    expect(asked).toBe(0);
+    // The moved device's links run from end to end as a right-angled link
+    // would; the routes of the others are the ones they had.
+    const straight = plain(dragged);
+    for (const id of ['1', '4']) expect(frame.get(id)!.points, `link ${id}`).toEqual(straight.get(id)!.points);
+    for (const id of ['2', '3']) expect(frame.get(id), `link ${id}`).toBe(base.layout.get(id));
+    // And that run is not the way round: the wall is in it.
+    expect(frame.get('1')!.points).not.toEqual(layout(dragged, edges).get('1')!.points);
+  });
+
+  it('finds its way round once the drop has been drawn', () => {
+    const nodes = page();
+    const routes = newRouteCache();
+    const opts = (ns: ReturnType<typeof glyph>[]) => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(ns), routes });
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts(nodes));
+    const dragged = nodes.map((n) => (n.id === 'a' ? { ...n, position: { x: 40, y: -30 } } : n));
+    const frame = nextLayoutPass(first, dragged, edges, 'glyph', true, opts(dragged));
+    const drop = nextLayoutPass(frame, dragged, edges, 'glyph', false, opts(dragged));
+    expect(drop.dropped).toBe(true);
+    expect(drop.layout.get('1')!.points).toEqual(plain(dragged).get('1')!.points);
+    const settled = nextLayoutPass(drop, dragged, edges, 'glyph', false, opts(dragged));
+    expect(settled.layout).toEqual(layout(dragged, edges));
+  });
+
+  it('leaves the ways it has no time to look for waiting, and finds them a few at a time', () => {
+    const nodes = page();
+    const routes = newRouteCache();
+    let allowed = 1;
+    const opts = { shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes), routes, search: () => allowed-- > 0 };
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts);
+    const want = layout(nodes, edges);
+    // One way was looked for; the other three links are drawn plain and wait.
+    expect(routes.waiting.map((w) => w.id)).toEqual(['2', '3', '4']);
+    expect(first.layout.get('1')).toEqual(want.get('1'));
+    for (const id of ['2', '3', '4']) {
+      expect(first.layout.get(id)!.points, `link ${id}`).toEqual(plain(nodes).get(id)!.points);
+      expect(first.layout.get(id)!.points, `link ${id}`).not.toEqual(want.get(id)!.points);
+    }
+    // A turn that has time for one more after its first: two found, one left.
+    let more = 1;
+    const second = nextRoutes(first, routes, () => more-- > 0);
+    expect(second).not.toBe(first);
+    expect(second.full.layout).toBe(second.layout);
+    expect(routes.waiting.map((w) => w.id)).toEqual(['4']);
+    expect(second.layout.get('2')).toEqual(want.get('2'));
+    expect(second.layout.get('3')).toEqual(want.get('3'));
+    // What did not change is the object it was.
+    expect(second.layout.get('1')).toBe(first.layout.get('1'));
+    expect(second.layout.get('4')).toBe(first.layout.get('4'));
+    // A turn always finds one, however little time it has.
+    const third = nextRoutes(second, routes, () => false);
+    expect(routes.waiting).toEqual([]);
+    expect(third.layout).toEqual(want);
+    // Nothing waiting: the pass as it is.
+    expect(nextRoutes(third, routes, () => true)).toBe(third);
+    // And the next pass over the same page takes them all as found.
+    let searched = 0;
+    const again = layoutLinks(nodes, edges, { ...opts, search: () => (searched++, false) });
+    expect(searched).toBe(0);
+    expect(again).toEqual(want);
+  });
+
+  it('keeps the way a link had, while it waits, when a device was moved near it', () => {
+    const nodes = page();
+    const routes = newRouteCache();
+    const opts = (ns: ReturnType<typeof glyph>[], search?: () => boolean) => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(ns), routes, search });
+    const first = layoutLinks(nodes, edges, opts(nodes));
+    // The wall's middle device moves a little: link 2's ends are where they
+    // were, and its way round may not be.
+    const moved = nodes.map((n) => (n.id === 'w2' ? { ...n, position: { x: 330, y: 220 } } : n));
+    const held = layoutLinks(moved, edges, opts(moved, () => false));
+    expect(held.get('2')!.points).toEqual(first.get('2')!.points);
+    expect(routes.waiting.some((w) => w.id === '2')).toBe(true);
+    // A pass before its turn came does not take the old way for a found one.
+    const next = layoutLinks(moved, edges, opts(moved, () => false));
+    expect(routes.waiting.some((w) => w.id === '2')).toBe(true);
+    expect(next.get('2')!.points).toEqual(first.get('2')!.points);
+    // Found, it is the way a pass with nothing kept finds.
+    const pass = { nodes: moved, edges, nodeStyle: 'glyph', layout: next, full: { nodes: moved, layout: next }, frozen: false, dropped: false };
+    expect(nextRoutes(pass, routes, () => true).layout).toEqual(layout(moved, edges));
+  });
+
+  it('gives a found way to the copies of a cable drawn as it, each the right way round', () => {
+    const nodes = page();
+    const ports = { sourcePortLabel: 'Port 8', targetPortLabel: 'Port 2' };
+    const list = [routed('1', 'a', 'x', ports), routed('twin', 'a', 'x', ports), routed('back', 'x', 'a', { sourcePortLabel: 'Port 2', targetPortLabel: 'Port 8' })];
+    const routes = newRouteCache();
+    const opts = { shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(nodes), routes, search: () => false };
+    const first = nextLayoutPass(null, nodes, list, 'glyph', false, opts);
+    expect(routes.waiting.map((w) => w.id)).toEqual(['1']);
+    const found = nextRoutes(first, routes, () => true);
+    const want = layout(nodes, list);
+    expect(found.layout).toEqual(want);
+    expect(found.layout.get('twin')!.points).toBe(found.layout.get('1')!.points);
+    expect(found.layout.get('back')!.points).toEqual([...found.layout.get('1')!.points!].reverse());
+  });
+
+  it('does not look for ways while a drag holds the page', () => {
+    const nodes = page();
+    const routes = newRouteCache();
+    const opts = (ns: ReturnType<typeof glyph>[]) => ({ shapeOf: canvasShapeOf('glyph'), obstacles: () => obstaclesFor(ns), routes, search: () => false });
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts(nodes));
+    const waiting = routes.waiting.length;
+    expect(waiting).toBeGreaterThan(0);
+    const dragged = nodes.map((n) => (n.id === 'z' ? { ...n, position: { x: 640, y: 500 } } : n));
+    const frame = nextLayoutPass(first, dragged, edges, 'glyph', true, opts(dragged));
+    expect(nextRoutes(frame, routes, () => true)).toBe(frame);
+    expect(routes.waiting.length).toBe(waiting);
   });
 });
 

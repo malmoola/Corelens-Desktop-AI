@@ -265,6 +265,36 @@ const pathEnds = async (edgeId) => {
   const two = await pathEnds("e1b");
   const midX = (d) => { const n = d.match(/-?\d+(\.\d+)?/g).map(Number); const xs = n.filter((_, i) => i % 2 === 0); return xs[Math.floor(xs.length / 2)]; };
   check("two auto links between one pair run in separate lanes", one.d !== two.d && Math.abs(one.end.x - two.end.x) >= 8, JSON.stringify({ a: one.end, b: two.end, mids: [midX(one.d), midX(two.d)] }));
+  // While its device is dragged an auto link runs from end to end, through
+  // the note; let go, it finds its way round again.
+  {
+    const round = (d) => { const xs = d.match(/-?\d+(\.\d+)?/g).map(Number).filter((_, i) => i % 2 === 0); return Math.max(...xs) > 390 + 10 || Math.min(...xs) < 290 - 10; };
+    const corners = (d) => (d.match(/Q/g) ?? []).length;
+    const before = await pathEnds("e1");
+    const acc = await page.locator('.react-flow__node[data-id="acc"] .cv-glyph-hit, .react-flow__node[data-id="acc"] .cv-glyph-art').first().boundingBox();
+    const from = { x: acc.x + acc.width / 2, y: acc.y + acc.height / 2 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 4, from.y + 30, { steps: 5 });
+    await page.mouse.move(from.x + 6, from.y + 60, { steps: 5 });
+    await settle(page);
+    const held = await pathEnds("e1");
+    check("dragged, an auto link is drawn from end to end, not round what is in its way", round(before.d) && !round(held.d) && corners(held.d) < corners(before.d), JSON.stringify({ before: before.d, held: held.d }));
+    check("and its end follows the device", held.end.y > before.end.y + 40, JSON.stringify([before.end, held.end]));
+    await page.mouse.up();
+    await settle(page);
+    await page.waitForFunction(() => {
+      const d = document.querySelector('.react-flow__edge[data-id="e1"] path')?.getAttribute("d") ?? "";
+      const xs = (d.match(/-?\d+(\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 0);
+      return Math.max(...xs) > 400 || Math.min(...xs) < 280;
+    }, null, { timeout: 5000 }).catch(() => {});
+    const dropped = await pathEnds("e1");
+    check("let go, it goes round again", round(dropped.d) && Math.abs(dropped.end.y - held.end.y) < 2, dropped.d);
+    await page.keyboard.press("Control+z");
+    await settle(page);
+    const undone = await pathEnds("e1");
+    check("and the drag undone, it is where it was", undone.d === before.d, JSON.stringify({ before: before.d, undone: undone.d }));
+  }
   // Re-route all: every link back on the page's default path, hand-drawn routes and pinned ends gone.
   await page.evaluate(() => window.__cvStore.getState().updateEdgeData("e2", { waypoints: [{ x: 500, y: 50 }] }));
   await settle(page);

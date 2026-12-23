@@ -39,7 +39,7 @@ import type { LinkLayout } from '../lib/linkLayout';
 import { openAttribution } from '../lib/externalLink';
 import { withoutHiddenManagement } from '../lib/drawnLinks';
 import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
-import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '../lib/linkLayout';
+import { canvasShapeOf, newRouteCache, nextLayoutPass, nextRoutes, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
 import { CULL_MIN_NODES, sizeHints } from '../lib/flowCull';
@@ -105,6 +105,13 @@ const NO_FILLS: Map<string, string> = new Map();
 const NO_NODES: TopoNode[] = [];
 const NO_EDGES: TopoEdge[] = [];
 const NO_LAYOUT: Map<string, LinkLayout> = new Map();
+/** How long a pass over the page may look for routed links' ways round
+ *  devices before it leaves the rest for the frames after it: a page being
+ *  opened or edited, the pass straight after a drop, and each frame's turn
+ *  at what waits. In milliseconds. */
+const ROUTE_MS = 40;
+const ROUTE_MS_AFTER_DROP = 6;
+const ROUTE_MS_A_FRAME = 5;
 const NO_SHIFTS: Map<string, LabelShift> = new Map();
 const NONE_YET: ReadonlySet<string> = new Set();
 /** How many devices the elements take back in the first frame of a
@@ -392,7 +399,17 @@ export const CanvasFlow = memo(function CanvasFlow({
     void settle;
     // Drawn far, no link is laid out: each is a line between two blocks.
     if (far) return laidOut.current?.layout ?? NO_LAYOUT;
-    const opts = { shapeOf: canvasShapeOf(nodeStyle), obstacles: () => obstaclesFor(view.nodes), routes: routeCache.current };
+    // The ways round devices are looked for only as long as the pass can
+    // spare: straight after a drop the page is in the hand again at once.
+    // What is left waits for the turns below.
+    const began = performance.now();
+    const spare = laidOut.current?.dropped ? ROUTE_MS_AFTER_DROP : ROUTE_MS;
+    const opts = {
+      shapeOf: canvasShapeOf(nodeStyle),
+      obstacles: () => obstaclesFor(view.nodes),
+      routes: routeCache.current,
+      search: () => performance.now() - began < spare,
+    };
     laidOut.current = nextLayoutPass(laidOut.current, view.nodes, view.edges, nodeStyle, dragging, opts);
     return laidOut.current.layout;
   }, [view.nodes, view.edges, nodeStyle, dragging, settle, far]);
@@ -403,6 +420,22 @@ export const CanvasFlow = memo(function CanvasFlow({
     const timer = window.setTimeout(() => setSettle((n) => n + 1), 0);
     return () => window.clearTimeout(timer);
   }, [linkLayout]);
+  // The routed links a pass had no time for find their way a few each
+  // frame, and are drawn as they do, until none waits. Not while a drag
+  // holds the page: its drop asks again.
+  useEffect(() => {
+    if (far || dragging || laidOut.current?.frozen !== false || routeCache.current.waiting.length === 0) return;
+    const frame = requestAnimationFrame(() => {
+      const pass = laidOut.current;
+      if (!pass || pass.frozen) return;
+      const began = performance.now();
+      const next = nextRoutes(pass, routeCache.current, () => performance.now() - began < ROUTE_MS_A_FRAME);
+      if (next === pass) return;
+      laidOut.current = next;
+      setSettle((n) => n + 1);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [linkLayout, dragging, far]);
   // Parallel links folded into one line, where the page asks for it: worked
   // out from the page's shape, not from a drag, and drawn along the middle
   // member's own route, so folding and opening move no end.
