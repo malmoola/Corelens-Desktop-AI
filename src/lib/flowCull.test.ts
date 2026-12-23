@@ -12,15 +12,27 @@ describe('drawing only what is in sight', () => {
 });
 
 describe('what React Flow is told about an object it has not drawn', () => {
-  it('a device has a handle at the middle of each side, named as its element names them', () => {
+  it('a device has one handle, at the middle of its top, named as its element names it', () => {
     const h = sideHandles(76, 76);
-    expect(h.map((x) => x.id)).toEqual(['t', 'r', 'b', 'l']);
-    expect(h.map((x) => [x.x, x.y])).toEqual([[38, 0], [76, 38], [38, 76], [0, 38]]);
-    // Every one a source: links are looked for among sources at both ends.
-    expect(new Set(h.map((x) => x.type))).toEqual(new Set(['source']));
-    // And the names the device's own element gives them.
+    expect(h.map((x) => x.id)).toEqual(['t']);
+    expect(h.map((x) => [x.x, x.y])).toEqual([[38, 0]]);
+    // A source: links are looked for among sources at both ends.
+    expect(h[0]!.type).toBe('source');
+    // The device's own element has it first in both of its forms, before
+    // any handle a theme adds, since a link ends on the first.
     const device = readText(new URL('../components/nodes/DeviceNode.tsx', import.meta.url));
-    for (const id of ['t', 'r', 'b', 'l']) expect(device).toContain(`id="${id}" className="cv-handle"`);
+    const first = '<Handle type="source" position={Position.Top} id="t" className="cv-handle" isConnectable={false} />';
+    const forms = device.split(first);
+    expect(forms).toHaveLength(3);
+    expect(forms[1]!.trimStart().startsWith('{theme === BLUEPRINT_THEME && <OtherHandles />}')).toBe(true);
+    expect(forms[2]!.trimStart().startsWith('{theme === BLUEPRINT_THEME && <OtherHandles />}')).toBe(true);
+  });
+
+  it('a link is handed to React Flow with no handle named, whatever side the page names for it', () => {
+    // A link that names a handle its device does not have is not drawn at all.
+    const canvas = readText(new URL('../components/CanvasFlow.tsx', import.meta.url));
+    expect(canvas).toContain('const plain = { ...e, sourceHandle: null, targetHandle: null, ariaLabel, zIndex };');
+    expect(canvas).toContain('const out = dimmed ? { ...plain,');
   });
 
   it('one list per size, however many devices are that size', () => {

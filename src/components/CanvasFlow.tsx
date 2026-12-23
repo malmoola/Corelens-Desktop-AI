@@ -687,7 +687,12 @@ export const CanvasFlow = memo(function CanvasFlow({
       const was = derivedEdges.current.get(e);
       const zIndex = linkLevel;
       if (was && was.ariaLabel === ariaLabel && was.dimmed === dimmed && was.zIndex === zIndex) return was.out;
-      const out = dimmed ? { ...e, ariaLabel, zIndex, className: `${e.className ?? ''} is-dimmed`.trim() } : { ...e, ariaLabel, zIndex };
+      // React Flow is given no handle names: a device has the one handle it
+      // needs to draw a link at all, and a link named for a side the device
+      // has no handle on would not be drawn. Where an end meets its device
+      // is the layout's, which reads the page's own links, sides and all.
+      const plain = { ...e, sourceHandle: null, targetHandle: null, ariaLabel, zIndex };
+      const out = dimmed ? { ...plain, className: `${e.className ?? ''} is-dimmed`.trim() } : plain;
       derivedEdges.current.set(e, { ariaLabel, dimmed, zIndex, out });
       return out;
     });
@@ -1050,10 +1055,10 @@ export const CanvasFlow = memo(function CanvasFlow({
       onSelectionDragStop={onSelectionDragStop}
       onNodeDragStop={onNodeDragStop}
       /* A new link is drawn from a device's ring band (LinkBands), not from
-         React Flow's handles, which stay on every device, hidden and not
-         connectable, because React Flow measures them. Loose mode stays: in
-         strict mode a link's end is looked for only among target handles,
-         and every handle is a source. */
+         React Flow's handles. One stays on every device, hidden and not
+         connectable, because React Flow draws no link to a device without
+         one. Loose mode stays: in strict mode a link's end is looked for
+         only among target handles, and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
       /* A large page keeps elements only for what the window shows
          (lib/flowCull.ts). */

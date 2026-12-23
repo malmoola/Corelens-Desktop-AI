@@ -29,6 +29,18 @@ import { sameDeviceProps } from '../../lib/flowMemo';
 
 /** The star on a starred device: `STAR_SIZE` across at full size, and
  *  enlarged against the zoom by the canvas (`--cv-star-k`). */
+/** The handles at the other three sides, which link nothing: elements only
+ *  for a theme that shows a device's four on the device under the pointer. */
+function OtherHandles() {
+  return (
+    <>
+      <Handle type="source" position={Position.Right} id="r" className="cv-handle" isConnectable={false} />
+      <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" isConnectable={false} />
+      <Handle type="source" position={Position.Left} id="l" className="cv-handle" isConnectable={false} />
+    </>
+  );
+}
+
 function StarMark({ className }: { className: string }) {
   return (
     <svg className={className} viewBox="-7.5 -7.5 15 15" width={STAR_SIZE} height={STAR_SIZE} aria-hidden="true">
@@ -362,10 +374,12 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
           lineClassName="cv-resize-line"
           handleClassName="cv-resize-handle"
         />
+        {/* One handle, the first and the one React Flow ends every link on:
+            it draws no link to a device without one. Where a link's end is
+            drawn is the layout's. The other three are elements only where
+            a theme shows them. */}
         <Handle type="source" position={Position.Top} id="t" className="cv-handle" isConnectable={false} />
-        <Handle type="source" position={Position.Right} id="r" className="cv-handle" isConnectable={false} />
-        <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" isConnectable={false} />
-        <Handle type="source" position={Position.Left} id="l" className="cv-handle" isConnectable={false} />
+        {theme === BLUEPRINT_THEME && <OtherHandles />}
 
         {/* The drawing, the marks on it and the lines of text under it are
             all this element's own children: a wrapper round the drawing and
@@ -542,9 +556,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
       {!isText && (
         <>
           <Handle type="source" position={Position.Top} id="t" className="cv-handle" isConnectable={false} />
-          <Handle type="source" position={Position.Right} id="r" className="cv-handle" isConnectable={false} />
-          <Handle type="source" position={Position.Bottom} id="b" className="cv-handle" isConnectable={false} />
-          <Handle type="source" position={Position.Left} id="l" className="cv-handle" isConnectable={false} />
+          {theme === BLUEPRINT_THEME && <OtherHandles />}
         </>
       )}
 

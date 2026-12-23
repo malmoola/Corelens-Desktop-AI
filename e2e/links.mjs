@@ -360,8 +360,8 @@ const pathEnds = async (edgeId) => {
     made.own > 0 && made.own <= 5 && made.bands === 1 && made.labels === 0, JSON.stringify(made));
   check("its glow is translucent by its stroke, not by an opacity of its own",
     made.halo !== null && made.halo.opacity === "1" && Math.abs(Number(made.halo.strokeOpacity) - 0.13) < 0.005, JSON.stringify(made.halo));
-  check("a device's connection dots are hidden, not only transparent, and placed without a transform",
-    made.handles.length === 4 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
+  check("a device has one connection dot, the one a link is drawn by, hidden, not only transparent, and placed without a transform",
+    made.handles.length === 1 && made.handles.every((h) => h.visibility === "hidden" && h.transform === "none"), JSON.stringify(made.handles));
   // Pointed at, the dots stay hidden and untouchable, and the ring band
   // shows instead: centred on the device, its stroke reaching 8 px inside
   // the ring (6 out from the box) and 4 px outside it, on screen.
@@ -378,8 +378,8 @@ const pathEnds = async (edgeId) => {
     })(),
   }));
   const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
-  check("pointed at, a device's dots stay hidden and untouchable",
-    pointed.dots.length === 4 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
+  check("pointed at, a device's one dot stays hidden and untouchable",
+    pointed.dots.length === 1 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
   check("…and its ring band shows, centred on it",
     pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
     JSON.stringify({ band: pointed.band, cx, cy }));

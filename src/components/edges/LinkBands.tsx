@@ -10,9 +10,9 @@
  *
  * One layer for the whole canvas, drawn above the devices, rather than an
  * element on every device: the band is drawn only for the device the pointer
- * is on, for the selected ones and while a link is being drawn. React Flow's
- * own handles stay on every device, hidden and not connectable: it needs
- * them to measure where links attach.
+ * is on, for the selected ones and while a link is being drawn. One of
+ * React Flow's own handles stays on every device, hidden and not
+ * connectable: it draws no link to a device without one.
  */
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useReactFlow, useStore as useFlowStore, useStoreApi, type ReactFlowState } from '@xyflow/react';
