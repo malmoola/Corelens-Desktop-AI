@@ -17,7 +17,7 @@ import { useStore } from '../../state/store';
 import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
 import { shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
-import { capPath, capsFor, doubleWidths, strokeFor } from '../../lib/linkStyle';
+import { capPath, capsFor, doubleMaskBox, doubleWidths, strokeFor } from '../../lib/linkStyle';
 import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintCaps, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
 import { ManyLinksSelected } from './manyLinks';
@@ -27,9 +27,10 @@ import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
 import { type LinkLayout, canvasShapeOf, orthoPoints } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
-import { fractionWhereYReaches, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
+import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
-import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
+import { linkLayoutOf, useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
+import { sameLinkProps } from '../../lib/flowMemo';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
 import { segmentMidpoints, waypointRoute } from '../../lib/waypointRoute';
 import { activePage, pageNodeById } from '../../lib/pages';
@@ -451,18 +452,21 @@ function LiveEdgeInner(props: EdgeProps) {
   void pushKey;
   const sourceChip = portChipBox(`${id}:s`, anchors?.s, sourcePortText, data.sourcePortAt, edgePath, portK);
   const targetChip = portChipBox(`${id}:t`, anchors?.t, targetPortText, data.targetPortAt, edgePath, portK);
-  const sourceChipKey = sourceChip && `${sourceChip.x},${sourceChip.y},${sourceChip.w},${sourceChip.h},${sourceChip.ux},${sourceChip.uy},${sourceChip.fixed ?? false},${anchors?.s.track.length ?? 0}`;
-  const targetChipKey = targetChip && `${targetChip.x},${targetChip.y},${targetChip.w},${targetChip.h},${targetChip.ux},${targetChip.uy},${targetChip.fixed ?? false},${anchors?.t.track.length ?? 0}`;
+  // A chip is registered again when its place or size changes, or when its
+  // anchors were worked out again: the places it may be pushed to follow
+  // them, and are not read here (reading them works them out).
+  const sourceChipKey = sourceChip && `${sourceChip.x},${sourceChip.y},${sourceChip.w},${sourceChip.h},${sourceChip.ux},${sourceChip.uy},${sourceChip.fixed ?? false}`;
+  const targetChipKey = targetChip && `${targetChip.x},${targetChip.y},${targetChip.w},${targetChip.h},${targetChip.ux},${targetChip.uy},${targetChip.fixed ?? false}`;
   useEffect(() => {
     if (sourceChip) registerChip(sourceChip);
     else forgetChip(`${id}:s`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the chip
-  }, [id, sourceChipKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key and the anchors are the chip
+  }, [id, sourceChipKey, anchors]);
   useEffect(() => {
     if (targetChip) registerChip(targetChip);
     else forgetChip(`${id}:t`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key is the chip
-  }, [id, targetChipKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key and the anchors are the chip
+  }, [id, targetChipKey, anchors]);
   useEffect(() => () => {
     forgetChip(`${id}:s`);
     forgetChip(`${id}:t`);
@@ -776,6 +780,15 @@ function LiveEdgeInner(props: EdgeProps) {
     return withJumps(edgePath, hops as { x: number; y: number }[], hopRadius);
   }, [edgePath, livePath, wps.length, wpDrag, hops, hopRadius]);
 
+  // The mask a double line is cut with reaches as far as the line and no
+  // further: the box its path lies in, with room for the stroke and a hop.
+  // A mask over the whole plane was an area the engine painted and kept for
+  // each bundle, every time one moved.
+  const maskBox = useMemo(
+    () => (double ? doubleMaskBox(measurePath(livePath), width, hopRadius) : null),
+    [double, livePath, width, hopRadius],
+  );
+
   const dash = isLeader ? (data.lineStyle === 'solid' ? undefined : '4 4') : stroke.dash;
   const caps = isLeader
     ? { start: data.startCap ?? 'none', end: data.endCap ?? 'none' }
@@ -895,8 +908,8 @@ function LiveEdgeInner(props: EdgeProps) {
       {/* A bundle is two thin lines with the ground between them: the line
           drawn wide, and its middle cut out by a mask, so whatever is under
           the link shows through — the page, the desk, a zone. */}
-      {double && (
-        <mask id={`cv-double-${id}`} maskUnits="userSpaceOnUse" x={-1e6} y={-1e6} width={2e6} height={2e6}>
+      {double && maskBox && (
+        <mask id={`cv-double-${id}`} maskUnits="userSpaceOnUse" x={maskBox.x} y={maskBox.y} width={maskBox.w} height={maskBox.h}>
           <path d={drawnPath} fill="none" stroke="white" strokeWidth={doubleWidths(width).outer + 4} />
           <path d={drawnPath} fill="none" stroke="black" strokeWidth={doubleWidths(width).gap} />
         </mask>
@@ -904,7 +917,7 @@ function LiveEdgeInner(props: EdgeProps) {
       <BaseEdge
         id={id}
         path={drawnPath}
-        mask={double ? `url(#cv-double-${id})` : undefined}
+        mask={double && maskBox ? `url(#cv-double-${id})` : undefined}
         data-kind={double ? 'bundle' : undefined}
         data-dots={dotCount || undefined}
         style={{
@@ -1306,7 +1319,10 @@ function LiveEdgeOrSame(props: EdgeProps) {
   return <LiveEdgeInner {...props} />;
 }
 
-export const LiveEdge = memo(LiveEdgeOrSame);
+// Not for the points React Flow measured, once the page has laid the link
+// out: see lib/flowMemo.ts.
+const laidOut = (id: string) => linkLayoutOf(id) !== undefined;
+export const LiveEdge = memo(LiveEdgeOrSame, (a, b) => sameLinkProps(a, b, laidOut));
 
 // Said in the status line when a page first has more crossings than are
 // drawn with hops; the register says it once for a page. After what the

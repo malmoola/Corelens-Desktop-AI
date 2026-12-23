@@ -51,6 +51,8 @@ import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
 import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayers, type Layer } from '../lib/layers';
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
+import { keptJson, parseKept } from '../lib/longStrings';
+import { RECOVERY_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
 import { arrangementMark, forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
 import { distinctLinks } from '../lib/sameLinks';
 import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
@@ -1721,6 +1723,11 @@ function placePaste(set: (fn: (s: Store) => Partial<Store>) => void, fresh: Clip
 const recoveryKey = (id: string) => `corelens.recovery.${id}`;
 let recoveryTimer: ReturnType<typeof setInterval> | null = null;
 let recoveryUnload: (() => void) | null = null;
+/** The document the slot was last written with, so the same one is not
+ *  written out again minute after minute. */
+let recoveryHolds: { id: string; document: ProjectDocument } | null = null;
+/** Calls off a write of the slot that is waiting for a pause. */
+let recoveryWaiting: (() => void) | null = null;
 
 // A project kept in the company folder: the shared copy's `updatedAt`
 // this machine last saw, and the minute-by-minute refresh of its lock.
@@ -1871,11 +1878,14 @@ function writeRecovery(get: () => Store, about?: ProjectDocument): boolean {
   // Unsaved work from before a crash is on offer and not yet answered:
   // the slot holds it, and is not written over until it is.
   if (!meta || (!dirty && !about) || recovery) return false;
+  const document = about ?? doc;
+  // The slot holds this very document already: not written out again.
+  if (recoveryHolds?.id === meta.id && recoveryHolds.document === document) return true;
   try {
-    localStorage.setItem(
-      recoveryKey(meta.id),
-      JSON.stringify({ savedAt: Date.now(), document: about ?? doc }),
-    );
+    // A picture many devices carry is written once (`keptJson`): written
+    // once per device, a page of devices drawn with stencils did not fit.
+    localStorage.setItem(recoveryKey(meta.id), keptJson({ savedAt: Date.now(), document }));
+    recoveryHolds = { id: meta.id, document };
     return true;
   } catch {
     /* storage full or blocked — the debounced real save still runs */
@@ -1902,6 +1912,7 @@ function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void,
 }
 
 function clearRecovery(id: string): void {
+  if (recoveryHolds?.id === id) recoveryHolds = null;
   try {
     localStorage.removeItem(recoveryKey(id));
   } catch {
@@ -1913,7 +1924,7 @@ function readRecovery(id: string): { savedAt: number; document: ProjectDocument 
   try {
     const raw = localStorage.getItem(recoveryKey(id));
     if (!raw) return null;
-    const slot = JSON.parse(raw) as { savedAt?: number; document?: ProjectDocument };
+    const slot = parseKept(raw) as { savedAt?: number; document?: ProjectDocument };
     // A slot written has no `pages` — pre-migration shape, and
     // restoreRecovery merges this straight onto emptyDocument() without
     // running migrateDocument. Discarding it here is the same "old slot is
@@ -2076,24 +2087,30 @@ function probeById(probes: readonly Probe[]): Map<string, Probe> {
   return probeIndex(probes).byId;
 }
 
-/** Each device's and link's health, worked out once for a given document,
- *  set of results and session. Every link asks for its own and both of its
+/** Each device's and link's health, kept for as long as what it is worked
+ *  out from is the same. Every link asks for its own and both of its
  *  devices', and every device for its own, on every store write: on a page
  *  of 500 devices and 2,000 links that was some 6,000 workings-out for each
- *  batch of monitoring results. All three are replaced, never edited in
- *  place, so the same three mean the same answers. */
+ *  batch of monitoring results.
+ *
+ *  The checks, the results and the session are replaced, never edited in
+ *  place, so the same three mean the same answers and a new one starts
+ *  afresh. The document is not one of them: a click that selects a device
+ *  and a device moved replace the document too, and neither changes any
+ *  health. What a health reads of its own device or link is kept beside the
+ *  answer instead, and the answer stands while that is unchanged. */
 interface StatusMemo {
-  doc: ProjectDocument;
+  probes: readonly Probe[];
   runtime: Map<string, ProbeRuntime>;
   session: Store['session'];
-  nodes: Map<string, HealthStatus>;
-  links: Map<string, HealthStatus>;
+  nodes: Map<string, { status: HealthStatus; maintenance: boolean }>;
+  links: Map<string, { status: HealthStatus; data: unknown; source: string; target: string; from: HealthStatus; to: HealthStatus }>;
 }
 let statusMemo: StatusMemo | null = null;
-function statusMemoFor(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
+function statusMemoFor(probes: readonly Probe[], runtime: Map<string, ProbeRuntime>, session: Store['session']): StatusMemo {
   const m = statusMemo;
-  if (m && m.doc === doc && m.runtime === runtime && m.session === session) return m;
-  return (statusMemo = { doc, runtime, session, nodes: new Map(), links: new Map() });
+  if (m && m.probes === probes && m.runtime === runtime && m.session === session) return m;
+  return (statusMemo = { probes, runtime, session, nodes: new Map(), links: new Map() });
 }
 
 function nodeStatusOf(doc: ProjectDocument, runtime: Map<string, ProbeRuntime>, session: Store['session'], nodeId: string): HealthStatus {
@@ -2608,7 +2625,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // measurement taken after it. The harness tests recovery by planting
     // slots directly, so it loses no coverage; real sessions are unaffected.
     if (!navigator.webdriver) {
-      recoveryTimer = setInterval(() => writeRecovery(get), 60_000);
+      // Each minute, at the next pause: never in the middle of a drag.
+      recoveryTimer = setInterval(() => {
+        recoveryWaiting?.();
+        recoveryWaiting = whenQuiet(() => writeRecovery(get), RECOVERY_TIMES, windowHands());
+      }, 60_000);
       const onUnload = () => writeRecovery(get);
       window.addEventListener('beforeunload', onUnload);
       recoveryUnload = () => window.removeEventListener('beforeunload', onUnload);
@@ -2721,6 +2742,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     }
     await setCurrentProject(null).catch(() => undefined);
     set((s) => ({ settings: { ...s.settings, backupFolder: null, exportFolder: null, projectFolder: null, sftpHost: '', sftpPort: '', sftpFolder: '', sftpCredentialId: '' }, sharedNotice: null }));
+    recoveryWaiting?.();
+    recoveryWaiting = null;
     if (recoveryTimer) {
       clearInterval(recoveryTimer);
       recoveryTimer = null;
@@ -5739,21 +5762,28 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   nodeStatus(nodeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const maintenance = Boolean((nodeById(doc, nodeId)?.data as DeviceNodeData | undefined)?.maintenance);
     const known = memo.nodes.get(nodeId);
-    if (known) return known;
+    if (known && known.maintenance === maintenance) return known.status;
     const status = nodeStatusOf(doc, runtime, session, nodeId);
-    memo.nodes.set(nodeId, status);
+    memo.nodes.set(nodeId, { status, maintenance });
     return status;
   },
 
   linkStatus(edgeId) {
     const { doc, runtime, session } = get();
-    const memo = statusMemoFor(doc, runtime, session);
+    const edge = edgeById(doc, edgeId);
+    if (!edge) return 'unknown';
+    const memo = statusMemoFor(doc.probes, runtime, session);
+    const from = get().nodeStatus(edge.source);
+    const to = get().nodeStatus(edge.target);
     const known = memo.links.get(edgeId);
-    if (known) return known;
+    if (known && known.data === edge.data && known.source === edge.source && known.target === edge.target && known.from === from && known.to === to) {
+      return known.status;
+    }
     const status = linkStatusOf(doc, runtime, session, edgeId, get().nodeStatus);
-    memo.links.set(edgeId, status);
+    memo.links.set(edgeId, { status, data: edge.data, source: edge.source, target: edge.target, from, to });
     return status;
   },
 

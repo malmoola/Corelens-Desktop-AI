@@ -540,7 +540,9 @@ if (await front.count()) {
   const labelOf = (id) => page.locator(`.react-flow__node[data-id="${id}"] .cv-glyph-label`).evaluate((el) => {
     const cs = getComputedStyle(el);
     const [r, g, b] = cs.color.match(/[\d.]+/g).map(Number);
-    return { light: (r + g + b) / 3 > 128, halo: cs.textShadow.includes("232, 232, 232") };
+    // The halo is an outline under the letters, or shadows where the engine cannot order one.
+    const halo = parseFloat(cs.webkitTextStrokeWidth) > 0 ? cs.webkitTextStrokeColor : cs.textShadow;
+    return { light: (r + g + b) / 3 > 128, halo: halo.includes("232, 232, 232") };
   });
   const onBox = await labelOf("zr");
   check("a device on a light box is labelled in dark ink with the box's colour as its halo", !onBox.light && onBox.halo, JSON.stringify(onBox));
@@ -555,7 +557,8 @@ if (await front.count()) {
   // every label.
   const haloOnPage = await page.evaluate(() => {
     const probe = (v) => { const e = document.createElement("i"); e.style.color = `var(${v})`; document.querySelector(".cv-canvas").appendChild(e); const c = getComputedStyle(e).color; e.remove(); return c.replace(/^rgb\(|\)$/g, ""); };
-    const shadow = getComputedStyle(document.querySelector('.react-flow__node[data-id="zr"] .cv-glyph-label')).textShadow;
+    const cs = getComputedStyle(document.querySelector('.react-flow__node[data-id="zr"] .cv-glyph-label'));
+    const shadow = parseFloat(cs.webkitTextStrokeWidth) > 0 ? cs.webkitTextStrokeColor : cs.textShadow;
     return { shadow: shadow.slice(0, 60), page: probe("--page"), desk: probe("--desk") };
   });
   check("a device's label is haloed in the page's colour, not the desk's",

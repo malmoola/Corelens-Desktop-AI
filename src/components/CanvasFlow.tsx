@@ -41,6 +41,7 @@ import { collapseView, isCollapsed, type CollapsedView } from '../lib/collapse';
 import { canvasShapeOf, newRouteCache, nextLayoutPass, type LayoutPass } from '../lib/linkLayout';
 import { obstaclesFor } from '../lib/avoidRoute';
 import { notifyLinkLayout, setLabelShifts, setLinkLayout } from '../state/linkLayoutStore';
+import { CULL_MIN_NODES, sizeHints } from '../lib/flowCull';
 import { labelSpots, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { chipObstacles, nameBlockHeight } from '../lib/portLabels';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
@@ -51,6 +52,7 @@ import { edgeAriaLabel, nodeAriaLabel } from '../lib/ariaLabels';
 import { DEVICE_LABEL } from './icons';
 import { backdropFills, labelInkOn } from '../lib/backdrop';
 import { stackLevels } from '../lib/drawOrder';
+import { sameItems, useSteady } from '../lib/useSteady';
 import { useDragOverlay } from '../state/dragOverlay';
 import { snapUnguided } from '../lib/gridSnap';
 import { snapStep } from '../lib/gridScale';
@@ -489,9 +491,11 @@ export const CanvasFlow = memo(function CanvasFlow({
   // The fill each device stands on, when it stands on a filled shape.
   const fills = useMemo(() => backdropFills(shownNodes), [shownNodes]);
   const nodes = useMemo(
-    () =>
-      shownNodes.map((n, i) => {
-        const layerList = layersOf(layers);
+    () => {
+      // The same for every device: read once, not once for each.
+      const layerList = layersOf(layers);
+      const folded = new Set(collapsed);
+      return shownNodes.map((n, i) => {
         const locked =
           Boolean((n.data as { locked?: boolean }).locked) ||
           !isEditable((n.data as { layers?: string[] }).layers, layerList);
@@ -512,7 +516,7 @@ export const CanvasFlow = memo(function CanvasFlow({
         // Nothing on the page is dimmed while hiding: what would have been
         // faint is simply not here.
         const dimmed = !hiding && lit !== null && !lit.has(n.id);
-        const holding = collapsed.includes(n.id) ? folder(n.id).size : 0;
+        const holding = folded.has(n.id) ? folder(n.id).size : 0;
         const was = derived.current.get(n);
         const fill = fills.get(n.id);
         if (was && was.zIndex === zIndex && was.locked === locked && was.dimmed === dimmed && was.holding === holding && was.fill === fill) return was.out;
@@ -523,7 +527,10 @@ export const CanvasFlow = memo(function CanvasFlow({
         const inked = ink
           ? { ...n, style: { ...n.style, '--label-ink': ink.ink, '--label-muted': ink.muted, '--label-halo': ink.halo } as TopoNode['style'] }
           : n;
-        const base = locked ? { ...inked, draggable: false, zIndex, ariaLabel } : { ...inked, zIndex, ariaLabel };
+        // Its size and handles, said up front: a large page is drawn only
+        // where it is in sight, and what is out of sight is never measured.
+        const known = sizeHints(n, n.type === 'device' && (n.data as { deviceType?: string }).deviceType !== 'text');
+        const base = locked ? { ...inked, draggable: false, zIndex, ariaLabel, ...known } : { ...inked, zIndex, ariaLabel, ...known };
         // A collapsed device is marked, or a folded branch is
         // indistinguishable from a device that was never connected to
         // anything. How many it holds is in the menu item and the status
@@ -534,7 +541,8 @@ export const CanvasFlow = memo(function CanvasFlow({
         const out = dimmed || holding > 0 ? { ...base, className: classes } : base;
         derived.current.set(n, { zIndex, locked, dimmed, holding, fill, out });
         return out;
-      }),
+      });
+    },
     [shownNodes, levels, fills, layers, lit, hiding, collapsed, folder],
   );
   // Names each link for a screen reader; Dims some. The copy is
@@ -545,7 +553,7 @@ export const CanvasFlow = memo(function CanvasFlow({
   const foldLines = useRef(new Map<string, { key: string; middle: TopoEdge; out: TopoEdge }>());
   // Over the shapes at the back of the stack, under everything else.
   const linkLevel = levels.links;
-  const shownEdges = useMemo(() => {
+  const edgesNow = useMemo(() => {
     const unnamed = t('canvas.linkEndDevice');
     const nameOf = (id: string) => names.get(id) ?? unnamed;
     // A link with an end that is not drawn has nowhere to land.
@@ -597,6 +605,11 @@ export const CanvasFlow = memo(function CanvasFlow({
       ...lines,
     ];
   }, [view.edges, names, drawn, lit, hiding, linkLevel, folds, foldOfMiddle]);
+  // The one list while every link in it is the link it was: a name typed
+  // makes the list again and changes, at most, the links of one device.
+  // React Flow reads the whole of a new list into its own store, every
+  // link's ends looked up again, whether or not any of them changed.
+  const shownEdges = useSteady(edgesNow, sameItems);
 
   /** Sends a batch of node changes where it belongs: positions still
    *  in flight to the drag overlay, everything else — and a drag's last
@@ -868,6 +881,9 @@ export const CanvasFlow = memo(function CanvasFlow({
          strict mode a link's end is looked for only among target handles,
          and every handle is a source. */
       connectionMode={ConnectionMode.Loose}
+      /* A large page keeps elements only for what the window shows
+         (lib/flowCull.ts). */
+      onlyRenderVisibleElements={!printing && nodes.length >= CULL_MIN_NODES}
       minZoom={0.01}
       maxZoom={100}
       onNodeClick={onNodeClick}

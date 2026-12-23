@@ -34,9 +34,29 @@
 //   link and a centre label on one in five, monitoring results arriving; open
 //   at fit, then pan, zoom and drag at 100% zoomed about the centre, and a
 //   second drag at 60%.
+// - ROW=S1: the site a discovery draws (bench-project.mjs, `siteProject`):
+//   150 devices and 190 links in a star, long names, a drawing on most
+//   devices, a port name at both ends of every link; at 60%. bench-site.mjs
+//   measures the same page in the window a person has it in, panels open.
+// - ROW=X1 and ROW=X5: an estate of such sites, 1,000 and 5,000 devices
+//   (`scaleProject`), measured twice: zoomed in at 100% on the middle site,
+//   and fitted to the window, far out.
+//   These three rows measure, at each view (`@1`, `@fit`): a pan, a zoom,
+//   a drag of a device with one link, a drag of a core with seventy or more
+//   (`drag@1-core`, zoomed in only) and a selection box drawn over half the
+//   pane (`box@1`).
+//   Far out such a page folds its fans, and a page may leave what is out of
+//   sight undrawn, so the open is over when what is drawn has stopped
+//   changing; the run counts the devices in sight at 100% that are drawn,
+//   and CHECK fails a run where one is missing.
 // - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
 //   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
 //   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
+// - On those rows: SCENARIOS=pan,zoom,drag,core,box and VIEWS=1,fit choose
+//   what is measured; TRACE=<gesture as printed, or all> (Chromium) adds
+//   the engine's trace of it summed by stage; PROFILE=<gesture> with
+//   PROFILE_OUT=file.cpuprofile writes a CPU profile of it, which
+//   profile-site.mjs sums by source; CSS=… adds a rule first.
 // - DIAG=1 draws a twelve-hop diagnosed path over the row's devices before
 //   anything is measured, so the row is measured with the overlay on.
 // - RUNS=n opens the project n times and reports the median of each metric.
@@ -61,10 +81,11 @@
 // over the ground the 60-step gesture covers rather than off the page. A pan
 // starts on empty canvas: a middle press on a device does not pan.
 import { writeFileSync } from "node:fs";
-import { KNOWN_LINK_SUMS, linkSum, project } from "./bench-project.mjs";
+import { KNOWN_LINK_SUMS, SITE, linkSum, project, scaleCore, scaleLeaf, scaleProject, siteLeaf, siteProject } from "./bench-project.mjs";
 import {
   FRAME_MS, deviceNear, domCensus, emptySpot, everyProbeAnswered, gestures, judge, kindOf, launch, measure, medians,
-  newBenchPage, openProject, paneCentre, quiet, setView, startSamples, stopSamples, styleWrites, viewOf, zoomTo,
+  newBenchPage, openProject, paneCentre, panTo, phaseNamer, printStages, quiet, setView, startSamples, startTrace, stopSamples, styleWrites,
+  alignMark, traceStages, viewOf, zoomTo,
 } from "./bench-lib.mjs";
 
 const env = process.env;
@@ -74,14 +95,17 @@ const URL = env.CV_URL ?? "http://localhost:5173/";
 const ROWS = {
   G1: { sizes: [500], links: 2000, pathType: "smoothstep", labels: false, art: false, monitor: false, zoom: "fit", steps: 150, drag2: null },
   G2: { sizes: [500], links: 2000, pathType: "bezier", labels: true, art: false, monitor: true, zoom: "1", steps: 150, drag2: "0.6" },
+  S1: { shape: "site", sizes: [150], pathType: "bezier", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
+  X1: { shape: "estate", sizes: [1000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
+  X5: { shape: "estate", sizes: [5000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
 };
 
-const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK", "DIAG"];
+const NEW = ["ROW", "LINKS", "PATH_TYPE", "LABELS", "ART", "MONITOR", "ZOOM", "RUNS", "BROWSER", "CHECK", "DIAG", "VIEWS"];
 const legacy = NEW.every((k) => !env[k]);
 const flag = (v, d) => (v === undefined || v === "" ? d : v === "1" || v === "true");
 const row = env.ROW ? ROWS[env.ROW] : null;
 if (env.ROW && !row) {
-  console.error(`ROW=${env.ROW}: there is no such row (G1 or G2)`);
+  console.error(`ROW=${env.ROW}: there is no such row (${Object.keys(ROWS).join(", ")})`);
   process.exit(2);
 }
 const cfg = {
@@ -94,6 +118,10 @@ const cfg = {
   monitor: flag(env.MONITOR, row?.monitor ?? false),
   zoom: env.ZOOM || row?.zoom || "fit",
   drag2: row?.drag2 ?? null,
+  shape: row?.shape ?? null,
+  views: env.VIEWS ? env.VIEWS.split(",") : (row?.views ?? null),
+  scenarios: env.SCENARIOS ? env.SCENARIOS.split(",") : ["pan", "zoom", "drag", "core", "box"],
+  css: env.CSS || null,
   steps: Number(env.STEPS ?? row?.steps ?? 60),
   runs: Math.max(1, Number(env.RUNS ?? 1)),
   browser: env.BROWSER || "chromium",
@@ -222,6 +250,187 @@ async function benchRow(browser, engine, n, runNo) {
   }
 }
 
+/**
+ * One run of a row drawn the way a discovery draws (S1, X1, X5): open,
+ * then at each of the row's views a pan, a zoom, a device with one link
+ * dragged, a core dragged and a selection box drawn.
+ */
+async function benchShaped(browser, engine, n, runNo) {
+  const estate = cfg.shape === "estate";
+  const p = estate
+    ? scaleProject(n, { art: cfg.art, labels: cfg.labels, pathType: cfg.pathType })
+    : siteProject({ art: cfg.art, labels: cfg.labels, pathType: cfg.pathType });
+  const nodes = p.document.nodes;
+  const edges = p.document.edges.length;
+  const sum = linkSum(p.document.edges);
+  const posOf = new Map(nodes.map((nd) => [nd.id, nd.position]));
+  const mid = {
+    x: (Math.min(...nodes.map((nd) => nd.position.x)) + Math.max(...nodes.map((nd) => nd.position.x))) / 2,
+    y: (Math.min(...nodes.map((nd) => nd.position.y)) + Math.max(...nodes.map((nd) => nd.position.y))) / 2,
+  };
+  const core = estate ? scaleCore(p, mid) : SITE.core;
+  const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `${n}, run ${runNo}` });
+  try {
+    await page.goto(URL, { waitUntil: "networkidle" });
+    const open = await openProject(page, { nodes: n, edges }, { part: true });
+    await quiet(page, 500);
+    if (cfg.css) { await page.addStyleTag({ content: cfg.css }); await quiet(page, 300); }
+    const centre = await paneCentre(page);
+    const fit = await viewOf(page);
+    /** Where a device's middle is in the window under a view. */
+    const spot = (id, v) => ({ x: centre.box.x + v.x + (posOf.get(id).x + 38) * v.zoom, y: centre.box.y + v.y + (posOf.get(id).y + 38) * v.zoom });
+    const inPane = (pt, pad = 30) => pt.x > centre.box.x + pad && pt.x < centre.box.x + centre.box.width - pad && pt.y > centre.box.y + pad && pt.y < centre.box.y + centre.box.height - pad;
+    /** Where the wheel is turned: empty canvas by the middle of the pane.
+     *  Over a folded fan's chip a turn of the wheel is the chip's, and the
+     *  view stays where it is. */
+    const wheelSpot = async () => (await emptySpot(page, centre)) ?? centre;
+    const back = async (v) => {
+      await setView(page, v, await wheelSpot());
+      await quiet(page, 500);
+    };
+    const pointAt = async (pt) => {
+      await page.mouse.move(pt.x, pt.y);
+      await quiet(page, 500);
+    };
+    /** The row's view at a zoom: fitted as opened, or that zoom with the
+     *  core of the middle site in the middle of the pane. */
+    const viewAt = async (zoom) => {
+      if (zoom === "fit") return fit;
+      await back(fit);
+      await zoomTo(page, Number(zoom), await wheelSpot());
+      await quiet(page, 300);
+      const v = await viewOf(page);
+      const at = spot(core, v);
+      await panTo(page, v.x + centre.x - at.x, v.y + centre.y - at.y, centre);
+      await quiet(page, 500);
+      return viewOf(page);
+    };
+    /** A device as the pointer finds it: its element, in the pane, the
+     *  thing a press at its middle lands on. */
+    const held = async (id, v) => {
+      const pt = spot(id, v);
+      if (!inPane(pt)) return null;
+      // Far out a device is a few pixels across and its neighbours' names
+      // and marks lie over parts of it: the points of its own square are
+      // tried from the middle outwards.
+      const reach = Math.max(1, Math.floor(30 * v.zoom));
+      return page.evaluate(({ x, y, id, reach }) => {
+        for (let r = 0; r <= reach; r++) {
+          for (const [dx, dy] of r === 0 ? [[0, 0]] : [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]]) {
+            if (document.elementFromPoint(x + dx, y + dy)?.closest(".react-flow__node")?.getAttribute("data-id") === id) return { x: x + dx, y: y + dy, id };
+          }
+        }
+        return null;
+      }, { ...pt, id, reach });
+    };
+    /** The device with one link nearest the core that can be held. */
+    const leafAt = async (v) => {
+      const c = posOf.get(core);
+      const degree = new Map();
+      for (const e of p.document.edges) for (const end of [e.source, e.target]) degree.set(end, (degree.get(end) ?? 0) + 1);
+      const first = estate ? scaleLeaf(p, c) : siteLeaf(p);
+      const rest = nodes.filter((nd) => degree.get(nd.id) === 1).map((nd) => nd.id)
+        .sort((a, b) => Math.hypot(posOf.get(a).x - c.x, posOf.get(a).y - c.y) - Math.hypot(posOf.get(b).x - c.x, posOf.get(b).y - c.y));
+      for (const id of [first, ...rest].slice(0, 40)) {
+        const at = await held(id, v);
+        if (at) return at;
+      }
+      return null;
+    };
+
+    const scenarios = {};
+    let census = null;
+    let inView = null;
+    /** One gesture measured, with the engine's trace of it summed by stage
+     *  when TRACE names it (Chromium). */
+    const timed = async (as, run) => {
+      const stop = cdp && (env.TRACE === as || env.TRACE === "all") ? await startTrace(cdp) : null;
+      const markMs = stop ? await alignMark(page) : 0;
+      const profiling = cdp && env.PROFILE === as;
+      if (profiling) {
+        await cdp.send("Profiler.enable");
+        await cdp.send("Profiler.setSamplingInterval", { interval: 200 });
+        await cdp.send("Profiler.start");
+      }
+      const m = await measure(page, cdp, run);
+      if (profiling) {
+        const { profile } = await cdp.send("Profiler.stop");
+        if (env.PROFILE_OUT) writeFileSync(env.PROFILE_OUT, JSON.stringify(profile));
+      }
+      if (stop) {
+        const events = await stop();
+        const fr = m._frames;
+        const names = phaseNamer(fr, m._inputs);
+        console.log(`  trace of ${as}:`);
+        printStages(traceStages(events, { markMs, from: fr[0], to: fr[fr.length - 1], frames: fr, namer: (i) => names.name(i) }), "    ");
+      }
+      return m;
+    };
+    scenarios.idle = await measure(page, cdp, () => page.waitForTimeout(2000));
+    for (const zoom of cfg.views) {
+      const view = await viewAt(zoom);
+      const tag = (name, more = "") => `${name}@${zoom}${more}`;
+      census ??= await domCensus(page);
+      // The devices this view has in sight, and how many of them the page
+      // draws: counted where nothing is folded for being far out.
+      if (!inView && view.zoom >= 0.45) {
+        const want = nodes.filter((nd) => inPane(spot(nd.id, view), -20)).map((nd) => nd.id);
+        const drawn = await page.evaluate((ids) => ids.filter((id) => document.querySelector(`.react-flow__node[data-id="${id}"]`)).length, want);
+        inView = { want: want.length, drawn, zoom: +view.zoom.toFixed(2) };
+      }
+      for (const name of cfg.scenarios) {
+        await back(view);
+        if (name === "pan") {
+          const from = await emptySpot(page, centre);
+          if (from) await pointAt(from);
+          scenarios[tag("pan")] = from
+            ? await styleWrites(page, ".react-flow__viewport", () => timed(tag("pan"), (step) => gestures.pan(page, from, cfg.steps, step)))
+            : { error: "no empty canvas near the middle to pan from" };
+        } else if (name === "zoom") {
+          const at = await wheelSpot();
+          await pointAt(at);
+          scenarios[tag("zoom")] = await styleWrites(page, ".react-flow__viewport", () => timed(tag("zoom"), (step) => gestures.zoom(page, at, cfg.steps, step)));
+        } else if (name === "drag" || name === "core") {
+          // Far out a core is a few pixels under its neighbours' marks, and
+          // whether the pointer finds it is a matter of a pixel: it is
+          // dragged where it can be read.
+          if (name === "core" && view.zoom < 0.4) continue;
+          const target = name === "core" ? await held(core, view) : await leafAt(view);
+          const as = tag("drag", name === "core" ? "-core" : "");
+          if (!target) { scenarios[as] = { error: "the device is not where the pointer can take it" }; continue; }
+          await pointAt(target);
+          const sel = `.react-flow__node[data-id="${target.id}"]`;
+          scenarios[as] = { ...(await styleWrites(page, sel, () => timed(as, (step) => gestures.drag(page, target, cfg.steps, step)))), device: target.id };
+        } else if (name === "box") {
+          // Over the middle half of the pane, from empty canvas, corner to corner.
+          const w = centre.box.width * 0.5;
+          const h = centre.box.height * 0.5;
+          const from = await emptySpot(page, { x: centre.x - w / 2, y: centre.y - h / 2 });
+          if (!from) { scenarios[tag("box")] = { error: "no empty canvas to start a box on" }; continue; }
+          await pointAt(from);
+          const m = await timed(tag("box"), async (step) => {
+            await page.mouse.down();
+            for (let i = 1; i <= cfg.steps && step(); i++) await page.mouse.move(from.x + (w * i) / cfg.steps, from.y + (h * i) / cfg.steps);
+            await page.mouse.up();
+          });
+          const selected = await page.locator(".react-flow__node.selected").count();
+          // A box that caught nothing measured nothing.
+          scenarios[tag("box")] = { ...m, selected, styleWrites: selected };
+          await page.mouse.click(from.x - 3, from.y - 3);
+          await quiet(page, 500);
+        }
+      }
+    }
+    return {
+      run: runNo, size: n, links: edges, linkSum: sum, linkSumKnown: null,
+      engine, open: { ...open, full: open.full && open.drawnNodes > 0 }, view: { fit, row: fit }, census, inView, monitoring: null, diagnosis: null,
+      scenarios: Object.fromEntries(Object.entries(scenarios).map(([k, v]) => [k, strip(v)])),
+    };
+  } finally {
+    await context.close();
+  }
+}
+
 /** A diagnosed path of twelve hops along the bench's own links, drawn on
  *  the map (DIAG=1): it breaks at the ninth, the fourth has port errors.
  *  The view is fitted to the page again afterwards, so the row measures
@@ -272,7 +481,7 @@ async function showDiagnosis(page, p) {
 const fmt = (v) => (v === null || v === undefined ? "-" : String(v));
 function printScenario(name, s) {
   if (s.error) { console.log(`  ${name.padEnd(9)} ${s.error}`); return; }
-  const extra = kindOf(name) === "drag"
+  const extra = kindOf(name) === "drag" || kindOf(name) === "box"
     ? `press ${fmt(s.pressMs)}  release ${fmt(s.releaseMs)}`
     : name === "idle" ? "" : `first ${fmt(s.firstMs)}  worst after first ${fmt(s.worstAfterFirstMs)}`;
   console.log(`  ${name.padEnd(9)} mean ${fmt(s.meanMs).padStart(6)}  p95 ${fmt(s.p95Ms).padStart(6)}  max ${fmt(s.maxMs).padStart(7)} ms  ` +
@@ -282,7 +491,7 @@ function printScenario(name, s) {
 const describeCfg = (n, links, sum, known) =>
   `${n} devices, ${links} links (${sum}${known === true ? ", the list measured before" : ""}), ${cfg.pathType}, ` +
   `labels ${cfg.labels ? "on" : "off"}, art ${cfg.art ? "on" : "off"}, monitoring ${cfg.monitor ? "on" : "off"}, ` +
-  `zoom ${cfg.zoom}${cfg.drag2 ? ` (second drag at ${cfg.drag2})` : ""}, ${cfg.steps} steps, ${cfg.browser}`;
+  `${cfg.views ? `views ${cfg.views.join(" and ")}` : `zoom ${cfg.zoom}`}${cfg.drag2 ? ` (second drag at ${cfg.drag2})` : ""}, ${cfg.steps} steps, ${cfg.browser}`;
 
 const { browser, engine } = await launch(cfg.browser);
 let failed = false;
@@ -302,13 +511,14 @@ if (legacy) {
   for (const n of cfg.sizes) {
     const runs = [];
     for (let i = 1; i <= cfg.runs; i++) {
-      const r = await benchRow(browser, engine, n, i);
+      const r = cfg.shape ? await benchShaped(browser, engine, n, i) : await benchRow(browser, engine, n, i);
       runs.push(r);
       console.log(`${cfg.row ?? "bench"} run ${i}/${cfg.runs}: ${describeCfg(n, r.links, r.linkSum, r.linkSumKnown)}`);
       const o = r.open;
       console.log(`  open      ${fmt(o.wallMs)} ms to everything drawn and quiet (old definition ${o.old.wallMs} ms); ` +
         `${o.drawnNodes}/${o.wantNodes} devices, ${o.drawnEdges}/${o.wantEdges} links${o.full ? "" : "  NOT ALL DRAWN"}`);
       console.log(`  view      zoom ${r.view.row.zoom.toFixed(3)} (fit ${r.view.fit.zoom.toFixed(3)})`);
+      if (r.inView) console.log(`  in sight  ${r.inView.drawn} of ${r.inView.want} devices drawn at zoom ${r.inView.zoom}${r.inView.drawn < r.inView.want ? "  NOT ALL DRAWN" : ""}`);
       const c = r.census;
       console.log(`  dom       ${c.all} elements, ${c.flow} in the flow (${c.boxedInFlow} with a layout box); ` +
         `${c.perDevice} per device, ${c.perLink} per link (${c.perLinkOwn} in the link's own element)`);

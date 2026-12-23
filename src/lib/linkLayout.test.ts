@@ -719,6 +719,46 @@ describe('nextLayoutPass', () => {
   const opts = () => ({ shapeOf: canvasShapeOf('glyph') });
   const movedB = () => nodes.map((n) => (n.id === 'b' ? { ...n, position: { x: 340, y: 120 } } : n));
 
+  it('keeps the layout while a device\'s name, note, address or tags are typed, which move no link', () => {
+    // Ports on two of them, so the layout reads their details.
+    const ported = nodes.map((n, i) => (i < 2 ? { ...n, data: { ...n.data, portCount: 8, portNaming: 'Gi0/{n}' } } : n));
+    const wired = edges.map((e) => (e.id === 'ab' ? { ...e, data: { ...e.data, sourcePortLabel: 'Gi0/3', targetPortLabel: 'Gi0/5' } } : e));
+    const first = nextLayoutPass(null, ported, wired, 'glyph', false, opts());
+    const edits: Record<string, unknown>[] = [
+      { label: 'a much longer name than it had' },
+      { description: 'In the comms room' },
+      { notes: 'Replaced last spring' },
+      { addresses: [{ address: '192.0.2.10', primary: true }] },
+      { tags: ['core'] },
+      { site: 'North' },
+      { maintenance: true },
+    ];
+    for (const edit of edits) {
+      const typed = ported.map((n) => (n.id === 'a' ? { ...n, data: { ...n.data, ...edit } } : n));
+      const next = nextLayoutPass(first, typed, wired, 'glyph', false, opts());
+      expect(next.layout, `laid out again for ${Object.keys(edit)[0]}`).toBe(first.layout);
+      // And rightly: laid out from nothing, the page comes out the same.
+      expect(layoutLinks(typed, wired, opts())).toEqual(first.layout);
+    }
+  });
+
+  it('lays out again when what the layout reads of a device changes', () => {
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
+    const changes: Record<string, unknown>[] = [
+      { deviceType: 'firewall' },
+      { portCount: 24 },
+      { portNaming: 'Te1/{n}' },
+      { inventory: { ports: [{ port: 'Gi0/1' }] } },
+      { imageDataUrl: 'data:image/svg+xml;base64,QUJD' },
+    ];
+    for (const change of changes) {
+      const changed = nodes.map((n) => (n.id === 'a' ? { ...n, data: { ...n.data, ...change } } : n));
+      const next = nextLayoutPass(first, changed, edges, 'glyph', false, opts());
+      expect(next.layout, `kept for ${Object.keys(change)[0]}`).not.toBe(first.layout);
+      expect(next.layout).toEqual(layoutLinks(changed, edges, opts()));
+    }
+  });
+
   it('lays out a drag and its drop against the last full pass, and in full straight after the drop', () => {
     const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts());
     expect(first.frozen).toBe(false);

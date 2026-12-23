@@ -133,6 +133,77 @@ describe('the recovery slot after a rearrangement', () => {
     expect(localStorage.getItem(slotKey), 'the offer was written over').toBe(offered);
   });
 
+  it('holds a page of devices drawn with stencils, whose pictures written once per device would not fit', () => {
+    // Storage that takes what a browser's does: five million characters.
+    const roomy = standIn.setItem;
+    standIn.setItem = (k: string, v: string) => {
+      if (v.length > 5_000_000) throw new Error('QuotaExceededError');
+      kept.set(k, v);
+    };
+    try {
+      // Four hundred devices, each carrying one of four pictures of twenty
+      // thousand characters: eight million characters written device by device.
+      const arts = ['QUJD', 'REVG', 'R0hJ', 'SktM'].map((four) => `data:image/svg+xml;base64,${four.repeat(5000)}`);
+      const many = Array.from({ length: 400 }, (_, i) => {
+        const d = dev(`a${i}`, (i * 37) % 900, (i * 53) % 700, 'access-switch');
+        return { ...d, data: { ...d.data, imageDataUrl: arts[i % 4], ownArtwork: true } } as TopoNode;
+      });
+      const links = Array.from({ length: 399 }, (_, i) => link(`m${i}`, `a${Math.floor(i / 4)}`, `a${i + 1}`));
+      useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: many, edges: links } : p)) } }));
+      expect(JSON.stringify(useStore.getState().doc).length, 'the test proves nothing unless the plain text is too long').toBeGreaterThan(5_000_000);
+
+      useStore.getState().flowLayout();
+      const arranged = useStore.getState().doc;
+      const raw = localStorage.getItem(slotKey);
+      expect(raw, 'the slot was not written: nothing would be offered back').not.toBeNull();
+      expect(raw!.length).toBeLessThan(1_000_000);
+
+      // And what is offered back is the arrangement, pictures and all.
+      useStore.setState((st) => ({ recovery: { savedAt: 2 }, dirty: false, doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [], edges: [] } : p)) } }));
+      useStore.getState().restoreRecovery();
+      const back = activePage(useStore.getState().doc);
+      expect(back.nodes).toEqual(activePage(arranged).nodes);
+      expect(back.edges).toEqual(activePage(arranged).edges);
+      expect((back.nodes[5]!.data as { imageDataUrl?: string }).imageDataUrl).toBe(arts[1]);
+    } finally {
+      standIn.setItem = roomy;
+    }
+  });
+
+  it('is not written out again while it holds the very document that is open', async () => {
+    let writes = 0;
+    const plain = standIn.setItem;
+    standIn.setItem = (k: string, v: string) => {
+      writes += 1;
+      kept.set(k, v);
+    };
+    const saving = useStore.getState().saveProject;
+    try {
+      useStore.getState().flowLayout();
+      expect(writes).toBe(1);
+      // The licence ending saves what there is and, where that fails, keeps
+      // it in the slot: the same document as the one the slot has.
+      let asked = 0;
+      useStore.setState({
+        saveProject: () => {
+          asked += 1;
+          return Promise.reject(new Error('the disk is full'));
+        },
+      });
+      await useStore.getState().setViewOnly(true);
+      expect(asked, 'the save was not tried, so the slot was not asked for').toBe(1);
+      expect(writes, 'the same document was written out a second time').toBe(1);
+      expect(localStorage.getItem(slotKey)).not.toBeNull();
+      // Something drawn since is another document, and is written.
+      useStore.setState({ viewOnly: false });
+      useStore.getState().tidyLayout();
+      expect(writes).toBe(2);
+    } finally {
+      standIn.setItem = plain;
+      useStore.setState({ saveProject: saving, viewOnly: false });
+    }
+  });
+
   it('is not written when there was nothing to rearrange', () => {
     useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [], edges: [] } : p)) } }));
     expect(useStore.getState().flowLayout().moved).toBe(0);

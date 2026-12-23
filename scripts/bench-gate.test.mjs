@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { compareLine } from '../e2e/bench-compare.mjs';
+import { caughtUp, gestureFrames } from '../e2e/bench-window.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -247,5 +248,44 @@ describe.skipIf(process.platform === 'win32')('the gate\'s servers', RUNS_A_PROC
     } finally {
       other.close();
     }
+  });
+});
+
+describe('what a gesture is measured over', () => {
+  // Frames 16 ms apart while the page keeps up, then one every 400 ms while
+  // it works through input it was sent faster than it could draw.
+  const quick = Array.from({ length: 20 }, (_, i) => i * 16);
+  const slow = Array.from({ length: 10 }, (_, i) => 320 + (i + 1) * 400);
+  const frames = [...quick, ...slow, 4336, 4352, 4368, 4700, 4716, 4732];
+  /** The inputs as the page handled them: the last one in the last slow frame. */
+  const inputs = [['pointerdown', 10, 0], ['pointermove', 30, 0], ['pointermove', 2000, 0], ['pointerup', 4300, 0]];
+
+  it('runs to the last input the page handled, not the last one sent', () => {
+    // Every input was sent in the first 300 ms: a clock stopped 250 ms after
+    // that would have counted the quick frames and one slow one.
+    const counted = gestureFrames(frames, inputs);
+    const gaps = counted.slice(1).map((t, i) => t - counted[i]);
+    expect(gaps.filter((g) => g >= 400)).toHaveLength(10);
+    // And no further than the tail after it: the idle frames that follow
+    // would thin the mean out.
+    expect(counted.at(-1)).toBe(4700);
+  });
+
+  it('counts every frame of a page that was sent nothing', () => {
+    expect(gestureFrames(frames, [])).toBe(frames);
+  });
+
+  it('counts them all when the page drew nothing after the tail', () => {
+    expect(gestureFrames(quick, [['wheel', 300, -1]])).toEqual(quick);
+  });
+
+  it('a page is not finished while it is handling input, drawing late or has not drawn since', () => {
+    const done = { handled: 150, sinceInputMs: 400, framesAfter: 5, sinceBusyMs: 400 };
+    expect(caughtUp(done)).toBe(true);
+    expect(caughtUp({ ...done, sinceInputMs: 40 })).toBe(false);
+    expect(caughtUp({ ...done, sinceBusyMs: 100 })).toBe(false);
+    expect(caughtUp({ ...done, framesAfter: 0 })).toBe(false);
+    // Nothing sent: an idle page is measured for as long as it was left.
+    expect(caughtUp({ handled: 0, sinceInputMs: 0, framesAfter: 0, sinceBusyMs: 0 })).toBe(true);
   });
 });

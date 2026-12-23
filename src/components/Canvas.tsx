@@ -7,7 +7,6 @@ import {
   useReactFlow,
   useStoreApi,
   useStore as useFlowStore,
-  getNodesBounds,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
@@ -36,6 +35,8 @@ import { effectivePage, pageForContent } from '../lib/pageRect';
 import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { pageBounds, pageHealthKey } from '../state/chromeSelectors';
+import { sameItems, sameMap, sameSet, useSteady } from '../lib/useSteady';
 import { activePage, withPage } from '../lib/pages';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
@@ -54,9 +55,10 @@ import { shapeDefaultFields } from '../lib/shapeCatalog';
 import { frameAround, withBoxAtBack } from '../lib/groupBox';
 import { useDragOverlay } from '../state/dragOverlay';
 import { restack, sameOrder, type Restack } from '../lib/zOrder';
-import { addPoint, insideBox, insidePolygon, lassoed, linksThrough, type LinkLine, type Point } from '../lib/lasso';
+import { addPoint, insidePolygon, lassoed, linkLinesOf, linksAcrossBox, linksThrough, type LinkLine, type Point } from '../lib/lasso';
 import { ManyLinksSelected } from './edges/manyLinks';
 import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
+import { ART_VECTOR, artScaleStep, setArtScale } from '../lib/artBitmap';
 import { Rulers } from './Rulers';
 import { TraceMark } from './edges/traced';
 import { LinkDots } from './edges/LinkDots';
@@ -150,9 +152,11 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   // maintenance). They key the colouring below, so the minimap redraws its
   // devices when one of them changes, and not on every render of the
   // canvas around it.
-  const runtime = useStore((s) => (health ? s.runtime : null));
-  const sessionState = useStore((s) => (health ? s.session.state : null));
-  const healthDoc = useStore((s) => (health ? s.doc : null));
+  //
+  // Read as each device's health in one string, which is a different one
+  // exactly when a health is: keyed on the document, every device of the
+  // minimap was drawn again for each click that selected one.
+  const healthKey = useStore((s) => (health ? pageHealthKey(s) : null));
   const nodeColor = useCallback(
     (n: TopoNode) => {
       const palette = canvasPalette(ground);
@@ -161,12 +165,12 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
       return status !== 'unknown' ? statusColors(ground)[status] : palette.minimapNode;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
-    [health, ground, runtime, sessionState, healthDoc],
+    [health, ground, healthKey],
   );
   const nodeClassName = useCallback(
     (n: TopoNode) => (health && n.type !== 'note' ? `cv-mm-${useStore.getState().nodeStatus(n.id)}` : ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
-    [health, runtime, sessionState, healthDoc],
+    [health, healthKey],
   );
   // While the whole diagram is in view the overview says nothing the page
   // does not, so it fades back and returns on hover — or the moment
@@ -174,8 +178,7 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   // Read from the flow's own store as one yes-or-no, so a pan re-renders the
   // overview only when the answer changes — it used to re-render on every
   // step of one, measuring every device and the pane again each time.
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const bounds = useMemo(() => (nodes.length ? getNodesBounds(nodes) : null), [nodes]);
+  const bounds = useStore(pageBounds);
   const quiet = useFlowStore((s) => {
     if (!bounds) return true;
     if (!s.width || !s.height) return false;
@@ -247,6 +250,9 @@ const ZoomBands = memo(function ZoomBands({
   // How much port labels grow to stay readable zoomed out; on paper, their
   // own size.
   const portK = useFlowStore((s) => (printing ? 1 : portLabelScale(s.transform[2])));
+  // The size the devices' drawings are kept as pictures at; on paper, the
+  // drawings themselves.
+  const art = useFlowStore((s) => (printing ? ART_VECTOR : artScaleStep(s.transform[2], window.devicePixelRatio || 1)));
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
@@ -258,27 +264,28 @@ const ZoomBands = memo(function ZoomBands({
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
   const flowStore = useStoreApi();
-  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number } | null>(null);
+  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number; art: number } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean; star: number; portK: number }) => {
+    const write = (v: { far: boolean; close: boolean; star: number; portK: number; art: number }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
       labels?.classList.toggle('is-close', v.close);
       el.style.setProperty('--cv-star-k', String(v.star));
       setPortScale(v.portK);
+      setArtScale(v.art);
       applied.current = v;
     };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
     const was = applied.current;
     if (!was || printing || !flow || !moving()) {
-      write({ far, close, star, portK });
+      write({ far, close, star, portK, art });
       return;
     }
     write(was);
-    if (was.far === far && was.close === close && was.star === star && was.portK === portK) return;
+    if (was.far === far && was.close === close && was.star === star && was.portK === portK && was.art === art) return;
     // A wheel turned slowly, or a frame slow enough to part two of its
     // steps, ends one gesture and starts the next: the classes wait for the
     // view to stay still a moment after the end too.
@@ -289,7 +296,7 @@ const ZoomBands = memo(function ZoomBands({
       timer = window.setTimeout(() => {
         if (moving()) return;
         watch.disconnect();
-        write({ far, close, star, portK });
+        write({ far, close, star, portK, art });
       }, ZOOM_SETTLE_MS);
     });
     watch.observe(flow, { attributes: true, attributeFilter: ['data-moving'] });
@@ -297,7 +304,7 @@ const ZoomBands = memo(function ZoomBands({
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, star, portK, panning, printing, flowStore]);
+  }, [root, labels, far, close, star, portK, art, panning, printing, flowStore]);
 
   // The holders of one shape are worked out once, however often the zoom
   // goes in and out over it. Which devices sit higher than which also
@@ -349,20 +356,10 @@ interface MenuState {
 
 /** Every link on the canvas as the points along its drawn line, in the
  *  page's own coordinates: what a selection box or a lasso is tested
- *  against. Read off what is drawn, so a curve, a route round a device and
- *  a straight run are each tested as they look. */
-function linkLines(root: HTMLElement | null): LinkLine[] {
-  const lines: LinkLine[] = [];
-  for (const g of root?.querySelectorAll<SVGGElement>('.react-flow__edge[data-id]') ?? []) {
-    const path = g.querySelector<SVGPathElement>('path.react-flow__edge-path');
-    const id = g.getAttribute('data-id');
-    if (!path || !id) continue;
-    const length = path.getTotalLength();
-    const pieces = Math.max(2, Math.min(300, Math.ceil(length / 6)));
-    lines.push({ id, points: Array.from({ length: pieces + 1 }, (_, i) => { const p = path.getPointAtLength((length * i) / pieces); return { x: p.x, y: p.y }; }) });
-  }
-  return lines;
-}
+ *  against. From the path each drawn link registered, so a curve, a route
+ *  round a device and a straight run are each tested as they look, and
+ *  nothing is asked of the engine. */
+const linkLines = (): LinkLine[] => linkLinesOf(allPaths());
 
 /** One thing done from a menu: a step of its own to undo, then the thing.
  *  These took none, so Undo skipped them and took back whatever came
@@ -401,9 +398,9 @@ export function Canvas() {
       const box = s.userSelectionRect;
       if (box === before.userSelectionRect) return;
       if (box && s.userSelectionActive && (box.width > 0 || box.height > 0)) {
-        lines ??= linkLines(wrapper.current);
+        lines ??= linkLines();
         const [tx, ty, zoom] = s.transform;
-        const next = new Set(linksThrough(lines, insideBox({ x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom })));
+        const next = new Set(linksAcrossBox(lines, { x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom }));
         if (next.size !== caught.size || [...next].some((id) => !caught.has(id))) mark(next);
         return;
       }
@@ -1760,10 +1757,15 @@ export function Canvas() {
   // canvas does not render while one is in flight; CanvasFlow draws the
   // devices where the drag has them.
   const printing = useStore((s) => s.printing);
-  const view = useMemo(
+  const viewed = useMemo(
     () => pageView(pg.nodes, pg.edges, { layers: pg.canvas.layers, hideManagement: pg.canvas.hideManagement }, folded, printing),
     [pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, folded, printing],
   );
+  // Its links as the one list while they are the same links: with a view
+  // hidden or a site folded the list is made again for every device
+  // selected or moved, and nothing that reads the links need run for that.
+  const viewedEdges = useSteady(viewed.edges, sameItems);
+  const view = useMemo(() => (viewedEdges === viewed.edges ? viewed : { nodes: viewed.nodes, edges: viewedEdges }), [viewed, viewedEdges]);
 
   // What the filter or focus leaves lit. Status is only
   // listened to when the filter asks about it.
@@ -1981,17 +1983,21 @@ export function Canvas() {
     [pg.nodes, shownNodes],
   );
   // Each object's name, for a link's spoken label.
-  const names = useMemo(() => {
+  // The same map while the names are the same: a click that selects a
+  // device gives the page a new list of devices and changes no name, and a
+  // new map here had every link's spoken label made again and React Flow
+  // handed every link anew.
+  const names = useSteady(useMemo(() => {
     const unnamed = t('canvas.linkEndNote');
     return new Map(view.nodes.map((n) => [n.id, (n.data as { label?: string; title?: string }).label ?? (n.data as { title?: string }).title ?? unnamed]));
-  }, [view.nodes]);
+  }, [view.nodes]), sameMap);
 
   // What is not drawn is not selected. A device taken off the page while
   // selected (its view hidden, its fan or site folded, a filter that hides
   // what does not match) kept its mark, which React Flow never clears for a
   // node it is no longer given: the next Delete, nudge, copy or align took
   // it too, unseen. The marks are let go as the drawing changes.
-  const drawn = useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]);
+  const drawn = useSteady(useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]), sameSet);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   drawnNow.current = drawn;
   useEffect(() => {
@@ -2173,7 +2179,7 @@ export function Canvas() {
                 .map((n) => ({ type: 'select', id: n.id, selected: caught.has(n.id) || (adding && Boolean(n.selected)) })),
             );
             // And the links its outline goes across, the same way.
-            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(wrapper.current), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
+            const across = withFoldMembers(new Set(flow.length < 3 ? [] : linksThrough(linkLines(), (p) => insidePolygon(p, flow))), rfStore.getState().edges);
             useStore.getState().onEdgesChange(
               activePage(useStore.getState().doc).edges
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))

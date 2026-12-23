@@ -38,7 +38,11 @@
 #
 # Environment:
 #   RUNS (5)          runs of each row on each side
-#   ROWS ("G1 G2")    the rows
+#   ROWS ("G1 G2")    the rows; S1 (the site a discovery draws), X1 and X5
+#                     (an estate of such sites, 1,000 and 5,000 devices,
+#                     zoomed in and fitted) are judged the same way when
+#                     named: ROWS="G1 G2 S1 X1". X5 takes some twenty
+#                     minutes a run
 #   OUT_DIR           run files, logs and verdict.txt (default /tmp/corelens-bench/<time>-<base>-<head>)
 #   BENCH_CACHE       where builds are kept (default /tmp)
 #   BENCH_LOCK        the shared lock file (default /tmp/corelens-cpu.lock)

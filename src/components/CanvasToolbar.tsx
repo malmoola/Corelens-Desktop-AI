@@ -15,6 +15,7 @@ import { activePage } from '../lib/pages';
 import { effectivePage, pageForContent } from '../lib/pageRect';
 import { PAGE_SIZES, pageRectFor, type Orientation, type PageSizeId } from '../lib/pageSize';
 import { useStore } from '../state/store';
+import { pinnedNodeCount, selectedNodeCount } from '../state/chromeSelectors';
 import { CanvasFilterMenu } from './CanvasFilterMenu';
 import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -41,29 +42,35 @@ export function CanvasToolbar() {
   const blueprint = useStore((s) => s.settings.canvasTheme === BLUEPRINT_THEME);
   const titleBlock = useStore((s) => s.settings.blueprintTitleBlock);
   const minimap = useStore((s) => s.settings.minimap);
-  const pg = useStore((s) => activePage(s.doc));
+  // The page's settings and two counts, not the page: a page is a new
+  // object after every click that selects and every device let go, and the
+  // strip was drawn again for each. What a button needs of the devices it
+  // reads when it is pressed.
+  const canvas = useStore((s) => activePage(s.doc).canvas);
+  const pgNow = () => activePage(useStore.getState().doc);
   const tool = useStore((s) => s.inkTool);
   const setTool = useStore((s) => s.setInkTool);
-  const inkHidden = pg.canvas.inkHidden ?? false;
-  const legendHidden = pg.canvas.legendHidden === true;
-  const inkCount = (pg.canvas.ink ?? []).length;
-  const selected = pg.nodes.filter((n) => n.selected).length;
+  const inkHidden = canvas.inkHidden ?? false;
+  const legendHidden = canvas.legendHidden === true;
+  const inkCount = (canvas.ink ?? []).length;
+  const selected = useStore(selectedNodeCount);
   const elkBusy = useStore((s) => s.elkBusy);
-  const pinnedCount = pg.nodes.filter((n) => (n.data as { placedBy?: string }).placedBy === 'hand').length;
+  const pinnedCount = useStore(pinnedNodeCount);
   const foldFans = useStore((s) => s.settings.foldFans);
   const portMode = useStore((s) => s.doc.portLabels ?? 'always');
-  const colourBy = pg.canvas.colourBy ?? 'health';
+  const colourBy = canvas.colourBy ?? 'health';
   // What there is to fold, read when the menu opens rather than on every
   // change: every device's branch is walked to find the fans.
   const [folds, setFolds] = useState<{ sites: string[]; roles: ReturnType<typeof foldableRoles>; holders: Map<string, Set<string>> } | null>(null);
   const readFolds = () => {
+    const pg = pgNow();
     const holders = holdersBelow(pg.nodes, pg.edges);
     setFolds({ sites: siteKeys(pg.nodes), roles: foldableRoles(pg.nodes, holders), holders });
   };
   const [color, setColor] = useState(COLOURS[0]![0]);
   const [width, setWidth] = useState(3);
-  const gridStyle = (pg.canvas.gridEnabled ?? true) ? (pg.canvas.gridStyle ?? 'lines') : 'none';
-  const growPage = pg.canvas.growPage ?? true;
+  const gridStyle = (canvas.gridEnabled ?? true) ? (canvas.gridStyle ?? 'lines') : 'none';
+  const growPage = canvas.growPage ?? true;
   const closeMenus = (e: React.MouseEvent) => (e.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open');
   // A bare <details> opens and then stays open: neither Escape nor a click
   // elsewhere closes it, so a menu sat over the canvas until its own summary
@@ -96,13 +103,13 @@ export function CanvasToolbar() {
   // The sheet as a paper size. Choosing one fixes the sheet to it —
   // a page that grew past A4 would not be A4 — and "fit the diagram" lets it
   // grow again.
-  const pageSize = pg.canvas.pageSize;
+  const pageSize = canvas.pageSize;
   const pageName = pageSize ? `${PAGE_SIZES.find((x) => x.id === pageSize.id)?.name ?? pageSize.id} ${t(`canvasTools.${pageSize.orientation}`)}` : t('canvasTools.pageFit');
   const setPage = (id: PageSizeId | 'fit', orientation: Orientation) => {
     const s = useStore.getState();
-    const sheet = effectivePage(pg.canvas.sheetRect, pg.nodes);
+    const sheet = effectivePage(canvas.sheetRect, pgNow().nodes);
     if (id === 'fit') {
-      s.setCanvas({ pageSize: undefined, growPage: true, sheetRect: pageForContent(pg.nodes) });
+      s.setCanvas({ pageSize: undefined, growPage: true, sheetRect: pageForContent(pgNow().nodes) });
       s.setStatusMessage(t('canvasTools.pageFits'));
       return;
     }
@@ -115,8 +122,8 @@ export function CanvasToolbar() {
     // Fits the sheet, not only what is on it: fitting to the devices alone
     // puts the page edge off-screen, and the edge is what says where the
     // drawing surface is.
-    if (pg.canvas.sheet ?? true) {
-      const sheet = effectivePage(pg.canvas.sheetRect, pg.nodes);
+    if (canvas.sheet ?? true) {
+      const sheet = effectivePage(canvas.sheetRect, pgNow().nodes);
       rf.fitBounds({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, { padding: 0.08 });
       if (rf.getZoom() > 2) rf.zoomTo(2);
     } else {
@@ -129,7 +136,7 @@ export function CanvasToolbar() {
   const layOut = (kind: 'radial' | 'force' | 'orthogonal') => useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout(kind)));
   const tidy = () => useStore.getState().setStatusMessage(tidyMessage(useStore.getState().tidyLayout()));
   const arrangeSelected = (how: 'left' | 'centre' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down') => {
-    const ids = pg.nodes.filter((n) => n.selected).map((n) => n.id);
+    const ids = pgNow().nodes.filter((n) => n.selected).map((n) => n.id);
     const moved = useStore.getState().arrange(ids, how);
     useStore.getState().setStatusMessage(moved === 0 ? t('canvasTools.alreadyArranged') : t('canvasTools.moved', { count: moved }));
   };
@@ -200,7 +207,7 @@ export function CanvasToolbar() {
               <input type="checkbox" checked={growPage} onChange={(e) => useStore.getState().setCanvas({ growPage: e.target.checked })} />
               {t('canvasTools.growPage')}
             </label>
-            <button type="button" role="menuitem" onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ sheetRect: pageForContent(pg.nodes) }); useStore.getState().setStatusMessage(t('canvasTools.pageFitted')); }}>
+            <button type="button" role="menuitem" onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ sheetRect: pageForContent(pgNow().nodes) }); useStore.getState().setStatusMessage(t('canvasTools.pageFitted')); }}>
               {t('canvasTools.fitPage')}
             </button>
             <p className="cv-help">{t('canvasTools.gridHelp')}</p>
@@ -231,16 +238,16 @@ export function CanvasToolbar() {
               ))}
             </div>
             <label className="cv-check" title={t('canvasTools.marginsHint')}>
-              <input type="checkbox" checked={pg.canvas.showMargins ?? false} onChange={(e) => useStore.getState().setCanvas({ showMargins: e.target.checked })} />
+              <input type="checkbox" checked={canvas.showMargins ?? false} onChange={(e) => useStore.getState().setCanvas({ showMargins: e.target.checked })} />
               {t('canvasTools.margins')}
             </label>
             <label className="cv-check" title={t('canvasTools.rulersHint')}>
-              <input type="checkbox" checked={pg.canvas.rulers ?? false} onChange={(e) => useStore.getState().setCanvas({ rulers: e.target.checked })} />
+              <input type="checkbox" checked={canvas.rulers ?? false} onChange={(e) => useStore.getState().setCanvas({ rulers: e.target.checked })} />
               {t('canvasTools.rulers')}
             </label>
             <div className="cv-seg cv-seg-small" role="group" aria-label={t('canvasTools.rulerUnits')}>
               {(['mm', 'in'] as const).map((u) => (
-                <button key={u} type="button" className={(pg.canvas.rulerUnits ?? 'mm') === u ? 'is-on' : ''} aria-pressed={(pg.canvas.rulerUnits ?? 'mm') === u} onClick={() => useStore.getState().setCanvas({ rulerUnits: u })}>
+                <button key={u} type="button" className={(canvas.rulerUnits ?? 'mm') === u ? 'is-on' : ''} aria-pressed={(canvas.rulerUnits ?? 'mm') === u} onClick={() => useStore.getState().setCanvas({ rulerUnits: u })}>
                   {u === 'mm' ? t('canvasTools.mm') : t('canvasTools.inches')}
                 </button>
               ))}
@@ -343,7 +350,7 @@ export function CanvasToolbar() {
                 onClick={(e) => {
                   closeMenus(e);
                   if (!folds) return;
-                  useStore.getState().collapseMany(holdersOfRole(pg.nodes, folds.holders, r.role));
+                  useStore.getState().collapseMany(holdersOfRole(pgNow().nodes, folds.holders, r.role));
                   useStore.getState().setStatusMessage(t('canvasTools.collapsedBelow', { role: ROLE_WORD[r.role].title, fans: t('plural.fan', { count: r.holders }), devices: t('plural.device', { count: r.devices }) }));
                 }}>
                 {t('canvasTools.collapseBelow', { role: ROLE_WORD[r.role].title, fans: t('plural.fan', { count: r.holders }), devices: t('plural.device', { count: r.devices }) })}

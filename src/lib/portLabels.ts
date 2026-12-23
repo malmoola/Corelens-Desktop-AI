@@ -165,7 +165,11 @@ export interface ChipBox {
    *  order, each beside the line as its resting place is. A chip with a
    *  track is moved only along it, and is hidden where no place on it is
    *  free, rather than being put somewhere off its link. */
-  track?: readonly { x: number; y: number }[];
+  readonly track?: readonly { x: number; y: number }[];
+  /** What the track was worked out from, when it is worked out on being
+   *  read: two chips from one of these have the same track, which is then
+   *  told without reading either. */
+  from?: object;
 }
 
 /** Where a chip went: its place, and whether it found no free place on its
@@ -228,19 +232,22 @@ export function pushChips(
   const out = new Map<string, ChipAt>();
   for (const c of order) {
     let { x, y } = c;
-    if (!c.fixed && c.track) {
-      if (hits(x, y, c.w, c.h)) {
-        const free = c.track.find((p) => !hits(p.x, p.y, c.w, c.h));
+    // A chip that is clear where it rests stays there, and its track is
+    // never read: a track is worked out when it is first asked for.
+    if (!c.fixed && hits(x, y, c.w, c.h)) {
+      const track = c.track;
+      if (track) {
+        const free = track.find((p) => !hits(p.x, p.y, c.w, c.h));
         if (!free) {
           out.set(c.key, { x, y, hidden: true });
           continue;
         }
         ({ x, y } = free);
-      }
-    } else if (!c.fixed) {
-      for (let i = 0; i < PUSH_STEPS && hits(x, y, c.w, c.h); i += 1) {
-        x += c.ux * PUSH_STEP;
-        y += c.uy * PUSH_STEP;
+      } else {
+        for (let i = 0; i < PUSH_STEPS && hits(x, y, c.w, c.h); i += 1) {
+          x += c.ux * PUSH_STEP;
+          y += c.uy * PUSH_STEP;
+        }
       }
     }
     const placed = { x, y, w: c.w, h: c.h };
@@ -256,13 +263,15 @@ export function pushChips(
 
 /** A chip's resting place beside its link, the way along the link away from
  *  its device there, and the further places along the link it may be
- *  pushed to. */
+ *  pushed to. The track is worked out when it is first read: it is most of
+ *  what an anchor costs, and only a chip that has to move needs it, so a
+ *  link moving under a drag pays for its two resting places and no more. */
 export interface PortAnchor {
   x: number;
   y: number;
   ux: number;
   uy: number;
-  track: { x: number; y: number }[];
+  readonly track: { x: number; y: number }[];
 }
 
 /** How far along its link, as a share of the length, a chip may be pushed:
@@ -335,15 +344,19 @@ export function portAnchors(
     // before going further along: the nearer its own end, the better, and
     // where links fan out of one device the space between two of them is
     // often taken while the far side of the last is free.
-    const track: { x: number; y: number }[] = [];
-    for (let a = rest; a <= Math.max(rest, len * TRACK_REACH); a += PUSH_STEP) {
-      if (!straight(a) && a !== rest) continue;
-      for (const other of a === rest ? [true] : [false, true]) {
-        const p = beside(a, other);
-        track.push({ x: p.x, y: p.y });
+    const along = (): { x: number; y: number }[] => {
+      const track: { x: number; y: number }[] = [];
+      for (let a = rest; a <= Math.max(rest, len * TRACK_REACH); a += PUSH_STEP) {
+        if (!straight(a) && a !== rest) continue;
+        for (const other of a === rest ? [true] : [false, true]) {
+          const p = beside(a, other);
+          track.push({ x: p.x, y: p.y });
+        }
       }
-    }
-    return { ...beside(rest), track };
+      return track;
+    };
+    let track: { x: number; y: number }[] | null = null;
+    return { ...beside(rest), get track() { return (track ??= along()); } };
   };
   return { s: place('source'), t: place('target') };
 }
@@ -419,7 +432,8 @@ export function portChipBox(
   if (!text || !anchor) return null;
   const w = chipWidthOf(text, k);
   const h = CHIP_H * k;
-  if (at === undefined) return { key, x: anchor.x, y: anchor.y, w, h, ux: anchor.ux, uy: anchor.uy, track: anchor.track };
+  // The chip's track is its anchor's, read when the chip has to move.
+  if (at === undefined) return { key, x: anchor.x, y: anchor.y, w, h, ux: anchor.ux, uy: anchor.uy, from: anchor, get track() { return anchor.track; } };
   const p = pointAtFraction(path, at);
   return p ? { key, x: p.x, y: p.y, w, h, ux: 0, uy: 0, fixed: true } : null;
 }
