@@ -28,7 +28,7 @@ import { inventoryOf } from './inventory';
 import { hierarchicalLayout } from './hierarchyLayout';
 import { inferRoles, ROLE_LABEL, ROLE_TYPE, type InferredRole, type Role } from './roles';
 import { uid } from './id';
-import { mergeSerials, parseSerials } from './serials';
+import { formatSerials, mergeSerials, parseSerials } from './serials';
 import {
   behindInferred,
   deviceIdentifiers,
@@ -1237,6 +1237,50 @@ export function buildTopology(
         data,
       } as TopoNode);
     });
+  }
+
+  // An entry that once stood for two devices comes apart here. Two boxes
+  // that share a part's serial, a system MAC or an address were at one time
+  // drawn as one device, whose entry then listed the addresses and serials
+  // of both. This run has read them as two, and the second has its own
+  // node by now; what this run read on that other device, and did not read
+  // on this one, is taken off this one's entry. Only on a full reading of
+  // this device that reported its own addresses: nothing is removed on the
+  // strength of what was not read. An address both hold stays on both, and
+  // one read on neither is somebody's, and stays.
+  {
+    const readOn = new Map<string, { addresses: Set<string>; serials: Set<string>; whole: boolean }>();
+    for (const e of placed) {
+      const id = nodeFor.get(e.key);
+      if (!id || !e.read) continue;
+      const own = readOn.get(id) ?? { addresses: new Set<string>(), serials: new Set<string>(), whole: true };
+      for (const ip of [e.address, ...(e.interfaces ?? []).map((i) => i.ip)]) {
+        if (ip?.trim()) own.addresses.add(bareAddress(ip));
+      }
+      for (const serial of parseSerials(e.serial ?? '')) own.serials.add(serial.toUpperCase());
+      if (e.incomplete || !(e.interfaces ?? []).length) own.whole = false;
+      readOn.set(id, own);
+    }
+    const elsewhere = (id: string, pick: (r: { addresses: Set<string>; serials: Set<string> }) => Set<string>, value: string) =>
+      [...readOn].some(([other, r]) => other !== id && pick(r).has(value));
+    for (const [id, own] of readOn) {
+      const had = drawnDataById.get(id);
+      if (!had || !own.whole) continue;
+      const patch = updated.find((u) => u.id === id)?.data;
+      const listed = patch?.addresses ?? had.addresses ?? [];
+      const addresses = listed.filter((a) => {
+        const ip = bareAddress(a.address ?? '');
+        return a.isPrimary || own.addresses.has(ip) || !elsewhere(id, (r) => r.addresses, ip);
+      });
+      const serials = parseSerials(patch?.serial ?? had.serial ?? '');
+      const kept = serials.filter((x) => own.serials.has(x.toUpperCase()) || !elsewhere(id, (r) => r.serials, x.toUpperCase()));
+      const cleaned: Partial<DeviceNodeData> = {};
+      if (addresses.length !== listed.length) cleaned.addresses = addresses;
+      if (own.serials.size > 0 && kept.length !== serials.length) cleaned.serial = formatSerials(kept);
+      if (Object.keys(cleaned).length === 0) continue;
+      if (patch) Object.assign(patch, cleaned);
+      else updated.push({ id, data: cleaned });
+    }
   }
 
   // ---------------------------------------------------------------- 

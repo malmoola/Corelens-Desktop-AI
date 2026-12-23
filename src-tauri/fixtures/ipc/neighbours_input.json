@@ -1,0 +1,6 @@
+{
+  "projectId": "project-1",
+  "address": "192.0.2.10",
+  "credentialId": "cred-ssh",
+  "port": 22
+}

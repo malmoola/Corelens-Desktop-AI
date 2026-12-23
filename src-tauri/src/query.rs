@@ -29,7 +29,7 @@ use crate::mcp::redact::{self, Secrets};
 
 /// A run that collected something and is not still running: one a
 /// question can be asked of.
-fn answerable(r: &cdb::RunSummary) -> bool {
+pub(crate) fn answerable(r: &cdb::RunSummary) -> bool {
     !r.plan_only && r.devices > 0 && r.status != "running"
 }
 

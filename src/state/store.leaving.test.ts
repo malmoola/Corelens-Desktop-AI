@@ -70,6 +70,7 @@ describe('closing a project', () => {
       dirty: false,
       pendingCrawlResult: { devices: [{ address: '192.0.2.1' }], notVisited: [], failures: [], cancelled: false } as never,
       discoverRun: { runId: 'col-1' } as never,
+      discoverDevices: { runId: 'col-1', rows: new Map([['dev-1', { id: 'dev-1', address: '192.0.2.1', name: 'CORE-A-01' }]]), sweeps: [], ended: false } as never,
       collectionRun: { busy: true, live: ['Collecting 192.0.2.1'], finished: null } as never,
       tracertRun: { ...useStore.getState().tracertRun, hops: [{ ip: '192.0.2.254' }] as never },
       jobs: [{ id: 1, kind: 'crawl', state: 'running', phase: 'Visiting 192.0.2.1', done: 0, total: null }] as never,
@@ -89,6 +90,7 @@ describe('closing a project', () => {
     expect(after.meta).toBeNull();
     expect(after.pendingCrawlResult).toBeNull();
     expect(after.discoverRun).toBeNull();
+    expect(after.discoverDevices, "the next project would list this one's devices").toBeNull();
     expect(after.collectionRun).toEqual({ busy: false, live: [], finished: null });
     expect(after.tracertRun.hops).toBeNull();
     expect(after.jobs).toEqual([]);

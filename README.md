@@ -255,7 +255,7 @@ more useful than a blanket "nothing leaves the machine", which would be false:
 | Ping sweep | Only when you run one, over a range you type | The range you typed |
 | Reverse DNS (PTR) | During a sweep, for addresses that answered | Your OS resolver — this is what `ping -a` does, so a swept host arrives named rather than numbered |
 | `traceroute` | Only when you click Traceroute | The target you chose |
-| SSH | Only when you start a crawl, a backup, a Tracert from a device, a Path check or Path-Trace check from a device, an SSH tab, **Get device info**, or **Fill in drawn links from the devices** | Only the devices you listed — for the last two, the one device you clicked, or the devices drawn on the page, and never an address one of them reports |
+| SSH | Only when you start a crawl, a backup, a Tracert from a device, a Path check or Path-Trace check from a device, an SSH tab, **Get device info**, **Read now** in a device's **Neighbours**, or **Fill in drawn links from the devices** | Only the devices you listed — for the last three, the one device you clicked, or the devices drawn on the page, and never an address one of them reports |
 | A serial port of this computer | Only when you press **Console** | The console cable plugged into it. Not network traffic at all; nothing is sent until you type |
 | HTTPS to a device's own API | Only when you pick a saved API login for a run | That device (or its FMC), on the port saved with the login; the certificate is pinned on first use |
 | HTTPS to the Meraki Dashboard | Only when you start a Meraki backup, health check or discovery with your own key | `api.meraki.com` and its regional hosts, nothing else |
@@ -589,6 +589,17 @@ right-click a device and **Get device info** logs in to that one device and
 fills in its model, serials, software, stack members and the addresses on
 its own interfaces — asking nothing about its neighbours and contacting
 nothing else. The status line lists every command that was sent.
+
+**A device's neighbours, added by hand.** Select a device and press
+**Neighbours** (also on its right-click menu, under Connect). It lists the
+device's LLDP and CDP neighbours from the newest collection run: the local
+port, the neighbour's name, its port, address and platform, and whether the
+project already has that device on this page, on another page, or not at
+all. **Read now** asks the device itself over its saved login, sending only
+its neighbour commands and contacting nothing else. Tick some or all and
+**Add to diagram** places them round the device, each link with the port at
+each end, as one undo step. A neighbour the project already holds is drawn
+as that same device, never as a second one.
 
 **A diagram you drew, checked against its devices.** **Fill in drawn links
 from the devices**, on the canvas's right-click menu, asks every device drawn

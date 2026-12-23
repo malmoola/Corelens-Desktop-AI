@@ -252,13 +252,23 @@ pub(crate) fn login_for(
     };
     let mut all = project::devices(&package.document);
     project::with_discovered_names(&mut all, &names);
-    let device = project::resolve(&all, target)?.clone();
-    let address = device.target().ok_or_else(|| {
+    let mut device = project::resolve(&all, target)?.clone();
+    // Where it is managed, or, asked for by another device's management
+    // address that this entry lists, that address.
+    let address = project::session_address(&device, target, &names).ok_or_else(|| {
         format!(
             "{} has no address in the project, so Corelens cannot reach it.",
             device.label()
         )
     })?;
+    // What discovery found at the address dialled, and nothing found at
+    // the entry's other addresses: `called` names the device by it.
+    device.aliases = names
+        .iter()
+        .filter(|(at, _)| at.trim().eq_ignore_ascii_case(&address))
+        .map(|(_, name)| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
         return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
     }
@@ -335,7 +345,9 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             return raw;
         }
     };
-    raw.device = device.label().to_string();
+    // The device the command reaches, which is not the entry's own name
+    // where the entry lists another device's management address.
+    raw.device = project::called(&device, &address);
     raw.address = address.clone();
     let store = match crate::discovery::load_host_keys(state) {
         Ok(s) => s,
@@ -355,7 +367,7 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         );
     }
     let ran = show::run(
-        device.label(),
+        &raw.device,
         &address,
         host.ssh_port,
         &logins,
@@ -2386,6 +2398,75 @@ mod tests {
         let mut ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["cred-1", "cred-3"]);
+    }
+
+    /// A project drawn while the two switches of a redundant pair were
+    /// taken for one device: the first switch's entry lists the second's
+    /// management address among its own, and a collection logged in at
+    /// both. A command addressed to the second switch, by that address or
+    /// by its name, is sent there and not to the first.
+    #[test]
+    fn a_command_for_the_second_switch_of_a_pair_drawn_as_one_goes_to_its_own_address() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            let data = &mut package.document["pages"][0]["nodes"][0]["data"];
+            data["label"] = json!("CORE-A");
+            data["hostname"] = json!("CORE-A");
+            data["addresses"] = json!([
+                { "id": "a1", "label": "mgmt0", "address": "192.0.2.11", "isPrimary": true },
+                { "id": "a2", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": false },
+                { "id": "a3", "label": "Vlan10", "address": "10.10.10.3", "isPrimary": false }
+            ]);
+            db::upsert_project(&conn, &package).unwrap();
+            crate::collection_db::open_run(&conn, "col-1", "p1", "192.0.2.11", false, None, "live")
+                .unwrap();
+            for (host, prompt) in [("192.0.2.11", "CORE-A#"), ("192.0.2.12", "CORE-B#")] {
+                crate::collection_db::write_device(
+                    &conn,
+                    "col-1",
+                    host,
+                    host,
+                    None,
+                    None,
+                    &[],
+                    "",
+                    prompt,
+                    None,
+                    &[],
+                    None,
+                    &[],
+                    None,
+                )
+                .unwrap();
+            }
+            crate::collection_db::finish_run(&conn, "col-1", "finished").unwrap();
+        }
+        for (asked, dialled, called) in [
+            (
+                "192.0.2.12",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            (
+                "CORE-B",
+                "192.0.2.12",
+                "CORE-B (listed under CORE-A in the project)",
+            ),
+            ("CORE-A", "192.0.2.11", "CORE-A"),
+            ("192.0.2.11", "192.0.2.11", "CORE-A"),
+            ("10.10.10.3", "192.0.2.11", "CORE-A"),
+        ] {
+            let (device, address, _) = login_for(&state, "p1", asked).unwrap();
+            assert_eq!(address, dialled, "{asked}");
+            assert_eq!(project::called(&device, &address), called, "{asked}");
+            assert_eq!(
+                device.label(),
+                "CORE-A",
+                "{asked}: the entry it is listed under"
+            );
+        }
     }
 
     /// A login kept for every project of a workspace is known to the gate

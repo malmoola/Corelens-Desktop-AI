@@ -45,6 +45,7 @@ import { selectionTargets } from '../lib/backupTargets';
 import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { advisoryDeviceOf, checkAdvisories } from './AdvisoryCheck';
+import { openNeighbours } from './NeighboursDialog';
 import { arrangeByLayerMessage } from './arrangeMessages';
 import { arrangeWithElk } from './elkArrange';
 import { uid } from '../lib/id';
@@ -731,6 +732,10 @@ export function Canvas() {
         // of it alone. Not a crawl, and nothing else is contacted.
         ...(node?.type === 'device' && isDesktop
           ? [{ label: t('deviceInfo.get'), onSelect: () => void getDeviceInfo(nodeId, node.data as DeviceNodeData) }]
+          : []),
+        // Who LLDP and CDP say is on its ports, to tick and add to the page.
+        ...(node?.type === 'device' && isDesktop
+          ? [{ label: t('neighbours.menu'), onSelect: () => openNeighbours(nodeId) }]
           : []),
         // Through a neighbour, for a device this machine cannot reach and the
         // device next to it can: one entry per linked device with an address.

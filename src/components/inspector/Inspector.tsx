@@ -63,6 +63,7 @@ import {
 
 import { ChromeIcon } from '../chromeIcons';
 import { advisoryDeviceOf, checkAdvisories } from '../AdvisoryCheck';
+import { openNeighbours } from '../NeighboursDialog';
 const CAP_OPTIONS: [string, string][] = [
   ['none', 'Nothing'],
   ['arrow', 'Arrow'],
@@ -1555,6 +1556,12 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           <button type="button" className="cv-btn cv-btn-small" data-action="advisories-device" title={tr('advisories.checkDeviceHint')}
             onClick={() => checkAdvisories([advisoryDeviceOf(nodeId, d)])}>
             {tr('advisories.checkDevice')}
+          </button>
+        )}
+        {isDesktop && (
+          <button type="button" className="cv-btn cv-btn-small" data-action="neighbours-device" title={tr('neighbours.buttonHint')}
+            onClick={() => openNeighbours(nodeId)}>
+            {tr('neighbours.button')}
           </button>
         )}
         {/* The same sections, at a width this rail cannot give. */}

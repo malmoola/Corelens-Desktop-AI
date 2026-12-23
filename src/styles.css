@@ -1698,6 +1698,17 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-investigation-facts dt { color: var(--text-dim); font-size: var(--text-sm); }
 .cv-investigation-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
 .cv-investigation-devices { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); max-height: 12rem; overflow: auto; }
+/* A device's neighbours: the table is the point of it, and it scrolls
+   inside the dialog so that Add stays in reach under a long list. */
+.cv-modal.cv-neighbours { max-width: 72rem; }
+.cv-neighbours-source { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.cv-neighbours-source p { margin: 0; }
+.cv-neighbours-rows { max-height: 26rem; overflow: auto; margin: var(--space-2) 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.cv-neighbours-table td { overflow-wrap: anywhere; }
+.cv-neighbours-table tbody tr:hover { cursor: default; }
+.cv-neighbours-table .cv-neighbours-pick { width: 2.30769231rem; text-align: center; }
+.cv-neighbours-table tr[data-place="linked"] td { color: var(--text-dim); }
+.cv-neighbours-count { margin-right: auto; align-self: center; }
 .cv-advisories-devices { list-style: none; margin: 0; padding: 0; max-height: 12rem; overflow: auto; }
 .cv-advisories-host td { overflow-wrap: anywhere; }
 .cv-advisories-list { list-style: none; margin: 0 0 var(--space-2); padding: 0; }
@@ -4165,6 +4176,49 @@ details[open] > .cv-palette-lib::before { content: '▾'; }
 .cv-crawl-state.is-failed { border-color: var(--down); color: var(--down); border-style: dashed; }
 .cv-crawl-state.is-awaiting-approval, .cv-crawl-state.is-retrying { border-color: var(--warning); color: var(--warning); }
 .cv-crawl-state.is-skipped, .cv-crawl-state.is-queued { color: var(--text-dim); }
+/* The live list of a collection run. Each row is a grid of its own with
+   fixed columns, so one row's new text is not a new layout for the rest of
+   a run of several hundred, and a row out of sight is skipped altogether.
+   Two lines a device where the list is narrow, one where there is room. */
+.cv-device-list { container-type: inline-size; }
+.cv-device-rows { position: relative; font-size: var(--text-md); background: var(--bg-raised); }
+.cv-device-row {
+  display: grid; align-items: center; column-gap: 0.61538462rem; row-gap: 0.15384615rem;
+  grid-template-columns: 11rem 6.5rem minmax(0, 1fr) 7.5rem;
+  grid-template-areas: "address name name state" "bar system doing doing";
+  padding: 0.38461538rem 0.76923077rem; border-bottom: 1px solid var(--line);
+  content-visibility: auto; contain-intrinsic-size: auto 3.84615385rem;
+}
+.cv-device-row > [data-cell] { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-device-row > [data-cell="address"] { grid-area: address; }
+.cv-device-row > [data-cell="name"] { grid-area: name; font-weight: 600; }
+.cv-device-row > [data-cell="system"] { grid-area: system; color: var(--text-dim); }
+.cv-device-row > [data-cell="state"] { grid-area: state; justify-self: end; }
+.cv-device-row > [data-cell="bar"] { grid-area: bar; }
+.cv-device-row > [data-cell="doing"] { grid-area: doing; color: var(--text-dim); font-size: var(--text-sm); }
+.cv-device-row[data-state="failed"] > [data-cell="doing"] { color: var(--down); }
+.cv-device-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The column names belong to the one-line rows; kept for a screen reader otherwise. */
+.cv-device-row.is-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); content-visibility: visible; }
+@container (min-width: 56rem) {
+  .cv-device-row {
+    grid-template-columns: 10rem minmax(0, 1.2fr) 8rem 8.5rem 11.5rem minmax(0, 2fr);
+    grid-template-areas: "address name system state bar doing";
+    contain-intrinsic-size: auto 2.30769231rem; min-height: 2.30769231rem; padding-top: 0; padding-bottom: 0;
+  }
+  .cv-device-row > [data-cell="state"] { justify-self: start; }
+  .cv-device-row > [data-cell="doing"] { font-size: inherit; }
+  .cv-device-row.is-head {
+    position: sticky; top: 0; z-index: 1; width: auto; height: auto; clip-path: none;
+    background: var(--chrome); border-bottom-color: var(--chrome-edge); color: var(--text-dim); font-size: var(--text-sm); font-weight: 600;
+  }
+  .cv-device-row.is-head > [data-cell] { color: inherit; font-weight: inherit; }
+}
+/* A device's commands: answered, failed, and the rest still to come. */
+.cv-crawl-bar { display: inline-flex; width: 6.15384615rem; height: 0.46153846rem; border-radius: 2px; background: var(--line); overflow: hidden; vertical-align: middle; }
+.cv-crawl-bar > .is-done { background: var(--healthy); }
+.cv-crawl-bar > .is-failed { background: var(--down); }
+.cv-crawl-bar-count { margin-left: 0.46153846rem; color: var(--text-dim); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .cv-crawl-detail { color: var(--text-dim); max-width: 32.30769231rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A crawl's dry run. */
 .cv-dry-run { border: 1px solid var(--line); border-radius: 4px; padding: 0.61538462rem 0.92307692rem; margin: 0.46153846rem 0; font-size: var(--text-md); color: var(--text); }

@@ -7,7 +7,7 @@ import { t } from '../i18n';
 import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
 import {
   newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSnmpNote, sweepSummary, sweepTable, updateSweepTable,
-  watchSweepRuns,
+  startSweepRun, watchSweepRuns,
 } from '../lib/sweepRun';
 import { useKept } from '../lib/keptState';
 import { makeDeviceNode } from './Canvas';
@@ -64,7 +64,7 @@ export function DiscoverPanel() {
   // (lib/sweepRun): they are still here after another tab was shown.
   const [hits, setHits] = useKept(sweepHits);
   const [progress] = useKept(sweepProgress);
-  const [running, setRunning] = useKept(sweepRunning);
+  const [running] = useKept(sweepRunning);
   const [summary, setSummary] = useKept(sweepSummary);
   // The optional gateway ARP read. Off until a saved SNMP credential
   // is picked and the button pressed; the sweep itself takes no credentials.
@@ -85,20 +85,15 @@ export function DiscoverPanel() {
   // One listener that outlives the panel: a sweep goes on while another
   // tab is shown, and what answered meanwhile is here on return.
   useEffect(() => {
-    watchSweepRuns();
+    void watchSweepRuns();
   }, []);
 
   const start = async () => {
-    newSweepTable();
-    setHits([]);
-    setSummary(null);
     setGatewayNote(null);
-    sweepSeen.set(new Set());
-    setRunning(true);
     try {
-      await ipc.startSweep(subnets, { timeoutMs, concurrency, identify, scanPorts, ports: parsePortList(portList) });
+      // A new table, the sweep noted as running, and its listener first.
+      await startSweepRun(subnets, { timeoutMs, concurrency, identify, scanPorts, ports: parsePortList(portList) });
     } catch (err) {
-      setRunning(false);
       setProblem(err instanceof Error ? err.message : String(err));
     }
   };

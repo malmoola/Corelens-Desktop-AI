@@ -14,6 +14,7 @@ import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } 
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
 import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import type { DiscoverDevices } from '../lib/discoverDevices';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { describeRejection, reportBoundaryError } from '../lib/unhandled';
@@ -1021,6 +1022,10 @@ interface Store {
   /** `planOnly`: a preview of the run's plan, which draws nothing. */
   discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
   setDiscoverRun: (r: Store['discoverRun']) => void;
+  /** The devices of the collection run being followed, live: one row a
+   *  device. Outlives the panel as the run does. */
+  discoverDevices: DiscoverDevices | null;
+  setDiscoverDevices: (d: DiscoverDevices | null) => void;
   /** A trace on the Tracert tab, and a run on the Collect tab,
    *  which outlive their panels the same way: what is running and what it
    *  found stay here, so a tab change loses nothing. */
@@ -1105,7 +1110,7 @@ interface Store {
    *  step, what earlier draws left on the page is folded: stacked copies
    *  of one inferred switch and discovered links written more than once.
    *  Returns the devices it added and how much it folded. */
-  applyCrawlChanges: (accepted: Change[]) => { added: TopoNode[]; tidied: { devices: number; links: number } };
+  applyCrawlChanges: (accepted: Change[], undoLabel?: string) => { added: TopoNode[]; tidied: { devices: number; links: number } };
   /** `applyProbeTemplate` adds the check to each device with an
    *  address, as one undo step, and says how many it added and skipped. */
   saveProbeTemplate: (t: ProbeTemplate) => void;
@@ -1539,6 +1544,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -2387,6 +2393,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -3125,6 +3132,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
   setDiscoverRun(r) {
     set({ discoverRun: r });
+  },
+  setDiscoverDevices(d) {
+    set({ discoverDevices: d });
   },
   requestDockFilter(f) {
     set({ dockFilterRequest: f });
@@ -4571,9 +4581,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return { added: probes.length, skipped };
   },
 
-  applyCrawlChanges(accepted) {
+  applyCrawlChanges(accepted, undoLabel = 'Apply a crawl') {
     if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
-    get().commit('Apply a crawl');
+    get().commit(undoLabel);
     const page = activePage(get().doc);
     const before = new Set(page.edges.map((e) => e.id));
     const applied = applyChanges(page, accepted);

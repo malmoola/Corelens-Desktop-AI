@@ -53,6 +53,7 @@ mod mcp;
 mod meraki;
 mod meraki_scope;
 mod migrate;
+mod neighbours;
 mod policy;
 mod query;
 mod samples;
@@ -330,6 +331,19 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
             ),
         ),
         Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
+    }
+    match collection_db::mark_abandoned_runs(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info(
+            "db",
+            &format!(
+                "{n} collection run(s) were still running when the app last closed; kept as aborted"
+            ),
+        ),
+        Err(e) => applog::warn(
+            "db",
+            &format!("could not mark abandoned collection runs: {e}"),
+        ),
     }
 }
 
@@ -811,6 +825,8 @@ fn main() {
             discovery::ping_from_device,
             discovery::get_device_info,
             discovery::get_device_links,
+            neighbours::device_neighbours,
+            neighbours::device_neighbours_live,
             discovery::traceroute_from_device,
             discovery::ecmp_leg_from_device,
             discovery::read_snmp_walk,
