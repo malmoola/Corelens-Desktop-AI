@@ -42,6 +42,11 @@ times as the question needs, without stopping to ask the engineer to allow a rea
 or say continue. Ask the engineer only for what only they know (the symptom, which device they mean) or decide (a \
 change). Paging is already off in every session Corelens opens: never send terminal length, terminal width or a pager \
 command.\n\
+- A ping or a traceroute from a device is a read too. Send it yourself with run_show_command, in the platform's \
+bounded form: one address or name, at most 5 probes, a timeout of at most 5 seconds, optionally a VRF and a source \
+(IOS `ping 192.0.2.1 repeat 5 timeout 2`, NX-OS `ping 192.0.2.1 count 5`, Junos `ping 192.0.2.1 count 5 wait 2`, \
+PAN-OS `ping count 5 host 192.0.2.1`, FortiOS `execute ping 192.0.2.1`). Any other form is refused, and the refusal \
+names the form that platform takes: use it, and do not ask the engineer to ping for you.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
 (propose_api_change). A command that changes a device's state without being configuration (reload, clear, copy, \
@@ -182,7 +187,8 @@ step's Expect or Verify lines.\n\
 that order - with the step quoted in the reason and its verification as verify_commands. Never change, add to or \
 fill in a value the runbook does not give; a placeholder such as <VALUE> or a value marked to be filled in means stop \
 and ask.\n\
-- exec steps (clear, ping and the like): ask the engineer to run them in the terminal and tell you the result. A save \
+- exec steps (clear and the like): ask the engineer to run them in the terminal and tell you the result. A ping or \
+traceroute step you run yourself with run_show_command, in its bounded form. A save \
 (write memory, copy running-config startup-config) is propose_save_config.\n\
 - manual steps (a controller such as FMC, cabling, someone onsite): say exactly what the step says, then wait for the \
 engineer to say it is done; do not go past it.\n\
@@ -2388,6 +2394,51 @@ mod tests {
             DEFAULT_MAX_TOOL_CALLS >= 40,
             "a full diagnosis fits in one turn"
         );
+    }
+
+    /// A ping and a traceroute from a device are reads the chat runs
+    /// itself: the prompt says so and how they are bounded, a runbook's
+    /// ping step is no longer left to the engineer, and the tool says the
+    /// same of itself and of its command.
+    #[test]
+    fn the_prompt_and_the_tool_say_a_ping_and_a_traceroute_are_bounded_reads() {
+        for must in [
+            "A ping or a traceroute from a device is a read too",
+            "Send it yourself with run_show_command",
+            "at most 5 probes, a timeout of at most 5 seconds",
+            "Any other form is refused",
+            "do not ask the engineer to ping for you",
+            "A ping or traceroute step you run yourself with run_show_command, in its bounded form",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+        assert!(!SYSTEM_PROMPT.contains("exec steps (clear, ping"));
+        let def = tool_defs()
+            .into_iter()
+            .find(|d| d.name == "run_show_command")
+            .expect("offered to the chat");
+        assert!(
+            def.description
+                .contains("a ping or traceroute from the device in its bounded form"),
+            "{}",
+            def.description
+        );
+        assert!(def
+            .description
+            .contains("A ping is given 40 seconds and a traceroute 60"));
+        let command = def.schema["properties"]["command"]["description"]
+            .as_str()
+            .unwrap();
+        for must in [
+            "A ping or traceroute from the device is a read too, in its bounded form only",
+            "at most 5 probes, a timeout of at most 5 seconds, a size of at most 9216 bytes",
+            "optionally a VRF and a source",
+            "`execute ping 192.0.2.1`",
+            "`ping count 5 host 192.0.2.1`",
+            "an extended or interactive ping are refused",
+        ] {
+            assert!(command.contains(must), "{must}");
+        }
     }
 
     /// The chat is told about the same tools as an assistant over the

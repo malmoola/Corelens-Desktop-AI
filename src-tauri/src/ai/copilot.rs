@@ -382,10 +382,16 @@ pub fn classify(command: &str, family: Option<Family>) -> Suggestion {
         Some(f) => show::platform_allows(f, &shown),
     });
     if checked.is_ok() {
+        // A ping or traceroute sends packets, in a form both lists bound.
+        let probe = corelens_catalog::allowlist::probe(shown.trim()).is_some();
         return say(
             Class::ReadOnly,
-            "Only reads: the read-only allowlist and this platform's list of reads both allow it."
-                .into(),
+            if probe {
+                "A ping or traceroute in its bounded form: it sends a few packets from the device and changes nothing. The read-only allowlist and this platform's list both allow it."
+            } else {
+                "Only reads: the read-only allowlist and this platform's list of reads both allow it."
+            }
+            .into(),
         );
     }
     let verbs = verbs(family);
@@ -665,7 +671,20 @@ mod tests {
         ] {
             assert_eq!(class(read, IOS), Class::ReadOnly, "{read}");
         }
-        assert_eq!(class("ping 192.0.2.1", IOS), Class::Unknown);
+        // A ping in its bounded form is a read, and says what it does;
+        // in any other form it is not vouched for.
+        assert_eq!(class("ping 192.0.2.1", IOS), Class::ReadOnly);
+        assert!(classify("ping 192.0.2.1 repeat 5", IOS)
+            .reason
+            .contains("sends a few packets"));
+        for unbounded in [
+            "ping",
+            "ping 192.0.2.1 repeat 100000",
+            "ping 192.0.2.1 count 5",
+            "ping 192.0.2.0/24",
+        ] {
+            assert_eq!(class(unbounded, IOS), Class::Unknown, "{unbounded}");
+        }
     }
 
     #[test]

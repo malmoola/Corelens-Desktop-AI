@@ -108,7 +108,14 @@ runs a read-only command on a device (`run_show_command`) and a diagnosis
 (`run_diagnostic`), with the logins you saved. Nothing is approved first
 and no dialog opens. What counts as read-only is decided by Corelens, not
 by the model: a `show` command on the device's own list of reads (and, on
-FortiOS, the listed `get` and `diagnose` reads). Everything else is refused
+FortiOS, the listed `get` and `diagnose` reads), and a ping or a traceroute
+from the device in a bounded form: one address or name, at most 5 probes,
+a timeout of at most 5 seconds, a packet of at most 9216 bytes, and
+optionally a VRF and a source, in the platform's own keywords. A flood, a
+sweep, a range, a broadcast or multicast address, a record-route or
+source-route option and the extended ping that asks its questions one by
+one are refused. A ping is given 40 seconds and a traceroute 60; one cut
+off there returns what the device had printed. Everything else is refused
 before anything is sent, among it a second command after a semicolon or a
 new line, a pipe that saves or redirects (`redirect`, `tee`, `append`, `>`),
 a `do` prefix, `terminal` settings, and configuration mode in any vendor's

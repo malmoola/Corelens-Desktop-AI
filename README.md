@@ -64,8 +64,10 @@ exactly as the terminal would. The model sees only what Corelens hands back.
   clear, reload, copy or delete anywhere in it, no shell operator, no pipe
   that saves) *and* the platform's own list — `show …` on Cisco IOS,
   IOS-XE and NX-OS, Aruba, PAN-OS and Junos; `get …`, `show …` and a short
-  list of read-only `diagnose …` on FortiOS. Anything else is refused before
-  a connection is opened. An OpenWrt router (GL.iNet and the like) is a
+  list of read-only `diagnose …` on FortiOS; and a ping or a traceroute
+  from the device in a bounded form (one address or name, at most 5 probes,
+  a short timeout, optionally a VRF and a source). Anything else is refused
+  before a connection is opened. An OpenWrt router (GL.iNet and the like) is a
   root shell, so it gets a fixed list in place of the collector's: `uci
   show`, `uci get`, `ubus call system board`, `ip -4 addr`, `ip -4 route`,
   `wg show`, `iptables -S`, `iptables -t nat -S`, `nft list ruleset`,
