@@ -3629,6 +3629,35 @@ details[open] > .cv-palette-sub::before { transform: rotate(90deg); }
     0 1px 2px var(--desk), 0 -1px 2px var(--desk);
 }
 .cv-edge-flat:active { cursor: grabbing; }
+/* The halo round a label, a name and a line of text on a link is one
+   outline of the letters in the ground's colour, painted under their fill.
+   Six shadows drew the same halo and were six more passes over every piece
+   of text each time anything near it was painted: two thirds of a frame on
+   a page of a few hundred labels. The shadows on those rules stay as what
+   an engine falls back to when it paints an outline over the letters and
+   not under them, which would thin them: the outline is used where the
+   engine is known to order the two (the second test names those engines;
+   the first alone is true of engines that order it only in SVG). */
+@supports (paint-order: stroke fill) and ((color: light-dark(#000, #fff)) or (font: -apple-system-body)) {
+  .cv-edge-label,
+  .cv-glyph-label,
+  .cv-glyph-addr,
+  .cv-glyph-status,
+  .cv-node-maint {
+    text-shadow: none;
+    -webkit-text-stroke: 4px var(--label-halo);
+    paint-order: stroke fill;
+    stroke-linejoin: round;
+  }
+  .cv-edge-flat {
+    text-shadow: none;
+    -webkit-text-stroke: 4px var(--desk);
+    paint-order: stroke fill;
+    stroke-linejoin: round;
+  }
+  /* Typed into, a text has no halo: the field has its own ground. */
+  .cv-edge-flat input { -webkit-text-stroke: 0; }
+}
 .cv-edge-flat input {
   width: 90px;
   font: inherit;
