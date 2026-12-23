@@ -32,7 +32,11 @@ export function DiagnosePanel() {
   const openApproval = useStore((s) => s.openApproval);
   const projectId = useStore((s) => s.meta?.id ?? null);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
-  const doc = useStore((s) => s.doc);
+  // The document is followed while the panel is open, and not otherwise:
+  // the panel is mounted all the time, to hear of a run and to take a
+  // request, and it went through every device of every page for each click
+  // on the diagram while it was closed.
+  const doc = useStore((s) => (s.diagnoseOpen ? s.doc : null));
   const [args, setArgs] = useState<DiagnoseArgs>({ scope: 'project', depth: 'auto' });
   const [run, setRun] = useState<LiveRun | null>(null);
   const [report, setReport] = useState<DiagnoseReport | null>(null);
@@ -102,6 +106,7 @@ export function DiagnosePanel() {
 
   const devices = useMemo(() => {
     const out: { label: string; site: string; selected: boolean }[] = [];
+    if (!doc) return out;
     for (const page of doc.pages) {
       for (const n of page.nodes) {
         if (n.type !== 'device') continue;
@@ -131,7 +136,8 @@ export function DiagnosePanel() {
   const scopeDevices = useCallback((a: DiagnoseArgs): AdvisoryDevice[] => {
     const seen = new Set<string>();
     const out: AdvisoryDevice[] = [];
-    for (const page of doc.pages) {
+    // As the project is when the run is asked for.
+    for (const page of useStore.getState().doc.pages) {
       for (const n of page.nodes) {
         if (n.type !== 'device') continue;
         const d = n.data as DeviceNodeData;
@@ -144,7 +150,7 @@ export function DiagnosePanel() {
       }
     }
     return out;
-  }, [doc]);
+  }, []);
 
   const start = useCallback(async (a: DiagnoseArgs) => {
     setProblem(null);

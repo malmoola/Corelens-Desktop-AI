@@ -6,7 +6,6 @@ import {
   useReactFlow,
   useStoreApi,
   useStore as useFlowStore,
-  getNodesBounds,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
@@ -35,6 +34,8 @@ import { effectivePage, pageForContent } from '../lib/pageRect';
 import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { pageBounds, pageHealthKey } from '../state/chromeSelectors';
+import { sameItems, sameMap, sameSet, useSteady } from '../lib/useSteady';
 import { activePage, withPage } from '../lib/pages';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
@@ -149,9 +150,11 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   // maintenance). They key the colouring below, so the minimap redraws its
   // devices when one of them changes, and not on every render of the
   // canvas around it.
-  const runtime = useStore((s) => (health ? s.runtime : null));
-  const sessionState = useStore((s) => (health ? s.session.state : null));
-  const healthDoc = useStore((s) => (health ? s.doc : null));
+  //
+  // Read as each device's health in one string, which is a different one
+  // exactly when a health is: keyed on the document, every device of the
+  // minimap was drawn again for each click that selected one.
+  const healthKey = useStore((s) => (health ? pageHealthKey(s) : null));
   const nodeColor = useCallback(
     (n: TopoNode) => {
       const palette = canvasPalette(ground);
@@ -160,12 +163,12 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
       return status !== 'unknown' ? statusColors(ground)[status] : palette.minimapNode;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
-    [health, ground, runtime, sessionState, healthDoc],
+    [health, ground, healthKey],
   );
   const nodeClassName = useCallback(
     (n: TopoNode) => (health && n.type !== 'note' ? `cv-mm-${useStore.getState().nodeStatus(n.id)}` : ''),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
-    [health, runtime, sessionState, healthDoc],
+    [health, healthKey],
   );
   // While the whole diagram is in view the overview says nothing the page
   // does not, so it fades back and returns on hover — or the moment
@@ -173,8 +176,7 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground }: { health: 
   // Read from the flow's own store as one yes-or-no, so a pan re-renders the
   // overview only when the answer changes — it used to re-render on every
   // step of one, measuring every device and the pane again each time.
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const bounds = useMemo(() => (nodes.length ? getNodesBounds(nodes) : null), [nodes]);
+  const bounds = useStore(pageBounds);
   const quiet = useFlowStore((s) => {
     if (!bounds) return true;
     if (!s.width || !s.height) return false;
@@ -1709,10 +1711,15 @@ export function Canvas() {
   // canvas does not render while one is in flight; CanvasFlow draws the
   // devices where the drag has them.
   const printing = useStore((s) => s.printing);
-  const view = useMemo(
+  const viewed = useMemo(
     () => pageView(pg.nodes, pg.edges, { layers: pg.canvas.layers, hideManagement: pg.canvas.hideManagement }, folded, printing),
     [pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, folded, printing],
   );
+  // Its links as the one list while they are the same links: with a view
+  // hidden or a site folded the list is made again for every device
+  // selected or moved, and nothing that reads the links need run for that.
+  const viewedEdges = useSteady(viewed.edges, sameItems);
+  const view = useMemo(() => (viewedEdges === viewed.edges ? viewed : { nodes: viewed.nodes, edges: viewedEdges }), [viewed, viewedEdges]);
 
   // What the filter or focus leaves lit. Status is only
   // listened to when the filter asks about it.
@@ -1930,17 +1937,21 @@ export function Canvas() {
     [pg.nodes, shownNodes],
   );
   // Each object's name, for a link's spoken label.
-  const names = useMemo(() => {
+  // The same map while the names are the same: a click that selects a
+  // device gives the page a new list of devices and changes no name, and a
+  // new map here had every link's spoken label made again and React Flow
+  // handed every link anew.
+  const names = useSteady(useMemo(() => {
     const unnamed = t('canvas.linkEndNote');
     return new Map(view.nodes.map((n) => [n.id, (n.data as { label?: string; title?: string }).label ?? (n.data as { title?: string }).title ?? unnamed]));
-  }, [view.nodes]);
+  }, [view.nodes]), sameMap);
 
   // What is not drawn is not selected. A device taken off the page while
   // selected (its view hidden, its fan or site folded, a filter that hides
   // what does not match) kept its mark, which React Flow never clears for a
   // node it is no longer given: the next Delete, nudge, copy or align took
   // it too, unseen. The marks are let go as the drawing changes.
-  const drawn = useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]);
+  const drawn = useSteady(useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]), sameSet);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   drawnNow.current = drawn;
   useEffect(() => {

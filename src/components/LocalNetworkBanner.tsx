@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { ipc } from '../lib/ipc';
 import { checksSeen, localNetworkBlocked } from '../lib/localNetwork';
-import { useStore } from '../state/store';
+import { useRuntimeSlowly, useStore } from '../state/store';
 
 /** The operating system the backend runs on, asked once per window. */
 let osAsked: Promise<string | null> | null = null;
@@ -21,20 +21,23 @@ let dismissed = false;
 
 export function LocalNetworkBanner() {
   const [os, setOs] = useState<string | null>(null);
-  const [hidden, setHidden] = useState(dismissed);
-  const probes = useStore((s) => s.doc.probes);
-  const runtime = useStore((s) => s.runtime);
-
   useEffect(() => {
     let live = true;
     void backendOs().then((v) => { if (live) setOs(v); });
     return () => { live = false; };
   }, []);
+  // The results are followed on a Mac alone, the one system that can keep
+  // the checks off the local network: elsewhere the answer is always no, and
+  // following them drew this again for every batch that arrived.
+  return os === 'macos' ? <OnMac /> : null;
+}
 
-  const blocked = useMemo(
-    () => os === 'macos' && localNetworkBlocked(os, checksSeen(probes, runtime)),
-    [os, probes, runtime],
-  );
+function OnMac() {
+  const [hidden, setHidden] = useState(dismissed);
+  const probes = useStore((s) => s.doc.probes);
+  // At most four times a second, not once for every batch.
+  const runtime = useRuntimeSlowly(250);
+  const blocked = useMemo(() => localNetworkBlocked('macos', checksSeen(probes, runtime)), [probes, runtime]);
   if (hidden || !blocked) return null;
   return (
     <div className="cv-lan-banner" role="alert" data-region="local-network-banner">

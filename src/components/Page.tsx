@@ -23,9 +23,9 @@ import { useStore as useFlowStore } from '@xyflow/react';
 import { ViewportPortal } from './flowLayers';
 
 import { useStore } from '../state/store';
+import { drawnSheet } from '../state/chromeSelectors';
 import { gridSpacing, gridZoom } from '../lib/gridScale';
-import { isVisible, layersOf } from '../lib/layers';
-import { DEFAULT_PAGE, effectivePage, sameRect } from '../lib/pageRect';
+import { sameRect } from '../lib/pageRect';
 import { marginRect } from '../lib/pageSize';
 import { activePage } from '../lib/pages';
 
@@ -38,8 +38,6 @@ export const Page = memo(function Page() {
   const pageEnabled = canvas.sheet ?? true;
   const growPage = canvas.growPage ?? true;
   const showMargins = canvas.showMargins ?? false;
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const canvasLayers = canvas.layers;
   const stored = canvas.sheetRect;
   const setCanvas = useStore((s) => s.setCanvas);
   const viewOnly = useStore((s) => s.viewOnly);
@@ -49,17 +47,13 @@ export const Page = memo(function Page() {
   const zoom = useFlowStore((s) => gridZoom(s.transform[2]));
   const spacing = useMemo(() => gridSpacing(zoom), [zoom]);
 
-  // The sheet as it should be drawn right now: grown live while a node is
-  // dragged past the edge. Only the nodes of the current view hold it open —
-  // a device on a hidden view should not.
-  const rect = useMemo(() => {
-    if (!growPage) return stored ?? DEFAULT_PAGE;
-    const layers = layersOf(canvasLayers);
-    const shown = layers.some((l) => !l.visible)
-      ? nodes.filter((n) => isVisible((n.data as { layers?: string[] }).layers, layers))
-      : nodes;
-    return effectivePage(stored, shown);
-  }, [nodes, canvasLayers, stored, growPage]);
+  // The sheet as it should be drawn right now: grown while a device stands
+  // past its edge. Only the devices of the views in sight hold it open, a
+  // device on a hidden view does not. Read as the rectangle itself, which
+  // is the same one until its place or size changes: read as the page's
+  // devices, the sheet and its grid were drawn again for every click that
+  // selected one.
+  const rect = useStore(drawnSheet);
 
   // Growth is remembered a moment after it happens, not on every frame of the
   // drag — and never written when nothing grew, so dragging inside the sheet

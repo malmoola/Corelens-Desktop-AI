@@ -18,6 +18,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 
 import { useStore } from '../state/store';
+import { pagesByName } from '../state/chromeSelectors';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { PageNavigator } from './PageNavigator';
 import { t } from '../i18n';
@@ -28,8 +29,9 @@ import { ChromeIcon } from './chromeIcons';
 const DRAG_AFTER = 5;
 
 export const PageTabs = memo(function PageTabs() {
-  // The pages and which is active, not the whole document.
-  const pages = useStore((s) => s.doc.pages);
+  // The pages' names and order and which is active, not the pages: the
+  // list of them is a new one after every write to any page.
+  const pages = useStore(pagesByName);
   const activePageId = useStore((s) => s.doc.activePageId);
   const addPage = useStore((s) => s.addPage);
   const removePage = useStore((s) => s.removePage);

@@ -13,7 +13,8 @@
  */
 import { memo, useMemo } from 'react';
 
-import { useStore } from '../state/store';
+import { useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { pageEdgesAsDrawn, pageNodesAsDrawn } from '../state/chromeSelectors';
 import { legendFor, type ColourBy } from '../lib/tinting';
 import { activePage } from '../lib/pages';
 import { diagramLegend, legendLabel, type LegendEntry } from '../lib/diagramLegend';
@@ -26,8 +27,11 @@ import { BlueprintSwatch } from '../themes/blueprint-classic/BlueprintPanels';
 const WHAT = (by: ColourBy) => t(`colourBy.${by}` as MessageKey);
 
 export const ColourLegend = memo(function ColourLegend() {
-  const nodes = useStore((s) => activePage(s.doc).nodes);
-  const edges = useStore((s) => activePage(s.doc).edges);
+  // What each device and link is, not where it stands or whether it is
+  // selected: the legend counts kinds, and was worked out and drawn again
+  // for every click and every device let go.
+  const nodes = useStore(pageNodesAsDrawn) as TopoNode[];
+  const edges = useStore(pageEdgesAsDrawn) as TopoEdge[];
   const hideManagement = useStore((s) => activePage(s.doc).canvas.hideManagement);
   const hidden = useStore((s) => activePage(s.doc).canvas.legendHidden === true);
   const colourBy = useStore((s) => activePage(s.doc).canvas.colourBy ?? 'health');

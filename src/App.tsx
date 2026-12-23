@@ -68,7 +68,9 @@ export default function App() {
   const dockTab = useStore((s) => s.dockTab);
   const dockPlacements = useStore((s) => s.dockPlacements);
   const dockDetached = useStore((s) => s.dockDetached);
-  const selection = useStore((s) => s.selectedNodeId ?? s.selectedEdgeId);
+  // Whether anything is selected, not which: the columns do not depend on
+  // it, and a click from one device to another drew the whole window again.
+  const selection = useStore((s) => Boolean(s.selectedNodeId ?? s.selectedEdgeId));
   const paletteOpen = useStore((s) => s.paletteOpen);
   const inspectorOpen = useStore((s) => s.inspectorOpen);
   const sshSessions = useStore((s) => s.sshSessions);
@@ -107,7 +109,7 @@ export default function App() {
   const fit = fitColumns({
     body: vw - 4.92307692 * rem, vw, rem,
     dock: dockWidthClass(dockTab, dockHasSession) === 'is-dock-wide' ? 'wide' : 'narrow',
-    selection: Boolean(selection), paletteOpen, inspectorOpen, keepPalette, keepInspector,
+    selection, paletteOpen, inspectorOpen, keepPalette, keepInspector,
   });
   const roomBelow = preferredSide === 'right' && fit.dockBelow;
   useEffect(() => {
