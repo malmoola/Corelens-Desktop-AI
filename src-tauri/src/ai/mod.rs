@@ -126,6 +126,28 @@ pub(crate) fn holds_personal(state: &AppState) -> bool {
         .is_some_and(|s| s.get(HOLD_PERSONAL).map(String::as_str) == Some("1"))
 }
 
+/// The vault's secrets as they are taken out of anything sent to
+/// `provider`, with personal identifiers held back as well where
+/// [`HOLD_PERSONAL`] is on and the provider's address is not this
+/// computer. Every request to a model is gated with this one set, the
+/// chat's and a summary's alike, so the setting holds for both.
+pub(crate) fn outbound_secrets(
+    state: &AppState,
+    provider: &dyn provider::Provider,
+) -> crate::mcp::redact::Secrets {
+    let away = !provider::is_this_computer(
+        &provider
+            .request(&provider::Turn {
+                system: String::new(),
+                messages: Vec::new(),
+                tools: Vec::new(),
+                max_tokens: 1,
+            })
+            .url,
+    );
+    crate::mcp::vault_secrets(state).holding_personal(away && holds_personal(state))
+}
+
 /// Whether the AI using a provider may propose changes, one setting per
 /// provider: `aiMayChange.<provider>`, `1` or `0` once the person has
 /// chosen, nothing kept until then ([`may_change_by_default`]). Changed

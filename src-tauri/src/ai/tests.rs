@@ -2120,6 +2120,53 @@ async fn a_turn_stopped_while_its_proposal_waits_withdraws_it_and_keeps_its_cost
     );
 }
 
+/// A summary's facts leave as the chat's messages do: with personal
+/// identifiers held back and the provider at another address, a person's
+/// e-mail address goes out as the placeholder; a provider on this
+/// computer is sent it as it is, and so is every provider while the
+/// setting is off.
+#[test]
+fn a_summary_holds_personal_identifiers_back_from_a_provider_off_this_computer() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let person = "jo.fixture@example.test";
+    let facts = vec![(
+        FACT_A.to_string(),
+        format!("Port Gi1/0/7 on SW1 is held for {person}."),
+    )];
+    let at = |base: &str| ollama::Ollama {
+        model: "fixture-model".into(),
+        base: base.into(),
+        num_ctx: 8192,
+    };
+    let (away, here) = (at("http://192.0.2.10:11434"), at("http://127.0.0.1:11434"));
+    // The request as it would be sent, built the only way one is.
+    let body = |p: &ollama::Ollama| {
+        let out = super::grounded::outbound(&state, p, &facts, "Summarise the access layer.")
+            .expect("the fact can be sent");
+        outbound_request(p, &out.turn, &out.secrets)
+            .body
+            .to_string()
+    };
+    assert!(body(&away).contains(person), "off unless ticked");
+    crate::db::set_setting(&state.db.lock().unwrap(), super::HOLD_PERSONAL, Some("1")).unwrap();
+    let sent = body(&away);
+    assert!(
+        !sent.contains(person) && sent.contains(&format!("{}#", redact::PERSON)),
+        "{sent}"
+    );
+    assert!(
+        sent.contains("Gi1/0/7"),
+        "the rest of the fact goes: {sent}"
+    );
+    assert!(
+        body(&here).contains(person),
+        "nothing of it leaves this computer"
+    );
+    // The same placeholder the chat writes for the same person.
+    let chat = redact::gate(person, &super::outbound_secrets(&state, &away)).unwrap();
+    assert!(sent.contains(&chat), "{chat} in {sent}");
+}
+
 /// A run of the open project with one fact: SW1's ARP entry for
 /// 192.0.2.50 on Vlan10, read by `show ip arp`. Returns its handle.
 fn a_run_with_one_arp_entry(desk: &Desk) -> String {
