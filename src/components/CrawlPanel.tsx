@@ -390,6 +390,9 @@ export function CrawlPanel({
   // referenced by id. Loaded once on mount; `restored` keeps the save effect
   // below from writing empty defaults over what was just read.
   const [restored, setRestored] = useState(false);
+  // What the settings hold of each of the form's keys: read with the form,
+  // then kept up with what is written, so only a value that changed is sent.
+  const scanWritten = useRef<Map<string, string | null> | null>(null);
   // A seed handed over by the start screen's "Map a network" wins over the
   // one remembered from the last scan — once it has been read.
   const requestedSeed = useStore((s) => s.requestedSeed);
@@ -405,6 +408,7 @@ export function CrawlPanel({
       .getSettings()
       .then((st) => {
         if (cancelled) return;
+        scanWritten.current = new Map(Object.entries(st).map(([key, value]): [string, string | null] => [key, typeof value === 'string' ? value : null]));
         if (st.scanSeed) setSeed(st.scanSeed);
         if (st.scanSubnets) setSubnets(st.scanSubnets.split(',').filter(Boolean));
         if (st.scanSweep) setSweep(st.scanSweep.split(',').filter(Boolean));
@@ -486,7 +490,14 @@ export function CrawlPanel({
       ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
       ['scanPace', paceToSetting(runPace)],
     ];
-    for (const [key, value] of save) void ipc.setSetting(key, value).catch(() => {});
+    // One write for the key that changed, not one for each key at every
+    // keystroke, and none for a form that still says what was read.
+    const written = scanWritten.current;
+    for (const [key, value] of save) {
+      if (written && (written.get(key) ?? null) === value) continue;
+      void ipc.setSetting(key, value).catch(() => {});
+    }
+    scanWritten.current = new Map([...(written ?? []), ...save]);
   }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh, runPace]);
 
   // Whether the form could start a run, for the first-crawl tour: the
