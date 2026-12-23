@@ -1528,6 +1528,14 @@ button.cv-start-card:hover { border-color: var(--accent); }
 }
 .cv-ask-ai:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
 .cv-ask-ai.is-dragging { cursor: grabbing; }
+/* What the closed chat's button says of the answer it is working on. */
+.cv-ask-ai-mark {
+  padding: 0 var(--space-2); border-radius: 999px;
+  background: var(--accent-ink); color: var(--accent);
+  font-size: var(--text-sm); font-weight: 600; white-space: nowrap;
+}
+.cv-ask-ai.is-failed .cv-ask-ai-mark { color: var(--down); }
+.cv-ai-chat-carry-on { margin: var(--space-2) 0 0; }
 .cv-ai-chat {
   position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 150;
   width: 32rem; height: 40rem; min-width: 22rem; min-height: 18rem; max-width: calc(100vw - 2 * var(--space-4)); max-height: calc(100vh - 2 * var(--space-4));
@@ -1569,6 +1577,7 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-msg.is-assistant { position: relative; }
 .cv-ai-msg-tools { float: right; margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-2)) 0 var(--space-2); white-space: normal; }
 .cv-ai-msg.is-notice.is-error { color: var(--down); }
+.cv-ai-msg.is-notice.is-waiting { color: var(--accent); }
 .cv-ai-tool { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-1) var(--space-2); font-size: var(--text-sm); color: var(--text-dim); }
 .cv-ai-tool.is-error { border-color: var(--danger-line); }
 .cv-ai-tool summary { cursor: pointer; }

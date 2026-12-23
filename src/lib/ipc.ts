@@ -1554,10 +1554,23 @@ export interface AiChatRow {
    *  nothing was marked and on a message written before they were kept. */
   grounding?: { invented: string[]; uncitedSentences: string[]; mismatched: AiMismatch[] };
 }
+/** What ended or interrupted a turn, kept with the conversation: it sits
+ *  among the rows by its id. */
+export interface AiChatNote {
+  id: number;
+  atMs: number;
+  kind: 'error' | 'notice' | 'stopped';
+  text: string;
+}
 export interface AiChatHistory {
   rows: AiChatRow[];
   session: AiUsage;
   running: boolean;
+  notes: AiChatNote[];
+  /** The reply a running turn is writing, as far as it has come. */
+  streaming: string;
+  /** What a running turn is waiting for, if it is waiting. */
+  waiting: string | null;
 }
 /** A cited sentence of a chat answer whose names and numbers the cited
  *  rows do not hold. */
@@ -1577,6 +1590,13 @@ export type AiChatEvent = { projectId: string } & (
   | { kind: 'suggestions'; device: string | null; items: Suggestion[] }
   | { kind: 'error'; message: string }
   | { kind: 'notice'; message: string }
+  /** A request is being sent again after a wait, or the turn waits for the
+   *  engineer (`forYou`). With `discard` the answer shown since the last
+   *  tool call is dropped: it is asked for again from its start. */
+  | { kind: 'waiting'; message: string; discard: boolean; forYou: boolean }
+  /** Stop was pressed while a change is carried out: the turn runs on
+   *  until the change has finished. */
+  | { kind: 'stopping'; message: string }
   | { kind: 'stopped' }
 );
 export interface AppLogInfo {
@@ -4455,7 +4475,7 @@ export const ipc = {
     return invoke<AiContextCheck>('ai_context_check', { provider, read });
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
-    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false };
+    if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: '', waiting: null };
     return invoke<AiChatHistory>('ai_chat_history', { limit });
   },
   aiChatClear(allProjects: boolean) {
@@ -4473,6 +4493,11 @@ export const ipc = {
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');
+  },
+  /** Goes on with the conversation from where its last turn stopped, after
+   *  an error or a Stop. Nothing is added as a question. */
+  aiChatResume() {
+    return invoke<void>('ai_chat_resume');
   },
   /** The documents folders and what is in them. Read by Rust, on this
    *  computer; nothing is sent anywhere. */

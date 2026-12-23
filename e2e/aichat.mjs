@@ -135,9 +135,14 @@ await page.addInitScript(({ p, s0 }) => {
       }
       if (cmd === "ai_models" && args.provider === "ollama") return Promise.resolve([{ id: "qwen3", label: "8.2B", tools: true, cloud: false }, { id: "gpt-oss:120b-cloud", label: "", tools: true, cloud: true }]);
       if (cmd === "ai_key_import") { window.__settings = { ...window.__settings, keys: { ...window.__settings.keys, [args.provider]: true } }; return Promise.resolve(window.__settings); }
-      if (cmd === "ai_chat_history" && window.__history) return Promise.resolve({ rows: window.__history, session: { inputTokens: 0, outputTokens: 0 }, running: false });
-      if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
-      if (cmd === "ai_chat_send" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
+      // As Rust answers it: the kept messages, what ended or interrupted a
+      // turn (notes), and of a turn still running the reply so far.
+      if (cmd === "ai_chat_history") return Promise.resolve({ rows: window.__history ?? [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: "", waiting: null, ...(window.__historyMore ?? {}) });
+      // As Rust refuses a question while another is being answered.
+      if (cmd === "ai_chat_send" && window.__refuseSend) return Promise.reject(window.__refuseSend);
+      // As Rust answers a Stop with no turn to stop.
+      if (cmd === "ai_chat_stop" && window.__nothingToStop) return Promise.resolve(false);
+      if (cmd === "ai_chat_send" || cmd === "ai_chat_resume" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
       if (cmd === "change_plan_rollback") return Promise.resolve(window.__rolledBack);
       if (cmd === "change_read_back") return Promise.resolve(window.__readBack);
       if (cmd === "change_export") return Promise.resolve("# Configuration changes\n");
@@ -459,6 +464,17 @@ await settle(page);
 await chat.locator('[data-action="ai-chat-stop"]').click();
 await settle(page);
 check("Stop asks Rust to end the turn", (await sent("ai_chat_stop")).length === 1);
+// The turn has stopped when Rust says so, which is later than the press
+// while an approved change is being carried out.
+check("the turn runs, with its Stop button, until Rust says it stopped", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1 && (await chat.locator('[data-action="ai-chat-send"]').count()) === 0);
+await emit("corelens://ai-chat", { projectId: "p1", kind: "stopping", message: "A change is being carried out. This stops as soon as it has finished." });
+await settle(page);
+check("a stop that waits for a change says so and leaves Stop where it is",
+  /This stops as soon as it has finished/.test(await chat.locator('[data-region="ai-chat-body"]').innerText()) && (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1);
+await emit("corelens://ai-chat", { projectId: "p1", kind: "stopped" });
+await settle(page);
+check("stopped, it says so and takes the next question",
+  /Stopped\./.test(await chat.locator('[data-kind="notice"]').last().innerText()) && (await chat.locator('[data-action="ai-chat-stop"]').count()) === 0 && (await chat.locator('[data-action="ai-chat-send"]').count()) === 1);
 
 // ------------------------------------------------- asking about a device
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
@@ -867,6 +883,132 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
   await settle(page);
   check("a provider chosen while the chat is off asks nothing: nothing is sent yet", (await ask.count()) === 0 && (await settingsSet()).at(-1) === "aiProvider=anthropic");
+}
+
+// ------------------------------------------------- a turn is not lost
+// What ended a turn is kept and shown again; an answer under way is whole
+// after the chat was closed and opened; one question is sent once.
+{
+  await page.goto(URL, { waitUntil: "networkidle" });
+  await settle(page);
+  await page.evaluate((s) => { window.__settings = s; }, settings(true));
+  if (await page.locator(".cv-project-open").count()) await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  const body = chat.locator('[data-region="ai-chat-body"]');
+  const input = chat.locator('[data-field="ai-chat-input"]');
+  const button = page.locator('[data-action="ask-ai"]');
+  const toggle = async () => { await page.keyboard.press("Control+Shift+A"); await settle(page); };
+  const ev = (e) => emit("corelens://ai-chat", { projectId: "p1", ...e });
+  const row = (id, message) => ({ id, atMs: 1756000000000 + id, provider: "anthropic", model: "claude-opus-5-5", usage: { inputTokens: 0, outputTokens: 0 }, message });
+
+  // The reason a turn ended, from what Rust keeps.
+  await page.evaluate(([rows, more]) => { window.__history = rows; window.__historyMore = more; }, [
+    [row(1, { role: "user", text: "Check every access switch" }), row(2, { role: "assistant", text: "Checking the first one.", provider: "anthropic", calls: [] })],
+    { notes: [{ id: 3, atMs: 1756000000003, kind: "error", text: "Could not reach the provider: the connection was reset" }] },
+  ]);
+  if (await chat.count()) await toggle();
+  await toggle();
+  check("the reason a turn ended is shown with the conversation", /Could not reach the provider: the connection was reset/.test(await body.locator('[data-kind="notice"].is-error').innerText().catch(() => "")), await body.innerText());
+  await toggle();
+  await toggle();
+  check("and is still there after the chat was closed and opened", (await body.locator('[data-kind="notice"].is-error').count()) === 1 && (await body.locator('[data-kind="assistant"]').count()) === 1, await body.innerText());
+  const carryOn = chat.locator('[data-action="ai-chat-carry-on"]');
+  check("where a turn ended on an error, Carry on is offered", (await carryOn.count()) === 1 && (await carryOn.innerText()) === "Carry on");
+  if (await carryOn.count()) await carryOn.click();
+  await settle(page);
+  check("Carry on asks Rust to go on from where it stopped, and asks no question again", (await sent("ai_chat_resume")).length === 1 && (await sent("ai_chat_send")).length === 0);
+
+  // An answer under way, the chat closed and opened in the middle of it.
+  await ev({ kind: "started" });
+  await ev({ kind: "waiting", message: "The provider is busy. Trying again in 4 seconds (attempt 2 of 7).", discard: false, forYou: false });
+  await settle(page);
+  check("a turn that waits for the provider says so, once", (await body.locator('[data-kind="waiting"]').count()) === 1 && /Trying again in 4 seconds/.test(await body.locator('[data-kind="waiting"]').innerText()) && (await carryOn.count()) === 0);
+  await ev({ kind: "text", text: "SW1 is the access switch in rack 4, " });
+  await settle(page);
+  check("and the line goes when the answer comes", (await body.locator('[data-kind="waiting"]').count()) === 0);
+  await page.evaluate(() => { window.__historyMore = { ...window.__historyMore, running: true }; });
+  await toggle();
+  check("closed during an answer, the button says it is working", (await button.getAttribute("data-mark")) === "working" && /Working/.test(await button.innerText()), await button.innerText());
+  await ev({ kind: "text", text: "uplinked to CORE1." });
+  await toggle();
+  check("opened again, the answer is whole: what came before and while it was closed",
+    /SW1 is the access switch in rack 4, uplinked to CORE1\./.test(await body.locator('[data-kind="assistant"]').last().innerText()), await body.innerText());
+  check("and the turn still runs, with its Stop button", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1);
+
+  // The button of a closed chat says how the answer stands.
+  await toggle();
+  await ev({ kind: "toolCall", id: "p9", name: "propose_investigation", target: "", command: "" });
+  await ev({ kind: "waiting", message: "Waiting for your decision in the approval window.", discard: false, forYou: true });
+  await settle(page);
+  check("closed, the button says the answer waits for the engineer", (await button.getAttribute("data-mark")) === "waiting" && /Waiting for you/.test(await button.innerText()), await button.innerText());
+  await ev({ kind: "toolResult", id: "p9", name: "propose_investigation", isError: false, text: "Approved." });
+  await ev({ kind: "text", text: "Done." });
+  await ev({ kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 1, outputTokens: 1 } });
+  await page.evaluate(() => { window.__historyMore = { ...window.__historyMore, running: false, notes: [] }; });
+  await settle(page);
+  check("and that it has been answered", (await button.getAttribute("data-mark")) === "done" && /Answered/.test(await button.innerText()), await button.innerText());
+  await toggle();
+  await toggle();
+  check("read, the button says nothing more", (await button.getAttribute("data-mark")) === "idle" && (await button.innerText()).trim() === "Ask AI", await button.innerText());
+  await ev({ kind: "started" });
+  await ev({ kind: "error", message: "Could not reach the provider: timed out" });
+  await settle(page);
+  check("an answer that failed while the chat was closed is marked on the button", (await button.getAttribute("data-mark")) === "failed" && /Stopped with an error/.test(await button.innerText()), await button.innerText());
+  await toggle();
+
+  // One question is sent once, however fast Enter is pressed.
+  const before = (await sent("ai_chat_send")).length;
+  await input.fill("Is CORE1 healthy?");
+  await input.evaluate((el) => {
+    for (let i = 0; i < 2; i += 1) el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await settle(page);
+  check("Enter pressed twice sends the question once", (await sent("ai_chat_send")).length === before + 1 && (await body.locator('[data-kind="user"]', { hasText: "Is CORE1 healthy?" }).count()) === 1, String((await sent("ai_chat_send")).length - before));
+  await ev({ kind: "started" });
+  await ev({ kind: "text", text: "Yes." });
+  await ev({ kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 2, outputTokens: 2 } });
+  await settle(page);
+
+  // A question Rust refuses was not asked.
+  await page.evaluate(() => { window.__refuseSend = "A question is still being answered. Stop it first."; });
+  await input.fill("And the firewall?");
+  await input.press("Enter");
+  await settle(page);
+  check("a refused question is said to be refused", /A question is still being answered/.test(await chat.locator('[data-hint="ai-chat-problem"]').innerText().catch(() => "")));
+  check("it goes back in the box, and is not drawn as asked", (await input.inputValue()) === "And the firewall?" && (await body.locator('[data-kind="user"]', { hasText: "And the firewall?" }).count()) === 0, await input.inputValue());
+  await page.evaluate(() => { window.__refuseSend = null; });
+  await input.fill("");
+
+  // Stop where Rust has no turn: the panel takes its word.
+  await ev({ kind: "started" });
+  await settle(page);
+  await page.evaluate(() => { window.__nothingToStop = true; });
+  if (await chat.locator('[data-action="ai-chat-stop"]').count()) await chat.locator('[data-action="ai-chat-stop"]').click();
+  await settle(page);
+  check("Stop with no turn left to stop gives the question box back", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 0 && (await chat.locator('[data-action="ai-chat-send"]').count()) === 1);
+  await page.evaluate(() => { window.__nothingToStop = false; });
+
+  // Reading back while an answer is written.
+  await ev({ kind: "started" });
+  for (let i = 0; i < 40; i += 1) await ev({ kind: "text", text: `Line ${i} of a long answer about the access layer.\n\n` });
+  await settle(page);
+  const where = () => body.evaluate((el) => ({ top: el.scrollTop, end: el.scrollHeight - el.clientHeight }));
+  const a = await where();
+  check("a long answer is followed to its end as it is written", a.end > 200 && a.end - a.top <= 2, JSON.stringify(a));
+  await body.evaluate((el) => { el.scrollTop = 0; });
+  await settle(page);
+  await ev({ kind: "text", text: "One more line while the engineer reads the start.\n\n" });
+  await settle(page);
+  const b = await where();
+  check("scrolled up to read, the conversation stays where it was put", b.top === 0 && b.end > a.end, JSON.stringify(b));
+  await body.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await settle(page);
+  await ev({ kind: "text", text: "And another once they are back at the end.\n\n" });
+  await settle(page);
+  const c = await where();
+  check("back at the end, it is followed again", c.end > b.end && c.end - c.top <= 2, JSON.stringify(c));
+  await ev({ kind: "done", usage: { inputTokens: 1, outputTokens: 1 }, session: { inputTokens: 3, outputTokens: 3 } });
+  await settle(page);
 }
 
 await browser.close();

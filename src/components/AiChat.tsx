@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../i18n';
-import { applyEvent, costNote, diagnosisIdOf, isChatShortcut, itemsFromHistory, tokens, type ChatItem, type Table } from '../lib/aiChat';
+import { applyEvent, canCarryOn, costNote, diagnosisIdOf, isChatShortcut, itemsFromHistory, tokens, withoutUnsent, withoutWaiting, type ChatItem, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
 import { clampButton, clampSize, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
@@ -54,7 +54,22 @@ function useViewport(): Size {
  * window when the window shrinks. A press that does not move, Enter or
  * Space, opens the chat.
  */
-function AskAiButton({ onOpen }: { onOpen: () => void }) {
+/** What the closed chat's button says of the answer: nothing, that one is
+ *  being worked on, that it waits for the engineer, that it has come, or
+ *  that it stopped with an error. */
+type ButtonMark = 'idle' | 'working' | 'waiting' | 'done' | 'failed';
+
+/** The words for each mark; none for a button with nothing to say. */
+function markWords(mark: ButtonMark): string | null {
+  if (mark === 'working') return t('aiChat.mark.working');
+  if (mark === 'waiting') return t('aiChat.mark.waiting');
+  if (mark === 'done') return t('aiChat.mark.done');
+  if (mark === 'failed') return t('aiChat.mark.failed');
+  return null;
+}
+
+function AskAiButton({ onOpen, mark }: { onOpen: () => void; mark: ButtonMark }) {
+  const words = markWords(mark);
   const view = useViewport();
   const ref = useRef<HTMLButtonElement>(null);
   const [kept, setKept] = useState<Point | null>(() => readPoint(readKept(BUTTON_KEY)));
@@ -73,9 +88,10 @@ function AskAiButton({ onOpen }: { onOpen: () => void }) {
     <button
       ref={ref}
       type="button"
-      className={`cv-ask-ai${dragging ? ' is-dragging' : ''}`}
+      className={`cv-ask-ai${dragging ? ' is-dragging' : ''}${mark === 'idle' ? '' : ` is-${mark}`}`}
       data-action="ask-ai"
-      title={t('aiChat.open')}
+      data-mark={mark}
+      title={words ? `${words}. ${t('aiChat.open')}` : t('aiChat.open')}
       style={at ? { left: at.x, top: at.y, right: 'auto', bottom: 'auto' } : undefined}
       onPointerDown={(e) => {
         swallowClick.current = false;
@@ -124,6 +140,7 @@ function AskAiButton({ onOpen }: { onOpen: () => void }) {
     >
       <ChromeIcon name="chat" />
       <span>{t('aiChat.button')}</span>
+      {words && <span className="cv-ask-ai-mark" data-hint="ask-ai-mark" role="status">{words}</span>}
     </button>
   );
 }
@@ -165,6 +182,22 @@ export function AiChat() {
   const [session, setSession] = useState<AiUsage>({ inputTokens: 0, outputTokens: 0 });
   const [turn, setTurn] = useState<AiUsage | null>(null);
   const [running, setRunning] = useState(false);
+  // A question is on its way to Rust: set at once, before anything is
+  // waited for, so a second Enter or a second click sends nothing.
+  const [sending, setSending] = useState(false);
+  const sendingNow = useRef(false);
+  // What the event listener knows, for a read of the history that returns
+  // after it: whether a turn runs, and which project the items are of.
+  const runningNow = useRef(false);
+  const loadedFor = useRef<string | null>(null);
+  // Counts the turns that began or ended, so a read of the history can
+  // tell that one did while it was under way.
+  const turnMarks = useRef(0);
+  // Whether the conversation is followed to its end as it grows: yes until
+  // the engineer scrolls up to read, and again once they are back at the end.
+  const pinned = useRef(true);
+  // What the button of the closed chat says about the answer.
+  const [mark, setMark] = useState<ButtonMark>('idle');
   const [text, setText] = useState('');
   const [settings, setSettings] = useState<AiSettingsDto | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -181,11 +214,30 @@ export function AiChat() {
   const input = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async () => {
+    const asked = useStore.getState().meta?.id ?? null;
+    const marks = turnMarks.current;
     try {
       const h = await ipc.aiChatHistory();
-      setItems(itemsFromHistory(h.rows, t('aiChat.carriedOn')));
+      // Another project was opened while this was read: it is not this
+      // project's conversation.
+      if ((useStore.getState().meta?.id ?? null) !== asked) return;
+      // A turn began or ended while this was read: the events are newer
+      // than what was read.
+      const moved = turnMarks.current !== marks;
+      // The items of a turn that is running are already here, drawn from
+      // its events as they came: the history holds less (a reply is kept
+      // only once it is whole), so replacing them would drop the start of
+      // the answer. They are replaced when the project is another one, or
+      // when no turn runs.
+      const followed = loadedFor.current === asked && (h.running || moved);
+      if (!followed) {
+        setItems(itemsFromHistory(h.rows, t('aiChat.carriedOn'), { notes: h.notes, stopped: t('aiChat.stopped'), streaming: h.streaming, waiting: h.waiting }));
+        loadedFor.current = asked;
+      }
       setSession(h.session);
-      setRunning(h.running);
+      const runs = moved ? runningNow.current : h.running;
+      runningNow.current = runs;
+      setRunning(runs);
       setSettings(await ipc.aiSettings());
     } catch (e) {
       setProblem(String(e));
@@ -207,6 +259,19 @@ export function AiChat() {
     if (open) void loadLibrary();
   }, [open, projectId, running, loadLibrary]);
 
+  // Another project: nothing drawn for the one before belongs to it. What
+  // it has is read when its chat is opened, with the reply a turn of its
+  // own is writing.
+  useEffect(() => {
+    if (loadedFor.current === null || loadedFor.current === projectId) return;
+    loadedFor.current = null;
+    runningNow.current = false;
+    setItems([]);
+    setRunning(false);
+    setTurn(null);
+    setMark('idle');
+  }, [projectId]);
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     if (open) void load();
@@ -220,17 +285,33 @@ export function AiChat() {
     let gone = false;
     void ipc.onAiChat((e) => {
       if (e.projectId !== useStore.getState().meta?.id) return;
+      // The button of a closed chat says how the answer stands; an open
+      // chat shows it.
+      const closed = !useStore.getState().aiChatOpen;
+      if (e.kind === 'started' || e.kind === 'done' || e.kind === 'error' || e.kind === 'stopped') turnMarks.current += 1;
       if (e.kind === 'started') {
+        runningNow.current = true;
         setRunning(true);
         setTurn(null);
+        setMark('working');
       } else if (e.kind === 'done') {
+        runningNow.current = false;
         setRunning(false);
         setTurn(e.usage);
         setSession(e.session);
+        setMark(closed ? 'done' : 'idle');
       } else if (e.kind === 'error' || e.kind === 'stopped') {
+        runningNow.current = false;
         setRunning(false);
+        setMark(closed && e.kind === 'error' ? 'failed' : 'idle');
+      } else if (e.kind === 'waiting') {
+        setMark(e.forYou ? 'waiting' : 'working');
+      } else if (e.kind !== 'stopping') {
+        // Anything else is the turn at work (a stop that waits for a
+        // change leaves it running, and its Stop button with it).
+        setMark('working');
       }
-      setItems((list) => (e.kind === 'stopped' ? [...list, { kind: 'notice', text: t('aiChat.stopped'), tone: 'info' }] : applyEvent(list, e)));
+      setItems((list) => (e.kind === 'stopped' ? [...withoutWaiting(list), { kind: 'notice', text: t('aiChat.stopped'), tone: 'info' }] : applyEvent(list, e)));
     }).then((s) => {
       if (gone) s();
       else stop = s;
@@ -252,9 +333,18 @@ export function AiChat() {
     return () => window.removeEventListener('keydown', onKey);
   }, [setOpen]);
 
+  // The conversation is followed to its end as it grows, unless the
+  // engineer has scrolled up to read: then it stays where they put it. A
+  // chat that opens shows its end.
   useEffect(() => {
-    body.current?.scrollTo({ top: body.current.scrollHeight });
-  }, [items]);
+    if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the button's mark is read once the chat is open, and cleared
+    setMark((m) => (m === 'done' || m === 'failed' ? 'idle' : m));
+    pinned.current = true;
+  }, [open]);
+  useEffect(() => {
+    if (pinned.current) body.current?.scrollTo({ top: body.current.scrollHeight });
+  }, [items, open]);
 
   useEffect(() => {
     if (open) input.current?.focus();
@@ -341,7 +431,18 @@ export function AiChat() {
 
   const send = async (asked?: string, terminal?: { attachment: TerminalAttachment; label: string }) => {
     const q = (asked ?? text).trim();
-    if (!q || running) return;
+    if (!q || running || sendingNow.current) return;
+    sendingNow.current = true;
+    setSending(true);
+    try {
+      await sendOnce(q, asked, terminal);
+    } finally {
+      sendingNow.current = false;
+      setSending(false);
+    }
+  };
+
+  const sendOnce = async (q: string, asked?: string, terminal?: { attachment: TerminalAttachment; label: string }) => {
     setProblem(null);
     // Read now, not when the panel opened: the provider or its address may
     // have been changed in Settings since. Where nobody has agreed to what
@@ -362,12 +463,37 @@ export function AiChat() {
     const shown = terminal ? `${q}\n${t('copilot.attached', { what: terminal.label })}` : context ? `[About: ${context}]\n${q}` : q;
     setItems((list) => [...list, { kind: 'user', text: shown }]);
     if (asked === undefined) setText('');
+    // The engineer's own question is always shown.
+    pinned.current = true;
     try {
       await ipc.aiChatSend(q, terminal ? null : context, terminal?.attachment ?? null);
       useStore.setState({ aiChatContext: null });
     } catch (e) {
+      // Refused before a turn began (the licence, a key, a question still
+      // being answered): the question was not asked, so it leaves the
+      // conversation and goes back in the box. Whether a turn runs is not
+      // this refusal's to say: one may be running, with its Stop button.
       setProblem(e instanceof Error ? e.message : String(e));
-      setRunning(false);
+      setItems((list) => withoutUnsent(list, shown));
+      if (asked === undefined) setText((now) => (now.trim() ? now : q));
+    }
+  };
+
+  // Goes on from where the last turn stopped, after an error or a Stop:
+  // nothing is asked again, and what the tools returned is kept.
+  const carryOn = async () => {
+    if (running || sendingNow.current) return;
+    sendingNow.current = true;
+    setSending(true);
+    setProblem(null);
+    pinned.current = true;
+    try {
+      await ipc.aiChatResume();
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      sendingNow.current = false;
+      setSending(false);
     }
   };
 
@@ -411,18 +537,25 @@ export function AiChat() {
     }
   };
 
+  // Rust says when the turn has stopped (`stopped`), which is later than
+  // now while an approved change is being carried out: until then the turn
+  // runs and its Stop button stays. Only where there was no turn to stop
+  // is the panel's own word for it corrected here.
   const stopTurn = async () => {
     try {
-      await ipc.aiChatStop();
+      const was = await ipc.aiChatStop();
+      if (!was) {
+        runningNow.current = false;
+        setRunning(false);
+      }
     } catch (e) {
       setProblem(String(e));
     }
-    setRunning(false);
   };
 
   if (!projectId) return null;
   if (!open && !buttonShown) return null;
-  if (!open) return <AskAiButton onOpen={() => setOpen(true)} />;
+  if (!open) return <AskAiButton onOpen={() => setOpen(true)} mark={mark} />;
   const off = settings !== null && !settings.chatEnabled;
   const model = settings ? `${settings.provider} · ${settings.models[settings.provider]}` : '';
   const costWords = { unknown: t('aiChat.priceUnknown'), cached: (n: string) => t('aiChat.fromCache', { n }) };
@@ -479,7 +612,7 @@ export function AiChat() {
       {showRunbooks && (
         <Runbooks
           library={library}
-          busy={running || off}
+          busy={running || sending || off}
           onStart={(q) => void send(q)}
           onReset={async (doc, part) => {
             try {
@@ -490,13 +623,29 @@ export function AiChat() {
           }}
         />
       )}
-      <div className="cv-ai-chat-body" ref={body} data-region="ai-chat-body" aria-live="polite">
+      <div
+        className="cv-ai-chat-body"
+        ref={body}
+        data-region="ai-chat-body"
+        aria-live="polite"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 40;
+        }}
+      >
         {off && <p className="cv-help" data-hint="ai-chat-off">{t('aiChat.off')}</p>}
         {!off && items.length === 0 && <p className="cv-help">{t('aiChat.empty')}</p>}
         {items.map((item, i) => (
           <Item key={i} item={item} projectId={projectId} changes={changes} onOpenApproval={openApproval} onExport={running && i === items.length - 1 ? undefined : (answer) => void exportMarkdown(answer)} />
         ))}
         {running && <p className="cv-help cv-ai-chat-running" data-hint="ai-chat-running">{t('aiChat.thinking')}</p>}
+        {!running && !off && canCarryOn(items, t('aiChat.stopped')) && (
+          <p className="cv-ai-chat-carry-on">
+            <button type="button" className="cv-btn cv-btn-small" data-action="ai-chat-carry-on" disabled={sending} title={t('aiChat.carryOnTitle')} onClick={() => void carryOn()}>
+              {t('aiChat.carryOn')}
+            </button>
+          </p>
+        )}
       </div>
       {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
       <footer className="cv-ai-chat-foot">
@@ -544,7 +693,7 @@ export function AiChat() {
             {t('aiChat.stop')}
           </button>
         ) : (
-          <button type="button" className="cv-btn cv-btn-primary" data-action="ai-chat-send" disabled={off || !text.trim()} onClick={() => void send()}>
+          <button type="button" className="cv-btn cv-btn-primary" data-action="ai-chat-send" disabled={off || sending || !text.trim()} onClick={() => void send()}>
             {t('aiChat.send')}
           </button>
         )}
@@ -820,6 +969,7 @@ function Item({ item, projectId, changes, onOpenApproval, onExport }: { item: Ch
   if (item.kind === 'user') return <div className="cv-ai-msg is-user" data-kind="user">{item.text}</div>;
   if (item.kind === 'assistant') return <Answer text={item.text} projectId={projectId} onExport={onExport} />;
   if (item.kind === 'notice') return <div className={`cv-ai-msg is-notice is-${item.tone}`} data-kind="notice">{item.text}</div>;
+  if (item.kind === 'waiting') return <div className={`cv-ai-msg is-notice is-waiting${item.forYou ? ' is-for-you' : ''}`} data-kind="waiting" role="status">{item.text}</div>;
   if (item.kind === 'grounding') return <Grounding item={item} />;
   if (item.kind === 'suggestions') return <Suggestions item={item} />;
   const change = item.changeId ? changes[item.changeId] : undefined;
