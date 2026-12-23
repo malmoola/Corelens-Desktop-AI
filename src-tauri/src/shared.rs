@@ -36,6 +36,29 @@ pub const PROJECT_FOLDER_KEY: &str = "projectFolder";
 pub const PROJECT_SEEN_KEY: &str = "projectFolderSeenAt";
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 
+// The shared folder may be on a file server that has stopped answering,
+// and a read of it then waits for as long as the system lets it. Whatever
+// is held meanwhile is held from everybody else, so the folder is touched
+// with nothing held. In a test, this is run each time the folder is about
+// to be read or written, on the thread that does it, so the test can look
+// at what is held at that moment.
+#[cfg(test)]
+thread_local! {
+    static AT_THE_FOLDER: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The folder is about to be read or written. Nothing outside a test.
+#[inline]
+fn at_the_folder() {
+    #[cfg(test)]
+    AT_THE_FOLDER.with(|looking| {
+        if let Some(look) = looking.borrow().as_ref() {
+            look();
+        }
+    });
+}
+
 /// Who this is, for the lock file: the operating system's user and
 /// the machine's name. Not a secret, and not an identity anyone logs in
 /// with — a label for the colleague reading the lock.
@@ -175,6 +198,7 @@ fn write_whole(dir: &Path, file: &str, body: &str) -> Result<(), String> {
 /// Takes the lock when it is free, stale, or already this machine's, and
 /// refreshes it; otherwise leaves the holder's in place and says whose it is.
 pub fn take_lock(dir: &Path, me: &Identity, now_ms: i64) -> Result<LockView, String> {
+    at_the_folder();
     if let Some(theirs) = read_lock(dir) {
         let view = theirs.view(me, now_ms);
         if !view.mine && !view.stale {
@@ -201,6 +225,7 @@ pub fn take_lock(dir: &Path, me: &Identity, now_ms: i64) -> Result<LockView, Str
 
 /// Removes the lock when it is this machine's; somebody else's is left.
 pub fn release_lock(dir: &Path, me: &Identity) -> Result<(), String> {
+    at_the_folder();
     if let Some(lock) = read_lock(dir) {
         if lock.view(me, 0).mine {
             std::fs::remove_file(dir.join(LOCK_FILE))
@@ -245,6 +270,7 @@ fn read_capped(path: &Path) -> Result<String, String> {
 /// A folder that holds no project, or one that does not parse, is passed
 /// over rather than failing the list — a company folder holds other things.
 pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<SharedEntry>, String> {
+    at_the_folder();
     if !root.is_absolute() || !root.is_dir() {
         return Err(format!("{} is not a folder that exists.", root.display()));
     }
@@ -294,6 +320,7 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
 
 /// Where a kept project's folder stands.
 pub fn kept_status(dir: &Path, me: &Identity, now_ms: i64) -> KeptStatus {
+    at_the_folder();
     let file = dir.join(PROJECT_FILE);
     let updated_at = read_capped(&file)
         .ok()
@@ -310,6 +337,7 @@ pub fn kept_status(dir: &Path, me: &Identity, now_ms: i64) -> KeptStatus {
 
 /// The shared copy's `project.corelens`, as text for the page to open.
 pub fn read_kept(dir: &Path) -> Result<String, String> {
+    at_the_folder();
     read_capped(&dir.join(PROJECT_FILE))
 }
 
@@ -325,6 +353,7 @@ pub fn write_kept(
     now_ms: i64,
     known_updated_at: Option<i64>,
 ) -> Result<Written, String> {
+    at_the_folder();
     if !dir.is_absolute() {
         return Err(format!("{} is not a folder that exists.", dir.display()));
     }
@@ -374,6 +403,7 @@ fn holds(dir: &Path) -> Holds {
 /// becomes one folder, so anything that would climb out of the shared
 /// folder is refused.
 pub fn link_folder(root: &Path, name: &str, project_id: &str) -> Result<PathBuf, String> {
+    at_the_folder();
     if !root.is_absolute() || !root.is_dir() {
         return Err(format!("{} is not a folder that exists.", root.display()));
     }
@@ -417,6 +447,7 @@ pub fn link_folder(root: &Path, name: &str, project_id: &str) -> Result<PathBuf,
 /// save of either would replace the other; this one is given a folder of
 /// its own by keeping it again.
 pub fn not_anothers(dir: &Path, project_id: &str) -> Result<(), String> {
+    at_the_folder();
     match holds(dir) {
         Holds::Project(id) if id != project_id => Err(format!(
             "{} holds a different project. Stop keeping this one in the shared folder and keep it again: it will be given a folder of its own.",
@@ -469,6 +500,7 @@ pub fn note_seen(
 /// A folder the page names must be a direct child of the shared folder
 /// that holds a project — the list this page was shown came from there.
 pub fn child_of(root: &Path, folder: &str) -> Result<PathBuf, String> {
+    at_the_folder();
     let dir = PathBuf::from(folder);
     let parent_ok = dir.parent().map(|p| p == root).unwrap_or(false);
     if !dir.is_absolute() || !parent_ok || !dir.join(PROJECT_FILE).is_file() {
@@ -539,23 +571,33 @@ pub fn link_project_folder(
     name: String,
 ) -> Result<String, String> {
     crate::licence::permit(&state, crate::licence::Action::Edit)?;
+    link_in(&state, &project_id, &name)
+}
+
+/// [`link_project_folder`].
+pub(crate) fn link_in(state: &AppState, project_id: &str, name: &str) -> Result<String, String> {
     crate::policy::permit_shared()?;
-    let conn = state.db.lock().map_err(db_err)?;
-    let root = shared_root(&conn)?
-        .ok_or("Choose the shared projects folder first, under Settings → Shared projects.")?;
+    let root = {
+        let conn = state.db.lock().map_err(db_err)?;
+        shared_root(&conn)?
+    }
+    .ok_or("Choose the shared projects folder first, under Settings → Shared projects.")?;
     if project_id.trim().is_empty() {
         return Err("No project is open.".into());
     }
-    let dir = link_folder(&root, &name, &project_id)?;
+    // Looked for and made with the database free: every folder there is
+    // looked into, and the share may be slow to answer or not answer.
+    let dir = link_folder(&root, name, project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
     db::set_project_setting(
         &conn,
-        &project_id,
+        project_id,
         PROJECT_FOLDER_KEY,
         Some(&dir.display().to_string()),
     )
     .map_err(db_err)?;
     // Nothing of what is in that folder has been read yet.
-    note_seen(&conn, &project_id, None)?;
+    note_seen(&conn, project_id, None)?;
     Ok(dir.display().to_string())
 }
 
@@ -563,12 +605,25 @@ pub fn link_project_folder(
 /// this machine's lock is released.
 #[tauri::command(async)]
 pub fn unlink_project_folder(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
-    let conn = state.db.lock().map_err(db_err)?;
-    if let Some(dir) = project_folder(&conn, &project_id)? {
+    unlink_in(&state, &project_id)
+}
+
+/// [`unlink_project_folder`].
+pub(crate) fn unlink_in(state: &AppState, project_id: &str) -> Result<(), String> {
+    let dir = {
+        let conn = state.db.lock().map_err(db_err)?;
+        let dir = project_folder(&conn, project_id)?;
+        note_seen(&conn, project_id, None)?;
+        db::set_project_setting(&conn, project_id, PROJECT_FOLDER_KEY, None).map_err(db_err)?;
+        dir
+    };
+    // The project is kept nowhere by now, whatever the folder does: the
+    // lock file is removed with the database free, and a share that does
+    // not answer holds up nothing but this.
+    if let Some(dir) = dir {
         let _ = release_lock(&dir, &Identity::here());
     }
-    note_seen(&conn, &project_id, None)?;
-    db::set_project_setting(&conn, &project_id, PROJECT_FOLDER_KEY, None).map_err(db_err)
+    Ok(())
 }
 
 /// A project in the shared folder brought onto this machine, as the page
@@ -599,30 +654,69 @@ pub fn adopt_shared_project(
 ) -> Result<Adopted, String> {
     crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
+    // Read before anything is held: the folder may be on a share that has
+    // stopped answering, and what follows is held from every project that
+    // is opened or moved and from forwarding.
+    let copy = copy_to_adopt(&state, &folder)?;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let adopted = crate::mcp::forward::saving_local_only(|| adopt_in(&state, &folder, &target))?;
+    let adopted = crate::mcp::forward::saving_local_only(|| adopt_copy(&state, copy, &target))?;
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     Ok(adopted)
 }
 
-/// [`adopt_shared_project`], without following local only.
+/// [`adopt_shared_project`]'s two halves, the read and what follows it,
+/// without following local only.
+#[cfg(test)]
 pub(crate) fn adopt_in(
     state: &AppState,
     folder: &str,
     target: &crate::workspace_transfer::Target,
 ) -> Result<Adopted, String> {
+    let copy = copy_to_adopt(state, folder)?;
+    adopt_copy(state, copy, target)
+}
+
+/// A shared copy as it was read from its folder.
+pub(crate) struct SharedCopy {
+    /// The folder it is in.
+    dir: PathBuf,
+    /// Its text, and the same parsed.
+    text: String,
+    value: serde_json::Value,
+}
+
+/// Reads and parses the shared copy in `dir`. The database is not held
+/// while it is read, nor is anything else: see [`at_the_folder`].
+fn read_copy(dir: PathBuf) -> Result<SharedCopy, String> {
+    let text = read_kept(&dir)?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
+    Ok(SharedCopy { dir, text, value })
+}
+
+/// The copy in a folder the page names, which must be one the shared
+/// list showed, read with the database free.
+fn copy_to_adopt(state: &AppState, folder: &str) -> Result<SharedCopy, String> {
     crate::policy::permit_shared()?;
-    let (text, value, dir) = {
+    let root = {
         let conn = state.db.lock().map_err(db_err)?;
-        let root = shared_root(&conn)?.ok_or("No shared projects folder is chosen.")?;
-        let dir = child_of(&root, folder)?;
-        let text = read_kept(&dir)?;
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
-        (text, value, dir)
-    };
+        shared_root(&conn)?
+    }
+    .ok_or("No shared projects folder is chosen.")?;
+    read_copy(child_of(&root, folder)?)
+}
+
+/// Makes the chosen workspace ready for a copy that was read and
+/// remembers its folder as the project's. Nothing in the folder is
+/// touched.
+fn adopt_copy(
+    state: &AppState,
+    copy: SharedCopy,
+    target: &crate::workspace_transfer::Target,
+) -> Result<Adopted, String> {
+    let SharedCopy { dir, text, value } = copy;
     let id = meta_field(&value, "id");
     if id.is_empty() {
         return Err(format!("{} has no project id.", dir.display()));
@@ -709,22 +803,49 @@ pub fn read_kept_project(
     state: State<'_, AppState>,
     project_id: String,
 ) -> Result<KeptCopy, String> {
+    // Read before anything is held: the folder may be on a share that has
+    // stopped answering, and what follows is held from every project that
+    // is opened or moved and from forwarding.
+    let copy = kept_copy(&state, &project_id);
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
-    let read = crate::mcp::forward::saving_local_only(|| read_kept_in(&state, &project_id));
+    let read = crate::mcp::forward::saving_local_only(|| {
+        copy.and_then(|copy| place_kept(&state, &project_id, copy))
+    });
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
     read
 }
 
-/// [`read_kept_project`], without following local only.
+/// [`read_kept_project`]'s two halves, the read and what follows it,
+/// without following local only.
+#[cfg(test)]
 pub(crate) fn read_kept_in(state: &AppState, project_id: &str) -> Result<KeptCopy, String> {
+    let copy = kept_copy(state, project_id)?;
+    place_kept(state, project_id, copy)
+}
+
+/// The shared copy of a kept project, read from the folder stored for it
+/// with the database free.
+fn kept_copy(state: &AppState, project_id: &str) -> Result<SharedCopy, String> {
+    let dir = {
+        let conn = state.db.lock().map_err(db_err)?;
+        project_folder(&conn, project_id)?
+    }
+    .ok_or("This project is not kept in a shared folder.")?;
+    read_copy(dir)
+}
+
+/// Makes the project's workspace at least as strict as the copy that was
+/// read says its own was. Nothing in the folder is touched.
+fn place_kept(state: &AppState, project_id: &str, copy: SharedCopy) -> Result<KeptCopy, String> {
+    let SharedCopy { dir, text, value } = copy;
     let conn = state.db.lock().map_err(db_err)?;
-    let dir =
-        project_folder(&conn, project_id)?.ok_or("This project is not kept in a shared folder.")?;
-    let text = read_kept(&dir)?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} is not a Corelens project: {e}", dir.display()))?;
+    // The database was free while the copy was read: the project may have
+    // stopped being kept there since, and its copy then changes nothing.
+    if project_folder(&conn, project_id)?.as_deref() != Some(dir.as_path()) {
+        return Err("This project is not kept in a shared folder.".into());
+    }
     let from = crate::workspace_transfer::read_stamp(&value);
     // A kept project is stored here; its workspace is the one the copy
     // lands in, Unassigned where none is recorded.
@@ -1364,6 +1485,212 @@ mod tests {
         *b.open_workspace.lock().unwrap() = Some(crate::workspaces::UNASSIGNED.into());
         assert!(adopt_in(&b, &listed[0].folder, &Target::Existing(open.id.clone())).is_err());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Looks, each time the shared folder is touched on this thread,
+    /// whether the database is free, until it is dropped. Gives the number
+    /// of times the folder was touched and of those the database was held.
+    struct Looking {
+        touched: std::rc::Rc<std::cell::Cell<(usize, usize)>>,
+    }
+
+    impl Looking {
+        fn at(state: &std::sync::Arc<AppState>) -> Self {
+            let touched = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+            let (count, state) = (touched.clone(), state.clone());
+            AT_THE_FOLDER.with(|looking| {
+                *looking.borrow_mut() = Some(Box::new(move || {
+                    let (times, held) = count.get();
+                    // On the thread that holds it, too, this says held.
+                    let free = state.db.try_lock().is_ok();
+                    count.set((times + 1, held + usize::from(!free)));
+                }));
+            });
+            Self { touched }
+        }
+
+        /// Asserts the folder was touched, and never with the database
+        /// held, and starts counting again.
+        fn free_each_time(&self, what: &str) {
+            let (times, held) = self.touched.replace((0, 0));
+            assert!(times > 0, "{what}: the shared folder was not touched");
+            assert_eq!(
+                held, 0,
+                "{what}: the database was held {held} of the {times} times the shared folder was touched"
+            );
+        }
+    }
+
+    impl Drop for Looking {
+        fn drop(&mut self) {
+            AT_THE_FOLDER.with(|looking| *looking.borrow_mut() = None);
+        }
+    }
+
+    /// A shared folder with another project's folder already in it, and a
+    /// profile that has it chosen and holds a project of its own, `p-x`.
+    fn a_shared_folder(tag: &str) -> (PathBuf, std::sync::Arc<AppState>) {
+        let root = scratch(tag);
+        let others = root.join("another");
+        std::fs::create_dir_all(&others).unwrap();
+        std::fs::write(others.join(PROJECT_FILE), project("p-other", "Another", 1)).unwrap();
+        let state = std::sync::Arc::new(profile());
+        {
+            let conn = state.db.lock().unwrap();
+            db::set_setting(&conn, SHARED_ROOT_KEY, Some(&root.display().to_string())).unwrap();
+            db::save_project_into(&conn, &stored("p-x", 7), None, None).unwrap();
+        }
+        (root, state)
+    }
+
+    /// The same, with `p-x` kept in the folder and its copy written there.
+    fn a_kept_project(tag: &str) -> (PathBuf, PathBuf, std::sync::Arc<AppState>) {
+        let (root, state) = a_shared_folder(tag);
+        let dir = PathBuf::from(link_in(&state, "p-x", "kept").unwrap());
+        keep_in(&state, "p-x", project("p-x", "Kept", 7), "a: 1\n", None).unwrap();
+        (root, dir, state)
+    }
+
+    // The shared folder may be on a file server that has stopped answering.
+    // Whatever a command does there, it does with the database free, so
+    // that everything else that uses the database carries on meanwhile.
+
+    /// Finding or making the project's folder, which looks into every
+    /// folder that is there.
+    #[test]
+    fn keeping_a_project_in_the_folder_leaves_the_database_free_meanwhile() {
+        let (root, state) = a_shared_folder("free-link");
+        let looking = Looking::at(&state);
+        let dir = PathBuf::from(link_in(&state, "p-x", "kept").unwrap());
+        looking.free_each_time("keeping a project in the folder");
+        assert_eq!(dir, root.join("kept"));
+        assert!(dir.is_dir());
+        assert_eq!(
+            project_folder(&state.db.lock().unwrap(), "p-x").unwrap(),
+            Some(dir),
+            "the folder is remembered as the project's"
+        );
+        // Refused before the folder is looked at, as it was.
+        assert!(link_in(&state, " ", "kept").is_err());
+        assert!(link_in(&state, "p-x", "../out").is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Reading the shared copy when a kept project is opened.
+    #[test]
+    fn reading_the_shared_copy_leaves_the_database_free_meanwhile() {
+        let (root, _dir, state) = a_kept_project("free-read");
+        let looking = Looking::at(&state);
+        let read = read_kept_in(&state, "p-x").unwrap();
+        looking.free_each_time("reading the shared copy");
+        assert!(read.text.contains("\"updatedAt\": 7"), "{}", read.text);
+        assert_eq!(read.placed.workspace_id, crate::workspaces::UNASSIGNED);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Bringing a project over from the folder onto another machine.
+    #[test]
+    fn bringing_a_project_over_leaves_the_database_free_meanwhile() {
+        use crate::workspace_transfer::Target;
+        let (root, dir, _kept_from) = a_kept_project("free-adopt");
+        let state = std::sync::Arc::new(profile());
+        let ws = {
+            let conn = state.db.lock().unwrap();
+            db::set_setting(&conn, SHARED_ROOT_KEY, Some(&root.display().to_string())).unwrap();
+            crate::workspaces::create(&conn, "Example Customer").unwrap()
+        };
+        let looking = Looking::at(&state);
+        let adopted = adopt_in(
+            &state,
+            &dir.display().to_string(),
+            &Target::Existing(ws.id.clone()),
+        )
+        .unwrap();
+        looking.free_each_time("bringing a project over from the folder");
+        assert_eq!(adopted.placed.workspace_id, ws.id);
+        assert!(
+            adopted.text.contains("\"updatedAt\": 7"),
+            "{}",
+            adopted.text
+        );
+        let conn = state.db.lock().unwrap();
+        assert_eq!(project_folder(&conn, "p-x").unwrap(), Some(dir));
+        assert_eq!(
+            seen_at(&conn, "p-x").unwrap(),
+            Some(7),
+            "what was brought over is what this machine has read"
+        );
+        drop(conn);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Stopping keeping a project there, which removes this machine's
+    /// lock file. The project is kept nowhere from then on, the lock is
+    /// gone and the files are left.
+    #[test]
+    fn stopping_keeping_a_project_leaves_the_database_free_meanwhile() {
+        let (root, dir, state) = a_kept_project("free-unlink");
+        assert!(keep_lock_in(&state, "p-x").unwrap().unwrap().mine);
+        assert!(dir.join(LOCK_FILE).exists());
+        let looking = Looking::at(&state);
+        unlink_in(&state, "p-x").unwrap();
+        looking.free_each_time("stopping keeping a project in the folder");
+        assert!(
+            !dir.join(LOCK_FILE).exists(),
+            "this machine's lock is released"
+        );
+        assert!(dir.join(PROJECT_FILE).exists(), "the files are left");
+        let conn = state.db.lock().unwrap();
+        assert_eq!(project_folder(&conn, "p-x").unwrap(), None);
+        assert_eq!(seen_at(&conn, "p-x").unwrap(), None);
+        drop(conn);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Writing the copy, taking the lock and asking where the copy stands.
+    #[test]
+    fn writing_locking_and_asking_leave_the_database_free_meanwhile() {
+        let (root, _dir, state) = a_kept_project("free-rest");
+        let looking = Looking::at(&state);
+        keep_in(&state, "p-x", project("p-x", "Kept", 8), "a: 2\n", Some(7)).unwrap();
+        looking.free_each_time("writing the shared copy");
+        assert!(keep_lock_in(&state, "p-x").unwrap().unwrap().mine);
+        looking.free_each_time("taking the lock");
+        assert_eq!(
+            kept_status_in(&state, "p-x").unwrap().unwrap().updated_at,
+            Some(8)
+        );
+        looking.free_each_time("asking where the shared copy stands");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Opening a kept project and bringing one over also hold the lock
+    /// every project switch takes and the one forwarding waits on. The
+    /// shared copy is read before either is taken, so a folder that has
+    /// stopped answering does not stop projects being opened or records
+    /// being forwarded.
+    #[test]
+    fn the_shared_copy_is_read_before_the_locks_a_project_switch_takes() {
+        let source = include_str!("shared.rs");
+        for (head, read) in [
+            ("pub fn read_kept_project(", "kept_copy("),
+            ("pub fn adopt_shared_project(", "copy_to_adopt("),
+        ] {
+            let body = &source[source.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the command")];
+            let read_at = body
+                .find(read)
+                .unwrap_or_else(|| panic!("{head} does not read with {read}"));
+            for lock in ["local_only_switching()", "saving_local_only("] {
+                let lock_at = body
+                    .find(lock)
+                    .unwrap_or_else(|| panic!("{head} does not take {lock}"));
+                assert!(
+                    read_at < lock_at,
+                    "{head} takes {lock} before it has read the shared folder"
+                );
+            }
+        }
     }
 
     /// Who this is comes from the environment, and is never empty.

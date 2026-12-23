@@ -660,14 +660,14 @@ fn each_door_asks_the_policy_before_it_acts() {
         (
             "shared.rs",
             include_str!("../shared.rs"),
-            "pub fn link_project_folder(",
+            "pub(crate) fn link_in(",
             "crate::policy::permit_shared()?",
             "link_folder(",
         ),
         (
             "shared.rs",
             include_str!("../shared.rs"),
-            "pub(crate) fn adopt_in(",
+            "fn copy_to_adopt(",
             "crate::policy::permit_shared()?",
             "\n    let",
         ),
