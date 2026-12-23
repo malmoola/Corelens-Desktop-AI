@@ -497,3 +497,235 @@ fn one_switch_reached_on_two_addresses_is_still_one_device() {
     ids.sort();
     assert_eq!(ids, vec!["by-loopback".to_string(), "by-vlan".to_string()]);
 }
+
+/// One RouterOS router from its replies, each read through its catalog
+/// step. The replies are written from MikroTik's documentation of each
+/// command's layout, not captured: RouterOS prints no host name in either,
+/// so the router is known by the name its prompt shows.
+fn routeros(name: &str, host: &str, own: &str, shared: &str) -> DeviceIn {
+    let catalog: Catalog = corelens_catalog::load::load_file(
+        &repo().join("resources/catalog/mikrotik_routeros.yaml"),
+    )
+    .unwrap();
+    let options = corelens_collect::RunOptions {
+        engine: Some(std::sync::Arc::new(corelens_catalog::textfsm::Engine::new(
+            repo().join("resources/templates/ntc"),
+        ))),
+        ..Default::default()
+    };
+    let resource = [
+        "                   uptime: 2w1d3h4m5s",
+        "                  version: 6.48.6 (long-term)",
+        "               build-time: Dec/03/2021 12:15:49",
+        "              free-memory: 30.5MiB",
+        "             total-memory: 64.0MiB",
+        "                      cpu: MIPS 24Kc V7.4",
+        "                cpu-count: 1",
+        "            cpu-frequency: 650MHz",
+        "                 cpu-load: 3%",
+        "           free-hdd-space: 4.5MiB",
+        "          total-hdd-space: 16.0MiB",
+        "  write-sect-since-reboot: 100",
+        "         write-sect-total: 1000",
+        "               bad-blocks: 0%",
+        "        architecture-name: mipsbe",
+        "               board-name: hEX",
+        "                 platform: MikroTik",
+        "",
+    ]
+    .join("\n");
+    let addresses = format!(
+        "Flags: X - disabled, I - invalid, D - dynamic\n #   ADDRESS            NETWORK         INTERFACE\n 0   {own}/24      192.0.2.0       ether1\n 1   {shared}/32       {shared}       vrrp1\n"
+    );
+    let mut tables: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for (cmd, reply) in [
+        ("/system resource print", resource),
+        ("/ip address print", addresses),
+    ] {
+        let command = catalog
+            .commands
+            .iter()
+            .find(|c| c.cmd == cmd)
+            .unwrap_or_else(|| panic!("no RouterOS catalog step sends `{cmd}`"));
+        let read = corelens_collect::reply::rows_from_reply(
+            &corelens_collect::reply::step_of(command),
+            &reply,
+            &catalog,
+            &options,
+        );
+        assert_eq!(read.outcome.status, "ok", "{cmd}: {:?}", read.outcome.error);
+        for n in read.rows {
+            tables.entry(n.table.clone()).or_default().push(Row {
+                command: command.id.clone(),
+                columns: n.columns,
+                extra: n.extra,
+                at: None,
+            });
+        }
+    }
+    DeviceIn {
+        device_id: name.into(),
+        host: host.into(),
+        os: Some("mikrotik_routeros".into()),
+        role: Some("router".into()),
+        prompt: format!("[admin@{name}] > "),
+        version_text: String::new(),
+        tables,
+    }
+}
+
+/// Two routers of a VRRP pair whose tables give no host name and no
+/// serial: all that says which box a reading is of is the name in its
+/// prompt. The collection was seeded at the virtual address, which both
+/// list, and reached the second router at its own. They are two devices.
+#[test]
+fn two_routers_no_table_names_are_told_apart_by_the_names_their_prompts_show() {
+    const VIRTUAL: &str = "192.0.2.1";
+    let first = routeros("R1", VIRTUAL, "192.0.2.2", VIRTUAL);
+    assert!(
+        first
+            .rows("device")
+            .iter()
+            .all(|r| r.get("hostname").is_none() && r.get("serial").is_none()),
+        "the fixture is meant to give no host name and no serial: {:?}",
+        first.rows("device")
+    );
+    let g = build(&[first, routeros("R2", "192.0.2.3", "192.0.2.3", VIRTUAL)]);
+    assert_eq!(
+        collected(&g).len(),
+        2,
+        "{:?}",
+        g.nodes
+            .iter()
+            .map(|n| (&n.name, &n.device_ids))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(node(&g, "R1").device_ids, vec!["R1".to_string()]);
+    assert_eq!(node(&g, "R2").device_ids, vec!["R2".to_string()]);
+    assert!(
+        !node(&g, "R1")
+            .addresses
+            .iter()
+            .any(|(ip, _, _, _)| ip == "192.0.2.3"),
+        "the first router holds the second's own address: {:?}",
+        node(&g, "R1").addresses
+    );
+    // One router reached at the virtual address and at its own is one.
+    let g = build(&[
+        routeros("R1", VIRTUAL, "192.0.2.2", VIRTUAL),
+        DeviceIn {
+            device_id: "R1-again".into(),
+            ..routeros("R1", "192.0.2.2", "192.0.2.2", VIRTUAL)
+        },
+    ]);
+    assert_eq!(collected(&g).len(), 1, "{:?}", g.nodes);
+}
+
+/// Two leaves whose host-name command was not read share an anycast
+/// gateway: one address and one MAC on the same interface of both. Their
+/// prompts name them, and they are two devices however the collection
+/// reached them.
+#[test]
+fn two_leaves_whose_host_name_was_not_read_do_not_join_on_a_gateway_they_share() {
+    const GATEWAY: &str = "10.10.10.1";
+    let leaf = |id: &str, host: &str, own: &str| DeviceIn {
+        prompt: format!("{id}# "),
+        ..device(
+            id,
+            host,
+            "cisco_nxos",
+            vec![
+                (
+                    "interface",
+                    vec![row(
+                        "show_interface",
+                        &[("name", "Vlan10"), ("mac", "02:00:5e:00:53:10")],
+                    )],
+                ),
+                (
+                    "ip_address",
+                    vec![address("mgmt0", own), address("Vlan10", GATEWAY)],
+                ),
+            ],
+        )
+    };
+    for first_dialled_at in [CORE_A, GATEWAY] {
+        let g = build(&[
+            leaf("leaf-a", first_dialled_at, CORE_A),
+            leaf("leaf-b", CORE_B, CORE_B),
+        ]);
+        assert_eq!(
+            collected(&g).len(),
+            2,
+            "the first dialled at {first_dialled_at}: {:?}",
+            g.nodes
+                .iter()
+                .map(|n| (&n.name, &n.device_ids))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(node(&g, "leaf-a").device_ids, vec!["leaf-a".to_string()]);
+        assert_eq!(node(&g, "leaf-b").device_ids, vec!["leaf-b".to_string()]);
+    }
+}
+
+/// What must stay as it was: one box dialled on two of its addresses, its
+/// host name read on one dial only, is one device where the prompt of the
+/// other dial is that name as the box shows it: cut to twenty characters
+/// (IOS), followed by its failover role (an ASA), or behind the route
+/// processor's location (IOS XR), which names no box.
+#[test]
+fn one_box_dialled_twice_is_one_whatever_its_prompt_makes_of_its_name() {
+    let dialled = |id: &str, host: &str, os: &str, hostname: Option<&str>, prompt: &str| DeviceIn {
+        prompt: prompt.into(),
+        ..device(
+            id,
+            host,
+            os,
+            vec![
+                (
+                    "device",
+                    hostname
+                        .map(|h| vec![row("show_version", &[("hostname", h)])])
+                        .unwrap_or_default(),
+                ),
+                (
+                    "ip_address",
+                    vec![address("Vlan99", CORE_A), address("Loopback0", "10.255.0.1")],
+                ),
+            ],
+        )
+    };
+    for (os, hostname, prompt) in [
+        (
+            "cisco_ios",
+            "distribution-switch-building-a",
+            "distribution-switch-#",
+        ),
+        ("cisco_asa", "edge-fw", "edge-fw/pri/act# "),
+        ("cisco_iosxr", "pe-1", "RP/0/RSP0/CPU0:pe-1#"),
+        ("cisco_ios", "core-1", "core-1(config)#"),
+    ] {
+        let g = build(&[
+            dialled("named", CORE_A, os, Some(hostname), prompt),
+            dialled("unnamed", "10.255.0.1", os, None, prompt),
+        ]);
+        assert_eq!(
+            collected(&g).len(),
+            1,
+            "{os} {prompt}: {:?}",
+            g.nodes
+                .iter()
+                .map(|n| (&n.name, &n.device_ids))
+                .collect::<Vec<_>>()
+        );
+    }
+    // And two boxes whose prompts show two names are two, one of them
+    // named by its own table or neither.
+    for first in [Some("core-1"), None] {
+        let g = build(&[
+            dialled("one", CORE_A, "cisco_ios", first, "core-1#"),
+            dialled("other", "10.255.0.1", "cisco_ios", None, "core-2#"),
+        ]);
+        assert_eq!(collected(&g).len(), 2, "{first:?}: {:?}", g.nodes);
+    }
+}
