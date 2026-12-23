@@ -27,7 +27,7 @@ import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
 import { type LinkLayout, canvasShapeOf, orthoPoints } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
-import { fractionWhereYReaches, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
+import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
 import { useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { centreLines, labelLines, labelSize } from '../../lib/linkLabels';
@@ -776,6 +776,18 @@ function LiveEdgeInner(props: EdgeProps) {
     return withJumps(edgePath, hops as { x: number; y: number }[], hopRadius);
   }, [edgePath, livePath, wps.length, wpDrag, hops, hopRadius]);
 
+  // The mask a double line is cut with reaches as far as the line and no
+  // further: the box its path lies in, with room for the stroke and a hop.
+  // A mask over the whole plane was an area the engine painted and kept for
+  // each bundle, every time one moved.
+  const maskBox = useMemo(() => {
+    if (!double) return null;
+    const m = measurePath(livePath);
+    if (!(m.maxX >= m.minX)) return null;
+    const pad = Math.ceil(doubleWidths(width + 1).outer / 2 + 4 + hopRadius + 2);
+    return { x: Math.floor(m.minX) - pad, y: Math.floor(m.minY) - pad, w: Math.ceil(m.maxX - m.minX) + 2 * pad, h: Math.ceil(m.maxY - m.minY) + 2 * pad };
+  }, [double, livePath, width, hopRadius]);
+
   const dash = isLeader ? (data.lineStyle === 'solid' ? undefined : '4 4') : stroke.dash;
   const caps = isLeader
     ? { start: data.startCap ?? 'none', end: data.endCap ?? 'none' }
@@ -895,8 +907,8 @@ function LiveEdgeInner(props: EdgeProps) {
       {/* A bundle is two thin lines with the ground between them: the line
           drawn wide, and its middle cut out by a mask, so whatever is under
           the link shows through — the page, the desk, a zone. */}
-      {double && (
-        <mask id={`cv-double-${id}`} maskUnits="userSpaceOnUse" x={-1e6} y={-1e6} width={2e6} height={2e6}>
+      {double && maskBox && (
+        <mask id={`cv-double-${id}`} maskUnits="userSpaceOnUse" x={maskBox.x} y={maskBox.y} width={maskBox.w} height={maskBox.h}>
           <path d={drawnPath} fill="none" stroke="white" strokeWidth={doubleWidths(width).outer + 4} />
           <path d={drawnPath} fill="none" stroke="black" strokeWidth={doubleWidths(width).gap} />
         </mask>
@@ -904,7 +916,7 @@ function LiveEdgeInner(props: EdgeProps) {
       <BaseEdge
         id={id}
         path={drawnPath}
-        mask={double ? `url(#cv-double-${id})` : undefined}
+        mask={double && maskBox ? `url(#cv-double-${id})` : undefined}
         data-kind={double ? 'bundle' : undefined}
         data-dots={dotCount || undefined}
         style={{
