@@ -94,7 +94,9 @@ export function measuredPath(
 }
 
 export function TracertPanel() {
-  const meta = useStore((s) => s.meta);
+  // The project by its id: its details are a new object after every save.
+  const projectId = useStore((s) => s.meta?.id);
+  const runsEnded = useStore((s) => s.runsEnded);
   const setHighlight = useStore((s) => s.setCanvasHighlight);
   // The destination is the shared question's.
   const target = useStore((s) => s.pathQuestion.to);
@@ -148,14 +150,20 @@ export function TracertPanel() {
   const [note, setNote] = useState<string | null>(null);
 
   // The newest crawl run names the hops and offers the devices to run from.
+  // Read when the project is another one or a run has ended, and at no
+  // save: it is the whole result of a crawl.
   useEffect(() => {
-    if (!meta) return;
+    if (!projectId) return;
+    let live = true;
     void ipc
-      .listCrawlRuns(meta.id)
+      .listCrawlRuns(projectId)
       .then((runs) => (runs[0] ? ipc.crawlRunResult(runs[0].id) : null))
-      .then((r) => setResult(r))
-      .catch(() => setResult(null));
-  }, [meta]);
+      .then((r) => { if (live) setResult(r); })
+      .catch(() => { if (live) setResult(null); });
+    return () => {
+      live = false;
+    };
+  }, [projectId, runsEnded]);
 
   const devices = useMemo(() => (result?.devices ?? []).filter((d) => d.address || d.addresses?.length), [result]);
   // By the address in what was printed for the hop, not by the whole of it.

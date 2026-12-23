@@ -121,10 +121,14 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const [reportRuns, setReportRuns] = useState<CollectionRunSummary[]>([]);
   // And the backup runs it offers the before-and-after.
   const [reportBackupRuns, setReportBackupRuns] = useState<BackupRunSummary[]>([]);
+  // For the project and not for each save of it: the project's details are
+  // a new object after every save. Listed again when a run ends.
+  const projectId = meta?.id;
+  const runsEnded = useStore((s) => s.runsEnded);
   useEffect(() => {
-    if (!reporting || !meta || !isDesktop) return;
+    if (!reporting || !projectId || !isDesktop) return;
     let live = true;
-    void collectedRuns(meta.id).then((runs) => {
+    void collectedRuns(projectId).then((runs) => {
       if (live) setReportRuns(runs);
     });
     void ipc.listBackupRuns().catch(() => [] as BackupRunSummary[]).then((runs) => {
@@ -133,7 +137,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     return () => {
       live = false;
     };
-  }, [reporting, meta]);
+  }, [reporting, projectId, runsEnded]);
 
   // Autosave. Runs only while a project is open and unsaved edits exist.
   // `auto` keeps it from claiming the green acknowledgement, which

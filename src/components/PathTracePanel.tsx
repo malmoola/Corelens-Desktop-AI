@@ -39,7 +39,9 @@ const sameLink = (a: DownLink, b: DownLink) => a.device === b.device && a.interf
 
 export function PathTracePanel() {
   const page = useStore((s) => activePage(s.doc));
-  const meta = useStore((s) => s.meta);
+  // The project by its id: its details are a new object after every save.
+  const projectId = useStore((s) => s.meta?.id);
+  const runsEnded = useStore((s) => s.runsEnded);
   const setHighlight = useStore((s) => s.setCanvasHighlight);
   const setCanvasPath = useStore((s) => s.setCanvasPath);
 
@@ -91,16 +93,23 @@ export function PathTracePanel() {
   const collectionRun = collectionRunOf(runs.find((r) => r.id === runId)?.seed);
 
   // The runs this project has. Newest first is what `listCrawlRuns` gives.
+  // Listed again when a run ends, so one that ends while this is in front
+  // can be chosen; the run already chosen stays chosen.
   useEffect(() => {
-    if (!meta) return;
+    if (!projectId) return;
+    let live = true;
     void ipc
-      .listCrawlRuns(meta.id)
+      .listCrawlRuns(projectId)
       .then((all) => {
+        if (!live) return;
         setRuns(all);
         setRunId((was) => was || (all[0]?.id ?? ''));
       })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
-  }, [meta]);
+      .catch((e: unknown) => { if (live) setProblem(e instanceof Error ? e.message : String(e)); });
+    return () => {
+      live = false;
+    };
+  }, [projectId, runsEnded]);
 
   useEffect(() => {
     if (!runId) return;
@@ -332,7 +341,7 @@ export function PathTracePanel() {
 
   /** The application report, beside the project's other exports. */
   const exportReport = () => {
-    if (!traced || !meta) return;
+    if (!traced || !projectId) return;
     const app = application();
     const body = applicationReport(traced, app, buildApplicationPage(traced, app, addressesOf));
     void saveExport(

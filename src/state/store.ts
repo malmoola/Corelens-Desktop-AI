@@ -17,7 +17,7 @@ import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSett
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { describeRejection, reportBoundaryError } from '../lib/unhandled';
-import { applyJob } from '../lib/jobs';
+import { applyJob, leavesRun } from '../lib/jobs';
 import { libraryReport } from '../lib/iconLibraryReport';
 import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
 import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
@@ -924,6 +924,10 @@ interface Store {
    *  them on `corelens://job`. Window state: a job belongs to the process,
    *  not to the document, and the list is rebuilt from `job_list` on load. */
   jobs: JobSnapshot[];
+  /** How many crawls, collections, backups and sweeps have ended since the
+   *  window opened. A panel that lists the project's runs lists them again
+   *  when this moves, so a run that ends while it is in front is shown. */
+  runsEnded: number;
   setJobs: (jobs: JobSnapshot[]) => void;
   applyJobEvent: (snapshot: JobSnapshot) => void;
   openSshTab: (tab: SshTab) => void;
@@ -2246,6 +2250,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   sshSessions: [],
   sshActive: null,
   jobs: [],
+  runsEnded: 0,
   drawer: null,
   drawerPinned: false,
   doc: emptyDocument(),
@@ -3207,7 +3212,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   applyJobEvent(snapshot) {
-    set((s) => ({ jobs: applyJob(s.jobs, snapshot) }));
+    set((s) => ({ jobs: applyJob(s.jobs, snapshot), ...(leavesRun(snapshot) ? { runsEnded: s.runsEnded + 1 } : {}) }));
   },
 
   openSshTab(tab) {

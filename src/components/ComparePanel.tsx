@@ -20,7 +20,13 @@ import type { DeviceNodeData } from '../types/domain';
 type Kind = 'sessions' | 'crawls' | 'timeline';
 
 export function ComparePanel() {
-  const meta = useStore((s) => s.meta);
+  // The project by its id. Its details are a new object after every save,
+  // and what is chosen and compared here is not undone by a save.
+  const projectId = useStore((s) => s.meta?.id);
+  // What changes the runs there are to choose from: a validation session
+  // started or stopped, a crawl that ended.
+  const sessionId = useStore((s) => s.session.id);
+  const runsEnded = useStore((s) => s.runsEnded);
   // The pages and the probes, not the whole document.
   const pages = useStore((s) => s.doc.pages);
   const probes = useStore((s) => s.doc.probes);
@@ -36,27 +42,38 @@ export function ComparePanel() {
   const [device, setDevice] = useState('');
   const [timeline, setTimeline] = useState<CrawlTimeline | null>(null);
 
+  // What was chosen and compared belongs to one project and one kind of
+  // run, and goes when either changes.
   useEffect(() => {
-    if (!meta) return;
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- what is shown is for another project or kind of run from here on; clearing it first is intended
     setRows(null);
     setTimeline(null);
     setFirst('');
     setSecond('');
+  }, [kind, projectId]);
+
+  // The runs there are to choose from, listed again when there is another.
+  useEffect(() => {
+    if (!projectId) return;
     if (kind === 'timeline') {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
       setOptions([]);
       return;
     }
+    let live = true;
     const load =
       kind === 'sessions'
-        ? ipc.listSessions(meta.id).then((list) =>
+        ? ipc.listSessions(projectId).then((list) =>
             list.map((s) => ({ id: s.id, label: `${formatTime(s.startedAt, timeFormat)} — ${s.samples} results, ${s.transitions} changes` })),
           )
-        : ipc.listCrawlRuns(meta.id).then((list) =>
+        : ipc.listCrawlRuns(projectId).then((list) =>
             list.map((r) => ({ id: r.id, label: `${formatTime(r.takenAt, timeFormat)} — ${r.devices} devices from ${r.seed || 'a seed'}` })),
           );
-    void load.then(setOptions).catch(() => setOptions([]));
-  }, [kind, meta, timeFormat]);
+    void load.then((list) => { if (live) setOptions(list); }).catch(() => { if (live) setOptions([]); });
+    return () => {
+      live = false;
+    };
+  }, [kind, projectId, timeFormat, sessionId, runsEnded]);
 
   const probeName = useMemo(() => {
     const labels = new Map(allNodes({ pages }).map((n) => [n.id, (n.data as DeviceNodeData).label]));
@@ -80,16 +97,18 @@ export function ComparePanel() {
   };
 
   const loadTimeline = async () => {
-    if (!meta) return;
+    if (!projectId) return;
     setProblem(null);
     try {
-      setTimeline(await ipc.crawlTimeline(meta.id, device));
+      setTimeline(await ipc.crawlTimeline(projectId, device));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
   };
   const when = (ms: number) => formatTime(ms, timeFormat);
   const saveTimeline = async (format: 'md' | 'csv') => {
+    // The project's name as it is now, when the file is named.
+    const meta = useStore.getState().meta;
     if (!timeline || !meta) return;
     const body = format === 'md' ? timelineMarkdown(t('timeline.title'), timeline.entries, when) : timelineCsv(timeline.entries, when);
     const path = await saveExport(`${slug(meta.name)}-timeline.${format}`, body, format === 'md' ? 'text/markdown' : 'text/csv', exportFolder);
@@ -99,6 +118,7 @@ export function ComparePanel() {
   const labelOf = (id: string) => options.find((o) => o.id === id)?.label ?? id;
   const title = kind === 'sessions' ? 'Validation sessions compared' : 'Crawls compared';
   const save = async (format: 'md' | 'csv') => {
+    const meta = useStore.getState().meta;
     if (!rows || !meta) return;
     const body = format === 'md' ? diffMarkdown(title, labelOf(first), labelOf(second), rows) : diffCsv(rows);
     const path = await saveExport(`${slug(meta.name)}-${kind}-compared.${format}`, body, format === 'md' ? 'text/markdown' : 'text/csv', exportFolder);
