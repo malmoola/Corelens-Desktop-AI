@@ -204,6 +204,35 @@ describe('the ticked neighbours onto the page', () => {
     expect([cable!.source, cable!.target]).not.toContain('twin2');
   });
 
+  it('links to a neighbour on the page that shares an address or a MAC with the device asked, and draws no second one', () => {
+    const rows2 = (id: string, list: string[]) => list.map((address, i) => ({ id: `${id}-a${i}`, label: 'Mgmt', address, isPrimary: i === 0 }));
+    const onto = (nodes: TopoNode[], from: ReturnType<typeof reading>) => {
+      const base = emptyDocument();
+      const doc: ProjectDocument = { ...base, pages: [{ ...base.pages[0]!, nodes: nodes as never, edges: [] }] };
+      return plan(doc, 'all', from, 'a');
+    };
+    // A redundant pair: each lists its own address and the gateway address they share.
+    const pairA = device('a', 'CORE-1', 0, 0, '', { addresses: rows2('a', ['192.0.2.1', '192.0.2.254']) });
+    const pairB = device('b', 'CORE-2', 400, 0, '', { addresses: rows2('b', ['192.0.2.2', '192.0.2.254']) });
+    const cases: [string, TopoNode[], ReturnType<typeof reading>][] = [
+      ['a shared address', [pairA, pairB], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.2')])],
+      ['a shared address, the device asked second on the page', [pairB, pairA], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.2')])],
+      ['the neighbour heard at the shared address', [pairA, pairB], reading([heard('CORE-2', 'Ethernet1/1', 'Ethernet1/1', '192.0.2.254')])],
+      [
+        'a shared MAC',
+        [device('a', 'FW-1', 0, 0, '192.0.2.1', { mac: '00:00:5e:00:53:01' }), device('b', 'FW-2', 400, 0, '192.0.2.2', { mac: '00:00:5e:00:53:01' })],
+        reading([heard('FW-2', 'port1', 'port1', '192.0.2.2')]),
+      ],
+    ];
+    for (const [what, nodes, from] of cases) {
+      const p = onto(nodes, from);
+      expect(p.rows.map((r) => [r.place, r.nodeId]), what).toEqual([['thisPage', 'b']]);
+      expect([p.devices, p.links], what).toEqual([0, 1]);
+      const [cable] = edgesOf(p);
+      expect([cable!.source, cable!.target].sort(), what).toEqual(['a', 'b']);
+    }
+  });
+
   it('draws two cables of one bundle as the one link a crawl draws', () => {
     const doc = project();
     const bundled = reading(
