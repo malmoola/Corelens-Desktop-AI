@@ -86,7 +86,9 @@ zeroize = "1"
 # app panics at first use. The plugin's HTTP client gets its TLS from the
 # same reqwest the collectors use, named here so that does not depend on
 # feature unification happening to hold.
-tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
+# Held to 2.14: updater.rs configures the plugin's own HTTP client, whose
+# crate the plugin may change in a minor release.
+tauri-plugin-updater = { version = "~2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
 regex = "1"
 # `system-proxy` is named here and not left to the updater plugin's own
 # feature to turn on: the App Store edition is built without that plugin,
