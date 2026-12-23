@@ -331,6 +331,19 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
         ),
         Err(e) => applog::warn("db", &format!("could not mark abandoned crawl runs: {e}")),
     }
+    match collection_db::mark_abandoned_runs(conn) {
+        Ok(0) => {}
+        Ok(n) => applog::info(
+            "db",
+            &format!(
+                "{n} collection run(s) were still running when the app last closed; kept as aborted"
+            ),
+        ),
+        Err(e) => applog::warn(
+            "db",
+            &format!("could not mark abandoned collection runs: {e}"),
+        ),
+    }
 }
 
 /// A release build on Windows is a windowed program and has no console of

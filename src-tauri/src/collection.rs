@@ -428,6 +428,64 @@ pub(crate) fn open_live_run(
     cdb::set_scope(conn, run_id, &RunScope::of(input))
 }
 
+/// What a run that ended without finishing tells the person.
+const RUN_ENDED_EARLY: &str =
+    "The collection stopped before it finished, because of a fault inside the application. What it had read by then is kept.";
+
+/// A run from the moment its row is written until it has ended. Dropped
+/// while the row still says `running` (an error on the way to starting the
+/// run, or its task unwinding from a panic), it closes the run as failed
+/// and says so where it has a way to: no run is left marked running that
+/// nothing is running.
+pub(crate) struct RunWatch<'a> {
+    db: &'a std::sync::Mutex<rusqlite::Connection>,
+    run_id: String,
+    send: Option<SendEvent<'a>>,
+    handed_over: bool,
+}
+
+impl<'a> RunWatch<'a> {
+    pub(crate) fn new(
+        db: &'a std::sync::Mutex<rusqlite::Connection>,
+        run_id: &str,
+        send: Option<SendEvent<'a>>,
+    ) -> Self {
+        RunWatch {
+            db,
+            run_id: run_id.to_string(),
+            send,
+            handed_over: false,
+        }
+    }
+
+    /// The run is another watch's from here: its own task's.
+    pub(crate) fn hand_over(mut self) {
+        self.handed_over = true;
+    }
+}
+
+impl Drop for RunWatch<'_> {
+    fn drop(&mut self) {
+        if self.handed_over {
+            return;
+        }
+        let closed = {
+            // Also after a panic that held the lock: the row is one statement.
+            let conn = match self.db.lock() {
+                Ok(conn) => conn,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            cdb::fail_if_running(&conn, &self.run_id).unwrap_or(0) > 0
+        };
+        if let (true, Some(send)) = (closed, self.send) {
+            send(CollectionEvent::Failed {
+                run_id: self.run_id.clone(),
+                error: RUN_ENDED_EARLY.into(),
+            });
+        }
+    }
+}
+
 /// One event on `corelens://collection`. 5: `rename_all` names the
 /// variants; `rename_all_fields` is what makes `run_id` reach the interface
 /// as the `runId` it reads.
@@ -3512,6 +3570,22 @@ pub async fn start_collection(
         (input.session_shadow && !input.plan_only).then(|| crate::session_shadow::run_key(&state));
     // The same host-key store the crawl and the terminal use.
     let host_keys = crate::discovery::load_host_keys(&state)?;
+    // Everything typed that can be refused is read before the run is
+    // written down, so a subnet that is not one refuses the run and leaves
+    // none behind. A subnet too large to sweep is refused here as well.
+    let engine = rust_engine(&app)?;
+    let legacy_ssh = legacy_ssh_hosts(&input.legacy_ssh_hosts)?;
+    let scan_subnets = corelens_discover::subnetscan::parse_scan_subnets(&input.scan_subnets)?;
+    let subnet_limit = input
+        .follow
+        .as_ref()
+        .and_then(|f| f.subnet_limit.as_deref())
+        .unwrap_or("")
+        .split([',', ';', ' ', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(corelens_collect::follow::parse_subnet)
+        .collect::<Result<Vec<_>, _>>()?;
     let ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
     let token = ticket.token();
     let progress = ticket.progress();
@@ -3546,6 +3620,8 @@ pub async fn start_collection(
         )
         .map_err(db_err)?;
     }
+    // From here to the run's own task, an error closes the run it leaves.
+    let opened = RunWatch::new(&state.db, &run_id, None);
     // What each host refused last time is not asked again, unless
     // the operator ticked "ask everything again".
     // And each host's OS, as its last run identified it, is opened as
@@ -3566,12 +3642,12 @@ pub async fn start_collection(
         probe_ms: corelens_collect::run::PROBE_MS,
         light_only: input.light_only,
         plan_only: input.plan_only,
-        engine: Some(rust_engine(&app)?),
+        engine: Some(engine),
         shadow: shadow_on(&state, &project_id),
         known_unsupported,
         remembered_os,
         api: read_through_api(api_login.as_ref()),
-        legacy_ssh: legacy_ssh_hosts(&input.legacy_ssh_hosts)?,
+        legacy_ssh,
         forbid_older_ssh: input.forbid_older_ssh,
         // Filled from what earlier runs noted when the run starts.
         older_ssh_needed: Default::default(),
@@ -3589,9 +3665,6 @@ pub async fn start_collection(
         keeps_capture: diagnostic.is_some(),
         only: None,
     };
-    // Parsed before anything starts, so a subnet too large to sweep
-    // is refused with its reason rather than cut short.
-    let scan_subnets = corelens_discover::subnetscan::parse_scan_subnets(&input.scan_subnets)?;
     // Following neighbours, when asked; otherwise the targets alone.
     let following = input.follow.is_some();
     // Hopping only means something while neighbours are followed: a target
@@ -3602,15 +3675,7 @@ pub async fn start_collection(
             login_classes: crate::discovery::parse_classes(&input.login_classes),
             max_hops: f.max_hops.min(16),
             max_devices: f.max_devices.clamp(1, 500),
-            subnets: f
-                .subnet_limit
-                .as_deref()
-                .unwrap_or("")
-                .split([',', ';', ' ', '\n'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(corelens_collect::follow::parse_subnet)
-                .collect::<Result<Vec<_>, _>>()?,
+            subnets: subnet_limit,
             follow_anywhere: f.follow_anywhere,
         },
         // A scan, or a range among the targets, adds devices of its own,
@@ -3680,6 +3745,7 @@ pub async fn start_collection(
         ),
     };
     let (finished_project, finished_run) = (project_id.clone(), run_id.clone());
+    opened.hand_over();
     tauri::async_runtime::spawn(async move {
         use tauri::Manager;
         let _ticket = ticket;
@@ -3687,7 +3753,12 @@ pub async fn start_collection(
         let send = |ev: CollectionEvent| {
             crate::commands::emit_in(&app2, epoch, "corelens://collection", &ev)
         };
+        // A panic anywhere in the run unwinds this task: the watch then
+        // closes the run and tells the page, which would otherwise go on
+        // showing a collection that nothing is doing.
+        let watch = RunWatch::new(&state.db, &finished_run, Some(&send));
         run_collection(plan, &state, &send).await;
+        drop(watch);
         crate::intent::run_finished(&app2, &state, epoch, &finished_project, &finished_run);
     });
     Ok(run_id)
@@ -3881,6 +3952,14 @@ fn import_folder(
     options: &RunOptions,
 ) -> CmdResult<(String, usize)> {
     let root = PathBuf::from(folder);
+    // Read before the run is written down: a folder that cannot be read
+    // imports nothing and leaves no run.
+    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    hosts.sort();
     let run_id = format!("imp-{}", crate::db::now_ms());
     {
         let conn = state.db.lock().map_err(db_err)?;
@@ -3895,12 +3974,9 @@ fn import_folder(
         )
         .map_err(db_err)?;
     }
-    let mut hosts: Vec<PathBuf> = std::fs::read_dir(&root)
-        .map_err(|e| e.to_string())?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_dir())
-        .collect();
-    hosts.sort();
+    // A device that cannot be stored ends the import: the run is closed
+    // as failed, not left running.
+    let _opened = RunWatch::new(&state.db, &run_id, None);
     let mut imported = 0usize;
     for host_dir in hosts {
         let host = host_dir
@@ -7122,6 +7198,102 @@ mod tests {
 
     fn input_of(v: serde_json::Value) -> super::CollectionInput {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// A run whose task ends in a panic (one device's reading stopping on
+    /// something it could not read, say) is not left marked running: it is
+    /// closed as failed and the page is told once. A run that ended by
+    /// itself is left as it ended and nothing more is said, and a run
+    /// handed over to its task is the task's to close.
+    #[test]
+    fn a_run_that_ends_without_finishing_is_closed_as_failed_and_says_so() {
+        use std::sync::Mutex;
+        let (_kept, conn) = collected("watch");
+        for run in [
+            "col-panics",
+            "col-cancelled",
+            "col-handed",
+            "col-not-started",
+        ] {
+            cdb::open_run(&conn, run, "p1", "192.0.2.10", false, None, "live").unwrap();
+        }
+        let db = Mutex::new(conn);
+        let said: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        let send = |ev: super::CollectionEvent| {
+            if let super::CollectionEvent::Failed { run_id, error } = ev {
+                said.lock().unwrap().push((run_id, error));
+            }
+        };
+        let status = |run: &str| {
+            cdb::list_runs(&db.lock().unwrap(), "p1")
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id == run)
+                .unwrap()
+                .status
+        };
+
+        // The task unwinds while the run is still running.
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _watch = super::RunWatch::new(&db, "col-panics", Some(&send));
+            let cells: Vec<&str> = Vec::new();
+            cells[3].len()
+        }));
+        assert!(ended.is_err());
+        assert_eq!(status("col-panics"), "failed");
+        assert_eq!(
+            said.lock().unwrap().as_slice(),
+            &[("col-panics".to_string(), super::RUN_ENDED_EARLY.to_string())]
+        );
+
+        // The run ended by itself before its watch went.
+        {
+            let _watch = super::RunWatch::new(&db, "col-cancelled", Some(&send));
+            cdb::finish_run(&db.lock().unwrap(), "col-cancelled", "cancelled").unwrap();
+        }
+        assert_eq!(status("col-cancelled"), "cancelled");
+
+        // Handed over: the one that started it no longer closes it.
+        super::RunWatch::new(&db, "col-handed", None).hand_over();
+        assert_eq!(status("col-handed"), "running");
+
+        // An error on the way to starting it: closed, with nobody to tell
+        // but the caller, who has the error.
+        fn refused(db: &Mutex<rusqlite::Connection>) -> Result<(), String> {
+            let _opened = super::RunWatch::new(db, "col-not-started", None);
+            "192.0.2.300"
+                .parse::<std::net::IpAddr>()
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+        assert!(refused(&db).is_err());
+        assert_eq!(status("col-not-started"), "failed");
+        assert_eq!(said.lock().unwrap().len(), 1, "nothing more was said");
+        // The finished run the project had is untouched.
+        assert_eq!(status("col-1"), "finished");
+    }
+
+    /// A captures folder that cannot be read imports nothing, and leaves
+    /// no run behind marked running.
+    #[test]
+    fn an_import_from_a_folder_that_cannot_be_read_leaves_no_run() {
+        let state = routed_state();
+        let gone = tempfile::tempdir().unwrap().path().join("not-there");
+        let refused = super::import_folder(
+            &state,
+            "p1",
+            &gone.to_string_lossy(),
+            &[],
+            &corelens_collect::RunOptions::default(),
+        );
+        assert!(refused.is_err());
+        let runs = cdb::list_runs(&state.db.lock().unwrap(), "p1").unwrap();
+        assert_eq!(
+            runs.iter()
+                .map(|r| (r.id.as_str(), r.status.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("run-r", "finished")]
+        );
     }
 
     /// A live run is stamped with what it was pointed at: the targets,
