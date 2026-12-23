@@ -153,7 +153,10 @@ impl Provider for OpenAi {
                     "model": self.model,
                     "instructions": turn.system,
                     "input": OpenAi::responses_input(turn),
-                    "tools": turn.tools.iter().map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.schema })).collect::<Vec<_>>(),
+                    // Not strict: left out, the provider may make the
+                    // schema strict by itself, which makes every optional
+                    // argument one the model must send.
+                    "tools": turn.tools.iter().map(|t| json!({ "type": "function", "name": t.name, "description": t.description, "parameters": t.schema, "strict": false })).collect::<Vec<_>>(),
                     "tool_choice": "auto",
                     "stream": true,
                     "store": false,

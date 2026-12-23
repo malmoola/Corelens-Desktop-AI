@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, groundingLine, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, type ChatItem } from './aiChat';
+import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, groundingLine, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, TERMINAL_NOTE_TAIL, type ChatItem } from './aiChat';
+import { en } from '../i18n/en';
 import type { AiChatRow } from './ipc';
 import { readText } from './sourceText.fixture';
 
@@ -81,6 +82,27 @@ describe('the chat panel', () => {
     expect(canCarryOn(items.slice(0, 3), 'Stopped.')).toBe(false);
     expect(canCarryOn(items.slice(0, 2), 'Stopped.')).toBe(false);
     expect(canCarryOn([], 'Stopped.')).toBe(false);
+  });
+
+  it('does not offer to carry on a question asked from the terminal', () => {
+    // As the record keeps it, and as the panel shows its own question.
+    const kept = 'Explain these lines\n[Terminal: SW1, lines 10\u201342, sent with this question and not kept]';
+    const shown = `Explain these lines\n${en['copilot.attached'].replace('{what}', 'SW1')}`;
+    for (const text of [kept, shown]) {
+      const items: ChatItem[] = [
+        { kind: 'user', text },
+        { kind: 'notice', text: 'Could not reach the provider: reset', tone: 'error' },
+      ];
+      expect(canCarryOn(items, 'Stopped.')).toBe(false);
+      expect(canCarryOn([{ kind: 'user', text }, { kind: 'notice', text: 'Stopped.', tone: 'info' }], 'Stopped.')).toBe(false);
+      // An ordinary question asked after it is carried on as any other.
+      expect(canCarryOn([{ kind: 'user', text }, { kind: 'assistant', text: 'They are fine.' }, { kind: 'user', text: 'and the core?' }, items[1]!], 'Stopped.')).toBe(true);
+    }
+    // Words like the note's inside a question do not make it one.
+    expect(canCarryOn([{ kind: 'user', text: 'Is what I typed sent with this question and not kept]' }, { kind: 'notice', text: 'x', tone: 'error' }], 'Stopped.')).toBe(true);
+    // The Rust side refuses on the same words.
+    expect(readText('src-tauri/src/ai/copilot.rs')).toContain(`pub const NOTE_TAIL: &str = "${TERMINAL_NOTE_TAIL}";`);
+    expect(en['copilot.attached'].endsWith(TERMINAL_NOTE_TAIL)).toBe(true);
   });
 
   // A window loaded again in the middle of an answer: the reply so far is

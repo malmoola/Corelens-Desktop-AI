@@ -26,6 +26,11 @@ pub const EVENT: &str = "corelens://diagram-requests";
 /// diagram ("1"); off unless the engineer ticks it in Settings > AI. The
 /// application's own chat does not need it.
 pub const MCP_TOOLS_KEY: &str = "aiDiagramTools";
+/// The ledger's records of a change to the diagram an assistant asked
+/// for: the request, and what the window said came of it.
+pub const REQUESTED: &str = "diagram.requested";
+pub const CHANGED: &str = "diagram.changed";
+pub const NOT_CHANGED: &str = "diagram.not_changed";
 /// The tools answered here.
 pub const TOOLS: &[&str] = &["edit_diagram", "draw_discovery"];
 
@@ -621,9 +626,36 @@ async fn tool_within(
         args,
         known,
     };
+    // In the ledger before the window is asked: who asked for what, with
+    // every name the call gave, so that what left a project is on record
+    // after the activity list has been pruned.
+    let secrets = super::vault_secrets(state);
+    super::ledger::note_logged(
+        state,
+        &secrets,
+        Some(project),
+        REQUESTED,
+        &host.source.describe(),
+        serde_json::json!({ "request": id, "tool": name, "arguments": request.args }),
+    );
     let rx = waits.add(request);
-    let _guard = Withdraw { waits, id };
+    let _guard = Withdraw {
+        waits,
+        id: id.clone(),
+    };
     let answer = tokio::time::timeout(wait, rx).await;
+    // What the window says it did: the page, the counts, and the devices
+    // that left the project, in its own words.
+    if let Ok(Ok(a)) = &answer {
+        super::ledger::note_logged(
+            state,
+            &secrets,
+            Some(project),
+            if a.ok { CHANGED } else { NOT_CHANGED },
+            &host.source.describe(),
+            serde_json::json!({ "request": id, "tool": name, "summary": a.text }),
+        );
+    }
     raw(match answer {
         Err(_) => Err(format!("The Corelens window did not answer within {} seconds. get_diagram shows whether anything was drawn.", wait.as_secs())),
         Ok(Err(_)) => Err("The request was withdrawn; nothing was drawn.".into()),
@@ -872,6 +904,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(after, before + 1);
+        // And in the ledger, which is not pruned: who asked, every name the
+        // call gave, and what the window said it did.
+        let ledger = |prefix: &str| -> Vec<(String, String, Value)> {
+            let conn = state.db.lock().unwrap();
+            crate::mcp::ledger::records(&conn, &crate::mcp::ledger::project_chain("p1"))
+                .unwrap()
+                .into_iter()
+                .filter(|r| r.1.starts_with(prefix))
+                .map(|r| (r.1, r.2, r.3))
+                .collect()
+        };
+        let records = ledger("diagram.");
+        let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(kinds, [REQUESTED, CHANGED]);
+        for (_, actor, _) in &records {
+            assert!(actor.contains("Corelens chat"), "{actor}");
+        }
+        assert_eq!(records[0].2["tool"], "edit_diagram");
+        assert_eq!(records[0].2["arguments"]["add"][0]["name"], "SRV-1");
+        assert_eq!(records[0].2["arguments"]["place"][0], "SW1");
+        assert_eq!(records[1].2["request"], records[0].2["request"]);
+        assert!(records[1].2["summary"]
+            .as_str()
+            .unwrap()
+            .contains("placed 1 device"));
 
         // The window says it drew nothing: the call is an error with its words.
         let (out, _) = tauri::async_runtime::block_on(async {
@@ -890,6 +947,7 @@ mod tests {
             "{}",
             out.text
         );
+        assert_eq!(ledger("diagram.").last().unwrap().0, NOT_CHANGED);
     }
 
     #[test]

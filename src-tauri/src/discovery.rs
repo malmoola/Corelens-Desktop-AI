@@ -517,6 +517,7 @@ fn parse_preference(kind: &str, interface: Option<&str>) -> AddressPreference {
 /// A crawl's first ledger record, written before any device is dialled:
 /// its seeds, its login and how far it may go. An error means it must not
 /// start.
+#[allow(clippy::too_many_arguments)]
 fn crawl_started(
     state: &AppState,
     project: Option<&str>,
@@ -525,6 +526,7 @@ fn crawl_started(
     credential_id: Option<&str>,
     options: &CrawlOptions,
     typed: &[String],
+    asked: Option<&crate::device_ledger::Asked>,
 ) -> CmdResult<()> {
     let body = serde_json::json!({
         "run": run_id,
@@ -537,12 +539,13 @@ fn crawl_started(
         "maxHops": options.max_hops,
         "maxDevices": options.max_devices,
     });
-    crate::device_ledger::started(
+    crate::device_ledger::started_for(
         state,
         project,
         crate::device_ledger::CRAWL_STARTED,
         body,
         typed,
+        asked,
     )
     .map(|_| ())
 }
@@ -556,6 +559,7 @@ fn crawl_ended(
     status: &str,
     result: &corelens_discover::crawl::CrawlResult,
     typed: &[String],
+    asked: Option<&crate::device_ledger::Asked>,
 ) {
     let body = serde_json::json!({
         "run": run_id,
@@ -564,12 +568,13 @@ fn crawl_ended(
         "failed": result.failures.len(),
         "notVisited": result.not_visited.len(),
     });
-    crate::device_ledger::ended(
+    crate::device_ledger::ended_for(
         state,
         project,
         crate::device_ledger::CRAWL_ENDED,
         body,
         typed,
+        asked,
     );
 }
 
@@ -1031,6 +1036,17 @@ pub async fn start_crawl(
 
     // In the ledger before the first device is dialled; a crawl that
     // cannot be recorded does not start.
+    // Whether this is the run of an assistant's proposal, which still
+    // waits to hear what came of it: its records then say who asked.
+    let asked = {
+        use tauri::Manager;
+        ledger_project.as_deref().and_then(|project| {
+            app.try_state::<crate::mcp::changes::ChangeHub>().and_then(|hub| {
+                hub.discoveries
+                    .asked(project, "crawl", &[seed.trim().to_string()])
+            })
+        })
+    };
     let started = crawl_started(
         &state,
         ledger_project.as_deref(),
@@ -1039,6 +1055,7 @@ pub async fn start_crawl(
         input_credential_id.as_deref(),
         &options,
         &typed,
+        asked.as_ref(),
     );
     if let Err(e) = started {
         corelens_discover::debuglog::stop();
@@ -1137,6 +1154,7 @@ pub async fn start_crawl(
                 status,
                 &result,
                 &typed,
+                asked.as_ref(),
             );
         }
         crate::commands::emit_in(
@@ -3103,6 +3121,7 @@ mod ledger_tests {
             Some("cred-1"),
             &options,
             &typed,
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -3136,6 +3155,7 @@ mod ledger_tests {
             "complete",
             &result,
             &typed,
+            None,
         );
         let records = ledger_of(&state, &["crawl."]);
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();

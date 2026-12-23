@@ -135,7 +135,7 @@ fn show() -> Value {
         "type": "object",
         "properties": {
             "target": target_arg(),
-            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. One command in printable ASCII: a second chained after `;`, a tab or a control character is refused. Anything that changes, clears, debugs, saves or copies is refused." },
+            "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. A ping or traceroute from the device is a read too, in its bounded form only: one IPv4 address or name, at most 5 probes, a timeout of at most 5 seconds, a size of at most 9216 bytes, optionally a VRF and a source, in the platform's own keywords (IOS `ping 192.0.2.1 repeat 5 timeout 2`, `traceroute 192.0.2.1 numeric`; NX-OS `ping 192.0.2.1 count 5 vrf management`; EOS `ping vrf BLUE 192.0.2.1 repeat 5`; Junos `ping 192.0.2.1 count 5 wait 2`, `traceroute 192.0.2.1 no-resolve wait 2`; AOS-CX and ArubaOS-Switch `ping 192.0.2.1 repetitions 5 timeout 2`; ASA `ping 192.0.2.1 repeat 5`; PAN-OS `ping count 5 host 192.0.2.1`, `traceroute host 192.0.2.1`; FortiOS `execute ping 192.0.2.1`, `execute traceroute 192.0.2.1`). Any other option, a range, sweep or flood, a record-route or source-route option and an extended or interactive ping are refused, and the refusal names the platform's form. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. One command in printable ASCII: a second chained after `;`, a tab or a control character is refused. Anything that changes, clears, debugs, saves or copies is refused." },
             "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." }
         },
         "required": ["target", "command", "investigation_id"],
@@ -909,7 +909,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "run_show_command",
         title: "Run a read-only command on a device",
-        description: "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices with its own saved login, else the project's, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it. Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, Arista EOS, Cisco ASA, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
+        description: "Inside an approved investigation (investigation_id; see propose_investigation), logs in to one of its devices with its own saved login, else the project's, over this computer's connection (the engineer's VPN), identifies the platform, and runs one read-only command if that platform's list allows it: a show command, or a ping or traceroute from the device in its bounded form (see command). Returns the parsed rows when a template reads the output, and the output itself, with secrets removed and long output cut. A ping is given 40 seconds and a traceroute 60; one cut off there returns what the device had printed. Supported: Cisco IOS, IOS-XE, NX-OS, Aruba AOS-CX and ArubaOS-Switch, FortiOS, PAN-OS, Junos, Arista EOS, Cisco ASA, and OpenWrt (uci, ubus, ip, wg, iptables/nft, logread and other fixed reads only).",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1713,8 +1713,10 @@ mod tests {
     // engineer types at approval and the mark that is refused.
     // +6_700: the three diagram tools (reading the pages, changing one,
     // drawing a run), and the parts and the wait the readers gained.
+    // +1_100: a ping and a traceroute as reads, with the bounds they are
+    // held to and one example of each platform's form.
     const LIST_BUDGET: usize =
-        28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300 + 2_200 + 300 + 6_700;
+        28_072 + 8 * 1024 + 1_236 + 3_900 + 11_000 + 6_200 + 5_300 + 2_200 + 300 + 6_700 + 1_100;
 
     #[test]
     fn the_list_stays_within_its_budget() {

@@ -108,7 +108,14 @@ runs a read-only command on a device (`run_show_command`) and a diagnosis
 (`run_diagnostic`), with the logins you saved. Nothing is approved first
 and no dialog opens. What counts as read-only is decided by Corelens, not
 by the model: a `show` command on the device's own list of reads (and, on
-FortiOS, the listed `get` and `diagnose` reads). Everything else is refused
+FortiOS, the listed `get` and `diagnose` reads), and a ping or a traceroute
+from the device in a bounded form: one address or name, at most 5 probes,
+a timeout of at most 5 seconds, a packet of at most 9216 bytes, and
+optionally a VRF and a source, in the platform's own keywords. A flood, a
+sweep, a range, a broadcast or multicast address, a record-route or
+source-route option and the extended ping that asks its questions one by
+one are refused. A ping is given 40 seconds and a traceroute 60; one cut
+off there returns what the device had printed. Everything else is refused
 before anything is sent, among it a second command after a semicolon or a
 new line, a pipe that saves or redirects (`redirect`, `tee`, `append`, `>`),
 a `do` prefix, `terminal` settings, and configuration mode in any vendor's
@@ -258,8 +265,10 @@ order:
   for you to approve, with the step quoted. "X, then Y" is proposed as a
   batch in that order. It never changes, adds to or fills in a value. A
   placeholder or a value still to be filled in stops it, and it asks.
-- **exec** steps (clear, ping): it asks you to run them in the terminal
-  and tell it the result. A save is its own save proposal.
+- **exec** steps (clear and the like): it asks you to run them in the
+  terminal and tell it the result. A ping or a traceroute step it runs
+  itself, in the bounded form of section 2a. A save is its own save
+  proposal.
 - **manual** steps (FMC or another controller, cabling, hands onsite): it
   says what the step says and waits for you to say it is done.
 

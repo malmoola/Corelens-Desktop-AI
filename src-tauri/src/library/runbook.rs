@@ -14,8 +14,8 @@ pub enum CmdKind {
     Check,
     /// It enters configuration mode: a proposal.
     Config,
-    /// Neither: clear, ping, write, copy — run by the engineer, or saved
-    /// through a save proposal.
+    /// Neither: clear, write, copy, a ping in a form that is not bounded.
+    /// Run by the engineer, or saved through a save proposal.
     Exec,
 }
 
@@ -726,6 +726,33 @@ mod tests {
             ["Rollback A: EDGE-1 no shut Po10, then EDGE-2."]
         );
         assert_eq!(rb.parts[0].steps[1].kind(), "check");
+    }
+
+    // A block of bounded pings and traceroutes is a check the chat runs
+    // itself; one that would not stop, sweeps or sits beside a clear is
+    // left to the engineer.
+    #[test]
+    fn a_bounded_ping_is_a_check_and_any_other_is_left_to_the_engineer() {
+        let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for check in [
+            &["ping 192.0.2.10"][..],
+            &[
+                "ping 192.0.2.10 repeat 5 timeout 2",
+                "traceroute 192.0.2.10",
+            ],
+            &["show ip route 192.0.2.10", "ping 192.0.2.10 count 5"],
+        ] {
+            assert_eq!(classify(&lines(check)), CmdKind::Check, "{check:?}");
+        }
+        for exec in [
+            &["ping 192.0.2.10 repeat 100000"][..],
+            &["ping 192.0.2.0/24"],
+            &["ping 192.0.2.10 sweep 100 1500 100"],
+            &["ping"],
+            &["clear ip arp 192.0.2.10", "ping 192.0.2.10"],
+        ] {
+            assert_eq!(classify(&lines(exec)), CmdKind::Exec, "{exec:?}");
+        }
     }
 
     #[test]

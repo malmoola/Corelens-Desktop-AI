@@ -2791,6 +2791,14 @@ anything is sent: a second command after a semicolon or a new line, a pipe
 that saves or redirects, a `do` prefix, terminal settings and configuration
 mode.
 
+A ping or a traceroute from a device is a read too, in a bounded form
+only: one address or name, at most 5 probes, a timeout of at most 5
+seconds, a packet of at most 9216 bytes, and optionally a VRF and a
+source. A flood, a sweep, a range, a record-route or source-route option
+and the extended ping that asks its questions one by one are refused. A
+ping is given 40 seconds and a traceroute 60; a traceroute cut off there
+returns the hops it had printed.
+
 Only what changes a device or a controller waits for you. Ask AI can only
 propose it: the approval dialog shows the exact lines for each device, and
 nothing is sent until you approve them. Saving the configuration is its own
@@ -2813,8 +2821,9 @@ diagnosis on a device, it proposes an investigation, and Corelens asks you:
 **Let an assistant investigate?** The dialog shows who is asking, the
 complaint, every device it may contact and its command budget.
 
-- Only show commands and read-only diagnostics are sent, and only to those
-  devices. Nothing is configured.
+- Only show commands and read-only diagnostics are sent, a ping or a
+  traceroute of at most 5 probes among them, and only to those devices.
+  Nothing is configured.
 - Neither the devices nor the budget can grow without a new proposal. When
   the budget is used, nothing more is sent.
 - An investigation ends when it is closed, or after 30 minutes unused.
@@ -3117,13 +3126,14 @@ got. **Start** and **Continue** ask the chat to run that Part, and you can
 also type it, as in "start Window 1 Part A". The chat then works one step
 at a time, in order:
 
-- a check step runs its read-only commands on the device the step names
-  and compares the output with the step's expected lines;
+- a check step runs its read-only commands on the device the step names,
+  a ping or a traceroute in its bounded form among them, and compares the
+  output with the step's expected lines;
 - a configuration step is proposed exactly as written, for you to approve.
   It never changes, adds to or fills in a value; a placeholder stops it and
   it asks;
-- a step to run by hand, such as a ping, a clear or work on a controller,
-  waits for you to say it is done.
+- a step to run by hand, such as a clear or work on a controller, waits
+  for you to say it is done.
 
 Each step's outcome is recorded in the project. A failed check or change
 stops the Part, and the chat gives the Part's rollback and waits. **Start

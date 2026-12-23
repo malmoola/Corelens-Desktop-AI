@@ -213,4 +213,27 @@ describe('what the chat guide says of its limits and of devices', () => {
       expect(text, where).not.toMatch(/Before the chat, or an assistant/);
     }
   });
+
+  it('says a ping and a traceroute from a device are reads, with the bounds and the time limits the code holds them to', () => {
+    const lists = rust('crates/corelens-catalog/src/allowlist.rs');
+    const count = /PROBE_MAX_COUNT: u32 = (\d+);/.exec(lists)?.[1];
+    const wait = /PROBE_MAX_WAIT_S: u32 = (\d+);/.exec(lists)?.[1];
+    const size = /PROBE_MAX_SIZE: u32 = (\d+);/.exec(lists)?.[1];
+    const show = rust('src-tauri/src/mcp/show.rs');
+    const ping = /pub const PING: Duration = Duration::from_secs\((\d+)\);/.exec(show)?.[1];
+    const traceroute = /pub const TRACEROUTE: Duration = Duration::from_secs\((\d+)\);/.exec(show)?.[1];
+    for (const n of [count, wait, size, ping, traceroute]) expect(n).toBeDefined();
+    for (const [where, text] of [['docs/AI-CHAT.md', chat()], ['docs/USER_GUIDE.md', read('docs/USER_GUIDE.md')]] as const) {
+      expect(text, where).toContain(`at most ${count} probes, a timeout of at most ${wait} seconds, a packet of at most ${size} bytes`);
+      expect(text, where).toContain('optionally a VRF and a source');
+      expect(text, where).toMatch(/A flood, a sweep, a range,.* a record-route or source-route option and the extended ping that asks its questions one by one are refused/);
+      expect(text, where).toContain(`ping is given ${ping} seconds and a traceroute ${traceroute}`);
+    }
+    // Settings and the investigation dialog say it of the chat and of an assistant over the bridge.
+    expect(en['aiSettings.chatRuleReads']).toContain(`a ping or a traceroute from a device, to one target with at most ${count} probes`);
+    expect(en['investigations.readOnly']).toContain(`a ping or a traceroute of at most ${count} probes among them`);
+    expect(read('README.md')).toContain(`a ping or a traceroute from the device in a bounded form (one address or name, at most ${count} probes`);
+    // A runbook's ping is no longer said to be left to the engineer.
+    expect(chat()).not.toMatch(/exec\*\* steps \(clear, ping\)/);
+  });
 });

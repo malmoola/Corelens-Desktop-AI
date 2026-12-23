@@ -137,12 +137,16 @@ pub fn set_open_project(
     use tauri::Manager;
     let _switching = crate::mcp::local_only_switching();
     let before = crate::mcp::Scope::now(&state);
+    let mut left: Vec<String> = Vec::new();
     open_in(&state, project_id, || {
         if let Some(hub) = app.try_state::<crate::diagnose::DiagnoseHub>() {
             hub.cancel_all();
         }
-        crate::ai::stop_all(&app);
+        left = crate::ai::stop_all(&app);
     })?;
+    // Written once the open project is settled, not while it is changed.
+    let ai = app.try_state::<crate::ai::AiState>();
+    crate::ai::note_left(&state, ai.as_ref().map(|a| a.inner()), &left);
     let after = crate::mcp::Scope::now(&state);
     crate::mcp::local_only_followed(&app, crate::mcp::Cause::Opened, &before, &after);
     Ok(())

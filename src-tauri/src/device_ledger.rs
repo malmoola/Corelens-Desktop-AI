@@ -108,6 +108,38 @@ fn framed(state: &AppState, project: Option<&str>, mut body: Value) -> Value {
     body
 }
 
+/// The assistant's proposal a run is the run of: who asked, the
+/// proposal's id, and whether the run started with nobody asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// Who asked, as a record names them.
+    pub actor: String,
+    pub proposal: String,
+    /// Started with no dialog. Otherwise the engineer approved it.
+    pub unasked: bool,
+}
+
+/// Who a run's records say acted, with the proposal in the body: the
+/// assistant where nobody was asked, the engineer where they approved it
+/// or started it themselves.
+fn actor_of<'a>(asked: Option<&'a Asked>, body: &mut Value) -> &'a str {
+    let Some(a) = asked else {
+        return ledger::ENGINEER;
+    };
+    if let Value::Object(map) = body {
+        map.insert("proposal".into(), json!(a.proposal));
+        map.insert("unasked".into(), json!(a.unasked));
+        if !a.unasked {
+            map.insert("askedBy".into(), json!(a.actor));
+        }
+    }
+    if a.unasked {
+        &a.actor
+    } else {
+        ledger::ENGINEER
+    }
+}
+
 /// Records that an action is about to contact a device, in `project`'s
 /// chain (the application's where there is none). An error means nothing
 /// was recorded, and the action must not start.
@@ -118,30 +150,42 @@ pub fn started(
     body: Value,
     typed: &[String],
 ) -> Result<ledger::Appended, String> {
-    let body = framed(state, project, body);
-    ledger::note(
-        state,
-        &secrets(state, typed),
-        project,
-        kind,
-        ledger::ENGINEER,
-        body,
-    )
-    .map_err(|e| format!("Nothing was started: the audit ledger could not record it ({e})."))
+    started_for(state, project, kind, body, typed, None)
+}
+
+/// [`started`] for a run that may be the run of an assistant's proposal.
+pub fn started_for(
+    state: &AppState,
+    project: Option<&str>,
+    kind: &str,
+    body: Value,
+    typed: &[String],
+    asked: Option<&Asked>,
+) -> Result<ledger::Appended, String> {
+    let mut body = framed(state, project, body);
+    let actor = actor_of(asked, &mut body);
+    ledger::note(state, &secrets(state, typed), project, kind, actor, body)
+        .map_err(|e| format!("Nothing was started: the audit ledger could not record it ({e})."))
 }
 
 /// Records how an action ended. A failure is written to the application's
 /// log: the devices have already been contacted.
 pub fn ended(state: &AppState, project: Option<&str>, kind: &str, body: Value, typed: &[String]) {
-    let body = framed(state, project, body);
-    ledger::note_logged(
-        state,
-        &secrets(state, typed),
-        project,
-        kind,
-        ledger::ENGINEER,
-        body,
-    );
+    ended_for(state, project, kind, body, typed, None);
+}
+
+/// [`ended`] for a run that may be the run of an assistant's proposal.
+pub fn ended_for(
+    state: &AppState,
+    project: Option<&str>,
+    kind: &str,
+    body: Value,
+    typed: &[String],
+    asked: Option<&Asked>,
+) {
+    let mut body = framed(state, project, body);
+    let actor = actor_of(asked, &mut body);
+    ledger::note_logged(state, &secrets(state, typed), project, kind, actor, body);
 }
 
 /// Records one question put to one device by the person at this computer,
@@ -297,6 +341,60 @@ mod tests {
             .unwrap()
             .broken
             .is_none());
+    }
+
+    // A run that started from an assistant's proposal with nobody asked is
+    // the assistant's in its records; one the engineer approved is theirs
+    // and says who asked. Either way the records name the proposal.
+    #[test]
+    fn a_run_from_an_assistants_proposal_says_who_asked_and_whether_anyone_was() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let chat = "Corelens chat (ollama, m)";
+        let asked = |unasked| Asked {
+            actor: chat.into(),
+            proposal: "disc-1".into(),
+            unasked,
+        };
+        started_for(
+            &state,
+            Some("p1"),
+            COLLECTION_STARTED,
+            json!({ "run": "col-1" }),
+            &[],
+            Some(&asked(true)),
+        )
+        .unwrap();
+        ended_for(
+            &state,
+            Some("p1"),
+            COLLECTION_ENDED,
+            json!({ "run": "col-1" }),
+            &[],
+            Some(&asked(true)),
+        );
+        started_for(
+            &state,
+            Some("p1"),
+            CRAWL_STARTED,
+            json!({ "run": "crawl-2" }),
+            &[],
+            Some(&asked(false)),
+        )
+        .unwrap();
+        let rows = chain(&state, "p1");
+        let of = |kind: &str| rows.iter().find(|r| r.1 == kind).unwrap();
+        for kind in [COLLECTION_STARTED, COLLECTION_ENDED] {
+            let (_, _, actor, body) = of(kind);
+            assert_eq!(actor, chat, "{kind}");
+            assert_eq!(body["proposal"], "disc-1");
+            assert_eq!(body["unasked"], true);
+            assert!(body.get("askedBy").is_none());
+        }
+        let (_, _, actor, body) = of(CRAWL_STARTED);
+        assert_eq!(actor, ledger::ENGINEER);
+        assert_eq!(body["proposal"], "disc-1");
+        assert_eq!(body["unasked"], false);
+        assert_eq!(body["askedBy"], chat);
     }
 
     /// Every secret shape: a saved login's password and escalate secret, an

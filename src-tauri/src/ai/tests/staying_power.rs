@@ -23,6 +23,17 @@ const PLAIN: How = How {
 
 impl Desk {
     async fn run(&self, p: &dyn Provider, text: &str, how: How) -> Result<(), String> {
+        self.run_seeing(p, text, how, &|_| {}).await
+    }
+
+    /// [`Desk::run`], with each event shown to `see` as it comes.
+    async fn run_seeing(
+        &self,
+        p: &dyn Provider,
+        text: &str,
+        how: How,
+        see: &(dyn Fn(&ChatEvent) + Send + Sync),
+    ) -> Result<(), String> {
         let activity = |_: &Activity| {};
         let hub = &self.hub;
         let emit_change = move |c: &crate::mcp::changes::Change| {
@@ -51,7 +62,10 @@ impl Desk {
             app: None,
         };
         let events = Arc::clone(&self.events);
-        let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
+        let emit = move |e: ChatEvent| {
+            see(&e);
+            events.lock().unwrap().push(e)
+        };
         chat::run_turn(
             &host,
             "p1",
@@ -172,6 +186,69 @@ async fn a_busy_provider_is_asked_again_until_it_answers() {
         matches!(desk.rows().last(), Some(Message::Assistant { text, .. }) if text == "SW1 is fine.")
     );
     assert!(desk.notes().is_empty(), "nothing ended this turn early");
+}
+
+// Local only turned on while the turn waits for a busy provider: the
+// request is not sent again when the wait is over. It used to go up to
+// six more times, over minutes, on the word of a check made before the
+// first sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn local_only_turned_on_while_a_busy_provider_is_waited_for_ends_the_sending() {
+    let desk = desk().await;
+    let mut replies = vec![overloaded(); 3];
+    replies.push(anthropic_says("SW1 is fine."));
+    let fake = fake_provider("text/event-stream", replies).await;
+    let state = &desk.state;
+    let turned = std::sync::atomic::AtomicBool::new(false);
+    let see = |e: &ChatEvent| {
+        if matches!(e, ChatEvent::Waiting { .. })
+            && !turned.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            crate::db::set_setting(&state.db.lock().unwrap(), "aiLocalOnly", Some("1")).unwrap();
+        }
+    };
+    let why = desk
+        .run_seeing(&anthropic_on(&fake), "How is SW1?", PLAIN, &see)
+        .await
+        .unwrap_err();
+    assert!(why.contains("Local only is on"), "{why}");
+    assert_eq!(sent(&fake).len(), 1, "nothing was sent after the switch");
+}
+
+// The same for any sender: asked after each wait, and its no is final.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_may_no_longer_be_sent_is_not_sent_again_after_its_wait() {
+    let mut replies = vec![overloaded(); 3];
+    replies.push(anthropic_says("SW1 is fine."));
+    let fake = fake_provider("text/event-stream", replies).await;
+    let turn = Turn {
+        system: String::new(),
+        messages: vec![Message::User {
+            text: "How is SW1?".into(),
+        }],
+        tools: Vec::new(),
+        max_tokens: 64,
+    };
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    // Allowed after the first wait, not after the second.
+    let may_send = || match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Ok(()),
+        _ => Err("no longer allowed".to_string()),
+    };
+    let out = send(
+        &anthropic_on(&fake),
+        &turn,
+        &redact::Secrets::default(),
+        &|_| {},
+        &|_| {},
+        &may_send,
+    )
+    .await;
+    assert!(
+        matches!(&out, Err(ProviderError::Other(why)) if why == "no longer allowed"),
+        "{out:?}"
+    );
+    assert_eq!(sent(&fake).len(), 2, "one sending, one more while allowed");
 }
 
 // Every status that says "later" is one: Anthropic's 502, 503 and 504
@@ -743,6 +820,218 @@ async fn old_tool_results_make_way_before_the_conversation_outgrows_the_model() 
     assert_eq!(desk.notes().len(), before, "no room had to be made again");
     let second = &fake.bodies.lock().unwrap()[1].clone();
     assert!(second.len() < 600_000);
+}
+
+/// A round as it is kept: one port of SW1 read with a show command, in a
+/// result `chars` long.
+fn port_round(desk: &Desk, n: usize, chars: usize) {
+    keep(
+        desk,
+        &Message::Assistant {
+            text: String::new(),
+            calls: vec![ToolCall {
+                id: format!("toolu_p{n}"),
+                name: "run_show_command".into(),
+                arguments: json!({ "target": "SW1", "command": "show interfaces status" }),
+            }],
+            native: None,
+            provider: "anthropic".into(),
+        },
+    );
+    keep(
+        desk,
+        &Message::Tools {
+            results: vec![ToolResult {
+                id: format!("toolu_p{n}"),
+                name: "run_show_command".into(),
+                content: format!(
+                    "SW1 (192.0.2.10) \u{b7} cisco_ios \u{b7} `show interfaces status`\nGi1/0/{n}  srv{n}  connected  {}  a-full  a-1000\n{}",
+                    100 + n,
+                    "line of output\n".repeat(chars / 15)
+                ),
+                is_error: false,
+            }],
+        },
+    );
+}
+
+fn marks(desk: &Desk) -> Vec<Vec<String>> {
+    desk.events()
+        .into_iter()
+        .filter_map(|e| match e {
+            ChatEvent::Grounding {
+                uncited_sentences, ..
+            } => Some(uncited_sentences),
+            _ => None,
+        })
+        .collect()
+}
+
+// A result taken out of what is sent is still something the conversation
+// read: a later answer that repeats it is not marked as resting on
+// nothing. What was kept of the result used to be the one line that
+// replaced it, so every value of a follow-up ("put that in a table") was
+// marked. The result is kept under the line, and the line alone is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_may_stand_on_a_result_taken_out_to_make_room() {
+    let desk = desk().await;
+    keep(
+        &desk,
+        &Message::User {
+            text: "Check every interface.".into(),
+        },
+    );
+    for n in 0..10 {
+        port_round(&desk, n, 80_000);
+    }
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says("All of them are connected."),
+            anthropic_says(
+                "Gi1/0/0 on SW1 is connected in VLAN 100.\nGi1/0/1 on SW1 is in VLAN 999.",
+            ),
+        ],
+    )
+    .await;
+    let p = small_model(&fake, 400_000);
+    desk.run(&p, "Which are down?", PLAIN).await.unwrap();
+    let first = fake.bodies.lock().unwrap()[0].clone();
+    assert!(first.contains("Removed by Corelens to make room"));
+    assert!(!first.contains("srv0"), "the oldest result is not sent");
+    let kept = desk.rows();
+    let oldest = kept
+        .iter()
+        .find_map(|m| match m {
+            Message::Tools { results } => Some(results[0].content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(oldest.starts_with(crate::ai::window::REMOVED), "{}", &oldest[..200]);
+    assert!(
+        oldest.contains(crate::ai::window::KEPT) && oldest.contains("Gi1/0/0  srv0"),
+        "what it held is kept under the line"
+    );
+    desk.run(&p, "Put that in a line each.", PLAIN).await.unwrap();
+    let second = fake.bodies.lock().unwrap()[1].clone();
+    assert!(
+        !second.contains("srv0") && !second.contains("Kept on this computer"),
+        "the line alone is sent"
+    );
+    assert!(second.len() < 600_000);
+    // The follow-up's true sentence stands on the result taken out; the
+    // one with a value nothing returned is still marked.
+    assert_eq!(
+        marks(&desk).last(),
+        Some(&vec!["Gi1/0/1 on SW1 is in VLAN 999.".to_string()]),
+    );
+}
+
+// In a small window room is made at every round of a turn, since the
+// instructions and the tool list alone nearly fill it: that is said once,
+// and was shown and kept again at each round.
+#[tokio::test(flavor = "multi_thread")]
+async fn room_made_at_every_round_of_a_turn_is_said_once() {
+    let desk = desk().await;
+    keep(
+        &desk,
+        &Message::User {
+            text: "Check every interface.".into(),
+        },
+    );
+    for n in 0..6 {
+        port_round(&desk, n, 2_000);
+    }
+    let call = |id: &str| anthropic_calls(id, "get_device", json!({ "target": "SW1" }), 38_000, 20);
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![call("toolu_a"), call("toolu_b"), anthropic_says("SW1 is a switch.")],
+    )
+    .await;
+    // 40,000 tokens: the instructions and the tools are most of it.
+    let p = small_model(&fake, 40_000);
+    desk.run(&p, "What is SW1?", PLAIN).await.unwrap();
+    assert_eq!(sent(&fake).len(), 3);
+    // Room was made at each of the three requests: the round that had just
+    // left the newest two went each time.
+    let gone = |body: &Value| body.to_string().matches("Removed by Corelens to make room").count();
+    let bodies = sent(&fake);
+    assert!(
+        gone(&bodies[0]) < gone(&bodies[1]) && gone(&bodies[1]) < gone(&bodies[2]),
+        "{} {} {}",
+        gone(&bodies[0]),
+        gone(&bodies[1]),
+        gone(&bodies[2])
+    );
+    let said = |all: &[String]| all.iter().filter(|t| t.as_str() == chat::MADE_ROOM).count();
+    assert_eq!(said(&desk.notices()), 1, "shown once");
+    let kept: Vec<String> = desk.notes().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(said(&kept), 1, "kept once");
+}
+
+// A turn ended because another project was opened leaves the reason in
+// its conversation, as every other early end does: the panel shows why it
+// stops where it does and offers to carry on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_ended_by_opening_another_project_leaves_the_reason() {
+    let desk = desk().await;
+    keep(
+        &desk,
+        &Message::User {
+            text: "Check every interface.".into(),
+        },
+    );
+    let ai = crate::ai::AiState::default();
+    let turn = tauri::async_runtime::spawn(std::future::pending::<()>());
+    ai.running.lock().unwrap().insert("p1".into(), turn);
+    ai.follow("p1", &ChatEvent::Text { text: "So far".into() });
+    // What opening another project does to each turn being answered.
+    assert_eq!(ai.end_now(None, "p1"), Some(true));
+    assert!(desk.notes().is_empty(), "nothing said why, until now");
+    crate::ai::note_left(&desk.state, Some(&ai), &["p1".to_string()]);
+    assert_eq!(
+        desk.notes(),
+        [("error".to_string(), crate::ai::LEFT.to_string())]
+    );
+    assert!(ai.live("p1").text.is_empty(), "nothing is shown as still being written");
+}
+
+// A question asked from the terminal went with the terminal's lines, which
+// are not kept. Carried on, it was sent again without them, as an ordinary
+// question: the model answered about lines it never saw.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_from_the_terminal_is_not_carried_on_without_its_lines() {
+    let resume = How {
+        resume: true,
+        ..PLAIN
+    };
+    let desk = desk().await;
+    keep(
+        &desk,
+        &Message::User {
+            text: "Explain these lines\n[Terminal: SW1, lines 10\u{2013}42, sent with this question and not kept]".into(),
+        },
+    );
+    let fake = fake_provider("text/event-stream", vec![anthropic_says("They are fine.")]).await;
+    let why = desk
+        .run(&anthropic_on(&fake), "(carry on)", resume)
+        .await
+        .unwrap_err();
+    assert_eq!(why, crate::ai::copilot::NOT_CARRIED_ON);
+    assert!(sent(&fake).is_empty(), "nothing was sent");
+    // An ordinary question that stopped the same way is carried on.
+    let other = super::desk().await;
+    keep(
+        &other,
+        &Message::User {
+            text: "How is SW1? I read that its lines are sent with this question and not kept.".into(),
+        },
+    );
+    other
+        .run(&anthropic_on(&fake), "(carry on)", resume)
+        .await
+        .unwrap();
+    assert_eq!(sent(&fake).len(), 1);
 }
 
 // The provider says the request is too long (the window is smaller than

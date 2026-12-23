@@ -1442,6 +1442,10 @@ export interface DiscoveryProposal {
   /** Asked by the application's own chat: started here at once, with no
    *  dialog. One an assistant over the bridge asked for waits for a decision. */
   auto?: boolean;
+  /** The targets the application's own chat chose that the engineer did not
+   *  write in the chat and the project does not hold: why such a run waits
+   *  for a decision. Empty for an assistant over the bridge. */
+  unvouched?: string[];
 }
 
 /** A change to the diagram an assistant's tool asked for: the window makes

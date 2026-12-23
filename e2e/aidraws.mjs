@@ -411,6 +411,23 @@ await page.locator('[data-action="discovery-decline"]').click();
 await settle();
 check("declined, it is gone and nothing ran", (await page.locator('[data-region="discovery-approval"]').count()) === 0 && (await sent("start_collection")).length === asked && (await sent("discovery_decide")).at(-1).args.approve === false);
 
+// A run the chat asked for to a target nobody named waits like any other,
+// and the dialog says which target the AI chose by itself.
+await st(() => {
+  window.__proposals.push({ id: "disc-own", projectId: "p1", engine: "collect", targets: ["192.0.2.11", "203.0.113.50"], credentialId: "cred-1", credentialLabel: "reader", maxHops: 0, maxDevices: 2, within: [], why: "read the uplink", askedBy: "Ask AI (anthropic, claude-opus-5-5)", createdMs: Date.now(), auto: false, unvouched: ["203.0.113.50"] });
+  window.__waiting["disc-own"] = () => { window.__proposals = []; window.__emit("corelens://discovery-proposals", []); };
+  window.__emit("corelens://discovery-proposals", window.__proposals);
+});
+await settle();
+const own = page.locator('[data-region="discovery-approval"][data-proposal="disc-own"]');
+check("the chat's run to an address nobody named opens the dialog and starts nothing",
+  (await own.count()) === 1 && (await sent("start_collection")).length === asked);
+check("the dialog names the target the AI chose and says a saved login would be offered there",
+  (await own.locator('[data-field="discovery-unvouched"] li').allInnerTexts()).join(",") === "203.0.113.50" && /saved login is offered to whatever answers/.test(await own.innerText()), await own.innerText().catch(() => ""));
+await page.locator('[data-action="discovery-decline"]').click();
+await settle();
+check("declined, nothing ran", (await page.locator('[data-region="discovery-approval"]').count()) === 0 && (await sent("start_collection")).length === asked);
+
 // ------------------------------------------------- a run drawn around a device
 const stepsBefore = await steps();
 const around = await ask(AROUND);

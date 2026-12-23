@@ -17,6 +17,7 @@ pub mod filter;
 pub mod forward;
 pub mod investigation_cost;
 pub mod investigations;
+pub mod known;
 pub mod ledger;
 pub mod ledger_bundle;
 pub mod ledger_file;
@@ -257,7 +258,7 @@ pub(crate) fn login_for(
     if open_project(state).as_deref() != Some(project_id) {
         return Err("That belongs to a project other than the one that is open.".into());
     }
-    let (all, names) = {
+    let (all, names, document) = {
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
             .map_err(db_err)?
@@ -265,7 +266,7 @@ pub(crate) fn login_for(
         let names = discovered_names(&conn, project_id);
         let mut all = project::devices(&package.document);
         project::with_discovered_names(&mut all, &names);
-        (all, names)
+        (all, names, package.document)
     };
     let mut device = project::resolve(&all, target)?.clone();
     // Where it is managed, or, asked for by another device's management
@@ -276,6 +277,21 @@ pub(crate) fn login_for(
             device.label()
         )
     })?;
+    // A device the assistant drew carries an address the assistant wrote.
+    // The project's logins go to it only once something other than the
+    // assistant vouches for that address.
+    if device.field("discoveredVia") == "Assistant" && device.field("sshCredentialId").is_empty() {
+        let standing = {
+            let conn = state.db.lock().map_err(db_err)?;
+            known::Known::of(&conn, project_id, &document).standing(&address)
+        };
+        if standing == known::Standing::Unknown {
+            return Err(format!(
+                "{} was added to the drawing by the assistant, and nothing else in the project vouches for its address {address}: no run or sweep has reached it, it is in no subnet of the address register or of a device the project keeps, and the engineer did not write it in the chat. Corelens offers a saved login only to an address the project knows. The engineer can give the device a login of its own in its inspector, or name the address in the chat; propose_discovery for it asks them first.",
+                device.label()
+            ));
+        }
+    }
     // What discovery found at the address dialled, and nothing found at
     // the entry's other addresses: `called` names the device by it.
     device.aliases = names
@@ -554,9 +570,20 @@ fn investigated<'h>(
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
         let all = devices_named(&conn, project_id, &package.document);
+        // A command goes to the address its target leads to, which for an
+        // entry that lists two devices may be the second: that one is
+        // admitted only where the investigation names it. A diagnosis
+        // reads the entry where it is managed.
+        let found = if diagnosis {
+            Vec::new()
+        } else {
+            discovered_names(&conn, project_id)
+        };
         names
             .iter()
-            .map(|n| project::resolve(&all, n).map(investigations::Wanted::of))
+            .map(|n| {
+                project::resolve(&all, n).map(|d| investigations::Wanted::reached(d, n, &found))
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
     investigations::admit_devices(host, project_id, arguments, &wanted)
@@ -2484,6 +2511,68 @@ mod tests {
         let mut ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["cred-1", "cred-3"]);
+    }
+
+    /// A device the assistant drew carries an address the assistant wrote,
+    /// which it may have read from a neighbour's description or a banner.
+    /// The project's logins are not offered there until something other
+    /// than the assistant vouches for the address: the engineer's word in
+    /// the chat, a login of the device's own, or the project itself.
+    #[test]
+    fn a_device_the_assistant_drew_is_offered_no_login_at_an_address_nobody_named() {
+        let state = super::roundtrip::app_state();
+        let draw = |address: &str, own: &str| {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            let nodes = package.document["pages"][0]["nodes"].as_array_mut().unwrap();
+            nodes.retain(|n| n["id"] != "drawn");
+            nodes.push(json!({ "id": "drawn", "type": "device", "data": {
+                "label": "EDGE-X", "discoveredVia": "Assistant", "sshCredentialId": own,
+                "addresses": [{ "id": "x1", "label": "", "address": address, "isPrimary": true }]
+            } }));
+            db::upsert_project(&conn, &package).unwrap();
+        };
+        draw("203.0.113.50", "");
+        let Err(why) = login_for(&state, "p1", "EDGE-X") else {
+            panic!("the project's logins were offered to an address only the assistant named")
+        };
+        assert!(
+            why.contains("added to the drawing by the assistant") && why.contains("203.0.113.50"),
+            "{why}"
+        );
+        // By its address too: the address resolves to the same drawing.
+        assert!(login_for(&state, "p1", "203.0.113.50").is_err());
+        // A device the engineer drew is unchanged by this.
+        assert!(login_for(&state, "p1", "SW1").is_ok());
+        // A login of its own is the engineer's choice for it.
+        draw("203.0.113.50", "cred-1");
+        let (_, address, chain) = login_for(&state, "p1", "EDGE-X").unwrap();
+        assert_eq!(address, "203.0.113.50");
+        assert_eq!(chain[0].0, "cred-1");
+        // So is the address written in the chat.
+        draw("203.0.113.50", "");
+        crate::ai::transcript::add(
+            &state.db.lock().unwrap(),
+            "p1",
+            1,
+            "ollama",
+            "m",
+            Default::default(),
+            &crate::ai::provider::Message::User {
+                text: "Add the edge router at 203.0.113.50 and read its version.".into(),
+            },
+        )
+        .unwrap();
+        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
+        // And an address a run of this project reached.
+        draw("10.90.0.7", "");
+        assert!(login_for(&state, "p1", "EDGE-X").is_err());
+        {
+            let conn = state.db.lock().unwrap();
+            crate::collection_db::open_run(&conn, "col-k", "p1", "10.90.0.7", false, None, "live")
+                .unwrap();
+        }
+        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
     }
 
     /// A project drawn while the two switches of a redundant pair were

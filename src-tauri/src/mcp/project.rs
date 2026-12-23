@@ -601,9 +601,18 @@ pub fn label_at(device: &Device, address: &str, found: &[(String, String)]) -> S
         .iter()
         .find(|(at, name)| at.trim().eq_ignore_ascii_case(address) && !name.trim().is_empty())
     {
-        Some((_, name)) => format!("{} (listed under {label} in the project)", name.trim()),
+        Some((_, name)) => format!("{}{LISTED_UNDER}{label}{IN_THE_PROJECT}", name.trim()),
         None => label,
     }
+}
+
+const LISTED_UNDER: &str = " (listed under ";
+const IN_THE_PROJECT: &str = " in the project)";
+
+/// Whether `name` is how [`label_at`] names a device an entry lists beside
+/// the one it is managed as.
+pub fn is_listed_under(name: &str) -> bool {
+    name.contains(LISTED_UNDER) && name.ends_with(IN_THE_PROJECT)
 }
 
 /// `label_at` for a device prepared for a session to `address`, whose
@@ -615,6 +624,28 @@ pub fn called(device: &Device, address: &str) -> String {
         .map(|name| (address.to_string(), name.clone()))
         .collect();
     label_at(device, address, &found)
+}
+
+/// The name of the device a session to `address` reaches, for a device
+/// prepared for that session: the host name discovery found there where
+/// that is another address of the entry than the one it is managed on,
+/// else the entry's label. One name, as an approval shows it, as the
+/// engineer types it and as the records keep it.
+pub fn name_at(device: &Device, address: &str) -> String {
+    let label = device.label().to_string();
+    if device
+        .target()
+        .is_some_and(|primary| primary.eq_ignore_ascii_case(address))
+    {
+        return label;
+    }
+    device
+        .aliases
+        .iter()
+        .map(|name| name.trim())
+        .find(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or(label)
 }
 
 /// The device a person meant, or why there is not exactly one.

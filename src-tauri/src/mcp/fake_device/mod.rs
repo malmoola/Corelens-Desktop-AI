@@ -123,6 +123,10 @@ struct Shared {
     /// Replies held back until the test lets them go, by command (lower
     /// case).
     holds: HashMap<String, Hold>,
+    /// What a command (lower case) prints before it goes quiet: no more
+    /// output and no prompt after it, as a traceroute waiting on a hop
+    /// that never answers.
+    stalls: HashMap<String, String>,
     /// The Junos configuration committed before the first entry of the
     /// commit log: `rollback <n>` for the entry after the newest listed.
     first: Vec<String>,
@@ -1052,6 +1056,16 @@ impl server::Handler for Handler {
                 tokio::time::sleep(delay).await;
             }
             self.held_back(&command).await;
+            let stalled = {
+                let s = self.shared.lock().unwrap();
+                s.stalls.get(&command.to_ascii_lowercase()).cloned()
+            };
+            if let Some(printed) = stalled {
+                if !printed.is_empty() {
+                    session.data(channel, printed.replace('\n', "\r\n").into_bytes())?;
+                }
+                continue;
+            }
             let tail = if prompt {
                 self.prompt(kind)
             } else {
@@ -1220,6 +1234,7 @@ impl FakeDevice {
             deadline: None,
             delays: HashMap::new(),
             holds: HashMap::new(),
+            stalls: HashMap::new(),
             commits: Vec::new(),
             every_commit_logged: false,
             refuse: Vec::new(),
@@ -1448,6 +1463,17 @@ impl FakeDevice {
             command.trim().to_ascii_lowercase(),
             Duration::from_millis(ms),
         );
+    }
+
+    /// `command` (as typed, any case) prints `printed` and then nothing
+    /// more, not even a prompt: a traceroute waiting on a hop that never
+    /// answers.
+    pub fn stall(&self, command: &str, printed: &str) {
+        self.shared
+            .lock()
+            .unwrap()
+            .stalls
+            .insert(command.trim().to_ascii_lowercase(), printed.to_string());
     }
 
     /// Every reply to `command` (as typed, any case) is made as it arrives

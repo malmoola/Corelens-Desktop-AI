@@ -100,6 +100,8 @@ const dataOf = (n: TopoNode) => n.data as DeviceNodeData;
 const labelOf = (n: TopoNode) => String(dataOf(n).label ?? '').trim();
 const quoted = (names: string[]) => names.map((n) => `"${n}"`).join(', ');
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+/** Names in an answer: the first twenty, and how many more. */
+const listed = (names: string[]) => (names.length > 20 ? `${quoted(names.slice(0, 20))} and ${names.length - 20} more` : quoted(names));
 
 /** A thing on the page that is a device, not a shape drawn about the diagram. */
 function isThing(n: TopoNode): boolean {
@@ -405,12 +407,28 @@ export function planEdit(doc: ProjectDocument, args: EditArgs, known: Readonly<R
   }
   if (notHere.length) problems.push(`Not on page "${pageName}": ${quoted(notHere)}. get_diagram with diagram_page lists what is.`);
   let removed = 0;
+  /** Devices that went from the project, not only from this page. */
+  const leftProject: string[] = [];
+  /** Locked devices asked to go, which stay. */
+  const lockedKept: string[] = [];
+  let checksGone = 0;
   if (going.size && problems.length === 0 && unknown.length === 0 && ambiguous.length === 0) {
+    // A locked device stays where it is, as it does when the engineer
+    // deletes a selection that holds one.
+    for (const id of [...going]) {
+      const node = nodes.find((n) => n.id === id)!;
+      if (dataOf(node).locked) {
+        going.delete(id);
+        lockedKept.push(labelOf(node) || id);
+      }
+    }
     // A device this page is the only drawing of goes from the project when
-    // it goes from the page. What holds a login, a check or what discovery
-    // read is not deleted that way unless that was asked for.
+    // it goes from the page. What holds a login, a check, the engineer's
+    // own notes or what discovery read is not deleted that way unless that
+    // was asked for.
     const probed = new Set(probes.map((p) => p.objectId));
     const last: string[] = [];
+    const leaving: string[] = [];
     const moveChecks = new Map<string, string>();
     for (const id of going) {
       const node = nodes.find((n) => n.id === id)!;
@@ -422,23 +440,34 @@ export function planEdit(doc: ProjectDocument, args: EditArgs, known: Readonly<R
         continue;
       }
       const d = dataOf(node);
-      if (!args.evenIfLast && (d.sshCredentialId || d.inventory || probed.has(id))) last.push(labelOf(node) || id);
+      const name = labelOf(node) || id;
+      leaving.push(name);
+      const linkChecked = edges.some((e) => (e.source === id || e.target === id) && probed.has(e.id));
+      const holds =
+        d.sshCredentialId || d.snmpCredentialId || d.inventory || probed.has(id) || linkChecked ||
+        d.notes?.trim() || d.comments?.length || d.attachments?.length;
+      if (!args.evenIfLast && holds) last.push(name);
     }
     if (last.length) {
+      const also = leaving.filter((n) => !last.includes(n));
       problems.push(
-        `${quoted(last)} ${last.length === 1 ? 'is' : 'are'} drawn only on page "${pageName}" and ${last.length === 1 ? 'holds' : 'hold'} a saved login, a check or what discovery read, so taking ${last.length === 1 ? 'it' : 'them'} off would delete ${last.length === 1 ? 'it' : 'them'} from the project. Make a page that shows only what is wanted (new_page with place), or pass even_if_last when the engineer asked to delete ${last.length === 1 ? 'it' : 'them'}.`,
+        `${quoted(last)} ${last.length === 1 ? 'is' : 'are'} drawn only on page "${pageName}" and ${last.length === 1 ? 'holds' : 'hold'} a saved login, a check or what discovery read, or the engineer's notes, comments or attachments, so taking ${last.length === 1 ? 'it' : 'them'} off would delete ${last.length === 1 ? 'it' : 'them'} from the project. Make a page that shows only what is wanted (new_page with place), or pass even_if_last when the engineer asked to delete ${last.length === 1 ? 'it' : 'them'}.` +
+          (also.length ? ` This call would also delete ${listed(also)} from the project, drawn only on this page too.` : ''),
       );
-    } else {
+    } else if (going.size) {
       const goneEdges = new Set(edges.filter((e) => going.has(e.source) || going.has(e.target)).map((e) => e.id));
       nodes = nodes.filter((n) => !going.has(n.id));
       edges = edges.filter((e) => !goneEdges.has(e.id));
       const touched = probes.some((p) => going.has(p.objectId) || goneEdges.has(p.objectId));
       if (touched) {
+        const before = probes.length;
         probes = probes
           .filter((p) => !goneEdges.has(p.objectId) && !(going.has(p.objectId) && !moveChecks.has(p.objectId)))
           .map((p) => (moveChecks.has(p.objectId) ? { ...p, objectId: moveChecks.get(p.objectId)! } : p));
+        checksGone = before - probes.length;
       }
       removed = going.size;
+      leftProject.push(...leaving);
     }
   }
 
@@ -564,6 +593,9 @@ export function planEdit(doc: ProjectDocument, args: EditArgs, known: Readonly<R
   if (alreadyDrawn) notes.push(` ${plural(alreadyDrawn, 'link was', 'links were')} already drawn.`);
   if (portsAdded) notes.push(` ${plural(portsAdded, 'link', 'links')} drawn without ports got them.`);
   if (renamed) notes.push(` The page was "${page.name}".`);
+  if (leftProject.length) notes.push(` ${plural(leftProject.length, 'device', 'devices')} left the project, not only the page: ${listed(leftProject)}.`);
+  if (checksGone) notes.push(` ${plural(checksGone, 'check', 'checks')} on what went ${checksGone === 1 ? 'was' : 'were'} removed with it.`);
+  if (lockedKept.length) notes.push(` Locked, so left in place: ${listed(lockedKept)}. The engineer unlocks a device to remove it.`);
   const summary = changed
     ? `Page "${pageName}" (${asNew ? 'new, ' : ''}now in front): ${did}.${notes.join('')}${arranged} Undo in Corelens takes all of it back as one step. No checks were added.`
     : `Page "${pageName}" already is as asked; nothing was changed.${notes.join('')}`;
