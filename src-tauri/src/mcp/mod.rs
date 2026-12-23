@@ -570,9 +570,20 @@ fn investigated<'h>(
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
         let all = devices_named(&conn, project_id, &package.document);
+        // A command goes to the address its target leads to, which for an
+        // entry that lists two devices may be the second: that one is
+        // admitted only where the investigation names it. A diagnosis
+        // reads the entry where it is managed.
+        let found = if diagnosis {
+            Vec::new()
+        } else {
+            discovered_names(&conn, project_id)
+        };
         names
             .iter()
-            .map(|n| project::resolve(&all, n).map(investigations::Wanted::of))
+            .map(|n| {
+                project::resolve(&all, n).map(|d| investigations::Wanted::reached(d, n, &found))
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
     investigations::admit_devices(host, project_id, arguments, &wanted)

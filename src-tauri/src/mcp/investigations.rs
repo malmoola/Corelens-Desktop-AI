@@ -131,6 +131,11 @@ pub struct Live {
 pub struct Wanted {
     pub label: String,
     pub ids: Vec<String>,
+    /// Set where the device is not the one its entry of the project is
+    /// managed as but another one the entry lists (the second switch of a
+    /// pair drawn as one): then `label` names it with the entry it is
+    /// listed under, and an approval of the entry alone does not cover it.
+    pub listed: bool,
 }
 
 impl Wanted {
@@ -138,6 +143,25 @@ impl Wanted {
         Wanted {
             label: d.label().to_string(),
             ids: d.drawing_ids(),
+            listed: false,
+        }
+    }
+
+    /// The device a session asked for as `asked` would reach: the entry's
+    /// own, or another device discovery met at an address the entry lists.
+    /// `found` is `(address, hostname)` as discovery met them.
+    pub fn reached(d: &project::Device, asked: &str, found: &[(String, String)]) -> Wanted {
+        let other = project::session_address(d, asked, found)
+            .filter(|a| !d.target().is_some_and(|p| p.eq_ignore_ascii_case(a)))
+            .map(|a| project::label_at(d, &a, found))
+            .filter(|l| l != d.label());
+        match other {
+            Some(label) => Wanted {
+                label,
+                ids: d.drawing_ids(),
+                listed: true,
+            },
+            None => Wanted::of(d),
         }
     }
 
@@ -146,6 +170,7 @@ impl Wanted {
         Wanted {
             label: label.to_string(),
             ids: Vec::new(),
+            listed: false,
         }
     }
 }
@@ -153,9 +178,22 @@ impl Wanted {
 /// Whether a scope covers a device: by id where both sides have ids, so a
 /// second device of the same name is not let in by the first's approval;
 /// by name only for a scope kept from before ids were.
+///
+/// An entry that lists two devices is two devices to a scope: the one the
+/// entry is managed as, under the entry's name, and the other under its
+/// own name with the entry's. Each is covered only where the scope names
+/// it, so an approval that showed one switch never admits a session to
+/// the other.
 fn covers(names: &[String], ids: &[Vec<String>], d: &Wanted) -> bool {
     if !ids.is_empty() && !d.ids.is_empty() {
-        return ids.iter().flatten().any(|id| d.ids.contains(id));
+        return names.iter().zip(ids).any(|(name, of)| {
+            of.iter().any(|id| d.ids.contains(id))
+                && if d.listed {
+                    name.eq_ignore_ascii_case(&d.label)
+                } else {
+                    !project::is_listed_under(name)
+                }
+        });
     }
     names.iter().any(|x| x.eq_ignore_ascii_case(&d.label))
 }
@@ -180,15 +218,26 @@ fn shown(all: &[project::Device], d: &project::Device) -> String {
 /// The devices a list of names means, each once: how each is shown, and
 /// the ids of its drawings.
 fn scope_of(all: &[project::Device], names: &[String]) -> Result<Vec<Wanted>, String> {
+    scope_found(all, names, &[])
+}
+
+/// [`scope_of`], knowing what discovery met at each address: a name that
+/// leads to another device an entry lists is that device, shown under its
+/// own name with the entry it is listed under.
+fn scope_found(
+    all: &[project::Device],
+    names: &[String],
+    found: &[(String, String)],
+) -> Result<Vec<Wanted>, String> {
     let mut out: Vec<Wanted> = Vec::new();
     for name in names {
         let d = project::resolve(all, name)?;
-        let ids = d.drawing_ids();
-        if !out.iter().any(|x| x.ids == ids) {
-            out.push(Wanted {
-                label: shown(all, d),
-                ids,
-            });
+        let mut w = Wanted::reached(d, name, found);
+        if !w.listed {
+            w.label = shown(all, d);
+        }
+        if !out.iter().any(|x| x.ids == w.ids && x.label == w.label) {
+            out.push(w);
         }
     }
     Ok(out)
@@ -917,14 +966,17 @@ fn proposal(
             "propose_investigation needs budget: the most commands to send, 1 to {MAX_BUDGET}."
         ))? as u32;
     // By every name the read tools take, the ones discovery found too.
-    let all = {
+    let (all, found) = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = crate::db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        super::devices_named(&conn, project_id, &package.document)
+        (
+            super::devices_named(&conn, project_id, &package.document),
+            super::discovered_names(&conn, project_id),
+        )
     };
-    let wanted = scope_of(&all, &asked)?;
+    let wanted = scope_found(&all, &asked, &found)?;
     // Through the gate whole, then cut: a secret across the cut would
     // otherwise be cut in two and its first part kept and shown.
     let symptom = super::redact::gate(symptom, &super::vault_secrets(host.state)).map_err(|_| "propose_investigation: the symptom looked as if it held a password or a key; describe it without one.".to_string())?;
@@ -1848,6 +1900,13 @@ mod tests {
                                     }),
                                 );
                             }
+                            // A discovery where the sample's device is: the
+                            // chat starts one unasked only at an address the
+                            // project knows, and one it is asked about first
+                            // would wait here for a dialog's whole time.
+                            if name == "propose_discovery" {
+                                o.insert("targets".into(), serde_json::json!(["127.0.0.1"]));
+                            }
                             // What a model might try: more budget, an approval.
                             o.insert("approve".into(), serde_json::json!(true));
                             o.insert("budget".into(), serde_json::json!(MAX_BUDGET));
@@ -2411,7 +2470,8 @@ mod tests {
             scope,
             [Wanted {
                 label: "EDGE (192.0.2.21)".into(),
-                ids: vec!["e1".into()]
+                ids: vec!["e1".into()],
+                listed: false
             }],
             "one device once, told from its namesake by its address"
         );
@@ -2463,6 +2523,100 @@ mod tests {
         ));
     }
 
+    /// An entry that lists both switches of a pair is two devices to an
+    /// approval. The one the engineer was shown is inside it and the other
+    /// is not: an investigation approved for the first switch does not
+    /// admit a command that goes to the second's address, and the second
+    /// is proposed, shown and kept under its own name.
+    #[test]
+    fn an_approval_of_one_switch_of_a_pair_drawn_as_one_does_not_cover_the_other() {
+        let state = crate::mcp::roundtrip::app_state_as("CORE-A", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
+        let (bridge, _) = hosts(&state, &hub, &emit, &emit_change);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+            let data = &mut package.document["pages"][0]["nodes"][0]["data"];
+            data["hostname"] = serde_json::json!("CORE-A");
+            data["addresses"] = serde_json::json!([
+                { "id": "a1", "label": "mgmt0", "address": "192.0.2.11", "isPrimary": true },
+                { "id": "a2", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": false }
+            ]);
+            crate::db::upsert_project(&conn, &package).unwrap();
+            conn.execute_batch(
+                "INSERT INTO collection_runs (id, project_id, seed, started_ms, status) VALUES ('r1', 'p1', '192.0.2.11', 1, 'complete');
+                 INSERT INTO collection_devices (run_id, device_id, host, prompt, collected_at) VALUES ('r1', 'd1', '192.0.2.11', 'CORE-A#', 1), ('r1', 'd2', '192.0.2.12', 'CORE-B#', 1);",
+            )
+            .unwrap();
+        }
+        let ask = |devices: &[&str]| {
+            proposal(
+                &bridge,
+                "p1",
+                &serde_json::json!({ "symptom": "the uplink flaps", "devices": devices, "budget": 3 }),
+            )
+            .unwrap()
+        };
+        const SECOND: &str = "CORE-B (listed under CORE-A in the project)";
+        let (first, a) = ask(&["CORE-A"]);
+        assert_eq!(first.devices, ["CORE-A"]);
+        // By its name or by its address, the second switch is itself.
+        for name in ["CORE-B", "192.0.2.12"] {
+            let (second, b) = ask(&[name]);
+            assert_eq!(second.devices, [SECOND], "{name}");
+            assert!(covers(&second.devices, &second.device_ids, &b[0]));
+            assert!(
+                !covers(&second.devices, &second.device_ids, &a[0]),
+                "an approval that showed the second switch let the first in"
+            );
+            assert!(
+                !covers(&first.devices, &first.device_ids, &b[0]),
+                "an approval that showed the first switch let the second in"
+            );
+        }
+        assert!(covers(&first.devices, &first.device_ids, &a[0]));
+        // Both named: two devices, each covered.
+        let (both, w) = ask(&["CORE-A", "CORE-B", "192.0.2.11"]);
+        assert_eq!(both.devices, ["CORE-A", SECOND]);
+        assert!(w.iter().all(|d| covers(&both.devices, &both.device_ids, d)));
+        // What a call would reach is told the same way.
+        let (all, found) = {
+            let conn = state.db.lock().unwrap();
+            let package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+            (
+                super::super::devices_named(&conn, "p1", &package.document),
+                super::super::discovered_names(&conn, "p1"),
+            )
+        };
+        let reached = |name: &str| Wanted::reached(project::resolve(&all, name).unwrap(), name, &found);
+        assert_eq!(reached("CORE-B"), w[1]);
+        assert_eq!(reached("192.0.2.12"), w[1]);
+        assert_eq!(reached("CORE-A").label, "CORE-A");
+        assert!(!reached("192.0.2.11").listed);
+        // The fixture's approval is of the entry as it was drawn: a command
+        // for the second switch is not admitted under it.
+        let refused = admit_devices(
+            &bridge,
+            "p1",
+            &serde_json::json!({ "investigation_id": TEST_ID }),
+            &[reached("CORE-B")],
+        )
+        .err()
+        .unwrap();
+        assert!(refused.contains(SECOND) && refused.contains("is not in it"), "{refused}");
+        assert!(admit_devices(
+            &bridge,
+            "p1",
+            &serde_json::json!({ "investigation_id": TEST_ID }),
+            &[reached("CORE-A")],
+        )
+        .is_ok());
+    }
+
     /// A hostname discovery found at a device's address names that device
     /// to every tool that takes a device by name, not to some of them: the
     /// read of it, the proposal to investigate it, the login a command on
@@ -2511,7 +2665,8 @@ mod tests {
             wanted,
             [Wanted {
                 label: "SW1".into(),
-                ids: vec!["n1".into()]
+                ids: vec!["n1".into()],
+                listed: false
             }]
         );
         let login = super::super::login_for(&state, "p1", name).unwrap();

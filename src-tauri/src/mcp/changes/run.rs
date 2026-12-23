@@ -286,10 +286,14 @@ pub(super) async fn run_target_logged(
     change.targets[i].status = TargetStatus::Running;
     change.targets[i].message = "Logging in…".into();
     record(host, change);
-    let mut s = match open_session(
+    let (address, platform) = (
+        change.targets[i].address.clone(),
+        change.targets[i].platform,
+    );
+    let mut s = match open_approved(
         host,
         project_id,
-        &target,
+        (&target, &address, platform),
         For {
             change: &change.id,
             step: "push",
