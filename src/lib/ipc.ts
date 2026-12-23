@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, terminalLogin, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -4844,11 +4844,14 @@ export const ipc = {
 
   // ---------------------------------------------------- SSH sessions
 
-  /** Opens a shell on a device and returns the session's id. The password
-   *  never crosses this boundary: the credential is named by its vault id. */
+  /** Opens a shell on a device and returns the session's id. A saved
+   *  login is named by its vault id and its password never crosses this
+   *  boundary. A login typed in the Connect form crosses once, in `login`,
+   *  for this session: it is offered to the device alone and kept nowhere.
+   *  One or the other, never both. */
   sshOpen(
     address: string,
-    credentialId: string,
+    credentialId: string | undefined,
     size: { cols: number; rows: number },
     port?: number,
     keepaliveSeconds?: number,
@@ -4861,10 +4864,17 @@ export const ipc = {
     /** The project device the session is opened from, so that what it
      *  says can be quoted as that device's. */
     deviceId?: string,
+    /** A user name and password typed for this session, in place of a
+     *  saved login. */
+    login?: { username: string; password: string },
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
-      address, credentialId, port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
+      address,
+      // A typed login goes without the id, and a saved one without a
+      // `login` key at all.
+      ...(login ? { login: terminalLogin(login) } : { credentialId }),
+      port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       // Left out, not null, when the session is direct.
       ...(via ? { via } : {}),
       ...(deviceId ? { deviceId } : {}),
@@ -4872,8 +4882,9 @@ export const ipc = {
   },
   /** Opens a telnet session on a device and returns the session's id. With
    *  a saved login (its vault id, never the password) the session logs in
-   *  with it; with none, the device asks on the screen. Typed into, logged
-   *  and closed as an SSH session is. */
+   *  with it; with a login typed in the Connect form, in `login`, with
+   *  that, once, and it is kept nowhere; with neither, the device asks on
+   *  the screen. Typed into, logged and closed as an SSH session is. */
   telnetOpen(
     address: string,
     credentialId: string | undefined,
@@ -4883,11 +4894,14 @@ export const ipc = {
     deviceId?: string,
     /** Left out for telnet's own, 23. */
     port?: number,
+    /** A login typed for this session, in place of a saved one: a user
+     *  name and password, or a password alone for a line password. */
+    login?: { username: string; password: string },
   ) {
     if (!isDesktop) throw new BackendUnavailable('A telnet session');
     return invoke<string>('telnet_open', {
       address, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
-      ...(credentialId ? { credentialId } : {}),
+      ...(login ? { login: terminalLogin(login) } : credentialId ? { credentialId } : {}),
       ...(deviceId ? { deviceId } : {}),
       ...(port ? { port } : {}),
     });

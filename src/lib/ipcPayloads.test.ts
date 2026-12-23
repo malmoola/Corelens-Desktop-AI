@@ -1,7 +1,7 @@
 import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, terminalLogin, visioDrawing } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
 import { readText } from './sourceText.fixture';
 
@@ -29,6 +29,7 @@ const payloads: Record<string, unknown> = {
     eventType: 'transition', previousStatus: 'healthy', currentStatus: 'down', probeType: 'icmp', target: '192.0.2.10', rttMs: 1.5, message: 'No reply', ...extra,
   } as EventRow),
   credential_input: credentialInput({ username: 'reader', password: 'not-a-real-password', enablePassword: 'not-a-real-enable', ...extra }),
+  terminal_login: terminalLogin({ username: 'typed-user', password: 'not-a-real-password', ...extra }),
   crawl_input: crawlInput({
     seed: '192.0.2.1', subnets: ['192.0.2.0/24'], crawlClasses: ['switch'], followAnywhere: true, maxHops: 3, maxDevices: 200, secondFactor: false,
     addressPreference: 'management', interfaceName: 'Vlan1', port: 22, transport: 'ssh', vdom: 'root',

@@ -43,8 +43,8 @@ use tokio::sync::mpsc;
 
 use corelens_discover::backup::{backup_path_named, BackupKind};
 use corelens_discover::sessionlog::SessionLog;
-use corelens_discover::ssh::{Shell, SshError, SshOptions};
-use corelens_discover::telnet::TelnetShell;
+use corelens_discover::ssh::{Credentials, Secret, Shell, SshError, SshOptions};
+use corelens_discover::telnet::{ShellLogin, TelnetShell};
 
 use crate::commands::AppState;
 use crate::mcp::redact;
@@ -210,11 +210,126 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// A login typed into the terminal's Connect form, for one session.
+///
+/// It crosses once, for the device named beside it, and is kept nowhere:
+/// not in the vault, not in the memory of which login a host accepted, not
+/// in the credential use log and not in any log. Deliberately not `Debug`,
+/// `Clone` or `Serialize`, so it cannot be printed, copied or sent back;
+/// both fields are overwritten when it is dropped.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TerminalLogin {
+    username: String,
+    password: String,
+}
+
+impl TerminalLogin {
+    /// Overwrites what was typed.
+    fn wipe(&mut self) {
+        use zeroize::Zeroize as _;
+        self.username.zeroize();
+        self.password.zeroize();
+    }
+}
+
+impl Drop for TerminalLogin {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
+/// The longest user name and password a typed login may have: more than
+/// any device takes, and little enough that a field filled by mistake with
+/// a file is refused.
+const TYPED_USER_MAX: usize = 256;
+const TYPED_PASSWORD_MAX: usize = 1024;
+
+/// The login a session is opened with.
+enum Offered {
+    /// One kept in the vault, by its id.
+    Saved(String),
+    /// One typed for this session.
+    Typed(Credentials),
+    /// None: over telnet, the device asks on the screen.
+    Ask,
+}
+
+/// Reads what a session was asked to log in with: a saved login's id or a
+/// typed login, never both. SSH needs one of them, with a user name and a
+/// password; telnet takes either, a password alone (a line password), or
+/// nothing. A typed login is for the one device this machine connects to,
+/// so it is refused for a session through a neighbour, where the same
+/// password would be typed at two devices.
+fn offered(
+    credential_id: Option<String>,
+    login: Option<TerminalLogin>,
+    telnet: bool,
+    through_neighbour: bool,
+) -> CmdResult<Offered> {
+    let credential_id = credential_id
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty());
+    let Some(mut login) = login else {
+        return match credential_id {
+            Some(id) => Ok(Offered::Saved(id)),
+            None if telnet => Ok(Offered::Ask),
+            None => Err(
+                "Choose a saved login, or type a user name and a password, to connect over SSH."
+                    .into(),
+            ),
+        };
+    };
+    if credential_id.is_some() {
+        return Err("A session is opened with a saved login or a typed one, not both.".into());
+    }
+    if through_neighbour {
+        return Err("A typed login is given to one device only, so it is not used through a neighbour. Choose a saved login for that.".into());
+    }
+    let username = login.username.trim().to_string();
+    // A line end in a user name would be typed at a telnet login as a
+    // second line, and no account has one.
+    if username.chars().any(char::is_control) {
+        return Err(
+            "The user name has a character in it that cannot be typed at a login. Type it again."
+                .into(),
+        );
+    }
+    if username.chars().count() > TYPED_USER_MAX {
+        return Err("That user name is too long to be one.".into());
+    }
+    if login.password.len() > TYPED_PASSWORD_MAX {
+        return Err("That password is too long to be one.".into());
+    }
+    if login.password.contains(['\r', '\n', '\0']) {
+        return Err(
+            "The password has a line end in it, which a device would read as two lines. Type it again."
+                .into(),
+        );
+    }
+    match (username.is_empty(), login.password.is_empty()) {
+        // Nothing typed after all.
+        (true, true) if telnet => return Ok(Offered::Ask),
+        (true, _) if !telnet => return Err("Type the user name to log in with.".into()),
+        (false, true) => return Err("Type the password for that user name.".into()),
+        _ => {}
+    }
+    Ok(Offered::Typed(Credentials {
+        username,
+        // Moved, not copied: what is left behind is empty.
+        password: Secret::new(std::mem::take(&mut login.password)),
+        enable_password: None,
+    }))
+}
+
 /// Opens a shell on a device and returns the id of the session.
 ///
-/// The credential comes out of the vault by id, exactly as a crawl's does, and
-/// its use is recorded the same way. Nothing is typed into this
-/// command: a password never crosses the IPC boundary.
+/// With a saved login, the credential comes out of the vault by id,
+/// exactly as a crawl's does, its use is recorded the same way, and the
+/// project's other SSH logins follow it for a device that refuses it. With
+/// a login typed in the Connect form, that login alone is offered, once:
+/// nothing follows it, nothing of it is recorded or remembered, and it is
+/// dropped, and overwritten, as soon as the device has answered.
 // A Tauri command's arguments are named fields of one JSON object, so they are
 // flat by construction; grouping them into a struct here would only move the
 // same names one level down and change the isolation frame's table with them.
@@ -224,7 +339,8 @@ pub async fn ssh_open(
     app: AppHandle,
     state: State<'_, AppState>,
     address: String,
-    credential_id: String,
+    credential_id: Option<String>,
+    login: Option<TerminalLogin>,
     port: Option<u16>,
     cols: Option<u32>,
     rows: Option<u32>,
@@ -254,16 +370,31 @@ pub async fn ssh_open(
     // a device that refuses it: of those, the one it accepted last time,
     // in any job, before the rest. The logins are offered to the device
     // this machine connects to, which is the neighbour when there is one.
+    // A typed login is offered alone: another tried after it would be a
+    // password the person did not choose for this device.
     let offered_to = via.as_deref().unwrap_or(address.as_str());
-    let offer = crate::vault_commands::ssh_login_chain_for(
-        &state,
-        project.as_deref(),
-        &credential_id,
-        true,
-        offered_to,
-    )?;
-    let chain = &offer.logins;
-    let logins = offer.credentials();
+    let (offer, logins) =
+        match offered(credential_id, login, false, via.is_some())? {
+            Offered::Saved(id) => {
+                let offer = crate::vault_commands::ssh_login_chain_for(
+                    &state,
+                    project.as_deref(),
+                    &id,
+                    true,
+                    offered_to,
+                )?;
+                let logins = offer.credentials();
+                (Some(offer), logins)
+            }
+            Offered::Typed(typed) => {
+                corelens_discover::ssh::say_login_kind("Terminal", false, 0);
+                (None, vec![typed])
+            }
+            Offered::Ask => return Err(
+                "Choose a saved login, or type a user name and a password, to connect over SSH."
+                    .into(),
+            ),
+        };
     let store = crate::discovery::load_host_keys(&state)?;
 
     let options = SshOptions {
@@ -325,30 +456,39 @@ pub async fn ssh_open(
             .await
         }
     };
+    // The device has answered: the logins are not needed again, and a
+    // typed one is overwritten here.
+    drop(logins);
     // The sender is dropped with `opened` either way; make sure the forwarder
     // is finished before the session's own events start.
     progress_task.abort();
-    let sent = match &opened {
-        Ok((_, taken)) => taken + 1,
-        Err(SshError::AuthFailed { .. }) => chain.len(),
-        Err(_) => 1,
-    };
-    // What it accepted is the first the next job offers it; one it has
-    // stopped accepting is forgotten.
-    match &opened {
-        Ok((_, taken)) => offer.accepted(&state, *taken, None),
-        Err(SshError::AuthFailed { .. }) => offer.refused_all(&state),
-        Err(_) => {}
-    }
-    for (i, (id, _)) in chain.iter().take(sent).enumerate() {
-        let what = match (&via, i) {
-            (Some(via), 0) => format!("SSH session through {via}"),
-            (Some(via), _) => format!("SSH session through {via} (fallback login)"),
-            (None, 0) => "SSH session".to_string(),
-            (None, _) => "SSH session (fallback login)".to_string(),
+    // A typed login has no place in the vault, so there is nothing of it to
+    // remember for the next job and no saved login whose use to record.
+    if let Some(offer) = &offer {
+        let chain = &offer.logins;
+        let sent = match &opened {
+            Ok((_, taken)) => taken + 1,
+            Err(SshError::AuthFailed { .. }) => chain.len(),
+            Err(_) => 1,
         };
-        crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &address);
+        // What it accepted is the first the next job offers it; one it has
+        // stopped accepting is forgotten.
+        match &opened {
+            Ok((_, taken)) => offer.accepted(&state, *taken, None),
+            Err(SshError::AuthFailed { .. }) => offer.refused_all(&state),
+            Err(_) => {}
+        }
+        for (i, (id, _)) in chain.iter().take(sent).enumerate() {
+            let what = match (&via, i) {
+                (Some(via), 0) => format!("SSH session through {via}"),
+                (Some(via), _) => format!("SSH session through {via} (fallback login)"),
+                (None, 0) => "SSH session".to_string(),
+                (None, _) => "SSH session (fallback login)".to_string(),
+            };
+            crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &address);
+        }
     }
+    drop(offer);
     let (shell, _) = opened.map_err(describe)?;
     // A login can wait as long as a push takes to be approved, and closing
     // a project closes the sessions there are, not the one still on its
@@ -380,8 +520,11 @@ pub async fn ssh_open(
 /// opened when asked for by name. With a saved login, named by its vault id
 /// as for SSH, the session logs in with that login alone (another one
 /// tried would be one more password sent in the clear) and starts at the
-/// device's prompt; with none, the device's own questions are on the screen
-/// and the person answers them. The session is the terminal's like any
+/// device's prompt; with a login typed in the Connect form the same, and
+/// nothing of that login is recorded or kept; with none, the device's own
+/// questions are on the screen and the person answers them. A password
+/// typed with no user name answers a device that asks for a password
+/// alone. The session is the terminal's like any
 /// other: typed into with `ssh_send`, logged with `ssh_log_start`, kept
 /// alive with `ssh_keepalive` and closed with `ssh_close`.
 #[allow(clippy::too_many_arguments)]
@@ -391,6 +534,7 @@ pub async fn telnet_open(
     state: State<'_, AppState>,
     address: String,
     credential_id: Option<String>,
+    login: Option<TerminalLogin>,
     port: Option<u16>,
     cols: Option<u32>,
     rows: Option<u32>,
@@ -407,17 +551,19 @@ pub async fn telnet_open(
     if address.is_empty() {
         return Err("That device has no address to connect to.".into());
     }
-    let credential_id = credential_id
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty());
     // A device's login, and only that: over telnet a password crosses in
     // clear text, and an SFTP server's or an API's is not the device's.
-    let login = match &credential_id {
-        Some(id) if crate::vault_commands::credential_kind(&state, id)? != "ssh" => {
-            return Err("That saved login is not a device login, so it is not sent to a device over telnet.".into());
+    // `saved` is the vault id of a saved one, whose use is recorded.
+    let (saved, credentials, typed) = match offered(credential_id, login, true, false)? {
+        Offered::Saved(id) => {
+            if crate::vault_commands::credential_kind(&state, &id)? != "ssh" {
+                return Err("That saved login is not a device login, so it is not sent to a device over telnet.".into());
+            }
+            let credentials = crate::vault_commands::ssh_credentials(&state, &id)?;
+            (Some(id), Some(credentials), false)
         }
-        Some(id) => Some(crate::vault_commands::ssh_credentials(&state, id)?),
-        None => None,
+        Offered::Typed(credentials) => (None, Some(credentials), true),
+        Offered::Ask => (None, None, false),
     };
     let _ = app.emit(
         "corelens://ssh",
@@ -427,10 +573,15 @@ pub async fn telnet_open(
         },
     );
     let defaults = SshOptions::default();
+    let how = match &credentials {
+        Some(c) if typed => ShellLogin::Typed(c),
+        Some(c) => ShellLogin::Saved(c),
+        None => ShellLogin::Ask,
+    };
     let opened = TelnetShell::open(
         &address,
         port.unwrap_or(23),
-        login.as_ref(),
+        how,
         defaults.connect_timeout,
         // A login over telnet answers in seconds or not at all.
         Duration::from_secs(30),
@@ -438,7 +589,10 @@ pub async fn telnet_open(
         rows.unwrap_or(30),
     )
     .await;
-    if let Some(id) = &credential_id {
+    // The device has answered: the login is not needed again, and a typed
+    // one is overwritten here.
+    drop(credentials);
+    if let Some(id) = &saved {
         crate::vault_commands::note_use(&state, project.as_deref(), id, "Telnet session", &address);
     }
     let shell = opened.map_err(describe)?;
@@ -2693,6 +2847,284 @@ mod clipboard_tests {
         ] {
             let why = clipboard_text(|| Err(e)).unwrap_err();
             assert!(why.starts_with("The clipboard could not be read"), "{why}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod typed_login_tests {
+    use super::*;
+
+    const SRC: &str = include_str!("terminal.rs");
+
+    /// The text of `head`'s function, to its first line that closes at the
+    /// left margin.
+    fn body(head: &str) -> &'static str {
+        let at = SRC.find(head).unwrap_or_else(|| panic!("{head} not found"));
+        let rest = &SRC[at..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        &rest[..end]
+    }
+
+    fn typed(username: &str, password: &str) -> Option<TerminalLogin> {
+        Some(
+            serde_json::from_value(
+                serde_json::json!({ "username": username, "password": password }),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn saved() -> Option<String> {
+        Some("cred-1".to_string())
+    }
+
+    /// What was read as a typed login: its user name and its password.
+    fn read(offered: CmdResult<Offered>) -> (String, String) {
+        match offered {
+            Ok(Offered::Typed(c)) => (c.username.clone(), c.secrets().remove(0)),
+            Ok(Offered::Saved(id)) => panic!("read as the saved login {id}"),
+            Ok(Offered::Ask) => panic!("read as no login"),
+            Err(why) => panic!("refused: {why}"),
+        }
+    }
+
+    fn refused(offered: CmdResult<Offered>) -> String {
+        match offered {
+            Err(why) => why,
+            Ok(_) => panic!("that should have been refused"),
+        }
+    }
+
+    #[test]
+    fn a_saved_login_and_a_typed_one_together_are_refused() {
+        for telnet in [false, true] {
+            let why = refused(offered(
+                saved(),
+                typed("typed-user", "not-a-real-password"),
+                telnet,
+                false,
+            ));
+            assert!(why.contains("not both"), "{why}");
+        }
+    }
+
+    #[test]
+    fn with_neither_ssh_is_refused_and_telnet_lets_the_device_ask() {
+        let why = refused(offered(None, None, false, false));
+        assert!(why.contains("Choose a saved login, or type"), "{why}");
+        assert!(matches!(offered(None, None, true, false), Ok(Offered::Ask)));
+        // An id of nothing but spaces is no id.
+        assert!(matches!(
+            offered(Some("  ".into()), None, true, false),
+            Ok(Offered::Ask)
+        ));
+        assert!(matches!(
+            offered(saved(), None, false, false),
+            Ok(Offered::Saved(id)) if id == "cred-1"
+        ));
+    }
+
+    #[test]
+    fn a_typed_login_is_read_with_its_user_name_trimmed_and_its_password_as_typed() {
+        for telnet in [false, true] {
+            let (user, password) = read(offered(
+                None,
+                typed("  typed-user ", " not a real password "),
+                telnet,
+                false,
+            ));
+            assert_eq!(user, "typed-user");
+            assert_eq!(password, " not a real password ");
+        }
+    }
+
+    #[test]
+    fn ssh_needs_both_a_user_name_and_a_password() {
+        let why = refused(offered(None, typed("typed-user", ""), false, false));
+        assert!(why.contains("Type the password"), "{why}");
+        let why = refused(offered(
+            None,
+            typed("", "not-a-real-password"),
+            false,
+            false,
+        ));
+        assert!(why.contains("Type the user name"), "{why}");
+        let why = refused(offered(None, typed("", ""), false, false));
+        assert!(why.contains("Type the user name"), "{why}");
+    }
+
+    #[test]
+    fn telnet_takes_a_password_alone_as_a_line_password() {
+        let (user, password) = read(offered(None, typed("", "not-a-real-password"), true, false));
+        assert_eq!(user, "");
+        assert_eq!(password, "not-a-real-password");
+        // Nothing typed after all: the device asks.
+        assert!(matches!(
+            offered(None, typed(" ", ""), true, false),
+            Ok(Offered::Ask)
+        ));
+        let why = refused(offered(None, typed("typed-user", ""), true, false));
+        assert!(why.contains("Type the password"), "{why}");
+    }
+
+    #[test]
+    fn a_user_name_or_a_password_that_would_type_a_second_line_is_refused() {
+        for user in [
+            "typed\r\nuser",
+            "typed\nuser",
+            "typed\u{7}user",
+            "typed\tuser",
+        ] {
+            for telnet in [false, true] {
+                let why = refused(offered(
+                    None,
+                    typed(user, "not-a-real-password"),
+                    telnet,
+                    false,
+                ));
+                assert!(why.contains("user name"), "{user:?}: {why}");
+            }
+        }
+        for password in [
+            "not-a-real\r\npassword",
+            "not-a-real\npassword",
+            "not\0real",
+        ] {
+            let why = refused(offered(None, typed("typed-user", password), true, false));
+            assert!(why.contains("line end"), "{password:?}: {why}");
+            assert!(!why.contains("not-a-real"), "the refusal quotes it: {why}");
+        }
+    }
+
+    #[test]
+    fn a_typed_login_is_not_used_through_a_neighbour() {
+        let why = refused(offered(
+            None,
+            typed("typed-user", "not-a-real-password"),
+            false,
+            true,
+        ));
+        assert!(why.contains("through a neighbour"), "{why}");
+        assert!(matches!(
+            offered(saved(), None, false, true),
+            Ok(Offered::Saved(_))
+        ));
+    }
+
+    #[test]
+    fn a_field_filled_with_far_too_much_is_refused() {
+        let long = "x".repeat(TYPED_USER_MAX + 1);
+        let why = refused(offered(
+            None,
+            typed(&long, "not-a-real-password"),
+            false,
+            false,
+        ));
+        assert!(why.contains("too long"), "{why}");
+        let long = "x".repeat(TYPED_PASSWORD_MAX + 1);
+        let why = refused(offered(None, typed("typed-user", &long), false, false));
+        assert!(why.contains("too long"), "{why}");
+    }
+
+    /// What `Drop` does, seen where it can be: after it the value is gone.
+    #[test]
+    fn what_was_typed_is_overwritten_when_the_login_is_done_with() {
+        let mut login = typed("typed-user", "not-a-real-password").unwrap();
+        login.wipe();
+        assert!(login.username.is_empty());
+        assert!(login.password.is_empty());
+    }
+
+    #[test]
+    fn a_typed_login_with_a_field_more_is_refused_without_quoting_it() {
+        let err = serde_json::from_value::<TerminalLogin>(serde_json::json!({
+            "username": "typed-user", "password": "not-a-real-password", "enablePassword": "x"
+        }))
+        .err()
+        .expect("an undeclared field is refused")
+        .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+        assert!(!err.contains("not-a-real-password"), "{err}");
+    }
+
+    /// The type cannot be printed, copied or sent back: it derives reading
+    /// and nothing else.
+    #[test]
+    fn a_typed_login_can_be_read_and_nothing_else() {
+        let at = SRC.find("pub struct TerminalLogin {").unwrap();
+        let before = SRC[..at].trim_end();
+        assert!(
+            before.ends_with(
+                "#[derive(serde::Deserialize)]\n#[serde(rename_all = \"camelCase\", deny_unknown_fields)]"
+            ),
+            "{}",
+            &before[before.len().saturating_sub(160)..]
+        );
+    }
+
+    /// The licence, the policy and the rate limit are asked before the
+    /// login is looked at, in both commands.
+    #[test]
+    fn the_gates_come_before_the_login_is_read() {
+        let licence = "crate::licence::permit(&state, crate::licence::Action::Connect)?";
+        let limit = "state.limiter.allow(crate::ratelimit::Job::SshSession)?";
+        let policy = "crate::policy::permit_telnet()?";
+        for (head, gates) in [
+            ("pub async fn ssh_open(", &[licence, limit][..]),
+            ("pub async fn telnet_open(", &[licence, policy, limit][..]),
+        ] {
+            let text = body(head);
+            let read = text
+                .find("offered(credential_id, login,")
+                .unwrap_or_else(|| panic!("{head} does not read its login through `offered`"));
+            let mut last = 0;
+            for gate in gates {
+                let at = text
+                    .find(gate)
+                    .unwrap_or_else(|| panic!("{head} has no {gate}"));
+                assert!(at >= last, "{head}: {gate} is out of its order");
+                assert!(at < read, "{head}: {gate} comes after the login is read");
+                last = at;
+            }
+        }
+    }
+
+    /// A typed login's use is not written down and not remembered: both
+    /// are done only for a saved one.
+    #[test]
+    fn nothing_of_a_typed_login_is_recorded_or_remembered() {
+        let text = body("pub async fn ssh_open(");
+        let typed = text.find("Offered::Typed(typed) =>").unwrap();
+        let saved_only = text.find("if let Some(offer) = &offer {").unwrap();
+        for kept in ["note_use(", "offer.accepted(", "offer.refused_all("] {
+            let at = text.find(kept).unwrap_or_else(|| panic!("no {kept}"));
+            assert!(
+                at > saved_only && at > typed,
+                "{kept} runs for a typed login"
+            );
+            assert_eq!(
+                text.matches(kept).count(),
+                1,
+                "{kept} is called in two places"
+            );
+        }
+        let text = body("pub async fn telnet_open(");
+        let at = text.find("crate::vault_commands::note_use(").unwrap();
+        assert!(
+            text[..at]
+                .trim_end()
+                .ends_with("if let Some(id) = &saved {"),
+            "telnet records a use for more than a saved login"
+        );
+        for text in [
+            body("pub async fn ssh_open("),
+            body("pub async fn telnet_open("),
+        ] {
+            assert!(
+                !text.contains("remember_secret"),
+                "a typed login is kept for the process"
+            );
         }
     }
 }

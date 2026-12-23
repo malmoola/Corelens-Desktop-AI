@@ -208,7 +208,7 @@ impl TelnetDevice {
             command_timeout,
         )
         .await?;
-        device.log_in(credentials).await?;
+        device.log_in(credentials, false).await?;
         // Best effort: a device that refuses it pages instead, which the read
         // loop already answers.
         let _ = device.run("terminal length 0").await;
@@ -229,7 +229,7 @@ impl TelnetDevice {
     ) -> Result<Self, SshError> {
         let mut device =
             Self::dial(host, port, "a saved login", connect_timeout, login_timeout).await?;
-        device.log_in(credentials).await?;
+        device.log_in(credentials, false).await?;
         Ok(device)
     }
 
@@ -305,7 +305,13 @@ impl TelnetDevice {
     }
 
     /// Answers the login exchange, then waits for a prompt.
-    async fn log_in(&mut self, credentials: &Credentials) -> Result<(), SshError> {
+    ///
+    /// `typed`: the login was typed for this device a moment ago, in a
+    /// session a person types into, and may be a password with no user
+    /// name: a line password.
+    async fn log_in(&mut self, credentials: &Credentials, typed: bool) -> Result<(), SshError> {
+        // A password typed alone is this device's line password.
+        let line_password = typed && credentials.username.is_empty();
         let deadline = tokio::time::Instant::now() + self.command_timeout;
         let mut buffer = String::new();
         let mut sent_user = false;
@@ -339,7 +345,9 @@ impl TelnetDevice {
                 // password, which is not the saved login's. In a session a
                 // person types into, the question is theirs to answer; the
                 // saved password is not sent to it in clear text.
-                Some(LoginPrompt::Password) if !sent_user && self.window.is_some() => {
+                Some(LoginPrompt::Password)
+                    if !sent_user && !line_password && self.window.is_some() =>
+                {
                     crate::say!(
                         crate::debuglog::Area::Telnet,
                         "{}: asked for a password without a user name; left to the person",
@@ -348,13 +356,27 @@ impl TelnetDevice {
                     self.greeting = buffer;
                     return Ok(());
                 }
-                Some(LoginPrompt::Username) if !sent_user => {
+                // A user name asked for where only a password was typed:
+                // an empty line would be a failed login on somebody's
+                // account, and the password is not the answer. The question
+                // is the person's, and the password stays unsent.
+                Some(LoginPrompt::Username) if line_password && !sent_password => {
+                    crate::say!(
+                        crate::debuglog::Area::Telnet,
+                        "{}: asked for a user name and none was typed; left to the person",
+                        self.host
+                    );
+                    self.greeting = buffer;
+                    return Ok(());
+                }
+                Some(LoginPrompt::Username) if !sent_user && !line_password => {
                     self.write_line(&credentials.username).await?;
                     sent_user = true;
                     buffer.clear();
                 }
                 Some(LoginPrompt::Password) if !sent_password => {
-                    self.write_line(credentials.password.expose()).await?;
+                    self.write_secret_line(credentials.password.expose())
+                        .await?;
                     sent_password = true;
                     buffer.clear();
                 }
@@ -472,6 +494,23 @@ impl TelnetDevice {
     async fn write_line(&mut self, text: &str) -> Result<(), SshError> {
         self.stream
             .write_all(format!("{text}\r\n").as_bytes())
+            .await
+            .map_err(|source| SshError::Connect {
+                host: self.host.clone(),
+                port: self.port,
+                source,
+            })
+    }
+
+    /// A line that is a password: the copy made to send it with its line
+    /// end is overwritten once it has gone, where a formatted string would
+    /// be left in freed memory.
+    async fn write_secret_line(&mut self, secret: &str) -> Result<(), SshError> {
+        let mut line = zeroize::Zeroizing::new(Vec::with_capacity(secret.len() + 2));
+        line.extend_from_slice(secret.as_bytes());
+        line.extend_from_slice(b"\r\n");
+        self.stream
+            .write_all(&line)
             .await
             .map_err(|source| SshError::Connect {
                 host: self.host.clone(),
@@ -634,13 +673,27 @@ pub fn typed(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The login a session a person types into is opened with.
+#[derive(Clone, Copy)]
+pub enum ShellLogin<'a> {
+    /// None: the device's own login questions are on the screen for the
+    /// person to answer.
+    Ask,
+    /// One kept in the vault.
+    Saved(&'a Credentials),
+    /// One typed for this device a moment ago and kept nowhere. Its user
+    /// name may be empty: the password is then a line password, given once
+    /// to a device that asks for a password and no user name.
+    Typed(&'a Credentials),
+}
+
 /// A telnet session a person types into: the terminal panel's.
 ///
 /// What the device sends is passed on as it came, with the protocol's
 /// commands answered and taken out; what is typed goes to the device as
-/// typed. With a saved login, the session logs in as a crawl does and
-/// starts at the device's prompt; with none, the device's own login
-/// questions are on the screen for the person to answer.
+/// typed. With a login, saved or typed, the session logs in as a crawl
+/// does and starts at the device's prompt; with none, the device's own
+/// login questions are on the screen for the person to answer.
 ///
 /// Everything, the password among it, crosses the network unencrypted.
 pub struct TelnetShell {
@@ -656,26 +709,35 @@ pub struct TelnetShell {
 }
 
 impl TelnetShell {
-    /// Connects and, with `credentials`, logs in.
+    /// Connects and, with a login, logs in.
     pub async fn open(
         host: &str,
         port: u16,
-        credentials: Option<&Credentials>,
+        login: ShellLogin<'_>,
         connect_timeout: Duration,
         login_timeout: Duration,
         cols: u32,
         rows: u32,
     ) -> Result<Self, SshError> {
-        let login = credentials.map_or("a login typed by hand", |_| "a saved login");
+        // Which kind of login is said in words; nothing of it is.
+        let said = match login {
+            ShellLogin::Ask => "no login, the device asks on the screen",
+            ShellLogin::Saved(_) => "a saved login",
+            ShellLogin::Typed(_) => "a login typed by hand",
+        };
         let mut device =
-            TelnetDevice::dial(host, port, login, connect_timeout, login_timeout).await?;
+            TelnetDevice::dial(host, port, said, connect_timeout, login_timeout).await?;
         device.window = Some(fitted(cols, rows));
-        let greeting = match credentials {
-            Some(c) => {
-                device.log_in(c).await?;
+        let greeting = match login {
+            ShellLogin::Saved(c) => {
+                device.log_in(c, false).await?;
                 Some(std::mem::take(&mut device.greeting).into_bytes())
             }
-            None => None,
+            ShellLogin::Typed(c) => {
+                device.log_in(c, true).await?;
+                Some(std::mem::take(&mut device.greeting).into_bytes())
+            }
+            ShellLogin::Ask => None,
         };
         Ok(Self {
             device,
