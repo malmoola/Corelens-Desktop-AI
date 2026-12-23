@@ -523,8 +523,8 @@ fn dotted_mask(len: u32) -> Option<String> {
 }
 
 /// An address and its mask as one line holds them, in the other way of
-/// writing them too: `10.1.1.1 255.255.255.0` is also `10.1.1.1/24`, and
-/// `10.1.1.1/24` also its dotted mask. Only an address with the mask right
+/// writing them too: `10.20.1.1 255.255.255.0` is also `10.20.1.1/24`, and
+/// `10.20.1.1/24` also its dotted mask. Only an address with the mask right
 /// after it on the same line, and only a mask that is one (a wildcard is
 /// not).
 fn masked_forms(line: &str, out: &mut HashSet<String>) {
@@ -1735,30 +1735,30 @@ mod tests {
     fn an_address_is_held_with_its_mask_however_the_two_are_written() {
         let mut s = Support::default();
         s.add_result(
-            "SW1 (192.0.2.10) \u{b7} cisco_ios \u{b7} `show running-config`\ninterface Vlan120\n ip address 10.1.1.1 255.255.255.0\ninterface Vlan130\n ip address 10.1.3.1/25\naccess-list 10 permit 10.9.0.0 0.0.255.255\nrouter ospf 1\n network 10.7.0.0 255.255.0.0",
+            "SW1 (192.0.2.10) \u{b7} cisco_ios \u{b7} `show running-config`\ninterface Vlan120\n ip address 10.20.1.1 255.255.255.0\ninterface Vlan130\n ip address 10.20.3.1/25\naccess-list 10 permit 10.9.0.0 0.0.255.255\nrouter ospf 1\n network 10.7.0.0 255.255.0.0",
             true,
         );
         let devices = ["SW1".to_string()];
         let check = |answer: &str| check_with(answer, &[], &devices, &|_| None, &s);
         let clean = check(
-            "Vlan120 is 10.1.1.1/24 on SW1.\n\
-             Vlan130 is 10.1.3.1 255.255.255.128 on SW1.\n\
-             Vlan120 is 10.1.1.1 255.255.255.0.",
+            "Vlan120 is 10.20.1.1/24 on SW1.\n\
+             Vlan130 is 10.20.3.1 255.255.255.128 on SW1.\n\
+             Vlan120 is 10.20.1.1 255.255.255.0.",
         );
         assert_eq!(clean, Grounding::default(), "{clean:#?}");
         let wrong = check(
-            "Vlan120 is 10.1.1.1/25 on SW1.\n\
-             Vlan130 is 10.1.1.1/24 on SW1.\n\
+            "Vlan120 is 10.20.1.1/25 on SW1.\n\
+             Vlan130 is 10.20.1.1/24 on SW1.\n\
              The list permits 10.9.0.0/16.\n\
-             Vlan130 is 10.1.3.1/16.",
+             Vlan130 is 10.20.3.1/16.",
         );
         assert_eq!(
             wrong.uncited_sentences,
             [
-                "Vlan120 is 10.1.1.1/25 on SW1.",
-                "Vlan130 is 10.1.1.1/24 on SW1.",
+                "Vlan120 is 10.20.1.1/25 on SW1.",
+                "Vlan130 is 10.20.1.1/24 on SW1.",
                 "The list permits 10.9.0.0/16.",
-                "Vlan130 is 10.1.3.1/16.",
+                "Vlan130 is 10.20.3.1/16.",
             ],
             "{wrong:#?}"
         );
