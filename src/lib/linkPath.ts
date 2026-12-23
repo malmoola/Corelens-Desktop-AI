@@ -7,7 +7,7 @@
  * two cannot draw the same link differently.
  */
 import { CORNER_RADIUS, routePath } from './avoidRoute';
-import { bezierPath } from './bezierPath';
+import { type BezierInput, bezierPath, bezierPoints } from './bezierPath';
 import { type LinkLayout, type Pt, orthoPoints, squareWaypoints } from './linkLayout';
 import type { Side } from './routeLinks';
 import { waypointRoute } from './waypointRoute';
@@ -60,7 +60,14 @@ export function linkPath(
   if (kind === 'straight') {
     return { path: `M${s.x},${s.y}L${t.x},${t.y}`, labelX: (s.x + t.x) / 2, labelY: (s.y + t.y) / 2, corners: [s, t] };
   }
-  const [path, labelX, labelY] = bezierPath({
+  const [path, labelX, labelY] = bezierPath(curveOf(lay, curvature));
+  return { path, labelX, labelY, corners: null };
+}
+
+/** A laid-out link as the curve drawn between its ends. */
+function curveOf(lay: Pick<LinkLayout, 's' | 't'>, curvature: number | undefined): BezierInput {
+  const { s, t } = lay;
+  return {
     sourceX: s.x,
     sourceY: s.y,
     targetX: t.x,
@@ -72,6 +79,25 @@ export function linkPath(
     ...(s.n ? { sourceDir: s.n } : {}),
     ...(t.n ? { targetDir: t.n } : {}),
     curvature,
-  });
-  return { path, labelX, labelY, corners: null };
+  };
+}
+
+/**
+ * Points the drawn line stays among: the box round them holds all of it.
+ * The corners of a link drawn in straight runs (a rounded corner cuts
+ * inside its own); for a curve, points along its bow. By the same choices
+ * as `linkPath`, without writing the path.
+ */
+export function linkReach(
+  kind: LinkData['pathType'] | undefined,
+  lay: Pick<LinkLayout, 's' | 't' | 'points'>,
+  waypoints: readonly Pt[] = [],
+  curvature?: number,
+): Pt[] {
+  const { s, t } = lay;
+  const ortho = isOrthogonal(kind);
+  if (waypoints.length > 0) return ortho ? [s, ...squareWaypoints(s, waypoints, t), t] : [s, ...waypoints, t];
+  if (ortho) return [...(lay.points ?? orthoPoints(s, t))];
+  if (kind === 'straight') return [s, t];
+  return bezierPoints(curveOf(lay, curvature));
 }
