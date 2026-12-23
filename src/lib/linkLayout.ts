@@ -691,7 +691,7 @@ const ROUTE_SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const;
  * object or a copy with only `selected` changed. Selecting does not move a
  * link, so the layout of the one list is the layout of the other.
  */
-export function sameButSelection(a: readonly object[], b: readonly object[]): boolean {
+export function sameButSelection(a: readonly object[], b: readonly object[], sameData?: (x: unknown, y: unknown) => boolean): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) {
@@ -702,13 +702,34 @@ export function sameButSelection(a: readonly object[], b: readonly object[]): bo
     let count = 0;
     for (const k of keys) {
       if (k === 'selected') continue;
-      if (!(k in y) || x[k] !== y[k]) return false;
+      if (!(k in y)) return false;
+      if (x[k] !== y[k] && !(k === 'data' && sameData?.(x[k], y[k]))) return false;
       count++;
     }
     for (const k of Object.keys(y)) if (k !== 'selected') count--;
     if (count !== 0) return false;
   }
   return true;
+}
+
+/**
+ * Whether two versions of a device's own details are the same to the layout:
+ * all it reads of them is what the device is, its ports (`portedOf`), and
+ * whether it is drawn with a picture. A name typed, a note, an address or a
+ * tag changes none of those and moves no link. Anything new that the layout
+ * comes to read of a device's details belongs here as well.
+ */
+export function sameDetailsForLayout(x: unknown, y: unknown): boolean {
+  if (!x || !y || typeof x !== 'object' || typeof y !== 'object') return false;
+  const a = x as Partial<DeviceNodeData>;
+  const b = y as Partial<DeviceNodeData>;
+  return (
+    a.deviceType === b.deviceType &&
+    a.portCount === b.portCount &&
+    a.portNaming === b.portNaming &&
+    a.inventory === b.inventory &&
+    Boolean(a.imageDataUrl) === Boolean(b.imageDataUrl)
+  );
 }
 
 /**
@@ -1283,7 +1304,9 @@ export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutE
 /**
  * The canvas's next link layout from its last one.
  *
- * - A change of selection alone keeps the layout as it is.
+ * - A change of selection alone keeps the layout as it is, and so does a
+ *   change to a device's details that the layout does not read: its name
+ *   being typed laid every link out again at every key.
  * - A frame of a drag lays out only the links with an end on what it moves
  *   (`layoutLinksAfterMove`), against the last full pass.
  * - The drop is drawn the same way, so the frame that lets go is not also the
@@ -1299,7 +1322,7 @@ export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
   dragging: boolean,
   opts: LayoutOptions,
 ): LayoutPass<N, E> {
-  if (was && !(was.frozen && !dragging) && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, nodes) && sameButSelection(was.edges, edges)) {
+  if (was && !(was.frozen && !dragging) && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, nodes, sameDetailsForLayout) && sameButSelection(was.edges, edges)) {
     return { ...was, nodes, edges };
   }
   const against = was && was.nodeStyle === nodeStyle && was.edges === edges ? was : null;
