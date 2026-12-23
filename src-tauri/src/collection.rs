@@ -7156,6 +7156,88 @@ mod tests {
         );
     }
 
+    /// A run that did not read the whole network is stored as one that was
+    /// cut short, however it ended: stopped by hand, left by a closed app,
+    /// failed, or still going. Only a finished run is a complete crawl, the
+    /// kind two of which are compared for what changed.
+    #[test]
+    fn a_run_cut_short_is_never_stored_as_a_complete_crawl() {
+        let (_kept, conn) = collected("cut-short");
+        let stored_as = |run: &str| -> (String, serde_json::Value) {
+            let (status, result): (String, String) = conn
+                .query_row(
+                    "SELECT status, result FROM crawl_runs WHERE id = ?1",
+                    [format!("topo-{run}")],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            (
+                status,
+                serde_json::from_str::<serde_json::Value>(&result).unwrap()["cancelled"].clone(),
+            )
+        };
+        for (n, (ended, crawl, cut)) in [
+            ("aborted", "cancelled", true),
+            ("failed", "cancelled", true),
+            ("cancelled", "cancelled", true),
+            ("running", "cancelled", true),
+            ("finished", "complete", false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let run = format!("col-{}", n + 2);
+            a_run(&conn, &run);
+            if ended == "running" {
+                conn.execute(
+                    "UPDATE collection_runs SET status = 'running', finished_ms = NULL WHERE id = ?1",
+                    [&run],
+                )
+                .unwrap();
+            } else {
+                cdb::finish_run(&conn, &run, ended).unwrap();
+            }
+            super::store_topology(&conn, &run, None).unwrap();
+            assert_eq!(
+                stored_as(&run),
+                (crawl.to_string(), serde_json::json!(cut)),
+                "a collection run that ended {ended}"
+            );
+        }
+
+        // A run looked at while it was going is stored again, as the whole
+        // run it became, the next time it is looked at through any view.
+        let narrow = || {
+            Some(corelens_topology::crawl_view::ViewOptions {
+                placeholders: false,
+                ..Default::default()
+            })
+        };
+        cdb::finish_run(&conn, "col-5", "finished").unwrap();
+        super::store_topology(&conn, "col-5", narrow()).unwrap();
+        assert_eq!(
+            stored_as("col-5"),
+            ("complete".to_string(), serde_json::json!(false))
+        );
+        // And one stored as complete before it was known to have been cut
+        // short does not keep that.
+        conn.execute(
+            "UPDATE crawl_runs SET status = 'complete' WHERE id = 'topo-col-2'",
+            [],
+        )
+        .unwrap();
+        super::store_topology(&conn, "col-2", narrow()).unwrap();
+        assert_eq!(
+            stored_as("col-2"),
+            ("cancelled".to_string(), serde_json::json!(true))
+        );
+        // The narrowed look stored the whole run, not the view asked for.
+        let stored = crate::db::crawl_run_result(&conn, "topo-col-2", "p1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored["notVisited"].as_array().unwrap().len(), 1);
+    }
+
     /// What a run did not visit, and why, is kept with the run and comes
     /// back with its topology, on the day and from a kept run.
     #[test]
@@ -9073,16 +9155,29 @@ pub(crate) fn store_topology(
     let view = corelens_topology::crawl_view::view_with(&graph, &options);
 
     let crawl_run_id = format!("topo-{run_id}");
-    let stored: bool = conn
+    // A run that did not read the whole network is a crawl that was cut
+    // short, however it ended: stopped by hand, left by a closed app,
+    // failed, or still going when it is looked at. The statuses are named
+    // one by one: only those say a run is partial.
+    let cancelled = run.as_ref().is_some_and(|r| {
+        matches!(
+            r.status.as_str(),
+            "cancelled" | "aborted" | "failed" | "running"
+        )
+    });
+    let status = if cancelled { "cancelled" } else { "complete" };
+    let stored: Option<String> = conn
         .query_row(
-            "SELECT 1 FROM crawl_runs WHERE id = ?1",
+            "SELECT status FROM crawl_runs WHERE id = ?1",
             [&crawl_run_id],
-            |_| Ok(true),
+            |r| r.get(0),
         )
         .optional()
-        .map_err(db_err)?
-        .unwrap_or(false);
-    if whole_view(&options) || !stored {
+        .map_err(db_err)?;
+    // Stored again, too, when what is kept says otherwise than the run now
+    // does: looked at while it ran, or kept as complete by a version that
+    // did not know the run had been cut short.
+    if whole_view(&options) || stored.as_deref() != Some(status) {
         let whole = if whole_view(&options) {
             None
         } else {
@@ -9093,7 +9188,6 @@ pub(crate) fn store_topology(
             Some(corelens_topology::crawl_view::view_with(&graph, &defaults))
         };
         let keep = whole.as_ref().unwrap_or(&view);
-        let cancelled = run.as_ref().is_some_and(|r| r.status == "cancelled");
         // When the estate was read, which is what puts runs in order.
         let taken_at = run
             .as_ref()
@@ -9128,13 +9222,8 @@ pub(crate) fn store_topology(
             "findings": graph.findings,
             "leftOut": left_out,
         });
-        crate::db::close_crawl_run(
-            conn,
-            &crawl_run_id,
-            if cancelled { "cancelled" } else { "complete" },
-            &summary.to_string(),
-        )
-        .map_err(db_err)?;
+        crate::db::close_crawl_run(conn, &crawl_run_id, status, &summary.to_string())
+            .map_err(db_err)?;
     }
     Ok(TopologyBuilt {
         crawl_run_id,
