@@ -55,7 +55,7 @@ serde_json = "1"
 ed25519-dalek = "3"
 getrandom = "0.2"
 rusqlite = { version = "0.41", features = ["bundled"] }
-tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 svg2pdf = "0.13.0"
@@ -139,6 +139,12 @@ sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
+# Time that stands still in a test until the code under test waits on it,
+# so a wait is measured exactly and never against the machine's clock.
+tokio = { version = "1", features = ["test-util"] }
+# Counts the commits a write makes (`hooks`), for the test that a batch of
+# probe results is one.
+rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 # The policy tests read managed preferences plists, as on a Mac.
 plist = "1"
 # Signs the licences the licence tests check, with keys made at run time.

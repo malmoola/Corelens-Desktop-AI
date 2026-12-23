@@ -2295,23 +2295,55 @@ pub struct NewSample<'a> {
     pub summary: &'a str,
 }
 
+/// Stores one probe result. The statement is kept prepared, so a batch of
+/// results written inside one transaction compiles it once.
 pub fn insert_sample(conn: &Connection, s: &NewSample<'_>) -> rusqlite::Result<()> {
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO probe_samples (session_id, probe_id, timestamp_ms, status, outcome, rtt_ms, summary)
          VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![s.session_id, s.probe_id, s.timestamp_ms, s.status, s.outcome, s.rtt_ms, s.summary],
-    )?;
+    )?
+    .execute(params![
+        s.session_id,
+        s.probe_id,
+        s.timestamp_ms,
+        s.status,
+        s.outcome,
+        s.rtt_ms,
+        s.summary
+    ])?;
     Ok(())
 }
 
-/// Drops a probe's oldest samples past the cap. Cheap enough to run now and
-/// then rather than on every insert.
-pub fn prune_samples(conn: &Connection, probe_id: &str) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM probe_samples WHERE probe_id = ?1 AND id <= (
-            SELECT id FROM probe_samples WHERE probe_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
-        params![probe_id, SAMPLES_PER_PROBE],
-    )
+/// How many rows one pass of [`prune_samples`] removes at most. Removing
+/// is done under the database lock, so a probe far past its cap is worked
+/// down over several passes instead of in one long one.
+pub const SAMPLES_PRUNED_AT_ONCE: i64 = 5_000;
+
+/// The statement [`prune_samples`] runs. The cut-off is a time, not a row
+/// id: `idx_samples_probe` holds each probe's samples by time, so both the
+/// cut-off and the rows before it are found by walking that index, without
+/// sorting the probe's whole history first.
+const PRUNE_SAMPLES: &str = "DELETE FROM probe_samples WHERE id IN (
+        SELECT id FROM probe_samples
+        WHERE probe_id = ?1 AND timestamp_ms < (
+            SELECT timestamp_ms FROM probe_samples WHERE probe_id = ?1
+            ORDER BY timestamp_ms DESC LIMIT 1 OFFSET ?2)
+        ORDER BY timestamp_ms LIMIT ?3)";
+
+/// Drops a probe's samples older than its newest `keep`, oldest first and
+/// at most `at_most` of them, and says how many went. A probe is never
+/// left with fewer than `keep`.
+pub fn prune_samples(
+    conn: &Connection,
+    probe_id: &str,
+    keep: i64,
+    at_most: i64,
+) -> rusqlite::Result<usize> {
+    if keep < 1 || at_most < 1 {
+        return Ok(0);
+    }
+    conn.prepare_cached(PRUNE_SAMPLES)?
+        .execute(params![probe_id, keep - 1, at_most])
 }
 
 /// A probe's samples since `since_ms`, oldest first, at most `limit`.
@@ -5151,22 +5183,53 @@ mod document_round_trip {
             vec![1_002, 1_003, 1_004]
         );
         assert_eq!(got[1].status, "down");
-        let removed: usize = c
-            .execute(
-                "DELETE FROM probe_samples WHERE probe_id = 'p1' AND id <= (SELECT id FROM probe_samples WHERE probe_id = 'p1' ORDER BY id DESC LIMIT 1 OFFSET 2)",
-                [],
-            )
-            .unwrap();
         assert_eq!(
-            removed, 3,
-            "the same statement prune_samples runs, with a cap of two"
+            super::prune_samples(&c, "p1", 2, 2).unwrap(),
+            2,
+            "a pass removes no more than it is allowed"
         );
-        assert_eq!(super::samples_for(&c, "p1", "p1", 0, 100).unwrap().len(), 2);
         assert_eq!(
-            super::prune_samples(&c, "p1").unwrap(),
+            super::samples_for(&c, "p1", "p1", 0, 100)
+                .unwrap()
+                .iter()
+                .map(|s| s.timestamp_ms)
+                .collect::<Vec<_>>(),
+            vec![1_002, 1_003, 1_004],
+            "the oldest go first"
+        );
+        assert_eq!(
+            super::prune_samples(&c, "p1", 2, 100).unwrap(),
+            1,
+            "the next pass removes what is left past a cap of two"
+        );
+        assert_eq!(
+            super::samples_for(&c, "p1", "p1", 0, 100)
+                .unwrap()
+                .iter()
+                .map(|s| s.timestamp_ms)
+                .collect::<Vec<_>>(),
+            vec![1_003, 1_004]
+        );
+        assert_eq!(super::prune_samples(&c, "p1", 2, 100).unwrap(), 0);
+        assert_eq!(
+            super::prune_samples(
+                &c,
+                "p1",
+                super::SAMPLES_PER_PROBE,
+                super::SAMPLES_PRUNED_AT_ONCE
+            )
+            .unwrap(),
             0,
             "under the real cap nothing more goes"
         );
+        let other: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM probe_samples WHERE probe_id = 'other'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(other, 1, "another probe's samples are not touched");
         // A sample from another project's session is never read as this project's.
         c.execute(
             "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p2','Q',0,0)",
@@ -5193,6 +5256,40 @@ mod document_round_trip {
             "still only this project's"
         );
         assert_eq!(super::samples_for(&c, "p1", "p2", 0, 100).unwrap().len(), 1);
+    }
+
+    /// Pruning is done under the database lock while checks run. Its
+    /// statement finds the cut-off and the rows before it through the
+    /// index on a probe's samples by time, and never sorts the probe's
+    /// history to do it.
+    #[test]
+    fn pruning_a_probes_samples_walks_the_index_and_sorts_nothing() {
+        let c = Connection::open_in_memory().unwrap();
+        super::migrate(&c).unwrap();
+        let mut plan = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", super::PRUNE_SAMPLES))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map(params!["p1", 9, 100], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            steps.iter().all(|s| !s.contains("TEMP B-TREE")),
+            "{steps:#?}"
+        );
+        assert!(
+            steps.iter().all(|s| !s.starts_with("SCAN")),
+            "no table is read from end to end: {steps:#?}"
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|s| s.contains("idx_samples_probe"))
+                .count(),
+            2,
+            "the cut-off and the rows before it: {steps:#?}"
+        );
     }
 
     /// A project keeps its newest events and no more; another

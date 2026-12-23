@@ -899,50 +899,28 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
 }
 
 /// Forward engine events to the webview. Runs for the life of the process.
+///
+/// Every result is kept for the history sparklines on the way. The results
+/// that arrive close together are written in one transaction, so the
+/// database lock is taken and the disk synced once for the batch and not
+/// once for each; the window is then sent each event of the batch, one by
+/// one and in the order the engine gave them.
 pub fn pump_events(app: AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<EngineEvent>) {
     tauri::async_runtime::spawn(async move {
-        let mut since_prune = 0usize;
-        while let Some(event) = rx.recv().await {
-            // Every result is kept for the history sparklines. The
-            // table existed; nothing wrote to it.
-            if let EngineEvent::Sample {
-                session_id,
-                result,
-                status,
-            } = &event
-            {
+        let mut batch = Vec::new();
+        let mut pruning = crate::samples::Pruning::default();
+        while crate::samples::next_batch(&mut rx, &mut batch).await {
+            if crate::samples::any(&batch) {
                 use tauri::Manager;
                 let state = app.state::<AppState>();
                 let guard = state.db.lock();
                 if let Ok(conn) = guard {
-                    let status = serde_json::to_value(status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .unwrap_or_default();
-                    let outcome = serde_json::to_value(result.outcome)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_string))
-                        .unwrap_or_default();
-                    let _ = db::insert_sample(
-                        &conn,
-                        &db::NewSample {
-                            session_id,
-                            probe_id: &result.probe_id,
-                            timestamp_ms: result.timestamp_ms,
-                            status: &status,
-                            outcome: &outcome,
-                            rtt_ms: result.rtt_ms,
-                            summary: &result.summary,
-                        },
-                    );
-                    since_prune += 1;
-                    if since_prune >= 5_000 {
-                        since_prune = 0;
-                        let _ = db::prune_samples(&conn, &result.probe_id);
-                    }
+                    let _ = crate::samples::keep(&conn, &batch, &mut pruning);
                 }
             }
-            let _ = app.emit("corelens://engine", &event);
+            for event in batch.drain(..) {
+                let _ = app.emit("corelens://engine", &event);
+            }
         }
     });
 }
