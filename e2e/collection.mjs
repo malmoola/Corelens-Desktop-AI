@@ -669,11 +669,12 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   // The list is the run's, not the panel's: what happens while another tab is shown is there on return.
   await page.locator(".cv-panel .cv-tabs button", { hasText: "Backups" }).click();
   await settle(page);
-  await emit([{ kind: "deviceDone", runId: run, deviceId: "dev-a", host: "192.0.2.10", os: "cisco_ios", failure: null, commands: 151 }, device("dev-d", "192.0.2.12")]);
+  await emit([{ kind: "deviceDone", runId: run, deviceId: "dev-a", host: "192.0.2.10", os: "cisco_ios", failure: null, commands: 151, name: "core-example-1" }, { ...device("dev-d", "192.0.2.12"), name: "edge-example-4" }]);
   await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
   await list.waitFor();
   await rowOf("192.0.2.12").waitFor();
   const afterAway = await rowStates();
+  check("a device is named as soon as the collector says what it is called", (await cellsOf("192.0.2.12")).name === "edge-example-4" && (await cellsOf("192.0.2.10")).name === "core-example-1");
   check("the list goes on while the tab is away, and the device now being dialled is first", JSON.stringify(afterAway) === JSON.stringify(["192.0.2.12 dialling", "192.0.2.10 collected", "192.0.2.11 collected", "192.0.2.99 failed"]), JSON.stringify(afterAway));
 
   // Several hundred devices: every one listed, the list inside its own scroller, the rows filtered as typed.
@@ -697,7 +698,7 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   await page.waitForFunction(() => document.querySelector('[data-region="discover-devices"]')?.dataset.ended === "true" && document.querySelector('[data-region="discover-devices"] [data-address="192.0.2.10"] [data-cell="name"]')?.textContent === "SW-A");
   const ended = await page.locator(ROWS).evaluateAll((rows) => ({ states: [...new Set(rows.map((r) => r.dataset.state))].sort(), names: rows.map((r) => [r.dataset.address, r.querySelector('[data-cell="name"]').textContent]).filter(([, name]) => name).map((pair) => pair.join(" ")).sort() }));
   check("when the run ends no device is left looking at work", JSON.stringify(ended.states) === JSON.stringify(["collected", "failed", "skipped"]), JSON.stringify(ended.states));
-  check("and each device read has the name the run read", JSON.stringify(ended.names) === JSON.stringify(["192.0.2.10 SW-A", "192.0.2.11 SW-B"]), JSON.stringify(ended.names));
+  check("and each device read has the name the run read, over the one its session showed; one not read keeps what it was called", JSON.stringify(ended.names) === JSON.stringify(["192.0.2.10 SW-A", "192.0.2.11 SW-B", "192.0.2.12 edge-example-4"]), JSON.stringify(ended.names));
   await page.waitForFunction(() => window.__cvStore.getState().discoverRun === null);
   check("the finished run is handed to the review, and its list stays until the next run", /Collected 3 devices, 1 failed/.test(await page.locator(".cv-discover-status").innerText()) && (await list.count()) === 1, await page.locator(".cv-discover-status").innerText());
 
