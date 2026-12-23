@@ -15,7 +15,7 @@ import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assert
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput, terminalLogin } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, saveCredential, saveProjectArgs, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput, terminalLogin } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
@@ -3843,7 +3843,7 @@ export const ipc = {
       lsWrite(all);
       return null;
     }
-    return refusedBy(await invoke<unknown>('save_project', { package: projectPackage(pkg), knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null }));
+    return refusedBy(await invoke<unknown>('save_project', saveProjectArgs(pkg, known, workspaceId)));
   },
 
   async loadProject(id: string): Promise<ProjectPackage | null> {

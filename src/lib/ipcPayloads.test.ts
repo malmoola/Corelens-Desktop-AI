@@ -1,8 +1,9 @@
 import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, neighboursInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, sweepOptions, visioDrawing, terminalLogin } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, neighboursInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, saveProjectArgs, leanDocument, LEAN_SAVES, sweepOptions, visioDrawing, terminalLogin } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
+import { leanWhenShorter, wholeOf } from './longStrings';
 import { readText } from './sourceText.fixture';
 
 // Every field set, and one field the backend does not declare on each object,
@@ -16,8 +17,29 @@ const probe = {
   expectedAddress: '192.0.2.10', expectedBody: 'ok', udpPayload: 'ntp', dnsServer: '192.0.2.53', dnsRecord: 'A', snmpCredentialId: 'cred-snmp', ...extra,
 } as unknown as Probe;
 
+// A document as it is saved lean: two devices with one picture, a third
+// with another, and two strings a person typed that start as a mark does.
+const picture = `data:image/svg+xml;base64,${'QUJD'.repeat(160)}`;
+const otherPicture = `data:image/png;base64,${'REVG'.repeat(150)}`;
+const wholeDocument = {
+  pages: [{
+    id: 'page-1', name: 'Page 1',
+    nodes: [
+      { id: 'node-1', type: 'device', data: { label: 'CORE-SW1', imageDataUrl: picture } },
+      { id: 'node-2', type: 'device', data: { label: 'CORE-SW2', imageDataUrl: picture, notes: '\u0001typed' } },
+      { id: 'node-3', type: 'device', data: { label: '\u0001#0', imageDataUrl: otherPicture } },
+    ],
+    edges: [],
+  }],
+  activePageId: 'page-1',
+  probes: [],
+  kept: [picture, [otherPicture]],
+};
+
 const payloads: Record<string, unknown> = {
   probe_config: probeConfig(probe),
+  lean_document: leanDocument({ ...leanWhenShorter(wholeDocument, 1)!, ...extra }),
+  lean_document_whole: wholeDocument,
   project_package: projectPackage({
     meta: { id: 'project-1', name: 'Lab', customer: 'Example Co', site: 'HQ', ticket: 'CHG-1', engineer: 'Sam', description: '', createdAt: 1, updatedAt: 2, archived: false, ...extra },
     documentVersion: 1,
@@ -89,6 +111,41 @@ describe('what the backend is sent', () => {
       expect(json).toBe(readText(fixture(name)));
     });
   }
+
+  it('a document whose pictures repeat is saved lean, each picture once, and reads back as it was', () => {
+    const meta = { id: 'project-1', name: 'Example', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 2, archived: false };
+    const big = `data:image/svg+xml;base64,${'QUJD'.repeat(6000)}`;
+    const nodes = Array.from({ length: 40 }, (_, i) => ({ id: `node-${i}`, type: 'device', data: { label: `SW-TEST-${i}`, imageDataUrl: big } }));
+    const document = { pages: [{ id: 'page-1', name: 'Page 1', nodes, edges: [] }], activePageId: 'page-1', probes: [] };
+    const args = saveProjectArgs({ meta, documentVersion: 1, document }, 7, 'w-example') as {
+      package: { document: unknown; document_version: number; meta: { id: string } }; lean?: { text: string; strings: string[] }; knownUpdatedAt: number | null; workspaceId: string | null;
+    };
+    expect(Object.keys(args).sort()).toEqual(['knownUpdatedAt', 'lean', 'package', 'workspaceId']);
+    expect(args.package.document).toBeNull();
+    expect(args.package.meta.id).toBe('project-1');
+    expect(args.knownUpdatedAt).toBe(7);
+    expect(args.workspaceId).toBe('w-example');
+    expect(args.lean!.strings).toEqual([big]);
+    expect(args.lean!.text).not.toContain('QUJD');
+    // What is sent is a fortieth of the document, and all of it.
+    const sent = JSON.stringify(args).length;
+    expect(sent).toBeLessThan(JSON.stringify(document).length / 20);
+    expect(wholeOf(args.lean!)).toEqual(document);
+  });
+
+  it('a document that would be little shorter lean is saved as it always was', () => {
+    const meta = { id: 'project-1', name: 'Example', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 2, archived: false };
+    // One picture on one device, and one on two that saves less than the bar.
+    const once = `data:image/svg+xml;base64,${'QUJD'.repeat(100000)}`;
+    const twice = 'x'.repeat(LEAN_SAVES - 1);
+    const document = { pages: [{ id: 'page-1', name: 'Page 1', nodes: [{ id: 'a', data: { imageDataUrl: once } }, { id: 'b', data: { imageDataUrl: twice } }, { id: 'c', data: { imageDataUrl: twice } }], edges: [] }], activePageId: 'page-1', probes: [] };
+    const args = saveProjectArgs({ meta, documentVersion: 1, document }, undefined, undefined);
+    expect(args).toEqual({ package: projectPackage({ meta, documentVersion: 1, document }), knownUpdatedAt: null, workspaceId: null });
+    expect((args.package as { document: unknown }).document).toBe(document);
+    // One character more saved, and it goes lean.
+    const more = { ...document, pages: [{ ...document.pages[0]!, nodes: [...document.pages[0]!.nodes, { id: 'd', data: { imageDataUrl: 'y'.repeat(600) } }, { id: 'e', data: { imageDataUrl: 'y'.repeat(600) } }] }] };
+    expect(Object.keys(saveProjectArgs({ meta, documentVersion: 1, document: more }, undefined, undefined))).toContain('lean');
+  });
 
   // The two ticks added were dropped here, so a crawl asked
   // for its VRF tables or its overlay never read either.

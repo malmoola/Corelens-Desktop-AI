@@ -11,6 +11,7 @@ mod icons;
 mod ipc_contract;
 mod jobs;
 mod keychain;
+mod lean;
 mod metafile;
 mod pdf;
 mod ratelimit;

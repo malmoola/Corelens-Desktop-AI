@@ -362,14 +362,22 @@ pub fn list_projects(state: State<'_, AppState>) -> CmdResult<Vec<ProjectMeta>> 
 ///
 /// `workspace_id` is where a project this save makes goes; with none, it
 /// goes into Unassigned. A project already stored stays where it is.
+///
+/// `lean` is the document when the page sent it with each long string once
+/// (see [`crate::lean`]); the package's own document is then empty and this
+/// one, whole again, is what is stored.
 #[tauri::command(async)]
 pub fn save_project(
     state: State<'_, AppState>,
-    package: ProjectPackage,
+    mut package: ProjectPackage,
     known_updated_at: Option<i64>,
     workspace_id: Option<String>,
+    lean: Option<crate::lean::LeanDocument>,
 ) -> CmdResult<Option<i64>> {
     crate::licence::permit(&state, crate::licence::Action::Save)?;
+    // A document whose pictures repeat is sent with each once, and made
+    // whole here, before the database is held.
+    package.document = crate::lean::document_to_store(package.document, lean)?;
     let conn = state.db.lock().map_err(db_err)?;
     let workspace = workspace_id
         .as_deref()

@@ -14,6 +14,7 @@
  * Rust side checks it can read each one and refuses one field more.
  */
 import type { EventRow, Probe, ProjectMeta } from '../types/domain';
+import { leanWhenShorter, type LeanText } from './longStrings';
 
 /** snake_case keys, as the probe engine and the database declare them. */
 export function snake(value: unknown): unknown {
@@ -53,6 +54,33 @@ export const projectPackage = (pkg: { meta: ProjectMeta; documentVersion: number
   document_version: pkg.documentVersion,
   document: pkg.document,
 });
+
+/** `LeanDocument` in `src-tauri/src/lean.rs`: a document as text, with each
+ *  of its long strings once beside it. */
+export const leanDocument = (lean: LeanText) => ({ text: lean.text, strings: lean.strings });
+
+/** A save sends its document lean when that is at least this many
+ *  characters shorter: a picture many devices carry, sent once. */
+export const LEAN_SAVES = 256 * 1024;
+
+/**
+ * What `save_project` is sent. A document whose long strings repeat goes as
+ * lean text with the strings beside it, and the backend makes it whole before
+ * it stores it: what is stored is the same either way. A thousand devices
+ * drawn with a dozen stencils are twenty megabytes of JSON, nearly all of it
+ * the pictures repeated, and a megabyte sent this way.
+ */
+export const saveProjectArgs = (
+  pkg: { meta: ProjectMeta; documentVersion: number; document: unknown },
+  known: number | null | undefined,
+  workspaceId: string | null | undefined,
+) => {
+  const lean = leanWhenShorter(pkg.document, LEAN_SAVES);
+  const rest = { knownUpdatedAt: known ?? null, workspaceId: workspaceId ?? null };
+  return lean
+    ? { package: projectPackage({ ...pkg, document: null }), lean: leanDocument(lean), ...rest }
+    : { package: projectPackage(pkg), ...rest };
+};
 
 /** `EventRow` in `src-tauri/src/db.rs`. */
 export const EVENT_ROW_KEYS = [
