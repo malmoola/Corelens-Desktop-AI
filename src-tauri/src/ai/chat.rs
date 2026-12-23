@@ -143,13 +143,20 @@ for.\n\
 - A long result comes in parts, and its last line says how to ask for the next: ask for it when you need the rest, \
 and never guess what a part you did not read holds.\n\n\
 Citing evidence:\n\
-- Where a tool gives a fact of a collection run with its evidence handle (ev:...), cite that fact by its handle, \
-written whole in the sentence that states it; get_evidence opens one. Never write a handle no tool gave you in this \
-conversation. Where a table is empty, say why as the tool gave it (none found by a command, failed, not \
-asked, nothing feeds it on that platform); an empty table is not a pass.\n\
-- When the turn ends Corelens checks your answer: handles no tool returned, sentences that name a device, an \
-interface, an address or a number without a handle, and cited sentences whose names and numbers the cited row does \
-not hold are marked for the engineer.\n\n\
+- A fact of a collection run comes with its evidence handle (ev:...) in the tool's result (ask_network gives it as \
+each fact's cite.handle). Cite the fact by that handle, copied whole and exactly, in square brackets after the \
+sentence or in the table row that states it; get_evidence opens one. Never write a handle no tool gave you in this \
+conversation, never shorten one and never build one from its parts. Where one result gave many rows of one table, \
+cite one handle under the table, or name the table and device once as (table \u{b7} device), instead of a handle in \
+every row.\n\
+- A fact read live in this conversation (run_show_command, run_diagnostic) has no handle: say once which device and \
+command it came from, in words or as (device \u{b7} command). A value the engineer gave needs no citation.\n\
+- Where a table is empty, say why as the tool gave it (none found by a command, failed, not asked, nothing feeds it \
+on that platform); an empty table is not a pass.\n\
+- When the turn ends Corelens checks the answer against what the tools returned and the engineer wrote in this \
+conversation. It marks a handle, or a (table \u{b7} device) or (device \u{b7} command), that no tool returned; a name, an \
+interface, an address or a number that is in none of them; and a cited sentence whose names and numbers are neither \
+in the rows it cites nor anywhere in the conversation. Never state a value you did not read.\n\n\
 The engineer's own documents:\n\
 - The project's documents folder, the library folder and the documents attached in the chat hold the engineer's designs (HLD, LLD), IP plans, MOPs, \
 runbooks and vendor guides, read on this computer. list_documents says what is there; search_library finds sections \
@@ -1133,19 +1140,30 @@ async fn turn(
         cost_micros: Some(0),
         ..Default::default()
     };
-    // The handles Corelens issued in the conversation the model was sent,
-    // earlier turns included, and what the model wrote in each round, for
-    // the check at the end.
+    // The handles get_evidence vouched for in the conversation the model
+    // was sent, earlier turns included, and what that conversation holds
+    // for an answer to stand on: every result a tool returned and every
+    // message the engineer wrote (not Corelens's own instructions to carry
+    // on, and not what the model wrote). Both are for the check at the end.
     let mut returned: Vec<String> = Vec::new();
+    let mut support = super::grounding::Support::default();
     for m in &messages {
-        if let Message::Tools { results } = m {
-            for r in results.iter().filter(|r| !r.is_error) {
-                for h in super::grounding::issued_handles(&r.name, &r.content) {
-                    if !returned.contains(&h) {
-                        returned.push(h);
+        match m {
+            Message::Tools { results } => {
+                for r in results {
+                    support.add_result(&r.content, !r.is_error);
+                    if r.is_error {
+                        continue;
+                    }
+                    for h in super::grounding::issued_handles(&r.name, &r.content) {
+                        if !returned.contains(&h) {
+                            returned.push(h);
+                        }
                     }
                 }
             }
+            Message::User { text } if !text.starts_with(CARRY_ON) => support.add_written(text),
+            _ => {}
         }
     }
     let mut written: Vec<String> = Vec::new();
@@ -1696,8 +1714,8 @@ async fn turn(
                         failed_calls.remove(i);
                     }
                 }
-                // Only a handle Corelens issued counts as returned: not one a
-                // refusal repeats, nor one a device printed.
+                // Vouched for by get_evidence: not a handle a refusal
+                // repeats, nor one a device printed.
                 for h in super::grounding::issued_handles(&call.name, &sent)
                     .into_iter()
                     .filter(|_| !out.is_error)
@@ -1708,6 +1726,8 @@ async fn turn(
                 }
                 (sent, out.is_error)
             };
+            // What the model is handed is what its answer may stand on.
+            support.add_result(&text, !is_error);
             emit(ChatEvent::ToolResult {
                 id: call.id.clone(),
                 name: call.name.clone(),
@@ -1809,7 +1829,7 @@ async fn turn(
         };
         let before = written.len() - answer_parts.len().clamp(1, written.len());
         let narration = written[..before].join("\n\n");
-        let g = grounding_of(host, project_id, &answer, &narration, &returned);
+        let g = grounding_of(host, project_id, &answer, &narration, &returned, &support);
         // Kept with the answer, so the conversation shows them when it is
         // opened again; a copilot answer is not kept, nor are its marks,
         // which quote its sentences.
@@ -1848,17 +1868,21 @@ async fn turn(
     Ok(())
 }
 
-/// The marks of a turn's answer, against the handles its tools returned
-/// and the open project's runs and devices.
+/// The marks of a turn's answer, against the handles its tools returned,
+/// the open project's runs and devices, and what the conversation holds.
+/// `vouched` are the handles get_evidence answered for. Any other handle
+/// the answer cites is one a tool returned when a result held it and it
+/// still names a fact, which is looked up only for the handles cited.
 fn grounding_of(
     host: &Host<'_>,
     project_id: &str,
     answer: &str,
     narration: &str,
-    returned: &[String],
+    vouched: &[String],
+    support: &super::grounding::Support,
 ) -> super::grounding::Grounding {
     let Ok(conn) = host.state.db.lock() else {
-        return super::grounding::check_turn(answer, narration, returned, &[], &|_| None);
+        return super::grounding::check_turn(answer, narration, vouched, &[], &|_| None, support);
     };
     let devices = crate::db::load_project(&conn, project_id)
         .ok()
@@ -1874,7 +1898,13 @@ fn grounding_of(
             .or_insert_with(|| super::grounding::resolved_forms(&conn, project_id, h, &devices))
             .clone()
     };
-    super::grounding::check_turn(answer, narration, returned, &names, &rows)
+    let mut returned = vouched.to_vec();
+    for h in super::grounding::handles_in(&format!("{narration}\n{answer}")) {
+        if !returned.contains(&h) && support.returned(&h) && rows(&h).is_some() {
+            returned.push(h);
+        }
+    }
+    super::grounding::check_turn(answer, narration, &returned, &names, &rows, support)
 }
 
 /// A turn's events as the panel reads them, with the project they are for.
@@ -2148,6 +2178,31 @@ mod tests {
             assert!(!SYSTEM_PROMPT.contains(never), "{never}");
         }
     }
+
+    /// How to cite is said so that what the model writes is what the check
+    /// reads: a handle copied whole, never shortened or rebuilt; a live
+    /// read named by its device and command; and what the check marks.
+    #[test]
+    fn the_prompt_says_how_to_cite_a_row_a_live_read_and_what_is_marked() {
+        for must in [
+            "cite.handle",
+            "copied whole and exactly",
+            "never shorten one and never build one from its parts",
+            "(table \u{b7} device)",
+            "A fact read live in this conversation (run_show_command, run_diagnostic) has no handle",
+            "(device \u{b7} command)",
+            "A value the engineer gave needs no citation",
+            "against what the tools returned and the engineer wrote in this conversation",
+            "Never state a value you did not read",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+        // The old rule, by which every statement without a handle was marked.
+        assert!(!SYSTEM_PROMPT.contains(
+            "sentences that name a device, an interface, an address or a number without a handle"
+        ));
+    }
+
     /// Asked to fix one problem, the model reads that problem first and
     /// proposes a change only for it and only from what the reads show; a
     /// secret is never changed.

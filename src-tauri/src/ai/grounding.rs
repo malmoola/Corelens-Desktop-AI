@@ -8,12 +8,29 @@
 //! three things are marked:
 //!
 //! - **invented**: a handle in the answer that no tool returned in the
-//!   conversation the model was sent;
-//! - **uncited**: a sentence that names a device, an interface, an address
-//!   or a number and cites no handle at all;
+//!   conversation the model was sent, or a short citation (`(table ·
+//!   device)`, `(device · command)`) naming what no result holds;
+//! - **uncited**: a sentence that cites no handle and names a device, an
+//!   interface, an address or a number that nothing in the conversation
+//!   holds;
 //! - **mismatched**: a cited sentence naming a device, an interface, an
-//!   address or a number that the rows it cites do not hold, or citing
-//!   nothing that still resolves.
+//!   address or a number that neither the rows it cites nor anything in
+//!   the conversation holds, or citing nothing that still resolves.
+//!
+//! "The conversation" is its [`Support`]: what the tools returned (a live
+//! command's output as much as a collection run's rows) and what the
+//! engineer wrote. A fact read a moment ago by a show command stands on
+//! that output, and a value the engineer pasted stands on their message,
+//! so neither is marked for want of a handle; a table row is a sentence
+//! like any other, and is held by the results its values came from. What
+//! the model itself wrote earlier is not support. With no support given
+//! ([`check`]) every name and number must be held by a cited row, which is
+//! how a summary written from supplied facts is checked.
+//!
+//! A handle counts as returned when a tool's result held it and it still
+//! names a fact of the project's runs: one a device printed that names
+//! nothing does not, and one that names a real row is checked against
+//! that row like any other.
 //!
 //! What the model writes before calling a tool ("I'll look at SW1") is
 //! narration, not the answer: it is checked for handles and against what
@@ -393,20 +410,25 @@ fn classify(w: &str, devices: &HashSet<String>) -> Option<(Kind, String)> {
     number(w).map(|n| (Kind::Number, n))
 }
 
+/// Every form one word can be compared in.
+fn word_forms(w: &str, out: &mut HashSet<String>) {
+    out.insert(w.to_ascii_lowercase());
+    // An address with its length also stands for the bare address.
+    if let Some((ip, _)) = address(w).as_deref().and_then(|a| a.split_once('/')) {
+        out.insert(ip.to_string());
+    }
+    for f in [address(w), interface(w), number(w)].into_iter().flatten() {
+        out.insert(f);
+    }
+}
+
 /// Every form a row's values can be compared in.
 fn row_forms(v: &Value, out: &mut HashSet<String>) {
     match v {
         Value::String(s) => {
             out.insert(s.to_ascii_lowercase());
             for w in words(s).chain(s.split(',').map(str::trim)) {
-                out.insert(w.to_ascii_lowercase());
-                // An address with its length also stands for the bare address.
-                if let Some((ip, _)) = address(w).as_deref().and_then(|a| a.split_once('/')) {
-                    out.insert(ip.to_string());
-                }
-                for f in [address(w), interface(w), number(w)].into_iter().flatten() {
-                    out.insert(f);
-                }
+                word_forms(w, out);
             }
         }
         Value::Number(n) => {
@@ -443,15 +465,192 @@ fn row_forms(v: &Value, out: &mut HashSet<String>) {
 
 // ------------------------------------------------------------------ check
 
-/// The marks of `answer`. `returned` holds the handles the turn's tools
-/// returned; `devices` the names a device of the project goes by;
-/// `rows` gives the forms of what a returned handle names, `None` where it
-/// names nothing any more.
+/// What a conversation gives an answer to stand on besides the rows it
+/// cites: everything its tools returned and everything the engineer wrote,
+/// in every form a name, an address, an interface or a number is compared
+/// in. Empty, it holds nothing, and every name must be held by a cited row.
+#[derive(Debug, Default, Clone)]
+pub struct Support {
+    /// The forms of every word of the results and the engineer's messages.
+    pool: HashSet<String>,
+    /// The same texts in lower case, for what is more than one word: a
+    /// device's name of several words, a command.
+    texts: Vec<String>,
+    /// The handles the tools' successful results held, as written.
+    handles: HashSet<String>,
+    /// The tables those handles name, by which a short citation is known
+    /// for one.
+    tables: HashSet<String>,
+    /// The devices those handles name, as a run knows them.
+    devices: HashSet<String>,
+}
+
+/// The words a short citation's part may begin with besides its value.
+const PART_LABELS: &[&str] = &["run ", "device ", "table ", "command "];
+/// The words a command read from a device begins with.
+const READ_VERBS: &[&str] = &[
+    "show ",
+    "get ",
+    "diagnose ",
+    "display ",
+    "execute ",
+    "ping ",
+    "traceroute ",
+];
+
+impl Support {
+    fn add(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        for w in words(text) {
+            word_forms(w, &mut self.pool);
+        }
+        // JSON and tables part their values with marks the prose splitter
+        // keeps (`"vlan":120,`), so each run of what a value is made of is
+        // a word as well.
+        for w in text
+            .split(|c: char| {
+                !(c.is_alphanumeric() || matches!(c, '.' | ':' | '/' | '-' | '_' | '%'))
+            })
+            .map(|w| w.trim_matches(['.', ':', '/', '-', '_']))
+            .filter(|w| !w.is_empty())
+        {
+            word_forms(w, &mut self.pool);
+        }
+        self.texts.push(text.to_lowercase());
+    }
+
+    /// What a tool returned, as the model was given it. A failed call's
+    /// words support a sentence that repeats them (the address that did
+    /// not answer); only a successful result's handles are ones a tool
+    /// returned.
+    pub fn add_result(&mut self, text: &str, ok: bool) {
+        self.add(text);
+        if !ok {
+            return;
+        }
+        for h in handles_in(text) {
+            if let Ok(cite::Handle::Row { device, table, .. }) = cite::parse(&h) {
+                self.tables.insert(table.to_ascii_lowercase());
+                self.devices.insert(device.to_ascii_lowercase());
+            }
+            self.handles.insert(h);
+        }
+    }
+
+    /// What the engineer wrote: a value they gave is theirs to rely on.
+    pub fn add_written(&mut self, text: &str) {
+        self.add(text);
+    }
+
+    /// Whether a tool's successful result held this handle.
+    pub fn returned(&self, handle: &str) -> bool {
+        self.handles.contains(handle)
+    }
+
+    /// Whether the conversation holds a word of the answer, in the form it
+    /// is compared in or as written; a name of several words, as a run.
+    fn holds(&self, word: &str, form: &str) -> bool {
+        self.pool.contains(form)
+            || self.pool.contains(&word.to_ascii_lowercase())
+            || (form.contains(' ') && self.texts.iter().any(|t| t.contains(form)))
+    }
+
+    /// Whether some result or message holds `part` as written.
+    fn says(&self, part: &str) -> bool {
+        !part.is_empty() && self.texts.iter().any(|t| t.contains(part))
+    }
+}
+
+/// A short citation: a group in round or square brackets whose parts are
+/// parted by a middle dot, as Corelens's own results part a device, a
+/// table and a command (`(mac_table · dev-a)`, `(SW1 · show vpc brief)`).
+struct Short {
+    /// Where the group is in the sentence, brackets included.
+    at: std::ops::Range<usize>,
+    /// Whether every part of it is something the conversation holds.
+    found: bool,
+}
+
+/// The short citations of a sentence. A group whose parts are all held by
+/// the conversation is one that was returned. One that names a table of a
+/// run, a read command, or labels its parts (`table …`, `device …`), and
+/// has a part nothing holds, is one that was not. Anything else in
+/// brackets is prose.
+fn short_citations(sentence: &str, support: &Support) -> Vec<Short> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(open) = sentence[from..].find(['(', '[']).map(|i| from + i) {
+        let close_with = if sentence[open..].starts_with('(') {
+            ')'
+        } else {
+            ']'
+        };
+        let Some(close) = sentence[open + 1..].find(close_with).map(|i| open + 1 + i) else {
+            break;
+        };
+        from = close + 1;
+        let inside = &sentence[open + 1..close];
+        if !inside.contains('\u{b7}') || inside.contains("ev:") || inside.contains(['(', '[']) {
+            continue;
+        }
+        let parts: Vec<String> = inside
+            .split('\u{b7}')
+            .map(|p| {
+                let p = p.trim().trim_matches('`').trim().to_lowercase();
+                PART_LABELS
+                    .iter()
+                    .find_map(|l| p.strip_prefix(l).map(str::to_string))
+                    .unwrap_or(p)
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect();
+        if parts.len() < 2 || parts.iter().any(String::is_empty) {
+            continue;
+        }
+        let found = parts.iter().all(|p| support.says(p));
+        let cites = inside
+            .split('\u{b7}')
+            .map(|p| p.trim().trim_matches('`').trim().to_lowercase())
+            .any(|p| PART_LABELS.iter().any(|l| p.starts_with(l)))
+            || parts
+                .iter()
+                .any(|p| support.tables.contains(p) || READ_VERBS.iter().any(|v| p.starts_with(v)));
+        if found || cites {
+            out.push(Short {
+                at: open..close + 1,
+                found,
+            });
+        }
+    }
+    out
+}
+
+/// The marks of `answer` where every name must be held by a row it cites:
+/// [`check_with`] and nothing of a conversation to stand on. `returned`
+/// holds the handles that may be cited; `devices` the names a device of
+/// the project goes by; `rows` gives the forms of what a returned handle
+/// names, `None` where it names nothing any more.
 pub fn check(
     answer: &str,
     returned: &[String],
     devices: &[String],
     rows: &dyn Fn(&str) -> Option<HashSet<String>>,
+) -> Grounding {
+    check_with(answer, returned, devices, rows, &Support::default())
+}
+
+/// The marks of `answer` against the handles `returned`, the rows they
+/// name and what the conversation holds (`support`).
+pub fn check_with(
+    answer: &str,
+    returned: &[String],
+    devices: &[String],
+    rows: &dyn Fn(&str) -> Option<HashSet<String>>,
+    support: &Support,
 ) -> Grounding {
     let returned: HashSet<&str> = returned.iter().map(String::as_str).collect();
     // A name of one word is looked up word by word; a name of several is
@@ -475,6 +674,7 @@ pub fn check(
             known.insert(device.to_ascii_lowercase());
         }
     }
+    known.extend(support.devices.iter().cloned());
     let mut g = Grounding::default();
     for h in handles_in(answer) {
         if !returned.contains(h.as_str()) && !g.invented.contains(&h) {
@@ -483,7 +683,20 @@ pub fn check(
     }
     for sentence in sentences(answer) {
         let handles = handles_in(&sentence);
-        let mut bare = sentence.clone();
+        // A short citation is taken out of the sentence, as a handle is:
+        // what it names is where the statement came from, not a statement.
+        let mut bare = String::with_capacity(sentence.len());
+        let mut kept = 0;
+        for short in short_citations(&sentence, support) {
+            bare.push_str(&sentence[kept..short.at.start]);
+            bare.push(' ');
+            kept = short.at.end;
+            let written = sentence[short.at.clone()].to_string();
+            if !short.found && !g.invented.contains(&written) {
+                g.invented.push(written);
+            }
+        }
+        bare.push_str(&sentence[kept..]);
         for h in &handles {
             bare = bare.replace(h.as_str(), " ");
         }
@@ -510,10 +723,17 @@ pub fn check(
             continue;
         }
         if handles.is_empty() {
-            g.uncited_sentences.push(sentence);
+            // No handle: it stands when the conversation holds every name
+            // and number in it, and is marked when one is in nothing a tool
+            // returned or the engineer wrote.
+            if tokens.iter().any(|(w, _, form)| !support.holds(w, form)) {
+                g.uncited_sentences.push(sentence);
+            }
             continue;
         }
-        // Where nothing cited resolves, no row holds any of it.
+        // Where nothing cited resolves, no row holds any of it, and what
+        // the conversation holds does not make up for a citation of
+        // nothing.
         let cited: Vec<HashSet<String>> = handles
             .iter()
             .filter(|h| returned.contains(h.as_str()))
@@ -527,7 +747,8 @@ pub fn check(
             let held = counted
                 || cited
                     .iter()
-                    .any(|r| r.contains(form) || r.contains(&w.to_ascii_lowercase()));
+                    .any(|r| r.contains(form) || r.contains(&w.to_ascii_lowercase()))
+                || (!cited.is_empty() && support.holds(w, form));
             if !held && !missing.iter().any(|m| m == w) {
                 missing.push(w.to_string());
             }
@@ -552,9 +773,10 @@ pub fn check_turn(
     returned: &[String],
     devices: &[String],
     rows: &dyn Fn(&str) -> Option<HashSet<String>>,
+    support: &Support,
 ) -> Grounding {
-    let mut g = check(narration, returned, devices, rows);
-    let a = check(answer, returned, devices, rows);
+    let mut g = check_with(narration, returned, devices, rows, support);
+    let a = check_with(answer, returned, devices, rows, support);
     for h in a.invented {
         if !g.invented.contains(&h) {
             g.invented.push(h);
@@ -565,10 +787,13 @@ pub fn check_turn(
     g
 }
 
-/// The handles a tool's successful result issues. Only `get_evidence`
-/// issues one, alone on its first line, and only when the handle it was
-/// given still names a fact; a handle anywhere else in a result, such as in
-/// what a device printed, is text, not evidence Corelens gave.
+/// The handles `get_evidence` vouches for in a successful result: the one
+/// alone on its first line, given only when the handle it was asked about
+/// still named a fact. Such a handle stays one a tool returned even if
+/// its row has changed since, and the sentence citing it is then marked as
+/// held by nothing. A handle anywhere else in a result counts as returned
+/// only while it names a fact ([`Support::returned`] and a row to show for
+/// it), so one a device printed that names nothing is not.
 pub fn issued_handles(tool: &str, text: &str) -> Vec<String> {
     if tool != "get_evidence" {
         return Vec::new();
@@ -1193,6 +1418,125 @@ mod tests {
             );
         }
         assert_eq!(labels.len(), DEFAULT_LABELS.len());
+    }
+
+    /// A conversation as a turn leaves it: a row from a collected run
+    /// with its handle, a live read with Corelens's own header over it,
+    /// and a value the engineer gave.
+    fn conversation() -> (Support, String) {
+        let handle = "ev:col-1/dev-a/3/mac_table/0123456789ab";
+        let mut s = Support::default();
+        s.add_written("The printer at 192.0.2.77 cannot reach its server. Keep it short.");
+        s.add_result(
+            &serde_json::json!({ "rows": [{ "device": "dev-a", "vlan": 120, "mac": "0200.5e00.5301", "interface": "GigabitEthernet1/0/7", "cite": { "handle": handle } }] }).to_string(),
+            true,
+        );
+        s.add_result(
+            "SW1 (192.0.2.10) \u{b7} cisco_ios \u{b7} `show interfaces status`\nPort      Name       Status       Vlan  Duplex  Speed\nGi1/0/7   printer    connected    120   a-full  a-100\nGi1/0/8   spare      notconnect   1     auto    auto",
+            true,
+        );
+        s.add_result(
+            "\"SW9\" is not a device of the project open in Corelens, so nothing was done.",
+            false,
+        );
+        (s, handle.to_string())
+    }
+
+    fn mac_row(h: &str, good: &str) -> Option<HashSet<String>> {
+        (h == good).then(|| forms(serde_json::json!({ "_device": "dev-a", "vlan": "120", "mac": "0200.5e00.5301", "interface": "GigabitEthernet1/0/7" })))
+    }
+
+    #[test]
+    fn a_true_answer_built_from_the_conversation_s_results_is_clean() {
+        let (support, good) = conversation();
+        let rows = |h: &str| mac_row(h, &good);
+        let answer = format!(
+            "The printer is on Gi1/0/7 of SW1, in VLAN 120.\n\n\
+             | Port | Status | VLAN | Speed |\n|---|---|---|---|\n\
+             | Gi1/0/7 | connected | 120 | a-100 |\n\
+             | Gi1/0/8 | notconnect | 1 | auto |\n\n\
+             ## Port Gi1/0/7\n\
+             dev-a learned 0200.5e00.5301 on GigabitEthernet1/0/7 in VLAN 120 [{good}].\n\
+             The same entry, cited the short way (mac_table \u{b7} dev-a).\n\
+             The port is connected at a-100 (SW1 \u{b7} show interfaces status).\n\
+             192.0.2.77 is the address you gave.\n\n\
+             ## Could not check\n- SW9: it is not a device of the project."
+        );
+        let g = check_with(
+            &answer,
+            std::slice::from_ref(&good),
+            &["SW1".into(), "SW9".into()],
+            &rows,
+            &support,
+        );
+        assert_eq!(g, Grounding::default(), "{g:#?}");
+    }
+
+    #[test]
+    fn a_claim_nothing_in_the_conversation_supports_is_still_marked() {
+        let (support, good) = conversation();
+        let rows = |h: &str| mac_row(h, &good);
+        let made_up = "ev:col-1/dev-a/3/mac_table/ffffffffffff";
+        let answer = format!(
+            "The printer is on Gi1/0/7 of SW1.\n\
+             Its uplink is Gi1/0/48, which is down.\n\
+             The server answers at 203.0.113.9.\n\
+             | Gi1/0/9 | connected | 300 | a-1000 |\n\
+             dev-a learned the entry on Gi1/0/24 [{good}].\n\
+             Gi1/0/7 carries VLAN 120 [{made_up}].\n\
+             The neighbour agrees (mac_table \u{b7} dev-z).\n\
+             Spanning tree is stable (SW1 \u{b7} show spanning-tree summary).\n\
+             Both states were seen (up \u{b7} down) on the day."
+        );
+        let g = check_with(
+            &answer,
+            std::slice::from_ref(&good),
+            &["SW1".into()],
+            &rows,
+            &support,
+        );
+        assert_eq!(
+            g.uncited_sentences,
+            [
+                "Its uplink is Gi1/0/48, which is down.",
+                "The server answers at 203.0.113.9.",
+                "| Gi1/0/9 | connected | 300 | a-1000 |",
+            ],
+            "{g:#?}"
+        );
+        assert_eq!(g.mismatched.len(), 2, "{g:#?}");
+        assert_eq!(g.mismatched[0].missing, ["Gi1/0/24"]);
+        // A handle no tool returned holds nothing, whatever the
+        // conversation holds besides.
+        assert_eq!(g.mismatched[1].handles, [made_up]);
+        assert_eq!(g.mismatched[1].missing, ["Gi1/0/7", "120"]);
+        assert_eq!(
+            g.invented,
+            [
+                made_up,
+                "(mac_table \u{b7} dev-z)",
+                "(SW1 \u{b7} show spanning-tree summary)",
+            ],
+            "a group of words in brackets is not a citation: {g:#?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_call_s_words_are_held_and_its_handles_are_not_returned() {
+        let h = "ev:col-1/dev-a/3/arp/0123456789ab";
+        let mut s = Support::default();
+        s.add_result(&format!("192.0.2.9 did not answer [{h}]"), false);
+        assert!(!s.returned(h), "a failed call returned no fact");
+        assert!(s.holds("192.0.2.9", "192.0.2.9"));
+        s.add_result(&format!("{{\"handle\":\"{h}\",\"vlan\":120}}"), true);
+        assert!(s.returned(h));
+        assert!(
+            s.holds("120", "120"),
+            "a JSON number is a word of the result"
+        );
+        assert!(!s.holds("121", "121"));
+        // With nothing to stand on, nothing is held.
+        assert!(!Support::default().holds("120", "120"));
     }
 
     #[test]
