@@ -8,7 +8,9 @@
 import { useEffect, useState } from 'react';
 
 import { t, type MessageKey } from '../i18n';
+import { startCrawlRun } from '../lib/crawlRun';
 import { startDiscoverRun } from '../lib/discoverRun';
+import { startSweepRun } from '../lib/sweepRun';
 import { INFRASTRUCTURE_CLASSES } from '../lib/deviceRoles';
 import { ipc, type DiscoveryProposal } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
@@ -18,7 +20,7 @@ import { ChromeIcon } from './chromeIcons';
 /** Starts the run a proposal names; its run id where the engine gives one. */
 async function start(p: DiscoveryProposal): Promise<string | undefined> {
   if (p.engine === 'sweep') {
-    await ipc.startSweep(p.targets, { timeoutMs: 800, concurrency: 64, identify: true, scanPorts: false });
+    await startSweepRun(p.targets, { timeoutMs: 800, concurrency: 64, identify: true, scanPorts: false });
     return undefined;
   }
   const others = [
@@ -26,7 +28,7 @@ async function start(p: DiscoveryProposal): Promise<string | undefined> {
     ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
   ].filter((id): id is string => !!id && id !== p.credentialId);
   if (p.engine === 'crawl') {
-    await ipc.startCrawl(
+    await startCrawlRun(
       {
         seed: p.targets[0] ?? '',
         subnets: p.within,

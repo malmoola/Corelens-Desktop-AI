@@ -14,6 +14,7 @@ import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } 
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
 import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import type { DiscoverDevices } from '../lib/discoverDevices';
 import { projectFolderFiles } from '../lib/projectFolder';
 import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
 import { applyJob } from '../lib/jobs';
@@ -993,6 +994,10 @@ interface Store {
   /** `planOnly`: a preview of the run's plan, which draws nothing. */
   discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
   setDiscoverRun: (r: Store['discoverRun']) => void;
+  /** The devices of the collection run being followed, live: one row a
+   *  device. Outlives the panel as the run does. */
+  discoverDevices: DiscoverDevices | null;
+  setDiscoverDevices: (d: DiscoverDevices | null) => void;
   /** A trace on the Tracert tab, and a run on the Collect tab,
    *  which outlive their panels the same way: what is running and what it
    *  found stay here, so a tab change loses nothing. */
@@ -1511,6 +1516,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -2280,6 +2286,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   dockFilterRequest: null,
   pendingCrawlResult: null,
   discoverRun: null,
+  discoverDevices: null,
   canvasFilter: null,
   collapsed: [],
   autoCollapsed: [],
@@ -2966,6 +2973,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
   setDiscoverRun(r) {
     set({ discoverRun: r });
+  },
+  setDiscoverDevices(d) {
+    set({ discoverDevices: d });
   },
   requestDockFilter(f) {
     set({ dockFilterRequest: f });

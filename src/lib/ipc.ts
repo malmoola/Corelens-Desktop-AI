@@ -2711,12 +2711,14 @@ export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: C
 
 export type CollectionEvent =
   | { kind: 'started'; runId: string; targets: number }
-  | { kind: 'device'; runId: string; deviceId: string; host: string; phase: string }
+  /** `name`: what a neighbour called the device, where one named it. */
+  | { kind: 'device'; runId: string; deviceId: string; host: string; phase: string; name?: string | null }
   | { kind: 'identified'; runId: string; deviceId: string; os: string; probe: string }
   | { kind: 'probe'; runId: string; deviceId: string; id: string; cmd: string; status: string; flags: string[] }
   | { kind: 'planned'; runId: string; deviceId: string; steps: number; skipped: number }
   | { kind: 'step'; runId: string; deviceId: string; stepId: string; cmd: string; status: string; rows: number; durationMs: number; context: string | null }
-  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number }
+  /** `name`: what the device is called, as far as its session showed. */
+  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number; name?: string | null }
   /** `notVisited`: addresses devices named that the run did not go to;
    *  `deviceLimit`: the limit, when it ended the run with addresses left. */
   | { kind: 'finished'; runId: string; devices: number; failed: number; cancelled: boolean; notVisited?: number; deviceLimit?: number | null }
