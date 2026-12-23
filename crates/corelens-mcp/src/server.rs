@@ -363,7 +363,22 @@ impl<B: Backend> Server<B> {
             }
         }
     }
+}
 
+/// The progress notes of one waiting call. They end when this is dropped,
+/// which is when the call it belongs to ends: answered, or cancelled and
+/// dropped where it stood. Ended only by an answered call, the notes of a
+/// cancelled one went on for as long as the server ran and, holding the
+/// way out open, kept it from ever closing.
+struct Ticker(JoinHandle<()>);
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl<B: Backend> Server<B> {
     fn notification(&self, method: &str, params: &Value) {
         if method == "notifications/cancelled" {
             let key = params.get("requestId").map(|v| v.to_string());
@@ -437,7 +452,7 @@ impl<B: Backend> Server<B> {
         ) {
             (true, Some(token)) if token.is_string() || token.is_number() => {
                 let tx = tx.clone();
-                Some(tokio::spawn(async move {
+                Some(Ticker(tokio::spawn(async move {
                     let mut n = 0u64;
                     loop {
                         tokio::time::sleep(PROGRESS_EVERY).await;
@@ -447,7 +462,7 @@ impl<B: Backend> Server<B> {
                             break;
                         }
                     }
-                }))
+                })))
             }
             _ => None,
         };
@@ -460,10 +475,11 @@ impl<B: Backend> Server<B> {
             r.insert(key.clone(), None);
         }
         let handle = tokio::spawn(async move {
+            // Held by the call: it ends when the call does, however that
+            // is, a cancelled call included.
+            let ticker = ticker;
             let outcome = me.backend.call(&name, arguments, client.as_deref()).await;
-            if let Some(t) = ticker {
-                t.abort();
-            }
+            drop(ticker);
             // Cancelled meanwhile: the entry is gone and nothing is sent.
             let still_wanted = me
                 .running
@@ -609,6 +625,32 @@ mod tests {
                 .iter()
                 .all(|r| r["method"] != "notifications/progress"),
             "no token, no progress"
+        );
+    }
+
+    // A waiting call that is cancelled stops reporting progress, and the
+    // server closes once its input has: the notes of a cancelled call went
+    // on without end and kept the output open.
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_waiting_call_stops_reporting_progress_and_lets_the_server_close() {
+        let init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "claude-ai", "version": "0.1.0" } } }).to_string();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_change_status", "arguments": { "change_id": "c1" }, "_meta": { "progressToken": 7 } } }).to_string();
+        let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1, "reason": "user stopped" } }).to_string();
+        let talked = tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            talk(&[init, call, cancel]),
+        )
+        .await;
+        let (replies, raw) = talked.expect("the server closes after its input does");
+        assert!(
+            replies.iter().all(|r| r["id"] != 1),
+            "a cancelled request is never answered: {raw}"
+        );
+        assert!(
+            replies
+                .iter()
+                .all(|r| r["method"] != "notifications/progress"),
+            "no progress for a call that was cancelled before its first note: {raw}"
         );
     }
 
