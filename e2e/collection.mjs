@@ -122,17 +122,17 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
   const listeners = {}, callbacks = {};
   let next = 1;
   window.__calls = [];
-  // Events to the page, as the collector emits them.
+  // Events to the page, as the collector emits them: to every listener of
+  // the channel, as the backend's events reach each one that asked.
   window.__cvEmit = (event, payload) => {
-    const id = listeners[event];
-    if (id && callbacks[id]) callbacks[id]({ event, id, payload });
+    for (const id of listeners[event] ?? []) if (callbacks[id]) callbacks[id]({ event, id, payload });
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args = {}) {
       window.__calls.push({ cmd, args });
-      if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return Promise.resolve(next++); }
+      if (cmd === "plugin:event|listen") { (listeners[args.event] ??= []).push(args.handler); return Promise.resolve(next++); }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
@@ -183,7 +183,8 @@ await page.addInitScript(({ p, r, d, a, sh, tp, rd }) => {
       if (cmd === "collection_run") return Promise.resolve(d);
       if (cmd === "collection_table") return Promise.resolve(args.table === "arp" ? a : []);
       if (cmd === "collection_raw") return Promise.resolve("Cisco IOS Software, C2960X Software\nnot-a-real-secret was <removed-by-corelens>");
-      if (cmd === "start_collection") return Promise.resolve("col-2");
+      // A run id of its own where a check below asks for one.
+      if (cmd === "start_collection") return Promise.resolve(window.__nextRun ?? "col-2");
       return Promise.resolve([]);
     },
   };
@@ -576,6 +577,145 @@ check("switched off in Settings, the Collect form offers no comparison", (await 
   check("and Start collection sends the run's other subnets only",
     left?.input.follow?.subnetLimit === "10.20.0.0/24" && JSON.stringify(left.input.scanSubnets) === JSON.stringify(["10.20.0.0/24"]) && left.input.follow?.maxHops === 2, JSON.stringify(left?.input));
   await page.evaluate(() => window.__cvStore.getState().setCollectionRun({ busy: false, again: null }));
+}
+
+// The devices of a run, live: one row a device under the default engine,
+// with where it is, a bar of its commands answered against planned, and why
+// it failed; written a batch at a time; still there after another tab; and
+// for a run started from the Collect view as well.
+{
+  const list = page.locator('[data-region="discover-devices"]');
+  const emit = (events) => page.evaluate((all) => { for (const e of all) window.__cvEmit("corelens://collection", e); }, events);
+  const run = "col-live-1";
+  const device = (id, host, phase = "connecting") => ({ kind: "device", runId: run, deviceId: id, host, phase });
+  const stepDone = (id, cmd, status = "ok") => ({ kind: "step", runId: run, deviceId: id, stepId: cmd, cmd, status, rows: 1, durationMs: 5, context: null });
+  const rowOf = (host) => list.locator(`[role="row"][data-address="${host}"]`);
+  const ROWS = '[data-region="discover-devices"] [role="row"][data-address]';
+  const rowCount = (n) => page.waitForFunction(([sel, want]) => document.querySelectorAll(sel).length === want, [ROWS, n]);
+  const rowStates = () => page.locator(ROWS).evaluateAll((rows) => rows.map((r) => `${r.dataset.address} ${r.dataset.state}`));
+  const cellsOf = (host) => rowOf(host).evaluate((row) => Object.fromEntries([...row.querySelectorAll("[data-cell]")].map((c) => [c.dataset.cell, c.textContent])));
+  const settingWrites = () => page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting").map((c) => c.args));
+
+  // Typing in the form writes the setting that changed, once a character.
+  const seedField = page.locator('.cv-step[data-step="seeds"]').locator("label", { hasText: "Seed devices" }).locator("input");
+  await seedField.fill("");
+  await settle(page);
+  const writesBefore = (await settingWrites()).length;
+  await seedField.pressSequentially("192.0.2.10");
+  await settle(page);
+  const typedWrites = (await settingWrites()).slice(writesBefore);
+  check("typing a seed writes the seed only, once a character, not every setting of the form",
+    typedWrites.length > 0 && typedWrites.length <= 10 && typedWrites.every((w) => w.key === "scanSeed") && typedWrites[typedWrites.length - 1].value === "192.0.2.10",
+    JSON.stringify(typedWrites.map((w) => w.key)));
+
+  await page.locator('.cv-step[data-step="logins"]').locator("label", { hasText: "Username" }).first().locator("input").fill("reader");
+  await page.locator('.cv-step[data-step="logins"]').locator("label", { hasText: "Password" }).first().locator("input").fill("not-a-real-password");
+  await page.evaluate((id) => { window.__nextRun = id; }, run);
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await page.locator('.cv-discover-run [data-region="crawl-start"]').click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, startsBefore);
+  await emit([{ kind: "started", runId: run, targets: 1 }]);
+  await list.waitFor();
+  check("the list is brought into sight when the run starts", await list.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.top < window.innerHeight; }));
+  check("a run on the default engine has its list from the start, before any device is dialled",
+    (await list.getAttribute("data-run")) === run && (await list.locator('[data-hint="discover-devices-none"]').count()) === 1);
+
+  await emit([
+    device("dev-a", "192.0.2.10"), device("dev-b", "192.0.2.11"), device("dev-c", "192.0.2.99"),
+    { kind: "identified", runId: run, deviceId: "dev-a", os: "cisco_ios", probe: "show version" },
+    { kind: "planned", runId: run, deviceId: "dev-a", steps: 4, skipped: 0 },
+    stepDone("dev-a", "show version"), stepDone("dev-a", "show inventory", "timeout"),
+    { kind: "deviceDone", runId: run, deviceId: "dev-b", host: "192.0.2.11", os: "cisco_ios", failure: null, commands: 3 },
+    { kind: "deviceDone", runId: run, deviceId: "dev-c", host: "192.0.2.99", os: null, failure: "auth", commands: 0 },
+  ]);
+  await rowCount(3);
+  const order = await rowStates();
+  check("one row a device, the one being worked on first", JSON.stringify(order) === JSON.stringify(["192.0.2.10 collecting", "192.0.2.11 collected", "192.0.2.99 failed"]), JSON.stringify(order));
+  const busy = await rowOf("192.0.2.10").evaluate((row) => {
+    const bar = row.querySelector(".cv-crawl-bar");
+    return {
+      chip: row.querySelector(".cv-crawl-state")?.className,
+      bar: bar ? { done: bar.dataset.done, failed: bar.dataset.failed, remaining: bar.dataset.remaining, doneWidth: bar.querySelector(".is-done")?.style.width, failedWidth: bar.querySelector(".is-failed")?.style.width, now: bar.getAttribute("aria-valuenow"), max: bar.getAttribute("aria-valuemax") } : null,
+    };
+  });
+  const busyCells = await cellsOf("192.0.2.10");
+  check("its row says its system, its state and the command it answered last",
+    busyCells.address === "192.0.2.10" && busyCells.system === "cisco_ios" && busyCells.state === "Collecting" && /is-collecting/.test(busy.chip ?? "") && busyCells.doing === "Last answered: show inventory", JSON.stringify(busyCells));
+  check("its bar is the commands answered, failed and still to come, against the plan",
+    busy.bar?.done === "1" && busy.bar.failed === "1" && busy.bar.remaining === "2" && busy.bar.doneWidth === "25%" && busy.bar.failedWidth === "25%" && busy.bar.now === "2" && busy.bar.max === "4" && busyCells.bar === "2 of 4", JSON.stringify({ ...busy, cells: busyCells }));
+  const failedCells = await cellsOf("192.0.2.99");
+  check("a device that failed says why", /is-failed/.test((await rowOf("192.0.2.99").locator(".cv-crawl-state").getAttribute("class")) ?? "") && failedCells.state === "Failed" && failedCells.doing === "The login was refused", JSON.stringify(failedCells));
+  check("a device read is marked collected, in the older table's colours", /is-collected/.test((await rowOf("192.0.2.11").locator(".cv-crawl-state").getAttribute("class")) ?? ""));
+  const countsLine = await list.locator('[data-field="discover-device-counts"]').innerText();
+  check("the heading counts the devices by state", countsLine === "1 collecting · 1 collected · 1 failed", countsLine);
+
+  // A burst of events is one write to the store, not one each.
+  await page.evaluate(() => {
+    window.__listWrites = 0;
+    window.__stopCounting = window.__cvStore.subscribe((now, before) => { if (now.discoverDevices !== before.discoverDevices) window.__listWrites += 1; });
+  });
+  await emit(Array.from({ length: 150 }, (_, n) => stepDone("dev-a", `show thing ${n}`)));
+  await page.waitForFunction(() => document.querySelector('[data-region="discover-devices"] [data-address="192.0.2.10"] .cv-crawl-bar')?.dataset.done === "151");
+  const listWrites = await page.evaluate(() => { window.__stopCounting(); return window.__listWrites; });
+  check("150 events heard together are written to the store once", listWrites === 1, String(listWrites));
+  check("a device that answered more than its plan held is measured against what it was asked", (await cellsOf("192.0.2.10")).bar === "152 of 152");
+
+  // Stop stops the engine that is running, whatever the form's engine says.
+  const cancelsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "cancel_collection").length);
+  await page.locator(".cv-discover-run .cv-btn-stop").click();
+  await settle(page);
+  check("Stop stops the collection that is running", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "cancel_collection").length)) === cancelsBefore + 1 && !(await page.evaluate(() => window.__calls.some((c) => c.cmd === "cancel_crawl"))));
+
+  // The list is the run's, not the panel's: what happens while another tab is shown is there on return.
+  await page.locator(".cv-panel .cv-tabs button", { hasText: "Backups" }).click();
+  await settle(page);
+  await emit([{ kind: "deviceDone", runId: run, deviceId: "dev-a", host: "192.0.2.10", os: "cisco_ios", failure: null, commands: 151 }, device("dev-d", "192.0.2.12")]);
+  await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).click();
+  await list.waitFor();
+  await rowOf("192.0.2.12").waitFor();
+  const afterAway = await rowStates();
+  check("the list goes on while the tab is away, and the device now being dialled is first", JSON.stringify(afterAway) === JSON.stringify(["192.0.2.12 dialling", "192.0.2.10 collected", "192.0.2.11 collected", "192.0.2.99 failed"]), JSON.stringify(afterAway));
+
+  // Several hundred devices: every one listed, the list inside its own scroller, the rows filtered as typed.
+  await emit(Array.from({ length: 400 }, (_, n) => device(`dev-many-${n}`, `198.51.${100 + Math.floor(n / 200)}.${(n % 200) + 1}`)));
+  await rowCount(404);
+  const many = await list.evaluate((el) => ({ height: el.clientHeight, scrolls: el.scrollHeight > el.clientHeight, first: el.querySelector("[data-address]")?.dataset.state, last: [...el.querySelectorAll("[data-address]")].slice(-3).map((r) => r.dataset.state) }));
+  check("four hundred devices are all listed, inside the list's own scroller", many.height < 420 && many.scrolls, JSON.stringify(many));
+  check("with the finished ones after every device still being worked on", many.first === "dialling" && JSON.stringify(many.last) === JSON.stringify(["collected", "collected", "failed"]), JSON.stringify(many));
+  // A row that did not change is not drawn again: its element is the one it was.
+  await page.evaluate(() => { window.__keptRow = document.querySelector('[data-region="discover-devices"] [data-address="198.51.100.7"]'); window.__keptRow.dataset.seen = "1"; });
+  await emit([{ kind: "identified", runId: run, deviceId: "dev-many-0", os: "cisco_ios", probe: "show version" }]);
+  await page.waitForFunction(() => document.querySelector('[data-region="discover-devices"] [data-address="198.51.100.1"]')?.dataset.state === "collecting");
+  check("a row that did not change keeps its element when another one moves", await page.evaluate(() => document.querySelector('[data-region="discover-devices"] [data-address="198.51.100.7"]') === window.__keptRow && window.__keptRow.dataset.seen === "1"));
+  await list.locator(".cv-list-filter").fill("refused");
+  await rowCount(1);
+  check("the filter finds a device by why it failed", (await page.locator(ROWS).first().getAttribute("data-address")) === "192.0.2.99");
+  await list.locator(".cv-list-filter").fill("");
+
+  // The run ends: nothing is left looking busy, the rows take the names the run read, and the result goes to the review.
+  await emit([{ kind: "finished", runId: run, devices: 3, failed: 1, cancelled: true }]);
+  await page.waitForFunction(() => document.querySelector('[data-region="discover-devices"]')?.dataset.ended === "true" && document.querySelector('[data-region="discover-devices"] [data-address="192.0.2.10"] [data-cell="name"]')?.textContent === "SW-A");
+  const ended = await page.locator(ROWS).evaluateAll((rows) => ({ states: [...new Set(rows.map((r) => r.dataset.state))].sort(), names: rows.map((r) => [r.dataset.address, r.querySelector('[data-cell="name"]').textContent]).filter(([, name]) => name).map((pair) => pair.join(" ")).sort() }));
+  check("when the run ends no device is left looking at work", JSON.stringify(ended.states) === JSON.stringify(["collected", "failed", "skipped"]), JSON.stringify(ended.states));
+  check("and each device read has the name the run read", JSON.stringify(ended.names) === JSON.stringify(["192.0.2.10 SW-A", "192.0.2.11 SW-B"]), JSON.stringify(ended.names));
+  await page.waitForFunction(() => window.__cvStore.getState().discoverRun === null);
+  check("the finished run is handed to the review, and its list stays until the next run", /Collected 3 devices, 1 failed/.test(await page.locator(".cv-discover-status").innerText()) && (await list.count()) === 1, await page.locator(".cv-discover-status").innerText());
+
+  // A run started from the Collect view is listed the same way, in a list of its own.
+  await advanced();
+  await region.locator('textarea[data-field="collect-targets"]').fill("192.0.2.10");
+  await region.locator("select", { has: page.locator('option[value="cred-ssh"]') }).first().selectOption("cred-ssh");
+  await page.evaluate(() => { window.__nextRun = "col-live-2"; });
+  const collectStarts = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
+  await region.getByRole("button", { name: "Start collection" }).click();
+  await page.waitForFunction((n) => window.__calls.filter((c) => c.cmd === "start_collection").length > n, collectStarts);
+  await emit([{ kind: "started", runId: "col-live-2", targets: 1 }, { kind: "device", runId: "col-live-2", deviceId: "dev-a", host: "192.0.2.10", phase: "connecting" }]);
+  await page.waitForFunction(() => document.querySelector('[data-region="discover-devices"]')?.dataset.run === "col-live-2");
+  await rowCount(1);
+  check("a run started from the Collect view has a list of its own, with none of the run before", (await page.locator(ROWS).first().getAttribute("data-state")) === "dialling");
+  await emit([{ kind: "finished", runId: "col-live-2", devices: 0, failed: 0, cancelled: true }]);
+  await page.waitForFunction(() => window.__cvStore.getState().collectionRun.busy === false);
+  await page.evaluate(() => { window.__nextRun = undefined; window.__cvStore.getState().setCollectionRun({ busy: false, again: null }); });
 }
 
 await browser.close();
