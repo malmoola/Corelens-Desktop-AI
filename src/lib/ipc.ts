@@ -1437,6 +1437,24 @@ export interface DiscoveryProposal {
   why: string;
   askedBy: string;
   createdMs: number;
+  /** Asked by the application's own chat: started here at once, with no
+   *  dialog. One an assistant over the bridge asked for waits for a decision. */
+  auto?: boolean;
+}
+
+/** A change to the diagram an assistant's tool asked for: the window makes
+ *  it, as one undo step, and answers with what it did. */
+export interface DiagramRequest {
+  id: string;
+  projectId: string;
+  tool: 'edit_diagram' | 'draw_discovery';
+  askedBy: string;
+  createdMs: number;
+  /** The call's arguments, checked by the backend. */
+  args: Record<string, unknown>;
+  /** The devices the call names that the saved project holds: the name as
+   *  given, and the id of its drawing. */
+  known: Record<string, string>;
 }
 
 /** A Meraki live-tool run the AI asked for, waiting for the engineer's approval. */
@@ -1458,8 +1476,10 @@ export interface AiSettingsDto {
   chatEnabled: boolean;
   /** The AI may read connected devices and write their workbook (off unless ticked). */
   connectedTools?: boolean;
-  /** The AI may propose discovery runs, each approved by the engineer (off unless ticked). */
+  /** An assistant over the bridge may propose discovery runs, each approved by the engineer (off unless ticked). */
   discoveryTools?: boolean;
+  /** An assistant over the bridge may change the diagram (off unless ticked). */
+  diagramTools?: boolean;
   /** Questions go only to Ollama or a local AI server on this computer: this computer's switch or the open project's workspace's is on. */
   localOnly?: boolean;
   /** This computer's own local-only switch, which holds in every workspace. */
@@ -4283,6 +4303,20 @@ export const ipc = {
   },
   discoveryDecide(id: string, approve: boolean, runId: string | null, problem: string | null, note: string | null) {
     return invoke<void>('discovery_decide', { id, approve, runId, problem, note });
+  },
+  /** The diagram changes the assistant's tools are waiting on. */
+  diagramRequests() {
+    if (!isDesktop) return Promise.resolve([] as DiagramRequest[]);
+    return invoke<DiagramRequest[]>('diagram_requests');
+  },
+  /** What came of one: done, or why not, in words for the assistant. */
+  diagramDone(id: string, ok: boolean, text: string) {
+    return invoke<void>('diagram_done', { id, ok, text });
+  },
+  async onDiagramRequests(handler: (list: DiagramRequest[]) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://diagram-requests', (e) => handler(e.payload as DiagramRequest[]));
   },
   merakiLiveProposals() {
     if (!isDesktop) return Promise.resolve([] as MerakiLiveProposal[]);

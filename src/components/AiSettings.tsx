@@ -467,6 +467,10 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
         <input type="checkbox" data-field="ai-discovery-tools" checked={!!settings.discoveryTools} onChange={(e) => void set('aiDiscoveryTools', e.target.checked ? '1' : null)} />
         {t('aiSettings.discoveryTools')}
       </label>
+      <label className="cv-check" title={t('aiSettings.diagramToolsHint')}>
+        <input type="checkbox" data-field="ai-diagram-tools" checked={!!settings.diagramTools} onChange={(e) => void set('aiDiagramTools', e.target.checked ? '1' : null)} />
+        {t('aiSettings.diagramTools')}
+      </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
       <div className="cv-row">
         <label className="cv-field">

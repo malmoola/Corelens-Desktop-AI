@@ -55,7 +55,7 @@ await page.addInitScript(({ p, devices }) => {
   let next = 1;
   window.__calls = [];
   window.__listeners = {};
-  window.__ai = { connectedTools: false, discoveryTools: false };
+  window.__ai = { connectedTools: false, discoveryTools: false, diagramTools: false };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
@@ -80,6 +80,7 @@ await page.addInitScript(({ p, devices }) => {
       if (cmd === "ai_setting_set") {
         if (args.key === "aiConnectedTools") window.__ai.connectedTools = args.value === "1";
         if (args.key === "aiDiscoveryTools") window.__ai.discoveryTools = args.value === "1";
+        if (args.key === "aiDiagramTools") window.__ai.diagramTools = args.value === "1";
       }
       if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ ...window.__ai, localOnly: false, localOnlyApp: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
@@ -124,6 +125,17 @@ check("and the discovery tick stays off", !(await discoveryTick.isChecked()));
 await connectedTick.click();
 await settle(page);
 check("unticking clears it", (await calls("ai_setting_set")).at(-1).args.value === null);
+// The tick that lets an assistant over the bridge change the diagram: off,
+// saved under its own key, and nothing else moves with it.
+const diagramTick = page.locator('[data-field="ai-diagram-tools"]');
+check("the diagram tick is there and starts off", (await diagramTick.count()) === 1 && !(await diagramTick.isChecked()));
+await diagramTick.click();
+await settle(page);
+check("ticking it saves aiDiagramTools as \"1\" and shows it",
+  (await calls("ai_setting_set")).at(-1).args.key === "aiDiagramTools" && (await calls("ai_setting_set")).at(-1).args.value === "1" && (await diagramTick.isChecked()) && !(await discoveryTick.isChecked()) && !(await connectedTick.isChecked()));
+await diagramTick.click();
+await settle(page);
+check("and unticking clears it", (await calls("ai_setting_set")).at(-1).args.key === "aiDiagramTools" && (await calls("ai_setting_set")).at(-1).args.value === null && !(await diagramTick.isChecked()));
 await page.keyboard.press("Escape");
 await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);

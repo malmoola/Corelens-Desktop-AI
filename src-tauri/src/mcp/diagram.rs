@@ -162,7 +162,7 @@ pub fn refused(conn: &rusqlite::Connection) -> Option<String> {
         .map(String::as_str)
         == Some("1");
     (!on).then(|| {
-        "The diagram is not open to assistants over MCP. The engineer can allow it in Settings > AI > \"Let assistants over MCP change the diagram\"; until then, say what you would draw and let them draw it.".to_string()
+        "The diagram is not open to assistants connected through the bridge. The engineer can allow it in Settings > AI > \"Let assistants connected through the bridge change the diagram\"; until then, say what you would draw and let them draw it.".to_string()
     })
 }
 

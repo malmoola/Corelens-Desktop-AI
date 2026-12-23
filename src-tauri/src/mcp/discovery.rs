@@ -171,7 +171,7 @@ pub fn refused(conn: &rusqlite::Connection) -> Option<String> {
         .map(String::as_str)
         == Some("1");
     (!on).then(|| {
-        "Discovery is not open to the AI. The engineer can allow it in Settings > AI > \"Let the AI run discovery\" (each run is still approved by them); until then, tell them to start it from Discover themselves.".to_string()
+        "Discovery is not open to assistants connected through the bridge. The engineer can allow it in Settings > AI > \"Let assistants connected through the bridge run discovery\" (each run is still approved by them); until then, tell them to start it from Discover themselves.".to_string()
     })
 }
 

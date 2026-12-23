@@ -42,6 +42,7 @@ import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { ApiChangeApproval } from './components/ApiChangeApproval';
 import { InvestigationApproval } from './components/Investigations';
+import { DiagramRequests } from './components/DiagramRequests';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
 import { MerakiLiveApproval } from './components/MerakiLiveApproval';
 import { sayMerakiKeyMoved } from './components/MerakiKeySettings';
@@ -405,6 +406,7 @@ export default function App() {
         <ErrorBoundary what="The API change approval"><ApiChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
+        <ErrorBoundary what="The assistant's drawing"><DiagramRequests /></ErrorBoundary>
         <ErrorBoundary what="The Meraki live tool approval"><MerakiLiveApproval /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
