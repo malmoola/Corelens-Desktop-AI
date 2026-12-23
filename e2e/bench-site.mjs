@@ -51,7 +51,7 @@
 import { writeFileSync } from "node:fs";
 import { SITE, siteCollection, siteLeaf, siteProject } from "./bench-project.mjs";
 import {
-  alignMark, domCensus, emptySpot, launch, legOffset, newBenchPage, openProject, paneCentre, panTo, phaseNamer, printStages, quiet, startTrace,
+  alignMark, commitCounter, domCensus, emptySpot, launch, legOffset, newBenchPage, openProject, paneCentre, panTo, phaseNamer, printStages, quiet, startTrace,
   stats, traceStages, viewOf,
 } from "./bench-lib.mjs";
 
@@ -85,40 +85,6 @@ const cfg = {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const r1 = (x) => (x === null || x === undefined || Number.isNaN(x) ? null : +x.toFixed(1));
-
-/** Runs in the page before React loads: counts commits and the components
- *  each one rendered, through the hook React reports its commits to. */
-function commitCounter() {
-  const c = (window.__commits = { on: false, commits: 0, rendered: new Map() });
-  const RENDERS = new Set([0, 1, 11, 14, 15]);
-  const nameOf = (f) => {
-    const t = f.type;
-    const inner = t && typeof t === "object" ? (t.type ?? t.render ?? t) : t;
-    return (inner && (inner.displayName || inner.name)) || (t && t.displayName) || "(anonymous)";
-  };
-  const walk = (f) => {
-    for (; f; f = f.sibling) {
-      const prev = f.alternate;
-      if (RENDERS.has(f.tag) && (f.flags & 1) !== 0) {
-        const n = nameOf(f);
-        c.rendered.set(n, (c.rendered.get(n) ?? 0) + 1);
-      }
-      // A subtree React did not go into keeps the fibers it had.
-      if (!prev || f.child !== prev.child) walk(f.child);
-    }
-  };
-  window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
-    supportsFiber: true, renderers: new Map(), checkDCE() {}, inject() { return 1; },
-    onCommitFiberUnmount() {}, onPostCommitFiberRoot() {}, onScheduleFiberRoot() {},
-    onCommitFiberRoot(_id, root) {
-      if (!c.on) return;
-      c.commits += 1;
-      try { walk(root.current.child); } catch { /* counting only */ }
-    },
-  };
-  c.start = () => { c.commits = 0; c.rendered = new Map(); c.on = true; };
-  c.stop = () => { c.on = false; return { commits: c.commits, rendered: [...c.rendered.entries()].sort((a, b) => b[1] - a[1]).slice(0, 40) }; };
-}
 
 /** Where a device is drawn, in page pixels, and whether it is in sight. */
 const deviceAt = (page, id) => page.evaluate((id) => {
