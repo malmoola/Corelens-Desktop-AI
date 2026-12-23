@@ -344,6 +344,31 @@ describe('adding the neighbours in the store', () => {
     expect(planned()).toMatchObject({ devices: 0, links: 0 });
   });
 
+  it('is written to the page the neighbours were asked on, whichever page is in front by then', () => {
+    const pageId = s().doc.pages[0]!.id;
+    const from = reading([heard('ACC-2', 'GigabitEthernet1/0/10', 'GigabitEthernet0/48', '192.0.2.12')]);
+    const before = s().doc;
+    // While the list is open, something else brings the other page in front.
+    s().setActivePage('page-2');
+    expect(s().doc.activePageId).toBe('page-2');
+    const ticked = new Set(neighbourRows(s().doc, pageId, 'core', from).map((r) => r.key));
+    const p = planNeighbours({ doc: s().doc, pageId, nodeId: 'core', reading: from, ticked, projectId: meta.id });
+    expect([p.devices, p.links]).toEqual([1, 1]);
+    const written = s().applyCrawlChanges(p.changes, t('neighbours.undo'), pageId);
+    // What was written is what is reported: one device and its link.
+    expect([written.added.length, written.links]).toEqual([1, 1]);
+    const [asked, other] = s().doc.pages;
+    expect(asked!.nodes).toHaveLength(before.pages[0]!.nodes.length + 1);
+    expect(asked!.edges).toHaveLength(before.pages[0]!.edges.length + 1);
+    const cable = asked!.edges[asked!.edges.length - 1]!;
+    expect([cable.source, cable.target]).toContain('core');
+    expect(other!.nodes).toEqual(before.pages[1]!.nodes);
+    expect(other!.edges).toEqual(before.pages[1]!.edges);
+    // One undo step takes it back from the page it went to.
+    s().undo();
+    expect(s().doc.pages[0]!.nodes).toEqual(before.pages[0]!.nodes);
+  });
+
   it('is refused in view only, and the page says why', async () => {
     const p = planned();
     await s().setViewOnly(true);

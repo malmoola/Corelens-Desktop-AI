@@ -1112,7 +1112,10 @@ interface Store {
    *  step, what earlier draws left on the page is folded: stacked copies
    *  of one inferred switch and discovered links written more than once.
    *  Returns the devices it added and how much it folded. */
-  applyCrawlChanges: (accepted: Change[], undoLabel?: string) => { added: TopoNode[]; tidied: { devices: number; links: number } };
+  /** Writes a discovery's accepted changes to a page as one undo step: the
+   *  page in front, or the one named, for changes worked out against a page
+   *  that may no longer be in front. Says what was written. */
+  applyCrawlChanges: (accepted: Change[], undoLabel?: string, pageId?: string) => { added: TopoNode[]; links: number; tidied: { devices: number; links: number } };
   /** Writes the document the assistant's tools worked out (`planEdit`,
    *  `planDraw`) as one undo step. Refused in view only, and says so. */
   applyAssistantEdit: (next: ProjectDocument) => boolean;
@@ -4607,14 +4610,15 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return { added: probes.length, skipped };
   },
 
-  applyCrawlChanges(accepted, undoLabel = 'Apply a crawl') {
-    if (accepted.length === 0) return { added: [], tidied: { devices: 0, links: 0 } };
+  applyCrawlChanges(accepted, undoLabel = 'Apply a crawl', pageId = activePage(get().doc).id) {
+    const nothing = { added: [], links: 0, tidied: { devices: 0, links: 0 } };
+    if (accepted.length === 0 || !get().doc.pages.some((p) => p.id === pageId)) return nothing;
     get().commit(undoLabel);
     // Written the way the assistant's drawing of a run is: `crawlChangesOn`.
-    const applied = crawlChangesOn(get().doc, activePage(get().doc).id, accepted);
+    const applied = crawlChangesOn(get().doc, pageId, accepted);
     set({ doc: applied.doc, dirty: true });
     for (const c of accepted) if (c.patch && 'addresses' in c.patch.data) get().ensureNodeCheck(c.patch.id);
-    return { added: applied.added, tidied: applied.tidied };
+    return { added: applied.added, links: applied.links, tidied: applied.tidied };
   },
 
   applyAssistantEdit(next) {
