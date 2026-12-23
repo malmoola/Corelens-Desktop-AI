@@ -7,7 +7,8 @@
 // and one undo puts it back; a device in maintenance is drawn in that
 // colour and a selected one ringed; a right-click on a device opens the
 // device's menu; a double-click goes in, to elements, with the device
-// selected; zooming back out brings the far view back; Find points at a
+// selected, where one selected link glows by itself and many are each lit
+// without a filter; zooming back out brings the far view back; Find points at a
 // device far out; the overview is one canvas and a drag on it moves the
 // view; fitting works with no elements to fit; and for the print job every
 // device of the page is an element. The overview can be switched off, and
@@ -286,6 +287,31 @@ const wheel = async (page, x, y, dy, times) => {
   const el = await page.locator('.react-flow__node[data-id="d4"]').boundingBox();
   check("and its element in the middle of the window", el !== null && Math.abs(el.x + el.width / 2 - 750) < 420 && Math.abs(el.y + el.height / 2 - 475) < 320, JSON.stringify(el));
   check("links are elements there too", s.edgeElements > 0);
+
+  // How selected links are lit: one, by a glow of its own; a whole
+  // selection of them, each by a wider copy of its line and none by a
+  // filter, which is what a box let go over a site used to wait on.
+  const lit = () => page.evaluate(() => {
+    const paths = [...document.querySelectorAll(".react-flow__edge path.react-flow__edge-path")];
+    return { links: paths.length, filtered: paths.filter((p) => p.style.filter.includes("drop-shadow")).length, wide: document.querySelectorAll(".react-flow__edge .cv-edge-glow").length };
+  });
+  const choose = (ids) => page.evaluate((ids) => {
+    const st = window.__cvStore.getState();
+    const pg = st.doc.pages.find((p) => p.id === st.doc.activePageId);
+    st.onEdgesChange(pg.edges.filter((e) => Boolean(e.selected) !== (ids === "all" || ids.includes(e.id))).map((e) => ({ type: "select", id: e.id, selected: ids === "all" || ids.includes(e.id) })));
+  }, ids);
+  await choose(["cd4"]);
+  await settle(page);
+  let glow = await lit();
+  check("one selected link glows by itself", glow.filtered === 1 && glow.wide === 0, JSON.stringify(glow));
+  await choose("all");
+  await settle(page);
+  glow = await lit();
+  check("every link selected, each is lit by a wider line and none by a filter", glow.links > 6 && glow.filtered === 0 && glow.wide === glow.links, JSON.stringify(glow));
+  await choose([]);
+  await settle(page);
+  glow = await lit();
+  check("and let go of, none is lit", glow.filtered === 0 && glow.wide === 0, JSON.stringify(glow));
 
   // Out again with the wheel: the far view comes back, the elements go.
   await wheel(page, 700, 500, 120, 30);

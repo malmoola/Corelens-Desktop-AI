@@ -14,7 +14,7 @@ import { EdgeLabelRenderer } from '../flowLayers';
 import type { DeviceNodeData, HealthStatus, LinkData } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
 import { useStore } from '../../state/store';
-import { linkViewOf, useSameFields } from '../../state/canvasSelectors';
+import { linkViewOf, manyLinksSelected, useSameFields } from '../../state/canvasSelectors';
 import { shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
 import { capPath, capsFor, doubleMaskBox, doubleWidths, strokeFor } from '../../lib/linkStyle';
@@ -260,6 +260,9 @@ function LiveEdgeInner(props: EdgeProps) {
   // drawn selected when any of them is. Its handles stay this link's own.
   const standsForSelected = useStore((s) => (sameMembers ? anySelected(activePage(s.doc).edges, sameMembers, s.selectedEdgeId) : false));
   const selected = Boolean(ownSelected) || standsForSelected;
+  // With many links selected at once, each is lit by a wider copy of its
+  // line and not by a shadow of its own (see `manyLinksSelected`).
+  const manySelected = useStore((s) => selected && manyLinksSelected(s));
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
     sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
@@ -898,6 +901,10 @@ function LiveEdgeInner(props: EdgeProps) {
         />
       )}
 
+      {selected && manySelected && (
+        <path d={drawnPath} fill="none" stroke={lineColor} strokeWidth={width + 9} strokeLinecap="round" strokeOpacity={0.28} className="cv-edge-glow" />
+      )}
+
       {/* A flowing dash crawl under the dots was tried here and cut: SMIL on
           stroke-dashoffset animates an attribute on the main thread, and cost
           ~2.5 fps of the 60 fps budget at 30 animated edges. The dots turned
@@ -925,7 +932,7 @@ function LiveEdgeInner(props: EdgeProps) {
           strokeWidth: isLeader ? 1 : double ? doubleWidths(selected ? width + 1 : width).outer : selected ? width + 1.5 : width,
           strokeDasharray: dash,
           opacity: isLeader ? 0.85 : status === 'disabled' ? 0.55 : 1,
-          filter: selected ? `drop-shadow(0 0 6px ${lineColor})` : undefined,
+          filter: selected && !manySelected ? `drop-shadow(0 0 6px ${lineColor})` : undefined,
           // Colour changes ease rather than snapping, so a status flip reads as
           // a transition instead of a jump cut.
           transition: 'stroke 350ms ease, stroke-width 150ms ease',

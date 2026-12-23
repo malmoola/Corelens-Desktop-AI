@@ -543,8 +543,13 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
 .cv-minimap.is-health .cv-mm-warning { stroke: currentColor; stroke-width: 18; }
 
 /* A link the selection box is being drawn across: lit, the way it will be
-   when the box is let go and it is selected. On the canvas, so its token. */
-.react-flow__edge.is-caught path.react-flow__edge-path { filter: drop-shadow(0 0 5px var(--canvas-accent)); }
+   when the box is let go and it is selected. On the canvas, so its token.
+   Lit by the wide path every link already has under its line for the
+   pointer, shown faintly, and by the line taking the accent: a shadow by
+   filter on each caught link had the browser paint every such link's whole
+   box apart and blur it, on each move of a box drawn across a site. */
+.react-flow__edge.is-caught path.react-flow__edge-path { stroke: var(--canvas-accent) !important; }
+.react-flow__edge.is-caught path.react-flow__edge-interaction { stroke: var(--canvas-accent); stroke-opacity: 0.28; stroke-width: 11px; }
 
 .cv-rail {
   position: absolute; top: 50%; transform: translateY(-50%); z-index: 12;
