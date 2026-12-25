@@ -11,7 +11,7 @@
  * `is_full_depth`, `weight` and `weight_unit`, `airflow`, the `interfaces`
  * list, `power-ports` with their draw, `front-ports` and `rear-ports`.
  */
-import { parse as parseYaml } from 'yaml';
+import { loadYaml } from './onDemand';
 
 import type { Airflow } from './rack';
 import type { FurnitureKind } from './rackFurniture';
@@ -122,7 +122,8 @@ function classOf(model: string, interfaces: number, powerOutlets: number, subdev
  * A template from one NetBox device-type YAML file, or why it is not one.
  * Only the rack's fields are read; the file's other content is left alone.
  */
-export function templateFromNetboxYaml(text: string, id: string): { template: DeviceTemplate } | { problem: string } {
+export async function templateFromNetboxYaml(text: string, id: string): Promise<{ template: DeviceTemplate } | { problem: string }> {
+  const { parse: parseYaml } = await loadYaml();
   let y: Record<string, unknown>;
   try {
     const parsed = parseYaml(text) as unknown;

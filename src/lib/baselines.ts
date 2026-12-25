@@ -14,8 +14,10 @@ import { ipc, type BaselineGroupKind, type BaselineVerdict, type DeviceKeys } fr
 import { kept } from './keptState';
 import { allNodes } from './pages';
 import { onProjectLeft } from './projectLeft';
+import { stampMs } from './stamp';
 import { useStore, type TopoNode } from '../state/store';
 import { t } from '../i18n';
+import { isDevice } from './deviceKind';
 
 /** The newest verdicts, or null before anything has asked for them. */
 export const baselineVerdicts = kept<BaselineVerdict[] | null>(() => null);
@@ -23,8 +25,6 @@ export const baselineVerdicts = kept<BaselineVerdict[] | null>(() => null);
 export const baselineProblem = kept<string | null>(() => null);
 
 type Drawn = { label?: string; role?: string; vendor?: string; site?: string; tags?: string[]; addresses?: { address?: string }[] };
-
-const isDevice = (n: TopoNode) => n.type === 'device';
 
 /**
  * What the diagram says of each drawn device, keyed by the name it is drawn
@@ -79,8 +79,7 @@ export function verdictsFor(verdicts: readonly BaselineVerdict[], data: Drawn): 
  *  this computer's local time, a collection's is already milliseconds. */
 export function takenMs(v: Pick<BaselineVerdict, 'source' | 'taken'>): number {
   if (v.source === 'collection') return Number(v.taken) || 0;
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(v.taken);
-  return m ? new Date(+m[1]!, +m[2]! - 1, +m[3]!, +m[4]!, +m[5]!, +m[6]!).getTime() : 0;
+  return stampMs(v.taken) ?? 0;
 }
 
 /** For each golden configuration, the verdict on the newest configuration
@@ -166,7 +165,7 @@ export function reportRows(verdicts: readonly BaselineVerdict[]): BaselineReport
         baseline: v.baselineName,
         source: t(v.source === 'backup' ? 'baselines.fromBackup' : 'baselines.fromCollection'),
         taken: takenMs(v) ? local(takenMs(v)) : '',
-        result: differences(v),
+        result: v.cut > 0 ? `${differences(v)}, ${t('baselines.cut', { count: v.cut })}` : differences(v),
         lines: all.slice(0, REPORT_LINES),
         more: v.missingCount + v.extraCount - Math.min(all.length, REPORT_LINES),
       };

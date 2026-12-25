@@ -13,6 +13,7 @@ import { useEffect, useState } from 'react';
 import { t } from '../i18n';
 import { ipc, type DiagnosticBundleFile, type DiagnosticBundlePreview } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { problemWhy } from '../lib/problem';
 
 /** A size as a person reads it. */
 export function bundleSize(bytes: number): string {
@@ -26,6 +27,7 @@ function removedFrom(f: DiagnosticBundleFile): string {
   const parts: string[] = [];
   if (f.removed > 0) parts.push(t('bundle.secrets', { count: f.removed }));
   if (f.masked > 0) parts.push(t('bundle.addresses', { count: f.masked }));
+  if (f.homes > 0) parts.push(t('bundle.homes', { count: f.homes }));
   if (f.withheldLines > 0) parts.push(t('bundle.lines', { count: f.withheldLines }));
   return parts.length ? parts.join(', ') : t('bundle.nothingRemoved');
 }
@@ -45,7 +47,7 @@ function BundleDialog({ preparing, onClose }: { preparing: Promise<DiagnosticBun
     let live = true;
     preparing
       .then((preview) => { if (live) setStep({ at: 'ready', preview }); })
-      .catch((e: unknown) => { if (live) setStep({ at: 'failed', why: e instanceof Error ? e.message : String(e) }); });
+      .catch((e: unknown) => { if (live) setStep({ at: 'failed', why: problemWhy(e) }); });
     return () => { live = false; };
   }, [preparing]);
 
@@ -71,7 +73,7 @@ function BundleDialog({ preparing, onClose }: { preparing: Promise<DiagnosticBun
       const saved = await ipc.diagnosticBundleSave(target.token, preview.id);
       setStep({ at: 'saved', path: saved.path });
     } catch (e) {
-      setStep({ at: 'failed', why: e instanceof Error ? e.message : String(e), preview });
+      setStep({ at: 'failed', why: problemWhy(e), preview });
     }
   };
 

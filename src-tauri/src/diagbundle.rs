@@ -3,7 +3,7 @@
 //! nowhere.
 //!
 //! **What it holds.** The app's log files (`logs/`), the crash reports
-//! found in the data folder (`crash/`), the version, edition and system
+//! found in the data folder (`crash/`), the version and system
 //! (`system.txt`), this computer's settings (`settings.json`) and a
 //! `README.txt` that lists all of it and says what was taken out.
 //!
@@ -24,6 +24,7 @@
 //! **What was shown is what is saved.** The preview prepares the bundle
 //! and keeps it; saving writes that one, once.
 
+use corelens_diagnose::report::counted;
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
@@ -36,7 +37,9 @@ use tauri::State;
 use crate::commands::AppState;
 /// Addresses are masked and home folders cut exactly as a crash report's
 /// own words are, with the same mark where an address was.
-pub use crate::crashreport::{homeless, mask_addresses, MaskCounts, Masker, ADDRESS};
+pub use crate::crashreport::{
+    homeless, homeless_counted, mask_addresses, MaskCounts, Masker, ADDRESS, OTHER_HOME,
+};
 use crate::mcp::redact::{self, Secrets, MARK};
 
 /// What stands where a line was that could not be made safe.
@@ -76,6 +79,8 @@ pub struct Entry {
     pub masked: usize,
     /// Lines left out whole.
     pub withheld_lines: usize,
+    /// Home folders cut (`~`, or another account's [`OTHER_HOME`]).
+    pub homes: usize,
 }
 
 /// A file as the preview lists it.
@@ -88,6 +93,7 @@ pub struct FileRow {
     pub removed: usize,
     pub masked: usize,
     pub withheld_lines: usize,
+    pub homes: usize,
 }
 
 /// What the person sees before choosing where to save.
@@ -115,7 +121,6 @@ pub struct Saved {
 #[derive(Debug, Clone)]
 pub struct About {
     pub version: String,
-    pub edition: String,
     pub schema_version: i64,
     pub document_version: i64,
     pub os: String,
@@ -126,7 +131,6 @@ impl About {
     pub fn here(at_ms: i64) -> About {
         About {
             version: env!("CARGO_PKG_VERSION").into(),
-            edition: crate::edition::name().into(),
             schema_version: crate::db::SCHEMA_VERSION,
             document_version: crate::db::DOCUMENT_VERSION,
             os: os_description(),
@@ -173,6 +177,7 @@ pub struct Cleaned {
     pub removed: usize,
     pub masked: usize,
     pub withheld_lines: usize,
+    pub homes: usize,
 }
 
 /// `text` through every net: the log's scrub, the configuration scrub, the
@@ -215,11 +220,12 @@ pub fn clean_secrets(text: &str, secrets: &Secrets) -> Cleaned {
             (lines.join("\n"), n)
         }
     };
-    let out = homeless(&gated);
+    let (out, homes) = homeless_counted(&gated);
     Cleaned {
         removed: out.matches(MARK).count().saturating_sub(marks_before),
         masked: 0,
         withheld_lines,
+        homes,
         text: out,
     }
 }
@@ -388,6 +394,7 @@ pub fn gather(
             removed: c.removed,
             masked: c.masked,
             withheld_lines: c.withheld_lines,
+            homes: c.homes,
         });
     };
 
@@ -474,15 +481,15 @@ pub fn gather(
         removed: 0,
         masked: 0,
         withheld_lines: 0,
+        homes: 0,
     });
     (entries, left_out)
 }
 
 fn system_text(about: &About, data_dir: &Path) -> String {
     format!(
-        "Corelens Desktop AI {}\nEdition: {}\nSystem: {}\nDatabase schema: {}\nDocument version: {}\nData folder: {}\nBundle written: {}\n",
+        "Corelens Desktop AI {}\nSystem: {}\nDatabase schema: {}\nDocument version: {}\nData folder: {}\nBundle written: {}\n",
         about.version,
-        about.edition,
         about.os,
         about.schema_version,
         about.document_version,
@@ -538,17 +545,16 @@ fn readme(about: &About, entries: &[Entry], left_out: &[String]) -> String {
         "Corelens Desktop AI diagnostic bundle\n=====================================\n\n",
     );
     out.push_str(&format!(
-        "Written {} by Corelens Desktop AI {} ({} edition).\n\nThis bundle was made on this computer and saved where you chose. Corelens did not send it anywhere and does not upload crash reports or logs; pass it on yourself if you want someone to read it.\n\n",
+        "Written {} by Corelens Desktop AI {}.\n\nThis bundle was made on this computer and saved where you chose. Corelens did not send it anywhere and does not upload crash reports or logs; pass it on yourself if you want someone to read it.\n\n",
         crate::mcp::audit_time(about.at_ms),
         about.version,
-        about.edition,
     ));
     out.push_str("What is in it\n-------------\n");
     for e in entries {
         let what = match e.kind {
             Kind::Log => "the app's log",
             Kind::Crash => "a crash report",
-            Kind::System => "the version, edition and system",
+            Kind::System => "the version and system",
             Kind::Settings => "this computer's settings",
             Kind::Readme => "this file",
         };
@@ -569,16 +575,21 @@ fn readme(about: &About, entries: &[Entry], left_out: &[String]) -> String {
     let removed: usize = entries.iter().map(|e| e.removed).sum();
     let masked: usize = entries.iter().map(|e| e.masked).sum();
     let withheld: usize = entries.iter().map(|e| e.withheld_lines).sum();
+    let homes: usize = entries.iter().map(|e| e.homes).sum();
     out.push_str("What was removed\n----------------\n");
     out.push_str(&format!(
         "Every file passed the same redaction Corelens applies to its log and to what it gives an AI assistant, before it was written here:\n\
   - passwords, secrets, community strings, keys and pre-shared keys, known by their keyword, and private-key blocks, crypt hashes and API keys, known by their shape: each replaced with {MARK};\n\
   - every secret held in the unlocked vault and every provider key in the system keychain, by value, wherever it stood;\n\
   - IPv4, IPv6 and MAC addresses: each replaced with {ADDRESS};\n\
-  - the account name in any home folder: replaced with ~;\n\
+  - the home folder of the account Corelens ran under: replaced with ~, and any other account's home folder with {OTHER_HOME}, so no account's name is left;\n\
   - a line that still looked as if it held a secret: left out whole.\n\
-In this bundle: {removed} secret(s) removed, {masked} address(es) masked, {withheld} line(s) left out.\n\n\
+In this bundle: {} removed, {} masked, {} replaced, {} left out.\n\n\
 Not in this bundle at all: your projects and diagrams, the vault and saved logins, the database, any device's output or configuration, the AI conversations and audit record, and memory dumps.\n",
+        counted(removed, "secret", "secrets"),
+        counted(masked, "address", "addresses"),
+        counted(homes, "home folder", "home folders"),
+        counted(withheld, "line", "lines"),
     ));
     if !left_out.is_empty() {
         out.push_str("\nAlso left out\n-------------\n");
@@ -638,7 +649,7 @@ fn secrets_now(state: &AppState) -> Secrets {
 fn data_dir() -> PathBuf {
     crate::applog::dir()
         .and_then(|d| d.parent().map(Path::to_path_buf))
-        .unwrap_or_else(crate::db::data_dir_as_it_is)
+        .unwrap_or_else(crate::db::data_dir)
 }
 
 /// Prepares the bundle and lists what it holds. Nothing is written.
@@ -660,6 +671,7 @@ pub fn diagnostic_bundle_preview(state: State<'_, AppState>) -> Result<Preview, 
             removed: e.removed,
             masked: e.masked,
             withheld_lines: e.withheld_lines,
+            homes: e.homes,
         })
         .collect();
     let id = uuid::Uuid::new_v4().to_string();
@@ -808,8 +820,8 @@ fn last_log_lines(data_dir: &Path, n: usize) -> Vec<String> {
     out
 }
 
-/// A problem report, before it is made safe to pass on: the version,
-/// edition and system; the names of the settings this computer has, never
+/// A problem report, before it is made safe to pass on: the version
+/// and system; the names of the settings this computer has, never
 /// their values; the last lines of the log; and the newest crash reports.
 pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &About) -> String {
     use std::fmt::Write as _;
@@ -822,7 +834,6 @@ pub fn problem_report_raw(data_dir: &Path, setting_names: &[String], about: &Abo
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "Version: {}", about.version);
-    let _ = writeln!(out, "Edition: {}", about.edition);
     let _ = writeln!(out, "System: {}", about.os);
     let _ = writeln!(out, "Database schema: {}", about.schema_version);
     let _ = writeln!(out);
@@ -1022,8 +1033,30 @@ pub fn crash_report_dismiss(state: State<'_, AppState>, name: String) -> Result<
 #[tauri::command(async)]
 pub fn open_log_folder() -> Result<(), String> {
     let dir = crate::applog::dir().unwrap_or_else(|| data_dir().join("logs"));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("The log folder could not be made: {e}"))?;
-    open::that(&dir).map_err(|e| format!("The log folder could not be opened: {e}"))
+    std::fs::create_dir_all(&dir).map_err(|e| {
+        crate::applog::warn("support", &format!("log folder not made: {e}"));
+        log_folder_words(&dir, false)
+    })?;
+    open::that(&dir).map_err(|e| {
+        crate::applog::warn("support", &format!("log folder not shown: {e}"));
+        log_folder_words(&dir, true)
+    })
+}
+
+/// Why the log folder is not on the screen, in one sentence that says where
+/// it is, so it can be found by hand; the system's own words go to the log.
+fn log_folder_words(dir: &Path, made: bool) -> String {
+    if made {
+        format!(
+            "The log folder could not be shown: this computer has no program set to open folders. It is {}.",
+            dir.display()
+        )
+    } else {
+        format!(
+            "The log folder could not be made at {}: this account may not write there.",
+            dir.display()
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1038,11 +1071,12 @@ mod tests {
     /// Not a secret: a crash report's own words, which go in.
     const CRASH_TEXT: &str = "fixture-crash-words-0005";
     const API_KEY: &str = "sk-ant-api03-FIXTUREfixtureFIXTUREfixture";
+    /// What the kept copy's files hold in these tests.
+    const KEPT_CANARY: &str = "FIXTURE-kept-copy-canary";
 
     fn about() -> About {
         About {
             version: "9.9.9".into(),
-            edition: "direct".into(),
             schema_version: 1,
             document_version: 1,
             os: "testos x".into(),
@@ -1089,6 +1123,16 @@ mod tests {
         std::fs::write(d.join("crash/core.dmp"), b"\0\0binary memory").unwrap();
         // What is in a data folder and never goes in a bundle.
         std::fs::write(d.join("corelens.db"), format!("SQLite {VAULT_CANARY}")).unwrap();
+        // The copy kept before an update, its record, and data set aside.
+        let kept = d.join(crate::kept::FOLDER);
+        std::fs::create_dir_all(&kept).unwrap();
+        for name in [
+            "data-before-9.9.9-1764806400000.db",
+            "data-set-aside-from-9.9.9.db",
+            crate::kept::RECORD,
+        ] {
+            std::fs::write(kept.join(name), format!("{KEPT_CANARY} {VAULT_CANARY}\n")).unwrap();
+        }
         std::fs::create_dir_all(d.join("diagnostics/crawl-1/replies/192.0.2.10")).unwrap();
         std::fs::write(
             d.join("diagnostics/crawl-1/replies/192.0.2.10/001-show-run.txt"),
@@ -1133,6 +1177,35 @@ mod tests {
         let secrets = Secrets::new(vec![VAULT_CANARY.into()]);
         let (entries, left_out) = gather(dir, &settings(), &secrets, &about());
         (unzip(&zip(&entries).unwrap()), left_out)
+    }
+
+    /// The copy of the data kept before an update, and data set aside by
+    /// going back, hold everything the database held. Their folder is not
+    /// looked into: nothing of it is in a bundle, by name or by content,
+    /// nor listed as left out.
+    #[test]
+    fn the_copy_kept_before_an_update_never_reaches_the_zip() {
+        let tmp = data_folder();
+        assert!(tmp
+            .path()
+            .join("before-update/data-before-9.9.9-1764806400000.db")
+            .is_file());
+        let (files, left_out) = bundle(tmp.path());
+        for (name, text) in &files {
+            for part in ["before-update", "data-before", "set-aside", "kept.json"] {
+                assert!(!name.contains(part), "{name} is in the bundle");
+                // The folder's path is named nowhere either, but for the
+                // data folder it is in.
+                assert!(!text.contains(part), "{name} names {part}:\n{text}");
+            }
+            assert!(!text.contains(KEPT_CANARY), "{name} holds the copy's text");
+        }
+        assert!(
+            left_out
+                .iter()
+                .all(|l| !l.contains("data-before") && !l.contains("set-aside")),
+            "{left_out:?}"
+        );
     }
 
     #[test]
@@ -1228,10 +1301,21 @@ mod tests {
         );
         let system = &files["system.txt"];
         assert!(
-            system.contains("Corelens Desktop AI 9.9.9")
-                && system.contains("Edition: direct")
-                && system.contains("testos x"),
+            system.contains("Corelens Desktop AI 9.9.9") && system.contains("testos x"),
             "{system}"
+        );
+    }
+
+    #[test]
+    fn the_log_folder_not_shown_is_said_once_with_where_it_is() {
+        let dir = Path::new("/example/data/logs");
+        let said = log_folder_words(dir, true);
+        assert_eq!(said.matches("could not be").count(), 1, "{said}");
+        assert!(
+            said.contains("/example/data/logs")
+                && !said.contains("ExitStatus")
+                && !said.contains("xdg-open"),
+            "{said}"
         );
     }
 
@@ -1245,6 +1329,36 @@ mod tests {
         assert!(
             files["README.txt"].contains("(no log files were found)")
                 && files["README.txt"].contains("(no crash reports were found)")
+        );
+    }
+
+    #[test]
+    fn a_data_folder_in_a_home_folder_is_cut_once_and_the_list_says_so() {
+        // A data folder below a folder called home inside another account's
+        // home: the account's name goes, the inner folder stays, and the
+        // file's row counts what was replaced.
+        let dir = Path::new("/home/someone/runs/r1/home/.local/share/Example");
+        let (entries, _) = gather(dir, &settings(), &Secrets::default(), &about());
+        let system = entries.iter().find(|e| e.name == "system.txt").unwrap();
+        assert!(
+            system.text.contains(&format!(
+                "Data folder: {OTHER_HOME}/runs/r1/home/.local/share/Example\n"
+            )),
+            "{}",
+            system.text
+        );
+        assert!(!system.text.contains("someone"), "{}", system.text);
+        assert_eq!(system.homes, 1, "{}", system.text);
+        let readme = entries.iter().find(|e| e.name == "README.txt").unwrap();
+        let homes: usize = entries.iter().map(|e| e.homes).sum();
+        assert!(homes >= 1, "{entries:?}");
+        assert!(
+            readme.text.contains(&format!(
+                "{} replaced",
+                counted(homes, "home folder", "home folders")
+            )),
+            "{}",
+            readme.text
         );
     }
 
@@ -1341,7 +1455,6 @@ mod tests {
             "problem report",
             "sends it nowhere",
             "Version: 9.9.9",
-            "Edition: direct",
             "System: testos x",
             "aiProvider",
             "scanSubnets",

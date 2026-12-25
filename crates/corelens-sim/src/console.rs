@@ -123,19 +123,25 @@ const BANNER_QUESTION: &str = "(Press 'a' to accept):";
 
 /// The user and the address of an `ssh` to another device, in the forms
 /// the device's own client takes: FortiOS's `execute ssh user@host`; on
-/// the others `ssh -l user host` and `ssh user@host`.
-fn hop_command(p: Platform, command: &str) -> Option<(String, String)> {
+/// the others `ssh -l user host` and `ssh user@host`. Another port than 22
+/// may be named, as each client takes it, and is given with them.
+fn hop_command(p: Platform, command: &str) -> Option<(String, String, u16)> {
     let words: Vec<&str> = command.split_whitespace().collect();
-    let at = |t: &str| {
+    let at = |t: &str, port: &str| {
         t.split_once('@')
             .filter(|(u, h)| !u.is_empty() && !h.is_empty())
-            .map(|(u, h)| (u.to_string(), h.to_string()))
+            .and_then(|(u, h)| Some((u.to_string(), h.to_string(), port.parse().ok()?)))
     };
     match (p, words.as_slice()) {
-        (Platform::Fortios, ["execute", "ssh", target]) => at(target),
+        (Platform::Fortios, ["execute", "ssh", target]) => at(target, "22"),
+        (Platform::Fortios, ["execute", "ssh", target, port]) => at(target, port),
         (Platform::Fortios, _) => None,
-        (_, ["ssh", "-l", user, host]) => Some((user.to_string(), host.to_string())),
-        (_, ["ssh", target]) => at(target),
+        (_, ["ssh", "-l", user, host]) => Some((user.to_string(), host.to_string(), 22)),
+        (_, ["ssh", "-l", user, "-p", port, host]) => {
+            Some((user.to_string(), host.to_string(), port.parse().ok()?))
+        }
+        (_, ["ssh", target]) => at(target, "22"),
+        (_, ["ssh", target, "port", port]) => at(target, port),
         _ => None,
     }
 }
@@ -489,9 +495,11 @@ impl Console {
         self.count += 1;
         // What some platforms draw after the line end (RouterOS: the
         // prompt and the command again), and a command that asks for its
-        // reply unpaged.
+        // reply unpaged. A reply recorded for the whole line is that line's;
+        // otherwise the command without the argument is answered.
         echo.push_str(&self.platform().after_echo(&self.prompt(), command));
         let (command, unpaged) = match self.platform().unpaged(command) {
+            Some(_) if self.lookup(command).is_some() => (command, true),
             Some(c) => (c, true),
             None => (command, false),
         };
@@ -629,7 +637,7 @@ impl Console {
     /// `ssh` typed at this device's prompt, in the form its platform
     /// takes: the far device's password is asked for next, or the client
     /// says why it cannot connect, in the words a Cisco client uses.
-    fn start_hop(&mut self, command: &str, user: &str, address: &str) -> String {
+    fn start_hop(&mut self, command: &str, user: &str, address: &str, port: u16) -> String {
         let Some(device) = self
             .neighbours
             .iter()
@@ -639,7 +647,7 @@ impl Console {
             self.record(command, false);
             return "% Connection timed out; remote host not responding".into();
         };
-        if !device.spec.transport.ssh() {
+        if !device.spec.transport.ssh() || device.spec.hop_port.is_some_and(|p| p != port) {
             self.record(command, false);
             return "% Connection refused by remote host".into();
         }
@@ -665,8 +673,8 @@ impl Console {
             return String::new();
         }
         if !matches!(self.mode, Mode::Config(_)) {
-            if let Some((user, address)) = hop_command(p, command) {
-                return self.start_hop(command, &user, &address);
+            if let Some((user, address, port)) = hop_command(p, command) {
+                return self.start_hop(command, &user, &address, port);
             }
         }
         if p.escalates(command) {
@@ -1178,6 +1186,7 @@ mod tests {
                 banner_accept: false,
                 contexts: Vec::new(),
                 transport: Default::default(),
+                hop_port: None,
             },
             login: Login {
                 username: "u".into(),
@@ -1672,10 +1681,15 @@ mod tests {
         telnet_only.spec.name = "OLD".into();
         telnet_only.spec.address = "127.31.0.3".into();
         telnet_only.spec.transport = crate::network::Reach::Telnet;
+        let mut on_22 = far.clone();
+        on_22.spec.name = "INNER".into();
+        on_22.spec.address = "127.31.0.4".into();
+        on_22.spec.hop_port = Some(22);
         let neighbours = Arc::new(vec![
             Arc::clone(&near),
             Arc::new(far),
             Arc::new(telnet_only),
+            Arc::new(on_22),
         ]);
         let journal: Journal = Arc::new(Mutex::new(Vec::new()));
         let mut c = Console::new(near, "u", Arc::clone(&journal)).with_neighbours(neighbours);
@@ -1705,6 +1719,9 @@ mod tests {
         assert!(said(&mut c, "wrong\n").contains("% Authentication failed"));
         assert!(said(&mut c, "ssh -l u 127.31.0.99\n").contains("Connection timed out"));
         assert!(said(&mut c, "ssh -l u 127.31.0.3\n").contains("Connection refused"));
+        // One that answers on 22 alone refuses any other port named.
+        assert!(said(&mut c, "ssh -l u -p 2222 127.31.0.4\n").contains("Connection refused"));
+        assert!(said(&mut c, "ssh -l u 127.31.0.4\n").ends_with("Password: "));
         assert!(!c.is_closed());
     }
 
@@ -1752,6 +1769,43 @@ mod tests {
         said(&mut c, "q");
         assert!(
             !said(&mut c, "/ip route print without-paging\r\n").contains("-- [Q quit|D dump|down]")
+        );
+    }
+
+    /// A reply recorded for a whole `without-paging` line is the one that
+    /// line is answered with; a line with none is answered with the
+    /// command's own reply. Either way nothing is paged.
+    #[test]
+    fn routeros_answers_a_without_paging_line_with_the_reply_recorded_for_it() {
+        let mut d = (*device(Platform::MikrotikRouteros, true)).clone();
+        d.spec.name = "mt-sim".into();
+        d.spec.page_lines = Some(24);
+        let whole = "/interface bridge host print terse without-paging";
+        d.replies.insert(
+            slug(whole),
+            "0 D E  mac-address=02:00:5E:00:53:01 interface=ether4 bridge=br-lab".into(),
+        );
+        d.replies.insert(
+            slug("/interface bridge host print terse"),
+            "not this one".into(),
+        );
+        let long: Vec<String> = (0..30).map(|i| format!(" {i}  10.0.0.{i}")).collect();
+        d.replies.insert("ip-route-print".into(), long.join("\n"));
+        let journal: Journal = Arc::new(Mutex::new(Vec::new()));
+        let mut c = Console::new(Arc::new(d.clone()), "u", journal);
+        let out = said(&mut c, &format!("{whole}\r\n"));
+        assert!(out.contains("mac-address=02:00:5E:00:53:01"), "{out}");
+        assert!(!out.contains("not this one"), "{out}");
+        let out = said(&mut c, "/ip route print without-paging\r\n");
+        assert!(out.contains(" 29  10.0.0.29"), "{out}");
+        assert!(!out.contains("-- [Q quit|D dump|down]"), "{out}");
+        assert_eq!(
+            d.reply_to(whole).map(String::as_str),
+            Some("0 D E  mac-address=02:00:5E:00:53:01 interface=ether4 bridge=br-lab")
+        );
+        assert_eq!(
+            d.reply_to("/ip route print without-paging"),
+            d.replies.get("ip-route-print")
         );
     }
 

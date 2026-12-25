@@ -1,5 +1,5 @@
 //! An escalation's secret is typed where the device's last line matches
-//! the level's `escalate_prompt` (both engines read it case-blind, on any
+//! the level's `escalate_prompt` (the session engine reads it case-blind, on any
 //! line). That question must be the password's alone: a switch that asks a
 //! user name first (an AOS-S manager user, an ICX `aaa authentication
 //! enable` to its local users) echoes what is typed there and may log it,

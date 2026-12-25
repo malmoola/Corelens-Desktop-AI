@@ -1,30 +1,32 @@
-//! A JSON reply read exactly as the sidecar reads it: by Python 3.12's
-//! `json.loads` (its C scanner, `_json.c`) with the sidecar's own hooks
-//! (`sidecar/corelens_sidecar/parse.py`: no NaN or Infinity, every number
-//! within a double, every string valid Unicode, nesting no deeper than
-//! [`MAX_DEPTH`]), then written back by `json.dumps` on the sidecar's reply
-//! line and read from that line by the collector.
+//! A JSON reply read exactly as the Python reader of versions up to
+//! 2.31.0 read it, so that a reply reads the same whichever version
+//! collected it: by Python 3.12's `json.loads` (its C scanner, `_json.c`)
+//! with that reader's own hooks (no NaN or Infinity, every number within a
+//! double, every string valid Unicode, nesting no deeper than
+//! [`MAX_DEPTH`]), then written back by `json.dumps` on its reply line and
+//! read from that line by the collector.
 //!
-//! Both the value and the error are the sidecar's: a reply that is not
-//! JSON fails with Python's own message and line (`json: Expecting ','
+//! Both the value and the error are the Python reader's: a reply that is
+//! not JSON fails with Python's own message and line (`json: Expecting ','
 //! delimiter at line 3`), a number is the one Python's `float` or `int`
 //! makes of it and its `repr` carries back, an object keeps its first key's
 //! place and its last key's value. The scanner below follows `_json.c`
-//! step for step; the session conformance suite holds it to the sidecar on
-//! every reply fixture and on generated broken JSON.
+//! step for step; the session conformance suite holds it to the Python
+//! reader's answers, written down, on every reply fixture and on generated
+//! broken JSON.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Number, Value};
 
-/// How deep arrays and objects may nest: the sidecar's `JSON_MAX_DEPTH`.
+/// How deep arrays and objects may nest: the Python reader's limit.
 pub(crate) const MAX_DEPTH: usize = 100;
 
-/// Python's C recursion left to the scanner in the sidecar, measured
+/// Python's C recursion left to the scanner in the Python reader, measured
 /// through its own `parse` (Python 3.12 on Linux): an array or object
-/// opened past it is a `RecursionError`, which the sidecar reports as
+/// opened past it is a `RecursionError`, which that reader reported as
 /// nesting past [`MAX_DEPTH`]. What the scanner calls from inside the
-/// containers takes more: one of the sidecar's hooks (a number, a constant)
+/// containers takes more: one of the reader's hooks (a number, a constant)
 /// two levels, an error it raises (`JSONDecodeError`, built by Python
 /// code) three. Below this, a syntax error deep inside is reported as that error,
 /// as Python reports it.
@@ -62,7 +64,7 @@ enum Stop {
     Nothing(usize),
     /// A `JSONDecodeError`: its message and position.
     Decode(&'static str, usize),
-    /// A `ParseError` one of the sidecar's hooks raised, its message whole.
+    /// A `ParseError` one of the Python reader's hooks raised, its message whole.
     Hook(String),
     /// A `RecursionError`.
     Deep,
@@ -113,8 +115,8 @@ impl Scanner<'_> {
     /// `_parse_array_unicode` unrolled onto a stack of open containers, so
     /// that a reply nested thousands deep is followed as Python follows it
     /// without this thread's stack following it too. A container past
-    /// [`MAX_DEPTH`] is kept only as [`Py::Deep`]: the sidecar refuses it
-    /// whatever it holds.
+    /// [`MAX_DEPTH`] is kept only as [`Py::Deep`]: it is refused whatever
+    /// it holds.
     fn document(&self, idx: usize) -> Result<(Py, usize), Stop> {
         let mut open: Vec<Open> = Vec::new();
         let mut idx = idx;
@@ -150,8 +152,8 @@ impl Scanner<'_> {
                 }
                 _ => {
                     let scalar = self.scalar(idx).map_err(|e| deeper(e, open.len()))?;
-                    // A number went through one of the sidecar's hooks, a
-                    // Python call.
+                    // A number went through one of the Python reader's
+                    // hooks, a Python call.
                     if matches!(scalar.0, Py::Int(_) | Py::Float(_)) && open.len() + 2 > RECURSION {
                         return Err(Stop::Deep);
                     }
@@ -277,7 +279,7 @@ impl Scanner<'_> {
         self.number(idx)
     }
 
-    /// `_match_number_unicode`, then the sidecar's `_finite_float` or `_finite_int`.
+    /// `_match_number_unicode`, then the Python reader's `_finite_float` or `_finite_int`.
     fn number(&self, start: usize) -> Result<(Py, usize), Stop> {
         let end_idx = self.len() as isize - 1;
         let digit = |i: usize| self.at(i).is_some_and(|c| c.is_ascii_digit());
@@ -420,7 +422,7 @@ impl Scanner<'_> {
     }
 }
 
-/// The sidecar's `_carriable`: every string valid Unicode, nesting no
+/// The Python reader's `_carriable`: every string valid Unicode, nesting no
 /// deeper than [`MAX_DEPTH`], checked in the order Python walks the value.
 fn carriable(v: &Py, depth: usize) -> Result<(), String> {
     let valid = |s: &[u32]| {
@@ -487,7 +489,7 @@ fn float_repr(f: f64) -> String {
     }
 }
 
-/// The value as the collector reads it back from the sidecar's line.
+/// The value as the collector read it back from the Python reader's line.
 fn to_value(v: Py) -> Value {
     match v {
         Py::Null | Py::Deep => Value::Null,
@@ -515,8 +517,8 @@ fn code_points(s: &[u32]) -> String {
     s.iter().filter_map(|c| char::from_u32(*c)).collect()
 }
 
-/// `json.loads(raw)` with the sidecar's hooks and checks, as the value the
-/// collector reads back, or the sidecar's error (`json: …`).
+/// `json.loads(raw)` with the Python reader's hooks and checks, as the
+/// value the collector read back, or that reader's error (`json: …`).
 pub(crate) fn loads(raw: &str) -> Result<Value, String> {
     if raw.starts_with('\u{feff}') {
         return Err("json: Unexpected UTF-8 BOM (decode using utf-8-sig) at line 1".into());
@@ -580,7 +582,7 @@ mod tests {
         assert_eq!(
             loads("\"abc"),
             Err("json: Unterminated string starting at at line 1".into()),
-            "Python's message ends in `at`, and the sidecar adds its own"
+            "Python's message ends in `at`, and the Python reader added its own"
         );
         assert_eq!(
             loads("\"a\tb\""),
@@ -610,7 +612,7 @@ mod tests {
     }
 
     #[test]
-    fn values_as_the_sidecar_carries_them_back() {
+    fn values_as_the_python_reader_carried_them_back() {
         assert_eq!(
             loads("{\"a\": 1, \"b\": [true, null, -0, -0.0, 1e2, 0.1]}"),
             Ok(json!({"a": 1, "b": [true, null, 0, -0.0, 100.0, 0.1]}))
@@ -619,7 +621,7 @@ mod tests {
         assert_eq!(
             loads("{\"a\": \"\\ud800\", \"a\": 1}"),
             Ok(json!({"a": 1})),
-            "the unpaired surrogate is gone before the sidecar checks"
+            "the unpaired surrogate is gone before the string check"
         );
         assert_eq!(loads("\"\\ud83d\\ude00\""), Ok(json!("\u{1f600}")));
     }

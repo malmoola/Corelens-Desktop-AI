@@ -13,7 +13,7 @@
  * **Built from NetBox's serializers, like the reader**: no live
  * instance was available to import into, and this says so until one has.
  */
-import { stringify } from 'yaml';
+import { loadYaml } from './onDemand';
 
 import { allEdges, allNodes } from './pages';
 import type { ProjectDocument } from '../state/store';
@@ -136,6 +136,7 @@ export function netboxJson(doc: ProjectDocument, meta: Pick<ProjectMeta, 'name' 
   return `${JSON.stringify(netboxExport(doc, meta), null, 2)}\n`;
 }
 
-export function netboxYaml(doc: ProjectDocument, meta: Pick<ProjectMeta, 'name' | 'site'>): string {
+export async function netboxYaml(doc: ProjectDocument, meta: Pick<ProjectMeta, 'name' | 'site'>): Promise<string> {
+  const { stringify } = await loadYaml();
   return stringify(netboxExport(doc, meta), { lineWidth: 0 });
 }

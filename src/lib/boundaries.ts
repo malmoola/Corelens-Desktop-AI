@@ -86,12 +86,20 @@ export function boundaryIdProblem(kind: BoundaryKind, raw: string | undefined): 
   }
 }
 
-/** The chip a boundary shows: "VLAN 20", "192.0.2.0/24", "AS 64500". Empty for
- *  a plain section or a boundary with no identifier yet. */
-export function boundaryChip(d: Pick<DeviceNodeData, 'boundaryKind' | 'boundaryId'>): string {
+/** The chip a boundary shows: "VLAN 20", "192.0.2.0/24", "AS 64500", and its
+ *  kind alone while it has no identifier. Empty for a plain section, and for
+ *  a boundary just drawn, whose name is the kind still: a new one was titled
+ *  "VLAN VLAN boundary". */
+export function boundaryChip(d: Pick<DeviceNodeData, 'boundaryKind' | 'boundaryId'> & { label?: string }): string {
   if (!isBoundaryKind(d.boundaryKind)) return '';
   const id = d.boundaryId?.trim();
+  if (!id && d.label?.trim() === BOUNDARIES[d.boundaryKind].label) return '';
   if (!id) return BOUNDARIES[d.boundaryKind].prefix || BOUNDARIES[d.boundaryKind].label;
   const prefix = BOUNDARIES[d.boundaryKind].prefix;
   return prefix ? `${prefix} ${id}` : id;
+}
+
+/** An area's whole title: its chip, then its name. */
+export function boundaryTitle(d: Pick<DeviceNodeData, 'boundaryKind' | 'boundaryId'> & { label?: string }): string {
+  return [boundaryChip(d), d.label].filter(Boolean).join('  ');
 }

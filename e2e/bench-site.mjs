@@ -287,8 +287,8 @@ async function panels(page, open) {
     const adv = page.locator("details.cv-discover-advanced");
     if ((await adv.count()) && !(await adv.evaluate((el) => el.open))) await adv.locator("summary").click();
     // The finished run, chosen in the engine's own view.
-    const runs = page.locator('[data-region="collect"] select', { has: page.locator('option[value="col-site"]') });
-    if (await runs.count()) await runs.first().selectOption("col-site");
+    const run = page.locator('[data-region="collect"] [data-region="run-timeline"] li[data-run="col-site"] .cv-timeline-run');
+    if (await run.waitFor({ timeout: 5_000 }).then(() => true, () => false)) await run.click();
     await page.waitForSelector('[data-region="collect-tables"]', { timeout: 15_000 }).catch(() => {});
   } else if (!collapsed) {
     await dock.locator("button", { hasText: /^Hide$/ }).first().click();

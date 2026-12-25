@@ -30,6 +30,12 @@ describe('a path measured from this machine', () => {
     expect(out.paths[0]![0]!.device).toBe('CORE');
   });
 
+  it('knows a target that is a name by the address it was traced to', () => {
+    const hops = [hop(1, '192.168.77.1'), hop(2, 'edge-7.example.test (10.40.50.9)')] as never;
+    expect(measuredPath(hops, 'www.example.test', nameOf, '10.40.50.9').kind).toBe('delivered');
+    expect(measuredPath(hops, 'www.example.test', nameOf, '10.40.50.10').kind).toBe('unreachable');
+  });
+
   it('still says where a trace stopped that did not arrive', () => {
     const out = measuredPath([hop(1, '_gateway (192.168.77.1)'), hop(2, null, null)] as never, '10.40.50.9', nameOf);
     expect(out.kind).toBe('unreachable');

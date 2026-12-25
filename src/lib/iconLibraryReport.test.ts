@@ -5,7 +5,6 @@
  */
 import { describe, expect, it } from 'vitest';
 import { familiesOf, libraryReport, noteLine, problemLine } from './iconLibraryReport';
-import { t } from '../i18n';
 import type { IconScanNote } from './ipc';
 
 describe('the icon library report', () => {
@@ -49,15 +48,6 @@ describe('the icon library report', () => {
     );
   });
 
-  it('tells the App Store edition the other way in, not to install anything', () => {
-    const store = t('iconLibrary.advice.storeEdition');
-    expect(store).toContain('App Store edition cannot start a converter');
-    expect(store).toContain('as SVG');
-    expect(store).not.toMatch(/install/i);
-    // A buyer cannot get the other copy, so is not sent to it.
-    expect(store).not.toContain('direct download');
-  });
-
   it('never tells a person to run a developer script', () => {
     const notes: IconScanNote[] = [
       { kind: 'visioConverted', files: 3, icons: 9 },
@@ -65,7 +55,7 @@ describe('the icon library report', () => {
       { kind: 'notShapes', files: 3, extensions: ['.pptx'] },
       { kind: 'lucidStencils', files: 1 },
       { kind: 'converterMissing', converter: 'libvisio', files: 1, advice: 'reinstallCorelens' },
-      { kind: 'converterMissing', converter: 'libreoffice', files: 1, advice: 'storeEdition' },
+      { kind: 'converterMissing', converter: 'libreoffice', files: 1, advice: 'installLibreofficeDraw' },
       { kind: 'metafilePictures', icons: 4, advice: 'installLibreoffice' },
       { kind: 'nestedZips', zips: 1 },
       { kind: 'limit', icons: 12000 },

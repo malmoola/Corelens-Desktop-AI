@@ -618,6 +618,41 @@ mod tests {
         assert!(text.contains("\"missingCount\""), "{text}");
     }
 
+    /// One device, unchanged: its backup made the golden configuration, and
+    /// the same text as its collection run kept it, now and as earlier
+    /// versions did. Neither differs, and each says what was not compared.
+    #[test]
+    fn an_unchanged_device_shows_no_drift_from_a_backup_or_a_collection() {
+        let text = "version 17.9\nservice timestamps log datetime msec\nservice password-encryption\nhostname EXAMPLE-SW-A\nenable secret 9 not-a-real-secret\nusername ops privilege 15 secret 9 not-a-real-hash\nsnmp-server community not-a-real-community RO 10\nrouter bgp 65000\n neighbor 192.0.2.2 password 7 not-a-real-key\n neighbor 192.0.2.2 send-community both\nend\n";
+        let golden = prepare(input("A", GroupKind::Device, "EXAMPLE-SW-A", text), 1).unwrap();
+        let scrubbed = corelens_collect::scrub::scrub(text);
+        let configs = [
+            config(Source::Backup, "EXAMPLE-SW-A", "192.0.2.11", text),
+            config(
+                Source::Collection,
+                "EXAMPLE-SW-A",
+                "192.0.2.11",
+                &corelens_discover::support::redact_scrubbed(&scrubbed, &[]),
+            ),
+            config(
+                Source::Collection,
+                "EXAMPLE-SW-A",
+                "192.0.2.11",
+                &corelens_discover::support::redact(&scrubbed, &[]),
+            ),
+        ];
+        let v = judge_all(&[golden], &configs, &HashMap::new());
+        assert_eq!(v.len(), 3);
+        for v in &v {
+            assert_eq!(
+                (v.judged.missing_count, v.judged.extra_count),
+                (0, 0),
+                "{v:?}"
+            );
+            assert!(v.judged.secrets >= 4, "{v:?}");
+        }
+    }
+
     #[test]
     fn the_newest_kept_collection_configuration_of_each_device_is_judged() {
         use crate::collection_db as cdb;

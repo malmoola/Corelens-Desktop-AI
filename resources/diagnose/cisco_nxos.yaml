@@ -2,7 +2,7 @@
 # Nexus 9000 NX-OS 9.3/10.x command references; parsed with ntc-templates.
 # Not yet met on a device.
 format: 1
-version: 1
+version: 4
 platform: cisco_nxos
 name: Cisco NX-OS
 verified: docs
@@ -36,6 +36,16 @@ commands:
     tables:
       - name: switchport
         fields: { port: interface, mode: mode, access_vlan: access_vlan, native: native_vlan, allowed: trunking_vlans }
+  # Which ports each port-channel is made of: a trunk's VLANs and MTU are
+  # the port-channel's, and its members follow it.
+  - id: port_channels
+    command: show port-channel summary
+    parser: ntc
+    depth: full
+    optional: true
+    tables:
+      - name: bundles
+        fields: { bundle: bundle_name, members: member_interface }
   - id: cdp
     command: show cdp neighbors detail
     parser: ntc
@@ -43,7 +53,7 @@ commands:
     optional: true
     tables:
       - name: neighbors
-        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address }
+        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address, platform: platform, capabilities: capabilities }
   - id: vlans
     command: show vlan brief
     parser: ntc
@@ -105,6 +115,16 @@ commands:
     tables:
       - name: arp
         fields: { ip: ip_address, mac: mac_address, interface: interface }
+  # Which port each address was learned on: with the ARP table, the switch
+  # port a host is plugged into.
+  - id: mac_table
+    command: show mac address-table
+    parser: ntc
+    depth: full
+    optional: true
+    tables:
+      - name: mac_table
+        fields: { mac: mac_address, vlan: vlan_id, port: ports }
   - { id: logging, command: show logging logfile, parser: text, depth: quick }
   - id: running
     command: show running-config
@@ -136,6 +156,7 @@ checks:
     rule: { kind: each, when: [{ field: uptime, op: minutes_lt, value: 1440 }] }
     severity: warning
     says: "{device} restarted {uptime} ago; the last reset reason is {last_reboot_reason}."
+    names: { reload_reason: "{last_reboot_reason}" }
     evidence: [uptime, last_reboot_reason]
     passed: Up for more than a day.
   - id: health.cpu_high
@@ -159,6 +180,7 @@ checks:
     severity: critical
     says: "{device}: power supply {power_supply} is {power_supply_status}."
     key: [power_supply]
+    names: { what: "Power supply {power_supply}", state: "{power_supply_status}" }
     evidence: [power_supply, power_supply_model, power_supply_status]
     passed: Every power supply reports OK.
   - id: health.fan_fault
@@ -187,6 +209,22 @@ checks:
     says: "{device} logged %{facility}-{severity}-{mnemonic}: {message}"
     key: [facility, mnemonic]
     passed: Nothing at severity 3 or worse in the last 24 hours.
+  # Cisco's Nexus 5000 FAQ on FWM-2-STM_LOOP_DETECT: the switch learns the
+  # same addresses on two ports so fast that it stops learning for a while.
+  - id: l2.mac_flapping
+    title: Addresses moving between two ports
+    layer: l2
+    command: logging
+    rule:
+      kind: text
+      pattern: '^(?:\d{4}\s+)?(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\S*\s+\S+\s+%FWM-2-STM_LOOP_DETECT: Loops detected in the network among ports (?P<port>\S+) and (?P<other>\S+) vlan (?P<vlan>\d+)'
+      within_hours: 24
+      min_count: 1
+      either_way: [port, other]
+    severity: warning
+    says: "{device} learned addresses on {port} and {other} in turn so fast that it stopped learning for three minutes, {count} time(s) in the last 24 hours."
+    key: [port, other]
+    passed: The switch did not stop learning over addresses moving between two ports in the last day.
   - id: l1.crc_errors
     title: CRC errors
     layer: l1
@@ -195,6 +233,7 @@ checks:
     severity: warning
     says: "{interface} on {device} has {crc} CRC errors and {input_errors} input errors since the counters were last cleared."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [crc, input_errors]
     passed: No CRC errors on any interface.
   - id: l1.half_duplex
@@ -220,6 +259,7 @@ checks:
     severity: critical
     says: "{interface} on {device} is err-disabled ({port_error})."
     key: [interface]
+    names: { port: "{interface}", reason: "{port_error}" }
     evidence: [port_error, name]
     fix: err_disabled_recover
     passed: No port is err-disabled.
@@ -241,6 +281,7 @@ checks:
     severity: critical
     says: "BGP neighbour {bgp_neigh} (AS {neigh_as}) on {device} is {state_pfxrcd}."
     key: [bgp_neigh]
+    names: { bgp_neighbor: "{bgp_neigh}", state_or_prefixes_received: "{state_pfxrcd}" }
     evidence: [up_down, state_pfxrcd]
     passed: Every BGP session is established.
   - id: l3.evpn_bgp_down
@@ -279,6 +320,15 @@ checks:
     severity: critical
     says: "{device} has no route to the destination."
     passed: A route to the destination.
+  - id: path.null_route
+    title: The route onward is a null route
+    layer: path
+    command: route_to_dst
+    rule: { kind: text, pattern: '^\s*\*via (?P<interface>Null\d+)' }
+    severity: critical
+    says: "{device} sends the destination to {interface}, a null route: the packet is dropped there."
+    evidence: [interface]
+    passed: No null route to the destination.
 fixes:
   - id: no_shutdown
     title: "Bring {port} on {device} back up"
@@ -298,6 +348,9 @@ fixes:
     verify: ["show interface {port} switchport"]
     impact: "VLAN {vlan} is carried on {port} again. Other VLANs on the trunk are untouched (add, not replace)."
     params: { port: interface, vlan: vlan }
+    # NX-OS applies what is configured on a port channel to each of its
+    # member interfaces (Cisco's NX-OS interfaces configuration guide).
+    bundle: "{port} is a port channel: the switch applies these lines to its member ports ({bundle_members}) itself, so no line is written for them."
   - id: duplex_auto
     title: "Set {port} on {device} back to auto speed and duplex"
     commands: ["interface {port}", " speed auto", " duplex auto"]

@@ -393,7 +393,8 @@ pub(crate) fn radio_lines(raw: &str, ap: &str, band: &str) -> Option<String> {
 pub(crate) async fn controller(
     state: &AppState,
     project_id: &str,
-    port: u16,
+    // The port of a device nothing says another of.
+    usual: u16,
     store: Arc<Mutex<HostKeyStore>>,
     names: &[String],
     controller: &str,
@@ -401,7 +402,12 @@ pub(crate) async fn controller(
     asked: &Asked<'_>,
     progress: &(dyn Fn(usize, usize, &str) + Send + Sync),
 ) -> Result<Collected, String> {
-    let (_, address, chain) = crate::mcp::login_for(state, project_id, controller)?;
+    let crate::mcp::Prepared {
+        address,
+        port,
+        chain,
+        ..
+    } = crate::mcp::login_for(state, project_id, controller, usual)?;
     let label = names.first().cloned().unwrap_or_default();
     for (id, _) in chain.iter().take(1) {
         crate::vault_commands::note_use(
@@ -409,7 +415,7 @@ pub(crate) async fn controller(
             Some(project_id),
             id,
             &format!("Diagnose: {label} read through its wireless controller"),
-            &address,
+            &crate::device_port::place(&address, port),
         );
     }
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();

@@ -172,15 +172,34 @@ fn proto_of(code: &str) -> &'static str {
 /// State/PfxRcd [PfxSnt Desc]` table; the last word before the
 /// optional PfxSnt/Desc is a number of prefixes when established and a
 /// state word otherwise. An unnumbered peer is its interface.
+///
+/// IOS prints a neighbour's address that is longer than its column on a
+/// line of its own with the rest under it, and marks one it took from a
+/// range it listens on with a `*` in front (`*192.0.2.5`).
 pub fn bgp_summary(raw: &str) -> Vec<Value> {
     let mut out = Vec::new();
     let mut vrf = "default".to_string();
     let mut af = String::new();
     let mut in_table = false;
     let mut extra_cols = 0usize;
+    let mut named_last = false;
+    let mut alone: Option<&str> = None;
+    let address = |w: &str| {
+        let bare = w.strip_prefix('*').unwrap_or(w);
+        bare.parse::<std::net::IpAddr>()
+            .is_ok()
+            .then(|| bare.to_string())
+    };
     for line in raw.lines() {
         let t = line.trim();
+        let above = alone.take();
         if t.is_empty() {
+            in_table = false;
+            continue;
+        }
+        // IOS opens each address family's table so, and prints the same one.
+        if let Some(family) = t.strip_prefix("For address family:") {
+            af = family.trim().to_string();
             in_table = false;
             continue;
         }
@@ -197,15 +216,29 @@ pub fn bgp_summary(raw: &str) -> Vec<Value> {
             in_table = false;
             continue;
         }
-        if t.starts_with("Neighbor") && t.contains("State/PfxRcd") {
+        // SONiC prints the same table through its own command, its first
+        // heading spelt `Neighbhor`, with a rule under the headings.
+        if (t.starts_with("Neighbor") || t.starts_with("Neighbhor")) && t.contains("State/PfxRcd") {
             in_table = true;
+            named_last = t.contains("NeighborName");
             extra_cols = ["PfxSnt", "Desc"].iter().filter(|c| t.contains(*c)).count();
             continue;
         }
-        if !in_table || t.starts_with("Total") || t.starts_with("Displayed") {
+        if !in_table
+            || super::text::is_rule(t)
+            || t.starts_with("Total")
+            || t.starts_with("Displayed")
+        {
             continue;
         }
-        let w: Vec<&str> = t.split_whitespace().collect();
+        let mut w: Vec<&str> = t.split_whitespace().collect();
+        if w.len() == 1 && address(w[0]).is_some() {
+            alone = Some(w[0]);
+            continue;
+        }
+        if let Some(a) = above.filter(|_| address(w[0]).is_none()) {
+            w.insert(0, a);
+        }
         if w.len() < 10 {
             continue;
         }
@@ -228,8 +261,11 @@ pub fn bgp_summary(raw: &str) -> Vec<Value> {
                 }
             }
         }
-        if neighbor.parse::<std::net::IpAddr>().is_ok() {
-            row["neighbor_ip"] = json!(neighbor);
+        if named_last && w.len() > 10 {
+            row["description"] = json!(w[10..].join(" "));
+        }
+        if let Some(ip) = address(neighbor) {
+            row["neighbor_ip"] = json!(ip);
         } else {
             row["local_interface"] = json!(neighbor);
         }
@@ -340,6 +376,54 @@ mod tests {
             ),
             (Some("L2VPN EVPN"), Some("12"))
         );
+    }
+
+    /// IOS's `show bgp all summary`, from Cisco's command reference.
+    #[test]
+    fn ios_s_table_for_each_address_family_is_the_same_one() {
+        let rows = bgp_summary("For address family: IPv4 Unicast\nBGP router identifier 192.0.2.2, local AS number 64500\nBGP table version is 3, main routing table version 3\n\nNeighbor        V           AS MsgRcvd MsgSent   TblVer  InQ OutQ Up/Down  State/PfxRcd\n192.0.2.1       4        64512  191211  189880        3    0    0 18w2d           0\n192.0.2.9       4        64513       0       0        1    0    0 never    Idle\n");
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(rows[0]["address_family"], "IPv4 Unicast");
+        assert_eq!(rows[0]["state"], "Established");
+        assert_eq!(rows[1]["state"], "Idle");
+    }
+
+    /// SONiC's own `show ip bgp summary`, from its command reference.
+    /// An IPv6 neighbour's address on a line of its own, and one from a
+    /// range the router listens on, as IOS prints them.
+    #[test]
+    fn a_wrapped_and_a_dynamic_neighbour_of_ios_are_neighbours() {
+        let rows = bgp_summary("For address family: VPNv4 Unicast\nBGP router identifier 192.0.2.1, local AS number 64500\n\nNeighbor        V           AS MsgRcvd MsgSent   TblVer  InQ OutQ Up/Down  State/PfxRcd\n2001:DB8:1::2\n                4        64510     120     118        5    0    0 1d02h           4\n*192.0.2.5      4        64511      12      11        5    0    0 00:09:10        2\n2001:DB8:1::3\n                4        64512       0       0        1    0    0 never    Idle\n* Dynamically created based on a listen range command\nDynamically created neighbors: 1, Subnet ranges: 1\n");
+        let read: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["neighbor_ip"].as_str(),
+                    r["as"].as_str(),
+                    r["state"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (Some("2001:DB8:1::2"), Some("64510"), Some("Established")),
+                (Some("192.0.2.5"), Some("64511"), Some("Established")),
+                (Some("2001:DB8:1::3"), Some("64512"), Some("Idle")),
+            ]
+        );
+        assert!(rows.iter().all(|r| r.get("local_interface").is_none()));
+    }
+
+    #[test]
+    fn sonic_s_bgp_summary_is_read_past_its_own_heading_and_rule() {
+        let rows = bgp_summary("\nIPv4 Unicast Summary:\nBGP router identifier 10.0.0.31, local AS number 65100 vrf-id 0\nPeers 2, using 41 KiB of memory\n\n\nNeighbhor      V     AS    MsgRcvd    MsgSent    TblVer    InQ    OutQ  Up/Down      State/PfxRcd  NeighborName\n-----------  ---  -----  ---------  ---------  --------  -----  ------  ---------  --------------  --------------\n10.0.0.1       4  65111       5523       5521         0      0       0  6d02h12m                3  leaf-one\n10.0.0.3       4  65112          0          0         0      0       0  never              Active  leaf-two\n\nTotal number of neighbors 2\n");
+        assert_eq!(rows.len(), 2, "{rows:#?}");
+        assert_eq!(
+            rows[0],
+            json!({"vrf": "default", "as": "65111", "uptime": "6d02h12m", "address_family": "IPv4 Unicast", "state": "Established", "prefixes_received": "3", "description": "leaf-one", "neighbor_ip": "10.0.0.1"})
+        );
+        assert_eq!(rows[1]["state"], "Active");
     }
 
     #[test]

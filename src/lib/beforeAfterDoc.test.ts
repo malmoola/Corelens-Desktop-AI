@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { backupChecksView, beforeAfterHtml, beforeAfterMarkdown, beforeAfterModel } from './beforeAfterDoc';
+import { backupChecksView, beforeAfterHtml, beforeAfterMarkdown, beforeAfterModel, beforeAfterSummary, nothingShared } from './beforeAfterDoc';
 import type { BackupCheck, CheckResult } from './checks';
 import type { ComparedDevice, ComparedPart, HunkLine } from './ipc';
 import { REPORT_TEMPLATES, reportPages, type ReportInput } from './reportPdf';
@@ -55,7 +55,7 @@ describe('the before-and-after document', () => {
     expect(md).toMatch(/^# Before and after\n/);
     expect(md).toContain('- Before: 2026-08-28 09:00:00 (run 20260828-090000)');
     expect(md).toContain('- After: 2026-08-28 11:00:00 (run 20260828-110000)');
-    expect(md).toContain('| 4 | 1 | 1 | 1 | 1 |');
+    expect(md).toContain('| 4 | 1 | 1 | 0 | 1 | 1 |');
     expect(md).toContain('### LAB-SW-A');
     expect(md).toContain('#### running config: +1 −1');
     expect(md).toContain('interface GigabitEthernet1/0/3 `-11,3 +11,3`');
@@ -96,6 +96,26 @@ describe('the before-and-after document', () => {
     expect(html).toContain(' description old &lt;uplink&gt;');
     expect(html).toContain('<td>LAB-&lt;b&gt;evil&lt;/b&gt;</td>');
     expect(html).not.toContain('<b>evil</b>');
+  });
+
+  // A device in both runs whose one capture there is the same, with the
+  // other kinds in the after run only, was in none of the counts: seven
+  // devices compared added up to six.
+  it('counts every device once, a device with a capture in one run only among them', () => {
+    const partly = beforeAfterModel([
+      { device: 'LAB-SW-D', kind: 'running', before: 'b.txt', after: 'a.txt', changed: 0, parts: [part('running', 'same')] },
+      { device: 'LAB-SW-D', kind: 'startup', before: null, after: 'a.txt', changed: 1, parts: [part('startup', 'onlyAfter')] },
+      { device: 'LAB-SW-E', kind: 'running', before: null, after: 'a.txt', changed: 1, parts: [part('running', 'onlyAfter')] },
+    ], { before: '20260828-090000', after: '20260828-110000' }, { subtitle: '', made: 'now' });
+    expect(partly.partly).toEqual(['LAB-SW-D']);
+    const counted = partly.changed.length + partly.unchanged.length + partly.partly.length + partly.onlyBefore.length + partly.onlyAfter.length;
+    expect(counted).toBe(partly.devices);
+    expect(beforeAfterMarkdown(partly)).toContain('| 2 | 0 | 0 | 1 | 0 | 1 |');
+    expect(beforeAfterHtml(partly)).toContain('<b>1</b><span>with a capture in one run only</span>');
+    // The page says the same counts as the file.
+    expect(beforeAfterSummary(partly)).toBe(
+      '2 devices compared between 2026-08-28 09:00:00 and 2026-08-28 11:00:00: 0 changed, 0 unchanged, 1 with a capture in one run only, 0 only in the before run, 1 only in the after run.',
+    );
   });
 
   it('says when nothing changed', () => {
@@ -168,5 +188,29 @@ describe('the post-change verification report', () => {
     expect(all.indexOf('Fail')).toBeLessThan(all.indexOf('Pass'));
     const none = reportPages(input({ backupChecks: backupChecksView('20260828-110000', [], []), sections: ['backupChecks'] })).flatMap(text).join(' ');
     expect(none).toContain('No checks are set up in the Backups tab.');
+  });
+});
+
+describe('two runs of other devices', () => {
+  const only = (device: string, before: string | null, after: string | null, kind: ComparedDevice['kind'] = 'running'): ComparedDevice =>
+    ({ device, kind, before, after, changed: 1, parts: [part(kind, before ? 'onlyBefore' : 'onlyAfter')] });
+  const of = (comparison: ComparedDevice[]) => beforeAfterModel(comparison, { before: '20260828-090000', after: '20260828-110000' }, { subtitle: '', made: '' });
+
+  it('are said to have nothing in common, not six devices compared', () => {
+    const none = of([only('ACC-2', 'b', null), only('ACC-3', 'b', null), only('CORE-1', null, 'a')]);
+    expect(nothingShared(none)).toBe(true);
+    expect(beforeAfterSummary(none)).toBe('Nothing was compared: no device has a capture of the same kind in both runs. The run of 2026-08-28 09:00:00 is of 2 devices, the run of 2026-08-28 11:00:00 of 1 device.');
+    // The same device, and nothing of the same kind of it.
+    expect(nothingShared(of([only('ACC-2', 'b', null), only('ACC-2', null, 'a', 'show-commands')]))).toBe(true);
+    expect(nothingShared(model)).toBe(false);
+    expect(nothingShared(of([]))).toBe(false);
+  });
+
+  it('are said to have compared nothing in the report too, with no counts and no list', () => {
+    const none = of([only('ACC-2', 'b', null), only('CORE-1', null, 'a')]);
+    const all = reportPages(input({ beforeAfter: none, sections: ['backupCompare'] })).flatMap(text).join(' ');
+    expect(all).toContain('Nothing was compared: no device has');
+    expect(all).not.toContain('CORE-1');
+    expect(all).not.toContain('Unchanged');
   });
 });

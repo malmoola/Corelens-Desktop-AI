@@ -37,10 +37,22 @@ function put(question: Question, settle: Asked['settle']) {
   tell();
 }
 
-/** Yes or no. Resolves false when the question is left unanswered. */
-export function confirmInApp(message: string, words: { yes: string; no: string; danger?: boolean }): Promise<boolean> {
+/** Yes or no. Resolves false when the question is left unanswered.
+ *  `untilTrue` watches for what makes the question pointless: it is handed
+ *  what to call then, which takes the question away and goes ahead, and
+ *  returns what stops the watching. */
+export function confirmInApp(
+  message: string,
+  words: { yes: string; no: string; danger?: boolean; untilTrue?: (goAhead: () => void) => () => void },
+): Promise<boolean> {
   return new Promise((resolve) => {
-    put({ message, yes: words.yes, no: words.no, danger: words.danger ?? false }, (a) => resolve(a === true));
+    let stop: () => void = () => undefined;
+    const settle = (a: boolean | string | null) => {
+      stop();
+      resolve(a === true);
+    };
+    put({ message, yes: words.yes, no: words.no, danger: words.danger ?? false }, settle);
+    if (words.untilTrue) stop = words.untilTrue(() => { if (asked?.settle === settle) answerQuestion(true); });
   });
 }
 

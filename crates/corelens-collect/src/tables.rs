@@ -64,6 +64,10 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                 "model",
                 &[
                     "model",
+                    // Before the platform: RouterOS names its maker there
+                    // and the board here.
+                    "board_name",
+                    "model_name",
                     "hardware",
                     "hardware_model",
                     "platform",
@@ -215,7 +219,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "intf_name",
                     "ifname",
                     "vlan_name",
-                    "interface_alias",
                 ],
             ),
             (
@@ -242,6 +245,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "prefixlen",
                     "mask",
                     "netmask",
+                    "subnet_mask",
                     "subnet",
                     "masklen",
                     "prefix_len",
@@ -458,7 +462,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "mac_addr",
                     "hardware_address",
                     "lladdr",
-                    "link_layer_address",
                 ],
             ),
             (
@@ -470,8 +473,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "intf_out",
                     "port_id",
                     "dev",
-                    "vmknic",
-                    "interface_alias",
                     "name",
                 ],
             ),
@@ -631,7 +632,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "ip_prefix",
                     "ip_address",
                     "dst",
-                    "destination_prefix",
                     "ip_mask",
                     "rt_destination",
                 ],
@@ -650,13 +650,15 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
             ),
             (
                 "proto",
+                // NX-OS's `clientname` before `type`, which beside it says
+                // only `intra` or `internal`.
                 &[
                     "protocol",
+                    "clientname",
                     "type",
                     "source_proto",
                     "route_source",
                     "source",
-                    "clientname",
                     "route_type",
                     "status",
                     "protocol_name",
@@ -667,7 +669,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                 "ad",
                 &["distance", "admin_distance", "ad", "preference", "pref"],
             ),
-            ("metric", &["metric", "cost", "route_metric"]),
+            ("metric", &["metric", "cost"]),
             (
                 "next_hop",
                 &[
@@ -700,7 +702,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "dev",
                     "nexthopif",
                     "vlan_name",
-                    "interface_alias",
                     "nh_via",
                 ],
             ),
@@ -737,7 +738,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "ip_prefix",
                     "ip_address",
                     "dst",
-                    "destination_prefix",
                     "ip_mask",
                     "rt_destination",
                 ],
@@ -769,7 +769,7 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                 "ad",
                 &["distance", "admin_distance", "ad", "preference", "pref"],
             ),
-            ("metric", &["metric", "cost", "route_metric"]),
+            ("metric", &["metric", "cost"]),
             (
                 "next_hop",
                 &[
@@ -803,7 +803,6 @@ fn synonyms(table: &str) -> &'static [(&'static str, &'static [&'static str])] {
                     "dev",
                     "nexthopif",
                     "vlan_name",
-                    "interface_alias",
                     "nh_via",
                 ],
             ),
@@ -1751,6 +1750,9 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
     if table == "neighbor" {
         lldp_port_fixup(&mut out, &canonical);
     }
+    if table == "device" {
+        described_model(&mut out);
+    }
     if table == "interface" {
         err_disabled_fixup(&mut out);
     }
@@ -1761,6 +1763,7 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
         panos_rule_fixups(table, &mut out);
     }
     if table == "route" {
+        panos_route_origin(&mut out.columns, &out.extra);
         route_fixups(&mut out.columns);
         linux_route_fixups(&mut out.columns, &out.extra);
     }
@@ -1770,6 +1773,79 @@ pub fn normalise(table: &str, row: &Value) -> Normalised {
         linux_route_fixups(&mut out.columns, &out.extra);
     }
     out
+}
+
+/// A Palo Alto's routing table says how it learned a route in flags beside
+/// it (`A S`, active and static; `A?B`), and in no column of its own: the
+/// protocol, from the legend the table prints. Flags of any other alphabet
+/// are another device's and say nothing here.
+fn panos_route_origin(c: &mut BTreeMap<String, String>, extra: &Map<String, Value>) {
+    if c.contains_key("proto") {
+        return;
+    }
+    let Some(flags) = extra.get("flags").and_then(Value::as_str) else {
+        return;
+    };
+    let words: Vec<&str> = flags.split_whitespace().collect();
+    let known = |w: &&str| {
+        matches!(
+            *w,
+            "A" | "?"
+                | "A?"
+                | "C"
+                | "H"
+                | "S"
+                | "~"
+                | "R"
+                | "O"
+                | "Oi"
+                | "Oo"
+                | "O1"
+                | "O2"
+                | "B"
+                | "E"
+                | "M"
+        ) || w.strip_prefix("A?").is_some_and(|o| {
+            matches!(
+                o,
+                "C" | "H" | "S" | "R" | "B" | "O" | "Oi" | "Oo" | "O1" | "O2"
+            )
+        })
+    };
+    if words.is_empty() || !words.iter().all(known) {
+        return;
+    }
+    let origin = words.iter().find_map(|w| match w.trim_start_matches("A?") {
+        "C" => Some("connected"),
+        "H" => Some("local"),
+        "S" => Some("static"),
+        "R" => Some("rip"),
+        "O" | "Oi" | "Oo" | "O1" | "O2" => Some("ospf"),
+        "B" => Some("bgp"),
+        _ => None,
+    });
+    if let Some(p) = origin {
+        c.insert("proto".into(), p.into());
+    }
+}
+
+/// A small business switch names its model in its system description alone
+/// (`SG300-28 28-Port Gigabit Managed Switch`). Only on the row that is the
+/// system's own, with its name and its MAC address: an inventory describes
+/// parts.
+fn described_model(out: &mut Normalised) {
+    let own = out.columns.contains_key("hostname") && out.columns.contains_key("base_mac");
+    if out.columns.contains_key("model") || !own {
+        return;
+    }
+    let model = out
+        .extra
+        .get("description")
+        .and_then(Value::as_str)
+        .and_then(corelens_discover::model::model_named);
+    if let Some(m) = model {
+        out.columns.insert("model".into(), m);
+    }
 }
 
 /// AOS-CX lists next hops and exit interfaces together (`via
@@ -2263,10 +2339,28 @@ pub fn normalise_all(feeds: &[String], rows: &[Value]) -> Vec<Normalised> {
     out
 }
 
+/// The `protocol` of the one row a device that says it runs no spanning tree
+/// gives: a reply with no tree in it is otherwise the same as none at all,
+/// and whether nothing blocks a port or nobody asked is not the same thing.
+pub const NO_SPANNING_TREE: &str = "none";
+
 /// The rows a reply gives, from where the parser left them: a structured
 /// reply (`json`, `xml`) arrives as one wrapped document and is unwrapped
-/// here; everything else is rows already.
+/// here; everything else is rows already. A reply that says spanning tree is
+/// not running is a row saying so.
 pub fn rows_of(parser: &str, outcome: &crate::run::CommandOutcome) -> Vec<Value> {
+    let rows = parsed_rows(parser, outcome);
+    // Only a command that is asked for its trees stores the row: it names
+    // the table it belongs to.
+    if (rows.is_empty() || parser == "json")
+        && corelens_discover::stp::says_it_runs_none(&outcome.raw)
+    {
+        return vec![json!({ TABLE_KEY: "stp", "protocol": NO_SPANNING_TREE })];
+    }
+    rows
+}
+
+fn parsed_rows(parser: &str, outcome: &crate::run::CommandOutcome) -> Vec<Value> {
     match parser {
         "json" => outcome
             .rows
@@ -2761,6 +2855,27 @@ fn collect_json(value: &Value, key: Option<&str>, out: &mut Vec<Value>, depth: u
                     return;
                 }
             }
+            // EOS keys its VLANs by number, each with a name of its own, and
+            // its ports as keys again: `vlans.10.{name, interfaces.Et3}`.
+            if let Some(Value::Object(vlans)) = map.get("vlans").filter(|v| {
+                v.as_object().is_some_and(|o| {
+                    !o.is_empty()
+                        && o.iter()
+                            .all(|(k, v)| k.parse::<u16>().is_ok() && v.is_object())
+                })
+            }) {
+                for (number, vlan) in vlans {
+                    let mut row = vlan.as_object().cloned().unwrap_or_default();
+                    if let Some(Value::Object(ports)) = row.get("interfaces") {
+                        let ports = ports.keys().cloned().map(Value::String).collect();
+                        row.insert("interfaces".into(), Value::Array(ports));
+                    }
+                    row.entry("vlan_id")
+                        .or_insert_with(|| Value::String(number.clone()));
+                    push_row(&Value::Object(row), None, out);
+                }
+                return;
+            }
             // EOS and friends: `{ "interfaces": { "Ethernet1": {...}, ... } }` or `{ "Ethernet1": {...} }`.
             let all_objects = !map.is_empty() && map.values().all(Value::is_object);
             if all_objects && map.len() == 1 {
@@ -3024,6 +3139,96 @@ fn flatten_into(v: &Value, prefix: &str, out: &mut Map<String, Value>, depth: us
             }
         }
     }
+}
+
+/// Whether a structured reply (`json`, `xml`) says a device's `table`
+/// holds nothing: it names the table, or is a whole answer with nothing in
+/// it. A reply that decodes and says something else (an error, a command
+/// the device does not answer in that form) is no word on the table. `raw`
+/// is the reply as the device gave it.
+pub fn says_none(table: &str, parser: &str, raw: &str) -> bool {
+    match parser {
+        "json" if raw.trim().is_empty() => true,
+        "json" => crate::pyjson::loads(raw).is_ok_and(|v| json_says_none(table, &v)),
+        "xml" => roxmltree::Document::parse(raw.trim())
+            .is_ok_and(|d| xml_says_none(table, d.root_element())),
+        _ => false,
+    }
+}
+
+fn json_says_none(table: &str, value: &Value) -> bool {
+    /// The table's parts found with nothing in them, and with something.
+    #[derive(Default)]
+    struct Found {
+        empty: usize,
+        full: usize,
+    }
+    fn bare(v: &Value) -> bool {
+        v.as_object().is_some_and(Map::is_empty) || v.as_array().is_some_and(Vec::is_empty)
+    }
+    fn look(table: &str, v: &Value, found: &mut Found, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        match v {
+            Value::Array(items) => {
+                for i in items {
+                    look(table, i, found, depth + 1);
+                }
+            }
+            Value::Object(map) => {
+                for (k, v) in map {
+                    match (table, k.as_str()) {
+                        // EOS: `vrfs.<name>.routes`, keyed by prefix.
+                        ("route", "routes") | ("vlan", "vlans") => match bare(v) {
+                            true => found.empty += 1,
+                            false => found.full += 1,
+                        },
+                        ("route", "vrfs") if bare(v) => found.empty += 1,
+                        // NX-OS: a row an address family, its prefixes in
+                        // a table of their own where it has any.
+                        ("route", "ROW_addrf") => {
+                            let rows = match v {
+                                Value::Array(rows) => rows.as_slice(),
+                                one => std::slice::from_ref(one),
+                            };
+                            for r in rows {
+                                match r.get("TABLE_prefix") {
+                                    Some(_) => found.full += 1,
+                                    None => found.empty += 1,
+                                }
+                            }
+                        }
+                        _ => look(table, v, found, depth + 1),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if bare(value) {
+        return true;
+    }
+    let mut found = Found::default();
+    look(table, value, &mut found, 0);
+    found.empty > 0 && found.full == 0
+}
+
+/// Junos: `route-information` with no route in any table, or a reply with
+/// nothing in it but the CLI's own banner, which is how a command with
+/// nothing to list answers.
+fn xml_says_none(table: &str, root: roxmltree::Node) -> bool {
+    let any = |names: &[&str]| {
+        root.descendants()
+            .any(|n| n.is_element() && names.contains(&n.tag_name().name()))
+    };
+    let blank = root.tag_name().name() == "rpc-reply"
+        && xml_elements(root).is_empty()
+        && root
+            .children()
+            .filter(|c| c.is_text())
+            .all(|c| c.text().is_none_or(|t| t.trim().is_empty()));
+    blank || (table == "route" && any(&["route-information"]) && !any(&["rt", "rt-entry"]))
 }
 
 /// Rows out of XML: the repeated element under the document's root (Junos
@@ -3416,6 +3621,59 @@ fn flatten_xml(node: roxmltree::Node, prefix: &str, out: &mut Map<String, Value>
 mod tests {
     /// A FortiGate's REST replies carry `ENC …` blobs and
     /// passwords in fields no column maps, which `extra` would keep.
+    /// A structured reply is a table with nothing in it only where it names
+    /// the table: an error decodes just as well, and a command that is not
+    /// answered in that form gives text.
+    #[test]
+    fn a_structured_reply_says_a_table_is_empty_or_says_nothing_of_it() {
+        for (table, parser, raw) in [
+            (
+                "route",
+                "json",
+                r#"{"vrfs": {"default": {"routes": {}, "routingDisabled": true}}}"#,
+            ),
+            (
+                "route",
+                "json",
+                r#"{"vrfs": {"default": {"routes": {}}, "MGMT": {"routes": {}}}}"#,
+            ),
+            (
+                "route",
+                "json",
+                r#"{"TABLE_vrf": {"ROW_vrf": {"vrf-name-out": "default", "TABLE_addrf": {"ROW_addrf": {"addrf": "ipv4"}}}}}"#,
+            ),
+            ("vlan", "json", r#"{"sourceDetail": "", "vlans": {}}"#),
+            ("vlan", "json", " \n"),
+            ("route", "json", "[]"),
+            (
+                "route",
+                "xml",
+                "<rpc-reply><route-information/><cli><banner>{master:0}</banner></cli></rpc-reply>",
+            ),
+            (
+                "vlan",
+                "xml",
+                "<rpc-reply><cli><banner></banner></cli></rpc-reply>",
+            ),
+        ] {
+            assert!(says_none(table, parser, raw), "{table}: {raw}");
+        }
+        for (table, parser, raw) in [
+            ("route", "json", r#"{"vrfs": {"default": {"routes": {}}, "MGMT": {"routes": {"192.0.2.0/24": {}}}}}"#),
+            ("route", "json", r#"{"errors": ["This is an unconverted command"]}"#),
+            ("route", "json", "% Invalid input"),
+            ("vlan", "json", r#"{"vlans": {"10": {"name": "USERS"}}}"#),
+            ("vlan", "json", r#"{"routes": {}}"#),
+            ("route", "xml", "error: command is not valid on this device"),
+            ("route", "xml", ""),
+            ("route", "xml", "<rpc-reply>error: no answer</rpc-reply>"),
+            ("route", "xml", "<rpc-reply><route-information><route-table><rt><rt-destination>192.0.2.0/24</rt-destination></rt></route-table></route-information></rpc-reply>"),
+            ("route", "none", ""),
+        ] {
+            assert!(!says_none(table, parser, raw), "{table}: {raw}");
+        }
+    }
+
     #[test]
     fn secrets_in_api_json_never_reach_a_row() {
         let body = json!({"results": [
@@ -3602,6 +3860,10 @@ mod tests {
             ip.columns.get("interface").map(String::as_str),
             Some("DEFAULT_VLAN")
         );
+        assert_eq!(
+            ip.columns.get("prefixlen").map(String::as_str),
+            Some("255.255.255.0")
+        );
         let route = normalise(
             "route",
             &json!({"destination": "192.0.2.0/24", "gateway": "DEFAULT_VLAN", "vlan_name": "1", "type": "connected", "subtype": "", "metric": "1", "distance": "0"}),
@@ -3618,8 +3880,7 @@ mod tests {
         assert_eq!(trunk.columns.get("name").map(String::as_str), Some("Trk1"));
     }
 
-    /// The JSON hosts answer with, from each tool's documentation
-    /// (iproute2, esxcli `--formatter=json`, PowerShell `ConvertTo-Json`) —
+    /// The JSON a Linux host answers with, from iproute2's documentation —
     /// not captured.
     #[test]
     fn host_json_lands_in_the_tables() {
@@ -3653,80 +3914,6 @@ mod tests {
             &json!({"mac": "00:00:00:00:00:02", "ifname": "tap100i0", "vlan": 10, "state": "reachable"}),
         );
         assert_eq!(f.columns["interface"], "tap100i0");
-        // ESXi
-        let nic = normalise(
-            "interface",
-            &json!({"Name": "vmnic0", "MACAddress": "00:00:00:00:00:03", "AdminStatus": "Up", "LinkStatus": "Up", "Speed": 1000, "Duplex": "Full", "MTU": 1500, "Description": "Fake NIC"}),
-        );
-        assert_eq!(
-            (
-                nic.columns["name"].as_str(),
-                nic.columns["mac"].as_str(),
-                nic.columns["mtu"].as_str()
-            ),
-            ("vmnic0", "00:00:00:00:00:03", "1500")
-        );
-        let vmk = normalise(
-            "ip_address",
-            &json!({"Name": "vmk0", "IPv4Address": "192.0.2.20", "IPv4Netmask": "255.255.255.0"}),
-        );
-        assert_eq!(
-            (
-                vmk.columns["interface"].as_str(),
-                vmk.columns["ip"].as_str(),
-                vmk.columns["prefixlen"].as_str()
-            ),
-            ("vmk0", "192.0.2.20", "255.255.255.0")
-        );
-        let nb = normalise(
-            "arp",
-            &json!({"Neighbor": "192.0.2.1", "MacAddress": "00:00:00:00:00:04", "Vmknic": "vmk0"}),
-        );
-        assert_eq!(
-            (nb.columns["ip"].as_str(), nb.columns["interface"].as_str()),
-            ("192.0.2.1", "vmk0")
-        );
-        // Windows
-        let ad = normalise(
-            "interface",
-            &json!({"Name": "Ethernet0", "MacAddress": "00-00-00-00-00-05", "Status": "Up", "InterfaceDescription": "Fake Adapter"}),
-        );
-        assert_eq!(
-            (ad.columns["mac"].as_str(), ad.columns["descr"].as_str()),
-            ("00-00-00-00-00-05", "Fake Adapter")
-        );
-        let ip = normalise(
-            "ip_address",
-            &json!({"IPAddress": "192.0.2.30", "InterfaceAlias": "Ethernet0", "PrefixLength": 24, "AddressFamily": 2}),
-        );
-        assert_eq!(
-            (
-                ip.columns["ip"].as_str(),
-                ip.columns["interface"].as_str(),
-                ip.columns["prefixlen"].as_str()
-            ),
-            ("192.0.2.30", "Ethernet0", "24")
-        );
-        let rt = normalise(
-            "route",
-            &json!({"DestinationPrefix": "0.0.0.0/0", "NextHop": "192.0.2.1", "InterfaceAlias": "Ethernet0", "RouteMetric": 0}),
-        );
-        assert_eq!(
-            (
-                rt.columns["prefix"].as_str(),
-                rt.columns["next_hop"].as_str(),
-                rt.columns["interface"].as_str()
-            ),
-            ("0.0.0.0/0", "192.0.2.1", "Ethernet0")
-        );
-        let ne = normalise(
-            "arp",
-            &json!({"IPAddress": "192.0.2.1", "LinkLayerAddress": "00-00-00-00-00-06", "InterfaceAlias": "Ethernet0", "State": 2}),
-        );
-        assert_eq!(
-            (ne.columns["ip"].as_str(), ne.columns["mac"].as_str()),
-            ("192.0.2.1", "00-00-00-00-00-06")
-        );
     }
 
     #[test]
@@ -3820,6 +4007,46 @@ mod tests {
         assert_eq!(n.columns["local_if"], "Gi1/0/1");
         assert_eq!(n.columns["rem_port_id"], "Gi1/0/24");
         assert_eq!(n.columns["rem_mgmt_ip"], "192.0.2.9");
+    }
+
+    /// A Palo Alto's routing table names how it learned a route by a letter
+    /// in its flags. Another device's flags are not that alphabet.
+    #[test]
+    fn a_palo_altos_route_flags_say_its_protocol() {
+        let proto = |flags: &str| {
+            normalise(
+                "route",
+                &json!({"network": "192.0.2.0", "prefix_length": "24", "nexthop_ip": "198.51.100.1", "flags": flags}),
+            )
+            .columns
+            .get("proto")
+            .cloned()
+        };
+        for (flags, word) in [
+            ("A S", "static"),
+            ("A C", "connected"),
+            ("A H", "local"),
+            ("A Oi", "ospf"),
+            ("A?B", "bgp"),
+            ("A S E", "static"),
+        ] {
+            assert_eq!(proto(flags).as_deref(), Some(word), "{flags}");
+        }
+        for flags in ["UG", "U H", "", "A"] {
+            assert_eq!(proto(flags), None, "{flags}");
+        }
+    }
+
+    /// NX-OS gives a route's protocol as `clientname`, and beside it a
+    /// `type` that says only whether it is internal to the protocol.
+    #[test]
+    fn an_nx_os_routes_protocol_is_its_clientname() {
+        let n = normalise(
+            "route",
+            &json!({"ipprefix": "192.0.2.0/24", "ipnexthop": "198.51.100.1", "clientname": "bgp-65001", "type": "internal"}),
+        );
+        assert_eq!(n.columns["proto"], "bgp-65001");
+        assert_eq!(n.extra["type"], "internal");
     }
 
     /// A table of VRFs is not the rows: what each VRF holds is. The rows of
@@ -4102,6 +4329,29 @@ mod tests {
         assert_eq!(n.columns["mtu"], "9214");
     }
 
+    /// `show vlan | json` as EOS writes it: the number is the key, and what
+    /// it holds has a name of its own. The number was lost with the key.
+    #[test]
+    fn eos_vlan_json_is_a_row_per_vlan_with_its_number_and_ports() {
+        let v = json!({"sourceDetail": "", "vlans": {
+            "10": {"name": "STAFF", "dynamic": false, "status": "active", "interfaces": {"Ethernet3": {"privatePromoted": false}, "Port-Channel1": {"privatePromoted": false}}},
+            "20": {"name": "FINANCE", "dynamic": false, "status": "active", "interfaces": {}},
+        }});
+        let rows = rows_from_json(&v);
+        assert_eq!(rows.len(), 2);
+        let n = normalise("vlan", &rows[0]);
+        assert_eq!(n.columns["vlan_id"], "10");
+        assert_eq!(n.columns["name"], "STAFF");
+        assert_eq!(n.columns["state"], "active");
+        assert!(
+            n.columns["ports"].contains("Ethernet3")
+                && n.columns["ports"].contains("Port-Channel1"),
+            "{:?}",
+            n.columns
+        );
+        assert_eq!(normalise("vlan", &rows[1]).columns["vlan_id"], "20");
+    }
+
     /// The `result` of `show spanning-tree detail` in JSON from a cEOS-lab
     /// 4.28.14M container, as published with its capture metadata at
     /// https://github.com/svaj/vibe-arista-webui/blob/38857ab1c7590b79667d8be64d2a467048f9792a/arista-api-client/test/fixtures/live/ceos-4.28.14M/show-spanning-tree-detail.json
@@ -4160,6 +4410,47 @@ mod tests {
     }
   }
 }"#;
+
+    /// A switch that says it runs no spanning tree is a row saying so, where
+    /// the command is asked for its trees; one that refuses the command, and
+    /// one whose reply has a tree, are not.
+    #[test]
+    fn a_reply_that_spanning_tree_is_off_is_a_row_that_says_so() {
+        let reply = |parser: &str, raw: &str, rows: Vec<Value>| {
+            let outcome = crate::run::CommandOutcome {
+                status: "ok".into(),
+                raw: raw.into(),
+                rows,
+                duration_ms: 0,
+                error: None,
+                engine: None,
+                finished_ms: 0,
+                stall: None,
+            };
+            rows_of(parser, &outcome)
+        };
+        let off = "No spanning tree instance exists.\n";
+        for (parser, raw, rows) in [
+            ("json", off, vec![]),
+            ("textfsm:cisco_ios_show_spanning-tree", off, vec![]),
+            (
+                "json",
+                "{\"spanningTreeInstances\": {}}",
+                vec![json!({"json": {"spanningTreeInstances": {}}})],
+            ),
+        ] {
+            let rows = reply(parser, raw, rows);
+            let n = normalise_all(&["stp".to_string()], &rows);
+            assert_eq!(n.len(), 1, "{raw}");
+            assert!(n[0].columns.is_empty(), "{:?}", n[0]);
+            assert_eq!(n[0].extra["protocol"], NO_SPANNING_TREE);
+            assert!(normalise_all(&["interface".to_string()], &rows).is_empty());
+        }
+        assert!(reply("json", "% Invalid command", vec![]).is_empty());
+        let tree: Value = serde_json::from_str(EOS_STP_DETAIL_CEOS).unwrap();
+        let rows = reply("json", EOS_STP_DETAIL_CEOS, vec![json!({ "json": tree })]);
+        assert_eq!(normalise("stp", &rows[0]).columns["interface"], "Ethernet1");
+    }
 
     /// EOS's spanning tree in JSON is one row per instance and port: the
     /// port's own priority and number, its role and state, and, in

@@ -48,9 +48,9 @@ describe('locateCsv', () => {
       facts: [{ device: 'ACC-1', says: '=seen on ACC-1', fields: { port: 'Gi1/0/1', vlan: '10' }, cites: [cite], likeliest: true }],
       coverage: [], notes: [], shown: 1, total: 1,
     } as unknown as QueryAnswer;
-    const rows = parseCsv(locateCsv(answer, (c) => `${c.command} on ${c.device}`));
+    const rows = parseCsv(locateCsv(answer, (c) => `${c.command} on ${c.device}`, '2026-11-30 09:00:00'));
     expect(rows[0]).toEqual(['Device', 'Port', 'VLAN', 'Likeliest', 'Says', 'Evidence', 'Handles', 'Run']);
-    expect(rows[1]).toEqual(['ACC-1', 'Gi1/0/1', '10', 'yes', "'=seen on ACC-1", 'show mac address-table on dev-acc-1', 'ev:col-1/dev-acc-1/3/mac_table/abc', 'col-1']);
+    expect(rows[1]).toEqual(['ACC-1', 'Gi1/0/1', '10', 'yes', "'=seen on ACC-1", 'show mac address-table on dev-acc-1', 'ev:col-1/dev-acc-1/3/mac_table/abc', '2026-11-30 09:00:00']);
   });
 });
 

@@ -128,6 +128,12 @@ await page.addInitScript(({ p }) => {
       if (cmd === "ssh_open") {
         window.__opened.push(args);
         if (args.address === "192.0.2.99") return Promise.reject("192.0.2.99 did not answer within 8s");
+        // A device that turns the connection away, after the stage that said
+        // it was being connected to.
+        if (window.__refuseOpen) {
+          say({ kind: "progress", address: args.address, stage: "connecting" });
+          return Promise.reject(window.__refuseOpen);
+        }
         // A login that takes its time: a push waiting to be approved.
         if (window.__holdOpen) {
           return new Promise((resolve) => {
@@ -151,11 +157,10 @@ await page.addInitScript(({ p }) => {
       if (cmd === "ssh_resize") { window.__resized.push(args); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
       if (cmd === "ssh_close_all") { window.__closedAll += 1; return Promise.resolve(window.__closed.length); }
-      if (cmd === "ssh_sessions") return Promise.resolve([]);
       if (cmd === "ssh_log_start") {
         window.__logStarts.push(args);
         if (!args.folder) return Promise.reject("No configuration folder has been chosen yet.");
-        const path = `${args.folder}/${args.device}/20260919-000000-session.txt`;
+        const path = `${args.folder}/a-customer-with-a-long-name/a-site-with-a-long-name/${args.device}/${args.began}-session-${args.device}-${args.address}-2026-09-19.txt`;
         say({ kind: "logging", id: args.id, path });
         return Promise.resolve(path);
       }
@@ -436,6 +441,47 @@ check("and it is remembered on this machine, not in the project",
   (await st(() => window.__settings)).sshFontSize === "18",
   JSON.stringify(await st(() => window.__settings)));
 
+{
+  // Typed a key at a time, as a person does: the 1 of 14 is not made 8.
+  const size = control("Size");
+  await size.click();
+  await size.press("Control+a");
+  await size.pressSequentially("14");
+  check("a size typed is shown as typed", (await size.inputValue()) === "14", await size.inputValue());
+  await size.press("Enter");
+  await settle(page);
+  check("and taken on Enter", (await st(() => window.__cvStore.getState().settings.terminal.fontSize)) === 14 &&
+    (await fontsNow()).every((s) => s === "14px"), JSON.stringify(await fontsNow()));
+  await size.press("Control+a");
+  await size.pressSequentially("40");
+  check("a size beyond the largest is left as typed while it is typed", (await size.inputValue()) === "40", await size.inputValue());
+  await size.press("Tab");
+  await settle(page);
+  check("and put in range when the field is left", (await size.inputValue()) === "32" &&
+    (await st(() => window.__cvStore.getState().settings.terminal.fontSize)) === 32, await size.inputValue());
+  await size.click();
+  await size.press("Control+a");
+  await size.press("Backspace");
+  await size.press("Tab");
+  check("a size emptied and left takes back the one it had", (await size.inputValue()) === "32", await size.inputValue());
+  await size.click();
+  await size.press("Control+a");
+  await size.pressSequentially("18");
+  await size.press("Enter");
+  await settle(page);
+  // Escape puts back the size the field had when it was entered, though a
+  // size in range was taken while it was typed.
+  await size.press("Control+a");
+  await size.pressSequentially("20");
+  await settle(page);
+  check("a size in range is taken while it is typed", (await fontsNow()).every((s) => s === "20px"), JSON.stringify(await fontsNow()));
+  await size.press("Escape");
+  await settle(page);
+  check("Escape puts back the size the field had", (await size.inputValue()) === "18" &&
+    (await st(() => window.__cvStore.getState().settings.terminal.fontSize)) === 18 && (await fontsNow()).every((s) => s === "18px"),
+    `${await size.inputValue()} ${JSON.stringify(await fontsNow())}`);
+}
+
 await control("Font").selectOption({ label: "Courier New" });
 await settle(page);
 check("the font follows too",
@@ -485,6 +531,10 @@ check("it is asked for by device and folder, the same two a backup uses",
   starts[0].address === "192.0.2.10", JSON.stringify(starts));
 check("and the footer says where it is being written",
   /Logging to .*CORE-SW1/.test(await foot.textContent()), (await foot.textContent()).slice(0, 160));
+// One file to a session: named with the moment it began, the same when the
+// log is stopped and started again, and another session's is another.
+check("its file is named with the moment the session began",
+  /^\d{8}-\d{6}$/.test(starts[0].began ?? "") && !starts[0].began.endsWith("-000000"), JSON.stringify(starts[0]));
 check("with a mark on the tab itself, so it is visible from any other one",
   (await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).textContent())?.includes("logging"));
 
@@ -497,15 +547,52 @@ await logging.click();
 await settle(page);
 check("and started again, the box ticking once the log is actually open",
   (await logging.isChecked()) && (await startsFor("CORE-SW1")).length === 2, JSON.stringify(await st(() => window.__logStarts)));
+check("in the same file", (await startsFor("CORE-SW1"))[1].began === starts[0].began, JSON.stringify(await startsFor("CORE-SW1")));
 await logging.click();
 await settle(page);
+{
+  // With no folder chosen, the log cannot be saved, and the panel says
+  // where the folder is chosen, as a notice across it.
+  const folder = await st(() => window.__cvStore.getState().settings.backupFolder);
+  await st(() => window.__cvStore.setState((s) => ({ settings: { ...s.settings, backupFolder: null } })));
+  await settle(page);
+  await logging.click();
+  await settle(page);
+  const notice = page.locator('[data-region="ssh-notice"]');
+  const text = await notice.innerText().catch(() => "");
+  check("with no folder chosen, Save the log says where the folder is chosen",
+    /Backups tab/.test(text) && /Settings → Folders/.test(text) && !(await logging.isChecked()), text);
+  check("as a notice across the panel, not a bare line",
+    (await notice.evaluate((el) => el.classList.contains("is-problem") && getComputedStyle(el).borderBottomStyle !== "none" && parseFloat(getComputedStyle(el).paddingLeft) > 4).catch(() => false)));
+  await st((f) => window.__cvStore.setState((s) => ({ settings: { ...s.settings, backupFolder: f } })), folder);
+  await settle(page);
+}
 
 // ------------------------------------------------ keepalive
 
 check("the session was opened with a keepalive interval",
   (await st(() => window.__opened))[0]?.keepaliveSeconds === 30,
   JSON.stringify((await st(() => window.__opened))[0]));
-await control("Keepalive").fill("45");
+// A keepalive is sent to every open session when it is taken, so it is
+// taken when the field is left or Enter is pressed and not as it is typed:
+// 120 typed was 1 second, then 12, on the way.
+{
+  const keep = control("Keepalive");
+  await keep.click();
+  await keep.press("Control+a");
+  await keep.pressSequentially("120");
+  await settle(page);
+  const typing = await st(() => window.__keepalives);
+  check("a keepalive being typed is sent to no session", typing.length === 0 && (await keep.inputValue()) === "120", JSON.stringify(typing));
+  await keep.press("Escape");
+  await settle(page);
+  check("Escape puts back the keepalive the field had, and nothing was sent",
+    (await keep.inputValue()) === "30" && (await st(() => window.__keepalives)).length === 0 &&
+    (await st(() => window.__cvStore.getState().settings.terminal.keepaliveSeconds)) === 30, await keep.inputValue());
+  await keep.press("Control+a");
+  await keep.pressSequentially("45");
+  await keep.press("Enter");
+}
 await settle(page);
 const alives = await st(() => window.__keepalives);
 check("changing it reaches every open session, not just the next one opened",
@@ -529,6 +616,40 @@ await st(() => window.__deviceIsAlive("ssh-1", 1758240000000));
 await settle(page);
 check("and the footer says when the device last took one",
   /Last confirmed/.test(await foot.textContent()), (await foot.textContent()).slice(0, 200));
+
+// The footer in a narrow panel, with a log saved in a long path and a long
+// name on the tab: the path gives way and the time stays in sight.
+{
+  if (!(await logging.isChecked())) await logging.click();
+  await st(() => window.__cvStore.setState((s) => ({ sshSessions: s.sshSessions.map((x) => (x.id === "ssh-1" ? { ...x, label: "CORE-SW1-IN-THE-SECOND-BUILDING.example.net" } : x)) })));
+  await st(() => {
+    window.__placed = window.__cvStore.getState().dockPlacements;
+    window.__cvStore.getState().setDockPlacement("ssh", "right");
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await settle(page);
+  const seen = await st(() => {
+    const box = document.querySelector('[data-region="ssh-foot"]').getBoundingClientRect();
+    const at = (sel) => { const r = document.querySelector(sel)?.getBoundingClientRect(); return r ? { left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width), h: Math.round(r.height) } : null; };
+    const log = document.querySelector('[data-field="ssh-log-path"]');
+    const dots = [...document.querySelectorAll(".cv-ssh-dot")].map((d) => { const r = d.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; });
+    return { box: { left: Math.round(box.left), right: Math.round(box.right) }, vw: innerWidth, alive: at(".cv-ssh-foot-alive"), log: at('[data-field="ssh-log-path"]'), title: log?.title ?? "", text: log?.textContent ?? "", dots };
+  });
+  check("the footer keeps Last confirmed in sight beside a long path",
+    !!seen.alive && seen.alive.right <= seen.box.right && seen.alive.right <= seen.vw && seen.alive.w > 60 && !!seen.log && seen.log.right <= seen.alive.left, JSON.stringify(seen));
+  check("the path is said short, the whole of it on hover",
+    /^Logging to …\/CORE-SW1\/\d{8}-\d{6}-session/.test(seen.text) && seen.title.startsWith("/tmp/cv-configs/a-customer") && seen.title.endsWith(".txt"), JSON.stringify([seen.text, seen.title]));
+  check("and the dot on a tab with a long name is round", seen.dots.length === 2 && seen.dots.every(([w, h]) => w === h && w >= 6), JSON.stringify(seen.dots));
+  // A short name is whole however full the line: the path gives way.
+  await st(() => window.__cvStore.setState((s) => ({ sshSessions: s.sshSessions.map((x) => (x.id === "ssh-1" ? { ...x, label: "CORE-SW1" } : x)) })));
+  await settle(page);
+  const short = await st(() => { const n = document.querySelector(".cv-ssh-foot-name"); const log = document.querySelector('[data-field="ssh-log-path"]'); return { text: n.textContent, title: n.title, cut: n.scrollWidth > n.clientWidth, logCut: log.scrollWidth > log.clientWidth }; });
+  check("a device's short name in the footer is whole, beside a path that is cut", short.text === "CORE-SW1" && !short.cut && short.title === "CORE-SW1" && short.logCut, JSON.stringify(short));
+  await page.setViewportSize({ width: 1700, height: 1100 });
+  await st(() => window.__cvStore.setState({ dockPlacements: window.__placed }));
+  await logging.click();
+  await settle(page);
+}
 
 // --------------------------------------- somebody else's terminal
 
@@ -556,10 +677,181 @@ check("no session was opened here — it belongs to the other terminal now",
 await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
 await settle(page);
 
+// The newest line stays in sight while the room around the screen changes:
+// a bar opening or closing above it, the other tab and back. Only scrolling
+// up by hand leaves it scrolled up.
+{
+  await st(() => {
+    let lines = "";
+    for (let i = 1; i <= 200; i++) lines += `uplink line ${i}\r\n`;
+    window.__fromDevice("ssh-1", `${lines}CORE-SW1#`);
+  });
+  await settle(page);
+  const atBottom = () => st(() => {
+    const v = document.querySelector(".cv-ssh-screen:not([hidden]) .xterm-viewport");
+    const rows = document.querySelector(".cv-ssh-screen:not([hidden]) .xterm-rows")?.textContent ?? "";
+    return { bottom: !!v && v.scrollHeight - v.scrollTop - v.clientHeight < 2, prompt: /uplink line 200\s*CORE-SW1#/.test(rows.replace(/\u00a0/g, " ")) };
+  });
+  const said = (w) => JSON.stringify(w);
+  let where = await atBottom();
+  check("a screen that has just been written to shows its newest line", where.bottom && where.prompt, said(where));
+  await controls.locator("button", { hasText: /^Find$/ }).click();
+  await settle(page);
+  await page.locator(".cv-ssh-find input").press("Escape");
+  await settle(page);
+  where = await atBottom();
+  check("opening and closing Find leaves the newest line in sight", where.bottom && where.prompt, said(where));
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  where = await atBottom();
+  check("so does opening the Connect form above it", where.bottom && where.prompt, said(where));
+  const inset = await st(() => {
+    const x = (sel) => Math.round(document.querySelector(sel).getBoundingClientRect().left);
+    return { panel: x(".cv-ssh"), label: x(".cv-ssh > .cv-ssh-connect .cv-field > span"), controls: x(".cv-ssh-controls .cv-field > span") };
+  });
+  check("the Connect form's labels stand in from the panel's edge as the controls' do", inset.label > inset.panel + 4 && inset.label === inset.controls, JSON.stringify(inset));
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  where = await atBottom();
+  check("and closing it", where.bottom && where.prompt, said(where));
+  await page.locator(".cv-ssh-tab", { hasText: "ACCESS-SW7" }).locator("button").first().click();
+  await settle(page);
+  await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
+  await settle(page);
+  where = await atBottom();
+  check("and coming back to the tab", where.bottom && where.prompt, said(where));
+  // A click that puts the cursor in the screen, or a key typed at the
+  // prompt, is no scroll of the person's: a bar opened straight after
+  // either still leaves the newest line in sight.
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").click();
+  await controls.locator("button", { hasText: /^Find$/ }).click();
+  await settle(page);
+  await page.locator(".cv-ssh-find input").press("Escape");
+  await settle(page);
+  where = await atBottom();
+  check("a bar opened straight after a click in the screen leaves the newest line in sight", where.bottom && where.prompt, said(where));
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").click();
+  await page.keyboard.press("Shift");
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  where = await atBottom();
+  check("and so does one opened straight after a key", where.bottom && where.prompt, said(where));
+  // Scrolled up by hand, it stays where it was put.
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+  await page.mouse.wheel(0, -600);
+  await settle(page);
+  await controls.locator("button", { hasText: /^Find$/ }).click();
+  await settle(page);
+  await page.locator(".cv-ssh-find input").press("Escape");
+  await settle(page);
+  where = await atBottom();
+  check("a screen scrolled up by hand is left where it was put", !where.bottom, said(where));
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+  await page.mouse.wheel(0, 100000);
+  await settle(page);
+}
+
+// The view as the person has it: the rows on show, how far the scroll bar is
+// down, and whether the box a selection is drawn with stands on letters that
+// are not the selection's.
+const screenNow = () => st(() => {
+  const host = document.querySelector(".cv-ssh-screen:not([hidden])");
+  const v = host?.querySelector(".xterm-viewport");
+  const plain = (text) => (text ?? "").replace(/\u00a0/g, " ").trimEnd();
+  const rows = [...(host?.querySelectorAll(".xterm-rows > div") ?? [])].map((r) => ({ text: plain(r.textContent), top: r.getBoundingClientRect().top }));
+  const boxes = [...(host?.querySelectorAll(".xterm-selection > div") ?? [])]
+    .filter((d) => d.getClientRects().length > 0 && d.getBoundingClientRect().height > 0 && d.getBoundingClientRect().width > 0)
+    .map((d) => rows.find((r) => Math.abs(r.top - d.getBoundingClientRect().top) < 3)?.text ?? "");
+  return { first: rows[0]?.text ?? "", all: rows.map((r) => r.text), top: v ? Math.round(v.scrollTop) : -1, max: v ? v.scrollHeight - v.clientHeight : -1, boxes };
+});
+const brief = (w) => JSON.stringify({ first: w.first, top: w.top, max: w.max, boxes: w.boxes });
+
+// Closing Find leaves the view where the line that was found is, and a
+// selection out of sight is not drawn over the first row.
+for (const how of ["Escape", "the close button"]) {
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+  await page.mouse.wheel(0, 100000);
+  await settle(page);
+  // A second after the wheel, when a scroll is no longer taken for the hand's.
+  const turned = await st(() => performance.now());
+  await page.waitForFunction((at) => performance.now() > at + 1200, turned);
+  await controls.locator("button", { hasText: /^Find$/ }).click();
+  await settle(page);
+  await page.locator(".cv-ssh-find input").fill("uplink line 42");
+  await page.locator(".cv-ssh-find input").press("Enter");
+  await settle(page);
+  if (how === "Escape") await page.locator(".cv-ssh-find input").press("Escape");
+  else await page.locator(".cv-ssh-find button").last().click();
+  await settle(page);
+  let now = await screenNow();
+  check(`closing Find with ${how} leaves the found line in sight`, now.all.includes("uplink line 42") && now.top < now.max - 50, brief(now));
+  check("with the selection on it and nowhere else", now.boxes.length === 1 && now.boxes[0] === "uplink line 42", brief(now));
+  // The other bars, and the other tab, leave it there too.
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  await controls.locator('[data-action="connect-toggle"]').click();
+  await settle(page);
+  now = await screenNow();
+  check("a bar opened and closed afterwards leaves it there", now.all.includes("uplink line 42"), brief(now));
+  await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+  await page.mouse.wheel(0, 100000);
+  await settle(page);
+  now = await screenNow();
+  check("scrolled away from, the selection hides no letters of the first row", now.boxes.length === 0 && now.all.includes("CORE-SW1#"), brief(now));
+}
+
+// The wheel after every way of coming back to the screen: the scroll bar is
+// where the view is, so one turn moves it by a few lines.
+{
+  const away = {
+    "another tab of the dock": async () => {
+      await st(() => window.__cvStore.getState().setDockTab("objects"));
+      await settle(page);
+      await st(() => window.__cvStore.getState().setDockTab("ssh"));
+    },
+    "the dock hidden and shown": async () => {
+      await page.locator('[data-region="dock-hide"]').click();
+      await settle(page);
+      await st(() => window.__cvStore.getState().requestPanelTab("ssh"));
+    },
+    "another session": async () => {
+      await page.locator(".cv-ssh-tab", { hasText: "ACCESS-SW7" }).locator("button").first().click();
+      await settle(page);
+      await page.locator(".cv-ssh-tab", { hasText: "CORE-SW1" }).locator("button").first().click();
+    },
+  };
+  for (const [how, go] of Object.entries(away)) {
+    await go();
+    await settle(page);
+    let now = await screenNow();
+    check(`back from ${how}, the scroll bar is at the newest line with the view`, now.all.includes("CORE-SW1#") && now.max > 100 && now.max - now.top < 2, brief(now));
+    const from = now.top;
+    await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+    await page.mouse.wheel(0, -120);
+    await settle(page);
+    now = await screenNow();
+    check("and one turn of the wheel up goes a few lines up", now.top < from && now.top > from - 400 && !now.all.includes("CORE-SW1#"), `${from} -> ${brief(now)}`);
+    // Left scrolled up, it comes back scrolled up, and the wheel goes on from there.
+    const left = now;
+    await go();
+    await settle(page);
+    now = await screenNow();
+    // As far from the newest line as it was: a strip that closed meanwhile gives
+    // the screen a row or two more.
+    check("left scrolled up, it comes back where it was", Math.abs((now.max - now.top) - (left.max - left.top)) < 20 && now.all.some((l) => l && l === left.first), `${brief(left)} -> ${brief(now)}`);
+    await page.locator(".cv-ssh-screen:not([hidden]) .xterm-screen").hover();
+    await page.mouse.wheel(0, 100000);
+    await settle(page);
+  }
+}
+
 // Find in the scrollback.
 await controls.locator("button", { hasText: /^Find$/ }).click();
 await settle(page);
 const findBox = page.locator(".cv-ssh-find input");
+const findSaid = () => page.locator('[data-region="ssh-find-said"]').innerText().catch(() => "");
 check("the terminal offers a find box", (await findBox.count()) === 1);
 await findBox.fill("Cisco");
 await findBox.press("Enter");
@@ -567,6 +859,22 @@ await settle(page);
 check("and searching marks a match in the scrollback",
   (await page.locator(".cv-ssh-screen:not([hidden]) .xterm-decoration-overview-ruler, .cv-ssh-screen:not([hidden]) .xterm-selection div").count()) > 0 ||
   (await page.locator(".cv-ssh-find").count()) === 1);
+await findBox.fill("uplink line 19");
+await findBox.press("Enter");
+await settle(page);
+// 19 and 190 to 199.
+check("it says how many matches there are and which one it is on", /^\d+ of 11$/.test((await findSaid()).trim()), await findSaid());
+{
+  const first = (await findSaid()).trim();
+  await findBox.press("Enter");
+  await settle(page);
+  check("and the next one moves it on", (await findSaid()).trim() !== first && /^\d+ of 11$/.test((await findSaid()).trim()), `${first} -> ${await findSaid()}`);
+}
+await findBox.fill("no such text anywhere");
+check("what it said goes when the text is changed", (await findSaid()).trim() === "", await findSaid());
+await findBox.press("Enter");
+await settle(page);
+check("a text that is not there says so", (await findSaid()).trim() === "No match", await findSaid());
 await page.locator(".cv-ssh-find button").last().click();
 await settle(page);
 check("and closes again", (await page.locator(".cv-ssh-find").count()) === 0);
@@ -640,8 +948,11 @@ check("turning copy on select off is remembered on this machine",
   await dock.waitForSelector(".cv-panel.is-detached .cv-ssh-screen:not([hidden]) .xterm-rows");
   await settle(dock);
   const there = await dock.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent();
+  // Its newest lines, which a window of another height still shows: the
+  // screen follows the newest line when its room changes.
   check("a session goes to the dock's own window with its screen as it was",
-    there.replace(/\s+/g, "").includes(before.replace(/\s+/g, "").slice(0, 40)) && before.trim().length > 0, JSON.stringify({ before: before.slice(0, 80), there: there.slice(0, 80) }));
+    there.replace(/\s+/g, "").includes(before.replace(/\s+/g, "").slice(-40)) && before.trim().length > 0, JSON.stringify({ before: before.slice(-80), there: there.slice(-80) }));
+  check("the window is called by the application's name", (await dock.title()).startsWith("Corelens Desktop AI"), await dock.title());
   check("and is no longer drawn in the main window", (await page.locator(".cv-ssh-screen").count()) === 0);
   const size = await dock.evaluate(() => { const r = document.querySelector(".cv-ssh-screen:not([hidden]) .xterm").getBoundingClientRect(); return { w: r.width, h: r.height, vw: innerWidth }; });
   check("the terminal has that window's width to itself", size.w > size.vw * 0.8 && size.h > 100, JSON.stringify(size));
@@ -673,6 +984,13 @@ const send = page.locator('[data-region="send-to-many"]');
 check("sending to several opens a form rather than sending anything",
   (await send.count()) === 1 && (await st(() => window.__sent)).length === 0);
 
+{
+  const gaps = (await send.locator(".cv-field").evaluateAll((els) => els.map((e) => {
+    const held = [...e.children].filter((c) => c.tagName !== "DATALIST").map((c) => c.getBoundingClientRect());
+    return { name: e.firstElementChild.textContent, empty: Math.round(e.getBoundingClientRect().bottom - Math.max(...held.map((r) => r.bottom))) };
+  }).filter((x) => x.empty > 4)));
+  check("its fields follow one another, with no empty panel under the command", gaps.length === 0, JSON.stringify(gaps));
+}
 const go = send.locator("button", { hasText: "Send to several" });
 check("with nothing typed and nothing ticked, it cannot be sent", await go.isDisabled());
 await send.locator("input.cv-mono").fill("show clock");
@@ -742,6 +1060,10 @@ check("in the same tab, now open", reopened.length === 1 && reopened[0].status =
 check("and the screen says it is reconnecting",
   /Reconnecting to ACCESS-SW7/.test(await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent() ?? ""));
 const newId = reopened[0]?.id;
+{
+  const strip = await st(() => window.__cvStore.getState().statusMessage);
+  check("the strip no longer says it is connecting", !/onnecting/.test(strip ?? ""), strip ?? "");
+}
 // Its transcript goes on in the same file: asked for with the device's
 // site, as the first time. It was asked for with no site, and a file name
 // that carries the site put the rest of the afternoon in a second file.
@@ -749,6 +1071,21 @@ const newId = reopened[0]?.id;
   const starts = (await st(() => window.__logStarts)).filter((x) => x.device === "ACCESS-SW7");
   check("a reopened session's transcript is asked for as the first one was, site and all",
     starts.length >= 2 && starts[0].site === "HQ" && starts.at(-1).id === newId && starts.at(-1).site === "HQ", JSON.stringify(starts));
+  check("in the file its session began, another than the other device's", starts.at(-1).began === starts[0].began && /^\d{8}-\d{6}$/.test(starts[0].began ?? ""), JSON.stringify(starts));
+}
+
+// A reconnection the device turns down says so on the strip as well, which
+// went on saying it was connecting.
+{
+  await st((id) => window.__deviceHungUp(id, "The device closed the session."), newId);
+  await settle(page);
+  await st(() => { window.__refuseOpen = "Nothing is listening for SSH at 192.0.2.11 on port 22: the device turned the connection away."; });
+  await page.locator(".cv-ssh-screen:not([hidden]) textarea").first().focus();
+  await page.keyboard.press("Enter");
+  await settle(page);
+  await st(() => { window.__refuseOpen = null; });
+  check("a reconnection turned down is said on the strip, not left at connecting", /Nothing is listening for SSH/.test((await message()) ?? ""), await message());
+  check("and on the screen", /Nothing is listening/.test((await page.locator(".cv-ssh-screen:not([hidden]) .xterm-rows").textContent()) ?? ""));
 }
 
 // ------------------------------------------------------------ closing
@@ -940,6 +1277,36 @@ check("closing the project closes every session", (await st(() => window.__close
   await settle(page);
   check("a device with no address is not reached over telnet either",
     (await st(() => window.__telnet)).length === count && /no address/.test(await message()), await message());
+}
+
+// ------------------------------------------------------- several at once
+
+// All four devices selected. Two have an address and a saved login: a
+// session opens on each, a tab each, and the line says what was left out.
+{
+  await st(() => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages.find((p) => p.id === s.doc.activePageId);
+    s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: true })));
+  });
+  await settle(page);
+  const button = page.locator('.cv-inspector [data-action="ssh-selection"]');
+  check("the inspector of a selection offers a session on each device that can be logged in to",
+    (await button.count()) === 1 && (await button.innerText()).trim() === "SSH to these 2", await button.innerText().catch(() => "absent"));
+  const before = await st(() => window.__opened.length);
+  await rightClick("CORE-SW1");
+  const item = await menuItem("SSH to these 2");
+  check("and so does the menu of any of them, beside the one for the device pointed at",
+    (await item.count()) === 1 && (await (await menuItem("SSH to this device")).count()) === 1);
+  await item.click();
+  await settle(page);
+  const asked = (await st(() => window.__opened)).slice(before);
+  check("it opens a session on each, by its address and its login id",
+    asked.length === 2 && asked.map((x) => x.address).sort().join() === "192.0.2.10,192.0.2.11" && asked.every((x) => x.credentialId === "cred-1"), JSON.stringify(asked));
+  const tabs = await st(() => window.__cvStore.getState().sshSessions.filter((x) => !x.telnet).map((x) => x.nodeId).sort().join());
+  check("a tab each", tabs.includes("a") && tabs.includes("b"), tabs);
+  check("and says how many it opened and how many it left out",
+    /Opened 2 sessions\. 2 selected devices have no address or no saved login and were left out\./.test(await message()), await message());
 }
 
 await browser.close();

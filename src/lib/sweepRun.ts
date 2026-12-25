@@ -12,6 +12,7 @@ import type { SweepEvent, SweepHit } from './ipc';
 import { kept } from './keptState';
 import { onProjectLeft } from './projectLeft';
 import type { SweptHost } from './sweepKnown';
+import { inAddressOrder } from './sweepForm';
 import { t } from '../i18n';
 
 /** One address that answered, and whether it is ticked to be drawn.
@@ -155,10 +156,13 @@ export function watchSweepRuns(): Promise<void> {
     } else if (e.kind === 'progress') {
       sweepProgress.set({ done: e.done, total: e.total });
     } else if (e.kind === 'finished') {
-      // The table is whole when the sweep says it is over.
+      // The table is whole when the sweep says it is over, and put in
+      // address order: dozens are asked at once, so the order they
+      // answered in is no order at all.
       flushSweepRows();
+      sweepHits.set((prev) => inAddressOrder(prev));
       sweepRunning.set(false);
-      sweepSummary.set(e.cancelled ? `Stopped after ${e.scanned} addresses — ${e.alive} answered` : `${e.alive} of ${e.scanned} addresses answered`);
+      sweepSummary.set(e.cancelled ? `Stopped after ${t('plural.address', { count: e.scanned })} — ${e.alive} answered` : `${e.alive} of ${t('plural.address', { count: e.scanned })} answered`);
     }
   }).then(() => undefined, () => { listening = null; });
   return listening;

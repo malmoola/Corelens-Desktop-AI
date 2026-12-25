@@ -50,7 +50,7 @@ export function LifecyclePanel() {
 
   const exportVerdicts = () => {
     void saveExport(`${slug(meta?.name ?? 'project')}-lifecycle.csv`, lifecycleCsv(verdicts), 'text/csv', exportFolder)
-      .then((path) => { if (path) useStore.getState().setStatusMessage(t('lifecycle.exported', { path })); })
+      .then((path) => { if (path) useStore.getState().setStatusMessage(t('lifecycle.exported', { path }), path); })
       .catch((e: unknown) => setProblems([e instanceof Error ? e.message : String(e)]));
   };
 

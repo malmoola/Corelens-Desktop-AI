@@ -110,12 +110,12 @@ describe('the Meraki health report', () => {
   });
 
   it('names the saved file after the customer, the network and the day', () => {
-    expect(reportFilename(report([]))).toBe('example-group-head-office-health-2026-09-23.pdf');
+    expect(reportFilename(report([]))).toBe('example-group-head-office-health-2026-09-23-1015.pdf');
   });
 
   it('survives a customer name that is punctuation and nothing else', () => {
     const name = reportFilename(report([], { organization: '!!!', network: '***' }));
-    expect(name).toBe('meraki-meraki-health-2026-09-23.pdf');
+    expect(name).toBe('meraki-meraki-health-2026-09-23-1015.pdf');
     expect(name).not.toContain('/');
   });
 

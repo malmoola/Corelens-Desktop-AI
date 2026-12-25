@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ImportedDevice } from './ipc';
-import { BASE_SCALE, placeDevices, placeDrawing, scaleFor } from './visioLayout';
+import { BASE_SCALE, placeDrawing, scaleFor } from './visioLayout';
+
+const placedOf = (devices: Parameters<typeof placeDrawing>[0]) => placeDrawing(devices).placed;
 
 const device = (id: string, over: Partial<ImportedDevice> = {}): ImportedDevice => ({
   id,
@@ -37,16 +39,16 @@ describe('scaleFor', () => {
   });
 });
 
-describe('placeDevices', () => {
+describe('where the devices are placed', () => {
   it('places a shape by its centre, not its corner', () => {
     // Visio's pin is the middle of the shape. Treating it as the top-left
     // shifts every device by half its own size.
-    const at = placeDevices([device('a', { x: 5, y: 5, width: 1, height: 1 })]).get('a')!;
+    const at = placedOf([device('a', { x: 5, y: 5, width: 1, height: 1 })]).get('a')!;
     expect(at).toEqual({ x: 0, y: 0, width: 96, height: 96 });
   });
 
   it('flips the Y axis, since Visio measures up and the canvas measures down', () => {
-    const out = placeDevices([
+    const out = placedOf([
       device('top', { x: 1, y: 10, width: 0.5, height: 0.5 }),
       device('bottom', { x: 1, y: 4, width: 0.5, height: 0.5 }),
     ]);
@@ -60,7 +62,7 @@ describe('placeDevices', () => {
     const rack = [0, 1, 2, 3].map((i) =>
       device(`u${i}`, { x: 16.7, y: 17 - i * 0.185, width: 2.06, height: 0.185 }),
     );
-    const out = placeDevices(rack);
+    const out = placedOf(rack);
     const ys = [0, 1, 2, 3].map((i) => out.get(`u${i}`)!.y);
     expect(ys).toEqual([...ys].sort((a, b) => a - b));
     const unit = out.get('u0')!.height;
@@ -74,7 +76,7 @@ describe('placeDevices', () => {
     // node: an enormous flat ellipse for a selection ring, no grabbable length
     // on its links, and a silent resize on the next open when the document
     // migration squared it again.
-    const out = placeDevices([
+    const out = placedOf([
       device('rack', { x: 0, y: 0, width: 2.06, height: 0.185 }),
       device('icon', { x: 5, y: 0 }),
     ]);
@@ -84,7 +86,7 @@ describe('placeDevices', () => {
   it('still draws a bigger shape bigger', () => {
     // What was worth keeping from the drawing's sizes: a cloud is drawn
     // larger than an access switch, and should arrive larger.
-    const out = placeDevices([
+    const out = placedOf([
       device('cloud', { x: 0, y: 0, width: 1.24, height: 0.72 }),
       device('switch', { x: 4, y: 0, width: 0.69, height: 0.34 }),
     ]);
@@ -92,13 +94,13 @@ describe('placeDevices', () => {
   });
 
   it('gives a shape with no stated size a sensible one rather than nothing', () => {
-    const at = placeDevices([device('a', { x: 2, y: 2 })]).get('a')!;
+    const at = placedOf([device('a', { x: 2, y: 2 })]).get('a')!;
     expect(at.width).toBe(Math.round(0.6 * BASE_SCALE));
     expect(at.height).toBe(at.width);
   });
 
   it('never draws a device too small to use or large enough to dwarf the page', () => {
-    const out = placeDevices([
+    const out = placedOf([
       device('tiny', { x: 0, y: 0, width: 0.02, height: 0.02 }),
       device('huge', { x: 9, y: 0, width: 40, height: 40 }),
     ]);
@@ -107,7 +109,7 @@ describe('placeDevices', () => {
   });
 
   it('starts the drawing at the origin so nothing lands off-canvas', () => {
-    const out = placeDevices([
+    const out = placedOf([
       device('a', { x: 20, y: 20, width: 1, height: 1 }),
       device('b', { x: 24, y: 18, width: 1, height: 1 }),
     ]);
@@ -116,7 +118,7 @@ describe('placeDevices', () => {
   });
 
   it('has nothing to place for an empty page', () => {
-    expect(placeDevices([]).size).toBe(0);
+    expect(placedOf([]).size).toBe(0);
   });
 });
 

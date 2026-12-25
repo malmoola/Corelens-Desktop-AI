@@ -152,7 +152,9 @@ await page.addInitScript(({ p }) => {
         return Promise.resolve({ network: "192.168.77.0", broadcast: "192.168.77.255", prefix: 24, hosts: 254 });
       }
       if (cmd === "start_sweep") { window.__cvSweepCalls.push(args); return Promise.resolve(254); }
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      // What the form writes, kept for the checks.
+      if (cmd === "set_setting") { window.__cvSettingWrites = [...(window.__cvSettingWrites ?? []), args]; return Promise.resolve(); }
       // An unlocked vault with one saved SNMP credential, and a
       // gateway whose ARP table holds a routed host the sweep had no MAC
       // for, plus one it already had. Invented MACs.
@@ -213,8 +215,19 @@ await settle(page);
 // Open the sweep panel.
 await page.locator("button", { hasText: "Ping sweep" }).first().click();
 await settle(page);
+// Nothing kept for this project: the list starts from this machine's own
+// subnet, the default route's, not from a guess.
+check("with nothing kept, the subnets start from this machine's own",
+  JSON.stringify((await page.locator(".cv-subnet-row input").evaluateAll((els) => els.map((e) => e.value))).filter(Boolean)) === JSON.stringify(["192.0.2.0/24"]),
+  JSON.stringify(await page.locator(".cv-subnet-row input").evaluateAll((els) => els.map((e) => e.value))));
+check("and nothing is swept for it", (await page.evaluate(() => window.__cvSweepCalls.length)) === 0);
+check("nor is the subnet found by itself kept as if it had been chosen",
+  !(await page.evaluate(() => (window.__cvSettingWrites ?? []).some((w) => w.key === "sweepSubnets" && w.value))),
+  JSON.stringify(await page.evaluate(() => (window.__cvSettingWrites ?? []).filter((w) => w.key === "sweepSubnets"))));
 await page.locator(".cv-subnet-row input").first().fill("192.168.77.0/24");
 await settle(page);
+const lastWrite = async (key) => page.evaluate((k) => (window.__cvSettingWrites ?? []).filter((w) => w.key === k).pop()?.value, key);
+check("the subnets typed are kept with the project", (await lastWrite("sweepSubnets")) === "192.168.77.0/24", String(await lastWrite("sweepSubnets")));
 
 check("the sweep panel opens on the desktop path",
   (await page.locator("button", { hasText: /^Sweep$/ }).count()) >= 1);
@@ -234,12 +247,48 @@ check("the panel asks the backend to identify and to scan ports",
   sent?.options?.identify === true && sent?.options?.scanPorts === true,
   JSON.stringify(sent?.options));
 
+// Fed in the reverse of address order, as dozens asked at once answer.
 await page.evaluate((rows) => {
   window.__cvEmit("corelens://sweep", { kind: "started", total: 254 });
-  for (const r of rows) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
+  for (const r of [...rows].reverse()) window.__cvEmit("corelens://sweep", { kind: "alive", ...r });
   window.__cvEmit("corelens://sweep", { kind: "finished", alive: rows.length, scanned: 254, cancelled: false });
 }, hits);
 await settle(page);
+const shownOrder = () => page.locator(".cv-discover-table tbody tr td:nth-child(2)").allInnerTexts();
+check("when the sweep ends its hosts are in address order",
+  JSON.stringify(await shownOrder()) === JSON.stringify(hits.map((h) => h.ip)), JSON.stringify(await shownOrder()));
+
+// Sortable headings, as on the Inventory screen, and the filter box.
+{
+  const heading = (key) => page.locator(`.cv-discover-table thead button[data-column="${key}"]`);
+  await heading("rtt").click();
+  await heading("rtt").click();
+  await settle(page);
+  const slowest = (await shownOrder())[0];
+  check("a heading pressed twice sorts by it the other way", ["192.168.77.7", "192.168.77.23"].includes(slowest), JSON.stringify(await shownOrder()));
+  check("and says so on the heading", (await page.locator('.cv-discover-table thead th[aria-sort="descending"]').count()) === 1);
+  await heading("address").click();
+  await settle(page);
+  check("sorted by address again, the order is the sweep's", JSON.stringify(await shownOrder()) === JSON.stringify(hits.map((h) => h.ip)));
+  const filter = page.locator(".cv-sweep-filter");
+  await filter.fill("port:445");
+  await settle(page);
+  check("the filter narrows the table to the hosts with that port open",
+    JSON.stringify(await shownOrder()) === JSON.stringify(["192.168.77.129", "192.168.77.221"]), JSON.stringify(await shownOrder()));
+  check("and says how many it shows", /2 of 8 hosts shown/.test(await page.locator('[data-region="sweep-count"]').innerText()), await page.locator('[data-region="sweep-count"]').innerText());
+  const addLabel = async () => (await page.locator("button", { hasText: /^Add \d+ to diagram$/ }).first().innerText()).trim();
+  check("with a filter on, Add counts only the ticked rows it shows", (await addLabel()) === "Add 2 to diagram", await addLabel());
+  await page.locator("button", { hasText: "Select none" }).first().click();
+  await settle(page);
+  check("and Select none unticks those rows and no others", (await addLabel()) === "Add 0 to diagram", await addLabel());
+  await filter.fill("");
+  await settle(page);
+  check("cleared, every host is back", (await shownOrder()).length === hits.length);
+  check("with the hosts the filter hid still ticked", (await addLabel()) === `Add ${hits.length - 2} to diagram`, await addLabel());
+  await page.locator("button", { hasText: "Select all" }).first().click();
+  await settle(page);
+  check("Select all with no filter ticks every host", (await addLabel()) === `Add ${hits.length} to diagram`, await addLabel());
+}
 
 const headers = await page.locator(".cv-discover-table thead th").allTextContents();
 check("the table has a column for every thing the sweep learns",
@@ -257,6 +306,22 @@ check("a host with no PTR record is named from mDNS",
 check("and its manufacturer is named from the MAC",
   ap[3] === "00:0c:e6:00:00:a0" && ap[4] === "Fortinet", ap.join(" | "));
 
+{
+  // Docked down the right the table is wider than the dock: it scrolls in a
+  // frame of its own, and no name is broken at its hyphens.
+  await page.evaluate(() => window.__cvStore.getState().setDockPlacement("discover", "right"));
+  await settle(page);
+  const shape = await page.locator(".cv-discover-table").first().evaluate((t) => {
+    const body = document.querySelector(".cv-panel-body");
+    const cell = [...t.querySelectorAll("td")].find((c) => /LAB-OFFICE-AP-0001/.test(c.textContent));
+    const range = document.createRange();
+    range.selectNodeContents(cell);
+    return { lines: new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size, body: body.scrollWidth, shown: body.clientWidth, table: t.scrollWidth };
+  });
+  check("in the right dock a host's name stays on one line, and the table scrolls in its own frame", shape.lines === 1 && shape.body <= shape.shown + 1 && shape.table > shape.shown, JSON.stringify(shape));
+  await page.evaluate(() => window.__cvStore.getState().setDockPlacement("discover", "bottom"));
+  await settle(page);
+}
 const nas = await rowFor("192.168.77.221").locator("td").allTextContents();
 check("a Samba host is named from NetBIOS", nas[2] === "NAS000001", nas.join(" | "));
 
@@ -309,6 +374,26 @@ await page.locator(".cv-check", { hasText: "Identify" }).locator("input").unchec
 await settle(page);
 const portsDisabled = await page.locator(".cv-check", { hasText: "Ports" }).locator("input").isDisabled();
 check("turning identification off disables the port scan with it", portsDisabled);
+// What the tick covers is said on it, reverse DNS included: unticked, the
+// sweep only pings.
+const identifyHint = (await page.locator(".cv-check", { hasText: "Identify" }).getAttribute("title")) ?? "";
+check("the tick says which lookups it covers, and that without it the sweep only pings",
+  /reverse DNS/.test(identifyHint) && /LLMNR, NetBIOS and mDNS/.test(identifyHint) && /MAC address/.test(identifyHint) && /only pings/.test(identifyHint), identifyHint);
+const pingOnly = page.locator('[data-region="sweep-ping-only"]');
+check("and the form says so in the open while it is unticked",
+  (await pingOnly.count()) === 1 && /the sweep only pings\. No name or MAC address is looked up and no port is tried\./.test(await pingOnly.innerText()));
+await page.locator(".cv-check", { hasText: "Identify" }).locator("input").check();
+await settle(page);
+check("which goes when it is ticked again", (await pingOnly.count()) === 0);
+await page.locator(".cv-check", { hasText: "Identify" }).locator("input").uncheck();
+await settle(page);
+{
+  const kept = await lastWrite("sweepOptions");
+  const o = (() => { try { return JSON.parse(kept ?? "null"); } catch { return null; } })();
+  check("the options are kept with the project", o?.identify === false, String(kept));
+  check("as the five options and nothing else",
+    !!o && Object.keys(o).sort().join(",") === "concurrency,identify,ports,scanPorts,timeoutMs", String(kept));
+}
 
 // What lands on the canvas carries the manufacturer, so a discovered device
 // does not have to be told who made it.
@@ -361,6 +446,8 @@ const beforeAdd = await countNodes();
 await page.locator("button", { hasText: "Select none" }).first().click();
 await rowFor("192.168.77.7").locator("input[type=checkbox]").check();
 await rowFor("192.168.77.129").locator("input[type=checkbox]").check();
+const stepsTaken = () => page.evaluate(() => window.__cvStore.getState().past.length);
+const stepsBefore = await stepsTaken();
 await page.locator("button", { hasText: /Add 2 to diagram/ }).first().click();
 await settle(page);
 const afterAdd = await page.evaluate(() => {
@@ -373,6 +460,17 @@ const afterAdd = await page.evaluate(() => {
   };
   return { sw: pick("crawled-switch"), desk: pick("crawled-desk") };
 });
+{
+  // What was filled in on them is a step to undo like any other.
+  const ports = () => page.evaluate(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.nodes).find((n) => n.id === "crawled-switch")?.data.openPorts ?? "");
+  const now = await ports();
+  const took = (await stepsTaken()) - stepsBefore;
+  await page.evaluate(() => window.__cvStore.getState().undo());
+  const undone = await ports();
+  await page.evaluate(() => window.__cvStore.getState().redo());
+  await settle(page);
+  check("what a sweep fills in on devices already drawn is a step of its own, taken back by one Undo", took === 1 && /22\/SSH/.test(now) && !/22\/SSH/.test(undone) && (await ports()) === now, JSON.stringify([took, now, undone]));
+}
 check("adding hosts the crawl drew draws nothing new", (await countNodes()) === beforeAdd, `${beforeAdd} -> ${await countNodes()}`);
 check("the crawl's record of how a switch was found survives the sweep",
   afterAdd.sw?.via === "SSH login", JSON.stringify(afterAdd.sw));
@@ -632,8 +730,12 @@ if (process.env.CV_SHOT) {
   const seeded = await seedBox.inputValue().catch(() => "");
   check("with exactly the ticked hosts that can be logged in to as its seeds", seeded === expected.join(", "), seeded);
   const sentAfter = await page.evaluate(() => window.__cvCalls ?? []);
-  check("and nothing is dialled until Collect is pressed",
+  check("and nothing is dialled until Discover is pressed",
     !sentAfter.some((c) => /^(start_crawl|start_collection|start_backup|ssh_|read_gateway_arp)/.test(c)), sentAfter.join(","));
+  // The hand-over names the button that is there: it said to press Collect.
+  const handedSaid = (await page.evaluate(() => window.__cvStore.getState().statusMessage)) ?? "";
+  check("the hand-over says to choose the login and press Discover", /handed to Discover devices\. Choose the login and press Discover\./.test(handedSaid), handedSaid);
+  check("and the button it names is the one on the form", (await page.locator(".cv-discover-run button", { hasText: /^Discover$/ }).count()) === 1);
 }
 
 // ------------------------------------------------ this machine's subnets

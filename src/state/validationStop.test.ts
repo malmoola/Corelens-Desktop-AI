@@ -10,6 +10,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { answerQuestion } from '../lib/ask';
 import { ipc } from '../lib/ipc';
 import { useStore } from './store';
 
@@ -80,7 +81,10 @@ describe('closing a project while validation runs', () => {
     running();
     useStore.setState({ dirty: true });
     vi.spyOn(ipc, 'saveProject').mockRejectedValue(new Error('disk full'));
-    await useStore.getState().closeProject();
+    const closing = useStore.getState().closeProject();
+    await new Promise((r) => setTimeout(r, 5));
+    answerQuestion(false);
+    await closing;
     expect(useStore.getState().meta?.id, 'closing would have lost unsaved work').toBe('p1');
     expect(useStore.getState().statusMessage).toMatch(/disk full/);
   });

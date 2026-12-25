@@ -12,13 +12,16 @@
  * logins only while it is the open one, so the credentials of each project
  * are read or written with that project open, and none is open after.
  */
-import { credentialsUsedBy, withCredentialIds } from './credentialScope';
+import { carriesLogins, credentialsUsedBy, withCredentialIds } from './credentialScope';
 import { slug } from './exports';
 import { uid } from './id';
 import { ipc, setCurrentProject, type ImportTarget } from './ipc';
 import { migrateDocument } from './migrate';
 import { projectFolderFiles } from './projectFolder';
+import { rememberUnchecked } from './projectSummary';
 import { readStamp } from './workspaces';
+import { problemWhy } from './problem';
+import { t } from '../i18n';
 import { parseProjectPackage, type ProjectDocument, type ProjectPackageFile } from '../state/store';
 import type { ProjectMeta } from '../types/domain';
 
@@ -39,15 +42,18 @@ export type BulkFile = { name: string; json: string; yaml: string | null };
 export type ExportSource = { pkg: { meta: ProjectMeta; documentVersion: number; document: unknown }; workspace: unknown; vault?: unknown };
 
 /** What is written for one project in `form`. */
-export function bulkFile(source: ExportSource, form: BulkForm): BulkFile {
+export async function bulkFile(source: ExportSource, form: BulkForm): Promise<BulkFile> {
   const doc = migrateDocument(source.pkg.document).doc;
   const base = { ...source.pkg, document: doc, ...(source.workspace ? { workspace: source.workspace } : {}) };
-  const name = bulkName(source.pkg.meta.name, form);
+  // A project with no saved login is a package without credentials,
+  // whichever form was asked for, and is named as one.
+  const holds = form === 'withCredentials' && carriesLogins(source.vault);
+  const name = bulkName(source.pkg.meta.name, holds || form !== 'withCredentials' ? form : 'package');
   if (form === 'versionControl') {
-    const { json, yaml } = projectFolderFiles(base as unknown as Record<string, unknown>);
+    const { json, yaml } = await projectFolderFiles(base as unknown as Record<string, unknown>);
     return { name, json, yaml };
   }
-  const payload = form === 'withCredentials' ? { ...base, vault: source.vault ?? null } : base;
+  const payload = holds ? { ...base, vault: source.vault } : base;
   return { name, json: JSON.stringify(payload, null, 2), yaml: null };
 }
 
@@ -75,7 +81,7 @@ export async function exportProjects(ids: string[], form: BulkForm, folder: stri
         const wanted = [...credentialsUsedBy(migrateDocument(loaded.document).doc)];
         vault = await ipc.exportVault(wanted);
       }
-      files.push(bulkFile({ pkg: loaded, workspace, vault }, form));
+      files.push(await bulkFile({ pkg: loaded, workspace, vault }, form));
     }
   } finally {
     if (form === 'withCredentials') await setCurrentProject(null);
@@ -91,11 +97,13 @@ export type ImportOutcome = {
   name: string | null;
   /** Logins brought in with it. */
   credentials: number;
-  /** Why the file, or its logins, did not come in. */
+  /** Why the file did not come in, or where the project did, why its
+   *  logins did not: a reason, for the sentence it is said in. */
   problem: string | null;
 };
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** The reason in a sentence of its own, which ends the sentence itself. */
+const said = (e: unknown): string => problemWhy(e).replace(/[\s.!?]+$/, '');
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** A read file: its package, or why it is not one. */
@@ -111,6 +119,30 @@ export async function readProjectFiles(paths: string[]): Promise<ReadFile[]> {
     }
   }
   return out;
+}
+
+/** Files whose logins would not come in, and why. */
+export type NotOpened = { names: string[]; why: string };
+
+/**
+ * Tries `passphrase` on the logins of every file that carries some, writing
+ * nothing, so that a wrong one is known while another can still be typed:
+ * found out as the projects were made, it left them in without their logins,
+ * and a second import made each of them twice. Null when it opens them all.
+ */
+export async function loginsNotOpened(files: ReadFile[], passphrase: string): Promise<NotOpened | null> {
+  const names: string[] = [];
+  const whys = new Set<string>();
+  for (const f of files) {
+    if (!f.pkg?.vault) continue;
+    try {
+      await ipc.importVault(f.pkg.vault, passphrase, true);
+    } catch (e) {
+      names.push(f.pkg.meta.name);
+      whys.add(said(e));
+    }
+  }
+  return names.length ? { names, why: [...whys].join('; ') } : null;
 }
 
 /**
@@ -155,12 +187,14 @@ export async function importProjects(
         let document: ProjectDocument = migrateDocument(pkg.document).doc;
         document.probes = document.probes.map((p) => ({ ...p, projectId: meta.id }));
         await ipc.saveProject({ meta, documentVersion: 1, document }, null, placed.workspaceId);
+        // Its card has its line before it is first opened.
+        rememberUnchecked(meta.id, document, now);
         if (folderId) await ipc.moveProjectToFolder(meta.id, folderId).catch(() => undefined);
         let credentials = 0;
         let problem: string | null = null;
         if (pkg.vault) {
           if (!passphrase) {
-            problem = 'Its saved logins were left in the file: no passphrase was given.';
+            problem = t('bulk.noPassphrase');
           } else {
             try {
               await ipc.importVault(pkg.vault, passphrase, true);
@@ -170,7 +204,7 @@ export async function importProjects(
               await ipc.saveProject({ meta, documentVersion: 1, document }, null, placed.workspaceId);
               credentials = got.count;
             } catch (e) {
-              problem = `Its saved logins were left in the file: ${said(e)}`;
+              problem = said(e);
             } finally {
               await setCurrentProject(null);
             }

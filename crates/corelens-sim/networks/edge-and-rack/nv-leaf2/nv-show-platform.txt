@@ -1,0 +1,10 @@
+               operational
+-------------  -----------------
+system-mac     02:00:5e:65:0d:00
+manufacturer   Simulated
+cpu            x86_64 Simulated
+memory         8GB
+part-number    SIM-LEAF-NV
+serial-number  SIMNV0002
+asic-model     Simulated
+system-type    SIM-LEAF-NV

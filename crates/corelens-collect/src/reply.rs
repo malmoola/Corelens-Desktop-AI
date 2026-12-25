@@ -1,16 +1,16 @@
-//! A reply already in hand, read into table rows with no sidecar and no
+//! A reply already in hand, read into table rows with no session and no
 //! device: an earlier run's stored replies read again, a folder of
 //! captured replies imported, a simulated network's replies, the replies a
 //! change's checks read before and after.
 //!
-//! It is the collection's own path, not a second one. What the sidecar does
+//! It is the collection's own path, not a second one. What a session does
 //! to a reply before the collector sees it (a reply holding one of the
 //! session's refusal markers is `unsupported` and read no further, JSON
 //! decoded, XML carried whole, nothing for a configuration) is done here
-//! the way the sidecar does it (tests/json_and_xml_as_the_sidecar_reads_them.rs
-//! holds the two to the same rows); every template is then read by the Rust engine through
-//! `run::settle`, and the rows go through `tables::rows_of` and
-//! `tables::rows_for_step` as a live run's do.
+//! the same way: as the Python reader of versions up to 2.31.0 did it,
+//! whose rows tests/json_and_xml_read_as_frozen.rs holds this to. Every
+//! template is then read through `run::settle`, and the rows go through
+//! `tables::rows_of` and `tables::rows_for_step` as a live run's do.
 
 use std::collections::BTreeSet;
 
@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use crate::capabilities::{apply_probe, initial_facts};
 use crate::run::{
-    settle_with, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult,
+    settle, vrfs_found, CommandOutcome, DeviceRun, ProbeResult, RunOptions, StepResult,
 };
 use crate::tables::{rows_for_step, rows_of, Normalised};
 
@@ -59,8 +59,8 @@ pub fn step_of(c: &Command) -> Step {
     }
 }
 
-/// Whether `parser` turns a reply into rows at all.
-fn reads_rows(parser: &str) -> bool {
+/// Whether the catalog's `parser` turns a reply into rows at all.
+pub fn reads_rows(parser: &str) -> bool {
     parser.starts_with("textfsm:")
         || parser.starts_with("reader:")
         || parser == "json"
@@ -68,7 +68,7 @@ fn reads_rows(parser: &str) -> bool {
 }
 
 /// Whether the device refused the command: the reply holds one of the
-/// session's refusal markers (`failed_when_contains`), which the sidecar
+/// session's refusal markers (`failed_when_contains`), which a session
 /// checks before it hands a reply to any parser. A reply read without its
 /// session cannot say which form of the OS gave it (an FTD under the ASA
 /// catalog), so the markers of every form count.
@@ -76,21 +76,21 @@ pub fn refused(catalog: &Catalog, raw: &str) -> bool {
     catalog.refusal_markers().any(|m| raw.contains(m))
 }
 
-/// The sidecar's part, for a reply that never went through it: JSON
-/// decoded (a list of objects is rows already, anything else one row under
-/// `json`; nothing at all is no rows, as NX-OS prints for an empty table;
-/// NaN, Infinity, a number past a double, an unpaired surrogate escape or
-/// nesting past the sidecar's `JSON_MAX_DEPTH` a parse error, each in
-/// the sidecar's words: `pyjson`), XML carried whole under
-/// `xml`, and nothing for a parser that reads no rows.
+/// A structured reply as rows: JSON decoded (a list of objects is rows
+/// already, anything else one row under `json`; nothing at all is no rows,
+/// as NX-OS prints for an empty table; NaN, Infinity, a number past a
+/// double, an unpaired surrogate escape or nesting past
+/// `pyjson::MAX_DEPTH` a parse error, each in the Python reader's words:
+/// `pyjson`), XML carried whole under `xml`, and nothing for a parser that
+/// reads no rows.
 pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
     match parser {
         "json" => {
             if raw.trim_matches(python_space).is_empty() {
                 return Ok(Vec::new());
             }
-            // Read as Python's `json.loads` reads it in the sidecar: the
-            // same values, the same refusals, the same messages.
+            // Read as Python's `json.loads` read it in the Python reader:
+            // the same values, the same refusals, the same messages.
             let value = crate::pyjson::loads(raw)?;
             Ok(match value {
                 Value::Array(items) if items.iter().all(Value::is_object) => items,
@@ -102,8 +102,8 @@ pub(crate) fn carried(parser: &str, raw: &str) -> Result<Vec<Value>, String> {
     }
 }
 
-/// Whitespace as the sidecar strips it before deciding a JSON reply is
-/// empty: Unicode white space and the four separator controls
+/// Whitespace as the Python reader stripped it before deciding a JSON
+/// reply is empty: Unicode white space and the four separator controls
 /// U+001C..U+001F, which Python's `str.strip` also removes and Rust's
 /// `trim` keeps.
 fn python_space(c: char) -> bool {
@@ -130,8 +130,8 @@ pub fn outcome_from_reply(
     read_reply(step, raw, catalog, options)
 }
 
-/// A captured reply (capture import) as a collection outcome, read as the
-/// sidecar's `parse` reads one: no refusal marker is looked for, since a
+/// A captured reply (capture import) as a collection outcome, read as
+/// text in hand is read: no refusal marker is looked for, since a
 /// capture is what a command printed, and a configuration or a description
 /// may hold the catalog's words for a refusal. Otherwise as
 /// [`outcome_from_reply`].
@@ -156,7 +156,7 @@ fn read_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -
         return outcome;
     }
     if step.parser == "json" || step.parser == "xml" {
-        // Decoded here, not by the sidecar.
+        // Decoded here.
         outcome.engine = Some("rust".into());
     }
     match carried(&step.parser, raw) {
@@ -174,7 +174,7 @@ fn read_reply(step: &Step, raw: &str, catalog: &Catalog, options: &RunOptions) -
         .find(|c| c.id == step.id)
         .map(|c| c.also.clone())
         .unwrap_or_default();
-    settle_with(&mut outcome, step, true, &also, options);
+    settle(&mut outcome, step, &also, options);
     outcome
 }
 
@@ -294,6 +294,7 @@ pub fn device_run_from_replies(
     }
     run.role = facts.role.clone();
     run.caps = facts.caps.iter().cloned().collect();
+    crate::unread::mark(&mut run.results);
     run
 }
 
@@ -303,7 +304,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_reply_of_only_separator_controls_is_empty_as_the_sidecar_strips_it() {
+    fn a_reply_of_only_separator_controls_is_empty_as_the_python_reader_stripped_it() {
         assert_eq!(
             carried("json", "\u{1c}\u{1d}\u{1e}\u{1f}\n"),
             Ok(Vec::new())
@@ -315,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn an_integer_minus_zero_is_the_integer_zero_the_sidecar_reads() {
+    fn an_integer_minus_zero_is_the_integer_zero_the_python_reader_read() {
         assert_eq!(carried("json", "-0"), Ok(vec![json!({"json": 0})]));
         assert_eq!(
             carried("json", "[-0, -0.0, -0e1]"),
@@ -335,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn json_nested_past_the_limit_is_a_parse_error_as_the_sidecar_makes_it() {
+    fn json_nested_past_the_limit_is_a_parse_error_as_the_python_reader_made_it() {
         assert!(carried("json", &nested(100)).is_ok());
         assert!(carried("json", &format!("[{{\"a\": {}}}]", nested(98))).is_ok());
         for raw in [

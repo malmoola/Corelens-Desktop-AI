@@ -787,6 +787,8 @@ pub(crate) fn plan(host: &Host<'_>, ask: Ask) -> CmdResult<Change> {
         seq: 0,
         device: t.device.clone(),
         address: t.address.clone(),
+        port: t.port,
+        port_kept: t.port_kept,
         platform: t.platform,
         platform_name: t.platform_name.clone(),
         touches_secret: shown != lines,
@@ -964,6 +966,8 @@ pub(crate) fn plan_keep(host: &Host<'_>, parent_id: &str, seq: u32) -> CmdResult
         seq: 0,
         device: t.device.clone(),
         address: t.address.clone(),
+        port: t.port,
+        port_kept: t.port_kept,
         platform: t.platform,
         platform_name: t.platform_name.clone(),
         commands: lines,
@@ -1339,9 +1343,9 @@ async fn begin<'h>(
     secrets: &redact::Secrets,
 ) -> Result<Session<'h>, String> {
     let t = &c.targets[0];
-    not_held(host.state, &t.device, &t.address, Some(&parent.id))
+    not_held(host.state, &t.device, &t.address, t.port, Some(&parent.id))
         .map_err(|e| format!("Nothing was sent: {e}"))?;
-    let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "parent": c.parent, "mechanism": t.mechanism, "osAccount": ledger::os_account() });
+    let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "port": t.port, "parent": c.parent, "mechanism": t.mechanism, "osAccount": ledger::os_account() });
     let kind = if c.kind == Kind::Keep {
         "change.keep_started"
     } else {
@@ -2170,7 +2174,7 @@ async fn keep(
     // recorded and the change is kept as it is.
     if super::run::held_for_comparison(&parent.targets[pi]) && c.targets[0].commands.is_empty() {
         let t = &c.targets[0];
-        let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "parent": c.parent, "sent": false, "osAccount": ledger::os_account() });
+        let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "port": t.port, "parent": c.parent, "sent": false, "osAccount": ledger::os_account() });
         if let Err(e) = note(
             host,
             c,
@@ -2375,7 +2379,7 @@ fn offer_save(host: &Host<'_>, rollback: &Change, p: &Parent) -> bool {
             return false;
         };
         let parent = store::get(&conn, &p.id).ok().flatten();
-        let address = rollback.targets[0].address.clone();
+        let on = &rollback.targets[0];
         let since = parent.map(|c| c.created_ms).unwrap_or(i64::MAX);
         store::list(&conn, Some(&project), 2000)
             .unwrap_or_default()
@@ -2383,9 +2387,11 @@ fn offer_save(host: &Host<'_>, rollback: &Change, p: &Parent) -> bool {
             .any(|c| {
                 c.kind == Kind::Save
                     && c.created_ms >= since
-                    && c.targets
-                        .iter()
-                        .any(|t| t.address == address && t.status == TargetStatus::Saved)
+                    && c.targets.iter().any(|t| {
+                        t.address == on.address
+                            && t.port == on.port
+                            && t.status == TargetStatus::Saved
+                    })
             })
     };
     if !saved {
@@ -2472,6 +2478,8 @@ pub(crate) fn fixture(kind: Kind, id: &str, project: &str) -> Change {
         seq: 0,
         device: "SW1".into(),
         address: "127.0.0.1".into(),
+        port: 22,
+        port_kept: false,
         platform: Platform::CiscoIos,
         platform_name: Platform::CiscoIos.name().into(),
         commands: vec!["configure confirm".into()],

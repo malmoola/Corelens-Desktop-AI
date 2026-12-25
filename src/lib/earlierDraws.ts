@@ -104,6 +104,7 @@ function saying(e: TopoEdge): string {
     [data.sourcePortLabel, data.targetPortLabel] = [data.targetPortLabel ?? '', data.sourcePortLabel ?? ''];
     if (data.direction === 'forward') data.direction = 'reverse';
     else if (data.direction === 'reverse') data.direction = 'forward';
+    if (data.bundle) data.bundle = { source: data.bundle.target, target: data.bundle.source };
     [data.sourceAnchor, data.targetAnchor] = [data.targetAnchor, data.sourceAnchor];
     [data.sourcePortAt, data.targetPortAt] = [data.targetPortAt, data.sourcePortAt];
     [data.startCap, data.endCap] = [data.endCap, data.startCap];

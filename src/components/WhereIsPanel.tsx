@@ -22,28 +22,32 @@
  * that holds it is drawn, and a session opened to that device from it;
  * the answers save as CSV.
  */
+import { useTimes } from './useTimes';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { ipc } from '../lib/ipc';
-import type { CollectionRunSummary, CrawlResult, QueryAnswer } from '../lib/ipc';
-import { citeLabel, coverageLabel, handleChip } from '../lib/cite';
-import { formatTime } from '../lib/timeFormat';
+import type { Cite, CollectionRunSummary, CrawlResult, QueryAnswer } from '../lib/ipc';
+import { citedDeviceNames, citeLabel, coverageLabel, handleChip } from '../lib/cite';
+import { tableName } from '../lib/discoveryNames';
+import { runName, withRunNames } from '../lib/runName';
+import type { TimeFormat } from '../lib/timeFormat';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
-import { askableRun, runAge, whereIs } from '../lib/whereIs';
+import { askableRuns, factSays, readMore, runAge, whereIs } from '../lib/whereIs';
 import { macKey } from '../lib/topology';
 import { saveExport, slug } from '../lib/exports';
 import { findOnDiagram } from '../lib/onDiagram';
 import { locateCsv, whereIsCsv } from '../lib/resultsCsv';
 import { EndpointHistoryView, KnownDevicesView, MacHistory, UnusedPortsView } from './EndpointHistory';
 import { openSsh } from './sshActions';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
 
 /** Writes the answer through the save dialog, or the chosen export
  *  folder, and says where it went. */
-function saveCsv(what: string, csv: string, said: (line: string | null) => void) {
+function saveCsv(what: string, csv: string, said: (line: string | null, path?: string | null) => void) {
   const project = useStore.getState().meta?.name ?? 'project';
   void saveExport(`${slug(project)}-whereis-${slug(what)}.csv`, csv, 'text/csv', useStore.getState().settings.exportFolder)
-    .then((path) => said(path ? t('whereis.saved', { path }) : null))
+    .then((path) => said(path ? t('whereis.saved', { path }) : null, path))
     .catch((e: unknown) => said(e instanceof Error ? e.message : String(e)));
 }
 
@@ -109,18 +113,23 @@ const COLLECTED = 'collected:';
 const ASK_AFTER_MS = 250;
 
 export function WhereIsPanel() {
+  const times = useTimes();
   // The project by its id: its details are a new object after every save.
   const projectId = useStore((s) => s.meta?.id);
   const runsEnded = useStore((s) => s.runsEnded);
   const [runs, setRuns] = useState<{ id: string; takenAt: number; seed: string; devices: number }[]>([]);
-  const [collected, setCollected] = useState<CollectionRunSummary | null>(null);
+  // Every collection run a question can go to, newest first; the newest is
+  // asked unless another is chosen.
+  const [collections, setCollections] = useState<CollectionRunSummary[]>([]);
   const [source, setSource] = useState('');
   const [result, setResult] = useState<CrawlResult | null>(null);
   const [query, setQuery] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
-  const [answer, setAnswer] = useState<QueryAnswer | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [refused, setRefused] = useState<string | null>(null);
+  // The last answer, or why there was none, with the question and the run it
+  // is of: it is shown under that question alone. Left up while the next one
+  // is asked, the rows of one device stood under another's name, and
+  // "nothing matches" was said of a name nobody had looked for yet.
+  const [heard, setHeard] = useState<{ query: string; run: string; answer: QueryAnswer | null; refused: string | null } | null>(null);
   const [view, setView] = useState<View>('find');
   // Only the newest question's answer is shown, however the replies arrive.
   const asked = useRef(0);
@@ -147,10 +156,15 @@ export function WhereIsPanel() {
     ])
       .then(([crawls, collections]) => {
         if (!live) return;
-        const run = askableRun(Array.isArray(collections) ? collections : []);
+        const askable = askableRuns(Array.isArray(collections) ? collections : []);
+        const run = askable[0] ?? null;
         setRuns(crawls);
-        setCollected(run);
-        setSource((was) => was || (run ? `${COLLECTED}${run.id}` : (crawls[0]?.id ?? '')));
+        setCollections(askable);
+        // A run chosen before that is still there stays chosen.
+        setSource((was) =>
+          was && (!was.startsWith(COLLECTED) || askable.some((r) => `${COLLECTED}${r.id}` === was))
+            ? was
+            : run ? `${COLLECTED}${run.id}` : (crawls[0]?.id ?? ''));
       })
       .catch((e: unknown) => { if (live) setProblem(e instanceof Error ? e.message : String(e)); });
     return () => {
@@ -158,7 +172,11 @@ export function WhereIsPanel() {
     };
   }, [projectId, runsEnded]);
 
-  const onRun = collected !== null && source === `${COLLECTED}${collected.id}`;
+  // The collection run chosen, or the newest where a crawl is chosen: the
+  // views across runs read from collection runs whichever is chosen here.
+  const chosen = collections.find((r) => source === `${COLLECTED}${r.id}`) ?? null;
+  const collected = chosen ?? collections[0] ?? null;
+  const onRun = chosen !== null;
   // The run that is asked, by its id: listing the runs again gives the
   // same run as another object, which is no reason to ask again.
   const collectedId = collected?.id;
@@ -176,31 +194,23 @@ export function WhereIsPanel() {
     const n = ++asked.current;
     if (!onRun || !projectId || !collectedId || q === '') {
       // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
-      setAnswer(null);
-      setRefused(null);
-      setAsking(false);
+      setHeard(null);
       return;
     }
-    setAsking(true);
     const timer = window.setTimeout(() => {
       void ipc
         .queryRun(projectId, 'locate', { what: q }, collectedId)
         .then((a) => {
-          if (n !== asked.current) return;
-          setAnswer(a);
-          setRefused(null);
+          if (n === asked.current) setHeard({ query: q, run: collectedId, answer: a, refused: null });
         })
         .catch((e: unknown) => {
-          if (n !== asked.current) return;
-          setAnswer(null);
-          setRefused(e instanceof Error ? e.message : String(e));
-        })
-        .finally(() => {
-          if (n === asked.current) setAsking(false);
+          if (n === asked.current) setHeard({ query: q, run: collectedId, answer: null, refused: e instanceof Error ? e.message : String(e) });
         });
     }, ASK_AFTER_MS);
     return () => window.clearTimeout(timer);
   }, [query, onRun, projectId, collectedId]);
+
+  const now = heard && heard.query === query.trim() && heard.run === collectedId ? heard : null;
 
   // Its own memo: a fresh [] each render would re-run every search below.
   const devices = useMemo(() => result?.devices ?? [], [result]);
@@ -211,6 +221,12 @@ export function WhereIsPanel() {
   );
   const nothingYet = runs.length === 0 && collected === null;
   const [saved, setSaved] = useState<string | null>(null);
+  const [written, keepWritten] = useWrittenPath(saved);
+  /** What the save said, and where the file went when it was written. */
+  const onSaved = (line: string | null, path?: string | null) => {
+    if (line && path) keepWritten(line, path);
+    setSaved(line);
+  };
   // The address a crawled device was reached at, for a session to one
   // that is not drawn.
   const addressOf = (hostname: string) => {
@@ -242,14 +258,14 @@ export function WhereIsPanel() {
               <span>{t('whereis.run')}</span>
               <select className="cv-input" value={source} onChange={(e) => setSource(e.target.value)}>
                 {nothingYet && <option value="">{t('whereis.noRuns')}</option>}
-                {collected && (
-                  <option value={`${COLLECTED}${collected.id}`}>
-                    {t('whereis.collectionRun', { run: collected.id, age: runAge(collected.startedMs) })}
+                {collections.map((r) => (
+                  <option key={r.id} value={`${COLLECTED}${r.id}`}>
+                    {t('whereis.collectionRun', { run: runName(r.startedMs), age: runAge(r.startedMs) })} — {t('whereis.runDevices', { count: r.devices })}
                   </option>
-                )}
+                ))}
                 {runs.map((r) => (
                   <option key={r.id} value={r.id}>
-                    {new Date(r.takenAt).toLocaleString()} — {t('whereis.runDevices', { count: r.devices })}
+                    {times.when(r.takenAt, false)} — {t('whereis.runDevices', { count: r.devices })}
                   </option>
                 ))}
               </select>
@@ -271,7 +287,7 @@ export function WhereIsPanel() {
 
           {onRun && collected ? (
             <>
-              <CollectedAnswer run={collected} query={query.trim()} answer={answer} asking={asking} refused={refused} saved={saved} onSaved={setSaved} />
+              <CollectedAnswer run={collected} query={query.trim()} answer={now?.answer ?? null} asking={now === null} refused={now?.refused ?? null} runs={collections} saved={saved} written={written} onSaved={onSaved} more={readMore(collections, collected)} />
               {askedMac && projectId && <MacHistory projectId={projectId} mac={askedMac} />}
             </>
           ) : (
@@ -280,6 +296,16 @@ export function WhereIsPanel() {
                 {runs.length === 0
                   ? t('whereis.needCrawl')
                   : t('whereis.source', { devices: devices.length, learned })}
+                {/* With no run to search, the way to the form that makes one. */}
+                {runs.length === 0 && (
+                  <>
+                    {' '}
+                    <button type="button" className="cv-btn cv-btn-small" data-action="open-discover"
+                      onClick={() => useStore.getState().requestPanelTab('crawl')}>
+                      {t('discover.open')}
+                    </button>
+                  </>
+                )}
               </p>
 
               {query.trim() !== '' && hits.length === 0 && (
@@ -289,10 +315,11 @@ export function WhereIsPanel() {
               {hits.length > 0 && (
                 <div className="cv-whereis-tools">
                   <button type="button" className="cv-btn cv-btn-small" data-action="whereis-csv"
-                    onClick={() => saveCsv(query.trim(), whereIsCsv(hits), setSaved)}>
+                    onClick={() => saveCsv(query.trim(), whereIsCsv(hits), onSaved)}>
                     {t('whereis.saveCsv')}
                   </button>
                   {saved && <span className="cv-help" role="status">{saved}</span>}
+                  <ShowInFolder path={saved ? written : null} />
                 </div>
               )}
               {hits.length > 0 && (
@@ -314,7 +341,7 @@ export function WhereIsPanel() {
                       <tr key={`${h.seenBy}-${h.mac ?? h.address ?? i}-${i}`}>
                         <td>
                           {h.hostname ?? (h.isDevice ? h.seenBy : '—')}
-                          {h.isDevice && <span className="cv-pill">{t('whereis.isDevice')}</span>}
+                          {h.isDevice && <>{' '}<span className="cv-pill">{t('whereis.isDevice')}</span></>}
                         </td>
                         <td className="cv-mono">{h.address ?? '—'}</td>
                         <td className="cv-mono">{h.mac ?? '—'}</td>
@@ -324,9 +351,12 @@ export function WhereIsPanel() {
                           {/* A port with many addresses behind it leads to another
                               switch: saying which switch would be a guess. */}
                           {h.sharedPort && (
-                            <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
-                              {t('whereis.shared')}
-                            </span>
+                            <>
+                              {' '}
+                              <span className="cv-pill" title={t('whereis.sharedTitle', { count: h.portPopulation })}>
+                                {t('whereis.shared')}
+                              </span>
+                            </>
                           )}
                         </td>
                         <td className="cv-mono">{h.vlan ?? '—'}</td>
@@ -356,37 +386,61 @@ function CollectedAnswer({
   answer,
   asking,
   refused,
+  runs,
   saved,
+  written,
   onSaved,
+  more,
 }: {
   run: CollectionRunSummary;
+  /** The project's runs, by which a sentence names one. */
+  runs: readonly CollectionRunSummary[];
+  /** A run that read more devices than this one, named where this one found nothing. */
+  more: CollectionRunSummary | null;
   query: string;
   answer: QueryAnswer | null;
   asking: boolean;
   refused: string | null;
   saved: string | null;
-  onSaved: (line: string | null) => void;
+  /** Where the saved file went, while `saved` is the line that says so. */
+  written: string | null;
+  onSaved: (line: string | null, path?: string | null) => void;
 }) {
-  const time = formatTime(run.startedMs, 'local-24');
+  const times = useTimes();
+  const timeFormat = useStore((s) => s.settings.timeFormat);
+  const time = times.when(run.startedMs);
   const age = runAge(run.startedMs);
   const gapDevices = answer ? new Set(answer.coverage.map((g) => g.device)).size : 0;
+  // A fact's evidence names its device as the fact does, in the chip, the
+  // line under it and the saved file: the collector's own id for it is
+  // nothing a person reads.
+  const facts = answer?.facts;
+  const deviceName = useMemo(() => citedDeviceNames(facts ?? []), [facts]);
+  const cited = (c: Cite, format: TimeFormat) => citeLabel({ ...c, device: deviceName(c.device) }, format);
+  const named = (line: string) => withRunNames(line, runs, t('timeline.earlierRun'));
   return (
     <>
       <p className="cv-muted cv-whereis-run">
-        {t(run.source === 'import' ? 'whereis.importSource' : 'whereis.runSource', { run: run.id, age, time })}
+        {t(run.source === 'import' ? 'whereis.importSource' : 'whereis.runSource', { age, time })}
       </p>
-      {refused && <p className="cv-problem">{refused}</p>}
-      {asking && answer === null && query !== '' && <p className="cv-muted">{t('whereis.asking')}</p>}
+      {refused && <p className="cv-problem">{named(refused)}</p>}
+      {asking && query !== '' && <p className="cv-muted">{t('whereis.asking')}</p>}
       {answer && answer.facts.length === 0 && (
-        <p className="cv-muted">{t('whereis.runNothing', { run: answer.run, query })}</p>
+        <p className="cv-muted">{t('whereis.runNothing', { run: times.when(run.startedMs), query })}</p>
+      )}
+      {answer && answer.facts.length === 0 && more && (
+        <p className="cv-muted" data-hint="whereis-read-more">{t('whereis.readMore', { run: times.when(more.startedMs), count: more.devices })}</p>
       )}
       {answer && answer.facts.length > 0 && (
         <div className="cv-whereis-tools">
+          {/* The file's times stay in one form, year first, whatever the Times
+              setting: a CSV is sorted and compared by other tools. */}
           <button type="button" className="cv-btn cv-btn-small" data-action="whereis-csv"
-            onClick={() => saveCsv(query, locateCsv(answer, (c) => citeLabel(c)), onSaved)}>
+            onClick={() => saveCsv(query, locateCsv(answer, (c) => cited(c, 'local-24'), runName(answer.runStartedMs)), onSaved)}>
             {t('whereis.saveCsv')}
           </button>
           {saved && <span className="cv-help" role="status">{saved}</span>}
+          <ShowInFolder path={saved ? written : null} />
         </div>
       )}
       {answer && answer.facts.length > 0 && (
@@ -407,21 +461,24 @@ function CollectedAnswer({
                 <td>
                   {f.device}
                   {f.likeliest && (
-                    <span className="cv-pill" title={t('whereis.likeliestTitle')}>
-                      {t('whereis.likeliest')}
-                    </span>
+                    <>
+                      {' '}
+                      <span className="cv-pill" title={t('whereis.likeliestTitle')}>
+                        {t('whereis.likeliest')}
+                      </span>
+                    </>
                   )}
                 </td>
                 <td className="cv-mono">{f.fields.port ?? f.fields.interface ?? f.fields.localPort ?? '—'}</td>
                 <td className="cv-mono">{f.fields.vlan ?? '—'}</td>
-                <td>{f.says}</td>
+                <td>{factSays(f.says)}</td>
                 <td className="cv-whereis-cites">
                   {f.cites.map((c) => (
-                    <span key={c.handle} className="cv-cite-chip" title={`${citeLabel(c)}\n${c.handle}`}>
-                      {handleChip(c.handle)}
+                    <span key={c.handle} className="cv-cite-chip" title={`${cited(c, timeFormat)}\n${c.handle}`}>
+                      {handleChip(c.handle, deviceName)}
                     </span>
                   ))}
-                  {f.cites[0] && <div className="cv-muted">{citeLabel(f.cites[0])}</div>}
+                  {f.cites[0] && <div className="cv-muted">{cited(f.cites[0], timeFormat)}</div>}
                 </td>
                 <td>
                   <ResultActions name={f.device} address={null} port={f.fields.port ?? f.fields.interface ?? f.fields.localPort ?? null} />
@@ -431,10 +488,10 @@ function CollectedAnswer({
           </tbody>
         </table>
       )}
-      {answer?.more && <p className="cv-muted">{answer.more}</p>}
+      {answer?.more && <p className="cv-muted">{named(answer.more)}</p>}
       {answer?.notes.map((n) => (
         <p key={n} className="cv-muted cv-whereis-note">
-          {n}
+          {named(n)}
         </p>
       ))}
       {answer && gapDevices > 0 && (
@@ -443,7 +500,7 @@ function CollectedAnswer({
           <ul>
             {answer.coverage.map((g) => (
               <li key={`${g.device}-${g.table}`}>
-                {t('whereis.gap', { device: g.device, table: g.table, why: coverageLabel(g.coverage) })}
+                {t('whereis.gap', { device: g.device, table: tableName(g.table), why: coverageLabel(g.coverage, timeFormat) })}
               </li>
             ))}
           </ul>

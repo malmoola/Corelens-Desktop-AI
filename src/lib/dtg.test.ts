@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dtg, spanOf } from './dtg';
+import { dtg, dtgClock, dtgDay, spanOf } from './dtg';
 
 describe('dtg', () => {
   // 2026-08-31T14:30:07Z
@@ -24,6 +24,36 @@ describe('dtg', () => {
 
   it('says so plainly when there is no time', () => {
     expect(dtg(Number.NaN)).toBe('—');
+  });
+});
+
+describe('the parts of a date-time group', () => {
+  // 2026-08-31T14:30:07Z
+  const t = Date.UTC(2026, 7, 31, 14, 30, 7);
+
+  it('writes the time of day alone, with its zone letter', () => {
+    expect(dtgClock(t)).toBe('1430Z');
+    expect(dtgClock(t, { seconds: true })).toBe('1430:07Z');
+    expect(dtgClock(Date.UTC(2026, 0, 3, 4, 5, 9), { seconds: true })).toBe('0405:09Z');
+    expect(dtgClock(t, { local: true })).toMatch(/^\d{4}L$/);
+  });
+
+  it('writes the day alone', () => {
+    expect(dtgDay(t)).toBe('31 AUG 26');
+    expect(dtgDay(Date.UTC(2026, 0, 3, 4, 5, 0))).toBe('03 JAN 26');
+    expect(dtgDay(t, { local: true })).toMatch(/^\d{2} [A-Z]{3} 26$/);
+  });
+
+  it('is the group taken apart, never another instant', () => {
+    // Day, then clock and zone, then month and year: the two parts hold
+    // everything the whole group does.
+    const [day, month, year] = dtgDay(t).split(' ');
+    expect(`${day}${dtgClock(t, { seconds: true })} ${month} ${year}`).toBe(dtg(t, { seconds: true }));
+  });
+
+  it('says so plainly when there is no time', () => {
+    expect(dtgClock(Number.NaN)).toBe('—');
+    expect(dtgDay(Number.NaN)).toBe('—');
   });
 });
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
   EXPECT_CHOICES,
@@ -69,13 +69,17 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
   const [checks, setChecks] = useState<BackupCheck[]>([]);
   const [restored, setRestored] = useState(false);
   const [run, setRun] = useState('');
-  const [results, setResults] = useState<CheckResult[] | null>(null);
+  // The results and the run they are of: a run chosen since is not
+  // what they say anything about.
+  const [checked, setChecked] = useState<{ run: string; results: CheckResult[] } | null>(null);
+  const results = checked && checked.run === run ? checked.results : null;
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [onlyProblems, setOnlyProblems] = useState(false);
   // The same results, as a grid of devices against checks.
   const [asMatrix, setAsMatrix] = useState(false);
   const exportFolder = useStore((s) => s.settings.exportFolder);
+  const timeFormat = useStore((s) => s.settings.timeFormat);
 
   useEffect(() => {
     void ipc
@@ -92,9 +96,14 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
   // Checks read show-command captures, so a run with only configurations in
   // it has nothing to offer them.
   const showRuns = useMemo(() => runs.filter((r) => r.kinds.includes('show-commands')), [runs]);
+  // The newest run is offered first, and a newer one taken since moves the
+  // choice to it, as it moves Before and after's.
+  const newest = useRef<string | null>(null);
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
-    setRun((prev) => (prev && showRuns.some((r) => r.stamp === prev) ? prev : showRuns[0]?.stamp ?? ''));
+    const top = showRuns[0]?.stamp ?? '';
+    const moved = top !== newest.current;
+    newest.current = top;
+    setRun((prev) => (!moved && prev && showRuns.some((r) => r.stamp === prev) ? prev : top));
   }, [showRuns]);
 
   const edit = (id: string, patch: Partial<BackupCheck>) =>
@@ -102,12 +111,13 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
   const ready = checks.filter(isComplete);
 
   const runChecks = () => {
+    const against = run;
     setProblem(null);
-    setResults(null);
+    setChecked(null);
     setChecking(true);
     void ipc
-      .runBackupChecks(run, ready, rolesOnTheDiagram())
-      .then(setResults)
+      .runBackupChecks(against, ready, rolesOnTheDiagram())
+      .then((r) => setChecked({ run: against, results: r }))
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
       .finally(() => setChecking(false));
   };
@@ -120,7 +130,7 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
     const name = `checks-${slug(run)}.${kind}`;
     const body = kind === 'csv' ? matrixCsv(matrix) : matrixMarkdown(matrix, run);
     void saveExport(name, body, kind === 'csv' ? 'text/csv' : 'text/markdown', exportFolder)
-      .then((path) => { if (path) useStore.getState().setStatusMessage(t('checks.exported', { path })); })
+      .then((path) => { if (path) useStore.getState().setStatusMessage(t('checks.exported', { path }), path); })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
   const shown = results
@@ -209,7 +219,7 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
               <select className="cv-input" value={run} onChange={(e) => setRun(e.target.value)}>
                 {showRuns.map((r) => (
                   <option key={r.stamp} value={r.stamp}>
-                    {describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}
+                    {describeStamp(r.stamp, timeFormat)} · {t('plural.device', { count: r.devices })}
                   </option>
                 ))}
               </select>
@@ -233,10 +243,16 @@ export function BackupChecks({ runs }: { runs: BackupRunSummary[] }) {
       )}
 
       {problem && <p className="cv-discover-problem">{problem}</p>}
+      {checked && !results && (
+        <p className="cv-help" data-region="checks-other-run">
+          {t('checks.otherRun', { run: describeStamp(checked.run, timeFormat) })}
+        </p>
+      )}
 
       {counts && results && (
         <>
           <p className="cv-help cv-check-summary">
+            {t('checks.resultsOf', { run: describeStamp(run, timeFormat) })}{' '}
             {counts.pass} passed · {counts.fail} failed · {counts.rejected} not accepted ·{' '}
             {counts.notCaptured} not captured · {counts.notApplicable} not applicable
             {results.length === 0 && ' — no device in this run has show-command captures'}

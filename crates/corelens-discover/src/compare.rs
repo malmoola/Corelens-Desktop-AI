@@ -39,6 +39,14 @@ pub struct RunSummary {
     pub stamp: String,
     pub devices: usize,
     pub kinds: Vec<BackupKind>,
+    /// The run before this one it is compared with: the newest that took a
+    /// capture of the same kind of every one of its devices, or, where none
+    /// did, the one that did so of the most. None where no run shares a
+    /// device with it. The run taken just before may be of other devices
+    /// altogether, or of one of them alone.
+    pub previous: Option<String>,
+    /// How many of its devices `previous` has a like capture of.
+    pub shared: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -186,11 +194,46 @@ pub(crate) fn devices_in(folder: &str, dir: &Path) -> Vec<(String, Vec<Capture>)
     by.into_iter().collect()
 }
 
+/// [`devices_in`], each with the captures backup runs took: a capture kept
+/// from a comparison with the device is one more capture of it, and no part
+/// of any run.
+pub(crate) fn run_devices_in(folder: &str, dir: &Path) -> Vec<(String, Vec<Capture>)> {
+    let kept = crate::capture::kept_from_comparison(dir);
+    let mut out = devices_in(folder, dir);
+    if kept.is_empty() {
+        return out;
+    }
+    for (_, caps) in &mut out {
+        caps.retain(|(_, _, path)| {
+            path.file_name()
+                .is_none_or(|f| !kept.contains(f.to_string_lossy().as_ref()))
+        });
+    }
+    out.retain(|(_, caps)| !caps.is_empty());
+    out
+}
+
 /// Every run in the backup folder, newest first.
 pub fn list_runs(root: &Path) -> Vec<RunSummary> {
     let mut runs: BTreeMap<String, (BTreeSet<String>, Vec<BackupKind>)> = BTreeMap::new();
+    // After → before → the devices with a capture of one kind in both.
+    let mut shared: HashMap<String, BTreeMap<String, BTreeSet<String>>> = HashMap::new();
     for (folder, dir) in device_dirs(root) {
-        for (device, caps) in devices_in(&folder, &dir) {
+        for (device, caps) in run_devices_in(&folder, &dir) {
+            for kind in KINDS {
+                let stamps: BTreeSet<&String> =
+                    caps.iter().filter(|c| c.1 == kind).map(|c| &c.0).collect();
+                for after in &stamps {
+                    for before in stamps.range::<String, _>(..*after) {
+                        shared
+                            .entry(after.to_string())
+                            .or_default()
+                            .entry(before.to_string())
+                            .or_default()
+                            .insert(device.clone());
+                    }
+                }
+            }
             for (stamp, kind, _) in caps {
                 let entry = runs.entry(stamp).or_default();
                 entry.0.insert(device.clone());
@@ -204,7 +247,16 @@ pub fn list_runs(root: &Path) -> Vec<RunSummary> {
         .rev()
         .map(|(stamp, (devices, mut kinds))| {
             kinds.sort_by_key(|k| KINDS.iter().position(|x| x == k));
+            // The most devices, and of as many the newest.
+            let before = shared
+                .remove(&stamp)
+                .into_iter()
+                .flatten()
+                .map(|(before, devices)| (devices.len(), before))
+                .max();
             RunSummary {
+                shared: before.as_ref().map_or(0, |(n, _)| *n),
+                previous: before.map(|(_, stamp)| stamp),
                 stamp,
                 devices: devices.len(),
                 kinds,
@@ -375,7 +427,7 @@ pub fn compare_runs_masked(
     let mut out = Vec::new();
     for (device, caps) in device_dirs(root)
         .into_iter()
-        .flat_map(|(folder, dir)| devices_in(&folder, &dir))
+        .flat_map(|(folder, dir)| run_devices_in(&folder, &dir))
     {
         for kind in KINDS {
             let find = |stamp: &str| {
@@ -465,9 +517,124 @@ mod tests {
                 stamp: A.into(),
                 devices: 1,
                 kinds: vec![BackupKind::Startup, BackupKind::ShowCommands],
+                previous: None,
+                shared: 0,
             }
         );
         assert_eq!(runs[1].devices, 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The access switches, then the core, then the access switches again:
+    /// the run just before the last holds none of its devices, and compared
+    /// with it every device was in one run only.
+    #[test]
+    fn the_run_before_is_the_last_that_took_the_same_of_one_of_its_devices() {
+        let root = temp_root("previous");
+        let take = |device: &str, stamp: &str, kind| {
+            write_capture(&root, device, "", stamp, kind, CONFIG).unwrap();
+        };
+        take("ACC-1", "20260828-090000", BackupKind::Running);
+        take("ACC-2", "20260828-090000", BackupKind::Running);
+        take("CORE-1", "20260828-100000", BackupKind::Running);
+        take("ACC-2", "20260828-110000", BackupKind::Startup);
+        take("ACC-1", "20260828-120000", BackupKind::Running);
+        take("ACC-2", "20260828-120000", BackupKind::Running);
+        take("ACC-2", "20260828-130000", BackupKind::Running);
+        let previous: Vec<(String, Option<String>)> = list_runs(&root)
+            .into_iter()
+            .map(|r| (r.stamp[9..13].to_string(), r.previous))
+            .collect();
+        let is = |hour: &str, before: Option<&str>| {
+            (
+                hour.to_string(),
+                before.map(|b| format!("20260828-{b}0000")),
+            )
+        };
+        assert_eq!(
+            previous,
+            [
+                is("1300", Some("12")),
+                is("1200", Some("09")),
+                is("1100", None),
+                is("1000", None),
+                is("0900", None),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backup of one device taken in between is passed over for the last
+    /// that holds them all; with none, the one that holds the most.
+    #[test]
+    fn the_run_before_is_the_one_that_shares_the_most_devices() {
+        let root = temp_root("shares");
+        let take = |devices: &[&str], hour: &str| {
+            for d in devices {
+                let stamp = format!("20260828-{hour}0000");
+                write_capture(&root, d, "", &stamp, BackupKind::Running, CONFIG).unwrap();
+            }
+        };
+        take(&["A", "B", "C"], "08");
+        take(&["A", "B", "C"], "09");
+        take(&["A"], "10");
+        take(&["A", "B", "C"], "11");
+        take(&["A", "B", "C", "D"], "12");
+        let previous: Vec<(Option<String>, usize)> = list_runs(&root)
+            .into_iter()
+            .map(|r| (r.previous.map(|p| p[9..11].to_string()), r.shared))
+            .collect();
+        let is = |hour: &str, n| (Some(hour.to_string()), n);
+        assert_eq!(
+            previous,
+            [
+                is("11", 3),
+                is("09", 3),
+                is("09", 1),
+                is("08", 3),
+                (None, 0)
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A capture kept from a comparison with the device is filed with its
+    /// device's backups under the moment the device was asked. Read as a
+    /// run, it was a run of one device, listed as the run before the next
+    /// backup, and every other device read as only in the after run.
+    #[test]
+    fn a_capture_kept_from_a_comparison_is_no_run_and_in_no_run() {
+        let root = temp_root("kept");
+        const KEPT: &str = "20260828-100000";
+        write_capture(&root, "SW1", "192.0.2.1", B, BackupKind::Running, CONFIG).unwrap();
+        write_capture(&root, "SW2", "192.0.2.2", B, BackupKind::Running, CONFIG).unwrap();
+        let reading = crate::capture::Reading {
+            name: "SW1".into(),
+            address: "192.0.2.1".into(),
+            site: String::new(),
+            kind: BackupKind::Running,
+            commands: vec!["show running-config".into()],
+            text: CONFIG.replace("Gi0/1", "Gi0/2"),
+            ends_early: false,
+            telnet: false,
+        };
+        let kept = crate::capture::file_reading(&root, None, KEPT, &reading).unwrap();
+        write_capture(&root, "SW1", "192.0.2.1", A, BackupKind::Running, CONFIG).unwrap();
+        write_capture(&root, "SW2", "192.0.2.2", A, BackupKind::Running, CONFIG).unwrap();
+
+        let stamps: Vec<String> = list_runs(&root).into_iter().map(|r| r.stamp).collect();
+        assert_eq!(stamps, [A, B], "the kept capture is not a run");
+        // Still one more capture of its device.
+        let history = crate::capture::history(&root, "SW1");
+        assert_eq!(history.len(), 3, "{history:?}");
+        assert!(kept.path.contains(KEPT));
+        // Not part of any run: asked for by its stamp, nothing is found.
+        let compared = compare_runs(&root, KEPT, A).unwrap();
+        assert!(compared.iter().all(|d| d.before.is_none()), "{compared:?}");
+        // And the two runs compare as the two runs they are.
+        let compared = compare_runs(&root, B, A).unwrap();
+        assert_eq!(compared.len(), 2);
+        assert!(compared.iter().all(|d| d.changed == 0), "{compared:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

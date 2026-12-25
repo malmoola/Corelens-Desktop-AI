@@ -5,6 +5,7 @@
  */
 import type { DeviceType } from '../types/domain';
 import { inkOn } from '../theme';
+import { glyphExtent, glyphIsRound } from '../lib/glyphExtents';
 
 type P = { className?: string; style?: React.CSSProperties };
 const S = (children: React.ReactNode) => (props: P) => (
@@ -35,18 +36,33 @@ const chassis = (
  * pair or an HA cluster at a glance. Built from the ordinary glyph, so every
  * device type has one and none is drawn by hand twice.
  *
- * The box behind is masked out where the front one sits — both are outlines,
- * and two outlines crossing read as a tangle rather than as one in front. The
- * mask is the front glyph filled solid with a thick stroke, so it fits any
- * shape. Its id is per type, not per device: every copy of one type's mask is
- * identical, so which copy a page resolves the reference to does not matter.
+ * The box behind is cut away where the front one sits: both are outlines,
+ * and two outlines crossing read as a tangle rather than as one in front. It
+ * is cut by one path, the drawing's own extent with a little room round it,
+ * an ellipse for a round glyph and a box for the rest, and not by a mask of
+ * the glyph: WebKit paints a mask once, at the zoom it is first asked for,
+ * and after a zoom cut the glyph behind in the wrong place. The clip's id is
+ * per type, not per device: every copy of one type's is identical, so which
+ * copy a page resolves the reference to does not matter.
  */
 function stackedOf(type: DeviceType, Icon: (p: P) => JSX.Element) {
-  const maskId = `cv-stacked-${type}`;
+  const clipId = `cv-stacked-${type}`;
   // Scaled to 0.8 so two fit in the 24 box; the stroke is widened to match,
   // so a stacked glyph's lines are no thinner than a single one's.
   const back = 'translate(3.6 -0.6) scale(0.8)';
   const front = 'translate(0.4 4.4) scale(0.8)';
+  const e = glyphExtent(type);
+  const room = 1;
+  const x = 0.4 + e.x * 0.8 - room;
+  const y = 4.4 + e.y * 0.8 - room;
+  const w = e.w * 0.8 + 2 * room;
+  const h = e.h * 0.8 + 2 * room;
+  const n = (v: number) => Math.round(v * 100) / 100;
+  // Everything round the front glyph: the whole square with its shape left
+  // out of it (even-odd).
+  const shape = glyphIsRound(type)
+    ? `M${n(x)} ${n(y + h / 2)}a${n(w / 2)} ${n(h / 2)} 0 1 0 ${n(w)} 0a${n(w / 2)} ${n(h / 2)} 0 1 0 ${n(-w)} 0z`
+    : `M${n(x)} ${n(y)}h${n(w)}v${n(h)}h${n(-w)}z`;
   const Stacked = (props: P) => (
     <svg
       viewBox="0 0 24 24"
@@ -57,14 +73,11 @@ function stackedOf(type: DeviceType, Icon: (p: P) => JSX.Element) {
       data-stacked=""
     >
       <defs>
-        <mask id={maskId} maskUnits="userSpaceOnUse" x="-2" y="-2" width="28" height="28">
-          <rect x="-2" y="-2" width="28" height="28" fill="white" />
-          <g transform={front}>
-            {Icon({ style: { fill: 'black', stroke: 'black', strokeWidth: 4.5 } })}
-          </g>
-        </mask>
+        <clipPath id={clipId}>
+          <path clipRule="evenodd" d={`M-2 -2h28v28h-28z${shape}`} />
+        </clipPath>
       </defs>
-      <g mask={`url(#${maskId})`}>
+      <g clipPath={`url(#${clipId})`}>
         <g transform={back}>{Icon({ style: { strokeWidth: 2 } })}</g>
       </g>
       <g transform={front}>{Icon({ style: { strokeWidth: 2 } })}</g>

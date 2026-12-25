@@ -6,7 +6,8 @@
  * Rust runs the sweep, judges it and proposes the fixes; this only keeps
  * count and words it.
  */
-import type { Change, DiagnoseArgs, DiagnoseFinding, DiagnoseGap, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
+import { t } from '../i18n';
+import type { ApiChangeStatus, Change, DiagnoseArgs, DiagnoseFinding, DiagnoseGap, DiagnosePlanStep, DiagnoseProgress, DiagnoseReport, DiagnoseSeverity } from './ipc';
 
 export type DeviceState = 'waiting' | 'running' | 'done' | 'unreachable' | 'stopped';
 
@@ -19,10 +20,52 @@ export interface LiveRun {
   finished: boolean;
   error: string | null;
   summary: string[];
+  /** Stop was pressed: the run ends once what it is doing lets it. */
+  stopping: boolean;
 }
 
-export function startRun(runId: string): LiveRun {
-  return { runId, scope: '', devices: {}, order: [], finished: false, error: null, summary: [] };
+/** `scope`: what the form asked for, which stands until the run says the
+ *  same itself: working out a path's devices comes before that. */
+export function startRun(runId: string, scope = ''): LiveRun {
+  return { runId, scope, devices: {}, order: [], finished: false, error: null, summary: [], stopping: false };
+}
+
+/** What a run is doing now: working out which devices it is about, reading
+ *  them, or judging what they said. Between the last device read and the
+ *  report there is work to be seen by nobody: it is named, so that a full
+ *  bar does not look like a run that hangs. */
+export function phaseOf(run: LiveRun): 'starting' | 'reading' | 'judging' {
+  const all = run.order.map((d) => run.devices[d]?.state);
+  if (all.length === 0) return 'starting';
+  return all.every((s) => s === 'done' || s === 'unreachable' || s === 'stopped') ? 'judging' : 'reading';
+}
+
+/** Whether Stop came too late to leave anything out of this report. */
+export function stoppedLate(run: LiveRun | null, report: Pick<DiagnoseReport, 'id' | 'cancelled'>): boolean {
+  return !!run && run.stopping && run.runId === report.id && !report.cancelled;
+}
+
+/** What a run is asked about, in the words its report will use. */
+export function askedWords(a: DiagnoseArgs): string {
+  switch (a.scope) {
+    case 'project':
+      return t('diagnose.about.project');
+    case 'site':
+      return t('diagnose.about.site', { site: a.site ?? '' });
+    case 'devices': {
+      const names = a.targets ?? [];
+      return names.length === 1 ? names[0]! : t('diagnose.about.devices', { count: names.length, names: names.join(', ') });
+    }
+    case 'path':
+      return t('diagnose.about.path', { src: a.src?.trim() ?? '', dst: a.dst?.trim() ?? '' });
+  }
+}
+
+/** The most likely cause of what a report found wrong; none where all it
+ *  has to say is a risk, such as changes that are not saved. */
+export function topCause(report: Pick<DiagnoseReport, 'causes'>): DiagnoseReport['causes'][number] | undefined {
+  const first = report.causes[0];
+  return first?.risk ? undefined : first;
 }
 
 /** The run after one event; events of other runs leave it as it was. */
@@ -58,39 +101,88 @@ export function fraction(run: LiveRun): number {
   return parts.reduce((a, b) => a + b, 0) / all.length;
 }
 
-/** Where a plan step stands, from its proposal in the change record. */
-export type StepState = 'manual' | 'ready' | 'suggested' | 'notProposed' | 'pending' | 'running' | 'done' | 'denied' | 'failed';
+/** Where a plan step stands, from its proposal in the change record.
+ *  `queued` waits for the step before it on the same device; `ready` is
+ *  having its device read for the proposal; `left` is ready with nothing
+ *  proposing it (the app was closed before its turn came). */
+export type StepState =
+  | 'manual' | 'ready' | 'queued' | 'left' | 'suggested' | 'notProposed' | 'pending' | 'running' | 'done' | 'failed' | 'apiProposed'
+  // How a proposal ended without being carried out, each as it was.
+  | 'denied' | 'timedOut' | 'withdrawn' | 'interrupted'
+  // Carried out, and taken off the device again since.
+  | 'rolledBack'
+  // A step through a vendor's API, by what its change came to.
+  | `api_${ApiChangeStatus}`;
 
-export function stepState(step: DiagnosePlanStep, changes: Record<string, Change>): StepState {
+/** `queue`: where the report's ready steps stand in the plan the app is
+ *  proposing now, and `api` what became of each step proposed through a
+ *  vendor's API, both as they came with the report. */
+export function stepState(step: DiagnosePlanStep, changes: Record<string, Change>, queue: DiagnoseReport['queue'] = undefined, api: DiagnoseReport['api'] = undefined): StepState {
   if (step.status === 'manual') return 'manual';
   // A diagnosis an AI set to diagnose only asked for: nothing was proposed.
   if (step.status === 'suggested') return 'suggested';
   // Its proposal could not be made, so nothing waits: the note says why.
   if (step.status === 'notProposed') return 'notProposed';
   const c = step.proposalId ? changes[step.proposalId] : undefined;
-  if (!c) return step.status === 'proposed' ? 'pending' : 'ready';
+  if (!c) {
+    // A step through a vendor's API is proposed on the API change path.
+    if (step.kind === 'api' && step.apiProposalId) {
+      const now = api?.[step.seq];
+      return now ? `api_${now}` : 'apiProposed';
+    }
+    if (step.status === 'proposed') return 'pending';
+    if (step.kind === 'api') return 'ready';
+    const at = queue?.[step.seq];
+    return !at ? 'left' : at.state === 'waits' ? 'queued' : 'ready';
+  }
   switch (c.status) {
     case 'pending':
       return 'pending';
     case 'running':
       return 'running';
     case 'done':
-      return 'done';
+      return (c.targets as Change['targets'] | undefined)?.some((x) => x.status === 'rolledBack') ? 'rolledBack' : 'done';
     case 'failed':
       return 'failed';
+    case 'timedOut':
+    case 'withdrawn':
+    case 'interrupted':
+      return c.status;
     default:
       return 'denied';
   }
 }
 
-/** The proposals of a report still waiting, oldest first: what "Review
- *  fix plan" opens. */
+/** Why nothing is proposing a ready step: the number of the step before it
+ *  on its device that ended without a decision, which lets nothing follow
+ *  it. The steps between them were let go with it, and those to be done by
+ *  hand are passed over. Null for a step left for any other reason. */
+export function leftBy(step: DiagnosePlanStep, plan: readonly DiagnosePlanStep[], changes: Record<string, Change>): number | null {
+  const before = plan
+    .filter((s) => s.seq < step.seq && s.device.toLowerCase() === step.device.toLowerCase() && s.status !== 'manual' && s.status !== 'ready')
+    .sort((a, b) => b.seq - a.seq)[0];
+  const ended = before?.proposalId ? changes[before.proposalId]?.status : undefined;
+  return before && (ended === 'timedOut' || ended === 'withdrawn') ? before.seq : null;
+}
+
+/** The step a queued step waits for, by its number in the plan. */
+export function waitsFor(step: DiagnosePlanStep, queue: DiagnoseReport['queue']): number | null {
+  const at = queue?.[step.seq];
+  return at?.state === 'waits' ? at.after : null;
+}
+
+/** The proposals of a report's plan, in the plan's order. */
+export function planOrder(report: DiagnoseReport): string[] {
+  return [...report.plan]
+    .sort((a, b) => a.seq - b.seq)
+    .map((s) => s.proposalId)
+    .filter((id): id is string => !!id);
+}
+
+/** The proposals of a report still waiting, in the plan's order: what
+ *  "Review fix plan" opens, first to last. */
 export function waitingProposals(report: DiagnoseReport, changes: Record<string, Change>): string[] {
-  return report.plan
-    .map((s) => (s.proposalId ? changes[s.proposalId] : undefined))
-    .filter((c): c is Change => !!c && c.status === 'pending')
-    .sort((a, b) => a.createdMs - b.createdMs)
-    .map((c) => c.id);
+  return planOrder(report).filter((id) => changes[id]?.status === 'pending');
 }
 
 /** Whether a step can be proposed again from the report. */
@@ -103,7 +195,7 @@ export function canKeepAsPattern(step: DiagnosePlanStep, changes: Record<string,
 }
 
 export function canProposeAgain(state: StepState): boolean {
-  return state === 'denied' || state === 'failed' || state === 'suggested' || state === 'notProposed';
+  return state === 'denied' || state === 'timedOut' || state === 'withdrawn' || state === 'interrupted' || state === 'failed' || state === 'suggested' || state === 'notProposed' || state === 'left';
 }
 
 export const SEVERITY_ORDER: DiagnoseSeverity[] = ['critical', 'warning', 'info'];
@@ -124,6 +216,29 @@ export function byReason(gaps: DiagnoseGap[] | undefined): { why: string; device
     else out.push({ why: g.why, devices: [g.device] });
   }
   return out;
+}
+
+/** What could not be checked, each thing once: the devices not read at all
+ *  with why, then each check and reason with every device it holds for. */
+export function uncheckedOnce(list: DiagnoseReport['notChecked']): { title: string; devices: string[]; why: string }[] {
+  const out: { title: string; devices: string[]; why: string }[] = [];
+  for (const n of [...list.filter((x) => x.check === '*'), ...list.filter((x) => x.check !== '*')]) {
+    // A report from before checks were named here has only the check's id.
+    const title = n.check === '*' ? '' : n.title || n.check;
+    const same = out.find((x) => x.title === title && x.why === n.why);
+    if (!same) out.push({ title, devices: [n.device], why: n.why });
+    else if (!same.devices.includes(n.device)) same.devices.push(n.device);
+  }
+  return out;
+}
+
+/** What each leg of a path after the first breaks at, by its number in the
+ *  report: the panel lists the first leg's hops. */
+export function otherBreaks(path: DiagnoseReport['path']): { leg: number; device: string; why: string }[] {
+  return (path?.legs ?? []).flatMap((l, i) => {
+    const hop = i > 0 && l.firstBreak !== null ? l.hops[l.firstBreak] : undefined;
+    return hop ? [{ leg: i + 1, device: hop.device, why: hop.checks.find((c) => !c.ok)?.detail ?? '' }] : [];
+  });
 }
 
 /** The arguments of each Diagnose button. */
@@ -153,7 +268,7 @@ export function scopeWords(report: DiagnoseReport): string {
 
 /** The question the chat is asked about a report. */
 export function explainPrompt(report: DiagnoseReport): string {
-  const top = report.causes[0];
+  const top = topCause(report);
   return `Explain diagnosis ${report.id} of ${scopeWords(report)}${top ? `: is "${top.title}" the cause, and what would confirm it?` : ' and what, if anything, needs attention.'}`;
 }
 
@@ -165,13 +280,15 @@ export interface FindingSource {
   atMs: number;
   /** Answered in the run before this one, not in it. */
   earlierRun: boolean;
+  /** Answered in the collection run a path was modeled over. */
+  collected?: true;
 }
 
 /** The answers a finding was read from: its own list where it has one,
  *  else the single command it names, else nothing. */
 export function findingSources(f: DiagnoseFinding): FindingSource[] {
   if (f.cites && f.cites.length > 0) {
-    return f.cites.map((c) => ({ device: c.device, command: c.command, atMs: c.atMs, earlierRun: !!c.run }));
+    return f.cites.map((c) => ({ device: c.device, command: c.command, atMs: c.atMs, earlierRun: !!c.run && !c.collected, ...(c.collected ? { collected: true as const } : {}) }));
   }
   return f.command ? [{ device: f.device, command: f.command, atMs: f.askedMs ?? 0, earlierRun: false }] : [];
 }

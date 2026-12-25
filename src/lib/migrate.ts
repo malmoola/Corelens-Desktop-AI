@@ -3,6 +3,8 @@ import type { DeviceNodeData } from '../types/domain';
 import { entriesOf } from './ipam';
 import { uid } from './id';
 import { DEFAULT_PAGE_CANVAS, newPage } from './pages';
+import { drawnSize } from './layoutFootprint';
+import { edgeWithoutView, mapKeeping, nodeWithoutView } from './storedDocument';
 
 /** Shapes that are boxes by definition and keep card proportions; everything
  *  else that is a device draws as a glyph, whose bounds are square since
@@ -10,7 +12,7 @@ import { DEFAULT_PAGE_CANVAS, newPage } from './pages';
 const BOXY = new Set(['rectangle', 'rounded', 'circle', 'diamond', 'cloud', 'text', 'zone', 'callout']);
 
 /** The square a device glyph is drawn at when placed today. */
-const GLYPH = 76;
+const GLYPH = drawnSize('glyph').width;
 
 /** The shape a document was saved in introduced pages: one
  *  flat canvas, read here only on the way through `toPagesShape`. */
@@ -57,56 +59,89 @@ function toPagesShape(raw: unknown): { doc: ProjectDocument; wrapped: boolean } 
 }
 
 /**
- * Bring a document up to date on open.
+ * A device as it is read on a page drawn as symbols: nothing of the view
+ * it was saved from on it, and its symbol in a square.
  *
- * Two steps, in order: first the page wrapping (above), then the
- * device-glyph squaring, which now runs across every page drawn as symbols
- * rather than one flat node list. Both are idempotent, so opening an
- * already-migrated document changes nothing.
+ * A symbol's box is square, so the selection ring and the corners sit on
+ * what is drawn. One stored wider than it is tall is either from before
+ * symbols were squared (the old default box) or was placed at a card's
+ * footprint by something that did not ask how the page is drawn; either
+ * way it is read as the square about the same middle, so it does not
+ * appear to jump. A square a person resized (already w≈h) is left alone,
+ * and so is every device on a page drawn as cards, where a box wider than
+ * it is tall is the size it was given.
  */
-export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: number } {
-  const { doc: wrappedDoc, wrapped } = toPagesShape(raw);
-  let changed = wrapped ? 1 : 0;
+function nodeAsRead(stored: TopoNode, cards: boolean): { node: TopoNode; squared: boolean } {
+  const n = nodeWithoutView(stored);
+  if (n.type !== 'device' || cards) return { node: n, squared: false };
+  const d = n.data as DeviceNodeData;
+  if (BOXY.has(d.deviceType)) return { node: n, squared: false };
+  const w = n.width ?? 0;
+  const h = n.height ?? 0;
+  const wide = (w === 168 && h === 92) || (w > 0 && h > 0 && Math.abs(w - h) > 12);
+  if (!wide) return { node: n, squared: false };
+  const cx = n.position.x + w / 2;
+  const cy = n.position.y + h / 2;
+  return {
+    node: { ...n, width: GLYPH, height: GLYPH, position: { x: cx - GLYPH / 2, y: cy - GLYPH / 2 } } as TopoNode,
+    squared: true,
+  };
+}
 
+/**
+ * Pages as they are read, whether from a stored document or from a step of
+ * its kept undo history: every object without the view it was saved from,
+ * every symbol in its square. `squared` is how many symbols were read into
+ * one. A page that needed nothing is handed back as it was.
+ */
+export function pagesAsRead(pages: readonly ProjectPage[]): { pages: ProjectPage[]; squared: number } {
+  let squared = 0;
+  const read = mapKeeping(pages, (page): ProjectPage => {
+    // A page drawn as cards shows every device as a box, resized freely.
+    const cards = (page.canvas?.nodeStyle ?? 'glyph') === 'card';
+    const nodes = mapKeeping(page.nodes ?? [], (stored) => {
+      const { node, squared: was } = nodeAsRead(stored, cards);
+      if (was) squared += 1;
+      return node;
+    });
+    const edges = mapKeeping(page.edges ?? [], edgeWithoutView);
+    return nodes === page.nodes && edges === page.edges ? page : { ...page, nodes, edges };
+  });
+  return { pages: read, squared };
+}
+
+/**
+ * Bring a document up to date as it is read.
+ *
+ * Nothing here is a change the person made, and none of it is a reason to
+ * write the project out again: a document is read the same way every time
+ * it is opened, and is stored in today's shape by the next save its owner
+ * causes. Opening a project that somebody only wants to look at must not
+ * rewrite it, least of all one kept in a folder other people open too.
+ *
+ * `changed` counts what was brought up to date. `reshaped` counts the part
+ * of it that makes this a different document from the one its kept undo
+ * history was taken from (the wrapping into pages, links taken out, the
+ * register's records): such a document starts with no history. What
+ * `pagesAsRead` does is not in `reshaped`, because a kept history is read
+ * through it too.
+ */
+export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: number; reshaped: number } {
+  const { doc: wrappedDoc, wrapped } = toPagesShape(raw);
+  let reshaped = wrapped ? 1 : 0;
+
+  const read = pagesAsRead(wrappedDoc.pages);
   /** Links taken out below, whose checks go with them. */
   const dangling = new Set<string>();
-  const pages = wrappedDoc.pages.map((page): ProjectPage => {
-    // A page drawn as cards shows every device as a box, resized freely: a
-    // device wider than it is tall there is the size it was given, and
-    // squaring it would undo that at every open.
-    const cards = (page.canvas?.nodeStyle ?? 'glyph') === 'card';
-    const nodes = page.nodes.map((n): TopoNode => {
-      if (n.type !== 'device' || cards) return n;
-      const d = n.data as DeviceNodeData;
-      if (BOXY.has(d.deviceType)) return n;
-      const w = n.width ?? 0;
-      const h = n.height ?? 0;
-      // The tell of an un-migrated glyph: the old default box, or any node
-      // wider than it is tall by more than a little. A deliberately-resized
-      // square glyph (already w≈h) is left alone.
-      const isOldBox = (w === 168 && h === 92) || (w > 0 && h > 0 && Math.abs(w - h) > 12);
-      if (!isOldBox) return n;
-      changed += 1;
-      // Keep the centre so the device does not appear to jump.
-      const cx = n.position.x + w / 2;
-      const cy = n.position.y + h / 2;
-      return {
-        ...n,
-        width: GLYPH,
-        height: GLYPH,
-        position: { x: cx - GLYPH / 2, y: cy - GLYPH / 2 },
-      } as TopoNode;
-    });
+  const pages = read.pages.map((page): ProjectPage => {
     // A link drawn onto a group folded into one box was stored against the
     // box's own id, which no document has: it can never be drawn again, and
     // is taken out here with whatever check was put on it.
     const edges = page.edges.filter((e) => !isFoldedBox(e.source) && !isFoldedBox(e.target));
-    if (edges.length !== page.edges.length) {
-      changed += page.edges.length - edges.length;
-      for (const e of page.edges) if (isFoldedBox(e.source) || isFoldedBox(e.target)) dangling.add(e.id);
-      return { ...page, nodes, edges };
-    }
-    return { ...page, nodes };
+    if (edges.length === page.edges.length) return page;
+    reshaped += page.edges.length - edges.length;
+    for (const e of page.edges) if (isFoldedBox(e.source) || isFoldedBox(e.target)) dangling.add(e.id);
+    return { ...page, edges };
   });
 
   // The address register's held addresses became records with a kind.
@@ -116,11 +151,11 @@ export function migrateDocument(raw: unknown): { doc: ProjectDocument; changed: 
   let ipam = wrappedDoc.ipam;
   if (ipam?.reservations?.length) {
     ipam = { ...ipam, entries: entriesOf(ipam), reservations: undefined };
-    changed += 1;
+    reshaped += 1;
   }
 
   const probes = dangling.size ? wrappedDoc.probes.filter((p) => !dangling.has(p.objectId)) : wrappedDoc.probes;
-  return { doc: { ...wrappedDoc, pages, probes, ...(ipam ? { ipam } : {}) }, changed };
+  return { doc: { ...wrappedDoc, pages, probes, ...(ipam ? { ipam } : {}) }, changed: reshaped + read.squared, reshaped };
 }
 
 /** Whether an id is a folded group's own box and not anything in the

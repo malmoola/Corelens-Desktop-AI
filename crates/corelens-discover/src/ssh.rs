@@ -26,10 +26,12 @@ use russh::keys::ssh_key::HashAlg;
 use russh::keys::PublicKeyOrCertificate;
 use russh::{cipher, kex, mac, Preferred};
 use russh::{ChannelMsg, Disconnect};
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::cli::{extract_output, find_prompt, prompt_drawn, Prompt};
+use crate::outbox::Outbox;
 use crate::screen::Screen;
 
 /// How long a close waits for the device to acknowledge it.
@@ -236,6 +238,69 @@ pub enum SshProgress {
     },
 }
 
+/// What the read of a login is named where a command's name is wanted.
+pub(crate) const LOGIN_READ: &str = "<login>";
+
+/// A device that went quiet, said by what it was doing: logging in (the
+/// login was taken and no prompt came) is not a command that timed out.
+fn timed_out_in_words(host: &str, command: &str, last_seen: &str) -> String {
+    if command == LOGIN_READ {
+        format!("{host} took the login and showed no command prompt in time{last_seen}")
+    } else {
+        format!("{host} stopped responding while running `{command}`{last_seen}")
+    }
+}
+
+/// Text without the "(os error N)" the operating system added, and the
+/// numbers that were taken out.
+pub fn without_os_codes(text: &str) -> (String, Vec<String>) {
+    let mut out = String::with_capacity(text.len());
+    let mut codes = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("(os error ") {
+        let tail = &rest[at + "(os error ".len()..];
+        let digits = tail.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && tail[digits..].starts_with(')') {
+            out.push_str(rest[..at].trim_end());
+            codes.push(tail[..digits].to_string());
+            rest = &tail[digits + 1..];
+        } else {
+            out.push_str(&rest[..at + 1]);
+            rest = &rest[at + 1..];
+        }
+    }
+    out.push_str(rest);
+    (out, codes)
+}
+
+/// What asking for the privileged level came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escalated {
+    /// The session is at the privileged level, or its platform has no other.
+    Privileged,
+    /// It is where the login left it: the platform has no `enable`, or no
+    /// answer came.
+    UserMode,
+    /// The device asked for the enable password, and there was none to give.
+    Missing,
+    /// The device asked for the enable password, was given one, and refused
+    /// it.
+    Refused,
+}
+
+impl Escalated {
+    /// Back at a prompt: `asked` whether the device asked for the enable
+    /// password on the way, and `password` the one there was to give.
+    pub(crate) fn at(enabled: bool, asked: bool, password: Option<&Secret>) -> Self {
+        match (enabled, asked) {
+            (true, _) => Escalated::Privileged,
+            (false, false) => Escalated::UserMode,
+            (false, true) if password.is_some_and(|p| !p.expose().is_empty()) => Escalated::Refused,
+            (false, true) => Escalated::Missing,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
     #[error("could not reach {host}:{port}: {source}")]
@@ -250,11 +315,19 @@ pub enum SshError {
     HostKeyChanged(String),
     #[error("{host} rejected the credentials")]
     AuthFailed { host: String },
+    /// The login was taken; the enable password was not, and nothing of the
+    /// device could be read without it.
+    #[error("{host} took the login and refused the enable password")]
+    EnableRefused { host: String },
+    /// The login was taken; the device asks for an enable password, none was
+    /// given, and nothing of the device could be read without it.
+    #[error("{host} took the login and asks for an enable password, and none was given")]
+    EnableMissing { host: String },
     #[error("authentication to {host} was not completed within {}s — if this was a Duo push, it was not approved in time", .timeout.as_secs())]
     AuthTimeout { host: String, timeout: Duration },
     #[error("{host} never presented a command prompt; it may not be a device with a CLI")]
     NoPrompt { host: String },
-    #[error("{host} stopped responding while running `{command}`{last_seen}")]
+    #[error("{}", timed_out_in_words(.host, .command, .last_seen))]
     CommandTimeout {
         host: String,
         command: String,
@@ -308,9 +381,52 @@ pub enum SshError {
         via: String,
         reason: String,
     },
+    /// The device's SSH server answered and the key exchange did not
+    /// complete: it sent a message the exchange has no place for, or,
+    /// asked for a group by a group exchange, offered one outside
+    /// [`GROUP_EXCHANGE_BITS`] (a 1024-bit group is the common one).
+    /// `again`: the connection was made once more with the group
+    /// exchanges left out, and that did not open either. Only an engine's
+    /// session says this; any other keeps the protocol's own error.
+    #[error(
+        "{host} answered SSH but the key exchange did not complete: it sent something the exchange has no place for, or the group it offers for a group exchange is not between {} and {} bits{}",
+        GROUP_EXCHANGE_BITS.0,
+        GROUP_EXCHANGE_BITS.2,
+        said_again(.again)
+    )]
+    KeyExchange { host: String, again: bool },
+}
+
+/// Whether an I/O error is the system's resolver saying it found no
+/// address for a name. Each system says it its own way. Windows gives the
+/// resolver's own error number (`WSAHOST_NOT_FOUND` 11001, `WSATRY_AGAIN`
+/// 11002, `WSANO_RECOVERY` 11003, `WSANO_DATA` 11004), with text in the
+/// system's language; the others give no number of their own, and the
+/// standard library's message begins "failed to lookup address
+/// information". `windows` is which of the two this build is for, handed in
+/// so that both are tested wherever the tests run.
+fn lookup_failed(e: &std::io::Error, windows: bool) -> bool {
+    (windows && matches!(e.raw_os_error(), Some(11001..=11004)))
+        || e.to_string()
+            .contains("failed to lookup address information")
+}
+
+/// The end of [`SshError::KeyExchange`]'s sentence.
+fn said_again(again: &bool) -> &'static str {
+    if *again {
+        "; connecting once more without group exchange did not open a session either"
+    } else {
+        ""
+    }
 }
 
 impl SshError {
+    /// The device took the login and was not at a prompt in time: the
+    /// read that timed out was the login's, not a command's.
+    pub fn timed_out_logging_in(&self) -> bool {
+        matches!(self, SshError::CommandTimeout { command, .. } if command == LOGIN_READ)
+    }
+
     /// The key exchange found no algorithm both sides offer: an SSH server
     /// answered, and the two could not agree on how to talk.
     pub fn no_common_algorithm(&self) -> bool {
@@ -321,6 +437,29 @@ impl SshError {
                 ..
             }
         )
+    }
+
+    /// The device's SSH server answered and the key exchange did not
+    /// complete ([`SshError::KeyExchange`]): no login was sent, and the
+    /// device speaks SSH.
+    pub fn key_exchange_refused(&self) -> bool {
+        matches!(self, SshError::KeyExchange { .. })
+    }
+
+    /// No connection was tried at all, because the name given is not one
+    /// this computer can find an address for. The lookup fails inside the
+    /// connect, so it arrives as an I/O error like any other; see
+    /// [`lookup_failed`] for how it is told apart.
+    pub fn name_not_found(&self) -> bool {
+        let io = match self {
+            SshError::Connect { source, .. } => source,
+            SshError::Protocol {
+                source: russh::Error::IO(source),
+                ..
+            } => source,
+            _ => return false,
+        };
+        lookup_failed(io, cfg!(windows))
     }
 
     /// Where the key exchange found no algorithm both sides offer: what
@@ -396,21 +535,37 @@ pub struct Negotiated {
 
 impl Negotiated {
     fn of(names: &russh::Names) -> Negotiated {
-        let modern = modern_device_algorithms();
-        // `none` is the MAC of a cipher that carries its own integrity.
-        let modern_mac = |m: &mac::Name| *m == mac::NONE || modern.mac.contains(m);
-        let older = !modern.kex.contains(&names.kex)
-            || !modern.cipher.contains(&names.cipher)
-            || !modern_mac(&names.client_mac)
-            || !modern_mac(&names.server_mac);
         Negotiated {
             kex: names.kex.as_ref().to_string(),
             host_key: names.key.to_string(),
             cipher: names.cipher.as_ref().to_string(),
             mac: names.client_mac.as_ref().to_string(),
-            older,
+            older: offered_only_as_older(
+                &names.kex,
+                &names.key,
+                &names.cipher,
+                &[names.client_mac, names.server_mac],
+            ),
         }
     }
+}
+
+/// Whether one of the algorithms a key exchange agreed on is offered only
+/// by [`network_device_algorithms`]: the key exchange, the kind of host
+/// key, the cipher, or a MAC of either direction.
+fn offered_only_as_older(
+    kex: &kex::Name,
+    host_key: &russh::keys::Algorithm,
+    cipher: &cipher::Name,
+    macs: &[mac::Name],
+) -> bool {
+    let modern = modern_device_algorithms();
+    // `none` is the MAC of a cipher that carries its own integrity.
+    let modern_mac = |m: &mac::Name| *m == mac::NONE || modern.mac.contains(m);
+    !modern.kex.contains(kex)
+        || !modern.key.contains(host_key)
+        || !modern.cipher.contains(cipher)
+        || !macs.iter().all(modern_mac)
 }
 
 impl std::fmt::Display for Negotiated {
@@ -477,21 +632,60 @@ impl client::Handler for Verifier {
     }
 }
 
-/// What every SSH session offers: russh's defaults and the NIST ECDH key
-/// exchanges after them.
+/// The group sizes, in bits, a group exchange asks a device for: the
+/// smallest accepted, the one asked for, the largest accepted.
+///
+/// russh's own are 3072, 8192 and 8192: a device whose largest group is
+/// 2048 bits is then refused, and one that has larger is asked for an
+/// 8192-bit group, which a small control-plane processor takes a long time
+/// over. A group under 2048 bits stays refused.
+pub const GROUP_EXCHANGE_BITS: (usize, usize, usize) = (2048, 4096, 8192);
+
+/// [`GROUP_EXCHANGE_BITS`] as the connection is given them.
+fn group_exchange_sizes() -> client::GexParams {
+    let (min, preferred, max) = GROUP_EXCHANGE_BITS;
+    // The sizes are in order and the smallest is the least russh takes;
+    // were that ever to change, its own sizes are the ones to fall back on.
+    client::GexParams::new(min, preferred, max).unwrap_or_default()
+}
+
+/// What every SSH session offers for the key exchange, in order: the
+/// modern curves, NIST ECDH, the fixed groups a device computes quickly,
+/// and only then a group exchange and the largest fixed groups.
+///
+/// The order is the client's, and the first name the device also offers
+/// is the one used. A device with no curve25519 that offers NIST ECDH or
+/// group 14 beside a group exchange therefore uses one of those, and is
+/// not asked to find a large group first.
 ///
 /// NIST ECDH is not among russh's defaults, but it is not an older
 /// algorithm: a hardened IOS-XE box is often locked to exactly
 /// `ecdh-sha2-nistp521 ecdh-sha2-nistp384` — the lab 9300 refused every
-/// default offer with "No common Kex algorithm". Biggest curve first, all
-/// below the modern curves.
+/// default offer with "No common Kex algorithm".
+///
+/// Whatever russh's own list holds beyond these is kept, after them: the
+/// markers that ask for strict key exchange and the extension list, and
+/// any name a later russh adds.
 pub fn modern_device_algorithms() -> Preferred {
-    let mut kex: Vec<kex::Name> = Preferred::DEFAULT.kex.to_vec();
-    kex.extend([
-        kex::ECDH_SHA2_NISTP521,
-        kex::ECDH_SHA2_NISTP384,
+    let mut kex: Vec<kex::Name> = vec![
+        kex::MLKEM768X25519_SHA256,
+        kex::CURVE25519,
+        kex::CURVE25519_PRE_RFC_8731,
         kex::ECDH_SHA2_NISTP256,
-    ]);
+        kex::ECDH_SHA2_NISTP384,
+        kex::ECDH_SHA2_NISTP521,
+        kex::DH_G16_SHA512,
+        kex::DH_G14_SHA256,
+        kex::DH_GEX_SHA256,
+        kex::DH_G15_SHA512,
+        kex::DH_G17_SHA512,
+        kex::DH_G18_SHA512,
+    ];
+    for name in Preferred::DEFAULT.kex.iter() {
+        if !kex.contains(name) {
+            kex.push(*name);
+        }
+    }
     Preferred {
         kex: kex.into(),
         ..Preferred::DEFAULT
@@ -516,6 +710,11 @@ pub fn modern_device_algorithms() -> Preferred {
 /// This is a deliberate trade, and worth being clear about: talking to a switch
 /// that only speaks SHA-1 means using SHA-1. The honest options are to support
 /// it or to not manage the device.
+///
+/// The same holds for the two that come last of all: a DSA host key
+/// (`ssh-dss`), which some old switches have and no other, and `3des-cbc`,
+/// the only cipher of some very old images. Each is chosen only by a device
+/// that offers nothing else for it.
 pub fn network_device_algorithms() -> Preferred {
     let mut kex: Vec<kex::Name> = modern_device_algorithms().kex.to_vec();
     kex.extend([kex::DH_G14_SHA1, kex::DH_GEX_SHA1]);
@@ -523,11 +722,15 @@ pub fn network_device_algorithms() -> Preferred {
     // it is the very last resort — anything better that both sides speak wins.
     kex.push(kex::DH_G1_SHA1);
 
+    let mut key: Vec<russh::keys::Algorithm> = Preferred::DEFAULT.key.to_vec();
+    key.push(russh::keys::Algorithm::Dsa);
+
     let mut cipher: Vec<cipher::Name> = Preferred::DEFAULT.cipher.to_vec();
     cipher.extend([
         cipher::AES_256_CBC,
         cipher::AES_192_CBC,
         cipher::AES_128_CBC,
+        cipher::TRIPLE_DES_CBC,
     ]);
 
     let mut mac: Vec<mac::Name> = Preferred::DEFAULT.mac.to_vec();
@@ -537,9 +740,42 @@ pub fn network_device_algorithms() -> Preferred {
 
     Preferred {
         kex: kex.into(),
+        key: key.into(),
         cipher: cipher.into(),
         mac: mac.into(),
         ..Preferred::DEFAULT
+    }
+}
+
+/// `preferred` with the group exchanges left out of its key exchanges: what
+/// a second connection offers a device whose group was refused, so that a
+/// fixed group both sides have is the one used.
+fn without_group_exchange(mut preferred: Preferred) -> Preferred {
+    let kex: Vec<kex::Name> = preferred
+        .kex
+        .iter()
+        .copied()
+        .filter(|k| *k != kex::DH_GEX_SHA256 && *k != kex::DH_GEX_SHA1)
+        .collect();
+    preferred.kex = kex.into();
+    preferred
+}
+
+/// The connection settings of a session: `quiet_limit` is how long nothing
+/// may arrive before the connection is closed (never, for a person's), and
+/// `keepalive` whether and how often the device is asked if it is there.
+fn session_config(
+    preferred: Preferred,
+    quiet_limit: Option<Duration>,
+    keepalive: Option<Keepalive>,
+) -> client::Config {
+    client::Config {
+        inactivity_timeout: quiet_limit,
+        keepalive_interval: keepalive.map(|k| k.interval),
+        keepalive_max: keepalive.map_or(0, |k| k.max_unanswered.max(1)),
+        preferred,
+        gex: group_exchange_sizes(),
+        ..Default::default()
     }
 }
 
@@ -581,6 +817,21 @@ async fn next_data<M: Messages>(wait: Duration, messages: &mut M) -> Received {
             Ok(Some(_)) => continue,
         }
     }
+}
+
+/// The question a device asks for the user name in its shell once it has
+/// taken an SSH login, in lower case: a Cisco AireOS wireless controller
+/// answers any SSH login and draws `User:`, then `Password:`.
+const SHELL_LOGIN_USER: &str = "user:";
+
+/// The login a device may ask for again in its shell while its login is
+/// read, and how far that has got.
+struct ShellLogin {
+    username: String,
+    password: Secret,
+    /// Where the line the user name was typed on starts, in what arrived.
+    user_at: Option<usize>,
+    password_sent: bool,
 }
 
 /// What a connection is opened for.
@@ -626,14 +877,22 @@ pub struct Device {
     /// What the device sent before it answered the shell request, for the
     /// first [`Device::next_bytes`].
     early: Vec<u8>,
+    /// What a hop's landing device had put on the screen when its prompt
+    /// was recognised: its notice and that prompt, which it does not draw
+    /// again by itself. For whoever is handed the session
+    /// ([`Device::into_shell`]).
+    landed_on: String,
     /// The jump server's connection the session's tunnel runs in, when it
     /// was reached through one: held for as long as the session is, and
     /// closed after it.
     jump: Option<client::Handle<Verifier>>,
+    /// The login to answer a shell's own login with while the login is
+    /// read ([`Device::answer_shell_login`]); none once it has been.
+    shell_login: Option<ShellLogin>,
 }
 
 /// How an engine that drives the conversation itself opens a session
-/// ([`Device::connect_engine`]).
+/// ([`Device::open_for_engine`]).
 #[derive(Debug, Clone)]
 pub struct Handshake {
     /// Offer the older algorithms [`network_device_algorithms`] adds after
@@ -651,11 +910,28 @@ pub struct Handshake {
     /// How often the session asks the device whether it is still there
     /// when nothing has arrived, and how many unanswered asks end it, as
     /// OpenSSH's `ServerAliveInterval` and `ServerAliveCountMax` do. A
-    /// connection that died mid-command is then closed within a few
-    /// intervals rather than at the command's deadline, and a firewall
-    /// between sees traffic while a long command prints nothing. `None`
-    /// asks nothing.
+    /// firewall between sees traffic while a long command prints nothing,
+    /// and a connection that takes no more writes is found by the first
+    /// ask it cannot take. `None` asks nothing.
     pub keepalive: Option<Keepalive>,
+    /// The notices a device may put as a question at the SSH login itself,
+    /// before any shell, and what each is answered with: a firewall that
+    /// has its login banner accepted there. One for a session that knows
+    /// what the device is; every one known for a session that is opened
+    /// to find that out. Empty answers no such question.
+    pub banners: Vec<BannerAnswer>,
+}
+
+/// A question asked at the SSH login, outside the shell, and the answer to
+/// it ([`Handshake::banners`]). The answer is no secret. It is given only
+/// to a keyboard-interactive prompt that holds `prompt`, and such a prompt
+/// is never given the password.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BannerAnswer {
+    /// Text the prompt holds, whatever the case of its letters.
+    pub prompt: String,
+    /// What the prompt is answered with.
+    pub answer: String,
 }
 
 /// SSH keepalives for an engine's session: [`Handshake::keepalive`].
@@ -668,13 +944,32 @@ pub struct Keepalive {
 }
 
 impl Keepalive {
-    /// Every fifteen seconds of silence, three unanswered allowed: a dead
-    /// connection is closed within a minute.
+    /// Every thirty seconds of silence, ten unanswered allowed.
+    ///
+    /// An ask is a global request the device may not know; it should say
+    /// so, and some say nothing. With few asks allowed, such a device lost
+    /// its session whenever a command printed nothing for a minute, and a
+    /// heavy command may be silent for two. Ten asks half a minute apart
+    /// outlast [`ENGINE_QUIET_LIMIT`], so asks that go unanswered never end
+    /// a session before the connection's own limit on silence does, and a
+    /// command's own wait finds a dead connection long before either.
     pub const ENGINE: Keepalive = Keepalive {
-        interval: Duration::from_secs(15),
-        max_unanswered: 3,
+        interval: Duration::from_secs(30),
+        max_unanswered: 10,
     };
+
+    /// How long a device that answers no ask, and sends nothing else, is
+    /// waited on before the unanswered asks end the session: the ask after
+    /// the last one allowed is the one that ends it.
+    pub fn silence_allowed(&self) -> Duration {
+        let asks = u32::try_from(self.max_unanswered.max(1)).unwrap_or(u32::MAX);
+        self.interval.saturating_mul(asks.saturating_add(1))
+    }
 }
+
+/// How long nothing at all may arrive on a session nobody is typing in
+/// before its connection is closed.
+pub const ENGINE_QUIET_LIMIT: Duration = Duration::from_secs(300);
 
 impl Device {
     /// Connects, authenticates, takes a terminal and turns paging off.
@@ -814,22 +1109,11 @@ impl Device {
     /// any credential is sent, the login within `auth_timeout`, then the
     /// channel and the shell each within `handshake.patience`. Nothing is
     /// read past the shell's answer and nothing is typed.
-    pub async fn connect_engine(
-        host: &str,
-        credentials: &Credentials,
-        options: SshOptions,
-        store: Arc<std::sync::Mutex<HostKeyStore>>,
-        handshake: &Handshake,
-    ) -> Result<Self, SshError> {
-        Self::open_for_engine(host, credentials, options, store, handshake, None)
-            .await
-            .map_err(|refused| refused.error)
-    }
-
-    /// [`Device::connect_engine`], or through the jump server `bastion`
-    /// as [`Device::connect_engine_through`], saying of a session that did
-    /// not open whether the device's own SSH server had answered
-    /// ([`NotOpened::ssh_answered`]). A jump server that answered is not
+    ///
+    /// Through the jump server `bastion` it opens as
+    /// [`Device::connect_engine_through`]. A session that did not open
+    /// says whether the device's own SSH server had answered
+    /// ([`NotOpened::ssh_answered`]); a jump server that answered is not
     /// the device answering.
     pub async fn open_for_engine(
         host: &str,
@@ -860,11 +1144,11 @@ impl Device {
         })
     }
 
-    /// [`Device::connect_engine`] to a device this machine does not reach
+    /// [`Device::open_for_engine`] to a device this machine does not reach
     /// itself, through the jump server `bastion`: the jump server's host
     /// key checked against `store` before its own login is sent, then a
     /// `direct-tcpip` channel to `host` on `options.port`, and inside it
-    /// the device's session as `connect_engine` opens one, the device's
+    /// the device's session as `open_for_engine` opens one, the device's
     /// host key checked against `store` under its own address before any
     /// of `credentials` is sent. Nothing is typed on the jump server.
     ///
@@ -935,41 +1219,34 @@ impl Device {
 
         let rejection = Arc::new(std::sync::Mutex::new(None));
         let jump_store = Arc::clone(&store);
-        let verifier = Verifier {
+        let negotiated: Arc<std::sync::Mutex<Option<Negotiated>>> = Default::default();
+        // One for each connection made: the handshake takes it.
+        let verifier = || Verifier {
             host: host.to_string(),
             port: options.port,
-            store,
+            store: Arc::clone(&store),
             rejection: Arc::clone(&rejection),
-            negotiated: Default::default(),
+            negotiated: Arc::clone(&negotiated),
         };
 
-        let negotiated = Arc::clone(&verifier.negotiated);
         // An engine's session offers the older algorithms only where a
         // person allowed them; every other session offers them last.
         let preferred = match handshake {
             Some(h) if !h.legacy => modern_device_algorithms(),
             _ => network_device_algorithms(),
         };
-        let config = Arc::new(if for_person {
-            client::Config {
-                inactivity_timeout: None,
-                keepalive_interval: None,
-                keepalive_max: 0,
+        // A person leaves a session open while they think; any other is
+        // closed after five minutes of nothing. Only an engine's session
+        // asks the device whether it is still there; the crawler's
+        // sessions are as they were.
+        let config_of = |preferred: Preferred| {
+            Arc::new(session_config(
                 preferred,
-                ..Default::default()
-            }
-        } else {
-            // Only an engine's session asks the device whether it is still
-            // there; the crawler's sessions are as they were.
-            let keepalive = handshake.and_then(|h| h.keepalive);
-            client::Config {
-                inactivity_timeout: Some(Duration::from_secs(300)),
-                keepalive_interval: keepalive.map(|k| k.interval),
-                keepalive_max: keepalive.map_or(3, |k| k.max_unanswered.max(1)),
-                preferred,
-                ..Default::default()
-            }
-        });
+                (!for_person).then_some(ENGINE_QUIET_LIMIT),
+                handshake.filter(|_| !for_person).and_then(|h| h.keepalive),
+            ))
+        };
+        let config = config_of(preferred.clone());
 
         say(SshProgress::CheckingHostKey {
             host: host.to_string(),
@@ -977,45 +1254,10 @@ impl Device {
 
         let mut jump = None;
         let connected = match (through, handshake) {
-            (Some(bastion), _) => {
-                // The device's banner and key exchange come down the
-                // tunnel, within the patience as a direct session's do.
-                let wait = handshake.map_or(options.connect_timeout, |h| h.patience);
-                let (handle, stream) = open_tunnel(
-                    host,
-                    &options,
-                    bastion,
-                    jump_store,
-                    Arc::clone(&config),
-                    wait,
-                    &say,
-                )
-                .await?;
-                jump = Some(handle);
-                match timeout(wait, client::connect_stream(config, stream, verifier)).await {
-                    Err(_) => {
-                        return Err(SshError::Unanswered {
-                            host: host.to_string(),
-                            what: "the SSH banner and key exchange",
-                            wait,
-                        })
-                    }
-                    Ok(r) => Ok(r),
-                }
-            }
             (None, None) => {
-                timeout(
+                match timeout(
                     options.connect_timeout,
-                    client::connect(config, (host, options.port), verifier),
-                )
-                .await
-            }
-            (None, Some(h)) => {
-                // The TCP connection within the connect timeout; the banner
-                // and the key exchange within the handshake's patience.
-                let stream = match timeout(
-                    options.connect_timeout,
-                    tokio::net::TcpStream::connect((host, options.port)),
+                    client::connect(config, (host, options.port), verifier()),
                 )
                 .await
                 {
@@ -1025,36 +1267,82 @@ impl Device {
                             timeout: options.connect_timeout,
                         })
                     }
-                    Ok(Err(source)) => {
-                        return Err(SshError::Connect {
-                            host: host.to_string(),
-                            port: options.port,
-                            source,
-                        })
+                    Ok(r) => r,
+                }
+            }
+            _ => {
+                // The TCP connection within the connect timeout; the banner
+                // and the key exchange within the handshake's patience,
+                // down the tunnel as on a direct connection.
+                let wait = handshake.map_or(options.connect_timeout, |h| h.patience);
+                if let Some(bastion) = through {
+                    jump = Some(
+                        open_jump(
+                            host,
+                            &options,
+                            bastion,
+                            jump_store,
+                            Arc::clone(&config),
+                            wait,
+                            &say,
+                        )
+                        .await?,
+                    );
+                }
+                let tunnel = jump.as_ref().zip(through.map(|b| b.host.as_str()));
+                let first = key_exchange(host, &options, tunnel, config, verifier(), wait).await?;
+                match first {
+                    // The key exchange started and did not complete, and
+                    // not for a host key that was refused. Where a person
+                    // allowed the older algorithms the device is connected
+                    // to once more with the group exchanges left out: a
+                    // group it offered that is too small is the usual
+                    // reason, and a fixed group both sides have is then
+                    // the one used. Once, and never for anything else.
+                    Err(russh::Error::KexInit)
+                        if handshake.is_some() && rejection.lock().unwrap().is_none() =>
+                    {
+                        ssh_answered();
+                        if !handshake.is_some_and(|h| h.legacy) {
+                            crate::say!(
+                                crate::debuglog::Area::Ssh,
+                                "{host}: the key exchange did not complete",
+                            );
+                            return Err(SshError::KeyExchange {
+                                host: host.to_string(),
+                                again: false,
+                            });
+                        }
+                        crate::say!(
+                            crate::debuglog::Area::Ssh,
+                            "{host}: the key exchange did not complete; connecting once more without group exchange",
+                        );
+                        let config = config_of(without_group_exchange(preferred));
+                        let second =
+                            key_exchange(host, &options, tunnel, config, verifier(), wait).await;
+                        match second {
+                            Ok(Ok(handle)) => Ok(handle),
+                            _ => {
+                                if let Some(why) = rejection.lock().unwrap().take() {
+                                    return Err(SshError::HostKeyChanged(why));
+                                }
+                                crate::say!(
+                                    crate::debuglog::Area::Ssh,
+                                    "{host}: no session without group exchange either",
+                                );
+                                return Err(SshError::KeyExchange {
+                                    host: host.to_string(),
+                                    again: true,
+                                });
+                            }
+                        }
                     }
-                    Ok(Ok(s)) => s,
-                };
-                let _ = stream.set_nodelay(true);
-                match timeout(h.patience, client::connect_stream(config, stream, verifier)).await {
-                    Err(_) => {
-                        return Err(SshError::Unanswered {
-                            host: host.to_string(),
-                            what: "the SSH banner and key exchange",
-                            wait: h.patience,
-                        })
-                    }
-                    Ok(r) => Ok(r),
+                    other => other,
                 }
             }
         };
         let mut handle = match connected {
-            Err(_) => {
-                return Err(SshError::ConnectTimeout {
-                    host: host.to_string(),
-                    timeout: options.connect_timeout,
-                })
-            }
-            Ok(Err(e)) => {
+            Err(e) => {
                 // A refused key surfaces from russh as a generic handshake
                 // failure, so the specific reason is carried out of the
                 // verifier rather than lost.
@@ -1068,7 +1356,7 @@ impl Device {
                 }
                 return Err(e);
             }
-            Ok(Ok(h)) => h,
+            Ok(h) => h,
         };
         ssh_answered();
 
@@ -1076,7 +1364,8 @@ impl Device {
         say(SshProgress::Authenticating {
             host: host.to_string(),
         });
-        let auth = authenticate(&mut handle, host, credentials, &say);
+        let banners = handshake.map(|h| h.banners.as_slice()).unwrap_or_default();
+        let auth = authenticate_answering(&mut handle, host, credentials, &say, banners);
         match timeout(options.auth_timeout, auth).await {
             Err(_) => {
                 crate::say!(
@@ -1218,7 +1507,9 @@ impl Device {
             sent_at_login: Vec::new(),
             negotiated,
             early,
+            landed_on: String::new(),
             jump,
+            shell_login: None,
         };
 
         if login == Login::Bare {
@@ -1235,7 +1526,17 @@ impl Device {
         say(SshProgress::OpeningShell {
             host: host.to_string(),
         });
-        device.prompt = match device.read_until_prompt(None).await {
+        // A device that asks for the login again in its shell is answered
+        // with the one its SSH server has just taken.
+        device.shell_login = Some(ShellLogin {
+            username: credentials.username.clone(),
+            password: credentials.password.clone(),
+            user_at: None,
+            password_sent: false,
+        });
+        let read = device.read_until_prompt(None).await;
+        device.shell_login = None;
+        device.prompt = match read {
             Ok(p) => {
                 crate::say!(
                     crate::debuglog::Area::Ssh,
@@ -1630,7 +1931,7 @@ impl Device {
                 self.out_of_step = command.is_some();
                 return Err(SshError::OutputTooLarge {
                     host: self.host.clone(),
-                    command: command.unwrap_or("<login>").to_string(),
+                    command: command.unwrap_or(LOGIN_READ).to_string(),
                     limit: self.options.max_output_bytes,
                 });
             }
@@ -1684,6 +1985,10 @@ impl Device {
                 }
             }
 
+            if command.is_none() {
+                self.answer_shell_login(&buffer).await?;
+            }
+
             if !self.answers.is_empty() {
                 // The question's own line, found in the buffer without the
                 // newline the device echoes back once it is answered — so
@@ -1718,6 +2023,70 @@ impl Device {
                 doubted = Some(prompt);
             }
         }
+    }
+
+    /// Answers a login the device asks for in its shell while its login
+    /// is read, as a Cisco AireOS wireless controller does once it has
+    /// taken any SSH login (`User:`, then `Password:`). The user name is
+    /// typed only where that question is all there is on the line the
+    /// device waits on, and once; the password only after it, where the
+    /// device then asks for one. A notice that names a user is typed
+    /// nothing. The user name asked for again is a refused login
+    /// ([`SshError::AuthFailed`]), and nothing more is typed. Each line is
+    /// ended as a command's is.
+    ///
+    /// Without it a crawl sat at `User:` until the login timed out, and
+    /// the controller was reported as a device that stopped responding.
+    async fn answer_shell_login(&mut self, buffer: &str) -> Result<(), SshError> {
+        let Some(login) = self.shell_login.as_mut() else {
+            return Ok(());
+        };
+        let line_start = buffer.rfind('\n').map_or(0, |i| i + 1);
+        let open = crate::cli::visible_text(&buffer[line_start..]);
+        let open = open.trim();
+        let typed = if open.eq_ignore_ascii_case(SHELL_LOGIN_USER) {
+            match login.user_at {
+                // This very line, drawn in more than one piece.
+                Some(at) if at == line_start => return Ok(()),
+                Some(_) => None,
+                None if login.username.is_empty()
+                    || login.username.chars().any(char::is_control) =>
+                {
+                    None
+                }
+                None => {
+                    login.user_at = Some(line_start);
+                    Some(format!("{}\n", login.username))
+                }
+            }
+        } else if login.user_at.is_some() && !login.password_sent && waits_for_password(open) {
+            login.password_sent = true;
+            Some(format!("{}\n", login.password.expose()))
+        } else {
+            return Ok(());
+        };
+        let Some(typed) = typed else {
+            crate::say!(
+                crate::debuglog::Area::Ssh,
+                "{}: its shell asked for the user name again; the login was refused",
+                self.host,
+            );
+            return Err(SshError::AuthFailed {
+                host: self.host.clone(),
+            });
+        };
+        // Which of the two was typed is said; neither is written down.
+        crate::say!(
+            crate::debuglog::Area::Ssh,
+            "{}: its shell asked for the login again; answered {}",
+            self.host,
+            if self.shell_login.as_ref().is_some_and(|l| l.password_sent) {
+                "the password"
+            } else {
+                "the user name"
+            },
+        );
+        self.put(typed.as_bytes(), self.host.clone()).await
     }
 
     /// Whether a prompt found while a command answers is plainly this
@@ -1756,7 +2125,7 @@ impl Device {
     fn timed_out(&self, command: Option<&str>, buffer: &str) -> SshError {
         SshError::CommandTimeout {
             host: self.host.clone(),
-            command: command.unwrap_or("<login>").to_string(),
+            command: command.unwrap_or(LOGIN_READ).to_string(),
             last_seen: last_seen_for(command, buffer),
         }
     }
@@ -1767,8 +2136,14 @@ impl Device {
     /// mode `show running-config` returns an error, and an error saved as a
     /// backup is worse than a backup that failed.
     pub async fn enable(&mut self, password: Option<&Secret>) -> Result<bool, SshError> {
+        Ok(self.escalate(password).await? == Escalated::Privileged)
+    }
+
+    /// [`Device::enable`], telling a password that was refused from a device
+    /// that was simply left in user mode.
+    pub async fn escalate(&mut self, password: Option<&Secret>) -> Result<Escalated, SshError> {
         if self.prompt.enabled {
-            return Ok(true);
+            return Ok(Escalated::Privileged);
         }
         self.back_in_step("enable").await?;
         self.put(&b"enable\n"[..], self.host.clone()).await?;
@@ -1782,7 +2157,7 @@ impl Device {
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Ok(false);
+                return Ok(Escalated::UserMode);
             }
             match timeout(remaining, self.channel.wait()).await {
                 Ok(Some(ChannelMsg::Data { ref data })) => {
@@ -1793,9 +2168,8 @@ impl Device {
                     // taken for the question, and the secret was typed at
                     // the prompt that followed it, as a command.
                     if let Some(p) = find_prompt(&buffer) {
-                        let ok = p.enabled;
                         self.prompt = p;
-                        return Ok(ok);
+                        return Ok(Escalated::at(self.prompt.enabled, given, password));
                     }
                     if waits_for_password(&buffer) {
                         // Asked a second time, the secret was refused: an
@@ -1814,7 +2188,7 @@ impl Device {
                     }
                 }
                 Ok(Some(_)) => {}
-                _ => return Ok(false),
+                _ => return Ok(Escalated::UserMode),
             }
         }
     }
@@ -1840,46 +2214,81 @@ impl Device {
         password: &Secret,
         progress: Option<&mpsc::Sender<SshProgress>>,
     ) -> Result<(), SshError> {
-        self.hop_into(dialect, user, address, password, progress)
-            .await?;
-        // Paging off on the device we landed on, as a login does it.
-        self.turn_paging_off().await;
-        Ok(())
+        self.hop_typing(
+            dialect.ssh_command(user, address),
+            22,
+            user,
+            address,
+            password,
+            progress,
+        )
+        .await
+        .map(|_| ())
     }
 
-    /// [`Self::hop_to`] for a session engine that reads the prompts itself
-    /// (a session opened with [`Device::connect_engine`]): `from_prompt` is
-    /// the prompt line the device the hop starts from drew last. The same
-    /// command, the same answers and the same landing; nothing is sent
-    /// once landed, so paging and the rest stay the engine's.
-    pub async fn hop_from(
+    /// [`Self::hop_to`] with the command already spelled for this device,
+    /// which may name the port to reach `address` on
+    /// ([`crate::hop::HopDialect::ssh_command_in_run`]). Where it names
+    /// `port` and nothing answers there, it is typed once more without it:
+    /// the answer says which of the two landed.
+    pub async fn hop_typing(
         &mut self,
-        from_prompt: &str,
-        dialect: crate::hop::HopDialect,
+        command: String,
+        port: u16,
         user: &str,
         address: &str,
         password: &Secret,
-    ) -> Result<(), SshError> {
+        progress: Option<&mpsc::Sender<SshProgress>>,
+    ) -> Result<crate::hop::HopPort, SshError> {
+        let on = self
+            .hop_into(command, port, user, address, password, progress)
+            .await?;
+        // Paging off on the device we landed on, as a login does it.
+        self.turn_paging_off().await;
+        Ok(on)
+    }
+
+    /// [`Self::hop_typing`] for a session engine that reads the prompts itself
+    /// (a session opened with [`Device::open_for_engine`]): `from_prompt` is
+    /// the prompt line the device the hop starts from drew last, `command`
+    /// the `ssh` spelled for it. The same answers and the same landing;
+    /// nothing is sent once landed, so paging and the rest stay the
+    /// engine's.
+    pub async fn hop_from(
+        &mut self,
+        from_prompt: &str,
+        command: String,
+        port: u16,
+        user: &str,
+        address: &str,
+        password: &Secret,
+    ) -> Result<crate::hop::HopPort, SshError> {
         self.prompt = find_prompt(from_prompt).unwrap_or_else(|| Prompt {
             text: from_prompt.trim().to_string(),
             ..Prompt::default()
         });
-        self.hop_into(dialect, user, address, password, None).await
+        self.hop_into(command, port, user, address, password, None)
+            .await
     }
 
     /// The hop itself, and nothing after it: this `Device` ends at the far
     /// device's prompt with that device exactly as it was found. What a
     /// capture wants next — paging off — is [`Self::hop_to`]'s to add; a
     /// person's session leaves the far device's settings alone.
+    ///
+    /// `command` is the `ssh` that opens it, spelled for this device; where
+    /// it names `port` and nothing answers there, it is typed once more
+    /// without it. No password has been typed by then.
     async fn hop_into(
         &mut self,
-        dialect: crate::hop::HopDialect,
+        command: String,
+        port: u16,
         user: &str,
         address: &str,
         password: &Secret,
         progress: Option<&mpsc::Sender<SshProgress>>,
-    ) -> Result<(), SshError> {
-        use crate::hop::{Hop, HopAction, HopError};
+    ) -> Result<crate::hop::HopPort, SshError> {
+        use crate::hop::{Hop, HopAction, HopError, HopPort};
         let via = self.host.clone();
         let say = |p: SshProgress| {
             if let Some(tx) = progress {
@@ -1896,55 +2305,66 @@ impl Device {
         say(SshProgress::Connecting {
             host: address.to_string(),
         });
-        let command = dialect.ssh_command(user, address);
         self.back_in_step(&command).await?;
         self.put(format!("{command}\n").as_bytes(), via.clone())
             .await?;
 
         let mut state = Hop::new(&self.prompt.text);
+        // What came back since the last thing sent, and no more of it than
+        // a login takes.
         let mut buffer = String::new();
-        let deadline =
-            tokio::time::Instant::now() + self.options.auth_timeout + self.options.command_timeout;
+        let patience = self.options.auth_timeout + self.options.command_timeout;
+        let mut deadline = tokio::time::Instant::now() + patience;
         let to_err = |e: HopError| SshError::Hop {
             host: address.to_string(),
             via: via.clone(),
             reason: e.describe().to_string(),
         };
+        let mut without_port = crate::hop::without_the_port(&command, port);
+        let mut on = HopPort::AsTyped;
+        let no_prompt = || SshError::Hop {
+            host: address.to_string(),
+            via: via.clone(),
+            reason: "no prompt came back through the device before it".into(),
+        };
+        // The failure the output names so far, while no prompt has said
+        // whether it is one: what the hop fails as if nothing follows.
+        let mut named: Option<HopError> = None;
         let landed_prompt = loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Err(SshError::Hop {
-                    host: address.to_string(),
-                    via: via.clone(),
-                    reason: "no prompt came back through the device before it".into(),
-                });
+                return Err(named.map_or_else(no_prompt, to_err));
             }
-            let msg = match timeout(remaining, self.channel.wait()).await {
-                Err(_) => {
-                    return Err(SshError::Hop {
-                        host: address.to_string(),
-                        via: via.clone(),
-                        reason: "no prompt came back through the device before it".into(),
-                    })
-                }
-                Ok(None) => return Err(to_err(HopError::Unreachable)),
+            let wait = match named {
+                Some(_) => remaining.min(crate::hop::SETTLE),
+                None => remaining,
+            };
+            let msg = match timeout(wait, self.channel.wait()).await {
+                Err(_) => return Err(named.map_or_else(no_prompt, to_err)),
+                Ok(None) => return Err(to_err(named.unwrap_or(HopError::Unreachable))),
                 Ok(Some(m)) => m,
             };
             match msg {
                 ChannelMsg::Data { ref data } | ChannelMsg::ExtendedData { ref data, .. } => {
                     buffer.push_str(&String::from_utf8_lossy(data));
+                    crate::hop::keep_tail(&mut buffer);
                 }
-                ChannelMsg::Eof | ChannelMsg::Close => return Err(to_err(HopError::Unreachable)),
+                ChannelMsg::Eof | ChannelMsg::Close => {
+                    return Err(to_err(named.unwrap_or(HopError::Unreachable)))
+                }
                 _ => continue,
             }
             // Judge on the rendered text, the same as the ordinary read loop.
             let rendered = crate::cli::readable(&buffer);
             match state.advance(&rendered) {
-                HopAction::Wait => {}
+                HopAction::Wait => {
+                    named = crate::hop::failure_when_nothing_follows(&rendered);
+                }
                 HopAction::Send(line) => {
                     self.put(format!("{line}\n").as_bytes(), via.clone())
                         .await?;
                     buffer.clear();
+                    named = None;
                 }
                 HopAction::SendPassword => {
                     say(SshProgress::Authenticating {
@@ -1953,6 +2373,26 @@ impl Device {
                     self.put(format!("{}\n", password.expose()).as_bytes(), via.clone())
                         .await?;
                     buffer.clear();
+                    named = None;
+                }
+                // The prompt is back, so the command can be typed again.
+                HopAction::Failed(e) if e.goes_again_without_a_port() => {
+                    let Some(plain) = without_port.take().filter(|_| !state.heard_from_the_next())
+                    else {
+                        return Err(to_err(e));
+                    };
+                    crate::say!(
+                        crate::debuglog::Area::Ssh,
+                        "{via}: nothing answered on {address} port {port} ({}); the hop is typed once more without the port, so to 22",
+                        e.describe()
+                    );
+                    self.put(format!("{plain}\n").as_bytes(), via.clone())
+                        .await?;
+                    state = Hop::new(&self.prompt.text);
+                    buffer.clear();
+                    named = None;
+                    deadline = tokio::time::Instant::now() + patience;
+                    on = HopPort::Usual;
                 }
                 HopAction::Failed(e) => return Err(to_err(e)),
                 HopAction::Landed => break find_prompt(&rendered),
@@ -1973,11 +2413,12 @@ impl Device {
         };
         self.host = address.to_string();
         self.prompt = landed;
+        self.landed_on = buffer;
         say(SshProgress::Ready {
             host: address.to_string(),
             hostname: self.prompt.hostname.clone(),
         });
-        Ok(())
+        Ok(on)
     }
 
     /// What the device says it is: the first answer to one of the version
@@ -1996,14 +2437,14 @@ impl Device {
 
     /// This session, handed over as it stands to somebody at a keyboard:
     /// the same connection and the same channel, with nothing reading it
-    /// for prompts any more.
+    /// for prompts any more. What a hop landed on is the first thing it
+    /// reads: the device drew its prompt to whoever logged in, and a person
+    /// given the session without it saw an empty screen until a key was
+    /// pressed.
     pub fn into_shell(self) -> Shell {
-        Shell {
-            host: self.host,
-            handle: self.handle,
-            channel: self.channel,
-            jump: self.jump,
-        }
+        let mut shell = Shell::over(self.host, self.handle, self.channel, self.jump);
+        shell.arrived = self.landed_on.trim_start().as_bytes().to_vec();
+        shell
     }
 
     pub async fn close(self) {
@@ -2028,9 +2469,36 @@ pub struct Shell {
     channel: russh::Channel<client::Msg>,
     /// The jump server's connection, when the session runs through one.
     jump: Option<client::Handle<Verifier>>,
+    /// What was typed and the device has not taken yet.
+    typed: Outbox,
+    /// Writes `typed` as the device's window allows. Kept, not made anew
+    /// for each write: one that is dropped part-way still holds what it
+    /// took, and hands it over when it is asked again.
+    writer: std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send + Sync>>,
+    /// What the device sent before this was a person's session, for the
+    /// first [`Shell::read`].
+    arrived: Vec<u8>,
 }
 
 impl Shell {
+    /// A session over a channel whose shell is open.
+    fn over(
+        host: String,
+        handle: client::Handle<Verifier>,
+        channel: russh::Channel<client::Msg>,
+        jump: Option<client::Handle<Verifier>>,
+    ) -> Self {
+        Shell {
+            writer: Box::pin(channel.make_writer()),
+            typed: Outbox::default(),
+            arrived: Vec::new(),
+            host,
+            handle,
+            channel,
+            jump,
+        }
+    }
+
     /// Connects, authenticates and asks for a shell on a PTY of this size.
     ///
     /// The terminal type is `xterm-256color` rather than the `vt100` a capture
@@ -2064,23 +2532,17 @@ impl Shell {
             negotiated: Default::default(),
         };
 
-        let config = Arc::new(client::Config {
-            // A person leaves a session open while they think. Five minutes of
-            // silence is not a dead connection, so this one keeps going where
-            // a crawl's does not.
-            //
-            // The keepalive is *not* set here, and that is the point:
-            // russh would send it from inside its own loop, where nothing can
-            // see it happen. `keepalive()` below is driven by the session task
-            // instead, on an interval the operator sets, so the window can say
-            // when the device was last spoken to. `keepalive_max: 0` leaves
-            // russh out of deciding a session is dead.
-            inactivity_timeout: None,
-            keepalive_interval: None,
-            keepalive_max: 0,
-            preferred: network_device_algorithms(),
-            ..Default::default()
-        });
+        // A person leaves a session open while they think. Five minutes of
+        // silence is not a dead connection, so this one keeps going where
+        // a crawl's does not.
+        //
+        // The keepalive is *not* set here, and that is the point:
+        // russh would send it from inside its own loop, where nothing can
+        // see it happen. `keepalive()` below is driven by the session task
+        // instead, on an interval the operator sets, so the window can say
+        // when the device was last spoken to. With none set, russh is left
+        // out of deciding a session is dead.
+        let config = Arc::new(session_config(network_device_algorithms(), None, None));
 
         say(SshProgress::CheckingHostKey {
             host: host.to_string(),
@@ -2145,23 +2607,36 @@ impl Shell {
             hostname: String::new(),
         });
 
-        Ok(Shell {
-            host: host.to_string(),
-            handle,
-            channel,
-            jump: None,
-        })
+        Ok(Shell::over(host.to_string(), handle, channel, None))
     }
 
-    /// Keystrokes, as typed. Nothing is added — not even a newline.
+    /// Keystrokes, as typed. Nothing is added — not even a newline. They
+    /// go at once where the device takes them; what it does not take yet
+    /// waits, in order, and goes while the session is read, so a device
+    /// that stops taking input is still read and can still be left.
     pub async fn send(&mut self, bytes: &[u8]) -> Result<(), SshError> {
-        self.channel
-            .data(bytes)
-            .await
-            .map_err(|e| SshError::Protocol {
-                host: self.host.clone(),
-                source: e,
-            })
+        self.typed.push(bytes);
+        while !self.typed.is_empty() {
+            tokio::select! {
+                biased;
+                wrote = self.writer.write(self.typed.rest()) => match wrote {
+                    Ok(n) => self.typed.wrote(n),
+                    Err(source) => {
+                        return Err(SshError::Protocol {
+                            host: self.host.clone(),
+                            source: russh::Error::IO(source),
+                        })
+                    }
+                },
+                _ = std::future::ready(()) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// How much of what was typed the device has not taken yet.
+    pub fn waiting(&self) -> crate::outbox::Waiting {
+        self.typed.waiting()
     }
 
     /// Tells the device we are still here, without typing anything into the
@@ -2223,8 +2698,23 @@ impl Shell {
     /// Standard error is returned alongside standard output, because a
     /// terminal has one screen and that is where a device's warnings belong.
     pub async fn read(&mut self) -> Option<Vec<u8>> {
+        if !self.arrived.is_empty() {
+            return Some(std::mem::take(&mut self.arrived));
+        }
         loop {
-            match self.channel.wait().await {
+            let message = tokio::select! {
+                message = self.channel.wait() => message,
+                wrote = self.writer.write(self.typed.rest()), if !self.typed.is_empty() => {
+                    match wrote {
+                        Ok(n) => {
+                            self.typed.wrote(n);
+                            continue;
+                        }
+                        Err(_) => return None,
+                    }
+                }
+            };
+            match message {
                 None => return None,
                 Some(ChannelMsg::Data { data }) => return Some(data.to_vec()),
                 Some(ChannelMsg::ExtendedData { data, .. }) => return Some(data.to_vec()),
@@ -2269,11 +2759,10 @@ async fn close_session(
 /// The jump server's half of [`Device::connect_engine_through`]: its
 /// connection within the connect timeout, its banner and key exchange
 /// within `patience` with its host key checked against `store` before its
-/// own login is sent, the login within the auth timeout, and a
-/// `direct-tcpip` channel to `host` on `options.port` within `patience`.
-/// The connection is handed back with the channel as a stream, for the
-/// device's own session to run in; it must be held as long as that is.
-async fn open_tunnel(
+/// own login is sent, and the login within the auth timeout. The
+/// connection is handed back for [`open_tunnel`] to ask a tunnel of; it
+/// must be held as long as the device's session is.
+async fn open_jump(
     host: &str,
     options: &SshOptions,
     bastion: &Bastion,
@@ -2281,7 +2770,7 @@ async fn open_tunnel(
     config: Arc<client::Config>,
     patience: Duration,
     say: &impl Fn(SshProgress),
-) -> Result<(client::Handle<Verifier>, russh::ChannelStream<client::Msg>), SshError> {
+) -> Result<client::Handle<Verifier>, SshError> {
     let via = bastion.host.as_str();
     let hop = |reason: String| SshError::Hop {
         host: host.to_string(),
@@ -2370,9 +2859,27 @@ async fn open_tunnel(
         }
         Ok(Ok(())) => {}
     }
+    Ok(handle)
+}
+
+/// A `direct-tcpip` channel to `host` on `options.port`, asked of the jump
+/// server `via` over its connection `jump` and granted within `patience`:
+/// a stream for the device's own session to run in.
+async fn open_tunnel(
+    host: &str,
+    options: &SshOptions,
+    jump: &client::Handle<Verifier>,
+    via: &str,
+    patience: Duration,
+) -> Result<russh::ChannelStream<client::Msg>, SshError> {
+    let hop = |reason: String| SshError::Hop {
+        host: host.to_string(),
+        via: via.to_string(),
+        reason,
+    };
     let tunnel = match timeout(
         patience,
-        handle.channel_open_direct_tcpip(host, u32::from(options.port), "127.0.0.1", 0),
+        jump.channel_open_direct_tcpip(host, u32::from(options.port), "127.0.0.1", 0),
     )
     .await
     {
@@ -2396,7 +2903,59 @@ async fn open_tunnel(
         "{host}: tunnel to port {} open through {via}",
         options.port,
     );
-    Ok((handle, tunnel.into_stream()))
+    Ok(tunnel.into_stream())
+}
+
+/// One connection to `host` and its SSH banner and key exchange within
+/// `wait`, the host key checked by `verifier`: down a tunnel asked of the
+/// jump server (`tunnel`: its connection and its name), or over a TCP
+/// connection made within the connect timeout. What the handshake itself
+/// came to is the inner result; a connection or a tunnel that could not be
+/// made, and a handshake that did not finish in time, are the outer one.
+async fn key_exchange(
+    host: &str,
+    options: &SshOptions,
+    tunnel: Option<(&client::Handle<Verifier>, &str)>,
+    config: Arc<client::Config>,
+    verifier: Verifier,
+    wait: Duration,
+) -> Result<Result<client::Handle<Verifier>, russh::Error>, SshError> {
+    let unanswered = || SshError::Unanswered {
+        host: host.to_string(),
+        what: "the SSH banner and key exchange",
+        wait,
+    };
+    if let Some((jump, via)) = tunnel {
+        let stream = open_tunnel(host, options, jump, via, wait).await?;
+        return timeout(wait, client::connect_stream(config, stream, verifier))
+            .await
+            .map_err(|_| unanswered());
+    }
+    let stream = match timeout(
+        options.connect_timeout,
+        tokio::net::TcpStream::connect((host, options.port)),
+    )
+    .await
+    {
+        Err(_) => {
+            return Err(SshError::ConnectTimeout {
+                host: host.to_string(),
+                timeout: options.connect_timeout,
+            })
+        }
+        Ok(Err(source)) => {
+            return Err(SshError::Connect {
+                host: host.to_string(),
+                port: options.port,
+                source,
+            })
+        }
+        Ok(Ok(s)) => s,
+    };
+    let _ = stream.set_nodelay(true);
+    timeout(wait, client::connect_stream(config, stream, verifier))
+        .await
+        .map_err(|_| unanswered())
 }
 
 /// A connection that could not be made, said as that: refused or
@@ -2524,6 +3083,19 @@ pub(crate) async fn authenticate(
     credentials: &Credentials,
     say: &impl Fn(SshProgress),
 ) -> Result<(), SshError> {
+    authenticate_answering(handle, host, credentials, say, &[]).await
+}
+
+/// [`authenticate`], answering a notice the device puts as a question in
+/// the keyboard-interactive exchange with the answer of the one of
+/// `banners` whose text the question holds.
+async fn authenticate_answering(
+    handle: &mut client::Handle<Verifier>,
+    host: &str,
+    credentials: &Credentials,
+    say: &impl Fn(SshProgress),
+    banners: &[BannerAnswer],
+) -> Result<(), SshError> {
     let protocol = |e: russh::Error| SshError::Protocol {
         host: host.to_string(),
         source: e,
@@ -2540,7 +3112,11 @@ pub(crate) async fn authenticate(
         } => remaining_methods,
     };
 
+    // The password went to the server by the password method, whatever
+    // came of it.
+    let mut password_submitted = false;
     if password_first(&advertised) {
+        password_submitted = true;
         match handle
             .authenticate_password(&credentials.username, credentials.password.expose())
             .await
@@ -2568,6 +3144,7 @@ pub(crate) async fn authenticate(
     // Bounded so a device that keeps asking cannot spin here forever. Real
     // exchanges are two or three rounds: password, then the Duo wait.
     let mut password_given = false;
+    let mut first_round = true;
     for _ in 0..8 {
         match response {
             KeyboardInteractiveAuthResponse::Success => return Ok(()),
@@ -2577,15 +3154,23 @@ pub(crate) async fn authenticate(
                 })
             }
             KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
                 instructions,
                 prompts,
-                ..
             } => {
+                let answers = answers_to(
+                    &name,
+                    &instructions,
+                    &prompts,
+                    first_round && !password_submitted,
+                    banners,
+                );
+                first_round = false;
                 // The password asked for a second time has been refused:
                 // that is how a device retries inside the exchange. Given
                 // again at every ask, one stale login was eight failed
                 // attempts on one device, enough to lock the account.
-                let asks_password = prompts.iter().any(|p| looks_like_password(&p.prompt));
+                let asks_password = answers.contains(&Answer::Password);
                 if asks_password && password_given {
                     return Err(SshError::AuthFailed {
                         host: host.to_string(),
@@ -2595,22 +3180,22 @@ pub(crate) async fn authenticate(
                 // A request with no prompts is the server talking, not asking:
                 // with push-only Duo this is "a push has been sent". The
                 // correct reply is an empty response, and then more waiting.
-                let answers: Vec<String> = prompts
+                let replies: Vec<String> = answers
                     .iter()
-                    .map(|p| {
-                        if looks_like_password(&p.prompt) {
-                            credentials.password.expose().to_string()
-                        } else {
-                            // Anything else is the second factor. Push-only
-                            // means there is nothing to type; an empty answer
-                            // is what triggers the push in an autopush setup.
-                            String::new()
-                        }
+                    .zip(prompts.iter())
+                    .map(|(answer, asked)| match answer {
+                        Answer::Password => credentials.password.expose().to_string(),
+                        Answer::Banner => notice_held(&asked.prompt, banners)
+                            .map(|b| b.answer.clone())
+                            .unwrap_or_default(),
+                        // Anything else is the second factor. Push-only
+                        // means there is nothing to type; an empty answer
+                        // is what triggers the push in an autopush setup.
+                        Answer::Nothing => String::new(),
                     })
                     .collect();
 
-                let waiting =
-                    prompts.is_empty() || prompts.iter().any(|p| !looks_like_password(&p.prompt));
+                let waiting = prompts.is_empty() || answers.contains(&Answer::Nothing);
                 if waiting {
                     let message = second_factor_message(&instructions);
                     say(SshProgress::AwaitingSecondFactor {
@@ -2620,7 +3205,7 @@ pub(crate) async fn authenticate(
                 }
 
                 response = handle
-                    .authenticate_keyboard_interactive_respond(answers)
+                    .authenticate_keyboard_interactive_respond(replies)
                     .await
                     .map_err(protocol)?;
             }
@@ -2630,6 +3215,149 @@ pub(crate) async fn authenticate(
     Err(SshError::AuthFailed {
         host: host.to_string(),
     })
+}
+
+/// What one keyboard-interactive prompt is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// The account's password.
+    Password,
+    /// The answer to a notice the device has accepted at the login
+    /// ([`BannerAnswer`]).
+    Banner,
+    /// Nothing: a second factor, which is approved somewhere else.
+    Nothing,
+}
+
+/// How the prompts of one keyboard-interactive round are answered, one
+/// answer for each prompt in order.
+///
+/// - A prompt that holds the text of one of `banners` gets that one's
+///   answer, and never the password, whatever else it says.
+/// - A prompt worded as asking for the password gets the password
+///   ([`looks_like_password`]).
+/// - `unworded` is for the first round of a login in which the password
+///   has not been sent at all: a server that takes only this method and
+///   asks in other words (a translated prompt, `Response:`, a prompt an
+///   administrator wrote) is then given the password, when the round is
+///   one prompt, the prompt hides what is typed, and neither it nor the
+///   round's name or instructions name a second factor or ask a yes or no.
+///   Never in a later round, and never once the password has been sent.
+/// - Anything else gets nothing.
+fn answers_to(
+    name: &str,
+    instructions: &str,
+    prompts: &[client::Prompt],
+    unworded: bool,
+    banners: &[BannerAnswer],
+) -> Vec<Answer> {
+    let mut answers: Vec<Answer> = prompts
+        .iter()
+        .map(|p| {
+            if notice_held(&p.prompt, banners).is_some() {
+                Answer::Banner
+            } else if looks_like_password(&p.prompt) {
+                Answer::Password
+            } else {
+                Answer::Nothing
+            }
+        })
+        .collect();
+    if let ([only], [answer]) = (prompts, answers.as_mut_slice()) {
+        let secret_asked_in_other_words = unworded
+            && *answer == Answer::Nothing
+            && !only.echo
+            && ![name, instructions, only.prompt.as_str()]
+                .iter()
+                .any(|said| names_second_factor(said) || asks_yes_or_no(said));
+        if secret_asked_in_other_words {
+            *answer = Answer::Password;
+        }
+    }
+    answers
+}
+
+/// The one of `banners` whose text `prompt` holds, whatever the case of
+/// its letters: the first that does. An empty text is held by no prompt.
+fn notice_held<'a>(prompt: &str, banners: &'a [BannerAnswer]) -> Option<&'a BannerAnswer> {
+    let prompt = prompt.to_lowercase();
+    banners.iter().find(|b| {
+        let wanted = b.prompt.trim().to_lowercase();
+        !wanted.is_empty() && prompt.contains(&wanted)
+    })
+}
+
+/// Whether a challenge names a second factor: a passcode, a token, a
+/// one-time code, a key, a push, a choice among them, or a product that
+/// gives one. What names one is never answered with the password.
+///
+/// Some of the words count wherever they stand, inside a product's name
+/// as well: `FortiToken` holds `token`, `YubiKey` and `passkey` hold
+/// `key`, `TOTP` holds `otp`, and a passphrase is not the account's
+/// password. A prompt taken for a second factor by mistake gets nothing,
+/// as every prompt in other words did before; one taken for the password
+/// by mistake is given it.
+fn names_second_factor(said: &str) -> bool {
+    const WORDS: [&str; 26] = [
+        "passcode",
+        "passcodes",
+        "code",
+        "push",
+        "option",
+        "options",
+        "duo",
+        "pin",
+        "factor",
+        "verification",
+        "verify",
+        "authenticator",
+        "securid",
+        "challenge",
+        "sms",
+        "phone",
+        "mfa",
+        "2fa",
+        "yubico",
+        "authy",
+        "okta",
+        "rsa",
+        "vip",
+        "tan",
+        "security",
+        "oath",
+    ];
+    const PARTS: [&str; 7] = [
+        "passcode", "one-time", "one time", "token", "otp", "key", "phrase",
+    ];
+    let said = said.to_lowercase();
+    // A keyboard is not a key: the method's own name, where a server
+    // gives it as the round's, names no second factor.
+    let without_keyboard = said.replace("keyboard", " ");
+    said.split(|c: char| !c.is_alphanumeric())
+        .any(|word| WORDS.contains(&word))
+        || PARTS.iter().any(|part| without_keyboard.contains(part))
+}
+
+/// Whether a challenge asks for agreement or a choice and not for a
+/// secret: a notice to accept, a yes or no, a key to press.
+fn asks_yes_or_no(said: &str) -> bool {
+    const WORDS: [&str; 10] = [
+        "yes",
+        "no",
+        "accept",
+        "agree",
+        "acknowledge",
+        "continue",
+        "proceed",
+        "press",
+        "confirm",
+        "y",
+    ];
+    let said = said.to_lowercase();
+    said.contains('?')
+        || said
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| WORDS.contains(&word))
 }
 
 /// The tail of what a device sent, for a login that never reached a prompt.
@@ -2733,11 +3461,17 @@ fn second_factor_message(instructions: &str) -> String {
 /// writes nothing to that host's `known_hosts`. Nothing is changed on the
 /// far device — its paging is left as it was found, because the session is
 /// a person's.
+///
+/// `options.port` is the port of `via`, the device dialled from here;
+/// `target_port` the one `target` answers on, typed with the command. A
+/// `via` whose client is not known to take a port is not asked to reach a
+/// target on another than 22, since what it reached would not be it.
 #[allow(clippy::too_many_arguments)]
 pub async fn open_shell_through(
     via: &str,
     logins: &[Credentials],
     target: &str,
+    target_port: u16,
     options: SshOptions,
     store: Arc<std::sync::Mutex<HostKeyStore>>,
     cols: u32,
@@ -2792,12 +3526,8 @@ pub async fn open_shell_through(
         via: via.to_string(),
         reason: reason.to_string(),
     };
-    let family = device
-        .banner()
-        .await
-        .as_deref()
-        .map(family_of)
-        .unwrap_or(Family::Generic);
+    let banner = device.banner().await;
+    let family = banner.as_deref().map(family_of).unwrap_or(Family::Generic);
     // A device that names no platform and draws a `$` is a Linux host, and
     // its client is OpenSSH.
     let dialect = if family == Family::Generic && device.prompt.text.trim_end().ends_with('$') {
@@ -2812,9 +3542,22 @@ pub async fn open_shell_through(
         ));
     };
 
+    let client = banner
+        .as_deref()
+        .map(crate::dialect::ssh_client_of)
+        .unwrap_or_default();
+    let Some(command) = dialect.ssh_command_to(&login.username, target, target_port, client) else {
+        device.close().await;
+        return Err(refuse(&format!(
+            "its SSH is on port {target_port}, and that device's ssh client is not known to take a port, so nothing was typed there"
+        )));
+    };
     if let Err(e) = device
         .hop_into(
-            dialect,
+            command,
+            // A person asked for the device on this port: whatever answers
+            // on 22 at the same address is not tried in its place.
+            22,
             &login.username,
             target,
             &login.password,
@@ -2864,11 +3607,62 @@ pub fn login_memory_key(host: &str) -> String {
     host.trim().to_ascii_lowercase()
 }
 
+/// How the device answering at an address on a port is named there: two
+/// boxes can answer on one address, each on its own port. SSH's own port
+/// is not written, so what was kept before ports were reads as port 22.
+pub fn login_memory_place(address: &str, port: u16) -> String {
+    let address = login_memory_key(address);
+    if address.is_empty() || port == 22 {
+        address
+    } else if address.contains(':') {
+        format!("[{address}]:{port}")
+    } else {
+        format!("{address}:{port}")
+    }
+}
+
+/// The address and port of a [`login_memory_place`]; port 22 where it
+/// writes none.
+pub fn read_memory_place(place: &str) -> (String, u16) {
+    let read = match place.strip_prefix('[') {
+        Some(v6) => v6.split_once("]:"),
+        None => place.split_once(':').filter(|(_, p)| !p.contains(':')),
+    };
+    read.and_then(|(a, p)| Some((a.to_string(), p.parse().ok()?)))
+        .unwrap_or_else(|| (place.to_string(), 22))
+}
+
+/// Where the login a device accepted is looked for, in order: under its
+/// address and each port the job tries, in the order it tries them (SSH's
+/// and then telnet's, where telnet may stand in); for telnet's own port,
+/// under the address alone, where it was kept before ports were; then under
+/// the name it goes by, which is the same device reached on another of its
+/// addresses.
+pub fn login_memory_places(address: &str, ports: &[u16], name: Option<&str>) -> Vec<String> {
+    let mut places: Vec<String> = Vec::new();
+    let by_port = ports.iter().map(|p| login_memory_place(address, *p));
+    let before_ports = ports.contains(&23).then(|| login_memory_key(address));
+    for place in by_port
+        .chain(before_ports)
+        .chain(name.map(login_memory_key))
+    {
+        if !place.is_empty() && !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    places
+}
+
 /// What came of offering one host its logins.
 #[derive(Clone, Debug)]
 pub struct LoginOutcome {
     /// The address it was reached on.
     pub address: String,
+    /// The port it was logged in to on, or offered its logins on.
+    pub port: u16,
+    /// Every port the job would try, in order: where what was remembered
+    /// of the host was looked for.
+    pub ports: Vec<u16>,
     /// The name it gave itself once logged in to; for one that refused
     /// every login, the name a neighbour gave it.
     pub name: Option<String>,
@@ -2898,7 +3692,8 @@ impl std::fmt::Debug for RememberedLogins {
 }
 
 impl RememberedLogins {
-    /// `by_host`: the login each address or name accepted last time. What
+    /// `by_host`: the login each [`login_memory_place`] or name accepted
+    /// last time. What
     /// each host accepts on this run is sent to the receiver.
     pub fn new(
         by_host: impl IntoIterator<Item = (String, Credentials)>,
@@ -2917,32 +3712,34 @@ impl RememberedLogins {
         )
     }
 
-    /// The login the device at `address` accepted last time; failing that,
-    /// the one the device a neighbour calls `name` accepted, which is the
-    /// same device reached on another of its addresses.
-    pub fn of(&self, address: &str, name: Option<&str>) -> Option<&Credentials> {
-        self.by_host.get(&login_memory_key(address)).or_else(|| {
-            name.filter(|n| !n.trim().is_empty())
-                .and_then(|n| self.by_host.get(&login_memory_key(n)))
-        })
+    /// The login the device at `address` accepted last time on one of
+    /// `ports`, those the job tries in their order; failing that, the one
+    /// the device a neighbour calls `name` accepted, which is the same
+    /// device reached on another of its addresses.
+    pub fn of(&self, address: &str, ports: &[u16], name: Option<&str>) -> Option<&Credentials> {
+        login_memory_places(address, ports, name)
+            .iter()
+            .find_map(|place| self.by_host.get(place))
     }
 
     /// One host's turn: `order`, the logins it is about to be offered,
     /// with the one it accepted last time moved ahead of the others, behind
-    /// the first `kept`. What comes of the offer is said on what is returned.
+    /// the first `kept`. `ports`: those the job tries, in order. What comes
+    /// of the offer is said on what is returned.
     pub fn offer(
         &self,
-        address: &str,
+        (address, ports): (&str, &[u16]),
         name: Option<&str>,
         order: &mut Vec<&Credentials>,
         kept: usize,
     ) -> LoginOffer {
         let remembered = self
-            .of(address, name)
+            .of(address, ports, name)
             .filter(|last| remembered_login_first(order, kept, |c| same_login(c, last)))
             .cloned();
         LoginOffer {
             address: address.to_string(),
+            ports: ports.to_vec(),
             name: tidy_name(name),
             remembered,
             heard: self.heard.clone(),
@@ -2960,6 +3757,7 @@ fn tidy_name(name: Option<&str>) -> Option<String> {
 /// time leads them, and where the one it accepts now is said.
 pub struct LoginOffer {
     address: String,
+    ports: Vec<u16>,
     name: Option<String>,
     /// The login it accepted last time, when it is one of those offered.
     remembered: Option<Credentials>,
@@ -2973,10 +3771,13 @@ impl LoginOffer {
         self.remembered.is_some()
     }
 
-    /// Says that the host, which calls itself `name`, accepted `login`.
-    pub fn accepted(&self, name: &str, login: &Credentials) {
+    /// Says that the host, which calls itself `name`, accepted `login` on
+    /// `port`, which is telnet's where SSH did not answer.
+    pub fn accepted(&self, name: &str, port: u16, login: &Credentials) {
         self.say(LoginOutcome {
             address: self.address.clone(),
+            port,
+            ports: self.ports.clone(),
             name: tidy_name(Some(name)),
             accepted: Some(login.clone()),
             remembered_refused: self
@@ -2990,6 +3791,8 @@ impl LoginOffer {
     pub fn refused(&self) {
         self.say(LoginOutcome {
             address: self.address.clone(),
+            port: self.ports.first().copied().unwrap_or(22),
+            ports: self.ports.clone(),
             name: self.name.clone(),
             accepted: None,
             remembered_refused: self.remembered.is_some(),
@@ -3364,12 +4167,34 @@ mod tests {
         );
     }
 
+    /// A place is written and read back alike, and one with no port in it
+    /// is SSH's own.
+    #[test]
+    fn a_place_kept_without_a_port_reads_as_port_22() {
+        use super::{login_memory_place, read_memory_place};
+        for (address, port, kept) in [
+            ("192.0.2.10", 22, "192.0.2.10"),
+            ("192.0.2.10", 2222, "192.0.2.10:2222"),
+            ("Edge.example.test", 2222, "edge.example.test:2222"),
+            ("2001:db8::1", 22, "2001:db8::1"),
+            ("2001:db8::1", 2222, "[2001:db8::1]:2222"),
+        ] {
+            assert_eq!(login_memory_place(address, port), kept);
+            assert_eq!(
+                read_memory_place(kept),
+                (address.to_ascii_lowercase(), port),
+                "{kept}"
+            );
+        }
+        assert_eq!(login_memory_place(" ", 2222), "");
+    }
+
     /// A host's login is found by the address it is reached on, then by the
     /// name a neighbour gives it, whatever the case; what a host accepts or
     /// refuses is heard with its address and its name and nothing else.
     #[test]
     fn a_hosts_login_is_remembered_by_address_then_by_name() {
-        use super::{Credentials, RememberedLogins, Secret};
+        use super::{login_memory_places, Credentials, RememberedLogins, Secret};
         let login = |user: &str| Credentials {
             username: user.into(),
             password: Secret::new("not-a-real-password"),
@@ -3377,10 +4202,11 @@ mod tests {
         };
         let (memory, mut heard) = RememberedLogins::new([
             ("192.0.2.10".to_string(), login("by-address")),
+            ("192.0.2.10:2222".to_string(), login("other-box")),
             ("Edge-FW-01".to_string(), login("by-name")),
         ]);
         let user = |address: &str, name: Option<&str>| {
-            memory.of(address, name).map(|c| c.username.clone())
+            memory.of(address, &[22], name).map(|c| c.username.clone())
         };
         assert_eq!(user("192.0.2.10", None).as_deref(), Some("by-address"));
         assert_eq!(
@@ -3393,19 +4219,42 @@ mod tests {
             Some("by-name"),
             "the same device on another of its addresses"
         );
+        // The box behind another port of the address is another device.
+        let on = |port: u16| {
+            memory
+                .of("192.0.2.10", &[port], None)
+                .map(|c| &c.username[..])
+        };
+        assert_eq!(on(2222), Some("other-box"));
+        assert_eq!(on(2223), None);
+        assert_eq!(on(23), Some("by-address"), "kept before ports were");
+        // SSH, then telnet: each port the job tries, in that order.
+        assert_eq!(
+            login_memory_places("192.0.2.10", &[2222, 23], Some("Edge-FW-01")),
+            [
+                "192.0.2.10:2222",
+                "192.0.2.10:23",
+                "192.0.2.10",
+                "edge-fw-01"
+            ]
+        );
+        assert_eq!(
+            login_memory_places("192.0.2.10", &[22, 23], None),
+            ["192.0.2.10", "192.0.2.10:23"]
+        );
         assert_eq!(user("192.0.2.77", Some("")), None);
         assert_eq!(user("192.0.2.77", None), None);
 
         let (spare, named) = (login("spare"), login("by-name"));
         let mut order = vec![&spare, &named];
-        let offer = memory.offer("192.0.2.77", Some("edge-fw-01"), &mut order, 0);
+        let offer = memory.offer(("192.0.2.77", &[22]), Some("edge-fw-01"), &mut order, 0);
         assert!(offer.remembered_first());
         assert_eq!(order[0].username, "by-name");
         // It took the remembered one; then, another time, the other.
-        offer.accepted("EDGE-FW-01", &named);
-        offer.accepted("EDGE-FW-01", &spare);
+        offer.accepted("EDGE-FW-01", 22, &named);
+        offer.accepted("EDGE-FW-01", 22, &spare);
         let mut order = vec![&spare];
-        let unknown = memory.offer("192.0.2.10", None, &mut order, 0);
+        let unknown = memory.offer(("192.0.2.10", &[22]), None, &mut order, 0);
         assert!(
             !unknown.remembered_first(),
             "a login this run does not offer is not offered for having been accepted"
@@ -3631,8 +4480,8 @@ mod tests {
     /// An old switch answered `theirs: ["diffie-hellman-group1-sha1"]`
     /// and nothing else. russh implements it; it has to be offered — last,
     /// because it is a 1024-bit group, so anything better still wins. The
-    /// same generation sometimes wants `3des-cbc` next; that one is behind
-    /// russh's optional `des` feature and is added when a device asks for it.
+    /// same generation sometimes wants `3des-cbc` next, which is offered
+    /// last among the ciphers.
     #[test]
     fn a_switch_that_only_speaks_group1_finds_a_match_and_nothing_better_moves() {
         let p = network_device_algorithms();
@@ -3718,6 +4567,521 @@ mod tests {
         assert!(curve < nist && nist < sha1, "order wrong: {kex:?}");
     }
 
+    /// A device with no curve25519 that offers a group exchange beside
+    /// NIST ECDH or a fixed group it computes quickly uses one of those:
+    /// the group exchange, and the largest fixed groups, come after them.
+    /// Nothing russh's own list holds is dropped, its markers included,
+    /// and no name is offered twice.
+    #[test]
+    fn a_group_exchange_comes_after_ecdh_and_the_quick_fixed_groups() {
+        let p = modern_device_algorithms();
+        let kex: Vec<&str> = p.kex.iter().map(|k| k.as_ref()).collect();
+        let at = |name: &str| {
+            kex.iter()
+                .position(|k| *k == name)
+                .unwrap_or_else(|| panic!("no {name}: {kex:?}"))
+        };
+        let group_exchange = at("diffie-hellman-group-exchange-sha256");
+        for sooner in [
+            "mlkem768x25519-sha256",
+            "curve25519-sha256",
+            "curve25519-sha256@libssh.org",
+            "ecdh-sha2-nistp256",
+            "ecdh-sha2-nistp384",
+            "ecdh-sha2-nistp521",
+            "diffie-hellman-group16-sha512",
+            "diffie-hellman-group14-sha256",
+        ] {
+            assert!(
+                at(sooner) < group_exchange,
+                "{sooner} is after the group exchange: {kex:?}"
+            );
+        }
+        for later in [
+            "diffie-hellman-group15-sha512",
+            "diffie-hellman-group17-sha512",
+            "diffie-hellman-group18-sha512",
+        ] {
+            assert!(
+                group_exchange < at(later),
+                "{later} is before the group exchange: {kex:?}"
+            );
+        }
+        for name in Preferred::DEFAULT.kex.iter() {
+            assert!(p.kex.contains(name), "{} was dropped", name.as_ref());
+        }
+        for marker in ["ext-info-c", "kex-strict-c-v00@openssh.com"] {
+            assert!(kex.contains(&marker), "no {marker}: {kex:?}");
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(kex.iter().all(|k| seen.insert(*k)), "a name twice: {kex:?}");
+
+        // The older algorithms follow all of it, in the order they had.
+        let older = network_device_algorithms();
+        assert_eq!(older.kex[..p.kex.len()], p.kex[..]);
+    }
+
+    /// A group exchange asks for a group of 2048 to 8192 bits and prefers
+    /// 4096, on every connection this module makes: russh's own 3072 to
+    /// 8192, preferring 8192, refused a device whose largest group is 2048
+    /// bits.
+    #[test]
+    fn a_group_exchange_asks_for_2048_to_8192_bits_and_prefers_4096() {
+        assert_eq!(GROUP_EXCHANGE_BITS, (2048, 4096, 8192));
+        let sizes = group_exchange_sizes();
+        assert_eq!(
+            (
+                sizes.min_group_size(),
+                sizes.preferred_group_size(),
+                sizes.max_group_size()
+            ),
+            GROUP_EXCHANGE_BITS
+        );
+        for config in [
+            session_config(modern_device_algorithms(), None, None),
+            session_config(
+                network_device_algorithms(),
+                Some(Duration::from_secs(300)),
+                Some(Keepalive::ENGINE),
+            ),
+        ] {
+            assert_eq!(
+                (
+                    config.gex.min_group_size(),
+                    config.gex.preferred_group_size(),
+                    config.gex.max_group_size()
+                ),
+                GROUP_EXCHANGE_BITS
+            );
+        }
+    }
+
+    /// The one connection made again after a key exchange that did not
+    /// complete offers no group exchange, and everything else exactly as
+    /// before, in the same order.
+    #[test]
+    fn the_connection_made_again_offers_no_group_exchange_and_all_the_rest() {
+        let all = network_device_algorithms();
+        let again = without_group_exchange(all.clone());
+        let names: Vec<&str> = again.kex.iter().map(|k| k.as_ref()).collect();
+        assert!(
+            !names.iter().any(|k| k.contains("group-exchange")),
+            "{names:?}"
+        );
+        let expected: Vec<&str> = all
+            .kex
+            .iter()
+            .map(|k| k.as_ref())
+            .filter(|k| !k.contains("group-exchange"))
+            .collect();
+        assert_eq!(names, expected);
+        assert_eq!(names.len() + 2, all.kex.len());
+        for fixed in ["diffie-hellman-group14-sha1", "diffie-hellman-group1-sha1"] {
+            assert!(names.contains(&fixed), "no {fixed}: {names:?}");
+        }
+        assert_eq!(again.key, all.key);
+        assert_eq!(again.cipher, all.cipher);
+        assert_eq!(again.mac, all.mac);
+    }
+
+    /// A key exchange that started and did not complete is said as that,
+    /// with the sizes a group may have, and is not taken for a device that
+    /// offers no algorithm in common.
+    #[test]
+    fn a_key_exchange_that_did_not_complete_is_said_as_that() {
+        let once = SshError::KeyExchange {
+            host: "192.0.2.7".into(),
+            again: false,
+        };
+        assert!(once.key_exchange_refused());
+        assert!(!once.no_common_algorithm());
+        assert_eq!(once.device_offers(), None);
+        let said = once.to_string();
+        assert!(said.starts_with("192.0.2.7 answered SSH"), "{said}");
+        assert!(said.contains("key exchange did not complete"), "{said}");
+        assert!(said.contains("between 2048 and 8192 bits"), "{said}");
+        assert!(!said.contains("once more"), "{said}");
+
+        let twice = SshError::KeyExchange {
+            host: "192.0.2.7".into(),
+            again: true,
+        };
+        assert!(twice.key_exchange_refused());
+        let said = twice.to_string();
+        assert!(
+            said.ends_with(
+                "connecting once more without group exchange did not open a session either"
+            ),
+            "{said}"
+        );
+
+        let other = SshError::Protocol {
+            host: "192.0.2.7".into(),
+            source: russh::Error::KexInit,
+        };
+        assert!(!other.key_exchange_refused());
+    }
+
+    /// A DSA host key and `3des-cbc` are offered where the older
+    /// algorithms are, each the last of its kind, and to no other session.
+    #[test]
+    fn a_dsa_host_key_and_3des_are_offered_last_and_only_as_older_algorithms() {
+        let older = network_device_algorithms();
+        let keys: Vec<String> = older.key.iter().map(|k| k.to_string()).collect();
+        assert_eq!(keys.last().map(String::as_str), Some("ssh-dss"), "{keys:?}");
+        assert_eq!(
+            older.key[..older.key.len() - 1],
+            Preferred::DEFAULT.key[..],
+            "the host keys before it are russh's, in its order"
+        );
+        let ciphers: Vec<&str> = older.cipher.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(ciphers.last(), Some(&"3des-cbc"), "{ciphers:?}");
+        assert!(
+            ciphers.iter().position(|c| *c == "aes128-cbc").unwrap() < ciphers.len() - 1,
+            "AES in CBC mode is chosen before it: {ciphers:?}"
+        );
+
+        let modern = modern_device_algorithms();
+        assert_eq!(modern.key, Preferred::DEFAULT.key);
+        assert!(!modern.key.contains(&russh::keys::Algorithm::Dsa));
+        assert!(!modern.cipher.iter().any(|c| c.as_ref() == "3des-cbc"));
+    }
+
+    /// A session on a DSA host key or on `3des-cbc` is on older
+    /// algorithms, as one on a SHA-1 key exchange or MAC is; one on the
+    /// newer names throughout is not.
+    #[test]
+    fn a_session_on_a_dsa_host_key_or_3des_is_on_older_algorithms() {
+        use russh::keys::Algorithm;
+        let newer_macs = [mac::HMAC_SHA256, mac::HMAC_SHA256];
+        assert!(!offered_only_as_older(
+            &kex::CURVE25519,
+            &Algorithm::Ed25519,
+            &cipher::AES_256_CTR,
+            &newer_macs,
+        ));
+        assert!(!offered_only_as_older(
+            &kex::ECDH_SHA2_NISTP384,
+            &Algorithm::Rsa {
+                hash: Some(HashAlg::Sha256)
+            },
+            &cipher::AES_256_GCM,
+            &[mac::NONE, mac::NONE],
+        ));
+        assert!(offered_only_as_older(
+            &kex::CURVE25519,
+            &Algorithm::Dsa,
+            &cipher::AES_256_CTR,
+            &newer_macs,
+        ));
+        assert!(offered_only_as_older(
+            &kex::CURVE25519,
+            &Algorithm::Ed25519,
+            &cipher::TRIPLE_DES_CBC,
+            &newer_macs,
+        ));
+        assert!(offered_only_as_older(
+            &kex::DH_G14_SHA1,
+            &Algorithm::Ed25519,
+            &cipher::AES_256_CTR,
+            &newer_macs,
+        ));
+        assert!(offered_only_as_older(
+            &kex::CURVE25519,
+            &Algorithm::Ed25519,
+            &cipher::AES_256_CTR,
+            &[mac::HMAC_SHA256, mac::HMAC_SHA1],
+        ));
+    }
+
+    /// Asks that go unanswered do not end an engine's session during a
+    /// command that prints nothing for two minutes, the longest any
+    /// command is allowed, nor before the connection's own limit on
+    /// silence: a device that answers no keepalive kept its session only
+    /// for a minute.
+    #[test]
+    fn unanswered_keepalives_outlast_a_long_silent_command() {
+        let engine = Keepalive::ENGINE;
+        assert!(
+            engine.silence_allowed() >= Duration::from_secs(120) * 2,
+            "{:?}",
+            engine.silence_allowed()
+        );
+        assert!(
+            engine.silence_allowed() >= ENGINE_QUIET_LIMIT,
+            "unanswered asks end the session after {:?}, before the {:?} of silence the connection allows",
+            engine.silence_allowed(),
+            ENGINE_QUIET_LIMIT
+        );
+        // A firewall between still sees traffic well inside a minute.
+        assert!(engine.interval <= Duration::from_secs(30));
+        // The count is what the connection is given, and an interval
+        // alone changes nothing else.
+        let config = session_config(
+            modern_device_algorithms(),
+            Some(ENGINE_QUIET_LIMIT),
+            Some(engine),
+        );
+        assert_eq!(config.keepalive_interval, Some(engine.interval));
+        assert_eq!(config.keepalive_max, engine.max_unanswered);
+        assert_eq!(config.inactivity_timeout, Some(ENGINE_QUIET_LIMIT));
+        let quick = Keepalive {
+            interval: Duration::from_millis(250),
+            ..engine
+        };
+        assert_eq!(quick.silence_allowed(), Duration::from_millis(250) * 11);
+        // A session with no keepalive asks nothing and is never ended
+        // for an ask.
+        let none = session_config(modern_device_algorithms(), None, None);
+        assert_eq!(none.keepalive_interval, None);
+        assert_eq!(none.keepalive_max, 0);
+        assert_eq!(none.inactivity_timeout, None);
+    }
+
+    fn asked(prompt: &str, echo: bool) -> client::Prompt {
+        client::Prompt {
+            prompt: prompt.to_string(),
+            echo,
+        }
+    }
+
+    /// A server that takes only keyboard-interactive and asks for the
+    /// password in other words is given it: one prompt, hidden, in the
+    /// first round, naming no second factor.
+    #[test]
+    fn one_hidden_prompt_in_the_first_round_is_given_the_password() {
+        for prompt in [
+            "Response: ",
+            "Mot de passe : ",
+            "Kennwort:",
+            "login secret>",
+            "",
+        ] {
+            assert_eq!(
+                answers_to("", "", &[asked(prompt, false)], true, &[]),
+                vec![Answer::Password],
+                "{prompt:?}"
+            );
+        }
+        // Worded as a password, it is given whatever the round.
+        assert_eq!(
+            answers_to("", "", &[asked("Password: ", false)], false, &[]),
+            vec![Answer::Password]
+        );
+        // The method's own name, given as the round's, names no key.
+        assert_eq!(
+            answers_to(
+                "Keyboard-interactive authentication",
+                "",
+                &[asked("Response: ", false)],
+                true,
+                &[]
+            ),
+            vec![Answer::Password]
+        );
+    }
+
+    /// The password is not guessed at in a later round, nor once it has
+    /// been sent, nor to a prompt that shows what is typed, nor to one of
+    /// several, nor to anything that names a second factor or asks for a
+    /// yes or a no.
+    #[test]
+    fn the_password_is_not_given_to_a_prompt_that_may_not_be_asking_for_it() {
+        let nothing = vec![Answer::Nothing];
+        // A later round, or the password already sent by the password
+        // method: `unworded` is false.
+        assert_eq!(
+            answers_to("", "", &[asked("Response: ", false)], false, &[]),
+            nothing
+        );
+        // What is typed is shown: not a secret.
+        assert_eq!(
+            answers_to("", "", &[asked("Response: ", true)], true, &[]),
+            nothing
+        );
+        // Two fields.
+        assert_eq!(
+            answers_to(
+                "",
+                "",
+                &[asked("Response: ", false), asked("Again: ", false)],
+                true,
+                &[]
+            ),
+            vec![Answer::Nothing, Answer::Nothing]
+        );
+        // No prompt at all: the server talking.
+        assert_eq!(answers_to("", "", &[], true, &[]), Vec::<Answer>::new());
+        // A second factor, named in the prompt, the round's name or its
+        // instructions.
+        for prompt in [
+            "Passcode or option (1-1): ",
+            "Enter your token: ",
+            "OTP: ",
+            "Verification code: ",
+            "Duo: ",
+            "Enter PIN: ",
+            "One-time secret: ",
+            "Approve the push, then press Enter: ",
+            // Named only by the product that gives it, or by a word a
+            // product's name holds.
+            "YubiKey for `netops': ",
+            "FortiToken: ",
+            "Enter passphrase: ",
+            "Security key: ",
+            "TAN: ",
+            "Authy: ",
+            "VIP Access: ",
+            "RSA tokencode: ",
+            "TOTP: ",
+        ] {
+            assert_eq!(
+                answers_to("", "", &[asked(prompt, false)], true, &[]),
+                nothing,
+                "{prompt:?}"
+            );
+        }
+        assert_eq!(
+            answers_to("Duo", "", &[asked("Response: ", false)], true, &[]),
+            nothing
+        );
+        assert_eq!(
+            answers_to(
+                "",
+                "Duo two-factor login for admin",
+                &[asked("Response: ", false)],
+                true,
+                &[]
+            ),
+            nothing
+        );
+        // A notice to accept, with no answer known for it.
+        for prompt in [
+            "Do you accept? ",
+            "Accept the terms (yes/no): ",
+            "Press Enter to continue",
+        ] {
+            assert_eq!(
+                answers_to("", "", &[asked(prompt, false)], true, &[]),
+                nothing,
+                "{prompt:?}"
+            );
+        }
+    }
+
+    /// A notice put as a question at the login is answered with what the
+    /// handshake carries for it and never with the password; with nothing
+    /// carried it is answered with nothing, as before.
+    #[test]
+    fn a_notice_at_the_login_gets_its_own_answer_and_never_the_password() {
+        let banner = BannerAnswer {
+            prompt: "Do you accept".into(),
+            answer: "yes".into(),
+        };
+        let carried = std::slice::from_ref(&banner);
+        let question = "Do you accept and acknowledge the statement above ? (yes/no) : ";
+        assert_eq!(
+            answers_to("", "", &[asked(question, true)], true, carried),
+            vec![Answer::Banner]
+        );
+        // Hidden, alone and first: still its own answer.
+        assert_eq!(
+            answers_to("", "", &[asked(question, false)], true, carried),
+            vec![Answer::Banner]
+        );
+        // Whatever the case of its letters, and beside the password.
+        assert_eq!(
+            answers_to(
+                "",
+                "",
+                &[asked("Password: ", false), asked("DO YOU ACCEPT? ", true)],
+                false,
+                carried
+            ),
+            vec![Answer::Password, Answer::Banner]
+        );
+        // A notice that mentions passwords is the notice.
+        assert_eq!(
+            answers_to(
+                "",
+                "",
+                &[asked("Passwords are recorded. Do you accept? ", false)],
+                true,
+                carried
+            ),
+            vec![Answer::Banner]
+        );
+        // Another question is not the notice.
+        assert_eq!(
+            answers_to("", "", &[asked("Password: ", false)], true, carried),
+            vec![Answer::Password]
+        );
+        // Nothing carried: nothing answered, and no password.
+        assert_eq!(
+            answers_to("", "", &[asked(question, true)], true, &[]),
+            vec![Answer::Nothing]
+        );
+        assert_eq!(
+            answers_to("", "", &[asked(question, false)], true, &[]),
+            vec![Answer::Nothing]
+        );
+        // An empty text matches no prompt.
+        let empty = [BannerAnswer {
+            prompt: "  ".into(),
+            answer: "yes".into(),
+        }];
+        assert_eq!(
+            answers_to("", "", &[asked("Token: ", true)], true, &empty),
+            vec![Answer::Nothing]
+        );
+    }
+
+    /// A session that does not yet know what the device is carries the
+    /// notice of every kind of device that has one: a question is the
+    /// notice whose text it holds and is given that one's answer, and a
+    /// question that holds none of them is as it was with none carried.
+    #[test]
+    fn a_notice_among_several_carried_gets_the_answer_of_the_one_it_holds() {
+        let known = [
+            BannerAnswer {
+                prompt: "(Press 'a' to accept):".into(),
+                answer: "a".into(),
+            },
+            BannerAnswer {
+                prompt: "Do you accept".into(),
+                answer: "yes".into(),
+            },
+        ];
+        let question = "Do you accept and acknowledge the statement above ? (yes/no) : ";
+        assert_eq!(
+            answers_to("", "", &[asked(question, true)], true, &known),
+            vec![Answer::Banner]
+        );
+        let answer = |prompt: &str| notice_held(prompt, &known).map(|b| b.answer.as_str());
+        assert_eq!(answer(question), Some("yes"));
+        assert_eq!(
+            answer("Use of this system is recorded. (PRESS 'A' TO ACCEPT): "),
+            Some("a")
+        );
+        assert_eq!(answer("Password: "), None);
+        assert_eq!(answer("Accept the terms (yes/no): "), None);
+        assert_eq!(
+            answers_to("", "", &[asked("Password: ", false)], true, &known),
+            vec![Answer::Password]
+        );
+        assert_eq!(
+            answers_to(
+                "",
+                "",
+                &[asked("Accept the terms (yes/no): ", false)],
+                true,
+                &known
+            ),
+            vec![Answer::Nothing]
+        );
+        assert_eq!(notice_held(question, &[]), None);
+    }
+
     #[test]
     fn a_password_never_appears_in_debug_output() {
         // Credentials end up in an error message or a log line eventually, and
@@ -3767,6 +5131,43 @@ mod tests {
         assert!(keyboard_interactive_follows(&keyboard, false));
         assert!(!keyboard_interactive_follows(&password, false));
         assert!(!keyboard_interactive_follows(&password, true));
+    }
+
+    /// A name that cannot be found is told apart from a device that does
+    /// not answer, on Windows by the resolver's error number and elsewhere
+    /// by the standard library's message.
+    #[test]
+    fn a_name_with_no_address_is_told_apart_on_every_system() {
+        use std::io::Error;
+        let unix = Error::other("failed to lookup address information: Name or service not known");
+        assert!(super::lookup_failed(&unix, false) && super::lookup_failed(&unix, true));
+        for code in [11001, 11002, 11003, 11004] {
+            let windows = Error::from_raw_os_error(code);
+            assert!(super::lookup_failed(&windows, true), "{code}");
+            // The same number means something else where it is not Winsock's.
+            assert!(!super::lookup_failed(&windows, false), "{code}");
+        }
+        let refused = Error::from(std::io::ErrorKind::ConnectionRefused);
+        assert!(!super::lookup_failed(&refused, true) && !super::lookup_failed(&refused, false));
+
+        let through_ssh = SshError::Protocol {
+            host: "nowhere.example".into(),
+            source: russh::Error::IO(Error::other(
+                "failed to lookup address information: Name or service not known",
+            )),
+        };
+        assert!(through_ssh.name_not_found());
+        let through_telnet = SshError::Connect {
+            host: "nowhere.example".into(),
+            port: 23,
+            source: Error::other("failed to lookup address information: Name or service not known"),
+        };
+        assert!(through_telnet.name_not_found());
+        let reset = SshError::Protocol {
+            host: "192.0.2.7".into(),
+            source: russh::Error::IO(Error::from(std::io::ErrorKind::ConnectionReset)),
+        };
+        assert!(!reset.name_not_found());
     }
 
     /// What a device offers where nothing was agreed is named from the

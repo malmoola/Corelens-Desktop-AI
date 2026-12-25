@@ -54,6 +54,7 @@ const ALLOWED_HOSTS = [
   /^(?:id|apix)\.cisco\.com$/,
   /^services\.nvd\.nist\.gov$/,
   /^www\.cisa\.gov$/,
+  /^security\.paloaltonetworks\.com$/,
   // Application identifiers and extended-attribute names, not hosts.
   /^com\.(?:ritajit|apple)(?:\.[a-z0-9.-]+)?$/,
 ];

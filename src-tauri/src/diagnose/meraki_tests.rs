@@ -370,7 +370,9 @@ async fn once_allowed_a_meraki_access_point_is_diagnosed_through_the_api_and_nev
         "no SSH to a Meraki device"
     );
     assert!(
-        r.summary.iter().any(|s| s.contains("1 of 1")),
+        r.summary
+            .iter()
+            .any(|s| s.starts_with("Lobby AP checked (")),
         "{:?}",
         r.summary
     );
@@ -433,7 +435,7 @@ async fn the_assistant_reads_a_meraki_device_by_its_name_once_its_organisation_i
         .await
         .unwrap();
     assert!(out.contains("Branch One"), "{out}");
-    assert!(out.contains("12 failed connection(s)"), "{out}");
+    assert!(out.contains("12 failed connections"), "{out}");
     assert!(
         lab.sent()
             .contains(&"GET /networks/L_100/wireless/failedConnections".to_string()),

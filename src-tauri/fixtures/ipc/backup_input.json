@@ -7,7 +7,9 @@
       "commands": [
         "show version"
       ],
-      "site": "HQ"
+      "site": "HQ",
+      "sshPort": 2222,
+      "telnetPort": 2323
     }
   ],
   "kinds": [

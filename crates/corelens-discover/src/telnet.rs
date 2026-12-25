@@ -16,7 +16,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::cli::{extract_output, find_prompt, is_paging, Prompt};
-use crate::ssh::{Credentials, Secret, SshError};
+use crate::outbox::Outbox;
+use crate::ssh::{Credentials, Escalated, Secret, SshError};
 
 const IAC: u8 = 255;
 const DONT: u8 = 254;
@@ -168,6 +169,97 @@ pub enum LoginPrompt {
     Password,
 }
 
+/// How long a login hears nothing before it types a bare line end at a
+/// device that may be waiting for a key.
+pub const LOGIN_QUIET: Duration = Duration::from_secs(3);
+
+/// The most bare line ends one login types.
+pub const LOGIN_LINE_ENDS: usize = 3;
+
+/// Once a line end has been typed, how long the device must have said
+/// nothing before what it said is judged. A device that was only slow may
+/// take the line end for an empty answer and ask again; answered at the
+/// first asking, the second was read as the login refused. Where the line
+/// end was typed at a device that had drawn nothing, the wait is
+/// [`LOGIN_QUIET`] until the password has gone: such a line end may still
+/// be on its way to a question the device has not drawn yet.
+const LOGIN_SETTLE: Duration = Duration::from_secs(1);
+
+/// Whether a login that has heard nothing for [`LOGIN_QUIET`] types a bare
+/// line end, given what the device said since the last thing typed and
+/// whether anything has been answered yet: a user name, a password, a
+/// question answered with nothing, or a notice given its key.
+///
+/// Where the last line asks for a key, it does. Otherwise only before
+/// anything was answered, and only at a device with no line open: a console
+/// that draws nothing until a key is pressed. A line still being written is
+/// a question of some kind, a user name or a password among them, and a
+/// line end there is an empty answer to it. And once anything has been
+/// answered, silence is the device at work: a line end typed then would be
+/// taken for the next answer, or leave a second prompt behind.
+///
+/// This is what the device's words allow. Who may type one at a device
+/// that only says nothing is the login's to say: [`TelnetDevice::log_in`].
+pub fn wants_line_end(said: &str, answered: bool) -> bool {
+    if login_prompt(said).is_some() {
+        return false;
+    }
+    if crate::cli::wants_keypress(said) {
+        return true;
+    }
+    let open = said.rsplit('\n').next().unwrap_or("");
+    !answered && crate::cli::visible_text(open).trim().is_empty()
+}
+
+/// Whether a line the device has finished, in what it said since the last
+/// thing typed, asked for a user name. A user-name question the device
+/// went on from has had an answer; where the login gave none, a bare line
+/// end was that answer, and the question after it is asked of nobody.
+pub fn asked_for_a_name(said: &str) -> bool {
+    let Some((finished, _open)) = said.rsplit_once('\n') else {
+        return false;
+    };
+    finished
+        .split('\n')
+        .any(|line| login_prompt(line) == Some(LoginPrompt::Username))
+}
+
+/// Whether the device wrote `name` back on a line it has finished since
+/// the name was typed: what a device that echoes does with a user name it
+/// read at its user-name question, and never with what it read as a
+/// password. The line still open is the next question and is not looked at.
+pub fn echoed_before_the_question(said: &str, name: &str) -> bool {
+    let Some((finished, _open)) = said.rsplit_once('\n') else {
+        return false;
+    };
+    !name.is_empty() && crate::cli::visible_text(finished).contains(name)
+}
+
+/// Writes `bytes` to `to`, giving up after `wait` where the connection
+/// takes nothing: a device that has stopped reading would hold the write
+/// until the operating system gives the connection up.
+async fn write_within<W: tokio::io::AsyncWrite + Unpin>(
+    to: &mut W,
+    bytes: &[u8],
+    wait: Duration,
+    host: &str,
+    port: u16,
+) -> Result<(), SshError> {
+    match tokio::time::timeout(wait, to.write_all(bytes)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(source)) => Err(SshError::Connect {
+            host: host.to_string(),
+            port,
+            source,
+        }),
+        Err(_) => Err(SshError::Unanswered {
+            host: host.to_string(),
+            what: "what was written to it",
+            wait,
+        }),
+    }
+}
+
 /// A telnet command-line session.
 pub struct TelnetDevice {
     host: String,
@@ -189,6 +281,12 @@ pub struct TelnetDevice {
     window: Option<(u16, u16)>,
     /// The device asked to be told the window's size, and was.
     told_size: bool,
+    /// A login here types a bare line end at a device that has drawn
+    /// nothing, as a console line that waits for a key wants: a session
+    /// engine's login, and no other.
+    wakes: bool,
+    /// The device said it echoes what is typed (`WILL ECHO`).
+    echoes: bool,
 }
 
 impl TelnetDevice {
@@ -220,6 +318,11 @@ impl TelnetDevice {
     /// the rest are the caller's, through [`TelnetDevice::send_bytes`] and
     /// [`TelnetDevice::next_bytes`]. In clear text, as telnet is: a caller
     /// opens one only where a person asked for telnet.
+    ///
+    /// The one login that types a bare line end at a device that has drawn
+    /// nothing ([`LOGIN_QUIET`], [`LOGIN_LINE_ENDS`]): a session engine
+    /// reaches console lines that wait for a key. [`TelnetDevice::connect`]
+    /// and a person's session wait for the device to ask, as they did.
     pub async fn connect_bare(
         host: &str,
         port: u16,
@@ -229,12 +332,19 @@ impl TelnetDevice {
     ) -> Result<Self, SshError> {
         let mut device =
             Self::dial(host, port, "a saved login", connect_timeout, login_timeout).await?;
+        device.wakes = true;
         device.log_in(credentials, false).await?;
         Ok(device)
     }
 
     /// Writes `bytes` as they are, a literal 0xFF doubled as the protocol
     /// wants. Nothing is logged: the bytes may be a secret.
+    ///
+    /// The one write here with no limit of its own: the caller that drives
+    /// the conversation gives each write its limit, and says a write the
+    /// connection took nothing of as that. A second limit of the same
+    /// length here would end first as often as not, and say it as a
+    /// connection lost.
     pub async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), SshError> {
         let mut out = Vec::with_capacity(bytes.len());
         for &b in bytes {
@@ -253,12 +363,20 @@ impl TelnetDevice {
             })
     }
 
-    /// The next text the device sends, its negotiation answered and taken
-    /// out, waiting at most `wait`. Nothing is logged.
+    /// The next bytes the device sends, as they came, its negotiation
+    /// answered and taken out, waiting at most `wait`. They are not made
+    /// into text here: a description in Latin-1 or GBK is not UTF-8, and
+    /// read as it lost every such character before the caller, which knows
+    /// what to do with one, saw it. Nothing is logged.
     pub async fn next_bytes(&mut self, wait: Duration) -> crate::ssh::Received {
         use crate::ssh::Received;
-        match self.read_chunk(tokio::time::Instant::now() + wait).await {
-            Ok(text) => Received::Data(text.into_bytes()),
+        // What the login's last read kept back as the start of a character.
+        let held = self.chars.take_held();
+        if !held.is_empty() {
+            return Received::Data(held);
+        }
+        match self.read_bytes(tokio::time::Instant::now() + wait).await {
+            Ok(bytes) => Received::Data(bytes),
             Err(SshError::CommandTimeout { .. }) => Received::Quiet,
             Err(_) => Received::Closed,
         }
@@ -301,10 +419,46 @@ impl TelnetDevice {
             greeting: String::new(),
             window: None,
             told_size: false,
+            wakes: false,
+            echoes: false,
         })
     }
 
     /// Answers the login exchange, then waits for a prompt.
+    ///
+    /// A notice held open until a key is pressed is typed a bare line end
+    /// after [`LOGIN_QUIET`] of silence, once for each notice. A device
+    /// that has drawn nothing is typed one only by a login that wakes a
+    /// silent line ([`TelnetDevice::connect_bare`]), and only before
+    /// anything was answered. [`LOGIN_LINE_ENDS`] of them at most, and only
+    /// where [`wants_line_end`] allows one. The user name and the password
+    /// go only to the questions that ask for them.
+    ///
+    /// A bare line end typed at a device that was only slow to ask is, to
+    /// that device, an empty answer to its first question. So once one has
+    /// been typed:
+    ///
+    /// - A password asked for after a user-name question the login did not
+    ///   answer is asked of nobody: the line end was taken for the name. It
+    ///   is answered with nothing, never with the password, and the login
+    ///   waits for the user-name question to come again. At most as many
+    ///   such answers as line ends were typed; after that the login stops,
+    ///   and not as one the device refused.
+    /// - Where the device had drawn nothing when the line end was typed, a
+    ///   password asked for with no user-name question in sight is answered
+    ///   with nothing the first time as well: a console line may have been
+    ///   waiting at a user-name question drawn before the connection. It
+    ///   cannot be told from a line password until the device asks again;
+    ///   one that then asks for a password with no user name between is
+    ///   asking for a line password, and is given the saved one, as a
+    ///   device that asks for it straight away always was.
+    /// - Until the password has gone, what such a device says is judged
+    ///   only after [`LOGIN_QUIET`] of silence, the line end being perhaps
+    ///   still unread; a device that said it echoes is given the password
+    ///   only where it wrote the user name back before asking for it, since
+    ///   a name it read as the answer to another question is not echoed;
+    ///   and a user-name question asked again before any password went is
+    ///   answered with the name again, not read as a refusal.
     ///
     /// `typed`: the login was typed for this device a moment ago, in a
     /// session a person types into, and may be a password with no user
@@ -316,15 +470,103 @@ impl TelnetDevice {
         let mut buffer = String::new();
         let mut sent_user = false;
         let mut sent_password = false;
+        // Bare line ends typed so far: at a notice that asked for a key,
+        // or at a device that had drawn nothing (`blind`, those alone).
+        let mut line_ends = 0;
+        let mut blind = 0;
+        // A notice was given its key: the device is awake, and silence
+        // after it is no reason for another line end.
+        let mut key_given = false;
+        // Password questions asked of nobody, answered with nothing.
+        let mut empty_answers = 0;
+        // The last thing typed was such an answer, to a password asked for
+        // with no user-name question in sight.
+        let mut bare_empty = false;
+        // How often the user name was typed again.
+        let mut names_again = 0;
+        // When the device was last heard, or a line end last typed.
+        let mut quiet_since = tokio::time::Instant::now();
+        // Why reading stopped while what a line end brought was still being
+        // read: said once what did arrive has been judged.
+        let mut ended: Option<SshError> = None;
 
         loop {
+            if let Some(e) = ended.take() {
+                return Err(e);
+            }
             if tokio::time::Instant::now() >= deadline {
                 return Err(SshError::NoPrompt {
                     host: self.host.clone(),
                 });
             }
-            let chunk = self.read_chunk(deadline).await?;
+            let chunk = match self
+                .read_chunk(deadline.min(quiet_since + LOGIN_QUIET))
+                .await
+            {
+                Ok(chunk) => chunk,
+                // Nothing for a while, with time left. The password and the
+                // user name are never typed here, only a line end, and only
+                // where `wants_line_end` allows one: at a notice that asks
+                // for a key, whoever logs in, or, from a login that wakes a
+                // silent line, at a device that has drawn nothing.
+                Err(SshError::CommandTimeout { .. }) if tokio::time::Instant::now() < deadline => {
+                    let for_a_key = crate::cli::wants_keypress(&buffer);
+                    let answered = sent_user || sent_password || empty_answers > 0 || key_given;
+                    if line_ends < LOGIN_LINE_ENDS
+                        && (for_a_key || self.wakes)
+                        && wants_line_end(&buffer, answered)
+                    {
+                        line_ends += 1;
+                        if for_a_key {
+                            key_given = true;
+                        } else {
+                            blind += 1;
+                        }
+                        crate::say!(
+                            crate::debuglog::Area::Telnet,
+                            "{}: nothing for {}s; a line end typed ({line_ends} of {LOGIN_LINE_ENDS})",
+                            self.host,
+                            LOGIN_QUIET.as_secs(),
+                        );
+                        self.write_line("").await?;
+                        // What was said before it has had its answer: a
+                        // notice is given one key, however long the device
+                        // then takes over what comes next.
+                        buffer.clear();
+                    }
+                    quiet_since = tokio::time::Instant::now();
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             buffer.push_str(&chunk);
+            quiet_since = tokio::time::Instant::now();
+            if line_ends > 0 {
+                // What a line end brought is read to its end before it is
+                // judged: the question open then is the one answered.
+                let settle = if blind > 0 && !sent_password {
+                    LOGIN_QUIET
+                } else {
+                    LOGIN_SETTLE
+                };
+                loop {
+                    let until = deadline.min(tokio::time::Instant::now() + settle);
+                    match self.read_chunk(until).await {
+                        Ok(more) => {
+                            buffer.push_str(&more);
+                            quiet_since = tokio::time::Instant::now();
+                        }
+                        Err(SshError::CommandTimeout { .. }) => break,
+                        Err(e) => {
+                            ended = Some(e);
+                            break;
+                        }
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    continue;
+                }
+            }
 
             // A device that rejects the login says so and asks again; taking
             // the second prompt for the first would sit there retrying.
@@ -340,6 +582,12 @@ impl TelnetDevice {
                 });
             }
 
+            // A bare line end was typed and the saved user name has not
+            // gone: a question the device went on from was answered by the
+            // line end, with nothing.
+            let no_name_given =
+                line_ends > 0 && !sent_user && !line_password && !credentials.username.is_empty();
+            let name_asked = asked_for_a_name(&buffer);
             match login_prompt(&buffer) {
                 // A password asked for with no user name first is a line
                 // password, which is not the saved login's. In a session a
@@ -372,12 +620,78 @@ impl TelnetDevice {
                 Some(LoginPrompt::Username) if !sent_user && !line_password => {
                     self.write_line(&credentials.username).await?;
                     sent_user = true;
+                    bare_empty = false;
                     buffer.clear();
+                }
+                // Asked for the user name again before any password went,
+                // at a device typed a line end while it drew nothing: the
+                // name went to a question that was not the user name's (the
+                // line end had answered that one). It is no secret, and it
+                // is typed again; the device is in step from here.
+                Some(LoginPrompt::Username)
+                    if blind > 0
+                        && sent_user
+                        && !sent_password
+                        && !line_password
+                        && names_again < line_ends =>
+                {
+                    names_again += 1;
+                    crate::say!(
+                        crate::debuglog::Area::Telnet,
+                        "{}: asked for the user name again before any password; typed again",
+                        self.host,
+                    );
+                    self.write_line(&credentials.username).await?;
+                    buffer.clear();
+                }
+                // A password asked of nobody: never the saved password.
+                Some(LoginPrompt::Password)
+                    if no_name_given
+                        && !sent_password
+                        && (name_asked || (blind > 0 && !bare_empty)) =>
+                {
+                    if empty_answers >= line_ends {
+                        crate::say!(
+                            crate::debuglog::Area::Telnet,
+                            "{}: still asked for a password with no user name given; the login stops",
+                            self.host,
+                        );
+                        return Err(SshError::NoPrompt {
+                            host: self.host.clone(),
+                        });
+                    }
+                    empty_answers += 1;
+                    bare_empty = !name_asked;
+                    crate::say!(
+                        crate::debuglog::Area::Telnet,
+                        "{}: asked for a password with no user name given; answered with nothing",
+                        self.host,
+                    );
+                    self.write_line("").await?;
+                    buffer.clear();
+                }
+                // The user name was not written back by a device that
+                // echoes: it was read as the answer to another question,
+                // and this one is not the password's for that name. Nothing
+                // is typed; the device says what it made of it.
+                Some(LoginPrompt::Password)
+                    if blind > 0
+                        && sent_user
+                        && !sent_password
+                        && self.echoes
+                        && !echoed_before_the_question(&buffer, &credentials.username) =>
+                {
+                    crate::say!(
+                        crate::debuglog::Area::Telnet,
+                        "{}: asked for a password without the user name written back; the password is held",
+                        self.host,
+                    );
                 }
                 Some(LoginPrompt::Password) if !sent_password => {
                     self.write_secret_line(credentials.password.expose())
                         .await?;
                     sent_password = true;
+                    bare_empty = false;
                     buffer.clear();
                 }
                 Some(LoginPrompt::Username) | Some(LoginPrompt::Password) => {
@@ -445,8 +759,13 @@ impl TelnetDevice {
 
     /// Escalates to privileged mode.
     pub async fn enable(&mut self, password: Option<&Secret>) -> Result<bool, SshError> {
+        Ok(self.escalate(password).await? == Escalated::Privileged)
+    }
+
+    /// See [`crate::ssh::Device::escalate`].
+    pub async fn escalate(&mut self, password: Option<&Secret>) -> Result<Escalated, SshError> {
         if self.prompt.enabled {
-            return Ok(true);
+            return Ok(Escalated::Privileged);
         }
         self.write_line("enable").await?;
         // The device answers with a password prompt, which is not a command
@@ -461,12 +780,12 @@ impl TelnetDevice {
         loop {
             match self.read_chunk(deadline).await {
                 Ok(chunk) => buffer.push_str(&chunk),
-                Err(SshError::CommandTimeout { .. }) => return Ok(false),
+                Err(SshError::CommandTimeout { .. }) => return Ok(Escalated::UserMode),
                 Err(e) => return Err(e),
             }
             if let Some(p) = find_prompt(&buffer) {
                 self.prompt = p;
-                return Ok(self.prompt.enabled);
+                return Ok(Escalated::at(self.prompt.enabled, given, password));
             }
             if crate::ssh::waits_for_password(&buffer) {
                 // Asked again, the secret was refused; with none to give,
@@ -491,15 +810,22 @@ impl TelnetDevice {
         let _ = tokio::time::timeout(crate::ssh::CLOSE_WAIT, self.stream.shutdown()).await;
     }
 
+    /// Writes `bytes`, giving up after [`crate::ssh::WRITE_WAIT`] where the
+    /// connection takes nothing: every write of a login, of a command a
+    /// crawl runs, and of an answer to the protocol goes through here.
+    async fn put(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        write_within(
+            &mut self.stream,
+            bytes,
+            crate::ssh::WRITE_WAIT,
+            &self.host,
+            self.port,
+        )
+        .await
+    }
+
     async fn write_line(&mut self, text: &str) -> Result<(), SshError> {
-        self.stream
-            .write_all(format!("{text}\r\n").as_bytes())
-            .await
-            .map_err(|source| SshError::Connect {
-                host: self.host.clone(),
-                port: self.port,
-                source,
-            })
+        self.put(format!("{text}\r\n").as_bytes()).await
     }
 
     /// A line that is a password: the copy made to send it with its line
@@ -509,14 +835,7 @@ impl TelnetDevice {
         let mut line = zeroize::Zeroizing::new(Vec::with_capacity(secret.len() + 2));
         line.extend_from_slice(secret.as_bytes());
         line.extend_from_slice(b"\r\n");
-        self.stream
-            .write_all(&line)
-            .await
-            .map_err(|source| SshError::Connect {
-                host: self.host.clone(),
-                port: self.port,
-                source,
-            })
+        self.put(&line).await
     }
 
     /// Reads until the device draws its prompt, answering paging as it goes.
@@ -553,18 +872,22 @@ impl TelnetDevice {
                         lines: extract_output(&buffer, command).lines().count(),
                     });
                 }
+                // Said by what was being read when it went quiet: the
+                // command by its name, or the login.
+                Err(SshError::CommandTimeout {
+                    host, last_seen, ..
+                }) => {
+                    return Err(SshError::CommandTimeout {
+                        host,
+                        command: command.unwrap_or(crate::ssh::LOGIN_READ).to_string(),
+                        last_seen,
+                    })
+                }
                 Err(e) => return Err(e),
             }
             doubted = None;
             if is_paging(&buffer) {
-                self.stream
-                    .write_all(b" ")
-                    .await
-                    .map_err(|source| SshError::Connect {
-                        host: self.host.clone(),
-                        port: self.port,
-                        source,
-                    })?;
+                self.put(b" ").await?;
                 continue;
             }
             if let Some(found) = find_prompt(&buffer) {
@@ -583,8 +906,16 @@ impl TelnetDevice {
         }
     }
 
-    /// One read, with the protocol's commands answered and removed.
+    /// One read as text, with the protocol's commands answered and removed:
+    /// what the login, a crawl's commands and a person's session read.
     async fn read_chunk(&mut self, deadline: tokio::time::Instant) -> Result<String, SshError> {
+        let bytes = self.read_bytes(deadline).await?;
+        Ok(self.chars.text(&bytes))
+    }
+
+    /// One read as the bytes that came, with the protocol's commands
+    /// answered and removed and nothing else done to them.
+    async fn read_bytes(&mut self, deadline: tokio::time::Instant) -> Result<Vec<u8>, SshError> {
         let mut raw = [0u8; 4096];
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -617,18 +948,15 @@ impl TelnetDevice {
         input.extend_from_slice(&raw[..read]);
         let (text, mut reply, partial) = negotiate_with(&input, self.window.is_some());
         self.pending = partial;
+        // Agreed to only where the device offered it.
+        if reply.chunks(3).any(|c| c == [IAC, DO, OPT_ECHO]) {
+            self.echoes = true;
+        }
         self.size_if_agreed(&mut reply);
         if !reply.is_empty() {
-            self.stream
-                .write_all(&reply)
-                .await
-                .map_err(|source| SshError::Connect {
-                    host: self.host.clone(),
-                    port: self.port,
-                    source,
-                })?;
+            self.put(&reply).await?;
         }
-        Ok(self.chars.text(&text))
+        Ok(text)
     }
 
     /// Where the reply agrees to tell the device the window's size, the
@@ -700,9 +1028,10 @@ pub struct TelnetShell {
     device: TelnetDevice,
     /// What arrived during the login, shown before anything else.
     greeting: Option<Vec<u8>>,
-    /// Answers owed to the device, written without waiting so a read can be
-    /// dropped part-way without losing them.
-    owed: Vec<u8>,
+    /// What is to be written: answers owed to the device, and what was
+    /// typed. Written without waiting, so a read can be dropped part-way
+    /// without losing any and a device that takes nothing is still read.
+    owed: Outbox,
     /// What was typed last ended in a carriage return, already sent with
     /// its line feed: a line feed that starts what comes next is that one.
     after_cr: bool,
@@ -742,7 +1071,7 @@ impl TelnetShell {
         Ok(Self {
             device,
             greeting,
-            owed: Vec::new(),
+            owed: Outbox::default(),
             after_cr: false,
         })
     }
@@ -754,11 +1083,18 @@ impl TelnetShell {
             return Some(greeting);
         }
         loop {
-            if !self.flush() {
-                return None;
+            self.flush().ok()?;
+            let wanted = if self.owed.is_empty() {
+                tokio::io::Interest::READABLE
+            } else {
+                tokio::io::Interest::READABLE | tokio::io::Interest::WRITABLE
+            };
+            if !self.device.stream.ready(wanted).await.ok()?.is_readable() {
+                continue;
             }
             let mut raw = [0u8; 4096];
-            let read = match self.device.stream.read(&mut raw).await {
+            let read = match self.device.stream.try_read(&mut raw) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Ok(0) | Err(_) => return None,
                 Ok(n) => n,
             };
@@ -767,43 +1103,44 @@ impl TelnetShell {
             let (text, mut reply, partial) = negotiate_with(&input, true);
             self.device.pending = partial;
             self.device.size_if_agreed(&mut reply);
-            self.owed.extend_from_slice(&reply);
-            if !self.flush() {
-                return None;
-            }
+            self.owed.push(&reply);
+            self.flush().ok()?;
             if !text.is_empty() {
                 return Some(text);
             }
         }
     }
 
-    /// Writes what is owed as far as the connection takes it now. False
+    /// Writes what is owed as far as the connection takes it now. An error
     /// where the connection has gone.
-    fn flush(&mut self) -> bool {
+    fn flush(&mut self) -> std::io::Result<()> {
         while !self.owed.is_empty() {
-            match self.device.stream.try_write(&self.owed) {
-                Ok(n) => {
-                    self.owed.drain(..n);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
-                Err(_) => return false,
+            match self.device.stream.try_write(self.owed.rest()) {
+                Ok(n) => self.owed.wrote(n),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => return Err(e),
             }
         }
-        true
+        Ok(())
     }
 
+    /// Writes these after what is owed, as far as the device takes them
+    /// now; the rest goes while the session is read.
     async fn write(&mut self, bytes: &[u8]) -> Result<(), SshError> {
-        let mut out = std::mem::take(&mut self.owed);
-        out.extend_from_slice(bytes);
-        self.device
-            .stream
-            .write_all(&out)
-            .await
-            .map_err(|source| SshError::Connect {
-                host: self.device.host.clone(),
-                port: self.device.port,
-                source,
-            })
+        self.owed.push(bytes);
+        // The connection says whether it takes more only once it has been
+        // asked: a socket just opened has not been.
+        let _ = tokio::time::timeout(Duration::ZERO, self.device.stream.writable()).await;
+        self.flush().map_err(|source| SshError::Connect {
+            host: self.device.host.clone(),
+            port: self.device.port,
+            source,
+        })
+    }
+
+    /// How much of what was typed the device has not taken yet.
+    pub fn waiting(&self) -> crate::outbox::Waiting {
+        self.owed.waiting()
     }
 
     /// Keystrokes, as typed.
@@ -1056,6 +1393,137 @@ mod tests {
             login_prompt("User Access Verification\r\n\r\nPassword:"),
             Some(LoginPrompt::Password)
         );
+    }
+
+    /// A bare line end goes to a device that is asking for nothing, or for
+    /// a key: never to a user name or a password question, nor to any other
+    /// line still being written, where it would be an empty answer.
+    #[test]
+    fn a_line_end_is_typed_only_where_nothing_is_being_asked() {
+        // A console that has drawn nothing, or finished lines and no more.
+        assert!(wants_line_end("", false));
+        assert!(wants_line_end("Connected to line 7.\r\n", false));
+        assert!(wants_line_end("\u{1b}[2J\u{1b}[H", false));
+        // A line that asks for a key, before the login and after it.
+        assert!(wants_line_end(
+            "Authorised use only.\r\n\r\nPress any key to continue",
+            false
+        ));
+        assert!(wants_line_end(
+            "Welcome back.\r\nPress any key to continue",
+            true
+        ));
+        // Never while a user name or a password is asked for.
+        for question in [
+            "Username: ",
+            "switch login: ",
+            "Password: ",
+            "\r\nUser Access Verification\r\n\r\nPassword:",
+        ] {
+            assert!(!wants_line_end(question, false), "{question:?}");
+            assert!(!wants_line_end(question, true), "{question:?}");
+        }
+        // Nor at a line still being written that asks in other words, or
+        // is not all there yet.
+        for open in [
+            "User: ",
+            "Do you accept? [yes/no]",
+            "Enter your passcode",
+            "Loading",
+        ] {
+            assert!(!wants_line_end(open, false), "{open:?}");
+        }
+        // Nor at silence once a name or a password was given: the device
+        // is checking it.
+        assert!(!wants_line_end("", true));
+        assert!(!wants_line_end("\r\n", true));
+    }
+
+    /// A user-name question the device went on from was answered by
+    /// something: where the login typed only a bare line end, by that. Only
+    /// a line the device has finished counts, and only one that asked: the
+    /// question still open has no answer yet, and a line that names a user
+    /// is not a question.
+    #[test]
+    fn a_user_name_question_the_device_went_on_from_is_told_from_one_still_open() {
+        for said in [
+            "Username: \r\nPassword: ",
+            "\r\nUser Access Verification\r\n\r\nUsername: \r\nPassword: ",
+            "\r\n% Login invalid\r\n\r\nswitch login: \r\nPassword:",
+            "User Name:\r\n\r\nPassword: ",
+        ] {
+            assert!(asked_for_a_name(said), "{said:?}");
+        }
+        for said in [
+            "",
+            "Username: ",
+            "\r\nPassword: ",
+            "\r\nUser Access Verification\r\n\r\nPassword: ",
+            "This system logs your username.\r\nPassword: ",
+            "Last login: Thu Jan  1 12:00:00 from 192.0.2.9\r\nPassword: ",
+            "Password: \r\nPassword: ",
+        ] {
+            assert!(!asked_for_a_name(said), "{said:?}");
+        }
+    }
+
+    /// A device that echoes writes a user name back when it read it at its
+    /// user-name question, before it asks for the password. The name on
+    /// the line still open, or nowhere, is not that.
+    #[test]
+    fn a_user_name_written_back_is_looked_for_before_the_question() {
+        assert!(echoed_before_the_question("netops\r\nPassword: ", "netops"));
+        assert!(echoed_before_the_question(
+            "\u{1b}[0mnetops\r\n\r\nPassword: ",
+            "netops"
+        ));
+        for said in [
+            "\r\nPassword: ",
+            "Password: ",
+            "",
+            "\r\nPassword for netops: ",
+            "\r\n% Login invalid\r\n\r\nUsername: ",
+        ] {
+            assert!(!echoed_before_the_question(said, "netops"), "{said:?}");
+        }
+        // No name, nothing to look for.
+        assert!(!echoed_before_the_question("\r\nPassword: ", ""));
+    }
+
+    /// A write the connection takes nothing of gives up and says so, where
+    /// it waited for the operating system to give the connection up.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_the_connection_takes_nothing_of_gives_up() {
+        let wait = crate::ssh::WRITE_WAIT;
+        // A pipe that holds eight bytes, and nobody reading its far end.
+        let (mut near, _far) = tokio::io::duplex(8);
+        let started = tokio::time::Instant::now();
+        let err = write_within(&mut near, &[b'x'; 64], wait, "192.0.2.7", 23)
+            .await
+            .expect_err("nothing takes the rest of it");
+        assert!(
+            matches!(&err, SshError::Unanswered { host, wait: waited, .. }
+                if host == "192.0.2.7" && *waited == wait),
+            "{err:?}"
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited >= wait && waited < wait + Duration::from_secs(1),
+            "{waited:?}"
+        );
+
+        // What the connection does take is written, all of it.
+        let (mut near, mut far) = tokio::io::duplex(8);
+        let reader = tokio::spawn(async move {
+            let mut all = Vec::new();
+            far.read_to_end(&mut all).await.unwrap();
+            all
+        });
+        write_within(&mut near, &[b'x'; 64], wait, "192.0.2.7", 23)
+            .await
+            .expect("it is read as it is written");
+        drop(near);
+        assert_eq!(reader.await.unwrap(), vec![b'x'; 64]);
     }
 
     #[test]

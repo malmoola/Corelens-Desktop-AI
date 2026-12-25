@@ -30,7 +30,8 @@ pub fn identity(raw: &str) -> Vec<Value> {
     put(&mut m, "asic", id.asic);
     put(&mut m, "port_layout", id.port_layout);
     put(&mut m, "uptime", id.uptime);
-    put(&mut m, "product", id.product);
+    // `Cumulus Linux`: what runs on it, and no model.
+    put(&mut m, "os_name", id.product);
     if m.is_empty() {
         return Vec::new();
     }

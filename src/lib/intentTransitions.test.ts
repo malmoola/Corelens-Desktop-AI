@@ -13,6 +13,12 @@ describe('which run a row is compared with', () => {
     expect(comparisonFor(runs, 'c3')).toEqual({ state: 'compare', against: 'c2' });
     expect(comparisonFor(runs, 'c2')).toEqual({ state: 'compare', against: 'c1' });
   });
+  it('passes over a run that was stopped: what it had not read is no verdict that changed', () => {
+    const cut = [run('d3', 300), run('d2', 200, { status: 'cancelled' }), run('d1', 100)];
+    expect(comparisonFor(cut, 'd3')).toEqual({ state: 'compare', against: 'd1' });
+    expect(comparisonFor(cut, 'd2')).toEqual({ state: 'compare', against: 'd1' });
+    expect(comparisonFor(cut.slice(0, 2), 'd3')).toEqual({ state: 'noEarlier' });
+  });
   it('is none, with why, for a run that cannot be checked', () => {
     expect(comparisonFor(runs, 'c4')).toEqual({ state: 'notCheckable', why: 'running' });
     expect(comparisonFor(runs, 'p')).toEqual({ state: 'notCheckable', why: 'planOnly' });

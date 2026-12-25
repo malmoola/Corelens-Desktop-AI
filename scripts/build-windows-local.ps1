@@ -10,13 +10,12 @@
 #      the installer, SHA-256, timestamped. The settings go in through an
 #      extra --config file rather than into tauri.conf.json, so the working
 #      tree is left as it was. Without one the installer is unsigned.
-#   3. the collector sidecar: sidecar/build/windows.ps1 with Python 3.12,
-#      then sidecar/build/sign.ps1 (which signs nothing without a certificate);
-#      and libvisio's Visio converter: scripts/windows-libvisio.mjs (pinned,
+#   3. libvisio's Visio converter: scripts/windows-libvisio.mjs (pinned,
 #      checksummed MSYS2 packages into src-tauri\visio), smoke-tested on
-#      a Visio drawing, then signed the same way
-#   4. tauri build --bundles nsis with tauri.sidecar.conf.json and
-#      tauri.visio.conf.json, through
+#      a Visio drawing, then its PEs signed by
+#      scripts/sign-windows-folder.ps1 (which signs nothing without a
+#      certificate)
+#   4. tauri build --bundles nsis with tauri.visio.conf.json, through
 #      cargo-auditable, and tauri.updater.conf.json when the updater key is
 #      there: TAURI_SIGNING_PRIVATE_KEY, or %USERPROFILE%\.tauri\corelens-desktop-ai.key
 #      CARGO_ENCODED_RUSTFLAGS carries --remap-path-prefix for the user profile and the cargo
@@ -26,14 +25,13 @@
 #      are never part of the installer.
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
 #   6. the SBOM and audit of what shipped: cargo audit of the exe (reported,
-#      not failed), cargo cyclonedx, pip-audit of the sidecar (fails on an
-#      advisory not written up in sidecar/pip-audit-ignore.txt), the npm SBOM
+#      not failed), cargo cyclonedx, the npm SBOM
 #   7. the public certificates beside the installer, a VirusTotal scan when
 #      VIRUSTOTAL_API_KEY is set, a Microsoft Defender scan of the installer
 #      when Defender is installed (fails on a threat), and SHA256SUMS.txt
 #
 # -Offline builds the offline installer instead: the same steps, with
-# src-tauri/tauri.offline.conf.json merged after the sidecar config so that
+# src-tauri/tauri.offline.conf.json merged after the Visio config so that
 # Microsoft's WebView2 runtime is inside the installer and setup needs no
 # internet (about 130 MB larger). The file is named *-offline-setup.exe, and
 # it carries no updater signature: copies are updated from the standard
@@ -53,8 +51,9 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..")
 Set-Location $root
 
-# The variables a GitHub Actions runner provides, which the sidecar and
-# signing scripts read. Set here only when unset, so a run inside CI keeps
+# The variables a GitHub Actions runner provides, which the scripts run
+# from here read (scripts/windows-libvisio.mjs keeps its downloads under
+# RUNNER_TEMP). Set here only when unset, so a run inside CI keeps
 # the runner's own; outside it they point at this checkout and a scratch
 # folder under target\.
 $scratchRoot = Join-Path $root "target\build-windows-local"
@@ -88,20 +87,7 @@ $host_ = (& rustc -vV | Select-String "^host:").ToString()
 if ($host_ -notmatch "x86_64-pc-windows-msvc") { Fail "rustc's host is '$host_'; the MSVC toolchain is needed (rustup default stable-x86_64-pc-windows-msvc)" }
 $nodeMajor = [int]((& node --version).TrimStart("v").Split(".")[0])
 if ($nodeMajor -lt 20) { Fail "Node $(& node --version) is too old; 22 is recommended (CI uses 20)" }
-
-# A CPython 3.12 with pip: the py launcher's, or python on PATH.
-$python = $null
-if (Get-Command py -ErrorAction SilentlyContinue) {
-  $python = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null)
-  if ($LASTEXITCODE -ne 0) { $python = $null }
-}
-if (-not $python -and (Get-Command python -ErrorAction SilentlyContinue)) {
-  $v = & python -c "import sys; print('%d.%d' % sys.version_info[:2])"
-  if ($v -eq "3.12") { $python = (& python -c "import sys; print(sys.executable)") }
-}
-if (-not $python) { Fail "Python 3.12 not found (py -3.12, or python 3.12 on PATH); see BUILD_NOTES_WINDOWS.md" }
-$pinned = (Get-Content sidecar/.python-version -Raw).Trim()
-Write-Host "node $(& node --version), $(& cargo --version), Python $(& $python --version) at $python (pinned: $pinned)"
+Write-Host "node $(& node --version), $(& cargo --version)"
 
 if (-not $NoNpmCi) {
   Step "npm ci"
@@ -126,12 +112,6 @@ if ([string]::IsNullOrWhiteSpace($Thumbprint)) {
   $env:CORELENS_SIGN_THUMBPRINT = $Thumbprint
 }
 
-Step "Collector sidecar (Python $pinned)"
-& pwsh -NoProfile -File sidecar/build/windows.ps1 -Pip $python
-Check "sidecar/build/windows.ps1"
-& pwsh -NoProfile -File sidecar/build/sign.ps1
-Check "sidecar/build/sign.ps1"
-
 Step "Visio converter (libvisio)"
 node scripts/windows-libvisio.mjs
 Check "scripts/windows-libvisio.mjs"
@@ -140,8 +120,8 @@ Check "scripts/windows-libvisio.mjs"
 $visioOut = & (Join-Path $root "src-tauri\visio\vsd2xhtml.exe") (Join-Path $root "src-tauri\fixtures\blue-box.vsdx") | Out-String
 Check "vsd2xhtml.exe"
 if ($visioOut -notmatch "<svg:svg") { Fail "the laid vsd2xhtml.exe produced no drawing" }
-& pwsh -NoProfile -File sidecar/build/sign.ps1 -Folder visio
-Check "sidecar/build/sign.ps1 -Folder visio"
+& pwsh -NoProfile -File scripts/sign-windows-folder.ps1 -Folder visio
+Check "scripts/sign-windows-folder.ps1 -Folder visio"
 
 Step "Updater signature"
 $keyFile = Join-Path $env:USERPROFILE ".tauri\corelens-desktop-ai.key"
@@ -187,9 +167,9 @@ if (-not $NoSbom) {
 }
 
 # The Visio converter ships in both installers, standard and offline.
-$configs = @("--config", "src-tauri/tauri.sidecar.conf.json", "--config", "src-tauri/tauri.visio.conf.json")
+$configs = @("--config", "src-tauri/tauri.visio.conf.json")
 if ($Offline) {
-  # Merged after the sidecar config, which it must not replace.
+  # Merged after the Visio config, which it must not replace.
   $configs += @("--config", "src-tauri/tauri.offline.conf.json")
 }
 Step "tauri build --bundles nsis$(if ($Offline) { ' (offline WebView2)' })"
@@ -248,15 +228,6 @@ if (-not $NoSbom) {
   Pop-Location
   if ($code -ne 0) { Fail "cargo cyclonedx failed (exit $code)" }
   Move-Item -Force src-tauri/corelens-rust.cdx.json (Join-Path $out "corelens-rust.cdx.json")
-  # pip-audit in a venv of its own, so nothing is installed into the Python above.
-  $venv = Join-Path $scratch "audit-venv"
-  if (-not (Test-Path (Join-Path $venv "Scripts\python.exe"))) { & $python -m venv $venv; Check "python -m venv" }
-  $vpy = Join-Path $venv "Scripts\python.exe"
-  & $vpy -m pip install --disable-pip-version-check -q pip-audit==2.10.1
-  Check "pip install pip-audit"
-  $ignore = Get-Content sidecar/pip-audit-ignore.txt | Where-Object { $_ -match '^[A-Z]' } | ForEach-Object { "--ignore-vuln"; ($_ -split '\s')[0] }
-  & $vpy -m pip_audit -r sidecar/requirements.txt --require-hashes --disable-pip @ignore --format cyclonedx-json -o (Join-Path $out "sidecar-python.cdx.json")
-  Check "pip-audit (an advisory in the sidecar not written up in sidecar/pip-audit-ignore.txt)"
   npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --omit dev --output-format JSON --output-file (Join-Path $out "page-npm.cdx.json")
   Check "cyclonedx-npm"
 }

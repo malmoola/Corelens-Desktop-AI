@@ -24,4 +24,6 @@ corelens-discover = { path = "../corelens-discover" }
 corelens-probe = { path = "../corelens-probe" }
 corelens-topology = { path = "../corelens-topology" }
 serde_json = "1"
+# Digests of the replies and rows the frozen answers are found and compared by.
+sha2 = "0.10"
 tokio-util = "0.7"

@@ -78,7 +78,6 @@ describe('what Corelens says its own licence is', () => {
       'src/components/TopBar.tsx',
       'src-tauri/tauri.conf.json',
       'package.json',
-      'sidecar/pyproject.toml',
       'src-tauri/Cargo.toml',
       'crates/corelens-catalog/Cargo.toml',
       'crates/corelens-collect/Cargo.toml',
@@ -92,7 +91,6 @@ describe('what Corelens says its own licence is', () => {
       'crates/corelens-mcp/Cargo.toml',
       'crates/corelens-diagnose/Cargo.toml',
       'crates/corelens-endpoints/Cargo.toml',
-      'crates/corelens-macos/Cargo.toml',
       'crates/corelens-impact/Cargo.toml',
       'crates/corelens-query/Cargo.toml',
       'crates/corelens-intent/Cargo.toml',
@@ -117,7 +115,6 @@ describe('what Corelens says its own licence is', () => {
       'LICENSE',
       'package.json',
       'src-tauri/tauri.conf.json',
-      'src-tauri/tauri.store.conf.json',
       'src/components/TopBar.tsx',
       'src/components/EmptyState.tsx',
       'src/components/SettingsView.tsx',
@@ -185,6 +182,57 @@ describe('what Corelens says its own licence is', () => {
     expect(policy).toMatch(/a pass built into the application/);
     expect(read('src/components/TopBar.tsx').replace(/\s+/g, ' ')).not.toMatch(/release on GitHub|never contacts a server of its own/);
     expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
+  });
+
+  // About and the policy name every kind of request the application can
+  // make. The hosts it can contact are listed in resources/hosts.json, so a
+  // host added there has to be said in both, or be one that is no request
+  // of the application's.
+  it('names every kind of request, in About and in the policy', () => {
+    const hosts = JSON.parse(read('resources/hosts.json')) as { fixed: { hosts: string[] }[]; ignore: { hosts: string[] }[] };
+    const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
+    const about = read('src/i18n/en.ts').split('\n').filter((l) => l.includes(`'about.privacy`)).join(' ');
+    const said: Record<string, [RegExp, RegExp] | null> = {
+      'updates.ritajit.com': [/updates\.ritajit\.com.*previous version/, /updates\.ritajit\.com.*Ask for the previous version/],
+      'api.github.com': [/installers on GitHub/, /downloaded from GitHub/],
+      '*.githubusercontent.com': [/installers on GitHub/, /downloaded from GitHub/],
+      'id.cisco.com': [/`id\.cisco\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],
+      'apix.cisco.com': [/`apix\.cisco\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],
+      'services.nvd.nist.gov': [/`services\.nvd\.nist\.gov`/, /Cisco, NIST, CISA and Palo Alto Networks/],
+      'www.cisa.gov': [/`www\.cisa\.gov`/, /Cisco, NIST, CISA and Palo Alto Networks/],
+      'security.paloaltonetworks.com': [/`security\.paloaltonetworks\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],
+      'api.anthropic.com': [/Anthropic/, /The AI provider you chose/],
+      'api.openai.com': [/OpenAI/, /The AI provider you chose/],
+      'api.meraki.com': [/Meraki's Dashboard API/, /Meraki’s Dashboard/],
+      // A link handed to the person's browser, and this computer itself.
+      'reactflow.dev': null,
+      localhost: null,
+      '127.0.0.1': null,
+      '::1': null,
+    };
+    const cloudFmc: [RegExp, RegExp] = [/cloud-delivered FMC/, /cloud-delivered FMC/];
+    for (const host of hosts.fixed.flatMap((h) => h.hosts)) {
+      const rule = /^api\.\w+\.security\.cisco\.com$/.test(host) ? cloudFmc : said[host];
+      expect(rule, `${host} is contacted, and nothing here says how About and the policy name it`).not.toBeUndefined();
+      if (!rule) continue;
+      expect(policy, `the policy, of ${host}`).toMatch(rule[0]);
+      expect(about, `About, of ${host}`).toMatch(rule[1]);
+    }
+    for (const text of [policy, about]) expect(text).toMatch(/syslog server/);
+    expect(about).not.toMatch(/one request it can make/i);
+    // An administrator's policy turns forwarding on without the person.
+    expect(read('docs/ADMIN-POLICY.md')).toMatch(/`auditSyslog`/);
+    expect(policy).toMatch(/administrator manages, a policy can name a syslog server.*every project's ledger.*without your turning anything on/i);
+    expect(about).toMatch(/administrator’s policy on this computer names one: every project’s audit records/);
+    // A host the advisory sources ask is never listed as one nobody asks.
+    for (const f of ['cisco', 'nvd', 'kev', 'paloalto']) {
+      const asked = [...read(`crates/corelens-advisories/src/${f}.rs`).matchAll(/^pub const \w*HOST: &str = "([^"]+)";/gm)].map((m) => m[1]!);
+      expect(asked.length, f).toBeGreaterThan(0);
+      for (const host of asked) {
+        expect(hosts.fixed.some((h) => h.hosts.includes(host)), host).toBe(true);
+        expect(hosts.ignore.some((h) => h.hosts.includes(host)), host).toBe(false);
+      }
+    }
   });
 
   // Read-only is explained in the licence, the README and Settings, and
@@ -263,23 +311,38 @@ describe('what Corelens says its own licence is', () => {
     expect(licence).toContain('Nothing in this agreement limits or alters the rights that a component\'s licence gives you');
     expect(licence).toMatch(/Mozilla Public License 2\.0 to obtain the source code/);
     expect(licence).toContain('the component\'s licence prevails');
-    // paramiko is LGPL: the customer may modify it and reverse engineer to
-    // debug that, overriding the general restriction, on both systems.
+    // GNU libiconv, in the Visio converter the Windows installer carries,
+    // is LGPL: the customer may modify it and reverse engineer to debug
+    // that, overriding the general restriction.
     expect(licence).toMatch(/GNU Lesser General Public License, version 2\.1 or later/);
-    expect(licence).toMatch(/Despite section 5, you may modify paramiko/);
+    expect(licence).toMatch(/Despite section 5, you may modify GNU libiconv, and any other component that THIRD-PARTY-NOTICES\.md lists under that licence/);
+    expect(licence).toMatch(/replace it in your installation with a modified version/);
     expect(licence).toMatch(/reverse engineer Corelens to the extent needed to debug such modifications/);
     // LGPL-2.1 section 6 asks that the work using the library may be
-    // modified for the customer's own use: the collector subclasses and
-    // patches paramiko, so its own files may be changed to work with a
-    // modified paramiko.
-    expect(licence).toMatch(/modify the collector's own files to the extent needed to use it with a modified version of such a component/);
+    // modified for the customer's own use: the converter's programs load
+    // it, so their files may be changed to work with a modified one.
+    expect(licence).toMatch(/modify the Visio converter's own files to the extent needed to use it with a modified version of such a component/);
     expect(licence).not.toMatch(/This permission covers those components and the debugging of your modifications to them only/);
-    expect(licence).toContain('sidecar\\Lib\\site-packages');
-    expect(licence).toContain('Contents/Resources/sidecar/lib/python3.12/site-packages');
+    // Where it is installed, which is where the notices say it is and
+    // where the installer puts it.
+    expect(licence).toContain('the visio folder of the installation directory on Windows');
+    expect(read('THIRD-PARTY-NOTICES.md')).toContain('in the `visio` folder of the installation directory on Windows');
+    expect(JSON.parse(read('src-tauri/tauri.visio.conf.json')).bundle.resources).toEqual({ 'visio/': 'visio/' });
+    // The component the licence names is the one the notices list under
+    // the LGPL alone, and it is one of the converter's files.
+    const lgpl = (JSON.parse(read('scripts/visio/packages.json')) as { packages: { name: string; licence: string }[] }).packages
+      .filter((p) => /\bLGPL/.test(p.licence) && !/ OR /.test(p.licence))
+      .map((p) => p.name);
+    expect(lgpl).toEqual(['GNU libiconv']);
+    const listed = read('THIRD-PARTY-NOTICES.md').split('## LGPL components')[1]?.split('\n## ')[0] ?? '';
+    expect(listed.split('\n').filter((l) => l.startsWith('- **')).map((l) => l.replace(/^- \*\*(.+?) \(.*$/, '$1'))).toEqual(lgpl);
+    // No second program is installed any more: the licence names no
+    // folder of one.
+    expect(licence).not.toMatch(/sidecar|site-packages|paramiko|Python/i);
     expect(licence).toMatch(/It does not cover the Microsoft Distributable Code/);
-    // The Visual C++ runtime: the terms Microsoft requires its distributors
-    // to pass on.
-    expect(licence).toMatch(/Microsoft Distributable Code/);
+    // The Visual C++ runtime, which is in the application itself: the
+    // terms Microsoft requires its distributors to pass on.
+    expect(licence).toMatch(/Microsoft Visual C\+\+ runtime code \("Microsoft Distributable Code"\), in the application\. For that code, you may not:/);
     expect(licence).toMatch(/alter any copyright, trademark or patent notice in it/);
     expect(licence).toMatch(/use Microsoft's trademarks in the name of a program or in a way that suggests a program comes from or is endorsed by Microsoft/);
     expect(licence).toMatch(/run it on a platform other than Microsoft operating systems, run-time technologies or application platforms/);
@@ -305,19 +368,18 @@ describe('what Corelens says its own licence is', () => {
     expect(about).toContain('not affiliated with or endorsed by any of them');
   });
 
-  // The Mac App Store edition is paused: this licence does not offer it,
-  // and About in a copy from the store says Apple licenses it.
-  it('does not offer the Mac App Store edition under this licence', () => {
+  // There is one edition, the publisher's own copy: the licence offers no
+  // Mac App Store edition, and About has no wording for one.
+  it('does not offer a Mac App Store edition under this licence', () => {
     const licence = read('LICENSE').replace(/\s+/g, ' ');
     expect(licence).toContain('A Mac App Store edition of Corelens is not offered under this agreement for now.');
-    expect(read('README.md').replace(/\s+/g, ' ')).toContain('The Mac App Store edition is not offered under this licence for now.');
+    expect(read('README.md').replace(/\s+/g, ' ')).toContain('A Mac App Store edition of Corelens is not offered under this licence for now.');
     const en = read('src/i18n/en.ts');
-    expect(en).toContain(`'about.licence.storeLead': 'This copy came from the Mac App Store.'`);
-    expect(en).toContain(`'about.licence.storeNotPassed': 'It is not to be passed on.'`);
+    expect(en).not.toMatch(/'about\.licence\.store/);
     expect(en).toContain(`'about.licence.lead': 'Corelens Desktop AI is commercial software.'`);
     const about = read('src/components/TopBar.tsx');
     expect(about).toContain(`t('about.licence.lead')`);
-    expect(about).toContain(`t('about.licence.storeLead')`);
+    expect(about).not.toContain('about.licence.store');
     // About says the licence state the application worked out.
     expect(about).toContain('licenceSentence(licence)');
   });
@@ -352,7 +414,6 @@ describe('what Corelens says its own licence is', () => {
   it('says the same thing in every manifest', () => {
     expect(JSON.parse(read('package.json')).license).toBe(LICENCE_ID);
     expect(JSON.parse(read('package-lock.json')).packages[''].license).toBe(LICENCE_ID);
-    expect(read('sidecar/pyproject.toml')).toContain(`license = { text = "${LICENCE_ID}" }`);
     // The notices generator leaves out the project's own crates by this
     // prefix, so the identifier has to keep it.
     expect(LICENCE_ID.startsWith('LicenseRef-Ritaj')).toBe(true);
@@ -445,28 +506,13 @@ describe('what Corelens is allowed to ship', () => {
     }
   });
 
-  it('points the EPL components at their exact Source Code, not at a package of compiled files', () => {
-    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
-    expect(section).not.toBe('');
-    const elk = (JSON.parse(read('package-lock.json')) as { packages: Record<string, { version: string }> }).packages['node_modules/elkjs']!.version;
-    const entry = section.split('\n').find((l) => l.startsWith(`- **elkjs ${elk}**`));
-    expect(entry).toBeDefined();
-    // The npm package holds only what was compiled from Java; the source is
-    // the elkjs build at its tag and the Eclipse Layout Kernel it compiles.
-    expect(entry).not.toMatch(/npmjs\.com/);
-    expect(entry).toContain(`https://github.com/kieler/elkjs/tree/${elk}`);
-    expect(entry).toMatch(/https:\/\/github\.com\/eclipse-elk\/elk\/tree\/v\d+\.\d+\.\d+/);
-    expect(section).not.toMatch(/https:\/\/github\.com\/kieler\/elkjs(?!\/tree\/)/);
-  });
-
-  it('says how the EPL files reach the application as the build does it', () => {
-    const section = notices.split('## Eclipse Public License 2.0 components')[1]?.split('\n## ')[0] ?? '';
-    // The worker is copied byte for byte; the interface is bundled and
-    // re-minified into a chunk of the application's script.
-    expect(section).toMatch(/`elk-worker\.min\.js`[^.]*unmodified/);
-    expect(section).toMatch(/`elk-api\.js`[^.]*re-minified/);
-    expect(section).not.toMatch(/compiled into the application/);
-    expect(section).not.toMatch(/distributes these files unmodified/);
+  it('ships no component under the Eclipse Public License', () => {
+    // The layouts are the application's own; no layout engine is brought in.
+    expect(notices).not.toContain('## Eclipse Public License 2.0 components');
+    expect(notices).not.toMatch(/\bEPL-2\.0\b/);
+    const lock = JSON.parse(read('package-lock.json')) as { packages: Record<string, { license?: string }> };
+    const eclipse = Object.entries(lock.packages).filter(([, p]) => /\bEPL\b|Eclipse Public/i.test(p.license ?? '')).map(([name]) => name);
+    expect(eclipse).toEqual([]);
   });
 
   it('says what is taken from a choice of licences without naming one licence for all', () => {

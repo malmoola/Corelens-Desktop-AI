@@ -87,16 +87,6 @@ pub fn problems(catalog: &Catalog, templates: Option<&Path>) -> Vec<String> {
             }
         }
     }
-    if let Some(e) = &catalog.parser_engine {
-        if e != "rust" && e != "sidecar" {
-            out.push(format!("{os}: parser_engine {e:?} is not rust or sidecar"));
-        }
-    }
-    if let Some(e) = &catalog.session_engine {
-        if e != "rust" && e != "sidecar" {
-            out.push(format!("{os}: session_engine {e:?} is not rust or sidecar"));
-        }
-    }
     if let Some(v) = &catalog.session_verified {
         if v != "unverified" && v != "lab" {
             out.push(format!(
@@ -471,6 +461,16 @@ mod tests {
         );
     }
 
+    /// An IOS device whose route-maps are read is asked where it applies
+    /// them as well: that no interface applies one is an answer.
+    #[test]
+    fn ios_is_asked_where_a_route_map_is_applied_wherever_it_is_asked_for_them() {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let ios = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
+        let gate = |id: &str| &ios.commands.iter().find(|c| c.id == id).unwrap().gate;
+        assert_eq!(gate("show_ip_policy"), gate("show_route_map"));
+    }
+
     #[test]
     fn every_checked_in_catalog_loads_and_has_no_problems() {
         let dir = repo().join("resources/catalog");
@@ -527,26 +527,15 @@ mod tests {
         }
     }
 
-    /// Every OS names its session engine and the Rust engine's session
-    /// verification. The Rust engine carries every OS's sessions, each
-    /// moved once both engines read every reply of its simulated devices
-    /// alike, until a person chooses the sidecar for it. Only an OS whose
-    /// Rust session has met a device (a lab's, compared with the sidecar's
-    /// on every command) says so; every other is unverified.
+    /// Every OS writes out whether its session has met a device, and only
+    /// an OS whose session has (a lab's) says so; every other is
+    /// unverified.
     #[test]
-    fn each_os_names_its_engine_and_only_a_met_os_says_its_rust_session_is_verified() {
+    fn only_a_met_os_says_its_session_is_verified() {
         // ASAv 9.24(1), both units of a failover pair.
         const MET: [&str; 1] = ["cisco_asa"];
         let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
         for c in &catalogs {
-            let engine = "rust";
-            assert_eq!(
-                c.session_engine.as_deref(),
-                Some(engine),
-                "{}: session_engine is written out, and is {engine}",
-                c.os
-            );
-            assert_eq!(c.session_engine(), engine, "{}", c.os);
             let met = MET.contains(&c.os.as_str());
             assert_eq!(
                 c.session_verified.as_deref(),
@@ -558,54 +547,45 @@ mod tests {
         }
     }
 
-    /// A catalog that says nothing is on the sidecar and unverified; the
-    /// two keys take only their own words, and the session flag is not
-    /// the commands' `verified:` (which has `docs` as well).
+    /// A catalog that says nothing is unverified; the key takes only its
+    /// own words, and is not the commands' `verified:` (which has `docs`
+    /// as well). The keys that named an engine are no longer part of a
+    /// catalog: one that still carries either is refused when it is read.
     #[test]
-    fn the_session_engine_and_its_verification_take_only_their_own_words() {
+    fn the_session_s_verification_takes_only_its_own_words() {
         let base = "vendor: X\nos: x_os\nname: X\nphase: 2\nsession: {}\n";
         let quiet: Catalog = serde_yaml_ng::from_str(base).unwrap();
-        assert_eq!(
-            (quiet.session_engine(), quiet.rust_session_met_hardware()),
-            ("sidecar", false)
-        );
+        assert!(!quiet.rust_session_met_hardware());
         assert!(
             problems(&quiet, None).is_empty(),
             "{:?}",
             problems(&quiet, None)
         );
-        let rust: Catalog = serde_yaml_ng::from_str(&format!(
-            "{base}session_engine: rust\nsession_verified: lab\n"
-        ))
-        .unwrap();
-        assert_eq!(
-            (rust.session_engine(), rust.rust_session_met_hardware()),
-            ("rust", true)
-        );
+        let met: Catalog =
+            serde_yaml_ng::from_str(&format!("{base}session_verified: lab\n")).unwrap();
+        assert!(met.rust_session_met_hardware());
         assert!(
-            problems(&rust, None).is_empty(),
+            problems(&met, None).is_empty(),
             "{:?}",
-            problems(&rust, None)
+            problems(&met, None)
         );
-        for (key, word) in [
-            ("session_engine", "python"),
-            ("session_engine", "Rust"),
-            ("session_verified", "docs"),
-            ("session_verified", "verified"),
-            ("session_verified", "simulator"),
-        ] {
-            let bad: Catalog = serde_yaml_ng::from_str(&format!("{base}{key}: {word}\n")).unwrap();
+        for word in ["docs", "verified", "simulator"] {
+            let bad: Catalog =
+                serde_yaml_ng::from_str(&format!("{base}session_verified: {word}\n")).unwrap();
             let found = problems(&bad, None);
             assert!(
-                found.iter().any(|p| p.contains(key) && p.contains(word)),
-                "{key}: {word} is refused: {found:?}"
-            );
-            assert_eq!(
-                bad.session_engine(),
-                "sidecar",
-                "a word not understood leaves the sidecar in place"
+                found
+                    .iter()
+                    .any(|p| p.contains("session_verified") && p.contains(word)),
+                "session_verified: {word} is refused: {found:?}"
             );
             assert!(!bad.rust_session_met_hardware());
+        }
+        for gone in ["session_engine: rust", "parser_engine: rust"] {
+            assert!(
+                serde_yaml_ng::from_str::<Catalog>(&format!("{base}{gone}\n")).is_err(),
+                "{gone} is not a key of a catalog"
+            );
         }
     }
 
@@ -624,18 +604,30 @@ mod tests {
             "aoss",
             "cisco_asa",
             "cisco_wlc_aireos",
-            "meraki",
         ] {
             let c = catalogs
                 .iter()
                 .find(|c| c.os == os)
                 .unwrap_or_else(|| panic!("no catalog for {os}"));
             assert_eq!(c.phase, 1, "{os} is a phase-1 platform");
-            if os != "meraki" {
-                assert!(c.fingerprint.is_some(), "{os} has no fingerprint");
-                assert!(!c.commands.is_empty(), "{os} has no commands");
-            }
+            assert!(c.fingerprint.is_some(), "{os} has no fingerprint");
+            assert!(!c.commands.is_empty(), "{os} has no commands");
         }
+    }
+
+    /// Meraki is read through its own Dashboard API client, never through
+    /// a catalog: no catalog is for it, and an older copy's file is removed
+    /// when an update is installed.
+    #[test]
+    fn no_catalog_is_for_meraki() {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        assert!(catalogs.iter().all(|c| c.os != "meraki"));
+        assert!(!repo().join("resources/catalog/meraki.yaml").exists());
+        let hooks = std::fs::read_to_string(repo().join("src-tauri/windows/hooks.nsh")).unwrap();
+        assert!(
+            hooks.contains(r#"Delete "$INSTDIR\catalog\meraki.yaml""#),
+            "{hooks}"
+        );
     }
 
     #[test]

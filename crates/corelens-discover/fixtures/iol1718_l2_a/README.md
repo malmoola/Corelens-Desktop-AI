@@ -11,5 +11,5 @@ the Nexus vPC pair in `nx9300v104_a` and `nx9300v104_b`, and Port-channel2
 command its name spells.
 
 `crates/corelens-topology/tests/nexus_vpc_lab.rs` builds these with the
-Nexus pair into one graph, and the session conformance suite has both
-session engines read each file as the IOS catalog's step for its command.
+Nexus pair into one graph, and the session conformance suite has the
+session engine read each file as the IOS catalog's step for its command.

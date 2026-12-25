@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AS_BUILT_SECTIONS, REPORT_TEMPLATES, SECTION_LABEL, type ReportSection, type ReportTemplate } from '../lib/reportPdf';
 import type { AsBuiltSummary, BackupRunSummary, CollectionRunSummary } from '../lib/ipc';
 import { describeStamp } from '../lib/fileNames';
+import { useStore } from '../state/store';
 import { summaryNotes, utc } from '../lib/reportData';
 import { t } from '../i18n';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
@@ -38,11 +39,12 @@ export function ReportDialog({
   /** The backup runs in the backup folder, newest first. */
   backupRuns?: BackupRunSummary[];
   busy: boolean;
-  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null, summary: { summary: AsBuiltSummary; reviewed: boolean } | null, pair: { before: string; after: string } | null) => void;
+  onMake: (template: ReportTemplate, sections: ReportSection[], runId: string | null, summary: { summary: AsBuiltSummary; reviewed: boolean } | null, pair: { before: string | null; after: string } | null) => void;
   /** Asks the model chosen in Settings → AI for a summary of the run. */
   onSummarise: (runId: string) => Promise<AsBuiltSummary>;
   onClose: () => void;
 }) {
+  const timeFormat = useStore((s) => s.settings.timeFormat);
   const [template, setTemplate] = useState<ReportTemplate>(REPORT_TEMPLATES[0]!);
   const [sections, setSections] = useState<Set<ReportSection>>(new Set(REPORT_TEMPLATES[0]!.sections));
   const [runId, setRunId] = useState<string>('');
@@ -50,14 +52,18 @@ export function ReportDialog({
   const chosen = runs.some((r) => r.id === runId) ? runId : (runs[0]?.id ?? '');
   const fromRun = template.id === 'asbuilt' || AS_BUILT_SECTIONS.some((s) => sections.has(s));
   // The backup pair: the newest run after, the one before it before, until
-  // either is chosen. An empty before is no pair.
+  // either is chosen. An empty before is no comparison.
   const [pickedBefore, setPickedBefore] = useState<string | null>(null);
   const [pickedAfter, setPickedAfter] = useState<string | null>(null);
   const hasRun = (s: string | null) => s !== null && backupRuns.some((r) => r.stamp === s);
   const pairAfter = hasRun(pickedAfter) ? pickedAfter! : (backupRuns[0]?.stamp ?? '');
-  const pairBefore = pickedBefore === '' ? '' : hasRun(pickedBefore) ? pickedBefore! : (backupRuns[1]?.stamp ?? '');
+  // None where no earlier run shares a device with the after run: a pair of
+  // two others would compare nothing.
+  const comparable = backupRuns.find((r) => r.stamp === pairAfter)?.previous ?? '';
+  const pairBefore = pickedBefore === '' ? '' : hasRun(pickedBefore) ? pickedBefore! : comparable;
   const fromBackups = sections.has('backupCompare') || sections.has('backupChecks');
-  const pair = fromBackups && pairBefore && pairAfter && pairBefore !== pairAfter ? { before: pairBefore, after: pairAfter } : null;
+  // The checks are read from the after run alone, with a before or without.
+  const pair = fromBackups && backupRuns.length >= 2 && pairAfter && pairBefore !== pairAfter ? { before: pairBefore || null, after: pairAfter } : null;
   const [summary, setSummary] = useState<AsBuiltSummary | null>(null);
   // The summary the engineer ticked as read: a tick is for that summary
   // alone, so one that arrives afterwards is unread until ticked itself.
@@ -141,9 +147,8 @@ export function ReportDialog({
                 {runs.map((r) => (
                   <option key={r.id} value={r.id}>
                     {t('report.runOption', {
-                      run: r.id,
+                      run: utc(r.startedMs),
                       how: r.source === 'import' ? t('asbuilt.imported') : t('asbuilt.live', { seed: r.seed }),
-                      time: utc(r.finishedMs ?? r.startedMs),
                       devices: t('plural.device', { count: r.devices }),
                     })}
                   </option>
@@ -163,7 +168,7 @@ export function ReportDialog({
                   <select className="cv-input" value={pairBefore} onChange={(e) => setPickedBefore(e.target.value)}>
                     <option value="">{t('report.pairNone')}</option>
                     {backupRuns.map((r) => (
-                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}</option>
+                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp, timeFormat)} · {t('plural.device', { count: r.devices })}</option>
                     ))}
                   </select>
                 </label>
@@ -171,10 +176,11 @@ export function ReportDialog({
                   <span>{t('report.pairAfter')}</span>
                   <select className="cv-input" value={pairAfter} onChange={(e) => setPickedAfter(e.target.value)}>
                     {backupRuns.map((r) => (
-                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}</option>
+                      <option key={r.stamp} value={r.stamp}>{describeStamp(r.stamp, timeFormat)} · {t('plural.device', { count: r.devices })}</option>
                     ))}
                   </select>
                 </label>
+                {!pairBefore && !comparable && <span className="cv-field-hint" data-region="report-pair-none">{t('report.pairNoBefore')}</span>}
                 <span className="cv-field-hint">{t('report.pairNote')}</span>
               </>
             ) : (

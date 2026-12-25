@@ -1,17 +1,21 @@
 //! Corelens's own readers, for output no ntc template reads in every form
 //! a device prints it. A playbook names one as `parser: { reader: <name> }`.
 
+use std::sync::OnceLock;
+
+use regex::Regex;
 use serde_json::Value;
 
 use crate::parse::Row;
 
 /// Every reader a playbook may name.
-pub const NAMES: &[&str] = &["fortios_ha_status"];
+pub const NAMES: &[&str] = &["fortios_ha_status", "junos_show_route"];
 
 /// The rows reader `name` makes of `raw`, or `None` for no such reader.
 pub fn read(name: &str, raw: &str) -> Option<Vec<Row>> {
     match name {
         "fortios_ha_status" => Some(fortios_ha_status(raw)),
+        "junos_show_route" => Some(junos_show_route(raw)),
         _ => None,
     }
 }
@@ -25,6 +29,76 @@ pub fn verified_against_hardware(name: &str) -> Option<bool> {
 
 fn put(row: &mut Row, key: &str, value: impl Into<String>) {
     row.insert(key.to_string(), Value::String(value.into()));
+}
+
+/// Junos `show route <destination>`: the active route of each routing table
+/// that has one.
+///
+/// Junos prints every route of the prefix it matched, in every table that
+/// matched: the active one is marked `*` or `+`, a backup (a discard at a
+/// worse preference, kept for when the first goes) is not, and an
+/// instance's own table follows `inet.0`. Built from Juniper's
+/// documentation of the command, not from a device.
+///
+/// One row to an active route: `table`, `network`, `protocol`, `interface`
+/// (`Discard` or `Reject` for a route that drops, else the interface it
+/// leaves by), `drop` (`yes` or `no`), and `used` (`yes` for the one the
+/// packet is taken to be routed by: `inet.0`'s, and where that has none the
+/// first table's, unless the tables disagree on whether it is dropped).
+fn junos_show_route(raw: &str) -> Vec<Row> {
+    static TABLE: OnceLock<Regex> = OnceLock::new();
+    static ENTRY: OnceLock<Regex> = OnceLock::new();
+    let table_re =
+        TABLE.get_or_init(|| Regex::new(r"^(\S+): \d+ destinations?,").expect("a fixed pattern"));
+    let entry_re = ENTRY.get_or_init(|| {
+        Regex::new(r"^(\d+\.\d+\.\d+\.\d+/\d+)?\s*([*+#@-]?)\[([^\]/]+)/\d+\]")
+            .expect("a fixed pattern")
+    });
+    let mut out: Vec<Row> = Vec::new();
+    let (mut table, mut network) = (String::new(), String::new());
+    let mut in_active = false;
+    for line in raw.lines() {
+        if let Some(c) = table_re.captures(line) {
+            table = c[1].to_string();
+            in_active = false;
+        } else if let Some(c) = entry_re.captures(line) {
+            if let Some(n) = c.get(1) {
+                network = n.as_str().to_string();
+            }
+            // `#` is forwarded by alone; `@` only routed by, `-` no longer.
+            in_active = matches!(&c[2], "*" | "+" | "#");
+            if in_active {
+                let mut row = Row::new();
+                put(&mut row, "table", table.as_str());
+                put(&mut row, "network", network.as_str());
+                put(&mut row, "protocol", &c[3]);
+                put(&mut row, "drop", "no");
+                put(&mut row, "used", "no");
+                out.push(row);
+            }
+        } else if let Some(row) = out.last_mut().filter(|_| in_active) {
+            let t = line.trim();
+            if t == "Discard" || t == "Reject" {
+                put(row, "drop", "yes");
+                put(row, "interface", t);
+            } else if let Some((_, via)) = t.split_once(" via ") {
+                put(
+                    row,
+                    "interface",
+                    via.split([',', ' ']).next().unwrap_or(via),
+                );
+            }
+        }
+    }
+    let drops = |r: &Row| r.get("drop").and_then(Value::as_str) == Some("yes");
+    let global = out
+        .iter()
+        .position(|r| matches!(r.get("table").and_then(Value::as_str), Some("inet.0" | "")));
+    let agree = out.iter().all(drops) || !out.iter().any(drops);
+    if let Some(row) = global.or(agree.then_some(0)).and_then(|i| out.get_mut(i)) {
+        put(row, "used", "yes");
+    }
+    out
 }
 
 /// The part of a member line's serial before `(updated …)`.
@@ -752,6 +826,45 @@ number of vcluster: 0
         assert_eq!(field(&m, "member"), ["FGT-1", "FGT-2"]);
         assert_eq!(field(&of_kind(&rows, "heartbeat"), "state"), ["up"; 4]);
         assert_eq!(of_kind(&rows, "monitor").len(), 6);
+    }
+
+    /// The routes a packet is not sent by say nothing of it: a discard kept
+    /// as a backup, and another table's own.
+    #[test]
+    fn a_junos_discard_counts_only_as_the_active_route_of_the_table_in_use() {
+        let head = |t: &str| {
+            format!("\n{t}: 9 destinations, 10 routes (9 active, 0 holddown, 0 hidden)\n+ = Active Route, - = Last Active, * = Both\n\n")
+        };
+        let bgp = "0.0.0.0/0          *[BGP/170] 1d 02:03:04, localpref 100\n                      AS path: 64500 I, validation-state: unverified\n                    >  to 192.0.2.1 via ge-0/0/0.0\n";
+        let backup =
+            "                    [Static/250] 2w0d 10:00:00\n                       Discard\n";
+        let discard =
+            "0.0.0.0/0          *[Static/5] 3w0d 04:11:09\n                       Discard\n";
+        let dropped = |raw: &str| {
+            junos_show_route(raw)
+                .iter()
+                .any(|r| text(r, "used") == "yes" && text(r, "drop") == "yes")
+        };
+        let global = head("inet.0");
+        let tenant = head("TENANT.inet.0");
+        assert!(dropped(&format!("{global}{discard}")));
+        assert!(!dropped(&format!("{global}{bgp}{backup}")));
+        assert!(!dropped(&format!("{global}{bgp}{tenant}{discard}")));
+        // The management instance's own default does not hide a null route.
+        assert!(dropped(&format!(
+            "{global}{discard}{}{bgp}",
+            head("mgmt_junos.inet.0")
+        )));
+        // Without a global route, only what every table says is known.
+        assert!(dropped(&format!("{tenant}{discard}")));
+        assert!(!dropped(&format!(
+            "{tenant}{discard}{}{bgp}",
+            head("OTHER.inet.0")
+        )));
+        let rows = junos_show_route(&format!("{global}{bgp}{backup}"));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(text(&rows[0], "interface"), "ge-0/0/0.0");
+        assert!(junos_show_route("\n").is_empty());
     }
 
     #[test]

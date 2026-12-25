@@ -44,7 +44,10 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
         &["display ip routing-table"]
     } else if p.contains("routeros") {
         &["/ip route print without-paging"]
-    } else if p.contains("aireos") || p.contains("aruba controller") {
+    } else if ["aireos", "aruba controller", "onyx"]
+        .iter()
+        .any(|h| p.contains(h))
+    {
         // No parser for the table yet, so nothing is asked.
         &[]
     } else if p.contains("unifi") {
@@ -216,13 +219,55 @@ fn entry_legs(output: &str) -> Vec<(String, Option<String>)> {
     legs
 }
 
+/// Where a row of a reply keeps that gateway. It is no route: the switch
+/// holds no table, and sends its own packets there as a host does.
+pub const STATED_GATEWAY: &str = "default_gateway";
+
+/// The gateway a switch that does not route is set with, where a reply
+/// states it as that: IOS answers `show ip route` with `Default gateway is
+/// 192.0.2.1`, ArubaOS-Switch's `show ip` has a `Default Gateway :` line,
+/// and a Cisco small business switch's `show ip interface` a table of its
+/// own under `Gateway IP Address  Activity status  Type`. Never the next
+/// hop of a routing table's default route, and never of an ArubaOS-Switch
+/// that says `IP Routing : Enabled`, which leaves the setting aside.
+pub fn stated_gateway(output: &str) -> Option<Ipv4Addr> {
+    let first_address = |text: &str| -> Option<Ipv4Addr> {
+        let ip: Ipv4Addr = text.split_whitespace().next()?.parse().ok()?;
+        (!ip.is_unspecified()).then_some(ip)
+    };
+    let routes = output.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("ip routing") && v.trim().eq_ignore_ascii_case("enabled")
+        })
+    });
+    if routes {
+        return None;
+    }
+    let mut lines = output.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let low = line.to_ascii_lowercase();
+        if let Some(rest) = low.strip_prefix("default gateway") {
+            let rest = rest.trim_start();
+            let value = rest.strip_prefix("is ").or_else(|| rest.strip_prefix(':'));
+            if let Some(ip) = value.and_then(first_address) {
+                return Some(ip);
+            }
+        } else if low.starts_with("gateway ip address") && low.contains("activity status") {
+            return lines
+                .find(|l| !l.is_empty() && !l.starts_with('-'))
+                .and_then(first_address);
+        }
+    }
+    None
+}
+
 /// Every next hop of the default route in a reply to one of
 /// [`commands_for`], each with its own interface where its line names
 /// one. The first is the one [`parse_default_route`] gives, so a device's
 /// one default next hop is what it always was; two providers at equal cost
 /// are two entries. Empty where there is no default route.
 pub fn parse_default_routes(output: &str) -> Vec<DefaultNextHop> {
-    let Some(first) = parse_default_route(output) else {
+    let Some(first) = parse_default_route(output).or_else(|| stated_gateway(output)) else {
         return Vec::new();
     };
     let mut hops = Vec::new();
@@ -404,6 +449,47 @@ ICMP redirect cache is empty
         // One with no gateway set says so, and has none.
         assert_eq!(
             parse_default_route("Default gateway is not set\n\nHost               Gateway           Last Use    Total Uses  Interface\nICMP redirect cache is empty\n"),
+            None
+        );
+    }
+
+    /// The two other ways a switch states it, from ntc-templates' captures.
+    /// The addresses under it are the switch's own and are not its gateway,
+    /// and a switch with none set has none.
+    #[test]
+    fn a_switch_s_own_gateway_setting_is_read_wherever_it_is_stated() {
+        let procurve = include_str!(
+            "../../../resources/templates/tests/hp_procurve/show_ip/hp_procurve_show_ip1.raw"
+        );
+        assert_eq!(
+            stated_gateway(procurve),
+            Some(Ipv4Addr::new(10, 11, 11, 254))
+        );
+        let unset = include_str!(
+            "../../../resources/templates/tests/hp_procurve/show_ip/hp_procurve_show_ip.raw"
+        );
+        assert_eq!(stated_gateway(unset), None);
+        // One that routes sends by its table and leaves the setting aside.
+        let routes = procurve.replace("IP Routing : Disabled", "IP Routing : Enabled");
+        assert_ne!(routes, procurve);
+        assert_eq!(stated_gateway(&routes), None);
+        let first = include_str!("../../../resources/templates/tests/cisco_s300/show_ip_interface/cisco_s300_show_ip_interface_1.raw");
+        assert_eq!(stated_gateway(first), Some(Ipv4Addr::new(10, 255, 1, 51)));
+        let last = include_str!("../../../resources/templates/tests/cisco_s300/show_ip_interface/cisco_s300_show_ip_interface_2.raw");
+        assert_eq!(stated_gateway(last), Some(Ipv4Addr::new(10, 0, 55, 1)));
+        // Its own address is no gateway where no gateway is listed.
+        let none = last.split("  Gateway IP Address").next().unwrap();
+        assert_eq!(stated_gateway(none), None);
+        assert_eq!(
+            parse_default_routes(first)
+                .iter()
+                .map(|h| h.address.as_str())
+                .collect::<Vec<_>>(),
+            ["10.255.1.51"]
+        );
+        // A router's table is not that setting.
+        assert_eq!(
+            stated_gateway("Gateway of last resort is 192.0.2.1 to network 0.0.0.0\nS*    0.0.0.0/0 [1/0] via 192.0.2.1\n"),
             None
         );
     }

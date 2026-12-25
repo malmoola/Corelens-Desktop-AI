@@ -10,6 +10,7 @@
 import { useMemo, useState } from 'react';
 
 import { uid } from '../../lib/id';
+import { shortInterface } from '../../lib/shortInterface';
 import { ipc } from '../../lib/ipc';
 import { useRuntimeSlowly, useStore } from '../../state/store';
 import type { DeviceNodeData, LinkData } from '../../types/domain';
@@ -43,14 +44,15 @@ export function NeighboursSection({ nodeId }: { nodeId: string }) {
       {rows.length === 0 ? (
         <p className="cv-help">{t('deviceRelations.nothingIsLinkedTo')}</p>
       ) : (
-        <table className="cv-table cv-inventory-table">
+        <div className="cv-table-scroll">
+        <table className="cv-table cv-inventory-table cv-neighbour-table">
           <thead><tr><th>{t('deviceRelations.portHere')}</th><th>{t('deviceRelations.device')}</th><th>{t('deviceRelations.portThere')}</th><th>{t('deviceRelations.link')}</th></tr></thead>
           <tbody>
             {rows.map((r) => {
               const status = linkStatus(r.edgeId);
               return (
                 <tr key={r.edgeId}>
-                  <td className="cv-mono">{r.here || '—'}</td>
+                  <td className="cv-mono" title={r.here || undefined}>{shortInterface(r.here) || '—'}</td>
                   <td>
                     <button type="button" className="cv-link-button" onClick={() => {
                       if (r.pageId !== activePageId) useStore.getState().setActivePage(r.pageId);
@@ -60,13 +62,14 @@ export function NeighboursSection({ nodeId }: { nodeId: string }) {
                     </button>
                     {r.layer3 && <span className="cv-help"> (L3)</span>}
                   </td>
-                  <td className="cv-mono">{r.there || '—'}</td>
+                  <td className="cv-mono" title={r.there || undefined}>{shortInterface(r.there) || '—'}</td>
                   <td><span className={`cv-path-hop is-${status}`}>{status}</span></td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+        </div>
       )}
     </section>
   );
@@ -104,12 +107,14 @@ export function AttachmentsSection({ nodeId, data }: { nodeId: string; data: Dev
         </div>
       ))}
       {problem && <p className="cv-discover-problem">{problem}</p>}
-      <div className="cv-row cv-row-tight">
-        <input className="cv-input" aria-label={t('deviceRelations.attachmentName')} placeholder="Name (optional)" value={label} onChange={(e) => setLabel(e.target.value)} />
+      <div className="cv-attachment-new">
+        <input className="cv-input" aria-label={t('deviceRelations.attachmentName')} placeholder={t('deviceRelations.nameOptional')} value={label} onChange={(e) => setLabel(e.target.value)} />
         <input className="cv-input cv-mono" aria-label={t('deviceRelations.attachmentPath')} placeholder={t('deviceRelations.fullPathToA')} value={path}
           onChange={(e) => setPath(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && add(path)} />
+        <div className="cv-row cv-row-tight">
         <button type="button" className="cv-btn cv-btn-small" onClick={() => add(path)} disabled={!path.trim()}>{t('deviceRelations.add')}</button>
         <button type="button" className="cv-btn cv-btn-small" onClick={() => void ipc.chooseAttachment().then((p) => p && add(p))}>{t('deviceRelations.choose')}</button>
+        </div>
       </div>
       <p className="cv-help">Only the path is kept with the project; the file stays where it is. Documents and pictures open here; anything else, show its folder.</p>
     </section>

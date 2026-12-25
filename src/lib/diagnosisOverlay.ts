@@ -22,7 +22,9 @@
  * `overlaySvg` draws a report as static SVG for an exported drawing.
  */
 import { branchFolder } from './collapseBranch';
+import { isShape, standsForDevice } from './deviceKind';
 import { COLLAPSED_PREFIX, collapseView, foldKeyOf } from './collapse';
+import { topCause } from './diagnose';
 import { identity } from './topology';
 import { flattenPath, pointAtFraction } from './pathMeasure';
 import { t } from '../i18n';
@@ -101,8 +103,24 @@ function entry<K, V>(map: Map<K, V[]>, key: K): V[] {
  * `core-1.bravo.example`, which is another device. Among exact names a
  * device's main one (its hostname, or its label where it has none) comes
  * first, and drawing order breaks the rest. Notes are never devices.
+ *
+ * A path may be drawn through a cloud or a box, and a report then names it
+ * as a hop: a shape is found where no device answers to the name in any of
+ * those ways. A section, a callout and a line of text never are.
  */
 export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => string[] {
+  const devices = idsByName(nodes.filter(standsForDevice));
+  const drawnThrough = idsByName(nodes.filter((n) => isShape(n) && !standsForDevice(n) && !NO_HOP.has((n.data as DeviceNodeData).deviceType)));
+  return (name) => {
+    const found = devices(name);
+    return found.length > 0 ? found : drawnThrough(name);
+  };
+}
+
+/** The shapes that are an area or words, which no packet goes through. */
+const NO_HOP: ReadonlySet<string> = new Set(['zone', 'callout', 'text']);
+
+function idsByName(nodes: readonly TopoNode[]): (name: string) => string[] {
   const names = new Map<string, Ranked[]>();
   const addresses = new Map<string, Ranked[]>();
   // Hosts by the names they were cut from: those with no domain, for a
@@ -118,7 +136,6 @@ export function nodeIdsByName(nodes: readonly TopoNode[]): (name: string) => str
     else if (rank < was.rank) was.rank = rank;
   };
   nodes.forEach((n, order) => {
-    if (n.type === 'note') return;
     const d = n.data as Partial<DeviceNodeData>;
     const hostname = d.hostname?.trim() ?? '';
     const label = d.label?.trim() ?? '';
@@ -786,6 +803,9 @@ export interface HopCheckEvidence {
   command: string | null;
   /** When it was answered; null where the report does not record it. */
   askedMs: number | null;
+  /** Answered in the collection run the path was modeled over, not in this
+   *  diagnosis. */
+  collected: boolean;
   /** The finding the check is, where it is one. */
   finding: DiagnoseFinding | null;
 }
@@ -856,6 +876,7 @@ export function hopEvidence(report: Pick<DiagnoseReport, 'path' | 'findings' | '
       detail: c.detail,
       command: c.command ? c.command : finding?.command ? finding.command : null,
       askedMs: c.askedMs && c.askedMs > 0 ? c.askedMs : finding?.askedMs && finding.askedMs > 0 ? finding.askedMs : null,
+      collected: !!c.collected,
       finding,
     };
   });
@@ -989,7 +1010,7 @@ export function findingMarks(report: Pick<DiagnoseReport, 'findings' | 'causes' 
   };
   for (const d of report.devices) if (!d.reached) notChecked(d.name);
   for (const n of report.notChecked) if (n.check === '*') notChecked(n.device);
-  const top = report.causes[0];
+  const top = topCause(report);
   const anchor = top?.findings.find((id) => placedAt.has(id));
   const cause = top && anchor ? { ...placedAt.get(anchor)!, findingId: anchor } : null;
   const nodeIds = new Set<string>([...devices.keys(), ...unchecked]);

@@ -12,6 +12,7 @@
  * needs, as the tabs of one Excel file.
  */
 import { toCsv } from './csv';
+import { lastReadOf } from './inventory';
 import { writeXlsx } from './xlsx';
 import { buildIpam, ipamRows } from './ipam';
 import { availability, type Sample } from './sparkline';
@@ -86,6 +87,8 @@ export function probeResultsCsv(
   samples: ReadonlyMap<string, readonly Sample[]>,
 ): string {
   const names = new Map(devicesOf(doc).map(({ id, d }) => [id, d.label]));
+  // ISO 8601 whatever the Times setting: a CSV is sorted and compared by
+  // other tools. The same holds for every time this file's tables write.
   const iso = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString() : '');
   const target = (p: Probe) => (p.kind === 'tcp' && p.tcpPort ? `${p.target}:${p.tcpPort}` : p.target);
   return toCsv([
@@ -159,7 +162,7 @@ function asBuiltRows(doc: ProjectDocument): unknown[][] {
         ports.length ? `${up} of ${ports.length}` : '',
         vlanRanges((d.inventory?.vlans ?? []).map((v) => v.id)),
         (cabled.get(id) ?? []).join('; '),
-        d.inventory?.collectedAt ? new Date(d.inventory.collectedAt).toISOString() : '',
+        ((at) => (at ? new Date(at).toISOString() : ''))(lastReadOf(d.inventory)),
         page, d.notes ?? '',
       ];
     })

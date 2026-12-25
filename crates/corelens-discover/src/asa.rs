@@ -23,13 +23,33 @@ pub fn verified_against_hardware() -> bool {
     false
 }
 
+/// `Model Id:   ASAv10` where a virtual one says which it is, and otherwise
 /// `Hardware:   ASA5516, 8192 MB RAM, CPU Atom C2000 series 2416 MHz` — the
 /// first word after the label.
 pub fn model_of(version: &str) -> Option<String> {
+    let after = |label: &str| {
+        version.lines().find_map(|l| {
+            let rest = l.trim().strip_prefix(label)?;
+            let model = rest.trim().split([',', ' ']).next()?.trim();
+            (!model.is_empty()).then(|| model.to_string())
+        })
+    };
+    after("Model Id:").or_else(|| after("Hardware:"))
+}
+
+/// The name a Threat Defense writes in the rule over its version,
+/// `-------------------[ fw-1 ]--------------------`: its prompt is a bare
+/// `>` and names nothing.
+pub fn threat_defense_name(version: &str) -> Option<String> {
     version.lines().find_map(|l| {
-        let rest = l.trim().strip_prefix("Hardware:")?;
-        let model = rest.trim().split([',', ' ']).next()?.trim();
-        (!model.is_empty()).then(|| model.to_ascii_uppercase())
+        let inside = l
+            .trim()
+            .strip_prefix('-')?
+            .trim_matches('-')
+            .strip_prefix('[')?
+            .strip_suffix(']')?
+            .trim();
+        (!inside.is_empty() && !inside.contains(char::is_whitespace)).then(|| inside.to_string())
     })
 }
 

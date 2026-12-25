@@ -140,7 +140,7 @@ describe('the as-built report', () => {
       template: asbuilt,
       sections: asbuilt.sections,
       asBuilt: asBuiltView(sampleAsBuilt()),
-      diagrams: [{ name: 'Collection run col-7', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><text>EDGE-SW1</text></svg>', stamp: 'As collected at 2026-11-30 09:04:30 UTC' }],
+      diagrams: [{ name: 'Collection run of 2026-11-30 09:00:00 UTC', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><text>EDGE-SW1</text></svg>', stamp: 'As collected at 2026-11-30 09:04:30 UTC' }],
       ...over,
     }));
   const pages = made();
@@ -152,12 +152,13 @@ describe('the as-built report', () => {
     const cover = text(pages[0]!);
     expect(cover).toContain('AS-BUILT');
     expect(cover).toContain('Collection run');
-    expect(cover).toContain('col-7');
+    expect(cover).toContain('2026-11-30 09:00:00 UTC');
+    expect(cover).not.toContain('col-7');
     for (const s of ['Addressing', 'Configuration summary', 'Citations']) expect(cover).toContain(s);
   });
 
   it("stamps the run's diagram with when it was collected", () => {
-    const page = pages.find((p) => text(p).includes('Diagram — Collection run col-7'))!;
+    const page = pages.find((p) => text(p).includes('Diagram — Collection run of 2026-11-30 09:00:00 UTC'))!;
     expect(text(page)).toContain('As collected at 2026-11-30 09:04:30 UTC');
   });
 
@@ -197,7 +198,7 @@ describe('the as-built report', () => {
 
   it('says in the summary and the appendix which run it is and how it was made', () => {
     const all = flat(pages);
-    expect(all).toContain('Collection run col-7, collected live from 192.0.2.10');
+    expect(all).toContain('Collection run of 2026-11-30 09:00:00 UTC, collected live from 192.0.2.10');
     expect(all).toMatch(/2 devices \(2 reached\)/);
     expect(all).toMatch(/No device was asked and no model wrote any of it/);
   });

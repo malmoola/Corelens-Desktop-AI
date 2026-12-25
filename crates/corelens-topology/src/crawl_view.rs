@@ -14,7 +14,10 @@
 //! names by the table that placed it (a forwarding table's socket, an ARP
 //! table's interface, a wireless network), and a neighbour given an
 //! address from a table says which kind of table. The types are the
-//! crawl's own, so the stored run is exactly what a crawl stores.
+//! crawl's own, so the stored run is exactly what a crawl stores. A
+//! collected device's `details` carry its spanning tree, port states, VLAN
+//! modes, VLANs, error counters and uptime as a crawl's do (`crate::details`), so the
+//! findings, the roles and the inventory read both engines alike.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,20 +146,43 @@ fn hops_from_seeds(graph: &Graph, seeds: &[String]) -> BTreeMap<String, usize> {
     hops
 }
 
-fn class_of(node: &Node) -> DeviceClass {
-    match node.role.as_deref() {
-        Some("switch") | Some("access_switch") | Some("l3_switch") => DeviceClass::Switch,
-        Some("router") => DeviceClass::Router,
-        Some("firewall") => DeviceClass::Firewall,
-        Some("wlc") => DeviceClass::WirelessController,
-        Some("ap") => DeviceClass::AccessPoint,
-        Some("host") => DeviceClass::Server,
-        _ => corelens_discover::classify::classify(
-            node.platform.as_deref(),
-            &node.capabilities,
-            node.version.as_deref(),
-        ),
+/// What a device of a catalog's role is drawn as; `None` for a role that
+/// names no kind of device.
+pub fn class_of_role(role: &str) -> Option<DeviceClass> {
+    Some(match role {
+        "switch" | "access_switch" | "l3_switch" => DeviceClass::Switch,
+        "router" => DeviceClass::Router,
+        "firewall" => DeviceClass::Firewall,
+        "wlc" => DeviceClass::WirelessController,
+        "ap" => DeviceClass::AccessPoint,
+        "host" => DeviceClass::Server,
+        _ => return None,
+    })
+}
+
+pub fn class_of(node: &Node) -> DeviceClass {
+    node.role
+        .as_deref()
+        .and_then(class_of_role)
+        .unwrap_or_else(|| {
+            corelens_discover::classify::classify(
+                node.platform.as_deref(),
+                &node.capabilities,
+                node.version.as_deref(),
+            )
+        })
+}
+
+/// The model a node is shown with, or nothing. A collected device's is what
+/// its own tables name. One nobody logged in to is known by what a
+/// neighbour heard, which is its whole description, version text and
+/// copyright and all: only the model those words name is shown.
+fn shown_platform(node: &Node) -> Option<String> {
+    let said = node.model.as_deref().or(node.platform.as_deref())?;
+    if node.kind == NodeKind::Collected {
+        return Some(said.to_string());
     }
+    corelens_discover::model::model_named(said)
 }
 
 fn addresses_of(node: &Node) -> Vec<DeviceAddress> {
@@ -233,9 +259,7 @@ fn neighbor_record(
             .collect(),
         local_interface: local,
         remote_interface: remote,
-        // The model where one is known: a placeholder's platform is its
-        // whole system description, version text and all.
-        platform: other.model.clone().or_else(|| other.platform.clone()),
+        platform: shown_platform(other),
         capabilities: other.capabilities.clone(),
         version: other.version.clone(),
         class: class_of(other),
@@ -263,16 +287,19 @@ fn relation_protocol(m: &Managed) -> Protocol {
     }
 }
 
-/// Which way is out: the next hop of the global table's IPv4 default route,
+/// Which way is out: the next hop of the IPv4 default route of the global
+/// table, or of a firewall's virtual domain or context,
 /// of several the one with the lowest administrative distance and then the
 /// lowest metric, and of its next hops the first, as a crawl reads it. A
-/// default route out of an interface with no next hop says no address.
-fn default_next_hop(node: &Node) -> Option<String> {
+/// default route out of an interface with no next hop says no address. A
+/// switch that does not route has the default gateway it is set with.
+fn default_next_hop(node: &Node, own: &crate::details::NodeDetails) -> Option<String> {
     node.routes
         .iter()
-        .filter(|r| r.vrf.is_none() && r.prefix == "0.0.0.0/0" && !r.next_hops.is_empty())
+        .filter(|r| r.is_way_out() && !r.next_hops.is_empty())
         .min_by_key(|r| (r.ad.unwrap_or(u32::MAX), r.metric.unwrap_or(u32::MAX)))
         .and_then(|r| r.next_hops.first().cloned())
+        .or_else(|| own.default_gateway.clone())
 }
 
 /// Every next hop of the global table's IPv4 default route, each with the
@@ -280,12 +307,8 @@ fn default_next_hop(node: &Node) -> Option<String> {
 /// the device's one default next hop first, then the rest in the order of
 /// their routes' administrative distance and metric, each address once.
 /// The list a crawl keeps, made by the crawl's own rule.
-fn default_next_hops(node: &Node) -> Vec<DefaultNextHop> {
-    let mut routes: Vec<&NodeRoute> = node
-        .routes
-        .iter()
-        .filter(|r| r.vrf.is_none() && r.prefix == "0.0.0.0/0")
-        .collect();
+fn default_next_hops(node: &Node, own: &crate::details::NodeDetails) -> Vec<DefaultNextHop> {
+    let mut routes: Vec<&NodeRoute> = node.routes.iter().filter(|r| r.is_way_out()).collect();
     routes.sort_by_key(|r| (r.ad.unwrap_or(u32::MAX), r.metric.unwrap_or(u32::MAX)));
     let said = routes
         .iter()
@@ -297,11 +320,46 @@ fn default_next_hops(node: &Node) -> Vec<DefaultNextHop> {
         })
         .collect();
     corelens_discover::defaultroute::all_next_hops(
-        default_next_hop(node).as_deref(),
+        default_next_hop(node, own).as_deref(),
         said,
         Vec::new(),
         &[],
     )
+}
+
+/// A routing protocol in the crawl's word for it, however the device
+/// writes it: by a letter, by a name, by the kind of route it learned
+/// (Comware's `O_ASE2`), or with the process's name (NX-OS's
+/// `ospf-UNDERLAY`). One nothing here knows is kept as it came.
+fn protocol_word(printed: &str) -> String {
+    let printed = printed.trim_end_matches('*').trim();
+    let lower = printed.to_ascii_lowercase();
+    let known = match printed {
+        "C" | "L" => "connected",
+        "S" => "static",
+        "O" | "IA" | "E1" | "E2" | "N1" | "N2" => "ospf",
+        "B" => "bgp",
+        "D" | "EX" => "eigrp",
+        "R" => "rip",
+        "i" | "L1" | "L2" => "isis",
+        _ => {
+            // `local, direct` is one route of two words.
+            let first = lower.split([',', ' ']).next().unwrap_or_default();
+            let word = first.split_once('-').map_or(first, |(p, _)| p);
+            match word {
+                "connected" | "direct" | "local" => "connected",
+                "static" => "static",
+                "ospf" | "ospfv3" => "ospf",
+                w if w.starts_with("o_") => "ospf",
+                "bgp" | "ibgp" | "ebgp" => "bgp",
+                "eigrp" => "eigrp",
+                "rip" | "ripng" => "rip",
+                "isis" | "is" => "isis",
+                _ => return printed.to_string(),
+            }
+        }
+    };
+    known.to_string()
 }
 
 /// The routing table in the crawl's form; VRF tables apart, as the crawl keeps them.
@@ -313,22 +371,19 @@ fn details_of(node: &Node, vrf: Option<&str>) -> DeviceDetails {
                 continue;
             }
         }
-        let spelled = match r.proto.trim_end_matches('*').trim() {
-            "C" | "connected" | "direct" | "Direct" | "local" | "L" => "connected",
-            "S" | "static" | "Static" => "static",
-            "O" | "IA" | "E1" | "E2" | "N1" | "N2" | "ospf" | "OSPF" => "ospf",
-            "B" | "bgp" | "BGP" => "bgp",
-            "D" | "EX" | "eigrp" => "eigrp",
-            "R" | "rip" => "rip",
-            "i" | "L1" | "L2" | "isis" => "isis",
-            other => other,
-        };
+        let protocol = protocol_word(&r.proto);
         let route = Route {
             family: if r.prefix.contains(':') { 6 } else { 4 },
             prefix: r.prefix.clone(),
             code: r.proto.clone(),
-            protocol: spelled.to_string(),
-            next_hops: r.next_hops.clone(),
+            // Where some platforms print a next hop for a network the device
+            // is on, it is the device's own address.
+            next_hops: if protocol == "connected" {
+                Vec::new()
+            } else {
+                r.next_hops.clone()
+            },
+            protocol,
             interface: r.interface.clone(),
             distance: r.ad,
             metric: r.metric,
@@ -590,7 +645,11 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             let cabled = graph.links.iter().any(|l| {
                 (l.a.node == adj.a && l.b.node == adj.b) || (l.a.node == adj.b && l.b.node == adj.a)
             });
+            // Nor is it one where neither end is a port.
+            let on_vlans = corelens_discover::p2p::is_vlan_interface(mine.as_deref())
+                && corelens_discover::p2p::is_vlan_interface(theirs.as_deref());
             if cabled
+                || on_vlans
                 || neighbors
                     .iter()
                     .any(|n: &Neighbor| n.short_name == other_node.name)
@@ -677,13 +736,16 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             .collect();
         let addresses = addresses_of(node);
         let address = addresses.first().map(|a| a.ip.clone()).unwrap_or_default();
+        // What the device's own tables say of its ports: nothing for a
+        // device nobody logged into.
+        let own = graph.details.get(&node.id).cloned().unwrap_or_default();
         devices.push(CrawledDevice {
             hostname: node.name.clone(),
             address: address.clone(),
             addresses,
             probe_target: address,
             class: class_of(node),
-            platform: node.model.clone().or_else(|| node.platform.clone()),
+            platform: shown_platform(node),
             serial: node.serials.iter().next().cloned(),
             version: node.version.clone(),
             neighbors,
@@ -695,7 +757,7 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
             },
             attached,
             port_channels,
-            default_next_hop: default_next_hop(node),
+            default_next_hop: default_next_hop(node, &own),
             stack: if opts.collapse_stacks {
                 stack_of(node)
             } else {
@@ -720,7 +782,17 @@ pub fn view_with(graph: &Graph, opts: &ViewOptions) -> CrawlView {
                     .collect(),
                 ha: ha_of(graph, node, &by_id),
                 managed,
-                default_next_hops: default_next_hops(node),
+                default_next_hops: default_next_hops(node, &own),
+                names_no_neighbour: node.kind == NodeKind::Collected
+                    && !graph.names_neighbours(node),
+                spanning_tree: own.spanning_tree,
+                spanning_tree_off: own.spanning_tree_off,
+                vlans: own.vlans,
+                port_vlans: own.port_vlans,
+                ports: own.ports,
+                uptime_seconds: own.uptime_seconds,
+                counters: own.counters,
+                virtual_addresses: own.virtual_addresses,
                 ..details_of(node, opts.vrf.as_deref())
             },
             dns_name: None,

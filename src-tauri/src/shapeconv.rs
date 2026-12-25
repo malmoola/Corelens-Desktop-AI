@@ -12,6 +12,7 @@
 //! geometry plus an explicit mirror. Change one port and change the other.
 
 use base64::Engine as _;
+use corelens_diagnose::report::counted;
 use std::path::{Path, PathBuf};
 
 /// Every point a path's commands touch, control points included — enough for
@@ -577,8 +578,6 @@ pub enum Advice {
     /// Windows: the converter ships with Corelens, so one that is missing
     /// is a damaged installation, not something to go and find.
     ReinstallCorelens,
-    /// The App Store's copy, which cannot start a converter at all.
-    StoreEdition,
 }
 
 /// What a person is told to do where LibreOffice is not found.
@@ -613,16 +612,58 @@ pub fn visio_tool_for(ext: &str) -> Option<&'static str> {
 
 /// Whether the libvisio CLIs are installed.
 pub fn libvisio_available() -> bool {
-    // The store's sandbox would start it and kill it on launch.
-    if crate::edition::STORE {
-        return false;
-    }
     quiet_command(program("vss2xhtml"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok()
+}
+
+/// Where `name` would be started from: the program [`program`] chooses,
+/// looked up in `PATH` when that is a bare name. None when it is nowhere.
+fn located(name: &str) -> Option<PathBuf> {
+    let chosen = program(name);
+    if chosen.is_file() {
+        return Some(chosen);
+    }
+    if chosen.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        return None;
+    }
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_string()
+    };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|folder| folder.join(&file))
+        .find(|p| p.is_file())
+}
+
+/// Who converts a Visio file here, as a string that changes whenever what
+/// a conversion produces could: this build of Corelens, and each program
+/// [`convert_visio`] may start (libvisio's two tools and LibreOffice, for
+/// the pictures inside a stencil) by where it is, its size and its
+/// modified time, or that it is not there.
+pub fn visio_converter_identity() -> String {
+    let mut id = format!("corelens {}", env!("CARGO_PKG_VERSION"));
+    for name in ["vss2xhtml", "vsd2xhtml", "soffice"] {
+        let found = located(name).and_then(|p| {
+            let m = std::fs::metadata(&p).ok()?;
+            let at = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            Some(format!("{}:{}:{at}", p.display(), m.len()))
+        });
+        id.push_str(&format!(
+            "; {name}={}",
+            found.as_deref().unwrap_or("absent")
+        ));
+    }
+    id
 }
 
 /// Split a `vss2xhtml`/`vsd2xhtml` document into standalone SVGs — one per
@@ -651,9 +692,22 @@ pub fn split_visio_xhtml(xhtml: &str) -> Vec<String> {
     out
 }
 
+/// What converting one Visio file gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisioDrawings {
+    /// One standalone SVG per master or page.
+    pub svgs: Vec<String>,
+    /// Whether converting it again here could give anything else: false
+    /// when a picture inside it was left undrawn while LibreOffice is
+    /// installed, which a LibreOffice that failed or was stopped this once
+    /// would also leave, so the result is not one to keep.
+    pub whole: bool,
+}
+
 /// Run the right libvisio CLI on one Visio file and return one standalone
-/// SVG per master or page. The tools write XHTML to stdout.
-pub fn convert_visio(path: &Path) -> Result<Vec<String>, String> {
+/// SVG per master or page, and whether that result is whole. The tools
+/// write XHTML to stdout.
+pub fn convert_visio(path: &Path) -> Result<VisioDrawings, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let tool = visio_tool_for(ext).ok_or_else(|| format!("not a Visio file: {ext}"))?;
     // The Windows tools read their argument in the system's ANSI code page,
@@ -693,7 +747,23 @@ pub fn convert_visio(path: &Path) -> Result<Vec<String>, String> {
     if svgs.is_empty() {
         return Err(format!("{tool} produced no drawings"));
     }
-    Ok(resolve_embedded_metafiles(svgs))
+    let (svgs, whole) = resolve_embedded_metafiles(svgs);
+    Ok(VisioDrawings { svgs, whole })
+}
+
+/// Whether a stencil's pictures came out as they always would here:
+/// every picture LibreOffice was given came back drawn, or LibreOffice
+/// is not on this computer at all (its arrival changes the converter's
+/// identity). A LibreOffice that is there but did not answer, or one that
+/// left a picture undrawn, may do otherwise the next time.
+fn pictures_whole(pending: usize, drawn: usize, soffice_runs: bool, soffice_present: bool) -> bool {
+    if pending == 0 {
+        return true;
+    }
+    if !soffice_runs {
+        return !soffice_present;
+    }
+    drawn == pending
 }
 
 /// One `<image>` found inside a master's SVG whose picture is an inline EMF
@@ -726,7 +796,9 @@ fn svg_open_tag(s: &str) -> &str {
 /// which stays a blank tile rather than failing the whole stencil. On
 /// Windows each picture is first drawn by Windows itself into a PNG in the
 /// same box (metafile.rs), and only one it cannot draw goes to soffice.
-fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
+///
+/// The second value says whether the result is whole: see [`pictures_whole`].
+fn resolve_embedded_metafiles(svgs: Vec<String>) -> (Vec<String>, bool) {
     let mut found = Vec::new();
     for (master, svg) in svgs.iter().enumerate() {
         for t in tags(svg, "image") {
@@ -789,8 +861,12 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
             }
         })
         .collect();
-    if found.is_empty() || !soffice_available() {
-        return svgs;
+    if found.is_empty() {
+        return (svgs, true);
+    }
+    if !soffice_available() {
+        let present = located("soffice").is_some();
+        return (svgs, pictures_whole(found.len(), 0, false, present));
     }
     let dir = unique_profile_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -802,6 +878,7 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
         }
     }
     let produced = convert_batch(&files, &dir).unwrap_or_default();
+    let mut drawn = 0usize;
     let mut out = svgs;
     for (i, item) in found.iter().enumerate() {
         let stem = format!("m{i}");
@@ -842,9 +919,11 @@ fn resolve_embedded_metafiles(svgs: Vec<String>) -> Vec<String> {
         // original, unscaled extent.
         let wrapped = format!("<g>{}</g>", affine_transform(inner, sx, sy, tx, ty));
         out[item.master] = out[item.master].replacen(&item.tag, &wrapped, 1);
+        drawn += 1;
     }
     let _ = std::fs::remove_dir_all(&dir);
-    out
+    let whole = pictures_whole(found.len(), drawn, true, true);
+    (out, whole)
 }
 
 /// Rewrite one numeric attribute by a linear map `v' = v*scale + shift`,
@@ -1043,9 +1122,6 @@ fn scale_path_d(d: &str, sx: f64, sy: f64, tx: f64, ty: f64) -> String {
 /// fight reports LibreOffice as missing on a machine that has it. It gets its
 /// own profile for the same reason the conversion does.
 pub fn soffice_available() -> bool {
-    if crate::edition::STORE {
-        return false;
-    }
     static FOUND: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     // Held across the probe: those who ask at once get the one answer.
     let mut found = FOUND
@@ -1167,12 +1243,12 @@ pub fn convert_batch(files: &[PathBuf], out_dir: &Path) -> Result<Vec<PathBuf>, 
         let said = complaint(&output);
         return Err(match said {
             Some(said) => format!(
-                "LibreOffice converted none of {} file(s): {said}",
-                files.len()
+                "LibreOffice converted none of {}: {said}",
+                counted(files.len(), "file", "files")
             ),
             None => format!(
-                "LibreOffice converted none of {} file(s) and said nothing about why",
-                files.len()
+                "LibreOffice converted none of {} and said nothing about why",
+                counted(files.len(), "file", "files")
             ),
         });
     }
@@ -1273,6 +1349,24 @@ mod tests {
     }
 
     use super::*;
+
+    /// A stencil's pictures are whole only when they would come out the
+    /// same next time: none to draw, all drawn, or no LibreOffice to draw
+    /// them. A LibreOffice that is installed but failed, did not answer or
+    /// drew only some of them is not whole.
+    #[test]
+    fn pictures_are_whole_only_when_another_try_could_not_differ() {
+        assert!(pictures_whole(0, 0, true, true));
+        assert!(pictures_whole(0, 0, false, true));
+        assert!(pictures_whole(3, 3, true, true));
+        assert!(pictures_whole(3, 0, false, false), "no LibreOffice here");
+        assert!(!pictures_whole(3, 0, true, true), "the batch failed");
+        assert!(!pictures_whole(3, 2, true, true), "one left undrawn");
+        assert!(
+            !pictures_whole(3, 0, false, true),
+            "installed, but it did not answer"
+        );
+    }
 
     /// (bug): three tests shelling out to LibreOffice at once.
     ///
@@ -1802,7 +1896,7 @@ mod tests {
         }
         let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/blue-box.vsdx");
-        let svgs = convert_visio(&fixture).expect("convert");
+        let svgs = convert_visio(&fixture).expect("convert").svgs;
         assert!(!svgs.is_empty());
         assert!(
             svgs[0].contains("<svg "),

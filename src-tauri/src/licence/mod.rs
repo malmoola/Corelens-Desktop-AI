@@ -41,18 +41,14 @@
 //! change already applied: it puts a device back as it was. Nothing is hidden
 //! or deleted.
 //!
-//! **The App Store edition** has no licence file: Apple licenses that copy.
-//! In that build the check is off, nothing is read or written, and
-//! everything is permitted.
-//!
 //! **What an offline check cannot do.** Everything here runs on the
 //! person's own computer. A modified binary can skip the check entirely,
 //! and nothing done offline can stop that; the signature makes a licence
 //! impossible to forge, and the markers make the trial deliberate work to
 //! reset, but neither can protect a program from its own owner. No hash of
-//! the application's files is checked either; in particular the Python
-//! sidecar's packages are not covered, so the LGPL component among them
-//! stays replaceable as its licence requires.
+//! the application's files is checked either; in particular the Visio
+//! converter's files (the `visio` folder) are not covered, so the LGPL
+//! component among them stays replaceable as its licence requires.
 //!
 //! **What ties a licence to a computer, and what it cannot stop.** The
 //! request code hashes what the system calls this computer
@@ -131,8 +127,6 @@ impl Clock for SystemClock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Standing {
-    /// The App Store edition: no licence file is asked for.
-    NotRequired,
     Trial,
     Licensed,
     /// Licensed, and the expiry date is within [`WARN_DAYS`].
@@ -174,7 +168,6 @@ pub struct View {
     /// This computer's clock is more than a day behind a time already seen;
     /// the later time is used.
     pub clock_back: bool,
-    pub edition: &'static str,
 }
 
 impl View {
@@ -195,7 +188,6 @@ impl View {
             request_code: None,
             machine_problem: None,
             clock_back: false,
-            edition: crate::edition::name(),
         }
     }
 
@@ -244,6 +236,10 @@ impl LoadError {
             expiry,
         }
     }
+    /// A file that is no licence, told before it is read as one.
+    fn no_licence(why: &str) -> LoadError {
+        LoadError::of(&Refusal::Malformed(why.into()))
+    }
     fn file(message: impl Into<String>) -> LoadError {
         LoadError {
             kind: "file",
@@ -283,15 +279,11 @@ fn verify_here(
 /// The state from a licence file's text (if there is one), this computer's
 /// request code and the trial's clock. Nothing else is consulted.
 pub fn evaluate(
-    store_edition: bool,
     licence_text: Option<&str>,
     key: &VerifyingKey,
     machine: &Result<MachineCode, String>,
     trial: &TrialClock,
 ) -> View {
-    if store_edition {
-        return View::blank(Standing::NotRequired);
-    }
     let today = date_of(trial.now);
     let mut problem: Option<LoadError> = None;
     let mut expired = None;
@@ -366,6 +358,9 @@ pub enum Action {
     /// A terminal, or any other login to one device.
     Connect,
     Export,
+    /// The copy of the data kept before this version first opened it, put
+    /// back in place of the data as it is now.
+    RestoreData,
 }
 
 impl Action {
@@ -388,6 +383,7 @@ impl Action {
             Action::Sweep => "sweep a network",
             Action::Connect => "connect to a device",
             Action::Export => "export",
+            Action::RestoreData => "put an earlier copy of the data back",
         }
     }
 }
@@ -425,7 +421,6 @@ pub const DEVICE_TOOLS: &[&str] = &[
 
 /// The licence state, held in memory for as long as the application runs.
 pub struct Licensing {
-    store_edition: bool,
     dir: PathBuf,
     key: VerifyingKey,
     clock: Arc<dyn Clock>,
@@ -439,6 +434,10 @@ pub struct Licensing {
     ended_at: Mutex<Option<Instant>>,
     /// How many checks running found the licence in use unreadable.
     unread: AtomicU32,
+    /// What the application is doing that ends this run, while it hands
+    /// over to an installer: nothing is permitted from then on, whatever
+    /// the licence says. `None` at every other time.
+    stopped: Mutex<Option<String>>,
 }
 
 /// The last check of this run: the wall and monotonic clocks when it was
@@ -477,20 +476,14 @@ impl Licensing {
     /// Read-only until the first check: nothing is permitted on a state
     /// that has not been worked out.
     pub fn new(
-        store_edition: bool,
         dir: PathBuf,
         key: VerifyingKey,
         clock: Arc<dyn Clock>,
         machine: Arc<dyn MachineSource>,
         keychain: Option<Arc<keyring::Entry>>,
     ) -> Licensing {
-        let first = if store_edition {
-            View::blank(Standing::NotRequired)
-        } else {
-            View::blank(Standing::TrialOver)
-        };
+        let first = View::blank(Standing::TrialOver);
         Licensing {
-            store_edition,
             dir,
             key,
             clock,
@@ -500,20 +493,44 @@ impl Licensing {
             last: Mutex::new(None),
             ended_at: Mutex::new(None),
             unread: AtomicU32::new(0),
+            stopped: Mutex::new(None),
         }
+    }
+
+    /// From now on nothing is permitted: every door the licence guards
+    /// refuses, saying the application is `doing` (words that follow "is").
+    /// For the moments between the data being made ready for another
+    /// version and that version's installer taking over. Says whether this
+    /// call is the one that stopped them: `false` when they already were.
+    pub fn stop_writes(&self, doing: &str) -> bool {
+        let mut stopped = self.stopped.lock().unwrap_or_else(|p| p.into_inner());
+        if stopped.is_some() {
+            return false;
+        }
+        *stopped = Some(doing.to_string());
+        true
+    }
+
+    /// The doors are as the licence leaves them again: the installer did
+    /// not take over.
+    pub fn resume_writes(&self) {
+        *self.stopped.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// What the application is doing that stopped every write, if it is.
+    pub fn writes_stopped(&self) -> Option<String> {
+        self.stopped
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// This build's licensing, kept in `dir`, on this computer's clock.
     pub fn for_this_build(dir: PathBuf) -> Licensing {
-        let keychain = if crate::edition::STORE {
-            None
-        } else {
-            keyring::Entry::new(crate::keychain::SERVICE, marker::KEYCHAIN_ACCOUNT)
-                .ok()
-                .map(Arc::new)
-        };
+        let keychain = keyring::Entry::new(crate::keychain::SERVICE, marker::KEYCHAIN_ACCOUNT)
+            .ok()
+            .map(Arc::new);
         Licensing::new(
-            crate::edition::STORE,
             dir,
             corelens_licence::publisher_key(),
             Arc::new(SystemClock),
@@ -526,7 +543,6 @@ impl Licensing {
     #[cfg(test)]
     pub fn permitting() -> Licensing {
         let l = Licensing::new(
-            false,
             std::env::temp_dir(),
             corelens_licence::publisher_key(),
             Arc::new(SystemClock),
@@ -542,7 +558,6 @@ impl Licensing {
     #[cfg(test)]
     pub fn trial_over() -> Licensing {
         let l = Licensing::new(
-            false,
             std::env::temp_dir(),
             corelens_licence::publisher_key(),
             Arc::new(SystemClock),
@@ -569,11 +584,6 @@ impl Licensing {
     /// The text of a request file for this computer, made on `version` of
     /// Corelens with the label the person typed, if any.
     pub fn request_text(&self, version: &str, label: Option<&str>) -> Result<String, String> {
-        if self.store_edition {
-            return Err(
-                "The App Store edition needs no licence file: Apple licenses this copy.".into(),
-            );
-        }
         let code = self.binding()?;
         let today = date_of(self.clock.now());
         let request = corelens_licence::Request::new(code, version, today, label)
@@ -598,9 +608,6 @@ impl Licensing {
 
     /// [`Self::check`], with the monotonic clock's reading given.
     pub fn check_at(&self, db: &Mutex<Connection>, with_keychain: bool, mono: Instant) -> View {
-        if self.store_edition {
-            return self.view();
-        }
         let keychain = self.keychain.as_deref().filter(|_| with_keychain);
         let deferred = keychain.map(|e| Deferred {
             name: "keychain",
@@ -627,9 +634,6 @@ impl Licensing {
     /// The check itself, on a connection already held; `extra` is a further
     /// marker place (the keychain's, read beforehand).
     pub fn check_conn(&self, conn: &Connection, extra: Option<&dyn Place>, mono: Instant) -> View {
-        if self.store_edition {
-            return self.view();
-        }
         let wall = self.clock.now();
         let db_place = DbPlace(conn);
         let file_place = FilePlace(self.dir.join(marker::FILE));
@@ -657,7 +661,7 @@ impl Licensing {
         let machine = self.binding();
         let unread = text.is_err() || machine.is_err();
         let text = text.unwrap_or(None);
-        let mut view = evaluate(false, text.as_deref(), &self.key, &machine, &trial);
+        let mut view = evaluate(text.as_deref(), &self.key, &machine, &trial);
         // One read that fails, of the file or of the computer's identifier,
         // does not end the work of a licensed engineer: the licence last read
         // stands, until its own expiry, while it is read again.
@@ -730,6 +734,14 @@ impl Licensing {
 
     /// [`Self::permit`], with the monotonic clock's reading given.
     pub fn permit_at(&self, action: Action, mono: Instant) -> Result<(), String> {
+        // Handing over to an installer: asked before the licence, and no
+        // save is let through as one is for a while after a licence ends.
+        if let Some(doing) = self.writes_stopped() {
+            return Err(format!(
+                "Corelens Desktop AI is {doing}, so it cannot {} now. Nothing has been removed.",
+                action.what()
+            ));
+        }
         let v = self.view();
         if !v.read_only {
             return Ok(());
@@ -764,11 +776,6 @@ impl Licensing {
     /// folder, replacing any earlier one, and the state is checked again; a
     /// file refused leaves the one already kept where it is.
     pub fn install(&self, db: &Mutex<Connection>, text: &str) -> Result<View, LoadError> {
-        if self.store_edition {
-            return Err(LoadError::file(
-                "The App Store edition needs no licence file: Apple licenses this copy.",
-            ));
-        }
         let licence = verify_here(text, &self.key, &self.binding())?;
         let judged = self
             .last
@@ -830,28 +837,33 @@ fn recheck(app: &AppHandle, with_keychain: bool) {
 }
 
 /// Ends what was already running when the copy became read-only: the
-/// checks, a sweep and every terminal session.
+/// checks, a sweep, a device's traceroute, a capture's comparison with its
+/// device and every terminal session.
 fn wind_down(app: &AppHandle) {
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<AppState>();
-        state.jobs.cancel(crate::jobs::Kind::Sweep);
-        state.jobs.cancel(crate::jobs::Kind::SweepIdentify);
-        if let Err(e) = crate::commands::stop_validation(state.clone()).await {
-            crate::applog::warn("licence", &format!("the checks were not all stopped: {e}"));
-        }
-        if let Err(e) = crate::terminal::ssh_close_all(state).await {
-            crate::applog::warn("licence", &format!("the sessions were not all ended: {e}"));
-        }
-    });
+    tauri::async_runtime::spawn(async move { wind_down_now(&app).await });
+}
+
+/// [`wind_down`], done by the time it comes back: for the caller that
+/// goes on to hand the data to another version.
+pub async fn wind_down_now(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.jobs.cancel(crate::jobs::Kind::Sweep);
+    state.jobs.cancel(crate::jobs::Kind::SweepIdentify);
+    state.jobs.cancel(crate::jobs::Kind::Traceroute);
+    state.jobs.cancel(crate::jobs::Kind::TraceHere);
+    state.jobs.cancel(crate::jobs::Kind::CompareLive);
+    if let Err(e) = crate::commands::stop_validation(state.clone()).await {
+        crate::applog::warn("licence", &format!("the checks were not all stopped: {e}"));
+    }
+    if let Err(e) = crate::terminal::ssh_close_all(state).await {
+        crate::applog::warn("licence", &format!("the sessions were not all ended: {e}"));
+    }
 }
 
 /// Checks again with the keychain once the window is up, then every hour
 /// and on waking, for as long as the application runs.
 pub fn watch(app: AppHandle) {
-    if crate::edition::STORE {
-        return;
-    }
     let spawned = std::thread::Builder::new()
         .name("licence".into())
         .spawn(move || {
@@ -882,11 +894,6 @@ pub fn licence_status(state: State<'_, AppState>) -> View {
 #[tauri::command(async)]
 pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> Result<Option<View>, LoadError> {
     use tauri_plugin_dialog::DialogExt;
-    if crate::edition::STORE {
-        return Err(LoadError::file(
-            "The App Store edition needs no licence file: Apple licenses this copy.",
-        ));
-    }
     let Some(picked) = app
         .dialog()
         .file()
@@ -901,14 +908,11 @@ pub fn licence_load(app: AppHandle, state: State<'_, AppState>) -> Result<Option
     let meta = std::fs::metadata(&path)
         .map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
     if meta.len() > 64 * 1024 {
-        return Err(LoadError::file(
-            "This is not a Corelens licence file: it is far larger than one.",
-        ));
+        return Err(LoadError::no_licence("it is far larger than one"));
     }
     let bytes = std::fs::read(&path)
         .map_err(|e| LoadError::file(format!("The file could not be read: {e}")))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| LoadError::file("This is not a Corelens licence file: it is not text."))?;
+    let text = String::from_utf8(bytes).map_err(|_| LoadError::no_licence("it is not text"))?;
     let view = state.licence.install(&state.db, &text)?;
     let _ = app.emit(EVENT, &view);
     Ok(Some(view))
@@ -942,6 +946,23 @@ pub fn licence_save_request(
         .map_err(|e| format!("The request file could not be written: {e}"))?;
     crate::applog::info("licence", "a licence request file was saved");
     Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+/// Refuses this product's own request code where a service's key is
+/// pasted: it is the one other value Corelens itself puts on the clipboard
+/// for a person to send somewhere, a single word like a key. Told by its
+/// written form, its groups and its check character, so that no key made of
+/// the same letters is taken for one.
+pub fn not_our_request_code(pasted: &str) -> CmdResult<()> {
+    let grouped = pasted
+        .trim()
+        .split('-')
+        .map(|g| g.chars().count())
+        .eq([5, 5, 5, 5, 5, 2]);
+    if grouped && MachineCode::parse(pasted).is_ok() {
+        return Err("What is on the clipboard is this program's licence request code, from Settings → Licence, not a key. Copy the key itself, then press Paste.".into());
+    }
+    Ok(())
 }
 
 /// The name the save dialog offers for a request file.

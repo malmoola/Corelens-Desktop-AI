@@ -7,13 +7,12 @@
  * two cannot draw the same link differently.
  */
 import { CORNER_RADIUS, routePath } from './avoidRoute';
-import { type BezierInput, bezierPath, bezierPoints } from './bezierPath';
+import { bezierPath, bezierPoints, curveBetween } from './bezierPath';
 import { type LinkLayout, type Pt, orthoPoints, squareWaypoints } from './linkLayout';
-import type { Side } from './routeLinks';
 import { waypointRoute } from './waypointRoute';
 import type { LinkData } from '../types/domain';
 
-const BEZIER_SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const satisfies Record<Side, string>;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Path types drawn as horizontal and vertical runs. */
 export function isOrthogonal(kind: LinkData['pathType'] | undefined): boolean {
@@ -57,29 +56,18 @@ export function linkPath(
     const { path, labelAt } = routePath(corners, radius);
     return { path, labelX: labelAt.x, labelY: labelAt.y, corners: [...corners] };
   }
+  if (lay.points && lay.points.length === 4) {
+    // Over or under what stands between its two devices.
+    const [, up, down] = lay.points as [Pt, Pt, Pt, Pt];
+    const label = { labelX: round2((up.x + down.x) / 2), labelY: up.y };
+    if (kind === 'straight') return { path: `M${s.x},${s.y}L${up.x},${up.y}L${down.x},${down.y}L${t.x},${t.y}`, ...label, corners: [...lay.points] };
+    return { path: `M${s.x},${s.y}Q${s.x},${up.y} ${up.x},${up.y}L${down.x},${down.y}Q${t.x},${down.y} ${t.x},${t.y}`, ...label, corners: null };
+  }
   if (kind === 'straight') {
     return { path: `M${s.x},${s.y}L${t.x},${t.y}`, labelX: (s.x + t.x) / 2, labelY: (s.y + t.y) / 2, corners: [s, t] };
   }
-  const [path, labelX, labelY] = bezierPath(curveOf(lay, curvature));
+  const [path, labelX, labelY] = bezierPath(curveBetween(s, t, curvature));
   return { path, labelX, labelY, corners: null };
-}
-
-/** A laid-out link as the curve drawn between its ends. */
-function curveOf(lay: Pick<LinkLayout, 's' | 't'>, curvature: number | undefined): BezierInput {
-  const { s, t } = lay;
-  return {
-    sourceX: s.x,
-    sourceY: s.y,
-    targetX: t.x,
-    targetY: t.y,
-    sourcePosition: BEZIER_SIDE[s.side],
-    targetPosition: BEZIER_SIDE[t.side],
-    // Round a ring or on a slope a curve leaves along the outline's normal,
-    // not square to the side the end is counted on.
-    ...(s.n ? { sourceDir: s.n } : {}),
-    ...(t.n ? { targetDir: t.n } : {}),
-    curvature,
-  };
 }
 
 /**
@@ -98,6 +86,7 @@ export function linkReach(
   const ortho = isOrthogonal(kind);
   if (waypoints.length > 0) return ortho ? [s, ...squareWaypoints(s, waypoints, t), t] : [s, ...waypoints, t];
   if (ortho) return [...(lay.points ?? orthoPoints(s, t))];
+  if (lay.points) return [...lay.points];
   if (kind === 'straight') return [s, t];
-  return bezierPoints(curveOf(lay, curvature));
+  return bezierPoints(curveBetween(s, t, curvature));
 }

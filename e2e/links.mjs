@@ -212,7 +212,7 @@ const pathEnds = async (edgeId) => {
   const ends = page.locator(".cv-edge-endpoint");
   check("a selected link shows its two end handles", (await ends.count()) === 2);
   check("and they are drawn in the one label host",
-    (await page.locator(".cv-edge-labels .cv-edge-endpoint").count()) === 2);
+    (await page.locator(".react-flow__viewport-portal .cv-edge-endpoint").count()) === 2);
   const handle = await ends.nth(1).boundingBox();
   // Port 3 of 4 on the router's left edge: y = 100 + 76 * (2.2 + 19.6 * 2.5 / 4) / 24.
   const port3 = toScreen(700 + 76 * 2.2 / 24, 100 + 76 * (2.2 + 19.6 * 2.5 / 4) / 24);
@@ -374,14 +374,16 @@ const pathEnds = async (edgeId) => {
       const el = document.querySelector('.cv-link-band.is-live[data-node="rtr"]');
       if (!el) return null;
       const r = el.getBoundingClientRect();
-      return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, stroke: getComputedStyle(el).strokeWidth };
+      return { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2, // On screen: the stroke is in the page's units, and the page is
+      // drawn at the zoom.
+      wide: parseFloat(getComputedStyle(el).strokeWidth) * new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform).a };
     })(),
   }));
   const cx = (n.left + n.right) / 2, cy = (n.top + n.bottom) / 2;
   check("pointed at, a device's one dot stays hidden and untouchable",
     pointed.dots.length === 1 && pointed.dots.every(([v, pe]) => v === "hidden" && pe === "none"), JSON.stringify(pointed.dots));
-  check("…and its ring band shows, centred on it",
-    pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && pointed.band.stroke === "12px",
+  check("…and its ring band shows, centred on it, twelve pixels wide",
+    pointed.band !== null && Math.abs(pointed.band.x - cx) < 1 && Math.abs(pointed.band.y - cy) < 1 && Math.abs(pointed.band.wide - 12) < 0.01,
     JSON.stringify({ band: pointed.band, cx, cy }));
   await page.mouse.move(5, 5);
   await settle(page);
@@ -479,14 +481,23 @@ const openFresh = async (served = null) => {
 };
 
 {
-  // The project above is written in an older form, which opening brings up
-  // to date and saves. That save is a project as this version writes it.
+  // The project above is written in an older form. Opening it reads it
+  // into today's and writes nothing: reading is not a change, and only a
+  // save somebody causes writes it. Saved by hand, it is a project as this
+  // version writes it.
   const first = await openFresh();
   await first.fresh.locator(".cv-project-open").first().click();
+  await settle(first.fresh);
+  // Past the delay an autosave would have waited.
+  await first.fresh.waitForTimeout(3500);
+  await settle(first.fresh);
+  const opened = await first.fresh.evaluate(() => ({ dirty: window.__cvStore.getState().dirty, saves: window.__saves }));
+  check("a project in an older form opened and left alone is not marked changed, and nothing is saved for it", opened.dirty === false && opened.saves === 0, JSON.stringify(opened));
+  await first.fresh.evaluate(() => window.__cvStore.getState().saveProject());
   await first.fresh.waitForFunction(() => window.__lastSave !== null).catch(() => {});
   const current = await first.fresh.evaluate(() => window.__lastSave);
   await first.fresh.close();
-  check("a project in an older form is saved in the current one", current !== null);
+  check("saved by hand, it is written in the current form", current !== null && Array.isArray(current.document.pages) && current.document.nodes === undefined, JSON.stringify(Object.keys(current?.document ?? {})));
   if (current) {
     // Without the sizes the canvas last measured, as a project written by
     // an import or an assistant is: nothing has drawn it yet.
@@ -599,6 +610,44 @@ const openFresh = async (served = null) => {
   const chipOnDevice = read.chips.filter((c) => read.devices.some((d) => meets(c, d)));
   check("no port chip meets a device", chipOnDevice.length === 0, JSON.stringify(chipOnDevice));
   await tab.close();
+}
+
+// ------------------------------------------------------------- past what stands in the row
+// Three devices level with each other and a link between the outer two: it
+// runs over the one between while that is drawn, straight across once a
+// filter has taken it off the page, and over it again when it is back.
+{
+  const node = (id, label, x) => device(id, label, x, 200, "access-switch", { showDetails: false, addresses: [] });
+  const nodes = [node("a", "SW-A", 0), node("b", "MID", 200), node("c", "SW-C", 500)];
+  const edges = [{ id: "ac", source: "a", target: "c", type: "live",
+    data: { sourcePortLabel: "", targetPortLabel: "", label: "", pathType: "smoothstep", direction: "none", width: 2, enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "healthy" } } }];
+  await page.evaluate(({ nodes, edges }) => {
+    const st = window.__cvStore.getState();
+    st.addPage?.("Row");
+    const now = window.__cvStore.getState();
+    now.applyCrawlChanges([{ id: "row", kind: "added", subject: "device", title: "row", details: [], accept: true, addNodes: nodes, addEdges: edges }]);
+  }, { nodes, edges });
+  await settle(page);
+  const at = await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages.find((p) => p.id === s.doc.activePageId);
+    const link = pg.edges.find((e) => { const n = (id) => pg.nodes.find((x) => x.id === id)?.data.label; return n(e.source) === "SW-A" && n(e.target) === "SW-C"; });
+    return { link: link?.id, y: pg.nodes.find((n) => n.data.label === "SW-A")?.position.y };
+  });
+  const top = async () => {
+    const d = await page.locator(`.react-flow__edge[data-id="${at.link}"] path`).first().getAttribute("d");
+    const n = d.match(/-?\d+(\.\d+)?/g).map(Number);
+    return Math.min(...n.filter((_, i) => i % 2 === 1)) - at.y;
+  };
+  const hide = async (filter) => {
+    await page.evaluate((f) => window.__cvStore.getState().setCanvasFilter(f), filter);
+    await settle(page);
+  };
+  check("a link along a row runs over the device between its two", (await top()) < -6, String(await top()));
+  await hide({ text: "SW-", hide: true });
+  check("with that device hidden by a filter it runs straight across", (await page.locator(".react-flow__node", { hasText: "MID" }).count()) === 0 && (await top()) > 0, String(await top()));
+  await hide(null);
+  check("and over it again when the filter is cleared", (await top()) < -6, String(await top()));
 }
 
 await browser.close();

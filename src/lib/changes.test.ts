@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, heldForComparison, confirmTimerView, decision, extrasMissing, irreversible, slotKey, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
+import { ageParts, approvable, canPlanRollback, canReadBack, checkRowsInOrder, heldForComparison, confirmTimerView, decision, extrasMissing, irreversible, slotKey, heldProposals, initiallyTicked, isHeld, missing, needsTypedName, needsTypedNameIn, nextInReview, nextPending, nextToOpen, reachedObjects, secondsLeft, standsInFor, tone, typedReason, unknownsOf } from './changes';
 import type { Change, ChangeBlastRadius, ChangeCheckRow, ChangeChecks, ChangeTarget, ChangeTimer } from './ipc';
 
 const target = (seq: number, device: string, hard: boolean): ChangeTarget => ({
@@ -101,6 +101,29 @@ describe('the approval dialog', () => {
     expect(nextPending({ p: plan, n: newer }, true)?.id).toBe('p');
     expect(secondsLeft(older, 100 + 590_000)).toBe(10);
     expect(secondsLeft(older, 10_000_000)).toBe(0);
+  });
+
+  // After the first step of a fix plan was decided and closed, the dialog
+  // went on to the step whose proposal happened to be made first: step 3,
+  // then step 2.
+  it('a fix plan\u2019s review goes on in the plan\u2019s order, not in the order the proposals were made', () => {
+    const step = (id: string, createdMs: number, status: Change['status'] = 'pending'): Change => ({ ...change(id, createdMs, [target(0, 'SW1', true)], status), source: 'diagnose' });
+    // Steps 1, 2, 3 of the plan; 3 was made before 2.
+    const all = { s1: step('s1', 10, 'denied'), s2: step('s2', 30), s3: step('s3', 20) };
+    const order = ['s1', 's2', 's3'];
+    expect(nextPending(all, true)?.id).toBe('s3');
+    expect(nextInReview(all, order, 's1')?.id).toBe('s2');
+    expect(nextInReview({ ...all, s2: step('s2', 30, 'done') }, order, 's2')?.id).toBe('s3');
+    // A later step opened by itself and closed: back to the first that waits.
+    expect(nextInReview({ s1: step('s1', 10), s2: step('s2', 30), s3: step('s3', 20, 'denied') }, order, 's3')?.id).toBe('s1');
+    // Nothing of the plan waits: the review is over.
+    expect(nextInReview({ s1: step('s1', 10, 'denied'), s2: step('s2', 30, 'done') }, order, 's2')).toBeNull();
+    // A step of another plan, not in this order: the one waiting longest.
+    expect(nextInReview({ ...all, s2: step('s2', 30, 'done'), s3: step('s3', 20, 'done'), o2: step('o2', 50), o1: step('o1', 40) }, order, 's3')?.id).toBe('o1');
+    // No plan on screen: as before, the one waiting longest.
+    expect(nextInReview(all, [], 's1')?.id).toBe('s3');
+    // The change just closed is never the next one.
+    expect(nextInReview({ s1: step('s1', 10) }, ['s1'], 's1')).toBeNull();
   });
 
   it('offers rollback only where something was pushed, and tones each status', () => {

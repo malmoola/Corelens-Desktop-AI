@@ -3,8 +3,7 @@
 // shows what it answered, and the trial's days, an expiry close by or
 // read-only are a short notice on the start screen and in the top bar that
 // opens Settings → Licence, which also says what read-only keeps and stops.
-// About says the state as well, for every state; the App Store's copy says
-// once where it came from and is asked for nothing. This computer's request
+// About says the state as well, for every state. This computer's request
 // code is shown to copy or save as a request file, and a licence for another
 // computer is refused with that reason. The state itself is worked out in
 // Rust; the stub stands in for it. Invented customers, licence ids and
@@ -28,7 +27,7 @@ const project = {
 
 // An invented request code, written the way the backend writes one.
 const CODE = "0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-23";
-const blank = { readOnly: false, daysLeft: null, trialEnds: null, customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: CODE, machineProblem: null, clockBack: false, edition: "direct" };
+const blank = { readOnly: false, daysLeft: null, trialEnds: null, customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: CODE, machineProblem: null, clockBack: false };
 const ELSEWHERE = "This licence (LIC-EXAMPLE-9) was issued for another computer, whose request code is 1ZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZ.";
 const VIEWS = {
   trial: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17" },
@@ -36,7 +35,6 @@ const VIEWS = {
   expiring: { ...blank, state: "expiring", daysLeft: 6, customer: "Example Co", licenceId: "LIC-EXAMPLE-1", expiry: "2027-01-10", seats: 3, features: ["ai"] },
   licensed: { ...blank, state: "licensed", daysLeft: 300, customer: "Example Co", licenceId: "LIC-EXAMPLE-2", expiry: "2027-12-31", seats: 5, features: ["ai", "collection"] },
   expired: { ...blank, state: "expired", readOnly: true, daysLeft: 0, customer: "Example Co", licenceId: "LIC-EXAMPLE-3", expiry: "2026-11-30", seats: 2, features: [] },
-  store: { ...blank, state: "notRequired", edition: "store", requestCode: null },
   elsewhere: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", problem: ELSEWHERE, problemKind: "otherComputer" },
   noMachine: { ...blank, state: "trial", daysLeft: 9, trialEnds: "2026-12-17", requestCode: null, machineProblem: "Corelens could not read this computer's identifier, so it cannot make a request code or check a licence against this computer. /etc/machine-id is empty. Running systemd-machine-id-setup as root, or dbus-uuidgen --ensure where there is no systemd, writes one." },
 };
@@ -64,7 +62,7 @@ const open = async (view, loads = null, width = 1500, p = project) => {
         if (cmd === "save_project") return Promise.resolve();
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
         if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
-        if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1, edition: view.edition });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.22.16", dataDir: "/nowhere", documentVersion: 1 });
         if (cmd === "licence_status") return Promise.resolve(view);
         if (cmd === "licence_load") return typeof loads === "string" || loads?.kind ? Promise.reject(loads) : Promise.resolve(loads);
         if (cmd === "licence_save_request") return Promise.resolve("/home/example/corelens-licence-request.json");
@@ -311,35 +309,6 @@ for (const [name, [said, state]] of Object.entries(ABOUT)) {
     const colour = await line.evaluate((el) => getComputedStyle(el).color);
     check(`About says ${name} in the chrome's colour for down`, colour === "rgb(255, 98, 89)", colour);
   }
-  await page.close();
-}
-// The App Store's copy: its state is the lead that says where it came from,
-// said once, and it is not sent to a licence that does not cover it.
-{
-  const page = await open(VIEWS.store);
-  await page.locator(".cv-project-open").first().click();
-  await settle(page);
-  await page.locator("details.cv-more > summary").click();
-  await page.locator("details.cv-more button", { hasText: "About" }).click();
-  await settle(page);
-  const about = await page.locator(".cv-modal").innerText();
-  const said = about.match(/This copy came from the (Mac )?App Store/g) ?? [];
-  check("About in the App Store's copy says once that it came from the Mac App Store", said.length === 1 && said[0] === "This copy came from the Mac App Store", said.join(" | "));
-  check("About in the App Store's copy says Apple licenses it, and nothing of a trial", /Apple’s standard licence agreement/.test(about) && !/14-day trial/.test(about) && !/commercial software/.test(about));
-  check("About in the App Store's copy does not point at LICENSE.txt for its terms", !/LICENSE\.txt/.test(about) && /© 2026 Ritaj LLC\. All rights reserved\./.test(about), about.slice(0, 600));
-  check("About in the App Store's copy says Corelens is not affiliated with the companies it names", /Corelens is not affiliated with or endorsed by any of them\./.test(about));
-  await page.close();
-}
-
-// ------------------------------------------------------------ the App Store's copy: nothing asked of it
-{
-  const page = await open(VIEWS.store);
-  check("the App Store's copy shows no notice", await page.locator('[data-action="licence-notice"]').count() === 0);
-  await openSettings(page);
-  check("its Settings says no licence file is needed", (await page.locator('[data-field="licence-state"]').textContent())?.includes("No licence file is needed."));
-  check("and offers no Load licence…", await page.locator('[data-action="licence-load"]').count() === 0);
-  check("nor a request code", await page.locator('[data-field="licence-request"]').count() === 0);
-  check("nor what read-only means, which it never is", await page.locator('[data-field="licence-read-only-means"]').count() === 0);
   await page.close();
 }
 

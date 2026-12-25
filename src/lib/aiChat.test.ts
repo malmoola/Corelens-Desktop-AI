@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, groundingLine, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, TERMINAL_NOTE_TAIL, type ChatItem } from './aiChat';
+import { applyEvent, canCarryOn, CARRY_ON, changeIdOf, costNote, diagnosisIdOf, dollars, describeCall, deviceContext, devicesContext, groundingLine, isChatShortcut, itemsFromHistory, linkContext, parseTable, tokens, withoutUnsent, TERMINAL_NOTE_TAIL, type ChatItem } from './aiChat';
 import { en } from '../i18n/en';
 import type { AiChatRow } from './ipc';
 import { readText } from './sourceText.fixture';
@@ -12,7 +12,7 @@ describe('the chat panel', () => {
     const items = itemsFromHistory([
       row({ role: 'user', text: 'is SW1 ok?' }),
       row({ role: 'assistant', text: 'Checking.', provider: 'anthropic', calls: [{ id: 't1', name: 'run_show_command', arguments: { target: 'SW1', command: 'show ip arp' } }] }),
-      row({ role: 'tools', results: [{ id: 't1', name: 'run_show_command', content: 'SW1 (192.0.2.10) · Cisco IOS\nParsed with cisco_ios_show_ip_arp.textfsm (1 row(s)):\n{"ADDRESS":"192.0.2.1","INTERFACE":"Vlan10"}\nOutput (2 line(s)):\n...', isError: false }] }),
+      row({ role: 'tools', results: [{ id: 't1', name: 'run_show_command', content: 'SW1 (192.0.2.10) · Cisco IOS\nParsed with cisco_ios_show_ip_arp.textfsm (1 row):\n{"ADDRESS":"192.0.2.1","INTERFACE":"Vlan10"}\nOutput (2 lines):\n...', isError: false }] }),
       row({ role: 'assistant', text: 'Yes.', provider: 'anthropic', calls: [] }),
     ]);
     expect(items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool', 'assistant']);
@@ -178,8 +178,14 @@ describe('the chat panel', () => {
     expect(describeCall({ query: 'Vlan10' })).toEqual({ target: '', command: 'Vlan10' });
   });
 
+  it('reads the rows of an answer in this version\'s words and an earlier one\'s', () => {
+    const table = { columns: ['A'], rows: [['1']] };
+    const said = (rows: string) => `Parsed with x.textfsm (${rows}):\n{"A":"1"}\nOutput (1 line):\nx`;
+    for (const rows of ['1 row', '2 rows', '1 row(s)']) expect(parseTable(said(rows))).toEqual(table);
+  });
+
   it('reads no table where there is none, and no change where none is named', () => {
-    expect(parseTable('Output (3 line(s)):\nfoo')).toBeNull();
+    expect(parseTable('Output (3 lines):\nfoo')).toBeNull();
     expect(changeIdOf('the vault in Corelens is locked')).toBeNull();
   });
 
@@ -197,7 +203,21 @@ describe('the chat panel', () => {
   it('names a device by its primary address and a link by both ends', () => {
     expect(deviceContext({ label: 'SW1', addresses: [{ address: '192.0.2.9' }, { address: '192.0.2.10', isPrimary: true }] })).toBe('device SW1 (192.0.2.10)');
     expect(deviceContext({ hostname: 'rtr1.example.test' })).toBe('device rtr1.example.test');
+    expect(deviceContext({ label: 'Server room', deviceType: 'zone' })).toBe('section Server room');
+    expect(deviceContext({ label: 'Provider', deviceType: 'cloud', addresses: [{ address: '203.0.113.9' }] })).toBe('cloud Provider (203.0.113.9)');
     expect(linkContext('SW1', 'Gi1/0/1', 'RTR1', '')).toBe('link SW1 Gi1/0/1 to RTR1');
+  });
+
+  it('names several devices each the way one is, and counts those past a screenful', () => {
+    const sw = (n: number) => ({ label: `SW${n}`, addresses: [{ address: `192.0.2.${n}`, isPrimary: true }] });
+    expect(devicesContext([sw(1), { label: 'RTR1' }, sw(3)])).toBe('devices SW1 (192.0.2.1), RTR1, SW3 (192.0.2.3)');
+    // One device is a device, not a list of one.
+    expect(devicesContext([sw(1)])).toBe('device SW1 (192.0.2.1)');
+    const many = Array.from({ length: 23 }, (_, i) => ({ label: `SW${i + 1}` }));
+    const said = devicesContext(many);
+    expect(said.startsWith('devices SW1, SW2, ')).toBe(true);
+    expect(said.endsWith('SW20 and 3 more')).toBe(true);
+    expect(devicesContext(many, 2)).toBe('devices SW1, SW2 and 21 more');
   });
 });
 

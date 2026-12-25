@@ -86,7 +86,6 @@ await page.addInitScript(({ p }) => {
       if (cmd === "ssh_send") { window.__sent.push({ id: args.id, text: atob(args.bytes) }); return Promise.resolve(); }
       if (cmd === "ssh_close") { window.__closed.push(args.id); return Promise.resolve(); }
       if (cmd === "ssh_keepalive") { window.__keepalive.push(args); return Promise.resolve(); }
-      if (cmd === "ssh_sessions") return Promise.resolve([]);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
       if (cmd === "set_setting") {
         if (args.value === null || args.value === undefined) delete window.__settings[args.key];
@@ -177,7 +176,10 @@ let told = await st(() => window.__keepalive);
 check("switching it off tells the open console at once",
   told.length === 1 && told[0].id === "console-1" && told[0].keepAwake === false && told[0].seconds === 30, JSON.stringify(told));
 await consoleAwake.check();
+// The interval is taken when the field is left or Enter is pressed, so
+// that no number on the way to the one typed is sent to the session.
 await controlsBar.locator("label", { hasText: "Keepalive" }).locator("input").fill("45");
+await controlsBar.locator("label", { hasText: "Keepalive" }).locator("input").press("Enter");
 await settle(page);
 told = await st(() => window.__keepalive);
 check("and so do switching it on and a new interval",

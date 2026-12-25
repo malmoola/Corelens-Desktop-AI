@@ -67,7 +67,6 @@ await page.addInitScript(({ p, s }) => {
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-1", label: "Lab", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false }]);
       if (cmd === "ssh_open") return Promise.resolve("ssh-1");
-      if (cmd === "ssh_sessions") return Promise.resolve([]);
       if (cmd === "ssh_send") return Promise.resolve();
       if (cmd === "terminal_excerpt") {
         return Promise.resolve({ sessionId: args.id, deviceId: "n1", device: "SW1", identity: "as opened by the engineer", address: "192.0.2.10",

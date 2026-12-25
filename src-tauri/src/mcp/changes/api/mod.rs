@@ -81,6 +81,11 @@ pub struct ApiHub {
 }
 
 impl ApiHub {
+    /// How many changes are being applied or rolled back at this moment.
+    pub fn busy_now(&self) -> usize {
+        self.busy.lock().map(|b| b.len()).unwrap_or(0)
+    }
+
     fn take_busy(&self, id: &str) -> Result<(), String> {
         let mut b = self.busy.lock().map_err(db_err)?;
         if !b.insert(id.to_string()) {

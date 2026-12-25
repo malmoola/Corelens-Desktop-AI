@@ -8,7 +8,7 @@
  * the only thing a commit shows. Saved credentials are never part of it: a
  * folder like this is made to be pushed somewhere.
  */
-import { stringify } from 'yaml';
+import { loadYaml } from './onDemand';
 
 /** The same value with every object's keys in sorted order. */
 export function sortedKeys(value: unknown): unknown {
@@ -24,7 +24,8 @@ export function sortedKeys(value: unknown): unknown {
   return value;
 }
 
-export function projectFolderFiles(pkg: Record<string, unknown>): { json: string; yaml: string } {
+export async function projectFolderFiles(pkg: Record<string, unknown>): Promise<{ json: string; yaml: string }> {
+  const { stringify } = await loadYaml();
   // Never the vault, even if a caller passes a package that carries one.
   const { vault: _vault, ...rest } = pkg;
   void _vault;

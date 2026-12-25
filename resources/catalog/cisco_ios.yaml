@@ -16,10 +16,7 @@ os: cisco_ios
 name: IOS / IOS-XE
 ntc_platform: cisco_ios
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version
@@ -57,6 +54,12 @@ role_hint:
     role: switch
   - match: ISR|ASR1|CSR1|C8[0-5]00
     role: router
+  # A branch router names itself by its number alone, on the line of its
+  # processor (`Cisco CISCO2911/K9 (revision 1.0)`, `Cisco 1841 (revision
+  # 7.0)`, `cisco C891F-K9 (revision 1.0)`); the numbers are those of Cisco's
+  # data sheets. One with switch ports of its own is a router still.
+  - match: '(?i)^cisco (?:cisco|c)?(?:81[29]|82[678]|83[167]|841|85[17]|86[17]|87[1678]|88[1678]|89[126789]|92[167]|931|110[19]|111[1-3678]|112[1678]|1131|1161|17[1256][0-2]|18[01][1-3]|18[46]1|19[24]1|26[1259][01]|28[0125]1|29[0125]1|36[24]0|37[24]5|38[24]5|39[24]5|720[46]|730[14])(?:[^0-9\r\n][^\r\n]*)?\('
+    role: router
   - match: C9800
     role: wlc
 role_defaults:
@@ -85,7 +88,7 @@ caps_probe:
       routing: ^Routing Protocol is "
     timeout: 30
   - id: show_run_include_ip_routing_router_ip_route_vrf_definition_i
-    cmd: show run | include ^ip routing|^router |^ip route |^vrf definition|^ip vrf |^interface Tunnel|^ip nat |^crypto |^ip policy|^mpls |^interface Port-channel|^ standby|^ vrrp|^ glbp
+    cmd: show run | include ^ip routing|^router |^ip route |^vrf definition|^ip vrf |^interface Tunnel|^ip nat |^crypto |^ *ip .*policy |^mpls |^interface Port-channel|^ standby|^ vrrp|^ glbp
     flags:
       routing: "^ip routing|^router |^ip route "
       ospf: ^router ospf
@@ -97,7 +100,9 @@ caps_probe:
       gre: ^interface Tunnel
       nat: "^ip nat "
       ipsec: "^crypto "
-      pbr: ^ip policy
+      # On an interface, indented as the device writes it, or for the
+      # device's own packets.
+      pbr: "^ ip policy |^ip local policy "
       mpls: "^mpls "
       switching: ^interface Port-channel
       fhrp: ^ standby|^ vrrp|^ glbp
@@ -118,6 +123,15 @@ caps_probe:
     gate: cap.switching
     flags:
       poe: Watts
+    timeout: 30
+  # Where nothing above says that the device routes: static routes alone are
+  # in no routing protocol, and a login may not be allowed the configuration.
+  # One that routes looks its table up; one that does not states its gateway.
+  - id: show_ip_route_0_0_0_0
+    cmd: show ip route 0.0.0.0
+    gate: "!cap.routing"
+    flags:
+      routing: "^Routing entry for |^% (?:Network|Subnet) not in table"
     timeout: 30
 commands:
   - id: show_version
@@ -570,14 +584,19 @@ commands:
     evidence: ntc-templates tests (1 captures)
   - id: show_ip_policy
     cmd: show ip policy
-    gate: cap.routing && cap.pbr
-    parser: none
+    # Asked wherever `show route-map` is: that no interface applies one is
+    # what keeps a route-map for routing protocols from being taken for one
+    # that may steer.
+    gate: cap.routing
+    # Which interface applies which route-map, and the one for the device's
+    # own packets (`local`): what makes an entry of `show route-map` steer.
+    parser: reader:cisco_ip_policy
     feeds:
       - policy_route
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: IP Routing Protocol-Independent command reference example; no capture
     corelens_reader: true
   - id: show_vrf
     cmd: show vrf
@@ -661,23 +680,23 @@ commands:
   - id: show_bgp_all_summary
     cmd: show bgp all summary
     gate: cap.bgp
-    parser: none
+    parser: reader:frr_bgp_summary
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Cisco's IOS BGP command reference
   - id: show_ip_bgp_vpnv4_all_summary
     cmd: show ip bgp vpnv4 all summary
     gate: cap.bgp && cap.vrf
-    parser: textfsm:cisco_ios_show_ip_bgp
+    parser: reader:frr_bgp_summary
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (8 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Cisco's IOS BGP command reference
   - id: show_isis_neighbors
     cmd: show isis neighbors
     gate: cap.isis
@@ -943,6 +962,20 @@ commands:
     timeout: 120
     verified: lab
     evidence: ntc-templates tests (4 captures); Corelens cisco_ios reader
+    corelens_reader: true
+  # Read for the default gateway of a switch that does not route. A
+  # configured `ip route`, the management VRF's among them, does not say
+  # that it does.
+  - id: show_ip_route_default
+    cmd: show ip route 0.0.0.0
+    gate: "!role.router"
+    parser: reader:ios_default_gateway
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: lab
+    evidence: Corelens cisco_ios reader; captured on a WS-C2960CX, IOS 15.2(7)E, without ip routing
     corelens_reader: true
   - id: show_ip_route_static
     cmd: show ip route static

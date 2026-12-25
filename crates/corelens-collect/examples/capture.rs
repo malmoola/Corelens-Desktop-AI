@@ -1,7 +1,7 @@
 //! Capture replies from a device into `captures/<host>/<command>.txt`, the
 //! layout `import_captures` reads. Raw, unparsed, exactly as the
-//! device answered, through the sidecar so paging and prompts are handled
-//! the way a collection handles them. A lab harness: kept.
+//! device answered, through the session engine so paging and prompts are
+//! handled the way a collection handles them. A lab harness: kept.
 //!
 //!     CORELENS_CAPTURE_PASSWORD=… cargo run -p corelens-collect --example capture -- \
 //!         --host 192.0.2.10 --user reader --out captures [--port 22] [--os cisco_ios] \
@@ -16,15 +16,15 @@
 //! before it is written: these files are meant to be shared. The password
 //! comes from `CORELENS_CAPTURE_PASSWORD` (and `CORELENS_CAPTURE_ENABLE`
 //! with `--enable`), never from an argument, so it is not in a shell
-//! history. The sidecar is found the way the app finds it in development:
-//! `sidecar/.venv`, or `CORELENS_SIDECAR_PYTHON`.
+//! history.
 
 use std::path::PathBuf;
 
 use corelens_catalog::{load_dir, verdict, Verdict};
 use corelens_collect::fingerprint::{identify, is_refusal, probes};
+use corelens_collect::rust_session::RustStart;
 use corelens_collect::scrub::scrub;
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::session::{guarded_run, Auth, CollectorSession, StartSession};
 use serde_json::{json, Value};
 
 fn repo() -> PathBuf {
@@ -100,27 +100,6 @@ async fn main() {
     let templates = std::env::var("CORELENS_TEMPLATES_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| repo().join("resources/templates/ntc"));
-    let location = match std::env::var("CORELENS_SIDECAR_PYTHON") {
-        Ok(python) => SidecarLocation {
-            python: PathBuf::from(python),
-            cwd: std::env::var("CORELENS_SIDECAR_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| repo().join("sidecar")),
-            templates_dir: templates,
-        },
-        Err(_) => {
-            let venv = repo().join("sidecar/.venv/bin/python");
-            if !venv.exists() {
-                eprintln!("no sidecar: make sidecar/.venv (sidecar/README.md) or set CORELENS_SIDECAR_PYTHON");
-                std::process::exit(2);
-            }
-            SidecarLocation {
-                python: venv,
-                cwd: repo().join("sidecar"),
-                templates_dir: templates,
-            }
-        }
-    };
     let auth = Auth {
         username: user,
         password,
@@ -131,7 +110,10 @@ async fn main() {
         },
         private_key: None,
     };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let mut engine = RustStart::new(templates)
+        .start()
+        .await
+        .expect("the session engine starts");
 
     // Which catalog: named, or fingerprinted through a generic session. The
     // answer to the fingerprint names the form of the OS to open (an FTD
@@ -140,7 +122,7 @@ async fn main() {
     let os = match os_arg {
         Some(os) => os,
         None => {
-            let r = sidecar
+            let r = engine
                 .open(
                     "fp",
                     &host,
@@ -162,8 +144,7 @@ async fn main() {
             }
             let mut found = None;
             for probe in probes(&catalogs) {
-                let reply = sidecar
-                    .run("fp", &probe, "none", &[], 20000)
+                let reply = guarded_run(&mut engine, "fp", &probe, "none", &[], 20000)
                     .await
                     .expect("run");
                 if reply.status == "ok" && !is_refusal(&reply.raw) {
@@ -174,7 +155,7 @@ async fn main() {
                     }
                 }
             }
-            let _ = sidecar.close("fp").await;
+            let _ = engine.close("fp").await;
             let Some(os) = found else {
                 eprintln!("{host}: no catalog fingerprint matched; pass --os");
                 std::process::exit(1);
@@ -228,7 +209,7 @@ async fn main() {
         catalog.session_spec_for(&answer)
     };
     // First contact is trusted here, as `ssh` does; the fingerprint is printed to compare by hand.
-    let r = sidecar
+    let r = engine
         .open(
             "s",
             &host,
@@ -267,8 +248,7 @@ async fn main() {
             .map(|c| c.parser.clone())
             .filter(|p| p.starts_with("textfsm:"))
             .unwrap_or_else(|| "none".into());
-        let reply = sidecar
-            .run("s", cmd, &parser, &[], 60000)
+        let reply = guarded_run(&mut engine, "s", cmd, &parser, &[], 60000)
             .await
             .expect("run");
         let path = dir.join(format!("{}.txt", slug(cmd)));
@@ -291,7 +271,7 @@ async fn main() {
             reply.rows.len()
         );
     }
-    let _ = sidecar.close("s").await;
-    sidecar.quit().await;
+    let _ = engine.close("s").await;
+    engine.quit().await;
     eprintln!("{n} files under {}", dir.display());
 }

@@ -1,20 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULTS, chipInk, deviceColor, statusMark } from '../../theme';
 
-import { useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '../../state/store';
-import { openSsh } from '../sshActions';
-import { deviceContext } from '../../lib/aiChat';
+import { foldsNow, useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '../../state/store';
+import { DevicePorts } from './DevicePorts';
+import { openSsh, openSshMany, sshTheseLabel } from '../sshActions';
+import { deviceContext, devicesContext } from '../../lib/aiChat';
+import { devicesAmong, diagnoseNames } from '../../lib/selectionActions';
 import { isDesktop } from '../../lib/ipc';
-import { selectionTargets } from '../../lib/backupTargets';
+import { selectionLacksAddress, selectionTargets } from '../../lib/backupTargets';
 import { baselineSummary, baselineVerdicts, judgeBaselinesNow, verdictsFor } from '../../lib/baselines';
 import { useKept } from '../../lib/keptState';
+import { lastSaidOf } from '../../lib/projectSummary';
+import { countsSaid, useLastChecks } from '../useLastChecks';
+import { useTimes } from '../useTimes';
 import { InventorySection } from './InventorySection';
 import { whySays } from '../../lib/evidence';
 import { pluggedInto } from '../../lib/pluggedInto';
+import { foldedAmong } from '../../lib/folds';
 import { incompleteNote } from '../../lib/incomplete';
 import { defaultPort, portForKind } from '../../lib/probePort';
 // The catalogue's `t`, aliased: this file already has a `t` of its own.
 import { t as tr } from '../../i18n';
+import { PROJECT_NAME_MAX } from '../../lib/nameLimits';
 import { ProbeHistory } from './ProbeHistory';
 import { AttachmentsSection, NeighboursSection } from './DeviceRelations';
 import { PortView } from './PortView';
@@ -35,13 +42,15 @@ import { formatTime, isLocalFormat, zoneLabel } from '../../lib/timeFormat';
 import { DEVICE_LABEL } from '../icons';
 import { drawnSaidText } from '../drawnSaid';
 import { STATUS_COLOR } from '../edges/LiveEdge';
-import { describeRule, linkStatus } from '../../health/evaluate';
+import { decidingProbe, describeRule, linkStatus } from '../../health/evaluate';
+import { missedInWords, resultOf } from '../../lib/probeWords';
 import { describeSelection, shared, withTag, withoutTag, type ResizeOp, type TextPatch } from '../../lib/bulkEdit';
 import type { Shared } from '../../lib/bulkEdit';
 import { buildTimeline, shortDuration, totals } from '../../lib/statusHistory';
 import { capsFor, kindOf } from '../../lib/linkStyle';
 import { layersOf, toggleOn, type Layer } from '../../lib/layers';
 import { activePage, allEdges, pageEdgeById, pageNodeById } from '../../lib/pages';
+import { isContainer, isShape } from '../../lib/deviceKind';
 import { deviceCount, deviceHealthCounts, selectedEdgeIds, selectedNodeIds } from '../../state/chromeSelectors';
 import type {
   DeviceNodeData,
@@ -500,11 +509,18 @@ export function Inspector() {
   return (
     <aside className="cv-inspector" aria-label={tr('inspector.inspector')}>
       {many.length > 1 ? (
-        <MultiInspector ids={[...many]} />
+        <MultiInspector ids={[...many]} links={manyLinks.length} />
       ) : manyLinks.length > 1 && many.length === 0 ? (
         <MultiLinkInspector ids={[...manyLinks]} />
       ) : selectedNodeId ? (
-        <NodeInspector nodeId={selectedNodeId} />
+        <>
+          {/* One object's own fields, with links selected beside it: they
+              are named, since what is done to the selection is done to them. */}
+          {many.length === 1 && manyLinks.length > 0 && (
+            <p className="cv-help cv-inspector-with" data-region="with-links">{tr('inspector.withLinks', { count: manyLinks.length })}</p>
+          )}
+          <NodeInspector nodeId={selectedNodeId} />
+        </>
       ) : selectedEdgeId ? (
         <LinkInspector edgeId={selectedEdgeId} />
       ) : (
@@ -632,7 +648,7 @@ function MultiLinkInspector({ ids }: { ids: string[] }) {
  * Nothing here changes a field until that field is used, and a value the
  * selection disagrees on says so rather than showing the first one.
  */
-function MultiInspector({ ids }: { ids: string[] }) {
+function MultiInspector({ ids, links }: { ids: string[]; links: number }) {
   const nodes = useStore((s) => activePage(s.doc).nodes);
   const updateMany = useStore((s) => s.updateManyNodeData);
   const mapMany = useStore((s) => s.mapManyNodeData);
@@ -645,7 +661,15 @@ function MultiInspector({ ids }: { ids: string[] }) {
     return nodes.filter((n) => wanted.has(n.id));
   }, [nodes, ids]);
   const sel = useMemo(() => describeSelection(chosen), [chosen]);
+  // How many of them stand behind a chip: what is set here is set on them too.
+  const foldedAway = useStore((s) => foldedAmong(ids, foldsNow(s)));
   const toBackUp = useMemo(() => selectionTargets(chosen), [chosen]);
+  // With several devices selected, what one device's action row does is
+  // offered for all of them: boxes and text among them are not devices.
+  const picked = useMemo(() => devicesAmong(chosen), [chosen]);
+  const several = isDesktop && picked.length > 1;
+  const toDiagnose = useMemo(() => diagnoseNames(picked), [picked]);
+  const projectSsh = useStore((s) => s.doc.credentialDefaults?.ssh);
 
   const deviceIds = sel.devices.map((n) => n.id);
   const addTag = () => {
@@ -677,18 +701,49 @@ function MultiInspector({ ids }: { ids: string[] }) {
   return (
     <>
       <h2 className="cv-inspector-title">
-        {chosen.length} selected
+        {chosen.length + links} selected
         <span className="cv-inspector-sub">
-          {tr('plural.device', { count: sel.devices.length })}
-          {sel.notes.length > 0 && `, ${tr('plural.note', { count: sel.notes.length })}`}
+          {[
+            sel.deviceCount > 0 || sel.shapeCount + sel.notes.length === 0 ? tr('plural.device', { count: sel.deviceCount }) : '',
+            sel.shapeCount > 0 ? tr('plural.shape', { count: sel.shapeCount }) : '',
+            sel.notes.length > 0 ? tr('plural.note', { count: sel.notes.length }) : '',
+            links > 0 ? tr('plural.link', { count: links }) : '',
+          ].filter(Boolean).join(', ')}
+          {foldedAway > 0 && `, ${tr('fold.ofThese', { count: foldedAway })}`}
         </span>
       </h2>
-      {isDesktop && toBackUp.length > 0 && (
+      {isDesktop && (toBackUp.length > 0 || several) && (
         <div className="cv-inspector-actions" role="toolbar" aria-label={tr('inspector.actions')}>
-          <button type="button" className="cv-btn cv-btn-small" data-action="backup-selection" title={tr('backup.theseHint')}
-            onClick={() => useStore.getState().requestBackup(toBackUp)}>
-            {tr('backup.these', { count: toBackUp.length })}
-          </button>
+          {several && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="ssh-selection" title={tr('ssh.theseHint')}
+              onClick={() => void openSshMany(picked)}>
+              {sshTheseLabel(picked, projectSsh)}
+            </button>
+          )}
+          {toBackUp.length > 0 && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="backup-selection" title={tr('backup.theseHint')}
+              onClick={() => useStore.getState().requestBackup(toBackUp)}>
+              {tr(selectionLacksAddress(chosen) ? 'backup.ofThese' : 'backup.these', { count: toBackUp.length })}
+            </button>
+          )}
+          {several && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="ask-ai-selection" title={tr('aiChat.askTheseHint')}
+              onClick={() => useStore.getState().askAi(devicesContext(picked.map((p) => p.data)))}>
+              {tr('aiChat.askThese', { count: picked.length })}
+            </button>
+          )}
+          {several && toDiagnose.length > 0 && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-selection" title={tr('diagnose.theseHint')}
+              onClick={() => useStore.getState().requestDiagnose({ scope: 'devices', targets: toDiagnose }, true)}>
+              {tr('diagnose.these', { count: toDiagnose.length })}
+            </button>
+          )}
+          {several && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="advisories-selection" title={tr('advisories.checkTheseHint')}
+              onClick={() => checkAdvisories(picked.map((p) => advisoryDeviceOf(p.id, p.data)))}>
+              {tr('advisories.checkThese', { count: picked.length })}
+            </button>
+          )}
         </div>
       )}
 
@@ -1222,6 +1277,8 @@ function DiagramInspector() {
   const probes = useStore((s) => s.doc.probes);
   const session = useStore((s) => s.session);
   const runtime = useRuntimeSlowly();
+  const lastChecks = useLastChecks();
+  const times = useTimes();
   const filter = useStore((s) => s.canvasFilter);
   const timeFormat = useStore((s) => s.settings.timeFormat);
   let lastCheck: number | null = null;
@@ -1260,8 +1317,9 @@ function DiagramInspector() {
         ))}
       </div>
       <dl className="cv-diagram-facts">
-        <div><dt>{tr('inspector.lastCheck')}</dt><dd>{lastCheck ? formatTime(lastCheck, timeFormat) : tr('inspector.never')}</dd></div>
-        <div><dt>{tr('inspector.onThePage')}</dt><dd>{tr('inspector.devicesLinks', { devices, links })} · {tr('plural.page', { count: pageCount })}</dd></div>
+        <div><dt>{tr('inspector.lastCheck')}</dt><dd data-hint="last-check">{lastCheck ? formatTime(lastCheck, timeFormat) : lastChecks ? times.when(lastChecks.checkedAt, false) : tr('inspector.never')}
+          {!running && lastChecks && <span className="cv-help cv-last-stood">{tr('inspector.lastStood', { counts: countsSaid(lastChecks) })}</span>}</dd></div>
+        <div><dt>{tr('inspector.onThePage')}</dt><dd>{tr('inspector.devicesLinks', { devices: tr('plural.device', { count: devices }), links: tr('plural.link', { count: links }) })} · {tr('plural.page', { count: pageCount })}</dd></div>
         {views.length > 0 && (
           <div><dt>{tr('inspector.views')}</dt><dd>{views.map((v) => (hiddenViews.has(v.id) ? tr('inspector.viewHidden', { name: v.name }) : v.name)).join(' · ')}</dd></div>
         )}
@@ -1275,19 +1333,20 @@ function DiagramInspector() {
         ) : (
           <button type="button" className="cv-btn cv-btn-small cv-btn-start" onClick={() => void useStore.getState().startValidation()}>{tr('topbar.startChecks')}</button>
         )}
-        <button type="button" className="cv-btn cv-btn-small" onClick={() => { useStore.getState().setDockTab('crawl'); useStore.getState().setPanelOpen(true); }}>{tr('inspector.discoverMore')}</button>
-        <button type="button" className="cv-btn cv-btn-small" onClick={() => { useStore.getState().setDockTab('backup'); useStore.getState().setPanelOpen(true); }}>{tr('inspector.backUp')}</button>
+        <button type="button" className="cv-btn cv-btn-small" onClick={() => useStore.getState().requestPanelTab('crawl')}>{tr('inspector.discoverMore')}</button>
+        <button type="button" className="cv-btn cv-btn-small" onClick={() => useStore.getState().requestPanelTab('backup')}>{tr('inspector.backUp')}</button>
       </div>
       <details className="cv-inspector-fold cv-check-timing-fold">
         <summary><ChromeIcon name="chevron-right" size={12} className="cv-fold-caret" />{tr('inspector.checksSentence', { every, misses })}</summary>
         <ProjectCheckTiming />
       </details>
       <details className="cv-inspector-fold cv-project-details" open={detailsFilled || undefined} data-region="project-details">
-        <summary><ChromeIcon name="chevron-right" size={12} className="cv-fold-caret" />{tr('inspector.projectDetails')}<span className="cv-fold-hint">{tr('inspector.projectDetailsHint')}</span></summary>
-        <Field label="Project name">
+        <summary><ChromeIcon name="chevron-right" size={12} className="cv-fold-caret" /><span className="cv-fold-title">{tr('inspector.projectDetails')}</span><span className="cv-fold-hint">{tr('inspector.projectDetailsHint')}</span></summary>
+        <Field label="Project name" hint={tr('names.limit', { count: PROJECT_NAME_MAX })}>
           <input
             className="cv-input"
             value={meta.name}
+            maxLength={Math.max(PROJECT_NAME_MAX, meta.name.length)}
             onChange={(e) => updateMeta({ name: e.target.value })}
           />
         </Field>
@@ -1393,13 +1452,31 @@ function ProjectCheckTiming() {
   );
 }
 
+/** Whether a drawn shape carries anything only a device has: a rectangle used
+ *  as a device before, or one whose kind was changed. */
+function hasDeviceFacts(d: DeviceNodeData): boolean {
+  const told = [
+    d.role, d.vendor, d.model, d.hostname, d.rack, d.serial, d.assetTag, d.mac, d.vlan, d.osVersion, d.stackKind, d.stackMembers, d.openPorts,
+    d.dnsName, d.discoveredVia, d.sshCredentialId, d.snmpCredentialId, d.showCommands,
+  ].some((v) => Boolean(v?.trim()));
+  return told || Boolean(d.inventory) || d.rackUnits !== undefined || Boolean(d.ha);
+}
+
 function NodeInspector({ nodeId }: { nodeId: string }) {
   const node = useStore((s) => pageNodeById(activePage(s.doc), nodeId));
   // A person's edit: a step to undo, typing in one field being one.
   const update = useStore((s) => s.editNodeData);
   const status = useStore((s) => s.nodeStatus(nodeId));
   const ground = useStore((s) => s.settings.ground);
-  const tab = useStore((s) => s.inspectorTab);
+  const chosenTab = useStore((s) => s.inspectorTab);
+  // Whether a check was put on it: a shape has a status by one, and by nothing else.
+  const hasCheck = useStore((s) => s.doc.probes.some((p) => p.objectId === nodeId));
+  // The shape whose device fields are open: they stay while it is the one
+  // selected, or clearing the last of them took the field away from under
+  // the hand that was about to type another value in it.
+  const told = Boolean(node && node.type === 'device' && isShape(node) && hasDeviceFacts(node.data as DeviceNodeData));
+  const [fieldsOf, setFieldsOf] = useState<string | null>(null);
+  if (told ? fieldsOf !== nodeId : fieldsOf !== null && fieldsOf !== nodeId) setFieldsOf(told ? nodeId : null);
 
   if (!node) return null;
 
@@ -1499,9 +1576,26 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
   }
 
   const d = node.data as DeviceNodeData;
+  // A section, a boundary and a plain shape are drawn like devices and are
+  // none: there is nothing to open a session on, back up, look for or ask
+  // who its neighbours are, and with no check on it no status to give. A
+  // section or boundary nobody checks has no ports or checks to show either:
+  // what is left is what it is called, how it looks and its notes.
+  const shape = isShape(node);
+  const tabs = isContainer(node) && !hasCheck ? CONTAINER_TABS : INSPECTOR_TABS;
+  // The tab chosen stays chosen for the next device; here it is the first
+  // of the ones this object has.
+  const tab = tabs.includes(chosenTab) ? chosenTab : tabs[0]!;
+  // A shape has what a drawn area has: a name, what it is, its colours and
+  // notes. A device's fields are there only on one that has already been
+  // told something about a device, so that it can be read and cleared.
+  const deviceForm = !shape || told || fieldsOf === nodeId;
   // What a saved credential is named after, so the vault list is readable on
   // a machine holding several projects.
   const deviceLabel = d.hostname?.trim() || d.label?.trim() || d.addresses?.[0]?.address || '';
+  // What it is called on the diagram, in the lists and in the drawer, and so
+  // in the heading over it.
+  const shownName = d.label?.trim() || deviceLabel;
   const auto = deviceColor(d.deviceType, ground);
   const setColor = (key: keyof NonNullable<DeviceNodeData['style']>, value: string) =>
     update(nodeId, { style: { ...d.style, [key]: value } });
@@ -1514,11 +1608,13 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
   return (
     <>
       <h2 className="cv-inspector-title cv-device-title">
-        <span className="cv-device-name" title={deviceLabel}>{deviceLabel || tr('inspector.node')}</span>
-        <span className={`cv-status-word is-${status}`} title={STATUS_LABEL[status]}>
-          <span className="cv-count-dot" style={{ background: statusMark(status, ground) ?? undefined }} aria-hidden="true" />
-          {status === 'unknown' ? tr('inspector.notChecked') : STATUS_LABEL[status]}
-        </span>
+        <span className="cv-device-name" title={shownName}>{shownName || tr('inspector.node')}</span>
+        {(!shape || hasCheck) && (
+          <span className={`cv-status-word is-${status}`} title={STATUS_LABEL[status]}>
+            <span className="cv-count-dot" style={{ background: statusMark(status, 'dark') ?? undefined }} aria-hidden="true" />
+            {status === 'unknown' ? tr('inspector.notChecked') : STATUS_LABEL[status]}
+          </span>
+        )}
       </h2>
       <p className="cv-inspector-sub cv-device-sub">
         <span>{DEVICE_LABEL[d.deviceType] ?? d.deviceType}</span>
@@ -1526,37 +1622,43 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
       </p>
       {/* What you do with a device, in one row. */}
       <div className="cv-inspector-actions" role="toolbar" aria-label={tr('inspector.actions')}>
-        <button type="button" className="cv-btn cv-btn-small" title={tr('ssh.panel')}
-          onClick={() => void openSsh(nodeId, d)}>
-          {tr('ssh.title')}
-        </button>
-        <button type="button" className="cv-btn cv-btn-small" title={tr('inspector.backupHint')}
-          onClick={() => useStore.getState().requestBackup([{ address: primaryAddress(d), name: deviceLabel }])}>
-          {tr('inspector.backup')}
-        </button>
-        <button type="button" className="cv-btn cv-btn-small" title={tr('inspector.whereIsHint')}
-          onClick={() => useStore.getState().requestWhereIs(primaryAddress(d) || d.mac || deviceLabel)}>
-          {tr('whereis.find')}
-        </button>
+        {!shape && (
+          <button type="button" className="cv-btn cv-btn-small" title={tr('ssh.panel')}
+            onClick={() => void openSsh(nodeId, d)}>
+            {tr('ssh.title')}
+          </button>
+        )}
+        {!shape && (
+          <button type="button" className="cv-btn cv-btn-small" title={tr('inspector.backupHint')}
+            onClick={() => useStore.getState().requestBackup([{ address: primaryAddress(d), name: deviceLabel, ...(d.sshPort ? { sshPort: d.sshPort } : {}), ...(d.telnetPort ? { telnetPort: d.telnetPort } : {}) }])}>
+            {tr('inspector.backup')}
+          </button>
+        )}
+        {!shape && (
+          <button type="button" className="cv-btn cv-btn-small" title={tr('inspector.whereIsHint')}
+            onClick={() => useStore.getState().requestWhereIs(primaryAddress(d) || d.mac || deviceLabel)}>
+            {tr('whereis.find')}
+          </button>
+        )}
         {isDesktop && (
           <button type="button" className="cv-btn cv-btn-small" data-action="ask-ai-device"
             onClick={() => useStore.getState().askAi(deviceContext(d))}>
             {tr('aiChat.button')}
           </button>
         )}
-        {isDesktop && (
+        {isDesktop && !shape && (
           <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-device" title={tr('diagnose.open')}
             onClick={() => useStore.getState().requestDiagnose({ scope: 'devices', targets: [deviceLabel] }, true)}>
             {tr('diagnose.button')}
           </button>
         )}
-        {isDesktop && (
+        {isDesktop && !shape && (
           <button type="button" className="cv-btn cv-btn-small" data-action="advisories-device" title={tr('advisories.checkDeviceHint')}
             onClick={() => checkAdvisories([advisoryDeviceOf(nodeId, d)])}>
             {tr('advisories.checkDevice')}
           </button>
         )}
-        {isDesktop && (
+        {isDesktop && !shape && (
           <button type="button" className="cv-btn cv-btn-small" data-action="neighbours-device" title={tr('neighbours.buttonHint')}
             onClick={() => openNeighbours(nodeId)}>
             {tr('neighbours.button')}
@@ -1568,7 +1670,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           {tr('drawer.openDevice')}
         </button>
       </div>
-      <InspectorTabs />
+      <InspectorTabs tabs={tabs} />
 
       {tab === 'status' && <DeviceStatus nodeId={nodeId} data={d} status={status} />}
 
@@ -1637,7 +1739,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
         </div>
       )}
       <div className="cv-row">
-        <Field label="Device type" hint={whySays(d.evidence, 'class') ?? undefined}>
+        <Field label={shape ? tr('inspector.shapeKind') : 'Device type'} hint={whySays(d.evidence, 'class') ?? undefined}>
           <select
             className="cv-input"
             value={d.deviceType}
@@ -1650,7 +1752,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             ))}
           </select>
         </Field>
-        <Field label="Role" hint={d.roleEvidence ? `A crawl decided this: ${d.roleEvidence}` : undefined}>
+        {deviceForm && <Field label="Role" hint={d.roleEvidence ? `A crawl decided this: ${d.roleEvidence}` : undefined}>
           <input
             className="cv-input"
             value={d.role ?? ''}
@@ -1658,8 +1760,9 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             // longer describe it.
             onChange={(e) => update(nodeId, { role: e.target.value, roleEvidence: undefined })}
           />
-        </Field>
+        </Field>}
       </div>
+      {deviceForm && (<>
       <div className="cv-row">
         <Field label="Vendor">
           <input
@@ -1835,12 +1938,14 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             onChange={(id) => update(nodeId, { snmpCredentialId: id })} />
         </Field>
       </div>
+      <DevicePorts nodeId={nodeId} data={d} />
       {/* And the other half — typing one here, rather than only being
           able to choose one that somebody has already built in Settings. */}
       <details className="cv-cred-overrides">
         <summary>{tr('inspector.itsOwnUsernameAnd')}</summary>
         <CredentialOverride kind="ssh" device={deviceLabel} credentialId={d.sshCredentialId}
           testAddress={d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address}
+          testPort={d.sshPort}
           onChange={(id) => update(nodeId, { sshCredentialId: id })} />
         <CredentialOverride kind="snmp" device={deviceLabel} credentialId={d.snmpCredentialId}
           onChange={(id) => update(nodeId, { snmpCredentialId: id })} />
@@ -1861,16 +1966,17 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           />
         </Field>
       </div>
+      </>)}
       <div className="cv-row">
-        <ColorField label="Icon" value={d.style?.iconColor ?? auto} isSet={!!d.style?.iconColor}
-          onChange={(v) => setColor('iconColor', v)} onReset={() => resetColor('iconColor')} />
+        {!shape && <ColorField label="Icon" value={d.style?.iconColor ?? auto} isSet={!!d.style?.iconColor}
+          onChange={(v) => setColor('iconColor', v)} onReset={() => resetColor('iconColor')} />}
         <ColorField label="Background" value={d.style?.background ?? auto} isSet={!!d.style?.background}
           onChange={(v) => setColor('background', v)} onReset={() => resetColor('background')} />
         <ColorField label="Border" value={d.style?.border ?? auto} isSet={!!d.style?.border}
           onChange={(v) => setColor('border', v)} onReset={() => resetColor('border')} />
       </div>
       {/* This device's glyph, outline or solid, or the page's choice. */}
-      <Field label="Glyph">
+      {!shape && <Field label="Glyph">
         <select
           className="cv-input"
           value={d.style?.glyphVariant ?? ''}
@@ -1884,7 +1990,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           <option value="outline">{tr('inspector.outline')}</option>
           <option value="solid">{tr('inspector.solidTile')}</option>
         </select>
-      </Field>
+      </Field>}
       <Field label="Tags" hint="Comma separated">
         <input
           className="cv-input"
@@ -1901,14 +2007,14 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
       </Field>
 
       <div className="cv-checks">
-        <label className="cv-check">
+        {tabs !== CONTAINER_TABS && <label className="cv-check">
           <input
             type="checkbox"
             checked={d.showDetails}
             onChange={(e) => update(nodeId, { showDetails: e.target.checked })}
           />
           {tr('inspector.showAddressAndStatus')}
-        </label>
+        </label>}
         <label className="cv-check">
           <input
             type="checkbox"
@@ -1917,7 +2023,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
           />
           {tr('inspector.lockPosition')}
         </label>
-        <label className="cv-check">
+        {tabs !== CONTAINER_TABS && (<><label className="cv-check">
           <input
             type="checkbox"
             data-field="starred"
@@ -1933,10 +2039,10 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             onChange={(e) => update(nodeId, { maintenance: e.target.checked })}
           />
           {tr('inspector.maintenanceSuppressStatus')}
-        </label>
+        </label></>)}
         {/* An HA pair or cluster discovery cannot see. Discovery never
             writes this, so a re-crawl never unticks it. */}
-        <label
+        {deviceForm && <label
           className="cv-check"
           title={tr('inspector.drawsTheStackedGlyph')}
         >
@@ -1946,7 +2052,7 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
             onChange={(e) => update(nodeId, { ha: e.target.checked })}
           />
           {tr('inspector.haPairOrCluster')}
-        </label>
+        </label>}
         {d.haPair && (
           <p className="cv-help" data-hint="ha-pair-found">
             {tr(`inspector.haFound.${d.haPair.kind}`, { name: d.haPair.name ?? '', peers: d.haPair.peers.join(', ') || tr('inspector.haPeerUnknown') })}
@@ -2029,10 +2135,14 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
 }
 
 const INSPECTOR_TABS: InspectorTab[] = ['status', 'identity', 'ports', 'checks', 'notes'];
+/** What a section or a boundary has to show: no status, ports or checks. */
+const CONTAINER_TABS: InspectorTab[] = ['identity', 'notes'];
 
-/** The device inspector's tabs. Arrows and Home/End walk them. */
-function InspectorTabs() {
-  const tab = useStore((s) => s.inspectorTab);
+/** The inspector's tabs for a device, or the fewer a container has. Arrows
+ *  and Home/End walk them. */
+function InspectorTabs({ tabs }: { tabs: InspectorTab[] }) {
+  const chosen = useStore((s) => s.inspectorTab);
+  const tab = tabs.includes(chosen) ? chosen : tabs[0]!;
   const setTab = useStore((s) => s.setInspectorTab);
   return (
     <div
@@ -2041,14 +2151,14 @@ function InspectorTabs() {
       aria-label={tr('inspector.tabs')}
       onKeyDown={(e) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
-        const at = INSPECTOR_TABS.indexOf(tab);
-        const next = e.key === 'Home' ? 0 : e.key === 'End' ? INSPECTOR_TABS.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + INSPECTOR_TABS.length) % INSPECTOR_TABS.length;
+        const at = tabs.indexOf(tab);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : (at + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
         e.preventDefault();
-        setTab(INSPECTOR_TABS[next]!);
+        setTab(tabs[next]!);
         (e.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="tab"]')[next])?.focus();
       }}
     >
-      {INSPECTOR_TABS.map((id) => (
+      {tabs.map((id) => (
         <button
           key={id}
           type="button"
@@ -2081,15 +2191,21 @@ function DeviceStatus({ nodeId, data: d, status }: { nodeId: string; data: Devic
   const runtime = useRuntimeSlowly();
   const pages = useStore((s) => s.doc.pages);
   const own = probes.filter((p) => p.objectId === nodeId);
-  const primary = own.find((p) => p.isPrimary && p.enabled) ?? own.find((p) => p.enabled);
-  const live = primary ? runtime.get(primary.id) : undefined;
+  const deciding = decidingProbe(own, runtime);
+  const live = deciding ? runtime.get(deciding.id) : undefined;
   const lastMs = Math.max(live?.lastSuccessMs ?? 0, live?.lastFailureMs ?? 0);
+  // What the checks said of it when they last ran, where they say nothing now.
+  const lastChecks = useLastChecks();
+  const times = useTimes();
+  const said = lastSaidOf(lastChecks, nodeId);
   const lastCheck = own.length === 0
     ? tr('inspector.status.noCheck')
     : lastMs === 0
-      ? tr('inspector.status.notYet')
+      ? said && lastChecks
+        ? tr('inspector.status.lastStood', { status: STATUS_LABEL[said], when: times.when(lastChecks.checkedAt, false) })
+        : tr('inspector.status.notYet')
       // eslint-disable-next-line react-hooks/purity -- elapsed time as of this render; live results re-render it
-      : `${shortDuration(Date.now() - lastMs)} ${tr('inspector.status.ago')}${live?.lastSummary ? ` · ${live.lastSummary}` : ''}`;
+      : `${shortDuration(Date.now() - lastMs)} ${tr('inspector.status.ago')}${live?.lastSummary ? ` · ${resultOf(deciding, own, live.lastSummary)}` : ''}`;
   // Its cables only: what it manages or is managed by, and its way out, are
   // not sockets it is plugged into.
   const plugged = pluggedInto(nodeId, pages);
@@ -2170,6 +2286,10 @@ function AddressList({ nodeId }: { nodeId: string }) {
           <input
             className="cv-input cv-addr-label"
             aria-label={tr('inspector.addressLabel')}
+            title={a.label || undefined}
+            // As wide as an interface's name asks for, and then on a line of
+            // its own: three labels cut alike read as one.
+            style={{ '--label-ch': a.label.length } as React.CSSProperties}
             value={a.label}
             placeholder={tr('inspector.label')}
             onChange={(e) => {
@@ -2610,8 +2730,7 @@ function ProbeEditor({
           {runtime?.lastSummary && (
             <p className="cv-help cv-mono">
               Live: {runtime.lastSummary}
-              {runtime.consecutiveFailures > 0 &&
-                ` · ${runtime.consecutiveFailures} of ${runtime.failureThreshold} failures`}
+              {runtime.consecutiveFailures > 0 && ` · ${missedInWords(runtime)}`}
             </p>
           )}
         </div>
@@ -3014,7 +3133,7 @@ function LinkInspector({ edgeId }: { edgeId: string }) {
           <input
             type="checkbox"
             checked={Boolean(d.pinnedSides)}
-            onChange={(e) => update(edgeId, { pinnedSides: e.target.checked })}
+            onChange={(e) => useStore.getState().holdLinkSides(edgeId, e.target.checked)}
           />
           {tr('inspector.holdThisLinkTo')}
         </label>

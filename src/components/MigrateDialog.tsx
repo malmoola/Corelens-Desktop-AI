@@ -18,9 +18,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { t } from '../i18n';
 import { handleChip } from '../lib/cite';
 import { saveExport, slug } from '../lib/exports';
+import { runName, runNameOf } from '../lib/runName';
 import { ipc, type CollectionRunSummary, type MigrateSource, type Migration, type MigrationCite, type MigrationDecision, type MigrationFlow } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
 
 type Tab = 'text' | 'not-mapped' | 'differences';
 
@@ -92,6 +94,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
   const [result, setResult] = useState<Migration | null>(null);
   const [tab, setTab] = useState<Tab>('text');
   const [note, setNote] = useState<string | null>(null);
+  const [written, keepWritten] = useWrittenPath(note);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -148,7 +151,11 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
   const save = async (name: string, content: string, mime: string) => {
     try {
       const path = await saveExport(name, content, mime, exportFolder);
-      if (path) setNote(t('migrate.saved', { path }));
+      if (path) {
+        const line = t('migrate.saved', { path });
+        keepWritten(line, path);
+        setNote(line);
+      }
     } catch (e) {
       setProblem(errorText(e));
     }
@@ -173,7 +180,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
             <select className="cv-input" data-field="migrate-run" value={runId} onChange={(ev) => setRunId(ev.target.value)}>
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {new Date(r.startedMs).toLocaleString()} · {r.source} · {r.id}
+                  {t('migrate.runOption', { run: runName(r.startedMs), how: r.source === 'import' ? t('asbuilt.imported') : t('asbuilt.live', { seed: r.seed }) })}
                 </option>
               ))}
             </select>
@@ -253,7 +260,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
           <section data-region="migrate-result">
             <p className="cv-migrate-untested" data-hint="migrate-untested">{result.untested}</p>
             <p className="cv-help" data-hint="migrate-statement">{result.statement}</p>
-            <p className="cv-help" data-hint="migrate-times">{t('migrate.times', { run: result.run.id, times: result.run.times })}</p>
+            <p className="cv-help" data-hint="migrate-times">{t('migrate.times', { run: runNameOf(result.run.id, runs, t('timeline.earlierRun')), times: result.run.times })}</p>
             {result.withheld.length > 0 && (
               <ul className="cv-migrate-withheld" data-region="migrate-withheld">
                 {result.withheld.map((w) => <li key={w}>{w}</li>)}
@@ -349,7 +356,7 @@ export function MigrateDialog({ runs, onClose }: { runs: CollectionRunSummary[];
               <button type="button" className="cv-btn" data-action="migrate-export-text" disabled={!result.text} onClick={() => void save(`${slug(result.name)}-to-${result.target}.txt`, result.text, 'text/plain')}>{t('migrate.exportText')}</button>
               <button type="button" className="cv-btn" data-action="migrate-export-report" onClick={() => void save(`${slug(result.name)}-to-${result.target}-migration.md`, result.markdown, 'text/markdown')}>{t('migrate.exportReport')}</button>
             </div>
-            {note && <p className="cv-help" data-hint="migrate-note">{note}</p>}
+            {note && <p className="cv-help" data-hint="migrate-note">{note}<ShowInFolder path={written} /></p>}
           </section>
         )}
       </div>

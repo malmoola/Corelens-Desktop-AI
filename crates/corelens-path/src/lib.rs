@@ -16,6 +16,7 @@
 pub mod compare;
 pub mod firewall;
 pub mod model;
+pub mod route_map;
 pub mod walk;
 
 pub use compare::{run, Outcome};

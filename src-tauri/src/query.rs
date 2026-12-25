@@ -14,6 +14,7 @@
 //! secret is replaced by a word saying so. An assistant's answer passes the
 //! final gate as well.
 
+use corelens_diagnose::report::counted;
 use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -202,16 +203,17 @@ pub fn query_run(
     let catalogs = crate::asbuilt::catalogs(Some(&app))?;
     // The vault before the database, as everywhere else.
     let secrets = crate::mcp::vault_secrets(&state);
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    answer(
-        &conn,
-        &project_id,
-        run_id.as_deref(),
-        &query,
-        &args.unwrap_or(Value::Null),
-        &catalogs,
-        &secrets,
-    )
+    crate::db::reading(&state.db, |conn| {
+        answer(
+            conn,
+            &project_id,
+            run_id.as_deref(),
+            &query,
+            &args.unwrap_or(Value::Null),
+            &catalogs,
+            &secrets,
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -250,17 +252,18 @@ pub(crate) fn ask_tool(
     }
     let catalogs = crate::asbuilt::catalogs(app)?;
     let secrets = crate::mcp::vault_secrets(state);
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let answer = answer_with(
-        &conn,
-        project,
-        a.run.as_deref(),
-        &a.query,
-        &a.args.unwrap_or(Value::Null),
-        &catalogs,
-        &secrets,
-        true,
-    )?;
+    let answer = crate::db::reading(&state.db, |conn| {
+        answer_with(
+            conn,
+            project,
+            a.run.as_deref(),
+            &a.query,
+            &a.args.unwrap_or(Value::Null),
+            &catalogs,
+            &secrets,
+            true,
+        )
+    })?;
     paged(answer, ANSWER_CHARS, a.part.unwrap_or(1))
 }
 
@@ -298,7 +301,8 @@ fn paged(mut a: Answer, budget: usize, part: usize) -> Result<String, String> {
     let part = part.max(1);
     let Some(&(from, to)) = runs.get(part - 1) else {
         return Err(format!(
-            "ask_network: this answer has {n} part(s); part {part} is past the end."
+            "ask_network: this answer has {}; part {part} is past the end.",
+            counted(n, "part", "parts")
         ));
     };
     a.facts = facts[from..to].to_vec();
@@ -770,7 +774,8 @@ mod tests {
             "changes::",
             "diagnose::tool",
             "Shell",
-            "sidecar",
+            "rust_session",
+            "CollectorSession",
         ] {
             assert!(!body.contains(name), "query.rs names {name}");
         }

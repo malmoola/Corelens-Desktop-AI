@@ -4,7 +4,7 @@
 // status strip naming the tool while a call runs. The stub stands in for
 // the backend and records every message the page sends. Invented names and
 // documentation-range addresses only.
-import { chromium, recordTexts, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, recordTexts, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -70,7 +70,7 @@ await page.addInitScript(({ p, exe, activity }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "save_project") return Promise.resolve();
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(args?.projectId ? { exportFolder: "/nowhere/exports" } : {}) });
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve(status());
       if (cmd === "mcp_set_enabled") {
@@ -206,7 +206,8 @@ check("and opens to exactly what Claude was given", /Internet  192\.0\.2\.1/.tes
 await mine.locator('[data-action="ai-export"]').click();
 await settle(page);
 check("the change record is saved through the save dialog", (await sent("mcp_change_record")).length === 1 && (await sent("save_export")).length === 1);
-check("under the project's name", (await sent("pick_export_target"))[0]?.args.filename === "example-project-ai-change-record.md", JSON.stringify(await sent("pick_export_target")));
+check("in the project's export folder, without asking, and said", (await sent("pick_export_target"))[0]?.args.folder === "/nowhere/exports" && /Saved to \/nowhere\/example-project-ai-change-record\.md/.test(await mine.locator('[data-hint="saved-to"]').innerText()), JSON.stringify(await sent("pick_export_target")));
+check("under the project's name", /^example-project-ai-change-record-[\d-]{17}\.md$/.test((await sent("pick_export_target"))[0]?.args.filename ?? ""), JSON.stringify(await sent("pick_export_target")));
 
 await mine.locator('[data-action="ai-export-jsonl"]').click();
 await settle(page);
@@ -216,7 +217,7 @@ const exported = (await sent("mcp_activity_export")).map((c) => c.args.format);
 const exportNames = (await sent("pick_export_target")).map((c) => c.args.filename);
 const exportBodies = (await sent("save_export")).map((c) => Buffer.from(String(c.args.contentsB64 ?? ""), "base64").toString("utf8"));
 check("the activity is exported as JSON lines and as CSV, each through the save dialog", JSON.stringify(exported) === '["jsonl","csv"]' && (await sent("save_export")).length === 3, JSON.stringify(exported));
-check("under the project's name, with their own extensions", exportNames[1] === "example-project-ai-activity.jsonl" && exportNames[2] === "example-project-ai-activity.csv", JSON.stringify(exportNames));
+check("under the project's name, with the moment, so that no later file replaces one of a record since cleared, and their own extensions", /^example-project-ai-activity-[\d-]{17}\.jsonl$/.test(exportNames[1] ?? "") && /^example-project-ai-activity-[\d-]{17}\.csv$/.test(exportNames[2] ?? ""), JSON.stringify(exportNames));
 check("what is saved is what Corelens exported", exportBodies[1]?.startsWith('{"time"') && exportBodies[2]?.startsWith("id,time,tool"), JSON.stringify(exportBodies));
 
 // ------------------------------------------------- the status strip
@@ -233,16 +234,12 @@ check("and goes when it ends", (await page.locator('[data-region="ai-busy"]').co
 // record of what the AI asked and ran on one click.
 const entries = await mine.locator('[data-region="ai-activity"] > li').count();
 await mine.locator('[data-action="ai-clear"]').click();
-await settle(page);
+const clearAsked = await answerAsk(page, false);
 check("Clear asks before deleting the record, saying how many entries go",
-  (await sent("mcp_clear_activity")).length === 0 && new RegExp(`\\b${entries}\\b`).test(await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "")),
-  await mine.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "no question"));
-await mine.locator('[data-action="ai-clear-keep"]').click();
-await settle(page);
+  (await sent("mcp_clear_activity")).length === 0 && new RegExp(`\\b${entries}\\b`).test(clearAsked ?? ""), clearAsked ?? "no question");
 check("and keeping it deletes nothing", (await sent("mcp_clear_activity")).length === 0 && (await mine.locator('[data-region="ai-activity"] > li').count()) === entries);
 await mine.locator('[data-action="ai-clear"]').click();
-await mine.locator('[data-action="ai-clear-yes"]').click();
-await settle(page);
+await answerAsk(page, true);
 check("clearing empties the list", (await mine.locator('[data-hint="ai-no-activity"]').count()) === 1 && (await sent("mcp_clear_activity")).length === 1);
 
 // ------------------------------------------------- switching off, from the start screen again

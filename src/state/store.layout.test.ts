@@ -10,6 +10,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { LAYOUT_FIXTURES } from '../lib/layoutFixtures';
 import { pageForContent } from '../lib/pageRect';
 import { useStore } from './store';
 
@@ -58,14 +59,11 @@ afterEach(() => page([]));
 describe('a layout', () => {
   for (const [name, run] of [
     ['Arrange by layer', () => useStore.getState().flowLayout()],
-    ['the grid layout', () => useStore.getState().autoLayout('orthogonal')],
-    ['the radial layout', () => useStore.getState().autoLayout('radial')],
+    ['Hub and spoke', () => useStore.getState().autoLayout('radial')],
     ['Tidy', () => useStore.getState().tidyLayout()],
   ] as const) {
-    // Tidy evens out everything that stands free, a note or a title with
-    // the devices, so their order is kept; a frame it leaves like the rest.
-    const left = name === 'Tidy' ? ['frame'] : ABOUT;
-    it(`${name} leaves ${name === 'Tidy' ? 'a box drawn round other things' : 'text, frames, callouts and notes'} where they were put`, () => {
+    const left = ABOUT;
+    it(`${name} leaves text, frames, callouts and notes where they were put`, () => {
       drawn();
       const before = Object.fromEntries(left.map((id) => [id, at(id)]));
       run();
@@ -87,7 +85,7 @@ describe('a layout', () => {
     const box = (id: string, x: number, y: number) => ({ ...(dev(id, x, y, 'rectangle') as object), width: 168, height: 92 });
     page([box('a', 0, 0), box('b', 40, 30), box('c', 80, 60), box('alone', 400, 400)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
     const before = ['a', 'b', 'c'].map(at);
-    const result = useStore.getState().autoLayout('orthogonal');
+    const result = useStore.getState().autoLayout('radial');
     expect(result.moved, 'boxes that are things on the diagram were taken for frames').toBeGreaterThan(0);
     expect(['a', 'b', 'c'].map(at)).not.toEqual(before);
     page([box('a', 0, 0), box('b', 40, 30), box('c', 80, 60)], [link('l1', 'a', 'b'), link('l2', 'b', 'c')]);
@@ -132,7 +130,7 @@ describe('the sheet after a layout', () => {
 
   afterEach(() => setSheet(undefined));
 
-  for (const [name, kind] of [['the radial layout', 'radial'], ['the grid layout', 'orthogonal'], ['the mesh layout', 'force']] as const) {
+  for (const [name, kind] of [['Hub and spoke', 'radial'], ['the mesh layout', 'force']] as const) {
     it(`is the sheet the drawing needs after ${name}, as after Arrange by layer`, () => {
       strewn();
       expect(useStore.getState().autoLayout(kind).moved).toBeGreaterThan(0);
@@ -182,15 +180,13 @@ describe('a layout asked for again', () => {
     });
   }
 
-  it('and likewise the radial and the grid layout', () => {
-    for (const kind of ['radial', 'orthogonal'] as const) {
-      campus(60);
-      clearMark();
-      expect(useStore.getState().autoLayout(kind).moved).toBeGreaterThan(0);
-      const first = places();
-      expect(useStore.getState().autoLayout(kind)).toMatchObject({ moved: 0, already: true });
-      expect(places()).toEqual(first);
-    }
+  it('and likewise Hub and spoke', () => {
+    campus(60);
+    clearMark();
+    expect(useStore.getState().autoLayout('radial').moved).toBeGreaterThan(0);
+    const first = places();
+    expect(useStore.getState().autoLayout('radial')).toMatchObject({ moved: 0, already: true });
+    expect(places()).toEqual(first);
   });
 
   it('lays the page out afresh once something on it has changed', () => {
@@ -248,7 +244,7 @@ describe('a cable written into the page many times', () => {
   for (const [name, run] of [
     ['the mesh layout', () => useStore.getState().autoLayout('force')],
     ['Arrange by layer', () => useStore.getState().flowLayout()],
-    ['the radial layout', () => useStore.getState().autoLayout('radial')],
+    ['Hub and spoke', () => useStore.getState().autoLayout('radial')],
   ] as const) {
     it(`is one link to ${name}: twenty copies arrange as one does`, () => {
       network(1);
@@ -260,4 +256,137 @@ describe('a cable written into the page many times', () => {
       expect(places()).toEqual(once);
     });
   }
+});
+
+describe('one press of a layout', () => {
+  /** A firewall, a core and four access switches, heaped. */
+  const heap = () =>
+    page(
+      [dev('fw', 10, 10, 'firewall'), dev('core', 30, 20, 'core-switch'), dev('a1', 50, 30), dev('a2', 70, 40), dev('a3', 90, 50), dev('a4', 110, 60)],
+      [link('l1', 'fw', 'core'), link('l2', 'core', 'a1'), link('l3', 'core', 'a2'), link('l4', 'core', 'a3'), link('l5', 'core', 'a4')],
+    );
+  const steps = () => useStore.getState().past.length;
+  const places = () => Object.fromEntries(useStore.getState().doc.pages[0]!.nodes.map((n) => [n.id, n.position]));
+  const signed = (id: string) => (useStore.getState().doc.pages[0]!.nodes.find((n) => n.id === id)!.data as { placedBy?: string }).placedBy;
+
+  for (const [name, run] of [
+    ['Arrange by layer', () => useStore.getState().flowLayout()],
+    ['Hub and spoke', () => useStore.getState().autoLayout('radial')],
+    ['Mesh', () => useStore.getState().autoLayout('force')],
+    ['Tidy', () => useStore.getState().tidyLayout()],
+  ] as const) {
+    it(`${name} is one undo step, and none when it is pressed again; no link is changed`, () => {
+      heap();
+      const before = places();
+      const links = useStore.getState().doc.pages[0]!.edges;
+      expect(run().moved).toBeGreaterThan(0);
+      expect(steps()).toBe(1);
+      expect(useStore.getState().doc.pages[0]!.edges).toEqual(links);
+      const first = places();
+      const again = run();
+      expect(again.moved).toBe(0);
+      expect(steps()).toBe(1);
+      expect(places()).toEqual(first);
+      useStore.getState().undo();
+      expect(places()).toEqual(before);
+    });
+  }
+
+  it('Arrange by layer says the page stands as it would arrange it, and signs what it placed', () => {
+    heap();
+    expect(useStore.getState().flowLayout()).toMatchObject({ scope: 'page' });
+    for (const id of ['fw', 'core', 'a1', 'a4']) expect(signed(id)).toBe('layout');
+    expect(useStore.getState().flowLayout()).toMatchObject({ moved: 0, already: true });
+  });
+
+  it('Hub and spoke puts the one device that is selected in the middle', () => {
+    heap();
+    useStore.getState().autoLayout('radial');
+    const usual = places();
+    // By itself the core is the hub: every access switch as near it as any other.
+    const far = (from: string, to: string, p: Record<string, { x: number; y: number }>) => Math.hypot(p[from]!.x - p[to]!.x, p[from]!.y - p[to]!.y);
+    expect(far('core', 'a1', usual)).toBeLessThan(far('fw', 'a1', usual));
+    heap();
+    useStore.setState((st) => ({ doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: p.nodes.map((x) => ({ ...x, selected: x.id === 'a1' })) } : p)) } }));
+    expect(useStore.getState().autoLayout('radial')).toMatchObject({ scope: 'page' });
+    const asked = places();
+    // Now the core is one step from it, and every other switch two.
+    expect(far('a1', 'core', asked)).toBeLessThan(far('a1', 'a2', asked));
+    expect(far('a1', 'core', asked)).toBeLessThan(far('a1', 'fw', asked));
+    expect(asked).not.toEqual(usual);
+  });
+
+  it('Tidy moves a device placed by hand like any other, and leaves it placed by hand', () => {
+    page([dev('a', 0, 100), { ...(dev('b', 300, 108) as object), data: { label: 'B', deviceType: 'access-switch', tags: [], addresses: [], placedBy: 'hand' } }, dev('c', 600, 96)]);
+    expect(useStore.getState().tidyLayout().moved).toBeGreaterThan(0);
+    expect(at('b').y).toBe(100);
+    expect(signed('b')).toBe('hand');
+    expect(signed('a')).toBeUndefined();
+  });
+
+  it('Tidy after a mesh clears what lies on something else and leaves the drawing its shape', () => {
+    const f = LAYOUT_FIXTURES.find((b) => b().key === '5-site')!();
+    page(f.nodes, f.edges);
+    useStore.getState().autoLayout('force');
+    const size = () => {
+      const nodes = useStore.getState().doc.pages[0]!.nodes.filter((n) => n.type === 'device');
+      const xs = nodes.map((n) => n.position.x);
+      const ys = nodes.map((n) => n.position.y);
+      return { w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+    };
+    const was = size();
+    expect(useStore.getState().tidyLayout().moved).toBeGreaterThan(0);
+    const is = size();
+    // It used to come out twice as tall.
+    expect(is.h).toBeLessThanOrEqual(was.h * 1.15);
+    expect(is.w).toBeLessThanOrEqual(was.w * 1.15);
+    expect(useStore.getState().tidyLayout().moved).toBe(0);
+  });
+
+  it('Tidy says whether there are rows to straighten: none after a mesh, and after Arrange by layer there are', () => {
+    const f = LAYOUT_FIXTURES.find((b) => b().key === '2-campus')!();
+    page(f.nodes, f.edges);
+    useStore.getState().autoLayout('force');
+    expect(useStore.getState().tidyLayout().noRows).toBe(true);
+    expect(useStore.getState().tidyLayout()).toMatchObject({ moved: 0, noRows: true });
+    useStore.getState().flowLayout();
+    expect(useStore.getState().tidyLayout()).toMatchObject({ moved: 0, noRows: false });
+  });
+
+  it('Mesh runs again after Tidy moved something: the mark of its own arrangement is its alone', () => {
+    const f = LAYOUT_FIXTURES.find((b) => b().key === '5-site')!();
+    for (const kind of ['force'] as const) {
+      page(f.nodes, f.edges);
+      useStore.getState().autoLayout(kind);
+      const mark = useStore.getState().doc.pages[0]!.canvas.arranged;
+      expect(mark?.kind).toBe(kind);
+      // The page is crowded where the layout left it, so Tidy moves something.
+      expect(useStore.getState().tidyLayout().moved).toBeGreaterThan(0);
+      expect(useStore.getState().doc.pages[0]!.canvas.arranged).toEqual(mark);
+      // Asked for again, the layout is not told the page is already as it left it.
+      expect(useStore.getState().autoLayout(kind)).not.toMatchObject({ already: true });
+    }
+  });
+
+  it('Tidy after Hub and spoke finds nothing to do on a page that has nothing on anything else', () => {
+    const f = LAYOUT_FIXTURES.find((b) => b().key === '2-campus')!();
+    page(f.nodes, f.edges);
+    useStore.getState().autoLayout('radial');
+    expect(useStore.getState().tidyLayout().moved).toBe(0);
+    useStore.getState().flowLayout();
+    expect(useStore.getState().tidyLayout().moved).toBe(0);
+  });
+
+  it('Tidy leaves a locked device where it is and tidies only the selection when two or more are selected', () => {
+    page([dev('a', 0, 100), { ...(dev('b', 300, 108) as object), data: { label: 'B', deviceType: 'access-switch', tags: [], addresses: [], locked: true } }, dev('c', 600, 96), dev('d', 900, 104)]);
+    const r = useStore.getState().tidyLayout();
+    expect(r.locked).toBe(1);
+    expect(at('b').y).toBe(108);
+    // The row takes the locked device's height.
+    expect([at('a').y, at('c').y, at('d').y]).toEqual([108, 108, 108]);
+    page([dev('a', 0, 100, 'access-switch', { selected: true }), dev('c', 600, 96, 'access-switch', { selected: true }), dev('d', 900, 104)]);
+    useStore.getState().tidyLayout();
+    expect(at('d').y).toBe(104);
+    expect(at('a').y).toBe(at('c').y);
+  });
 });

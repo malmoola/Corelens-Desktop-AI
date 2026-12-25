@@ -1,5 +1,5 @@
 /**
- * Which link the pointer is on, so it can be marked.
+ * Which link the pointer is on, so it can be marked, and which device.
  *
  * The pointer lands on the link's band in the label layer, which has to sit
  * above the node layer to be clickable, while the line is drawn in the edge
@@ -34,6 +34,20 @@ export function tracedEdge(): string | null {
   return traced;
 }
 
+let pointed: string | null = null;
+
+/** Names the device under the pointer, or none with `null`: the port chips
+ *  kept for hovering show at that device's end of each of its links. */
+export function setPointed(id: string | null): void {
+  if (pointed === id) return;
+  pointed = id;
+  for (const l of listeners) l();
+}
+
+export function pointedDevice(): string | null {
+  return pointed;
+}
+
 export function subscribeTraced(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -56,13 +70,21 @@ export function subscribeTraced(listener: () => void): () => void {
  */
 export function TraceMark() {
   const id = useSyncExternalStore(subscribeTraced, tracedEdge, tracedEdge);
-  if (id === null) return null;
-  const quoted = JSON.stringify(id);
-  return createElement(
-    'style',
-    null,
-    `.cv-edge-hit path[data-id=${quoted}] { stroke: var(--canvas-accent); stroke-opacity: 0.22; }` +
+  const device = useSyncExternalStore(subscribeTraced, pointedDevice, pointedDevice);
+  if (id === null && device === null) return null;
+  const rules: string[] = [];
+  if (id !== null) {
+    const quoted = JSON.stringify(id);
+    rules.push(
+      `.cv-edge-hit path[data-id=${quoted}] { stroke: var(--canvas-accent); stroke-opacity: 0.22; }`,
       // Port chips kept for hovering show for the link being pointed at.
       `.cv-edge-port:is(.is-crowded, .is-on-hover)[data-edge=${quoted}] { visibility: visible !important; }`,
-  );
+    );
+  }
+  if (device !== null) {
+    // And at the device being pointed at, as they do at one selected: the
+    // chip at its end of each of its links, where there is room for it.
+    rules.push(`.cv-edge-port.is-on-hover:not(.is-crowded)[data-node=${JSON.stringify(device)}] { visibility: visible !important; }`);
+  }
+  return createElement('style', null, rules.join(''));
 }

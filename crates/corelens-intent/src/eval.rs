@@ -241,8 +241,8 @@ impl<'a> Over<'a> {
                 None => {
                     return Err(unjudged(
                         format!(
-                            "Run {} has no device called {d}. Its devices: {}.",
-                            self.run.id,
+                            "The {} has no device called {d}. Its devices: {}.",
+                            self.run.named(),
                             self.names.join(", ")
                         ),
                         Vec::new(),

@@ -10,10 +10,10 @@ license = "LicenseRef-Ritaj-Commercial"
 publish = false
 
 [dependencies]
+corelens-wire = { path = "../corelens-wire" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
-sha2 = "0.10"
 roxmltree = "0.20"
 # The same HTTP and TLS stack the API collectors use, already in the tree.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }

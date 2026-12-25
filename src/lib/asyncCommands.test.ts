@@ -70,4 +70,10 @@ describe('commands that block run off the UI thread', () => {
       .map((c) => `${c.file}: ${c.name}`);
     expect(onThread, 'add #[tauri::command(async)] to these, or make them async fn').toEqual([]);
   });
+
+  it('runs every Stop on the window\'s thread, where work that fills the others cannot keep it waiting', () => {
+    const stops = commands().filter((c) => /^(cancel_\w+|job_cancel|diagnose_cancel)$/.test(c.name));
+    expect(stops.map((c) => c.name)).toEqual(expect.arrayContaining(['cancel_collection', 'cancel_crawl', 'cancel_backup', 'cancel_sweep', 'job_cancel']));
+    expect(stops.filter((c) => c.offThread).map((c) => c.name)).toEqual([]);
+  });
 });

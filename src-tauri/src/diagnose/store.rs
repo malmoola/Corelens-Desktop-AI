@@ -43,21 +43,41 @@ pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<(String, Repo
     Ok(row.and_then(|(p, b)| serde_json::from_str(&b).ok().map(|r| (p, r))))
 }
 
-/// The newest finished run of this scope before `before_ms`.
+/// The newest run of this scope before `before_ms` that can be compared
+/// with: one that went to its end and read a device. A run that was
+/// stopped, or that reached nothing, saw only a part of the network or
+/// none: compared with it, every fault would be new.
 pub fn previous(
     conn: &Connection,
     project_id: &str,
     scope_key: &str,
     before_ms: i64,
 ) -> rusqlite::Result<Option<Report>> {
-    let body: Option<String> = conn
-        .query_row(
-            "SELECT body FROM diagnostic_runs WHERE project_id = ?1 AND scope_key = ?2 AND started_ms < ?3 ORDER BY started_ms DESC LIMIT 1",
-            params![project_id, scope_key, before_ms],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+    let mut stmt = conn.prepare("SELECT body FROM diagnostic_runs WHERE project_id = ?1 AND scope_key = ?2 AND started_ms < ?3 ORDER BY started_ms DESC")?;
+    let mut rows = stmt.query(params![project_id, scope_key, before_ms])?;
+    while let Some(row) = rows.next()? {
+        let body: String = row.get(0)?;
+        let whole = serde_json::from_str::<Report>(&body)
+            .ok()
+            .filter(|r| !r.cancelled && r.devices.iter().any(|d| d.reached));
+        if whole.is_some() {
+            return Ok(whole);
+        }
+    }
+    Ok(None)
+}
+
+/// The project's newest diagnoses, whatever their scope, newest first: up
+/// to `limit` of them.
+pub fn newest(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Report>> {
+    let mut stmt = conn.prepare(
+        "SELECT body FROM diagnostic_runs WHERE project_id = ?1 ORDER BY started_ms DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![project_id, limit], |r| r.get::<_, String>(0))?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter_map(|b| serde_json::from_str::<Report>(&b).ok())
+        .collect())
 }
 
 /// The newest run of the whole project, for knowing where an address is.
@@ -104,7 +124,7 @@ pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result
                     .iter()
                     .filter(|f| f.severity == Severity::Warning)
                     .count(),
-                top_cause: r.causes.first().map(|c| c.title.clone()),
+                top_cause: r.top_cause().map(|c| c.title.clone()),
                 cancelled: r.cancelled,
             }
         })
@@ -243,6 +263,11 @@ pub fn patterns_for(
     rows.collect()
 }
 
-pub fn delete_pattern(conn: &Connection, id: i64) -> rusqlite::Result<usize> {
-    conn.execute("DELETE FROM diagnose_patterns WHERE id = ?1", params![id])
+/// Deletes a pattern kept by `project_id`; one kept by another project, or
+/// left by a deleted one, is not touched. Returns the rows deleted.
+pub fn delete_pattern(conn: &Connection, id: i64, project_id: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM diagnose_patterns WHERE id = ?1 AND project_id = ?2 AND project_id != ''",
+        params![id, project_id],
+    )
 }

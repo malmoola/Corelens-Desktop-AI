@@ -28,7 +28,7 @@ const PREVIEW = {
     { name: "logs/corelens.log", kind: "log", bytes: 2_621_440, removed: 3, masked: 12, withheldLines: 1 },
     { name: "logs/corelens.log.1", kind: "log", bytes: 10_240, removed: 0, masked: 0, withheldLines: 0 },
     { name: "crash/1756000000000.txt", kind: "crash", bytes: 4_096, removed: 1, masked: 2, withheldLines: 0 },
-    { name: "system.txt", kind: "system", bytes: 180, removed: 0, masked: 0, withheldLines: 0 },
+    { name: "system.txt", kind: "system", bytes: 180, removed: 0, masked: 0, withheldLines: 0, homes: 1 },
     { name: "settings.json", kind: "settings", bytes: 900, removed: 2, masked: 1, withheldLines: 0 },
     { name: "README.txt", kind: "readme", bytes: 1_500, removed: 0, masked: 0, withheldLines: 0 },
   ],
@@ -102,6 +102,7 @@ const logRow = dialog().locator('[data-file="logs/corelens.log"]');
 check("with its size", (await logRow.innerText()).includes("2.5 MB"), await logRow.innerText());
 check("and what was taken out of it", /3 secrets, 12 addresses, 1 line left out/.test(await logRow.innerText()), await logRow.innerText());
 check("a file with nothing taken out says so", (await dialog().locator('[data-file="logs/corelens.log.1"]').innerText()).includes("Nothing"));
+check("a file whose home folder was replaced says so, not Nothing", /^1 home folder$/.test((await dialog().locator('[data-file="system.txt"] td').nth(2).innerText()).trim()), await dialog().locator('[data-file="system.txt"]').innerText());
 check("a small file's size is in bytes", (await dialog().locator('[data-file="system.txt"]').innerText()).includes("180 bytes"));
 check("the total is given", /6 files, 2\.5 MB before compression/.test(await dialog().locator('[data-hint="bundle-total"]').innerText()), await dialog().locator('[data-hint="bundle-total"]').innerText());
 check("what was left out can be read", (await dialog().locator('[data-region="bundle-left-out"]').innerText()).includes("Not in the bundle"));

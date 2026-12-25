@@ -1,0 +1,516 @@
+{"parser":"json","reply":"edge reply 0","raw":"e3b0c44298fc1c14","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 1","raw":"8855c6119660c614","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 2","raw":"811296cb1d6ba00a","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 3","raw":"0b88077a5d93f6b2","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 4","raw":"08914aef826f83b4","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 5","raw":"9b601c1bd5738c34","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 6","raw":"f7e0ef1c73a0bb19","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 7","raw":"690d49e0bc6f7872","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 8","raw":"c269cc5970117939","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 9","raw":"aa25e978046d680e","status":"parse_error","error":"json: Unexpected UTF-8 BOM (decode using utf-8-sig) at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 10","raw":"066ca02b3e7247af","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 11","raw":"5427ff5136dd4c70","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 12","raw":"44136fa355b3678a","status":"ok","rows":1,"digest":"75ba31cb41efe4d4","shown":[{"json":{}}]}
+{"parser":"json","reply":"edge reply 13","raw":"4f53cda18c2baa0c","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 14","raw":"36bb2fb5939fb5ff","status":"ok","shown":[]}
+{"parser":"json","reply":"edge reply 15","raw":"e10808d43975dc40","status":"ok","rows":1,"digest":"ca3d163bab055381","shown":[{}]}
+{"parser":"json","reply":"edge reply 16","raw":"827c8d3fc9cf6d25","status":"ok","rows":2,"digest":"9ce04205cfb0cfaa","shown":[{"a":1},{"b":[1,2,{"c":null}]}]}
+{"parser":"json","reply":"edge reply 17","raw":"a288a5ee03d3d9d2","status":"ok","rows":1,"digest":"a823a8bed11dc478","shown":[{"json":[{"a":1},2]}]}
+{"parser":"json","reply":"edge reply 18","raw":"a36b1f2c3f84522d","status":"ok","rows":1,"digest":"e6541540b4004878","shown":[{"json":[1,2,3]}]}
+{"parser":"json","reply":"edge reply 19","raw":"ffc74a3e48c6447a","status":"ok","rows":1,"digest":"3148396fdf16970e","shown":[{"json":[[{"a":1}]]}]}
+{"parser":"json","reply":"edge reply 20","raw":"2d97799dd0b1f372","status":"ok","rows":1,"digest":"df3ccf4e884a152e","shown":[{"json":"just text"}]}
+{"parser":"json","reply":"edge reply 21","raw":"73475cb40a568e8d","status":"ok","rows":1,"digest":"5d29dffe68225069","shown":[{"json":42}]}
+{"parser":"json","reply":"edge reply 22","raw":"ed79f26d03f412bd","status":"ok","rows":1,"digest":"4349fb2925adc7e9","shown":[{"json":0}]}
+{"parser":"json","reply":"edge reply 23","raw":"d5c95de1c92c84b6","status":"ok","rows":1,"digest":"df55bb8354036d37","shown":[{"json":[0,0,-0.0,0.0,-0.0,-0.0,10,-10]}]}
+{"parser":"json","reply":"edge reply 24","raw":"a1dce504244035ae","status":"ok","rows":1,"digest":"238f1f1f486b00fd","shown":[{"json":{"e":"a\"-0","m":[0],"n":0,"s":"-0"}}]}
+{"parser":"json","reply":"edge reply 25","raw":"a3daa5910bf6a92d","status":"parse_error","error":"json: Expecting ',' delimiter at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 26","raw":"b3f7aabb706bb846","status":"parse_error","error":"json: Expecting ',' delimiter at line 2","shown":[]}
+{"parser":"json","reply":"edge reply 27","raw":"89daa1c7152fbcf2","status":"ok","rows":1,"digest":"a297345594371378","shown":[{"json":{"a":0,"b":1.0,"c":0.2,"d":[0]}}]}
+{"parser":"json","reply":"edge reply 28","raw":"85a4158480ec8623","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 29","raw":"a948584ea9c94aa4","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 30","raw":"22226aa4f209d9d6","status":"ok","rows":1,"digest":"bca6d4d094e0c097","shown":[{"json":1500.0}]}
+{"parser":"json","reply":"edge reply 31","raw":"b5bea41b6c623f7c","status":"ok","rows":1,"digest":"c4145e0ce1b37c13","shown":[{"json":true}]}
+{"parser":"json","reply":"edge reply 32","raw":"fcbcf165908dd18a","status":"ok","rows":1,"digest":"7bf9f7e35f9cdc83","shown":[{"json":false}]}
+{"parser":"json","reply":"edge reply 33","raw":"74234e98afe7498f","status":"ok","rows":1,"digest":"009103485511ae8d","shown":[{"json":null}]}
+{"parser":"json","reply":"edge reply 34","raw":"a3a1980c2bdb3a5d","status":"ok","rows":1,"digest":"b496802479e6a6d5","shown":[{"json":{"a":{"b":null,"c":[true,false]}}}]}
+{"parser":"json","reply":"edge reply 35","raw":"93437bd0c5f136d0","status":"ok","rows":1,"digest":"1673d1680b0c29ba","shown":[{"json":{"a":2}}]}
+{"parser":"json","reply":"edge reply 36","raw":"4f161795b75f51d2","status":"ok","rows":1,"digest":"059fa473a6edef47","shown":[{"json":{"a":2,"b":1,"c":{"y":1,"z":0}}}]}
+{"parser":"json","reply":"edge reply 37","raw":"8e350b4c43a6fa5f","status":"ok","rows":1,"digest":"763776710472ece1","shown":[{"json":{"k":"café 😀 \n\t\"\\/"}}]}
+{"parser":"json","reply":"edge reply 38","raw":"37ddc33105fe6318","status":"ok","rows":1,"digest":"4878f4299183825d","shown":[{"json":{"k":"café ✓ 漢字"}}]}
+{"parser":"json","reply":"edge reply 39","raw":"738daab9c64d7915","status":"ok","rows":1,"digest":"627779b85719efa4","shown":[{"json":{"big":1.2345678901234568e+29,"neg":-1.2345678901234568e+29}}]}
+{"parser":"json","reply":"edge reply 40","raw":"7e49315778d92b33","status":"ok","rows":1,"digest":"26cab7f6161c40b8","shown":[{"json":{"i":-9223372036854775808,"over":1.8446744073709552e+19,"u":18446744073709551615}}]}
+{"parser":"json","reply":"edge reply 41","raw":"43ddbf4e1836e4c5","status":"ok","rows":1,"digest":"6f43cb65919c5b30","shown":[{"json":{"f":0.1,"g":100.0,"h":0.0025,"i":1.7976931348623157e+308,"j":5e-324}}]}
+{"parser":"json","reply":"edge reply 42","raw":"61b632cb4491b64e","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 43","raw":"4fcff659bb0ed773","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 44","raw":"ffb38b22ee3e0ca9","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 45","raw":"240f5ff9499fabe7","status":"parse_error","error":"json: Expecting property name enclosed in double quotes at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 46","raw":"67babd398b32a133","status":"parse_error","error":"json: Expecting property name enclosed in double quotes at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 47","raw":"8a3a3eac422b19bf","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 48","raw":"acca06366ab2ef5c","status":"parse_error","error":"json: Invalid control character at at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 49","raw":"938db8c9f82c8cb5","status":"parse_error","error":"json: Extra data at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 50","raw":"c59dc4e44ff99288","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 51","raw":"4b1e53e66b4abd4f","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 52","raw":"fb31bd0a74265d9c","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 53","raw":"0608568bebdff4be","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 54","raw":"402019da5a42e3fa","status":"ok","rows":1,"digest":"1efeee0eb15d90b0","shown":[{"json":{"TABLE_interface":{"ROW_interface":[{"interface":"Eth1/1","state":"up"}]}}}]}
+{"parser":"json","reply":"edge reply 55","raw":"35d5685235e06b78","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 56","raw":"73672cf3422f42e6","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 57","raw":"96fc7b04729055a6","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 58","raw":"14012994415ef52a","status":"parse_error","error":"json: Expecting value at line 1","shown":[]}
+{"parser":"json","reply":"edge reply 59","raw":"d5b592c05dc25b50","status":"parse_error","error":"json: NaN is not a JSON value","shown":[]}
+{"parser":"json","reply":"edge reply 60","raw":"d0067cad9a63e081","status":"parse_error","error":"json: Infinity is not a JSON value","shown":[]}
+{"parser":"json","reply":"edge reply 61","raw":"c64ddf11bcd45660","status":"parse_error","error":"json: -Infinity is not a JSON value","shown":[]}
+{"parser":"json","reply":"edge reply 62","raw":"c2aa7dcd3f5a773c","status":"parse_error","error":"json: Infinity is not a JSON value","shown":[]}
+{"parser":"json","reply":"edge reply 63","raw":"baab068bbf85ddff","status":"parse_error","error":"json: NaN is not a JSON value","shown":[]}
+{"parser":"json","reply":"edge reply 64","raw":"1d5a01aeb3a84d21","status":"parse_error","error":"json: number 1e400 is out of range","shown":[]}
+{"parser":"json","reply":"edge reply 65","raw":"7c571ec50f301ee5","status":"parse_error","error":"json: number -1e400 is out of range","shown":[]}
+{"parser":"json","reply":"edge reply 66","raw":"ca00289c39e79f2d","status":"parse_error","error":"json: number 1.8e308 is out of range","shown":[]}
+{"parser":"json","reply":"edge reply 67","raw":"19def43ee48cc47b","status":"parse_error","error":"json: a string holds an unpaired surrogate escape","shown":[]}
+{"parser":"json","reply":"edge reply 68","raw":"06b40f5c16fa7bd3","status":"parse_error","error":"json: a string holds an unpaired surrogate escape","shown":[]}
+{"parser":"json","reply":"edge reply 69","raw":"a9fa34ad69bd7086","status":"parse_error","error":"json: a string holds an unpaired surrogate escape","shown":[]}
+{"parser":"json","reply":"edge reply 70","raw":"13c605c92d0903c9","status":"ok","rows":1,"digest":"915f997affedeb1b","shown":[{"json":[1.7976931348623157e+308,5e-324,0.0]}]}
+{"parser":"json","reply":"edge reply 71","raw":"6f631ea1d7c68b37","status":"ok","rows":1,"digest":"d2bccb45e0752b14","shown":[{"json":1.1111111111111112e+299}]}
+{"parser":"json","reply":"edge reply 72","raw":"b12547da74ee44f5","status":"parse_error","error":"json: number 1111111111111111111111111111111111111111 is out of range","shown":[]}
+{"parser":"json","reply":"edge reply 73","raw":"83c71b3c9c1c93ab","status":"parse_error","error":"json: number -111111111111111111111111111111111111111 is out of range","shown":[]}
+{"parser":"json","reply":"edge reply 74","raw":"6f52ac42409d0da0","status":"ok","rows":1,"digest":"3a43089158c1a188"}
+{"parser":"json","reply":"edge reply 75","raw":"e28ed5aad817c1a0","status":"ok","rows":1,"digest":"e7a710c4dc2f7e7a"}
+{"parser":"json","reply":"edge reply 76","raw":"cbf9fc6d8ba8ec8f","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 77","raw":"b1b03c86ea58e054","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 78","raw":"01b3e415310258e9","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 79","raw":"652e8b83d9bb7ebe","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 80","raw":"0d0ce008686806ce","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 81","raw":"dbaec29ce2fb52a1","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 82","raw":"d4c5d966af556994","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"json","reply":"edge reply 83","raw":"bb0fe1604ba08f14","status":"parse_error","error":"json: nested deeper than 100 levels","shown":[]}
+{"parser":"xml","reply":"edge reply 0","raw":"e3b0c44298fc1c14","status":"ok","rows":1,"digest":"eabf8364afd23d12","shown":[{"xml":""}]}
+{"parser":"xml","reply":"edge reply 1","raw":"8855c6119660c614","status":"ok","rows":1,"digest":"37b86f9613eae8d7","shown":[{"xml":"  \n"}]}
+{"parser":"xml","reply":"edge reply 2","raw":"811296cb1d6ba00a","status":"ok","rows":1,"digest":"61607cdbf1cf8297","shown":[{"xml":"\r\n\t \r\n"}]}
+{"parser":"xml","reply":"edge reply 3","raw":"0b88077a5d93f6b2","status":"ok","rows":1,"digest":"469bc74106208850","shown":[{"xml":"\u001c\u001d\u001e\u001f"}]}
+{"parser":"xml","reply":"edge reply 4","raw":"08914aef826f83b4","status":"ok","rows":1,"digest":"8a6971723948a7ed","shown":[{"xml":"\u001f\n"}]}
+{"parser":"xml","reply":"edge reply 5","raw":"9b601c1bd5738c34","status":"ok","rows":1,"digest":"cd4751304da0580d","shown":[{"xml":"  \n"}]}
+{"parser":"xml","reply":"edge reply 6","raw":"f7e0ef1c73a0bb19","status":"ok","rows":1,"digest":"6b28bcb3a922badd","shown":[{"xml":""}]}
+{"parser":"xml","reply":"edge reply 7","raw":"690d49e0bc6f7872","status":"ok","rows":1,"digest":"8ac75a08fbd42d37","shown":[{"xml":"\t\n\u000b\f\r\u001c\u001d\u001e\u001f                  　"}]}
+{"parser":"xml","reply":"edge reply 8","raw":"c269cc5970117939","status":"ok","rows":1,"digest":"b5a70312025fc492","shown":[{"xml":"​᠎"}]}
+{"parser":"xml","reply":"edge reply 9","raw":"aa25e978046d680e","status":"ok","rows":1,"digest":"68e07f5f07042384","shown":[{"xml":"﻿{}"}]}
+{"parser":"xml","reply":"edge reply 10","raw":"066ca02b3e7247af","status":"ok","rows":1,"digest":"a4aa70a1a0f808a5","shown":[{"xml":"\u001c{\"a\": 1}\u001f"}]}
+{"parser":"xml","reply":"edge reply 11","raw":"5427ff5136dd4c70","status":"ok","rows":1,"digest":"0ab2aee5482201e2","shown":[{"xml":"{\"a\": 1} "}]}
+{"parser":"xml","reply":"edge reply 12","raw":"44136fa355b3678a","status":"ok","rows":1,"digest":"02b5c14f787e4c1a","shown":[{"xml":"{}"}]}
+{"parser":"xml","reply":"edge reply 13","raw":"4f53cda18c2baa0c","status":"ok","rows":1,"digest":"d47cfabfcf37fe2c","shown":[{"xml":"[]"}]}
+{"parser":"xml","reply":"edge reply 14","raw":"36bb2fb5939fb5ff","status":"ok","rows":1,"digest":"090f7c4d461e8379","shown":[{"xml":"  [ ]  "}]}
+{"parser":"xml","reply":"edge reply 15","raw":"e10808d43975dc40","status":"ok","rows":1,"digest":"9f2715f6a8fd1c45","shown":[{"xml":"[{}]"}]}
+{"parser":"xml","reply":"edge reply 16","raw":"827c8d3fc9cf6d25","status":"ok","rows":1,"digest":"6af7a767bd2f36f6","shown":[{"xml":"[{\"a\": 1}, {\"b\": [1, 2, {\"c\": null}]}]"}]}
+{"parser":"xml","reply":"edge reply 17","raw":"a288a5ee03d3d9d2","status":"ok","rows":1,"digest":"22cb584a72c63c9e","shown":[{"xml":"[{\"a\": 1}, 2]"}]}
+{"parser":"xml","reply":"edge reply 18","raw":"a36b1f2c3f84522d","status":"ok","rows":1,"digest":"3b3965da26aa0057","shown":[{"xml":"[1, 2, 3]"}]}
+{"parser":"xml","reply":"edge reply 19","raw":"ffc74a3e48c6447a","status":"ok","rows":1,"digest":"4b6ad1feeb3c7adb","shown":[{"xml":"[[{\"a\": 1}]]"}]}
+{"parser":"xml","reply":"edge reply 20","raw":"2d97799dd0b1f372","status":"ok","rows":1,"digest":"7ad94d6b213c6a91","shown":[{"xml":"\"just text\""}]}
+{"parser":"xml","reply":"edge reply 21","raw":"73475cb40a568e8d","status":"ok","rows":1,"digest":"47f4786be3aad801","shown":[{"xml":"42"}]}
+{"parser":"xml","reply":"edge reply 22","raw":"ed79f26d03f412bd","status":"ok","rows":1,"digest":"bbe5effd7ec906c3","shown":[{"xml":"-0"}]}
+{"parser":"xml","reply":"edge reply 23","raw":"d5c95de1c92c84b6","status":"ok","rows":1,"digest":"66f780ea932c9123","shown":[{"xml":"[-0, 0, -0.0, 0.0, -0e1, -0E+2, 10, -10]"}]}
+{"parser":"xml","reply":"edge reply 24","raw":"a1dce504244035ae","status":"ok","rows":1,"digest":"3c2ba664ef0e6885","shown":[{"xml":"{\"n\": -0, \"m\": [-0], \"s\": \"-0\", \"e\": \"a\\\"-0\"}"}]}
+{"parser":"xml","reply":"edge reply 25","raw":"a3daa5910bf6a92d","status":"ok","rows":1,"digest":"7630ddd169344831","shown":[{"xml":"[1-0]"}]}
+{"parser":"xml","reply":"edge reply 26","raw":"b3f7aabb706bb846","status":"ok","rows":1,"digest":"5c6788bcbca78b21","shown":[{"xml":"[1,-0,\n-0\t,-01]"}]}
+{"parser":"xml","reply":"edge reply 27","raw":"89daa1c7152fbcf2","status":"ok","rows":1,"digest":"7a6d5b5be1747d88","shown":[{"xml":"{\"a\":-0,\"b\":1e-0,\"c\":2E-01,\"d\":[-0]}"}]}
+{"parser":"xml","reply":"edge reply 28","raw":"85a4158480ec8623","status":"ok","rows":1,"digest":"52cb943f0268938c","shown":[{"xml":"-0 -0"}]}
+{"parser":"xml","reply":"edge reply 29","raw":"a948584ea9c94aa4","status":"ok","rows":1,"digest":"9c84788b370ead24","shown":[{"xml":"\"-0\"-0"}]}
+{"parser":"xml","reply":"edge reply 30","raw":"22226aa4f209d9d6","status":"ok","rows":1,"digest":"758e5b151ec7333e","shown":[{"xml":"1.5e3"}]}
+{"parser":"xml","reply":"edge reply 31","raw":"b5bea41b6c623f7c","status":"ok","rows":1,"digest":"040a31bd77e454af","shown":[{"xml":"true"}]}
+{"parser":"xml","reply":"edge reply 32","raw":"fcbcf165908dd18a","status":"ok","rows":1,"digest":"fc7d4739747e58aa","shown":[{"xml":"false"}]}
+{"parser":"xml","reply":"edge reply 33","raw":"74234e98afe7498f","status":"ok","rows":1,"digest":"cb5e8b7a976d6cef","shown":[{"xml":"null"}]}
+{"parser":"xml","reply":"edge reply 34","raw":"a3a1980c2bdb3a5d","status":"ok","rows":1,"digest":"fd026eb20e3df2c2","shown":[{"xml":"{\"a\": {\"b\": null, \"c\": [true, false]}}"}]}
+{"parser":"xml","reply":"edge reply 35","raw":"93437bd0c5f136d0","status":"ok","rows":1,"digest":"59c42c847ae44f7c","shown":[{"xml":"{\"a\": 1, \"a\": 2}"}]}
+{"parser":"xml","reply":"edge reply 36","raw":"4f161795b75f51d2","status":"ok","rows":1,"digest":"12f1f951105e6f49","shown":[{"xml":"{\"b\": 1, \"a\": 2, \"c\": {\"z\": 0, \"y\": 1}}"}]}
+{"parser":"xml","reply":"edge reply 37","raw":"8e350b4c43a6fa5f","status":"ok","rows":1,"digest":"4ff3cbbd0e2d5a1e","shown":[{"xml":"{\"k\": \"caf\\u00e9 \\ud83d\\ude00 \\n\\t\\\"\\\\\\/\"}"}]}
+{"parser":"xml","reply":"edge reply 38","raw":"37ddc33105fe6318","status":"ok","rows":1,"digest":"df8bd09ac621ac5d","shown":[{"xml":"{\"k\": \"café ✓ 漢字\"}"}]}
+{"parser":"xml","reply":"edge reply 39","raw":"738daab9c64d7915","status":"ok","rows":1,"digest":"1b38140146a81e20","shown":[{"xml":"{\"big\": 123456789012345678901234567890, \"neg\": -123456789012345678901234567890}"}]}
+{"parser":"xml","reply":"edge reply 40","raw":"7e49315778d92b33","status":"ok","rows":1,"digest":"dda1498fd56e7db7","shown":[{"xml":"{\"u\": 18446744073709551615, \"i\": -9223372036854775808, \"over\": 18446744073709551616}"}]}
+{"parser":"xml","reply":"edge reply 41","raw":"43ddbf4e1836e4c5","status":"ok","rows":1,"digest":"5a7859d865f68a99","shown":[{"xml":"{\"f\": 0.1, \"g\": 1E2, \"h\": 2.5e-3, \"i\": 1.7976931348623157e308, \"j\": 5e-324}"}]}
+{"parser":"xml","reply":"edge reply 42","raw":"61b632cb4491b64e","status":"ok","rows":1,"digest":"302a4aa19020f3a9","shown":[{"xml":"{\"a\": 1} trailing"}]}
+{"parser":"xml","reply":"edge reply 43","raw":"4fcff659bb0ed773","status":"ok","rows":1,"digest":"dc2f3a6fa43abaf7","shown":[{"xml":"{\"a\": 1}{\"b\": 2}"}]}
+{"parser":"xml","reply":"edge reply 44","raw":"ffb38b22ee3e0ca9","status":"ok","rows":1,"digest":"f78bbd746b71d843","shown":[{"xml":"{\"a\":"}]}
+{"parser":"xml","reply":"edge reply 45","raw":"240f5ff9499fabe7","status":"ok","rows":1,"digest":"0ae220715d6d525d","shown":[{"xml":"{'a': 1}"}]}
+{"parser":"xml","reply":"edge reply 46","raw":"67babd398b32a133","status":"ok","rows":1,"digest":"482c553e3183e288","shown":[{"xml":"{\"a\": 1,}"}]}
+{"parser":"xml","reply":"edge reply 47","raw":"8a3a3eac422b19bf","status":"ok","rows":1,"digest":"042bc456354ad306","shown":[{"xml":"[1, 2,]"}]}
+{"parser":"xml","reply":"edge reply 48","raw":"acca06366ab2ef5c","status":"ok","rows":1,"digest":"4df6431969647252","shown":[{"xml":"{\"t\": \"tab\there\"}"}]}
+{"parser":"xml","reply":"edge reply 49","raw":"938db8c9f82c8cb5","status":"ok","rows":1,"digest":"4116a2a1d735c6c4","shown":[{"xml":"01"}]}
+{"parser":"xml","reply":"edge reply 50","raw":"c59dc4e44ff99288","status":"ok","rows":1,"digest":"6cd229965476edc5","shown":[{"xml":"+1"}]}
+{"parser":"xml","reply":"edge reply 51","raw":"4b1e53e66b4abd4f","status":"ok","rows":1,"digest":"5ffa39ee81fa110c","shown":[{"xml":".5"}]}
+{"parser":"xml","reply":"edge reply 52","raw":"fb31bd0a74265d9c","status":"ok","rows":1,"digest":"8ae8409bad8af7b9","shown":[{"xml":"% Invalid command at '^' marker."}]}
+{"parser":"xml","reply":"edge reply 53","raw":"0608568bebdff4be","status":"ok","rows":1,"digest":"31076541013b55bf","shown":[{"xml":"show interface brief\n{\"x\": 1}"}]}
+{"parser":"xml","reply":"edge reply 54","raw":"402019da5a42e3fa","status":"ok","rows":1,"digest":"112baacdc7552da0","shown":[{"xml":"\r\n{\"TABLE_interface\": {\"ROW_interface\": [{\"interface\": \"Eth1/1\", \"state\": \"up\"}]}}\r\n"}]}
+{"parser":"xml","reply":"edge reply 55","raw":"35d5685235e06b78","status":"ok","rows":1,"digest":"4bd64240b3a4c07e","shown":[{"xml":"<rpc-reply><interface-information><physical-interface><name>ge-0/0/0</name></physical-interface></interface-information></rpc-reply>"}]}
+{"parser":"xml","reply":"edge reply 56","raw":"73672cf3422f42e6","status":"ok","rows":1,"digest":"7f146720fa15f0e1","shown":[{"xml":"<?xml version=\"1.0\"?>\n<a>&amp;&lt;</a>\n"}]}
+{"parser":"xml","reply":"edge reply 57","raw":"96fc7b04729055a6","status":"ok","rows":1,"digest":"d640cb87f8c02a93","shown":[{"xml":"<a><b>unclosed</a>"}]}
+{"parser":"xml","reply":"edge reply 58","raw":"14012994415ef52a","status":"ok","rows":1,"digest":"74da203b7e87efb9","shown":[{"xml":"not markup at all\n"}]}
+{"parser":"xml","reply":"edge reply 59","raw":"d5b592c05dc25b50","status":"ok","rows":1,"digest":"2767d16f1db5c292","shown":[{"xml":"NaN"}]}
+{"parser":"xml","reply":"edge reply 60","raw":"d0067cad9a63e081","status":"ok","rows":1,"digest":"214817f43cb2a05e","shown":[{"xml":"Infinity"}]}
+{"parser":"xml","reply":"edge reply 61","raw":"c64ddf11bcd45660","status":"ok","rows":1,"digest":"7c70d9538da06bf1","shown":[{"xml":"-Infinity"}]}
+{"parser":"xml","reply":"edge reply 62","raw":"c2aa7dcd3f5a773c","status":"ok","rows":1,"digest":"9eff8b254ac12263","shown":[{"xml":"[{\"a\":1},{\"b\":Infinity}]"}]}
+{"parser":"xml","reply":"edge reply 63","raw":"baab068bbf85ddff","status":"ok","rows":1,"digest":"61ae20ff4ea64d35","shown":[{"xml":"{\"x\": NaN}"}]}
+{"parser":"xml","reply":"edge reply 64","raw":"1d5a01aeb3a84d21","status":"ok","rows":1,"digest":"6cccc7c81171450b","shown":[{"xml":"{\"x\": 1e400}"}]}
+{"parser":"xml","reply":"edge reply 65","raw":"7c571ec50f301ee5","status":"ok","rows":1,"digest":"c359f207063fae3b","shown":[{"xml":"-1e400"}]}
+{"parser":"xml","reply":"edge reply 66","raw":"ca00289c39e79f2d","status":"ok","rows":1,"digest":"cfee3e0625c6d673","shown":[{"xml":"[1.8e308]"}]}
+{"parser":"xml","reply":"edge reply 67","raw":"19def43ee48cc47b","status":"ok","rows":1,"digest":"91383ce059759f7f","shown":[{"xml":"{\"s\": \"\\ud800\"}"}]}
+{"parser":"xml","reply":"edge reply 68","raw":"06b40f5c16fa7bd3","status":"ok","rows":1,"digest":"96d56182d09748af","shown":[{"xml":"{\"\\udc00\": 1}"}]}
+{"parser":"xml","reply":"edge reply 69","raw":"a9fa34ad69bd7086","status":"ok","rows":1,"digest":"60b0a609f6cae499","shown":[{"xml":"[\"a\\ud83d\"]"}]}
+{"parser":"xml","reply":"edge reply 70","raw":"13c605c92d0903c9","status":"ok","rows":1,"digest":"62ea0a17a0cdd0c0","shown":[{"xml":"[1.7976931348623157e308, 5e-324, 1e-400]"}]}
+{"parser":"xml","reply":"edge reply 71","raw":"6f631ea1d7c68b37","status":"ok","rows":1,"digest":"2f6fd18c727aec9c"}
+{"parser":"xml","reply":"edge reply 72","raw":"b12547da74ee44f5","status":"ok","rows":1,"digest":"f2539b3d726d8d4e"}
+{"parser":"xml","reply":"edge reply 73","raw":"83c71b3c9c1c93ab","status":"ok","rows":1,"digest":"4e546f708d23e429"}
+{"parser":"xml","reply":"edge reply 74","raw":"6f52ac42409d0da0","status":"ok","rows":1,"digest":"b97f3c4980a7d630"}
+{"parser":"xml","reply":"edge reply 75","raw":"e28ed5aad817c1a0","status":"ok","rows":1,"digest":"c7d8fa314af373b3"}
+{"parser":"xml","reply":"edge reply 76","raw":"cbf9fc6d8ba8ec8f","status":"ok","rows":1,"digest":"bd36433b2f12a0fa"}
+{"parser":"xml","reply":"edge reply 77","raw":"b1b03c86ea58e054","status":"ok","rows":1,"digest":"3a3500e732273762"}
+{"parser":"xml","reply":"edge reply 78","raw":"01b3e415310258e9","status":"ok","rows":1,"digest":"f0d45d7f51940ecc"}
+{"parser":"xml","reply":"edge reply 79","raw":"652e8b83d9bb7ebe","status":"ok","rows":1,"digest":"d941798cbc560c39"}
+{"parser":"xml","reply":"edge reply 80","raw":"0d0ce008686806ce","status":"ok","rows":1,"digest":"6313001a7bfde6d5"}
+{"parser":"xml","reply":"edge reply 81","raw":"dbaec29ce2fb52a1","status":"ok","rows":1,"digest":"6369284fd7f19ba3"}
+{"parser":"xml","reply":"edge reply 82","raw":"d4c5d966af556994","status":"ok","rows":1,"digest":"c88698281e370658"}
+{"parser":"xml","reply":"edge reply 83","raw":"bb0fe1604ba08f14","status":"ok","rows":1,"digest":"a69ba8d7b5d3b4a1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-version.txt","raw":"75556ce169e7886a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-version-json.txt","raw":"0d391b4173f13e98","status":"ok","rows":1,"digest":"497a26c5d6f552e3"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-inventory-json.txt","raw":"55fd13ab22ccc60f","status":"ok","rows":1,"digest":"52a8dee3d6e75be0"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-hostname-json.txt","raw":"f436f4b17554992f","status":"ok","rows":1,"digest":"1a7baf3c28844ac7"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-interfaces-status-json.txt","raw":"c322930e518f2a3a","status":"ok","rows":1,"digest":"5d5dce4ea802290c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-interfaces-description-json.txt","raw":"ba45f04ea7832d28","status":"ok","rows":1,"digest":"b4dbaf74efcd3e79"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-ip-interface-brief-json.txt","raw":"bb707f6f47e62991","status":"ok","rows":1,"digest":"39f6b2c791512d89"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-lldp-neighbors-detail-json.txt","raw":"68c050e4dc969d0a","status":"ok","rows":1,"digest":"06f5ee01c03c8c82"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-interfaces-switchport-json.txt","raw":"baea88e7c907122c","status":"ok","rows":1,"digest":"fe1ab26f9addeaa6"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-interfaces-trunk-json.txt","raw":"391a128e94a9ef1e","status":"ok","rows":1,"digest":"03cd578a32b96a5f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-vlan-json.txt","raw":"560b68842d96ff94","status":"ok","rows":1,"digest":"52469b59f820eea9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-spanning-tree-json.txt","raw":"c4736ab420a95a39","status":"ok","rows":1,"digest":"b0f78f273cf1ec8f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-port-channel-summary-json.txt","raw":"555189776dd776c6","status":"ok","rows":1,"digest":"40dd88350b76b940"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-lacp-neighbor-json.txt","raw":"92d762c057202c35","status":"ok","rows":1,"digest":"71460a1b43806f08"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-vrf-json.txt","raw":"fee63415e0ceb666","status":"ok","rows":1,"digest":"f5b682841d0895cf"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-ipv6-neighbors-json.txt","raw":"936e6a0a3194d825","status":"ok","rows":1,"digest":"fdbe8079a57cf540"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-interfaces-json.txt","raw":"c6b1dbba82b0f8d4","status":"ok","rows":1,"digest":"5d66d8903f3acbed"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-ip-arp-vrf-all-json.txt","raw":"7343da5225205e24","status":"ok","rows":1,"digest":"a2f4343d7f85c7dd"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-mac-address-table-json.txt","raw":"abb4ff9ce4315cd0","status":"ok","rows":1,"digest":"52f627e7997fc8d0"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-ip-route-vrf-all-json.txt","raw":"af6b283f09c67ec4","status":"ok","rows":1,"digest":"b4fd3c639a9de03f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/site-ftd-eos/core-sw/show-ipv6-route-vrf-all-json.txt","raw":"162f2c68ad687436","status":"ok","rows":1,"digest":"c7dca9ca96715ff3"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-version.txt","raw":"d73a9c8358a07c69","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-version.txt","raw":"cd7e701f1ff5fdd0","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-version.txt","raw":"3e9383b1238c85fb","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-version.txt","raw":"2f6bc267356915ca","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-version.txt","raw":"0bbb9ab7c7bf22c3","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-version-json.txt","raw":"bebcdb88f55b1995","status":"ok","rows":1,"digest":"2eea792fc20cd554"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-version-json.txt","raw":"dbcc3ec430a1b670","status":"ok","rows":1,"digest":"048a3e176370756a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-version-json.txt","raw":"0d70ad64274bd63d","status":"ok","rows":1,"digest":"682673fa812d1b50"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-version-json.txt","raw":"744a315b824f12d6","status":"ok","rows":1,"digest":"d5bf32544cb06ad9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-version-json.txt","raw":"e46cada25592d3a9","status":"ok","rows":1,"digest":"fd89dce7b0d676e1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-inventory.txt","raw":"b98a53bf85e82f80","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-inventory.txt","raw":"6be008459a0f6b12","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-inventory.txt","raw":"631607ac9c3db087","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-inventory.txt","raw":"f1388b0775643be6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-inventory.txt","raw":"a64b131cb4d39a21","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-inventory-json.txt","raw":"6bcfdf22ffaf421a","status":"ok","rows":1,"digest":"6dfb88a4f0874dce"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-inventory-json.txt","raw":"53828c65e0a23d2b","status":"ok","rows":1,"digest":"b5a821deb158a806"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-inventory-json.txt","raw":"303e7e56ed09cc5c","status":"ok","rows":1,"digest":"3bcf37d3a84d4e2b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-inventory-json.txt","raw":"db4e4f724194a4d2","status":"ok","rows":1,"digest":"00f0f5b2e6b5ca67"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-inventory-json.txt","raw":"b917d12b80ce5d39","status":"ok","rows":1,"digest":"b6b2a4b8e4ec9fd8"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-module.txt","raw":"d221c8722efb10ec","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-module.txt","raw":"2922dd3413a05ec6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-module.txt","raw":"9fbfdbd51acca7dd","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-module.txt","raw":"0b6880eea00892a5","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-module.txt","raw":"c739c7fefb1c644d","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-module-json.txt","raw":"dc86aaaad4ad23af","status":"ok","rows":1,"digest":"eeae8c75aa676311"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-module-json.txt","raw":"3a01cc60f2ee19bf","status":"ok","rows":1,"digest":"690555b3cc28c234"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-module-json.txt","raw":"89d364fb0cafa074","status":"ok","rows":1,"digest":"1efa34327c0ba0ba"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-module-json.txt","raw":"8877141f0cdafb78","status":"ok","rows":1,"digest":"ae36d1ee56428996"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-module-json.txt","raw":"713787f7205babe3","status":"ok","rows":1,"digest":"7d2feba92ee02e79"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-hostname.txt","raw":"514b57a3737aae5a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-hostname.txt","raw":"d9b2a7234591bb09","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-hostname.txt","raw":"f5d3464c574a9a95","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-hostname.txt","raw":"95ffe82a4471469d","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-hostname.txt","raw":"c5ccafc504fa5584","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-hostname-json.txt","raw":"23b12fe14650153a","status":"ok","rows":1,"digest":"f4d6fb78b81b2b25"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-hostname-json.txt","raw":"338ca24858caff90","status":"ok","rows":1,"digest":"945899c340e35181"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-hostname-json.txt","raw":"afd84a016d5569d8","status":"ok","rows":1,"digest":"ccd75760932ab53e"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-hostname-json.txt","raw":"666626a64566c162","status":"ok","rows":1,"digest":"6e8600e34c868b2b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-hostname-json.txt","raw":"65d918a6ec373c83","status":"ok","rows":1,"digest":"7d5b04cd0df3ef20"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-brief.txt","raw":"8a8e0b6b89017bc7","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-brief.txt","raw":"96200d37c01fa3ba","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-brief.txt","raw":"98c8e7c5644a7237","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-brief.txt","raw":"cfcbf4237f1346bc","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-brief.txt","raw":"dce93299d2a1cfc4","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-brief-json.txt","raw":"a3164155f5f2d5c2","status":"ok","rows":1,"digest":"303e03b1c49ea6a1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-brief-json.txt","raw":"d22edad43c389676","status":"ok","rows":1,"digest":"193601787b4b7564"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-brief-json.txt","raw":"cec448612b9365ec","status":"ok","rows":1,"digest":"4cc602abd79a2935"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-brief-json.txt","raw":"6558405936cca1a0","status":"ok","rows":1,"digest":"c958c6904a4e82f7"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-brief-json.txt","raw":"a23cfc65a643dd9b","status":"ok","rows":1,"digest":"1ce89687fefa8123"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-description.txt","raw":"4c230a2fd45fe3eb","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-description.txt","raw":"9b5dddd7803b9afb","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-description.txt","raw":"c09230525ef3d8d1","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-description.txt","raw":"02325a5ba198d212","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-description.txt","raw":"1c8b3676d4d54dad","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-description-json.txt","raw":"c1927f07095caf09","status":"ok","rows":1,"digest":"1c2e6d55449741a3"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-description-json.txt","raw":"9a4f5d6f96753360","status":"ok","rows":1,"digest":"894ede506388fee0"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-description-json.txt","raw":"ad92c64894b2e450","status":"ok","rows":1,"digest":"5bb10c4c91a8cd0b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-description-json.txt","raw":"a099767dc76c65d6","status":"ok","rows":1,"digest":"d555ac3aaca4b2f2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-description-json.txt","raw":"ba76efe1e5747012","status":"ok","rows":1,"digest":"d0906bc0750a388b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-interface-brief-vrf-all.txt","raw":"6b84e98d9f85e885","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-interface-brief-vrf-all.txt","raw":"4af72251e907bdef","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-interface-brief-vrf-all.txt","raw":"329294cd157a4dae","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-interface-brief-vrf-all.txt","raw":"d6fc434b06796a51","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-interface-brief-vrf-all.txt","raw":"decc44a0d181cd6f","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-interface-brief-vrf-all-json.txt","raw":"f7ad9f23eca8f9d1","status":"ok","rows":1,"digest":"77643033073559aa"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-interface-brief-vrf-all-json.txt","raw":"b39458e6f51697b5","status":"ok","rows":1,"digest":"90f5e262c6655500"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-interface-brief-vrf-all-json.txt","raw":"b1409bf2dedb6f63","status":"ok","rows":1,"digest":"91934f0fdcdf89af"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-interface-brief-vrf-all-json.txt","raw":"8ac42a9e1e006a45","status":"ok","rows":1,"digest":"cea0b40b6caf7e2c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-interface-brief-vrf-all-json.txt","raw":"fd652d81ec7f36db","status":"ok","rows":1,"digest":"501ccb9f97f9fc08"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-cdp-neighbors-detail.txt","raw":"1998eac64e81e7fe","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-cdp-neighbors-detail.txt","raw":"70347b07479121c2","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-cdp-neighbors-detail.txt","raw":"c2e5093b331f7857","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-cdp-neighbors-detail.txt","raw":"bf09048c6763279b","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-cdp-neighbors-detail.txt","raw":"9c5ff599ba634146","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-cdp-neighbors-detail-json.txt","raw":"6399b0c4d0f08982","status":"ok","rows":1,"digest":"f8e08ba08f6f2ad7"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-cdp-neighbors-detail-json.txt","raw":"c62a93501bb1ebfe","status":"ok","rows":1,"digest":"ab92000cc44e421f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-cdp-neighbors-detail-json.txt","raw":"2eab776792179b35","status":"ok","rows":1,"digest":"ac666a2b6d4b0495"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-cdp-neighbors-detail-json.txt","raw":"0f30fb56c7f1d65e","status":"ok","rows":1,"digest":"9c73492c36d9c9da"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-cdp-neighbors-detail-json.txt","raw":"e954e3ce973b0449","status":"ok","rows":1,"digest":"4f6c096ec2b652ba"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-lldp-neighbors-detail.txt","raw":"8f51900ae433594c","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-lldp-neighbors-detail.txt","raw":"50f7921862161e0e","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-lldp-neighbors-detail.txt","raw":"bf64652c6e2904c2","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-lldp-neighbors-detail.txt","raw":"5dbcf682248e02e5","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-lldp-neighbors-detail.txt","raw":"72ad84b4bda57873","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-lldp-neighbors-detail-json.txt","raw":"00ff5fb2ebde9770","status":"ok","rows":1,"digest":"07b447ec6cbb4ee3"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-lldp-neighbors-detail-json.txt","raw":"faed6c810c2ae9b6","status":"ok","rows":1,"digest":"c6782061af37bdd4"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-lldp-neighbors-detail-json.txt","raw":"c5b3e8859733acc1","status":"ok","rows":1,"digest":"5250cf1a047ff0dc"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-lldp-neighbors-detail-json.txt","raw":"12a7c8161053dc63","status":"ok","rows":1,"digest":"3e2c9c5fbc0022fa"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-lldp-neighbors-detail-json.txt","raw":"ca34a48505b80cf4","status":"ok","rows":1,"digest":"3a248539abdcf7f4"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-status.txt","raw":"6089799aa12afcbe","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-status.txt","raw":"78efd97c4cd4f20d","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-status.txt","raw":"7507b78aec6c27e1","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-status.txt","raw":"e4c501520188dfb9","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-status.txt","raw":"3c493c5fffee401f","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-status-json.txt","raw":"b4eaa616999ea75d","status":"ok","rows":1,"digest":"e2016eefa99e8adc"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-status-json.txt","raw":"affd8df22565040a","status":"ok","rows":1,"digest":"6b139940176ecd21"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-status-json.txt","raw":"fe07defba8bac091","status":"ok","rows":1,"digest":"cb173cd7111d7a4a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-status-json.txt","raw":"5665dd00bd3229b5","status":"ok","rows":1,"digest":"b97aa7db7fa57d49"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-status-json.txt","raw":"1356e1fda2e23f2e","status":"ok","rows":1,"digest":"0b51e6e518ec487e"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-switchport.txt","raw":"ee0d593e7461415e","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-switchport.txt","raw":"ac187cc8d4bc2e79","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-switchport.txt","raw":"9fe59ace34d3e781","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-switchport-json.txt","raw":"3fbb9918f54fc655","status":"ok","rows":1,"digest":"32efeb9a4cf7a3d8"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-switchport-json.txt","raw":"f784930f1bf38add","status":"ok","rows":1,"digest":"b18959e379b560a0"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-switchport-json.txt","raw":"62215a1b0c06433e","status":"ok","rows":1,"digest":"e5631e7f25053fb2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-trunk.txt","raw":"5015dc0ad3452166","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-trunk.txt","raw":"b37cb859ab787437","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-trunk-json.txt","raw":"3f13e126fd8fa051","status":"ok","rows":1,"digest":"408b94a22df662a9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-vlan-brief.txt","raw":"b71738ce7bc77bae","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-vlan-brief.txt","raw":"3a5de39eb1997f08","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-vlan-brief.txt","raw":"e00ad77f4cc032f7","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-vlan-brief-json.txt","raw":"04052f15792abee0","status":"ok","rows":1,"digest":"0e51de961d0e0d03"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-vlan-brief-json.txt","raw":"5cb6ddc4ad0e4b89","status":"ok","rows":1,"digest":"e636ea57836b5831"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-vlan-brief-json.txt","raw":"bd26aad74546f32f","status":"ok","rows":1,"digest":"c4ad74176c2f870c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-spanning-tree.txt","raw":"9dfdd4d01dc5e1e0","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-spanning-tree.txt","raw":"db7d9d54712f39ef","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-spanning-tree.txt","raw":"36b2eac5773127dc","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-spanning-tree.txt","raw":"a245e94fc9944af5","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-spanning-tree-json.txt","raw":"a69514a57129ec04","status":"ok","rows":1,"digest":"a49276bb4b0b87c9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-spanning-tree-json.txt","raw":"96c85a0d549f8dc0","status":"ok","rows":1,"digest":"301f8d1ff60644e2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-spanning-tree-json.txt","raw":"0f5c3f8029c40451","status":"ok","rows":1,"digest":"365af7ced04e8a69"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-port-channel-summary.txt","raw":"3833934c7447703a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-vrf.txt","raw":"c00a6b49505d2d7c","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-vrf.txt","raw":"834647f6d0eae4cd","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-vrf-json.txt","raw":"d04da2444aa50855","status":"ok","rows":1,"digest":"8991452e0fe5f68c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-vrf-json.txt","raw":"25b8abcc0bdcab09","status":"ok","rows":1,"digest":"82a432e13611122f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-bgp-sessions-vrf-all.txt","raw":"89432f96890ed131","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-1/show-bgp-sessions-vrf-all.txt","raw":"aef1769529e8a62e","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-bgp-sessions-vrf-all.txt","raw":"cdd80405c35d12ce","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-2/show-bgp-sessions-vrf-all.txt","raw":"7b8a304117bb6c15","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-bgp-sessions-vrf-all.txt","raw":"123369f52184770f","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-bgp-sessions-vrf-all.txt","raw":"2edc6f55899bdf8d","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-bgp-sessions-vrf-all.txt","raw":"80a70402a8e491d6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-bgp-sessions-vrf-all.txt","raw":"1a24a1d1697a6b81","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-bgp-sessions-vrf-all-json.txt","raw":"4852dd026ced3c87","status":"ok","rows":1,"digest":"29a0c2ef8d02ef4d"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-1/show-bgp-sessions-vrf-all-json.txt","raw":"085094495ef6ccb1","status":"ok","rows":1,"digest":"301fd04f5183acdf"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-bgp-sessions-vrf-all-json.txt","raw":"247ac19fa7be0ff7","status":"ok","rows":1,"digest":"acee1b0fb3420807"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-2/show-bgp-sessions-vrf-all-json.txt","raw":"5e9ecdeb76cb0cee","status":"ok","rows":1,"digest":"379cc910fbdcdc69"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-bgp-sessions-vrf-all-json.txt","raw":"a641fafc820ae767","status":"ok","rows":1,"digest":"c1551d7185f91aaf"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-bgp-sessions-vrf-all-json.txt","raw":"2cad2092df3d1633","status":"ok","rows":1,"digest":"54be1d505e231b95"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-bgp-sessions-vrf-all-json.txt","raw":"4f468f38fffa2637","status":"ok","rows":1,"digest":"ae91418df2ddc091"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-bgp-sessions-vrf-all-json.txt","raw":"a1fa0a7508e66ca4","status":"ok","rows":1,"digest":"825d2aab4c85690b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-bgp-all-summary-json.txt","raw":"f15ca7514dfedb31","status":"ok","rows":1,"digest":"c92d688bcab1238b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-bgp-all-summary-json.txt","raw":"f7ed30d15bfd9e2e","status":"ok","rows":1,"digest":"4f9e6f2be05b6f2d"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-1/show-bgp-all-summary-json.txt","raw":"c035a9e452c593e1","status":"ok","rows":1,"digest":"fde5188a73d98e29"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-bgp-all-summary-json.txt","raw":"d1ad16babd0207bc","status":"ok","rows":1,"digest":"cdf6e2d5ec152acf"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-bgp-all-summary-json.txt","raw":"e90f3e8ed3fdd1df","status":"ok","rows":1,"digest":"707b6cfc34d05279"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-2/show-bgp-all-summary-json.txt","raw":"0a30a56a36736aa6","status":"ok","rows":1,"digest":"0988eea0c7df2ddb"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-bgp-all-summary-json.txt","raw":"06a01b73f3584da8","status":"ok","rows":1,"digest":"933824b46cb7f3a4"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-bgp-all-summary-json.txt","raw":"6b8240510087c9fc","status":"ok","rows":1,"digest":"814d4b16f1d0f9f2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-bgp-all-summary-json.txt","raw":"5a7875c463e80510","status":"ok","rows":1,"digest":"7c5058b5b14780ff"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-bgp-all-summary-json.txt","raw":"33cd4d9b15b48d05","status":"ok","rows":1,"digest":"f0ef5797845a424d"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-bgp-all-summary-json.txt","raw":"22b4d6a207ccd197","status":"ok","rows":1,"digest":"44a30033773a55b8"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-bgp-all-summary-json.txt","raw":"d1c43942ec012d62","status":"ok","rows":1,"digest":"e6d2f250e5641b9f"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-bgp-all-summary-json.txt","raw":"5951182ac24a630d","status":"ok","rows":1,"digest":"f9cbf3492b3f589b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-nve-peers.txt","raw":"1a5ec8fcef102105","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-nve-peers.txt","raw":"82ae74cd41289036","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-nve-peers.txt","raw":"9b712ef932ab2b71","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-nve-peers.txt","raw":"6b41f1cd8a47a275","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-nve-peers.txt","raw":"256008e1475799a4","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-nve-peers.txt","raw":"b92a1d0e81d29164","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-nve-peers-json.txt","raw":"4d8ea0a3e40a90f1","status":"ok","rows":1,"digest":"0a8e4d45d21e5f55"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-nve-peers-json.txt","raw":"98d443bc4afd9023","status":"ok","rows":1,"digest":"6055a051374a3052"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-nve-peers-json.txt","raw":"38884767a80a4918","status":"ok","rows":1,"digest":"de2d0f6ec1596aaf"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-nve-peers-json.txt","raw":"c27a3b17ecced968","status":"ok","rows":1,"digest":"5b0151c12c137e6a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-nve-peers-json.txt","raw":"81069ede34dffc9c","status":"ok","rows":1,"digest":"01dbcf2ac6a8b022"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-nve-vni.txt","raw":"24e8221ea21cdcd4","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-nve-vni.txt","raw":"8e643aa09ff90550","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-nve-vni-json.txt","raw":"f72ebd7260eb67b7","status":"ok","rows":1,"digest":"77b3a873f5ba32e5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-nve-vni-json.txt","raw":"b5ebc2fe11ebf7a3","status":"ok","rows":1,"digest":"a8676539d048a4ac"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-bgp-l2vpn-evpn-summary.txt","raw":"d1c79da6390ca83a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-bgp-l2vpn-evpn-summary.txt","raw":"91386f98ef1b0bb2","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-1/show-bgp-l2vpn-evpn-summary.txt","raw":"adf2444ad0602b40","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-bgp-l2vpn-evpn-summary.txt","raw":"79be4fee614472b6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-bgp-l2vpn-evpn-summary.txt","raw":"daff3880c04abe5a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/spine-2/show-bgp-l2vpn-evpn-summary.txt","raw":"ecce60bccb2aa553","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-bgp-l2vpn-evpn-summary.txt","raw":"b4bc9d543a3c67ad","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-bgp-l2vpn-evpn-summary.txt","raw":"3d00d22bf110603b","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-bgp-l2vpn-evpn-summary.txt","raw":"1720e7ba6d2f06c6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-bgp-l2vpn-evpn-summary.txt","raw":"11856fc3231a2227","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-bgp-l2vpn-evpn-summary.txt","raw":"a7c290d6e0f712f4","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-bgp-l2vpn-evpn-summary.txt","raw":"4c65156e99612016","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-bgp-l2vpn-evpn-summary.txt","raw":"dba3c6c155f41087","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface.txt","raw":"f6920a2868537601","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/cable-errors/spine-1/show-interface.txt","raw":"726a5508e158a5ba","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/cable-errors/leaf-3/show-interface.txt","raw":"016288165d34675b","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface.txt","raw":"34ba83d5825a36f4","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface.txt","raw":"2d301ca3f7b9e069","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface.txt","raw":"e3dbdc3485fe83b4","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface.txt","raw":"9cf349f9424c09c0","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-interface-json.txt","raw":"d9d03d6de3a09c77","status":"ok","rows":1,"digest":"cdef3db52f746b53"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/cable-errors/spine-1/show-interface-json.txt","raw":"0248d7d296003551","status":"ok","rows":1,"digest":"7bbaca7bd546dcba"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/cable-errors/leaf-3/show-interface-json.txt","raw":"124cbacef5651382","status":"ok","rows":1,"digest":"c2e48a8b32c5fa98"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-interface-json.txt","raw":"01aeacec9fb550f2","status":"ok","rows":1,"digest":"a85689e6847e3966"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-interface-json.txt","raw":"30ee7d0dd2826659","status":"ok","rows":1,"digest":"303bf3ac75bd1c79"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-interface-json.txt","raw":"3813f06c89108325","status":"ok","rows":1,"digest":"d11d044991ff46f9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-interface-json.txt","raw":"96cbb1a12be10b46","status":"ok","rows":1,"digest":"7e5e1721578c5f1e"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-arp-vrf-all.txt","raw":"39df7f62a26ade71","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-arp-vrf-all.txt","raw":"e0e45001f388406b","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-arp-vrf-all.txt","raw":"057f2b02978ba466","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-arp-vrf-all.txt","raw":"bcbbe41cf2954382","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-arp-vrf-all.txt","raw":"9e64c60432ec6f8e","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-arp-vrf-all-json.txt","raw":"bad531592d56b4b7","status":"ok","rows":1,"digest":"c49fc542269f4e4c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-arp-vrf-all-json.txt","raw":"36e318aecf8f0532","status":"ok","rows":1,"digest":"50fa26798b05d8f5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-arp-vrf-all-json.txt","raw":"8381c7795d72e166","status":"ok","rows":1,"digest":"7f7da0cf7ca69d27"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-arp-vrf-all-json.txt","raw":"e5234bb7cc8bc12a","status":"ok","rows":1,"digest":"e64068982dcf1cbd"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-arp-vrf-all-json.txt","raw":"6a864e387089cf6a","status":"ok","rows":1,"digest":"c7a8b05b0851a408"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-mac-address-table.txt","raw":"4addeadf3ab3c8e2","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-mac-address-table.txt","raw":"1b199c012608e5fc","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-mac-address-table.txt","raw":"2207f3a3180df6eb","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-mac-address-table.txt","raw":"0d05ad6af2482e63","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-mac-address-table.txt","raw":"7bae9c172eb492a1","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-mac-address-table.txt","raw":"a47814eab760f859","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-mac-address-table.txt","raw":"4a35a793a3fea44d","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-mac-address-table.txt","raw":"15e1cf4c296199e6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-mac-address-table.txt","raw":"3bb0ed8ceed300fb","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-mac-address-table.txt","raw":"d01d77292cb1000a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-mac-address-table.txt","raw":"42f1bd0e8d51ceee","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-mac-address-table-json.txt","raw":"4b259f70161fb22e","status":"ok","rows":1,"digest":"bb9a48f2418d03ee"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-mac-address-table-json.txt","raw":"bcf80b8c49fa24f2","status":"ok","rows":1,"digest":"dae52a6edb57c46e"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-mac-address-table-json.txt","raw":"725bbea04a619b88","status":"ok","rows":1,"digest":"be50de37a7c643af"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-mac-address-table-json.txt","raw":"bec01883e04cc9f7","status":"ok","rows":1,"digest":"dfdf821a8bd3e527"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-mac-address-table-json.txt","raw":"d5388b77a4e80df5","status":"ok","rows":1,"digest":"639c7976bf9df4b1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-mac-address-table-json.txt","raw":"3f83418d12d1fb54","status":"ok","rows":1,"digest":"e28b77cd70e2eb2d"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-mac-address-table-json.txt","raw":"01d2bc2b46130079","status":"ok","rows":1,"digest":"0abd4c546cddd951"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-mac-address-table-json.txt","raw":"8219e2e57a1e88c7","status":"ok","rows":1,"digest":"689b9bd284aca23c"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-mac-address-table-json.txt","raw":"05aeb0019b81b2bf","status":"ok","rows":1,"digest":"c7e041bd335dfa9a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-mac-address-table-json.txt","raw":"bf3cce19400ed116","status":"ok","rows":1,"digest":"d899b86906808a9b"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-mac-address-table-json.txt","raw":"b0da3fa94aaca010","status":"ok","rows":1,"digest":"150dbe1234e0df88"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-route-vrf-all.txt","raw":"be7e01f9962df8d6","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-ip-route-vrf-all.txt","raw":"cea70a9b1a3f64fd","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-ip-route-vrf-all.txt","raw":"be294079b9206cc0","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-ip-route-vrf-all.txt","raw":"8dd9c345d1e61d04","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-ip-route-vrf-all.txt","raw":"5f3a000d8bedf8ca","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-ip-route-vrf-all.txt","raw":"423dc1d1be2ac34c","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-ip-route-vrf-all.txt","raw":"e563d114605247b8","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-route-vrf-all.txt","raw":"c0f1042cc8192dbe","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-route-vrf-all.txt","raw":"a336f583637e25ec","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-route-vrf-all.txt","raw":"ee4b8e0e40146455","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-route-vrf-all.txt","raw":"b13b820dd6ad0a77","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-route-vrf-all-json.txt","raw":"b1f871c4eabeb9aa","status":"ok","rows":1,"digest":"3e9dd1f77a5a9631"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-ip-route-vrf-all-json.txt","raw":"b3fd0bd24a922b69","status":"ok","rows":1,"digest":"ee0fe15e6e880153"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-ip-route-vrf-all-json.txt","raw":"0698d1ac04ac9978","status":"ok","rows":1,"digest":"a9fa947b802d6ac9"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-ip-route-vrf-all-json.txt","raw":"e1e89796f1a138c8","status":"ok","rows":1,"digest":"fde628c8a057df40"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-ip-route-vrf-all-json.txt","raw":"00299f7ad6398cfb","status":"ok","rows":1,"digest":"4e07419fbd17dd76"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-ip-route-vrf-all-json.txt","raw":"659dd554d5df13cc","status":"ok","rows":1,"digest":"a188fc143fe5d5a1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-ip-route-vrf-all-json.txt","raw":"e7536a2ffa903348","status":"ok","rows":1,"digest":"afbb8291a1137a79"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-route-vrf-all-json.txt","raw":"f5a3f8f58ed226bb","status":"ok","rows":1,"digest":"2eb2e24da79b92f5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-route-vrf-all-json.txt","raw":"5832fa4e90b2b4de","status":"ok","rows":1,"digest":"41b1b8c72aa63ad7"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-route-vrf-all-json.txt","raw":"4eab1aa1e4b1c650","status":"ok","rows":1,"digest":"30f36ab9a4145bae"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-route-vrf-all-json.txt","raw":"ef057747dcc3f4da","status":"ok","rows":1,"digest":"262062dc3106c084"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-route-static-vrf-all.txt","raw":"fb0697ae450a7df9","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-route-static-vrf-all.txt","raw":"a03a4a13f76a327a","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-route-static-vrf-all-json.txt","raw":"8da25bbb9ce466c0","status":"ok","rows":1,"digest":"56ee787bbaa135a2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-route-static-vrf-all-json.txt","raw":"8f6ed3a6757bebd3","status":"ok","rows":1,"digest":"41e1d8e79f3c30a5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ipv6-route-vrf-all-json.txt","raw":"149796631f606f09","status":"ok","rows":1,"digest":"82d6f58c897277ee"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ipv6-route-vrf-all-json.txt","raw":"ac06a26645b8fefe","status":"ok","rows":1,"digest":"f1138be2addf4c9a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ipv6-neighbor-vrf-all-json.txt","raw":"ccef6f95581fed91","status":"ok","rows":1,"digest":"fbefba4db075c930"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ipv6-neighbor-vrf-all-json.txt","raw":"e791f89ebe231f9e","status":"ok","rows":1,"digest":"5c4f38f4486a7e0a"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-route-map.txt","raw":"add93fa93ba38d5f","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-route-map-json.txt","raw":"ce2f7fd15b06ed4e","status":"ok","rows":1,"digest":"ffe177d610c74cab"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-ospf-neighbors-vrf-all.txt","raw":"b287672b57c5264d","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-ospf-neighbors-vrf-all.txt","raw":"8acb47076f71eb83","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-ospf-neighbors-vrf-all.txt","raw":"b7d67ad950fecbbf","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-ospf-neighbors-vrf-all.txt","raw":"f444e624d604bd91","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-ospf-neighbors-vrf-all.txt","raw":"b8baab5acf73c17c","status":"parse_error","error":"json: Expecting value at line 1"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-ip-ospf-neighbors-vrf-all-json.txt","raw":"8cfe294c0f7d2c1a","status":"ok","rows":1,"digest":"b8e832b1290f0e42"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-1/show-ip-ospf-neighbors-vrf-all-json.txt","raw":"d48cd2f4220d2471","status":"ok","rows":1,"digest":"8129357bdf315e50"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-ip-ospf-neighbors-vrf-all-json.txt","raw":"ac6cd61e81421653","status":"ok","rows":1,"digest":"9b3c4bc1ba9685bc"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-ip-ospf-neighbors-vrf-all-json.txt","raw":"7a0c523a68d8af7f","status":"ok","rows":1,"digest":"dbfd994af419c99d"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/spine-2/show-ip-ospf-neighbors-vrf-all-json.txt","raw":"b2b0baf0676a5012","status":"ok","rows":1,"digest":"68e1336897a33d15"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-l2route-evpn-mac-all.txt","raw":"6aeb4972e9bea79d","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-l2route-evpn-mac-all.txt","raw":"44d3c7f63ad01dd3","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-l2route-evpn-mac-all.txt","raw":"2a551e7732718c5d","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-l2route-evpn-mac-all.txt","raw":"6814ec830e1a8873","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-l2route-evpn-mac-all.txt","raw":"2bcf0673d73e07da","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-l2route-evpn-mac-all.txt","raw":"deda7bbcd40f3ae0","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-l2route-evpn-mac-all.txt","raw":"1984922c43c7ec5f","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-l2route-evpn-mac-all.txt","raw":"bab4012a8020ea7f","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-l2route-evpn-mac-all.txt","raw":"7d0cdc9d6a2ac455","status":"parse_error","error":"json: Expecting value at line 2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-1/show-l2route-evpn-mac-all-json.txt","raw":"dd2c6d6c499c3062","status":"ok","rows":1,"digest":"63948b2e80978113"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-1/show-l2route-evpn-mac-all-json.txt","raw":"1bfe74fdeb5bc8e8","status":"ok","rows":1,"digest":"c55dc87d52d5abb5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-2/show-l2route-evpn-mac-all-json.txt","raw":"ae9e6330ed236210","status":"ok","rows":1,"digest":"39e08471197b0f79"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/bgp-bad-password/leaf-3/show-l2route-evpn-mac-all-json.txt","raw":"309e79e5779efc0e","status":"ok","rows":1,"digest":"7d4678a939b15c15"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-1/show-l2route-evpn-mac-all-json.txt","raw":"f7a5534f3ab6bf4e","status":"ok","rows":1,"digest":"35b7935a26e0e1f2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-2/show-l2route-evpn-mac-all-json.txt","raw":"9646116489a1f7fa","status":"ok","rows":1,"digest":"9b3eb657829825da"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/scenarios/wrong-vrf-route-target/leaf-3/show-l2route-evpn-mac-all-json.txt","raw":"3cd628fd6c5b7eae","status":"ok","rows":1,"digest":"c72be784d6bca5ac"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-2/show-l2route-evpn-mac-all-json.txt","raw":"ae2a13614b9bace7","status":"ok","rows":1,"digest":"2e441bb60c1059fd"}
+{"parser":"json","reply":"crates/corelens-sim/networks/fabric/leaf-3/show-l2route-evpn-mac-all-json.txt","raw":"a43f34d1949eedee","status":"ok","rows":1,"digest":"bcbe0b8d5659f636"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/cl-leaf1/ip-j-neigh.txt","raw":"f25f79d202eefe61","status":"ok","rows":3,"digest":"01f49d3769cb68b5"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/cl-leaf1/ip-j-route-show-table-all.txt","raw":"118e501e52581b50","status":"ok","rows":6,"digest":"1e5d9b37d1842367"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/cl-leaf1/bridge-j-fdb-show.txt","raw":"103225022704b18f","status":"ok","rows":3,"digest":"270dda660e84bbab"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/nv-leaf2/ip-j-neigh.txt","raw":"1139e0cc35227045","status":"ok","rows":2,"digest":"64abfa796b8953a2"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/nv-leaf2/ip-j-route-show-table-all.txt","raw":"1dfa8a4d1c29fc3c","status":"ok","rows":4,"digest":"5ac476f4e1776a26"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/nv-leaf2/bridge-j-fdb-show.txt","raw":"03dfa4d347cb1a76","status":"ok","rows":1,"digest":"22130251d3c7279e"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-version.txt","raw":"7d071d8b9390fdf8","status":"ok","rows":1,"digest":"27866a309f99dbc1"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-version.txt","raw":"c0d5d53d0056bd84","status":"ok","rows":1,"digest":"63135267d2155712"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-version-display-xml.txt","raw":"cd5291cac2d45008","status":"ok","rows":1,"digest":"70803c0a456c9e37"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-version-display-xml.txt","raw":"67a481d6111a2750","status":"ok","rows":1,"digest":"09bca4ef611a4fa5"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-chassis-hardware-display-xml.txt","raw":"fc8f7538c4e8509d","status":"ok","rows":1,"digest":"e442fe77ee7bce7d"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-chassis-hardware-display-xml.txt","raw":"c57c1ab595c3832b","status":"ok","rows":1,"digest":"f49449230e08bdaa"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-system-information-display-xml.txt","raw":"43d7e0f02aecf15f","status":"ok","rows":1,"digest":"2cd0dd02d295cb89"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-system-information-display-xml.txt","raw":"db60da23c0ecd0eb","status":"ok","rows":1,"digest":"4f1434196240cb89"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/scenarios/err-disabled/acc-j1/show-interfaces-terse.txt","raw":"b2c16179dba0d567","status":"ok","rows":1,"digest":"8c2556b5448731d1"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-interfaces-terse.txt","raw":"948e84983c0b2c99","status":"ok","rows":1,"digest":"b7439a86f89ee0c1"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-interfaces-terse.txt","raw":"791bc6847a6d6d08","status":"ok","rows":1,"digest":"3094b1d00f42d80b"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/scenarios/err-disabled/acc-j1/show-interfaces-terse-display-xml.txt","raw":"a3d0a7c11095368c","status":"ok","rows":1,"digest":"d01e85ee6b3e6be9"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-interfaces-terse-display-xml.txt","raw":"c4a7e23836c8d52d","status":"ok","rows":1,"digest":"5314853a73b1c18b"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-interfaces-terse-display-xml.txt","raw":"44940cb682cd9a6b","status":"ok","rows":1,"digest":"f698b50444c497bf"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-lldp-neighbors-display-xml.txt","raw":"d0c3b18a15e67bf3","status":"ok","rows":1,"digest":"bde05af1c2c69391"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-lldp-neighbors-display-xml.txt","raw":"b4c0e1ef411794eb","status":"ok","rows":1,"digest":"9b12cb758c218b73"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-chassis-routing-engine.txt","raw":"8ca3b845443e07e1","status":"ok","rows":1,"digest":"1d2f0c4327c7c002"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-chassis-routing-engine.txt","raw":"2470b9e6adc32dc0","status":"ok","rows":1,"digest":"785489dbb32cef1a"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/scenarios/err-disabled/acc-j1/show-ethernet-switching-interfaces.txt","raw":"4867de526d8caa6a","status":"ok","rows":1,"digest":"84c414bf2141aee3"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-ethernet-switching-interfaces.txt","raw":"dfd82dad250e5431","status":"ok","rows":1,"digest":"759d61c1deab1ece"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-ethernet-switching-interfaces.txt","raw":"41a30917436c79d9","status":"ok","rows":1,"digest":"c13150e5784e23a3"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-vlans.txt","raw":"20cd9d0ddecdde9f","status":"ok","rows":1,"digest":"220e57135f78563f"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-vlans.txt","raw":"7bc2be91af0759f9","status":"ok","rows":1,"digest":"f361870a558c0608"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/scenarios/err-disabled/acc-j1/show-interfaces-display-xml.txt","raw":"2be2b6c34fd813f1","status":"ok","rows":1,"digest":"e6cd798aa0f2e898"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-interfaces-display-xml.txt","raw":"92fd67eecff0070e","status":"ok","rows":1,"digest":"694faff77762951e"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-interfaces-display-xml.txt","raw":"967aa48a96680f35","status":"ok","rows":1,"digest":"8bbef3501d685569"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j1/show-arp-no-resolve.txt","raw":"9705ba2aacfd27b0","status":"ok","rows":1,"digest":"1e652bf9d030617e"}
+{"parser":"xml","reply":"crates/corelens-sim/networks/access-junos/acc-j2/show-arp-no-resolve.txt","raw":"5d300b99587d20ae","status":"ok","rows":1,"digest":"3206548387f0cb17"}
+{"parser":"json","reply":"crates/corelens-sim/networks/edge-and-rack/sonic-spine1/ip-j-route-show-table-all.txt","raw":"b269b24925d975fe","status":"ok","rows":5,"digest":"2d5a5629d5566744"}
+{"parser":"xml","reply":"juniper_junos `show interfaces terse` with a secret","raw":"93bd90cff5c52600","status":"ok","rows":1,"digest":"a93d8ac283ff4eb5"}
+{"parser":"json","reply":"cisco_nxos `show interface description` with a secret","raw":"673689761e9f647a","status":"ok","rows":1,"digest":"2732963bba6ebd9f"}

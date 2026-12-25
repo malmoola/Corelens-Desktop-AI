@@ -1,7 +1,8 @@
+import { useTimes } from './useTimes';
 import { useEffect, useState } from 'react';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 
-import { useStore } from '../state/store';
+import { useStore, type CopyAnswer } from '../state/store';
 import { isDesktop, type SharedEntry } from '../lib/ipc';
 import { heldBy } from '../lib/sharedProjects';
 import { t } from '../i18n';
@@ -9,8 +10,7 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { readStamp } from '../lib/workspaces';
 import { ImportWorkspaceDialog } from './Workspaces';
 import { useSettingsSection } from './settingsSection';
-
-const when = (ms: number) => new Date(ms).toLocaleString();
+import { problemText } from '../lib/problem';
 
 /**
  * The company folder: where a team keeps its projects so every engineer's
@@ -22,8 +22,10 @@ const when = (ms: number) => new Date(ms).toLocaleString();
  * is each project's own choice, made under its Settings → Folders.
  */
 export function SharedProjectsSection() {
+  const when = useTimes().when;
   const folder = useStore((s) => s.settings.sharedProjectsFolder);
   const entries = useStore((s) => s.sharedProjects);
+  const unread = useStore((s) => s.sharedProblem);
   const projects = useStore((s) => s.projects);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -39,7 +41,7 @@ export function SharedProjectsSection() {
     setProblem(null);
     setBusy(what);
     void run()
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setProblem(problemText(e)))
       .finally(() => setBusy(null));
   };
   const onThisMachine = new Set(projects.map((p) => p.id));
@@ -72,7 +74,8 @@ export function SharedProjectsSection() {
       ) : (
         <p className="cv-help">{t('shared.unset')}</p>
       )}
-      {folder && entries.length === 0 && <p className="cv-help">{t('shared.empty')}</p>}
+      {folder && unread && <p className="cv-error" data-region="shared-unread">{t('shared.unreadable', { why: unread })}</p>}
+      {folder && !unread && entries.length === 0 && <p className="cv-help">{t('shared.empty')}</p>}
       {folder && entries.length > 0 && (
         <ul className="cv-shared-list">
           {entries.map((e) => {
@@ -126,7 +129,7 @@ export function SharedSettings() {
   const [problem, setProblem] = useState<string | null>(null);
   const act = (run: () => Promise<unknown>) => {
     setProblem(null);
-    void run().catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+    void run().catch((e: unknown) => setProblem(problemText(e)));
   };
   return (
     <section {...section('shared')} className="cv-settings-block" data-region="shared-settings">
@@ -174,25 +177,43 @@ export function SharedNotice() {
  * Which of a kept project's two copies to use, asked when both have been
  * changed since they last matched: this computer's and the one in the
  * shared folder. Neither is picked by its clock, and the one not chosen is
- * kept as a project of its own, so the dialog has two answers and no way
- * to lose work.
+ * kept as a project of its own. The first button, with the keyboard on it
+ * and pressed by Escape, chooses neither and changes nothing: the question
+ * can come up under somebody's typing, and a colleague may have to be asked
+ * first.
  */
 export function CopyQuestion() {
+  const when = useTimes().when;
   const q = useStore((s) => s.copyQuestion);
   if (!q) return null;
-  const answer = (use: 'local' | 'shared') => useStore.getState().answerCopyQuestion(use);
+  const answer = (use: CopyAnswer) => useStore.getState().answerCopyQuestion(use);
+  const saving = q.kind === 'saving';
+  const later = saving ? 'shared.copyQuestion.notNow' : q.kind === 'keeping' ? 'shared.copyQuestion.doNotKeep' : 'shared.copyQuestion.doNotOpen';
+  const theirs = q.savedBy
+    ? t('shared.copyQuestion.savedBy', { when: when(q.sharedAt), who: q.savedBy })
+    : q.by
+      ? t('shared.copyQuestion.sharedBy', { when: when(q.sharedAt), who: q.by })
+      : t('shared.copyQuestion.shared', { when: when(q.sharedAt) });
   return (
     <div className="cv-modal-backdrop" role="presentation" data-region="copy-question">
       <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('shared.copyQuestion.title', { name: q.name })}>
         <h2>{t('shared.copyQuestion.title', { name: q.name })}</h2>
-        <p>{t('shared.copyQuestion.body')}</p>
+        <p>{t(saving ? 'shared.copyQuestion.bodySaving' : 'shared.copyQuestion.body')}</p>
         <ul className="cv-copy-question-list">
           <li>{t('shared.copyQuestion.local', { when: when(q.localAt) })}</li>
-          <li>{q.by ? t('shared.copyQuestion.sharedBy', { when: when(q.sharedAt), who: q.by }) : t('shared.copyQuestion.shared', { when: when(q.sharedAt) })}</li>
+          <li>
+            {theirs}
+            {q.sharedName && <>. {t('shared.copyQuestion.named', { name: q.sharedName })}</>}
+            {q.savedBy && q.by && q.by !== q.savedBy && <>. {t('shared.copyQuestion.openNow', { who: q.by })}</>}
+          </li>
         </ul>
         <p>{t('shared.copyQuestion.kept')}</p>
+        {saving && <p>{t('shared.copyQuestion.notNowHelp')}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" autoFocus onClick={() => answer('shared')}>
+          <button type="button" className="cv-btn" data-action="copy-later" data-escape autoFocus onClick={() => answer('later')}>
+            {t(later)}
+          </button>
+          <button type="button" className="cv-btn" onClick={() => answer('shared')}>
             {t('shared.copyQuestion.useShared')}
           </button>
           <button type="button" className="cv-btn" onClick={() => answer('local')}>
@@ -205,12 +226,32 @@ export function CopyQuestion() {
 }
 
 /**
+ * A colleague has saved this project in the shared folder since this
+ * machine last read it, and it has not been said which of the two copies to
+ * use: what is saved here stays on this computer. Stands until it is.
+ */
+export function SharedAhead() {
+  const when = useTimes().when;
+  const ahead = useStore((s) => s.sharedAhead);
+  if (!ahead) return null;
+  return (
+    <div className="cv-recovery" role="alert" data-region="shared-ahead">
+      <span>{ahead.by ? t('shared.ahead.textBy', { who: ahead.by, when: when(ahead.at) }) : t('shared.ahead.text', { when: when(ahead.at) })}</span>
+      <button type="button" className="cv-btn cv-btn-small" onClick={() => void useStore.getState().askSharedAhead()}>
+        {t('shared.ahead.choose')}
+      </button>
+    </div>
+  );
+}
+
+/**
  * A save that was refused: the project as stored is not the one this
  * window last read, another window of the application having saved it
  * since. What is in this window is not saved until one of the two is
  * chosen; neither loses work.
  */
 export function SaveConflict() {
+  const when = useTimes().when;
   const conflict = useStore((s) => s.saveConflict);
   const [busy, setBusy] = useState(false);
   if (!conflict) return null;
@@ -219,7 +260,7 @@ export function SaveConflict() {
     void useStore
       .getState()
       .resolveSaveConflict(keep)
-      .catch((err: unknown) => useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err)))
+      .catch((err: unknown) => useStore.getState().setStatusMessage(problemText(err)))
       .finally(() => setBusy(false));
   };
   return (

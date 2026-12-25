@@ -172,9 +172,20 @@ export function whereIs(query: string, devices: CrawledDevice[]): WhereHit[] {
  * commands, reached nothing, or is still running is passed over.
  */
 export function askableRun(runs: CollectionRunSummary[]): CollectionRunSummary | null {
+  return askableRuns(runs)[0] ?? null;
+}
+
+/** Every collection run a question can go to, newest first. */
+export function askableRuns(runs: CollectionRunSummary[]): CollectionRunSummary[] {
   return [...runs]
     .filter((r) => !r.planOnly && r.devices > 0 && r.status !== 'running')
-    .sort((a, b) => b.startedMs - a.startedMs)[0] ?? null;
+    .sort((a, b) => b.startedMs - a.startedMs);
+}
+
+/** Where a run found nothing, the run that read the most devices of
+ *  those that read more than it did, to be asked instead. */
+export function readMore(runs: readonly CollectionRunSummary[], asked: CollectionRunSummary): CollectionRunSummary | null {
+  return runs.filter((r) => r.id !== asked.id && r.devices > asked.devices).sort((a, b) => b.devices - a.devices || b.startedMs - a.startedMs)[0] ?? null;
 }
 
 /** How long ago a run was taken, in the largest whole unit: an answer from
@@ -186,4 +197,20 @@ export function runAge(thenMs: number, nowMs: number = Date.now()): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return t('whereis.ageHours', { count: hours });
   return t('whereis.ageDays', { count: Math.floor(hours / 24) });
+}
+
+/** Which run a fact is from and when it was read, as the backend writes it
+ *  into every fact: "in the run of 2026-12-25 04:46:25 UTC, read at
+ *  2026-12-25 04:46:30 UTC", or "in the run from files imported …". */
+const WHEN = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?: UTC|Z)?`;
+const FROM_RUN = new RegExp(`,? in the run (?:of ${WHEN}(?:, read at ${WHEN}| \\(no time recorded\\))|from files imported ${WHEN})`, 'g');
+
+/**
+ * What a fact says, without the run and the time in every line of it. The
+ * run asked is named once above the answer, and the time is beside the
+ * command the fact was read from; a line on its own (the saved file) keeps
+ * both.
+ */
+export function factSays(says: string): string {
+  return says.replace(FROM_RUN, '');
 }

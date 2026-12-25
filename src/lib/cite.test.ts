@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { citeLabel, coverageLabel, handleChip, parseHandle, rawLabel, resolvedLabel, splitHandles } from './cite';
+import { citedDeviceNames, citeLabel, coverageLabel, handleChip, parseHandle, rawLabel, resolvedLabel, splitHandles } from './cite';
 import type { Cite } from './ipc';
 import { formatTime } from './timeFormat';
 
@@ -139,8 +139,26 @@ describe('handles in an answer', () => {
   });
 
   it('names a chip by its table and device, or by the link\'s ends', () => {
-    expect(handleChip(row)).toBe('arp · dev-a');
+    // The table as a person reads it, not as it is kept.
+    expect(handleChip(row)).toBe('ARP · dev-a');
+    expect(handleChip('ev:col-1/dev-a/3/mac_table/0123456789ab')).toBe('MAC table · dev-a');
     expect(handleChip(link)).toBe('link SW-A:Gi1/0/1 ↔ SW-B:Gi1/0/2');
     expect(handleChip('ev:nonsense')).toBe('ev:nonsense');
+  });
+
+  it('names the device as whoever shows the chip knows it, where it does', () => {
+    const facts = [
+      { device: 'ACC-1', cites: [{ device: 'dev-acc-1' }, { device: 'dev-acc-1' }] },
+      { device: 'DIST-1', cites: [{ device: 'dev-dist-1' }] },
+      // Read from two devices: neither id is this fact's device.
+      { device: 'ACC-1 and CORE-1', cites: [{ device: 'dev-acc-1' }, { device: 'dev-core-1' }] },
+      { device: 'EDGE-1', cites: [] },
+    ];
+    const named = citedDeviceNames(facts);
+    expect(named('dev-acc-1')).toBe('ACC-1');
+    expect(named('dev-dist-1')).toBe('DIST-1');
+    expect(named('dev-core-1'), 'an id no fact settles stays as it is').toBe('dev-core-1');
+    expect(handleChip('ev:col-1/dev-acc-1/3/mac_table/0123456789ab', named)).toBe('MAC table · ACC-1');
+    expect(citeLabel({ ...cite, device: named('dev-acc-1') }, 'local-24')).toContain('show ip arp vrf BLUE on ACC-1');
   });
 });

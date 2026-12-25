@@ -191,6 +191,8 @@ struct RawShape {
     id: String,
     master: String,
     text: String,
+    /// The first line of the text, where it has more than one.
+    first_line: Option<String>,
     x: Option<f64>,
     y: Option<f64>,
     props: HashMap<String, String>,
@@ -220,12 +222,88 @@ struct RawShape {
     text_style: Option<TextStyle>,
 }
 
-/// Maps a Visio master name onto a Corelens device type.
+/// The kinds of device Corelens draws, each with the master its own Visio
+/// export draws it from. The export takes its names from here and the reader
+/// knows them again, whole, before any rule about words: "IP phone" and
+/// "Virtual machine host" are said outright, and by the rules one came back
+/// as an endpoint and the other as nothing. A plain shape says it is one,
+/// so that a stencil's "Cloud" is still the Internet.
+pub const OWN_KINDS: &[(&str, &str)] = &[
+    ("generic", "Device"),
+    ("firewall", "Firewall"),
+    ("router", "Router"),
+    ("core-switch", "Core switch"),
+    ("distribution-switch", "Distribution switch"),
+    ("access-switch", "Access switch"),
+    ("l3-switch", "Layer 3 switch"),
+    ("l2-switch", "Layer 2 switch"),
+    ("wireless-controller", "Wireless controller"),
+    ("access-point", "Access point"),
+    ("ip-phone", "IP phone"),
+    ("blade-chassis", "Blade chassis"),
+    ("load-balancer", "Load balancer"),
+    ("waf", "Web application firewall"),
+    ("server", "Server"),
+    ("vm", "Virtual machine"),
+    ("vm-host", "Virtual machine host"),
+    ("storage", "Storage"),
+    ("endpoint", "PC"),
+    ("printer", "Printer"),
+    ("camera", "Camera"),
+    ("internet", "Internet"),
+    ("private-cloud", "Private cloud"),
+    ("site", "Site"),
+    ("vpn", "VPN"),
+    ("mpls-cloud", "MPLS cloud"),
+    ("rack", "Rack"),
+    ("patch-panel", "Patch panel"),
+    ("pdu", "PDU"),
+    ("ups", "UPS"),
+    ("application", "Application"),
+    ("database", "Database"),
+    ("rectangle", "Rectangle shape"),
+    ("rounded", "Rounded shape"),
+    ("circle", "Circle shape"),
+    ("diamond", "Diamond shape"),
+    ("cloud", "Cloud shape"),
+    ("callout", "Callout shape"),
+    ("zone", "Section shape"),
+    ("text", "Words"),
+];
+
+/// The kind whose own master this is.
+fn own_kind(master: &str) -> Option<&'static str> {
+    let m = master.trim();
+    OWN_KINDS
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(m))
+        .map(|(kind, _)| *kind)
+}
+
+/// What a reader says of what it did not take for a device, a section or a
+/// note among them; nothing where it left nothing out.
+pub(crate) fn left_out(page: &str, count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(format!(
+            "{page}: 1 area, caption or other shape that is not a device was left out."
+        )),
+        n => Some(format!(
+            "{page}: {n} areas, captions and other shapes that are not devices were left out."
+        )),
+    }
+}
+
+/// Maps a Visio master name onto a Corelens device type: one of the
+/// application's own by its whole name, another by the words in it.
 ///
 /// Ordered longest-idea-first: "wireless controller" must be tested before
 /// "wireless", and "core switch" before "switch", or the coarser word wins and
 /// every switch in the drawing arrives generic.
 pub fn device_type_for(master: &str) -> &'static str {
+    if let Some(kind) = own_kind(master) {
+        return kind;
+    }
     let m = master.to_ascii_lowercase();
     const RULES: &[(&str, &str)] = &[
         ("wireless controller", "wireless-controller"),
@@ -543,9 +621,9 @@ fn shape_path(shape: roxmltree::Node) -> Vec<(f64, f64)> {
     out
 }
 
-fn shape_text(node: roxmltree::Node) -> String {
+fn shape_lines(node: roxmltree::Node) -> Vec<String> {
     let Some(t) = node.children().find(|c| c.has_tag_name("Text")) else {
-        return String::new();
+        return Vec::new();
     };
     // Text holds character-run markers (<cp/>, <fld/>) between the words;
     // descendant text nodes in order is the readable string.
@@ -557,10 +635,8 @@ fn shape_text(node: roxmltree::Node) -> String {
     raw.split('\n')
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string()
+        .map(str::to_string)
+        .collect()
 }
 
 fn shape_props(node: roxmltree::Node) -> HashMap<String, String> {
@@ -612,10 +688,12 @@ fn collect_shapes(node: roxmltree::Node, out: &mut Vec<RawShape>) {
                 .to_string();
             let num = |n: &str| cell(shape, n).and_then(|v| v.parse::<f64>().ok());
             let (bx, by, ex, ey) = (num("BeginX"), num("BeginY"), num("EndX"), num("EndY"));
+            let lines = shape_lines(shape);
             out.push(RawShape {
                 id,
                 master,
-                text: shape_text(shape),
+                text: lines.join(" "),
+                first_line: lines.first().filter(|_| lines.len() > 1).cloned(),
                 x: num("PinX"),
                 y: num("PinY"),
                 props: shape_props(shape),
@@ -981,9 +1059,25 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
         // not a port's name as a whole, its first word is the port and
         // the rest is the label. `↔` is what an earlier Corelens wrote
         // between two ports, which nothing here used to split on.
+        // Read as the two ports, the text is not the line's label as well:
+        // each port is written at its own end.
         let mut after_the_pair: Option<String> = None;
+        // Corelens writes the pair on a line of its own, where the port is
+        // all of what follows the mark, whatever it is called.
+        let lines_below = c
+            .first_line
+            .as_deref()
+            .and_then(|first| label.strip_prefix(first).map(|below| (first, below.trim())));
         if sp.is_empty() {
             for sep in ["<>", "<->", "↔", "--", "→", "->"] {
+                let own_line = lines_below
+                    .and_then(|(first, below)| first.split_once(sep).map(|pair| (pair, below)));
+                if let Some(((l, r), below)) = own_line {
+                    sp = l.trim().to_string();
+                    tp = r.trim().to_string();
+                    after_the_pair = Some(below.to_string());
+                    break;
+                }
                 if let Some((l, r)) = label.split_once(sep) {
                     let r = r.trim();
                     let (port, rest) = match r.split_once(char::is_whitespace) {
@@ -994,7 +1088,7 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
                     };
                     sp = l.trim().to_string();
                     tp = port.to_string();
-                    after_the_pair = Some(rest.to_string()).filter(|rest| !rest.is_empty());
+                    after_the_pair = Some(rest.to_string());
                     break;
                 }
             }
@@ -1104,6 +1198,20 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
         caption_used.insert(cap.as_str());
     }
 
+    // What the page says in words and nothing above took: a section, a note,
+    // a title. Said, as the draw.io reader says it, not passed over.
+    let skipped = shapes
+        .iter()
+        .filter(|s| {
+            !connector(s)
+                && !s.text.trim().is_empty()
+                && could_be_a_name(&s.text)
+                && !wanted.contains(&s.id)
+                && !caption_used.contains(s.id.as_str())
+                && !used_ports.contains(&s.id)
+        })
+        .count();
+
     let mut devices = Vec::new();
     for id in wanted {
         let Some(s) = by_id.get(id.as_str()) else {
@@ -1132,7 +1240,13 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
             },
             addresses: addresses_in(&caption),
             device_type: device_type_for(&s.master).to_string(),
-            model: s.master.clone(),
+            // The master of a stencil is often a part number, and is kept; a
+            // kind of device by the application's own name is no model.
+            model: if own_kind(&s.master).is_some() {
+                String::new()
+            } else {
+                s.master.clone()
+            },
             properties: s.props.clone(),
             x: s.x.unwrap_or(0.0),
             y: s.y.unwrap_or(0.0),
@@ -1142,6 +1256,7 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
         });
     }
 
+    warnings.extend(left_out(page_name, skipped));
     if links.is_empty() && !shapes.is_empty() {
         warnings.push(format!(
             "{page_name}: {} shapes, but nothing is glued to anything — this drawing carries no link information (a Lucidchart export does this), so its connections cannot be read.",

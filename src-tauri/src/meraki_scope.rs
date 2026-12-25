@@ -1067,15 +1067,6 @@ pub async fn meraki_scope_set(
     Ok(Some(scope).filter(|s| !s.is_empty()))
 }
 
-/// Takes the project's scope away: the assistant and Diagnose are refused
-/// Meraki for it until an organisation is chosen again.
-#[tauri::command(async)]
-pub fn meraki_scope_clear(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
-    crate::commands::not_another_project(&state, &project_id)?;
-    let conn = state.db.lock().map_err(db_err)?;
-    save(&conn, &project_id, None).map_err(db_err)
-}
-
 /// The organisations devices of the open project were found in that the
 /// project has not been allowed to use: what the window offers to allow.
 #[tauri::command(async)]

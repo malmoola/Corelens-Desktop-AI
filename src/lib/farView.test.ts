@@ -187,12 +187,15 @@ describe('the scene', () => {
     const edges = [link('up', 'down'), link('warn', 'quiet'), link('quiet', 'gone')];
     const s = scene(nodes, edges, {
       linkStatusOf: (id) => (id === 'up-down' ? 'down' : 'unknown'),
-      traced: (a, b) => a === 'warn' && b === 'quiet',
+      traced: (id) => id === 'warn-quiet',
+      onlyTraced: true,
     });
     expect(s.links).toHaveLength(2);
     expect(s.links[0]!.colour).toBe(statusColors('dark').down);
     expect(s.links[1]!.colour).toBe(canvasPalette('dark').pathTrace);
     expect(s.links[1]!.traced).toBe(true);
+    // Lit by a path, the links it does not cross step back.
+    expect(s.links.map((l) => l.dimmed)).toEqual([true, false]);
   });
 });
 

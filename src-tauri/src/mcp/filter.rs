@@ -67,7 +67,6 @@ const SENT: &[&str] = &[
     "display",
     "no-more",
     "nomore",
-    "ConvertTo-Json",
     "format-json",
     "refresh",
 ];
@@ -75,13 +74,7 @@ const SENT: &[&str] = &[
 /// The words that ask for the output in a structured form: a stage of
 /// [`SENT`], a word of `| display`, or a word of the command itself (`show
 /// running-config json` on AOS-CX).
-const STRUCTURED: &[&str] = &[
-    "json",
-    "json-pretty",
-    "xml",
-    "convertto-json",
-    "format-json",
-];
+const STRUCTURED: &[&str] = &["json", "json-pretty", "xml", "format-json"];
 
 /// Words of a read that print secrets the cleaning knows only in text:
 /// SNMP, AAA, users and logins, keys and key exchanges.

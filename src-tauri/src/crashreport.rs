@@ -7,7 +7,7 @@
 //! The report stays on this computer. Nothing here sends it anywhere; a
 //! person who wants it read passes it on by hand.
 //!
-//! **What it holds.** The version, the edition and the system; the thread,
+//! **What it holds.** The version and the system; the thread,
 //! where the panic happened and its message; the call stack as offsets
 //! into each module (symbol names and lines where the build still has
 //! them); and the last log lines this process wrote.
@@ -111,7 +111,6 @@ pub fn compose(panic: &Panic, frames: &[String], log_lines: &[String], at_ms: i6
     );
     let _ = writeln!(out);
     let _ = writeln!(out, "Version: {}", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(out, "Edition: {}", crate::edition::name());
     let _ = writeln!(
         out,
         "System: {} {}",
@@ -275,15 +274,72 @@ pub fn cut_path(path: &str) -> String {
     p.rsplit('/').next().unwrap_or_default().to_string()
 }
 
-/// Any home folder left in the text (`/home/<name>`, `/Users/<name>`,
-/// `C:\Users\<name>`), with the account's name, replaced with `~`. The
-/// diagnostic bundle cuts home folders with this too.
+/// What another account's home folder becomes: it names no one, and is
+/// not taken for this account's own `~`.
+pub const OTHER_HOME: &str = "~<account>";
+
+/// The home folder of the account this runs under, as its environment
+/// gives it, without a trailing separator; none when it is unset or the
+/// root.
+fn own_home() -> Option<String> {
+    let raw = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).ok()?;
+    let home = raw.trim_end_matches(['/', '\\']);
+    let absolute = home.starts_with('/') || home.get(1..2) == Some(":");
+    (absolute && home.len() > 2).then(|| home.to_string())
+}
+
+/// Home folders cut from the text: the account's own (wherever it lies,
+/// for a home that is not under `/home`) becomes `~`, and any other home
+/// folder at the start of a path (`/home/<name>`, `/Users/<name>`,
+/// `C:\Users\<name>`) becomes [`OTHER_HOME`], so no account's name is
+/// left: also in a file address (`file:///home/<name>`) and after the
+/// prefix of a long Windows path. A folder merely called `home` inside a
+/// path is left alone. The diagnostic bundle cuts home folders with this
+/// too.
 pub fn homeless(text: &str) -> String {
+    homeless_counted(text).0
+}
+
+/// [`homeless`], with how many home folders were cut.
+pub fn homeless_counted(text: &str) -> (String, usize) {
+    homeless_with(text, own_home().as_deref())
+}
+
+fn homeless_with(text: &str, home: Option<&str>) -> (String, usize) {
+    let mut cut = 0;
+    let mut out = text.to_string();
+    if let Some(home) = home {
+        let windows = home.get(1..2) == Some(":");
+        // The home itself, and not a longer name that begins with it.
+        let own = Regex::new(&format!(
+            r"{}{}(?P<after>[^\w.-]|$)",
+            if windows { "(?i)" } else { "" },
+            regex::escape(home)
+        ));
+        if let Ok(own) = own {
+            cut += own.find_iter(&out).count();
+            out = own.replace_all(&out, "~${after}").into_owned();
+        }
+    }
     static HOME: OnceLock<Regex> = OnceLock::new();
-    let home = HOME.get_or_init(|| {
-        Regex::new(r"(?i)(?:/home/|/Users/|[a-z]:[\\/]+Users[\\/]+)[^\s/\\]*").unwrap()
+    // A home begins a path: at the start of the text, after something
+    // that is not part of a path, or after the `//` of a file address. A
+    // drive letter begins one wherever it stands, also after the slash of
+    // `file:///C:/…` and after Windows' `\\?\` before a long path.
+    let other = HOME.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:",
+            r"(?P<before>^|[^\w.~/\\-]|://)(?:/home/|/Users/)",
+            r"|(?P<drive>^|[^\w.~-])[a-z]:[\\/]+Users[\\/]+",
+            r")[^\s/\\.][^\s/\\]*",
+        ))
+        .unwrap()
     });
-    home.replace_all(text, "~").into_owned()
+    cut += other.find_iter(&out).count();
+    let out = other
+        .replace_all(&out, format!("${{before}}${{drive}}{OTHER_HOME}").as_str())
+        .into_owned();
+    (out, cut)
 }
 
 /// The mask a report passes before it is copied or saved, while the
@@ -683,6 +739,80 @@ mod tests {
     }
 
     #[test]
+    fn only_the_accounts_own_home_becomes_a_tilde() {
+        let home = Some("/home/someone/runs/r1/home");
+        // A home that is not under /home, with /home/<name> above it: the
+        // whole of it is the one ~, and nothing after it is eaten.
+        assert_eq!(
+            homeless_with(
+                "Data folder: /home/someone/runs/r1/home/.local/share/Example",
+                home
+            ),
+            ("Data folder: ~/.local/share/Example".to_string(), 1)
+        );
+        // Another account's home names no one, and is not called ~.
+        assert_eq!(
+            homeless_with(
+                "read /home/someone/x then /home/someone/runs/r1/home/y",
+                home
+            ),
+            (format!("read {OTHER_HOME}/x then ~/y"), 2)
+        );
+        // A longer name that begins with the home is not the home.
+        assert_eq!(
+            homeless_with("/home/bobby/x and /home/bob", Some("/home/bob")),
+            (format!("{OTHER_HOME}/x and ~"), 2)
+        );
+        // A folder called home inside a path is not a home folder.
+        assert_eq!(
+            homeless_with("/srv/backups/home/.cache and /data/home/x", None),
+            ("/srv/backups/home/.cache and /data/home/x".to_string(), 0)
+        );
+        assert_eq!(
+            homeless_with(
+                r"C:\Users\someone\AppData and c:/users/other/w",
+                Some(r"C:\Users\someone")
+            ),
+            (format!(r"~\AppData and {OTHER_HOME}/w"), 2)
+        );
+        // A home is one after the slashes of a file address, and after
+        // the prefix Windows puts before a long path, as anywhere else.
+        assert_eq!(
+            homeless_with(
+                "open file:///home/someone/projects/x and file:///Users/someone/Library",
+                None
+            ),
+            (
+                format!("open file://{OTHER_HOME}/projects/x and file://{OTHER_HOME}/Library"),
+                2
+            )
+        );
+        assert_eq!(
+            homeless_with(
+                r"\\?\C:\Users\someone\AppData\x and file:///C:/Users/someone/x",
+                None
+            ),
+            (
+                format!(r"\\?\{OTHER_HOME}\AppData\x and file:///{OTHER_HOME}/x"),
+                2
+            )
+        );
+        // The account's own, written those ways, is still its ~.
+        assert_eq!(
+            homeless_with("file:///home/someone/x", Some("/home/someone")),
+            ("file://~/x".to_string(), 1)
+        );
+        // A folder called home under another address is not a home folder.
+        assert_eq!(
+            homeless_with("https://example.net/home/page and smb://home/share", None),
+            (
+                "https://example.net/home/page and smb://home/share".to_string(),
+                0
+            )
+        );
+    }
+
+    #[test]
     fn a_home_folder_and_its_account_never_survive() {
         let text = homeless("read /home/builder/x and /Users/someone/y and C:\\Users\\someone\\z and c:/users/someone/w");
         for gone in [
@@ -825,7 +955,6 @@ mod tests {
         );
         for want in [
             "Version: ",
-            "Edition: ",
             "System: ",
             "Thread: main",
             "At: src-tauri/src/main.rs:246:40",

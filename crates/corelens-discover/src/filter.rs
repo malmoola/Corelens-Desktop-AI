@@ -58,15 +58,6 @@ impl DiscoveryFilter {
         Self::default()
     }
 
-    /// The common case: infrastructure only, inside these subnets.
-    pub fn infrastructure_in(subnets: Vec<Cidr>) -> Self {
-        Self {
-            subnets,
-            classes: DeviceClass::INFRASTRUCTURE.to_vec(),
-            ..Self::default()
-        }
-    }
-
     /// Whether a discovered device should appear in the results.
     pub fn matches(&self, n: &Neighbor) -> bool {
         if !self.classes.is_empty() && !self.classes.contains(&n.class) {
@@ -406,7 +397,11 @@ mod tests {
 
     #[test]
     fn class_and_subnet_filters_combine() {
-        let f = DiscoveryFilter::infrastructure_in(vec![parse_cidr("10.0.0.0/8").unwrap()]);
+        let f = DiscoveryFilter {
+            subnets: vec![parse_cidr("10.0.0.0/8").unwrap()],
+            classes: DeviceClass::INFRASTRUCTURE.to_vec(),
+            ..DiscoveryFilter::default()
+        };
         let kept: Vec<_> = f
             .apply(&estate())
             .iter()

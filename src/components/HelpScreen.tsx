@@ -1,8 +1,8 @@
 /**
  * The user guide, in the app.
  *
- * The same `docs/USER_GUIDE.md` that ships in the repository, read at build
- * time and shown here — one copy, so what the app says and what the repository
+ * The same `docs/USER_GUIDE.md` that ships in the repository, built into the
+ * app's files and read from them when Help is first opened, and shown here — one copy, so what the app says and what the repository
  * says cannot drift apart. Sections down the left, the section you picked on
  * the right, and a search box that reads the whole of every section rather than
  * only the titles, because nobody looking for "why is my device grey" knows
@@ -16,14 +16,17 @@
 import { ScreenHead } from './ScreenFrame';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { OpenLogFolderButton, ProblemReportButton } from './CrashBanner';
-import { useMemo, useState } from 'react';
+import { ReleaseNotesButton } from './WhatsNew';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { openOutside } from '../lib/externalLink';
-import { helpInline, helpSections, searchHelp, type HelpBlock } from '../lib/helpDoc';
+import { helpInline, helpSections, searchHelp, type HelpBlock, type HelpSection } from '../lib/helpDoc';
 import type { InlinePiece } from '../lib/noteMarkdown';
+import { loadGuide } from '../lib/onDemand';
 import { useStore } from '../state/store';
-import guide from '../../docs/USER_GUIDE.md?raw';
+import { problemText } from '../lib/problem';
+import { onOneRow, watchRowFit } from '../lib/stripFit';
 
 /** One piece of a line: what a note draws. */
 function Piece({ piece }: { piece: InlinePiece }) {
@@ -130,14 +133,28 @@ export function Blocks({ blocks }: { blocks: readonly HelpBlock[] }) {
 
 export function HelpScreen() {
   const close = useStore((s) => s.setHelpOpen);
-  const sections = useMemo(() => helpSections(guide), []);
+  const [sections, setSections] = useState<readonly HelpSection[] | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadGuide()
+      .then((text) => { if (live) setSections(helpSections(text)); })
+      .catch((err: unknown) => { if (live) setFailed(problemText(err)); });
+    return () => { live = false; };
+  }, []);
   const [query, setQuery] = useState('');
-  const [at, setAt] = useState(sections[0]?.id ?? '');
+  const [at, setAt] = useState('');
 
-  const found = useMemo(() => searchHelp(sections, query), [sections, query]);
+  const found = useMemo(() => (sections ? searchHelp(sections, query) : []), [sections, query]);
   // A search that has narrowed the list moves to its first hit, so the body
   // is never a section the list no longer offers.
   const shown = found.find((s) => s.id === at) ?? found[0];
+
+  // The header's search, count and buttons on one row where they fit: the
+  // count goes and the search narrows first, and what still does not fit
+  // runs on to a second row beside the title, never over it.
+  const actions = useRef<HTMLDivElement>(null);
+  useEffect(() => (actions.current ? watchRowFit(actions.current, { steps: ['tight', 'rows'], fits: onOneRow }) : undefined), []);
 
   return (
     <div className="cv-helpscreen" data-region="help">
@@ -145,22 +162,23 @@ export function HelpScreen() {
         title={t('help.title')}
         onClose={() => close(false)}
         actions={(
-          <>
+          <div className="cv-help-actions" ref={actions}>
             <input className="cv-input cv-help-search" value={query} aria-label={t('help.search')}
               placeholder={t('help.search')} onChange={(e) => setQuery(e.target.value)} />
-            <span className="cv-help">{t('help.found', { count: found.length })}</span>
-            <button type="button" className="cv-btn" data-action="welcome-again"
+            {sections && <span className="cv-help cv-help-count">{t('help.found', { count: found.length })}</span>}
+            <button type="button" className="cv-btn cv-btn-small" data-action="welcome-again"
               onClick={() => useStore.getState().showWelcome()}>
               {t('welcome.showAgain')}
             </button>
-            <button type="button" className="cv-btn" data-action="tour-again"
+            <button type="button" className="cv-btn cv-btn-small" data-action="tour-again"
               onClick={() => useStore.getState().showGuideAgain()}>
               {t('tour.showAgain')}
             </button>
+            <ReleaseNotesButton className="cv-btn cv-btn-small" />
             <ProblemReportButton className="cv-btn cv-btn-small" />
             <OpenLogFolderButton className="cv-btn cv-btn-small" />
             <DiagnosticBundleButton className="cv-btn cv-btn-small" />
-          </>
+          </div>
         )}
       />
 
@@ -173,11 +191,15 @@ export function HelpScreen() {
               {s.title}
             </button>
           ))}
-          {found.length === 0 && <p className="cv-help">{t('help.noMatch')}</p>}
+          {sections && found.length === 0 && <p className="cv-help">{t('help.noMatch')}</p>}
         </nav>
 
         <article className="cv-help-body">
-          {shown ? (
+          {!sections ? (
+            <p className="cv-help" data-hint="help-loading">
+              {failed ? t('help.loadFailed', { reason: failed }) : t('help.loading')}
+            </p>
+          ) : shown ? (
             <>
               <h2 className="cv-help-h2">{shown.title}</h2>
               <Blocks blocks={shown.blocks} />

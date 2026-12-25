@@ -4,10 +4,12 @@ import {
   childFolders,
   destinations,
   folderOf,
+  moveTargets,
   pathLabel,
   pathTo,
   projectCountWithin,
   projectsIn,
+  projectsWithin,
   readTree,
   subtreeIds,
   type FolderTree,
@@ -34,6 +36,13 @@ describe('project folders', () => {
     expect(projectsIn(tree, projects, 'a').map((p) => p.id)).toEqual(['p1']);
   });
 
+  it('finds what is in a folder and in every folder under it, and everything from the top', () => {
+    expect(projectsWithin(tree, projects, null).map((p) => p.id)).toEqual(['p1', 'p2', 'p3', 'p4']);
+    expect(projectsWithin(tree, projects, 'a').map((p) => p.id)).toEqual(['p1', 'p2']);
+    expect(projectsWithin(tree, projects, 'b').map((p) => p.id)).toEqual(['p2']);
+    expect(projectsWithin(tree, projects, 'e')).toEqual([]);
+  });
+
   it('never loses a project whose folder is gone: it is at the top', () => {
     expect(folderOf(tree, 'p3')).toBeNull();
     expect(folderOf(tree, 'p4')).toBeNull();
@@ -53,6 +62,16 @@ describe('project folders', () => {
     expect([...subtreeIds(tree, 'a')].sort()).toEqual(['a', 'b', 'c', 'd']);
     expect(destinations(tree, 'b').map((d) => d.label)).toEqual(['another customer', 'Customer A', 'Customer A / Site 10']);
     expect(destinations(tree).map((d) => d.label)).toContain('Customer A / Site 2 / Rack room');
+  });
+
+  it('offers a project every folder but its own, and the top unless it is there', () => {
+    // Whatever folder is open: a search lists projects from folders below it.
+    expect(moveTargets(tree, 'p1')).toEqual({ top: true, folders: destinations(tree).filter((d) => d.id !== 'a') });
+    expect(moveTargets(tree, 'p2').folders.map((d) => d.id)).not.toContain('d');
+    expect(moveTargets(tree, 'p2').folders.map((d) => d.id)).toContain('b');
+    expect(moveTargets(tree, 'p4')).toEqual({ top: false, folders: destinations(tree) });
+    // A project whose folder is gone is at the top.
+    expect(moveTargets(tree, 'p3').top).toBe(false);
   });
 
   it('reads a stub that knows nothing of folders as an empty tree', () => {

@@ -168,7 +168,7 @@ check("both are listed as Corelens renders them", listed.length === 2 && listed[
 
 // A dry run chosen on the timeline is named with why, and nothing is checked.
 await choose("col-0");
-check("a dry run chosen on the timeline is not checked, and the panel says why", (await chosenRun().getAttribute("data-refused")) === "col-0" && ((await chosenRun().textContent()) ?? "").includes("only planned its commands") && (await panel.locator('[data-action="intent-check"]').isDisabled()) && (await panel.locator('[data-action="what-changed"]').isDisabled()));
+check("a dry run chosen on the timeline is not checked, and the panel says why", (await chosenRun().getAttribute("data-refused")) === "col-0" && ((await chosenRun().textContent()) ?? "").includes("only planned its commands") && (await panel.locator('[data-action="intent-check"]').isDisabled()));
 // Checked over the newer run, chosen on the timeline, against the run before it.
 await choose("col-2");
 check("the run chosen on the timeline is the one the panel checks", (await chosenRun().getAttribute("data-run")) === "col-2" && (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true");
@@ -183,7 +183,11 @@ const unjudged = panel.locator('[data-verdict="unjudged"]');
 check("a table not collected is not judged, with why, never a pass", (await unjudged.innerText()).includes("No route table was collected on FW-1") && (await unjudged.locator('[data-region="intent-gaps"]').innerText()).includes("show route") && (await unjudged.locator('[data-region="intent-gaps"]').innerText()).includes("timeout"));
 check("the times are said for what they are", (await panel.locator('[data-hint="intent-times"]').innerText()).includes("Corelens's clock when the reply arrived"));
 const banner = panel.locator('[data-region="intent-transitions"]');
-check("what passed in the run before and fails now comes first", (await banner.innerText()).includes("passed in col-1 and fails in col-2") && (await banner.locator("li").count()) === 1);
+// A run is named by when it began, as the timeline lists it: never by its id.
+const namedRun = (id) => page.evaluate(async ([id, runs]) => (await import("/src/lib/runName.ts")).runName(runs.find((r) => r.id === id).startedMs), [id, runs]);
+const [run1, run2] = [await namedRun("col-1"), await namedRun("col-2")];
+check("what passed in the run before and fails now comes first, both runs named by when they began", (await banner.innerText()).includes(`passed in the run of ${run1} and fails in the run of ${run2}`) && !/col-\d/.test(await banner.innerText()) && (await banner.locator("li").count()) === 1, await banner.innerText());
+check("and the run it was compared with is named the same way under the results", (await panel.locator('[data-hint="intent-times"]').innerText()).includes(`Compared with the run of ${run1}.`) && !/col-\d/.test(await panel.locator('[data-hint="intent-times"]').innerText()), await panel.locator('[data-hint="intent-times"]').innerText());
 await fail.locator('[data-action="cite-open"]').first().click();
 await page.waitForSelector('[data-region="cite-detail"] [data-hint="cite-label"]');
 check("a cite opens to the command, the device and the time", (await panel.locator('[data-region="cite-detail"]').innerText()).includes("show interfaces trunk on DIST-1"));
@@ -194,7 +198,7 @@ check("another run chosen on the timeline does not keep the verdicts of the last
 await page.evaluate(() => window.__cvEmit("corelens://intents", { projectId: "intents", runId: "col-2", previous: "col-1" }));
 await settle(page);
 const after = (await calls("intent_evaluate")).at(-1).args;
-check("a finished run is checked against the run before it, unasked", after.runId === "col-2" && after.against === "col-1" && (await panel.locator('[data-hint="intents-new-run"]').innerText()).includes("Run col-2 finished"));
+check("a finished run is checked against the run before it, unasked", after.runId === "col-2" && after.against === "col-1" && (await panel.locator('[data-hint="intents-new-run"]').innerText()).startsWith("The run that has just finished was checked against the run of "));
 check("and is brought into focus on the timeline, for both panels", (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true" && (await chosenRun().getAttribute("data-run")) === "col-2" && (await page.locator('[data-region="whatif"] [data-region="chosen-run"]').getAttribute("data-run")) === "col-2" && (await panel.locator('[data-verdict="fail"]').count()) === 1);
 await page.evaluate(() => window.__cvEmit("corelens://intents", { projectId: "another", runId: "col-9", previous: null }));
 await settle(page);
@@ -205,13 +209,13 @@ check("another project's run is not checked here", (await calls("intent_evaluate
 const [trunkId, pathId] = await panel.locator('[data-region="intent-list"] > li').evaluateAll((ls) => ls.map((l) => l.getAttribute("data-assertion")));
 const changes = row("col-2").locator('[data-field="intent-transitions"]');
 await changes.and(page.locator('[data-state="changed"]')).waitFor().catch(() => {});
-check("the newer run's row counts the intents that changed since the run before it", (await changes.getAttribute("data-state")) === "changed" && (await changes.getAttribute("data-against")) === "col-1" && (await changes.getAttribute("data-count")) === "2" && ((await changes.textContent()) ?? "").includes("2 intents changed since col-1"), (await changes.textContent()) ?? "");
+check("the newer run's row counts the intents that changed since the run before it", (await changes.getAttribute("data-state")) === "changed" && (await changes.getAttribute("data-against")) === "col-1" && (await changes.getAttribute("data-count")) === "2" && /2 intents changed since the run of /.test((await changes.textContent()) ?? "") && !((await changes.textContent()) ?? "").includes("col-1"), (await changes.textContent()) ?? "");
 const failed = changes.locator(`li[data-assertion="${trunkId}"]`);
 check("a check that passed and fails now is listed first, as failed", (await changes.locator("li").first().getAttribute("data-assertion")) === trunkId && (await failed.getAttribute("data-kind")) === "nowFails" && ((await failed.textContent()) ?? "").includes("passed → failed"));
 const unknown = changes.locator(`li[data-assertion="${pathId}"]`);
 const unknownText = (await unknown.textContent()) ?? "";
 check("a check that passed and is not judged now reads as unknown, never as a pass", (await unknown.getAttribute("data-kind")) === "unknown" && (await unknown.getAttribute("data-to")) === "unjudged" && unknownText.includes("passed → not judged (unknown, not a pass)") && !unknownText.includes("→ passed"), unknownText);
-check("the first run that can be checked shows no change and says why", (await row("col-1").locator('[data-field="intent-transitions"]').getAttribute("data-state")) === "no-earlier" && ((await row("col-1").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("no earlier run can be checked") && (await row("col-1").locator('[data-field="intent-transitions"] li').count()) === 0);
+check("the first run that can be checked shows no change and says why", (await row("col-1").locator('[data-field="intent-transitions"]').getAttribute("data-state")) === "no-earlier" && ((await row("col-1").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("no earlier run that finished can be checked") && (await row("col-1").locator('[data-field="intent-transitions"] li').count()) === 0);
 check("a run that cannot be checked shows no change and says why", ((await row("col-0").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("only planned its commands") && ((await row("col-3").locator('[data-field="intent-transitions"]').textContent()) ?? "").includes("still running") && (await row("col-0").locator('[data-field="intent-transitions"] li').count()) === 0);
 const judgedRuns = (await calls("intent_evaluate")).map((c) => `${c.args.runId}<${c.args.against}`);
 check("the rows are judged through the intent checks' own call, only runs that can be checked, each against the one before", judgedRuns.every((j) => j === "col-2<col-1") && judgedRuns.length > 0, JSON.stringify(judgedRuns));
@@ -222,7 +226,7 @@ const opened = (await calls("intent_evaluate")).at(-1).args;
 check("opening a change brings its run into focus on the timeline and in the panel", (await row("col-2").locator(".cv-timeline-run").getAttribute("aria-pressed")) === "true" && (await chosenRun().getAttribute("data-run")) === "col-2");
 check("and checks that run against the run before it", opened.runId === "col-2" && opened.against === "col-1", JSON.stringify(opened));
 const inFocus = panel.locator('[data-region="intent-list"] > li[data-focused="yes"]');
-check("with the changed assertion in focus, saying what it was and what it is", (await inFocus.count()) === 1 && (await inFocus.getAttribute("data-assertion")) === pathId && ((await inFocus.locator('[data-field="focus-change"]').textContent()) ?? "").includes("Changed since col-1: passed → not judged") && (await inFocus.locator('[data-verdict="unjudged"]').count()) === 1);
+check("with the changed assertion in focus, saying what it was and what it is", (await inFocus.count()) === 1 && (await inFocus.getAttribute("data-assertion")) === pathId && ((await inFocus.locator('[data-field="focus-change"]').textContent()) ?? "").includes(`Changed since the run of ${run1}: passed → not judged`) && (await inFocus.locator('[data-verdict="unjudged"]').count()) === 1);
 const others = (await page.evaluate(() => window.__calls.map((c) => c.cmd))).filter((c) => /^start_|^(diagnose_start|ssh_open|ssh_send|ssh_test_credential|run_show)$/.test(c));
 check("no device is asked for any of it", others.length === 0, JSON.stringify(others));
 
@@ -239,38 +243,42 @@ check("the chat opens with the words and the instruction to draft, and asks for 
 check("nothing was sent to a provider by that alone", (await calls("ai_chat_send")).length === 0);
 await page.locator('[data-region="ai-chat-collapse"]').click();
 
-// What changed since it last worked: compared with the run marked as
-// working, which the answer names, each fact cited on both sides.
-const wc = panel.locator('[data-region="what-changed"]');
-await wc.locator('[data-action="what-changed"]').click();
+// What changed since it last worked is asked on the run timeline, the one
+// place it is offered, for the run in focus: compared with the run marked
+// as working, which the answer names, each fact cited on both sides.
+check("the panel keeps no what-changed button of its own: the run timeline's is the one", (await panel.locator('[data-action="what-changed"], [data-region="what-changed"]').count()) === 0 && (await page.locator('[data-action="since-worked"]').count()) === 1 && (await timelineRegion.locator('[data-action="since-worked"]').count()) === 1);
+const wc = timelineRegion;
+await wc.locator('[data-action="since-worked"]').click();
 await wc.locator('[data-region="what-changed-answer"]').waitFor();
 const wcCall = (await calls("what_changed")).at(-1).args;
-check("what changed is asked for the run in focus, the baseline left to the backend", wcCall.projectId === "intents" && wcCall.runId === "col-2" && wcCall.since === null, JSON.stringify(wcCall));
+check("what changed is asked for the run in focus, the baseline left to the backend", wcCall.projectId === "intents" && wcCall.runId === "col-2" && wcCall.since === null && (await calls("run_diff")).length === 0, JSON.stringify(wcCall));
 const against = (await wc.locator('[data-hint="what-changed-against"]').textContent()) ?? "";
-check("it names the run it compares with, and why that one", against.includes("compared with run col-1") && against.includes("marked as working") && against.includes("before the change window"), against);
-const wcChips = await wc.locator("[data-cite]").allTextContents();
+check("it names the run it compares with, and why that one", /^The run of \S.* compared with the run of \S/.test(against) && !/col-\d/.test(against) && against.includes("marked as working") && against.includes("before the change window"), against);
+const wcChips = await wc.locator('[data-region="what-changed-answer"] [data-cite]').allTextContents();
 check("each fact is cited to its command on both sides", (await wc.locator('li[data-device="DIST-1"][data-table="trunk"]').count()) === 1 && wcChips.length === 2 && wcChips.every((c) => c.includes("DIST-1 · show interfaces trunk")), JSON.stringify(wcChips));
-await wc.locator('[data-action="what-changed-ask"]').waitFor().catch(() => {});
-check("Ask AI about it is offered with the chat on, a provider ready and agreed", (await wc.locator('[data-action="what-changed-ask"]').count()) === 1);
+await wc.locator('[data-action="ask-ai"]').waitFor().catch(() => {});
+check("Ask AI about it is offered with the chat on, a provider ready and agreed", (await wc.locator('[data-action="ask-ai"]').count()) === 1);
 await page.evaluate((ai) => { window.__ai = { ...ai, agreed: false }; }, aiReady);
-await wc.locator('[data-action="what-changed-ask"]').click();
+await wc.locator('[data-action="ask-ai"]').click();
 await settle(page);
 const handed = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { draft: s.aiChatDraft, open: s.aiChatOpen }; });
 check("Ask AI hands nothing over once the agreement is gone", handed.draft === null && handed.open === false, JSON.stringify(handed).slice(0, 200));
 await page.evaluate((ai) => { window.__ai = ai; }, aiReady);
-await wc.locator('[data-action="what-changed"]').click();
-await settle(page);
-await wc.locator('[data-action="what-changed-ask"]').click();
+await wc.locator('[data-action="since-worked"]').click();
+await wc.locator('[data-action="ask-ai"]').waitFor().catch(() => {});
+await wc.locator('[data-action="ask-ai"]').click();
 await settle(page);
 const wcAsked = await page.evaluate(async () => { const s = (await import("/src/state/store.ts")).useStore.getState(); return { ctx: s.aiChatContext, draft: s.aiChatDraft ?? document.querySelector('[data-field="ai-chat-input"]')?.value ?? null }; });
 check("Ask AI writes the facts as a question, naming both runs and the commands, for the person to send", wcAsked.ctx === null && typeof wcAsked.draft === "string" && wcAsked.draft.includes("since it last worked") && wcAsked.draft.includes("compared with run col-1") && wcAsked.draft.includes("show interfaces trunk"), JSON.stringify(wcAsked).slice(0, 300));
 check("nothing was sent to a provider by that alone, either", (await calls("ai_chat_send")).length === 0);
 if (await page.locator('[data-region="ai-chat-collapse"]').count()) await page.locator('[data-region="ai-chat-collapse"]').click();
 await choose("col-1");
-check("another run in focus clears the answer", (await wc.locator('[data-region="what-changed-answer"]').count()) === 0);
-await wc.locator('[data-action="what-changed"]').click();
-await wc.locator('[data-hint="what-changed-problem"]').waitFor();
-check("with no earlier run marked as working, it says so and compares nothing, never guessing one", ((await wc.locator('[data-hint="what-changed-problem"]').textContent()) ?? "").includes("No run before this one is marked as working") && (await wc.locator('[data-region="what-changed-answer"]').count()) === 0);
+check("another run in focus clears the answer, and Ask AI with it", (await wc.locator('[data-region="what-changed-answer"]').count()) === 0 && (await wc.locator('[data-action="ask-ai"]').count()) === 0);
+await wc.locator('[data-action="since-worked"]').click();
+await wc.locator('[data-region="run-timeline-refusal"]').waitFor();
+check("with no earlier run marked as working, it says so and compares nothing, never guessing one", ((await wc.locator('[data-region="run-timeline-refusal"]').textContent()) ?? "").includes("No earlier run is marked as working") && (await wc.locator('[data-region="what-changed-answer"]').count()) === 0 && (await calls("run_diff")).length === 0);
+await choose("col-0");
+check("a run that only planned its commands is not asked about, and the button says why", (await wc.locator('[data-action="since-worked"]').isDisabled()) && ((await wc.locator('[data-action="since-worked"]').getAttribute("title")) ?? "").includes("only planned its commands") && (await wc.locator('[data-region="run-timeline-refusal"]').count()) === 0);
 await choose("col-2");
 const savesBefore = (await calls("save_project")).length;
 
@@ -286,7 +294,7 @@ await page.evaluate(() => {
 await page.waitForSelector('[data-region="intent-drafts"] [data-draft="draft-1"]');
 const d1 = panel.locator('[data-draft="draft-1"]');
 check("a draft is shown as Corelens renders the typed assertion, not in the assistant's words", (await d1.locator('[data-field="rendered"]').innerText()) === "Traffic from VLAN 20 to 198.51.100.0/24 is stopped." && !(await d1.locator('[data-field="rendered"]').innerText()).includes("perfectly"));
-check("with who drafted it and its verdict", (await d1.innerText()).includes("Corelens chat (ollama, qwen3)") && (await d1.locator('[data-verdict="pass"]').count()) === 1);
+check("with who drafted it, over which run by its name, and its verdict", (await d1.innerText()).includes(`Drafted by Corelens chat (ollama, qwen3) over the run of ${run2}`) && !/col-\d/.test(await d1.innerText()) && (await d1.locator('[data-verdict="pass"]').count()) === 1, await d1.innerText());
 const listCount = () => panel.locator('[data-region="intent-list"] > li').count();
 check("nothing is saved by a draft arriving", (await calls("save_project")).length === savesBefore && (await listCount()) === 2, `${(await calls("save_project")).length} ${savesBefore} ${await listCount()}`);
 await d1.locator('[data-action="intent-draft-add"]').click();
@@ -316,10 +324,10 @@ await page.evaluate(() => sessionStorage.setItem("ai-off", "1"));
 await open();
 check("the saved assertions come back with the project", (await listCount()) === 3);
 check("Write it in English is not offered without an agreed provider", (await panel.locator('[data-region="intent-english"]').count()) === 0);
-await panel.locator('[data-action="what-changed"]').click();
-await panel.locator('[data-region="what-changed-answer"]').waitFor();
+await page.locator('[data-region="run-timeline"] [data-action="since-worked"]').click();
+await page.locator('[data-region="run-timeline"] [data-region="what-changed-answer"]').waitFor();
 await settle(page);
-check("nor is Ask AI about what changed", (await panel.locator('[data-action="what-changed-ask"]').count()) === 0);
+check("nor is Ask AI about what changed", (await page.locator('[data-region="run-timeline"] [data-action="ask-ai"]').count()) === 0);
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

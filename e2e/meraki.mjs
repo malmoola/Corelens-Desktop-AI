@@ -126,7 +126,9 @@ await page.addInitScript(({ p, creds, orgs, nets, profs, rep, appKeyId }) => {
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, remembered: false });
 
       if (cmd === "meraki_profiles") return Promise.resolve(profs);
-      if (cmd === "meraki_app_key") return Promise.resolve({ set: true, label: "Example Dashboard key", movedFrom: null });
+      // The application's key: set, until a check below takes it away.
+      if (cmd === "meraki_app_key") return Promise.resolve(window.__noMerakiKey ? { set: false, label: "", movedFrom: null } : { set: true, label: "Example Dashboard key", movedFrom: null });
+      if (cmd === "save_project") return Promise.resolve();
       // The project's organisations, as Rust keeps them: one picked for a
       // backup, a health check or Add to diagram is added, every network.
       const scopeOrg = (id, networkIds) => ({ organizationId: id, organizationName: orgs.find((o) => o.id === id)?.name ?? "",
@@ -248,6 +250,14 @@ await settle(page);
 const note = await meraki.locator(".cv-saved-note").first().innerText().catch(() => "");
 check("a backup says where it was written", /Meraki-Example-Group/.test(note), note);
 check("and says so when the key could not read everything", /9 of 10/.test(note), note);
+{
+  const show = meraki.locator('.cv-saved-note [data-action="show-in-folder"]').first();
+  check("the backup's line offers Show in folder", (await show.count()) === 1);
+  await show.click().catch(() => undefined);
+  await settle(page);
+  const opened = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "open_attachment").at(-1)?.args ?? null);
+  check("which shows where the backup was written, and opens no file", opened?.path === "/backups/Meraki-Example-Group/2026-09-23.json" && opened.reveal === true, JSON.stringify(opened));
+}
 check("picking the customer for a backup chose it for the project",
   /Example Group, all of its networks/.test(await meraki.locator('[data-hint="meraki-scope-now"]').innerText().catch(() => "")));
 
@@ -401,6 +411,30 @@ check("the page reached the backend for each step",
   JSON.stringify(merakiCalls));
 
 if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/meraki.png`, fullPage: true });
+
+// ------------------------------------------------- no key: the way to where one is set
+// With no Meraki key on this machine the section says so, and a button
+// under the message opens the start screen's Settings at Meraki API key:
+// the project is saved and closed first.
+{
+  await page.evaluate(() => { window.__noMerakiKey = true; });
+  await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
+  await settle(page);
+  await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+  await settle(page);
+  await openSettingsSection(page, "meraki");
+  const open = meraki.locator('[data-action="open-app-settings"]');
+  check("with no Meraki key the section says so, with a button to where one is set",
+    (await meraki.locator('[data-hint="meraki-no-key"]').count()) === 1 && (await open.count()) === 1 && (await open.innerText()).trim() === "Open Settings → Meraki API key"
+      && /Saves and closes this project/.test((await open.getAttribute("title").catch(() => "")) ?? ""),
+    await open.innerText().catch(() => "absent"));
+  await open.click().catch(() => undefined);
+  await settle(page);
+  const at = await page.evaluate(() => { const s = window.__cvStore.getState(); return { open: s.meta !== null, appSettings: s.appSettings }; });
+  check("pressing it closes the project and opens the start screen's Settings at Meraki API key",
+    at.open === false && at.appSettings === "merakikey" && (await page.locator('.cv-settings-nav-item[data-section="merakikey"][aria-selected="true"]').count()) === 1, JSON.stringify(at));
+}
+
 await browser.close();
 console.log(failures === 0 ? "\nall Meraki checks passed" : `\n${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);

@@ -274,6 +274,7 @@ pub fn export(
     scope: &Scope,
     at_ms: i64,
     key: Result<&SigningKey, String>,
+    standing: &ledger_sign::Standing,
 ) -> rusqlite::Result<String> {
     let chains = scope.chains();
     let extra = json!({
@@ -285,9 +286,15 @@ pub fn export(
         "deviceOutput": DEVICE_OUTPUT,
         "redaction": REDACTION,
     });
-    ledger_file::export_shaped(conn, &chains, at_ms, key, extra, &|chain, _, kind, body| {
-        shown(scope, chain, kind, body)
-    })
+    ledger_file::export_shaped(
+        conn,
+        &chains,
+        at_ms,
+        key,
+        extra,
+        &|chain, _, kind, body| shown(scope, chain, kind, body),
+        standing,
+    )
 }
 
 /// [`export`] of a workspace by its id, each chain signed first where it
@@ -305,6 +312,7 @@ pub fn export_signed(state: &AppState, workspace_id: &str, at_ms: i64) -> Result
         ledger_sign::checkpoint_logged(state, chain, "export");
     }
     let key = ledger_sign::signing_key(state);
+    let standing = ledger_sign::standing(state);
     let conn = state
         .db
         .lock()
@@ -312,7 +320,14 @@ pub fn export_signed(state: &AppState, workspace_id: &str, at_ms: i64) -> Result
     // Read again under the same lock as the export: a project moved in the
     // meantime is in exactly one workspace's file.
     let scope = scope(&conn, workspace_id)?;
-    export(&conn, &scope, at_ms, key.as_ref().map_err(|e| e.because())).map_err(|e| e.to_string())
+    export(
+        &conn,
+        &scope,
+        at_ms,
+        key.as_ref().map_err(|e| e.because()),
+        &standing,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

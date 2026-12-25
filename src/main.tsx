@@ -1,13 +1,13 @@
-// First, so storage kept under the app's earlier name is moved before the
-// store reads it.
-import './lib/renamedStorage';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { setLocale, t } from './i18n';
 import { watchClippedFields } from './lib/clippedTitle';
+import { markEngine } from './lib/engine';
 import { ipc } from './lib/ipc';
+import { mendLostPresses } from './lib/lostPress';
+import { giveBackScreen } from './lib/presentScreen';
 import { createErrorReporter, setErrorReporter, watchUnhandled } from './lib/unhandled';
 import { useStore } from './state/store';
 import './styles.css';
@@ -24,6 +24,18 @@ watchUnhandled(window, (line) => useStore.getState().setStatusMessage(line), err
 
 // A field too short for its value says the rest when pointed at.
 watchClippedFields();
+
+// The first press after something was dragged from the palette is told as
+// a press on every engine. Ahead of every other listener for one.
+mendLostPresses();
+
+// A page loaded again in the middle of a presentation is not presenting,
+// and the window it had taken the screen for is given back its frame.
+void giveBackScreen();
+
+// Which engine draws the window, said on the root element before anything
+// is drawn: the stylesheet has one rule that is for Chromium alone.
+markEngine();
 
 // The system's language, where there is a catalogue for it; English
 // otherwise, which today is always.

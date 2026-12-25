@@ -238,6 +238,8 @@ async fn main() {
             .devices
             .iter()
             .map(|d| BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: d.address.clone(),
                 name: d.hostname.clone(),
                 commands: Vec::new(),
@@ -261,6 +263,7 @@ async fn main() {
             targets,
             credentials,
             BackupOptions {
+                filed_port: None,
                 root: dir.into(),
                 kinds: vec![BackupKind::Running],
                 show: None,
@@ -268,6 +271,8 @@ async fn main() {
                 second_factor: false,
                 file_pattern: None,
                 fallback_credentials: Vec::new(),
+                login_labels: Vec::new(),
+                words: Default::default(),
                 remembered_logins: Default::default(),
                 tables: false,
                 snmp_copy: None,

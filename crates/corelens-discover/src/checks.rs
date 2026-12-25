@@ -21,7 +21,7 @@ use std::path::Path;
 use regex::{Regex, RegexBuilder};
 
 use crate::backup::BackupKind;
-use crate::compare::{device_dirs, devices_in, valid_stamp};
+use crate::compare::{device_dirs, run_devices_in, valid_stamp};
 use crate::showcmd::sections;
 
 /// Longest pattern accepted. A checklist line, not a program.
@@ -113,6 +113,16 @@ pub struct CheckResult {
     /// offending line for a fail on *does not contain*.
     pub evidence: Option<String>,
     pub why: String,
+}
+
+/// The line a device refused a command with: the first that says
+/// something. A Cisco device first draws a caret under the word it did not
+/// know, a line of spaces and `^` that is no message to quote.
+fn refusal_line(output: &str) -> Option<&str> {
+    output
+        .lines()
+        .find(|l| l.chars().any(char::is_alphanumeric))
+        .or_else(|| output.lines().find(|l| !l.trim().is_empty()))
 }
 
 fn label(check: &Check) -> String {
@@ -358,7 +368,7 @@ pub fn run_checks(
     let mut out = Vec::new();
     // Each device of each folder: two that call themselves the same share one.
     for (folder, device, caps) in device_dirs(root).into_iter().flat_map(|(folder, dir)| {
-        devices_in(&folder, &dir)
+        run_devices_in(&folder, &dir)
             .into_iter()
             .map(move |(device, caps)| (folder.clone(), device, caps))
             .collect::<Vec<_>>()
@@ -413,7 +423,7 @@ pub fn run_checks(
                     Some(s) if s.rejected => base(
                         Verdict::Rejected,
                         None,
-                        s.output.lines().next().map(clip),
+                        refusal_line(&s.output).map(clip),
                         "the device did not accept this command".into(),
                     ),
                     Some(s) if !check.block.trim().is_empty() => {
@@ -799,6 +809,31 @@ mod tests {
         assert_eq!(find("SW-B", "log").verdict, Verdict::NotCaptured);
         assert_eq!(find("SW-B", "bogus").verdict, Verdict::Rejected);
         assert_eq!(find("SW-A", "bogus").verdict, Verdict::NotCaptured);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Cisco device answers a command it does not know with a caret
+    /// under the word, then its message. The caret line was quoted as the
+    /// evidence, a lone `^`.
+    #[test]
+    fn a_refused_command_is_quoted_by_the_devices_message_not_its_caret() {
+        let root = temp_root("caret");
+        show(
+            &root,
+            "SW-A",
+            &[(
+                "show frobnicate",
+                "        ^\n% Invalid input detected at '^' marker.",
+                true,
+            )],
+        );
+        let c = vec![check(Expect::Contains, "show frobnicate", "x")];
+        let got = run_checks(&root, STAMP, &c, &Default::default()).unwrap();
+        assert_eq!(got[0].verdict, Verdict::Rejected);
+        assert_eq!(
+            got[0].evidence.as_deref(),
+            Some("% Invalid input detected at '^' marker.")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

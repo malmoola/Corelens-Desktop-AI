@@ -194,7 +194,10 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
     const el = document.querySelector('.cv-link-band.is-live[data-node="s1"]');
     return { rx: Number(el.getAttribute("rx")), cx: Number(el.getAttribute("cx")) };
   });
-  check("…which sits on the ring, not on four dots", Math.abs(bandOnRing.rx - 42) < 0.6 && Math.abs(bandOnRing.cx - 278) < 0.6, JSON.stringify(bandOnRing));
+  // The band is drawn two screen pixels inside the ring, 44 out from the
+  // device's centre: in the page's units that is two pixels of the zoom the
+  // page was fitted at.
+  check("…which sits on the ring, not on four dots", Math.abs(bandOnRing.rx - (44 - 2 / view.k)) < 0.6 && Math.abs(bandOnRing.cx - 278) < 0.6, JSON.stringify({ ...bandOnRing, zoom: view.k }));
   await page.mouse.down();
   const end = ring(s2.x, s2.y, 200);
   await page.mouse.move(end.x, end.y, { steps: 14 });
@@ -208,9 +211,12 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   const all = await links(page);
   const fresh = all[all.length - 1];
   const deg = (p, c) => (Math.atan2(p[1] - c.y, p[0] - c.x) * 180) / Math.PI;
-  check("…and starts at 30° on the first ring", Math.abs(deg(fresh.start, s1) - 30) < 1 && fresh.startOff < 1.5, JSON.stringify(fresh.start));
+  // The end let go on a point of the ring was put there. The one it was
+  // dragged from was not: it takes the middle of the side facing the other
+  // device, here the right, and goes on facing it when either is moved.
+  check("…and starts on the first ring at the middle of the side facing the other, its right", Math.abs(deg(fresh.start, s1)) < 12 && fresh.startOff < 1.5, JSON.stringify(fresh.start));
   check("…and ends at 200° on the other", Math.abs(((deg(fresh.end, s2) + 360) % 360) - 200) < 1 && fresh.endOff < 1.5, JSON.stringify(fresh.end));
-  check("…with both ends saved", fresh.anchors[0] !== null && fresh.anchors[1] !== null, JSON.stringify(fresh.anchors));
+  check("…with the end that was put somewhere saved, and only that one", fresh.anchors[0] === null && fresh.anchors[1] !== null, JSON.stringify(fresh.anchors));
   const selected = await page.evaluate(() => window.__cvStore.getState().selectedEdgeId);
   check("…and the new link is selected", selected === fresh.id, String(selected));
   await page.keyboard.press("Control+z");
@@ -321,6 +327,49 @@ for (const type of ["bezier", "straight", "smoothstep", "step", "auto"]) {
   await settle(page);
   const undone = await one("cc");
   check("…and one Undo puts it back", undone.anchors[0] === null && Math.abs(undone.start[0] - before.start[0]) < 1 && Math.abs(undone.start[1] - before.start[1]) < 1, JSON.stringify(undone.start));
+
+  // Dragged away from its device on to another one, the end stays: that is
+  // how a link is drawn, and a new one is drawn from where this one ends.
+  {
+    const n0 = await count();
+    const p1 = await past();
+    await page.mouse.click(view.x + 5, view.y + 900 * view.k);
+    await page.mouse.move(screen(c1.x, c1.y).x, screen(c1.x, c1.y).y, { steps: 3 });
+    await settle(page);
+    await page.mouse.move(grip.x, grip.y);
+    await settle(page);
+    await page.mouse.down();
+    // The blade chassis, below and to the right.
+    const onto = screen(338, 458);
+    await page.mouse.move(onto.x, onto.y, { steps: 14 });
+    await settle(page);
+    const ghost = await page.locator(".cv-link-ghost").count();
+    await page.mouse.up();
+    await settle(page);
+    const all = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].edges.map((e) => ({ id: e.id, source: e.source, target: e.target })));
+    const made = all.at(-1);
+    check("an unselected link's end dragged on to another device draws a new link there", all.length === n0 + 1 && made.source === "c1" && made.target === "bc", JSON.stringify(made));
+    check("…shown as a link being drawn while it is held there", ghost === 1, String(ghost));
+    const kept = await one("cc");
+    check("…and the link whose end was under the press is as it was", kept.source === before.source && kept.target === before.target && JSON.stringify(kept.anchors) === JSON.stringify(before.anchors), JSON.stringify(kept));
+    check("…as one step", (await past()) === p1 + 1, `${p1} -> ${await past()}`);
+    await page.keyboard.press("Control+z");
+    await settle(page);
+    check("…which one Undo takes back", (await count()) === n0, `${n0} -> ${await count()}`);
+    // Let go on nothing, nothing is made and the end is where it was.
+    await page.mouse.click(view.x + 5, view.y + 900 * view.k);
+    await page.mouse.move(screen(c1.x, c1.y).x, screen(c1.x, c1.y).y, { steps: 3 });
+    await settle(page);
+    await page.mouse.move(grip.x, grip.y);
+    await settle(page);
+    await page.mouse.down();
+    const off = screen(300, 130);
+    await page.mouse.move(off.x, off.y, { steps: 10 });
+    await page.mouse.up();
+    await settle(page);
+    const left = await one("cc");
+    check("dragged away and let go on nothing, it makes no link and moves no end", (await count()) === n0 && (await past()) === p1 && JSON.stringify(left.anchors) === JSON.stringify(before.anchors) && Math.abs(left.start[0] - before.start[0]) < 1 && Math.abs(left.start[1] - before.start[1]) < 1, JSON.stringify(left));
+  }
 
   // The blade chassis with eight ends: Alt and a press on one of them
   // draws a new link instead of taking the end.

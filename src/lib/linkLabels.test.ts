@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { centreLines, labelSize, labelSpots, placeLabels, sceneOf, settleLabels, type LabelSpot, type SpotCache } from './linkLabels';
+import { centreLines, labelSize, labelSpots, placeLabels, sceneOf, type LabelSpot, type SpotCache } from './linkLabels';
 import { canvasShapeOf, layoutLinks, sameLayout, type LinkLayout } from './linkLayout';
 
 /** Processor time the thread running the test has used, in milliseconds:
@@ -30,56 +30,6 @@ describe('a link label\'s lines', () => {
     expect(three.w).toBeGreaterThan(one.w);
     expect(three.h - one.h).toBe(28);
     expect(labelSize([])).toEqual({ w: 0, h: 0 });
-  });
-});
-
-describe('labels that would lie on one another', () => {
-  const spot = (id: string, x: number, y: number, over: Partial<LabelSpot> = {}): LabelSpot => ({ id, x, y, w: 200, h: 14, movable: true, ...over });
-  const apart = (a: LabelSpot, b: LabelSpot, shifts: Map<string, number>) => {
-    const ay = a.y + (shifts.get(a.id) ?? 0);
-    const by = b.y + (shifts.get(b.id) ?? 0);
-    return Math.abs(a.x - b.x) >= (a.w + b.w) / 2 || Math.abs(ay - by) >= (a.h + b.h) / 2;
-  };
-
-  it('are each given a line of space, the first where it was', () => {
-    const [a, b, c] = [spot('a', 100, 100), spot('b', 120, 100), spot('c', 90, 100)];
-    const shifts = settleLabels([a, b, c]);
-    expect(shifts.has('a')).toBe(false);
-    expect(apart(a, b, shifts) && apart(a, c, shifts) && apart(b, c, shifts)).toBe(true);
-    // The nearest lines: one under, one over.
-    expect([...shifts.values()].map(Math.abs).sort((x, y) => x - y)).toEqual([15, 15]);
-  });
-
-  it('leave alone what does not touch', () => {
-    expect(settleLabels([spot('a', 0, 0), spot('b', 500, 0), spot('c', 0, 40)]).size).toBe(0);
-    expect(settleLabels([spot('a', 0, 0)]).size).toBe(0);
-  });
-
-  it('keep off a label placed by hand, which stays, wherever it is in the order', () => {
-    const [moved, placed] = [spot('moved', 100, 100), spot('placed', 100, 100, { movable: false })];
-    for (const order of [[moved, placed], [placed, moved]]) {
-      const shifts = settleLabels(order);
-      expect(shifts.has('placed')).toBe(false);
-      expect(Math.abs(shifts.get('moved') ?? 0)).toBe(15);
-    }
-  });
-
-  it('clear a label of several lines by its whole height', () => {
-    const [tall, other] = [spot('tall', 100, 100, { h: 42 }), spot('other', 100, 100)];
-    const shifts = settleLabels([tall, other]);
-    expect(apart(tall, other, shifts)).toBe(true);
-  });
-
-  it('are found among thousands without trying each against each', () => {
-    // Two labels at each of 3,000 places down the page.
-    const many = Array.from({ length: 6000 }, (_, i) => spot(`l${i}`, 100, Math.floor(i / 2) * 60));
-    // Processor time, not time on the clock: a busy machine stretches the
-    // clock, not the work. Trying each against each costs more than this
-    // bound in processor time alone.
-    const began = cpuMs();
-    const shifts = settleLabels(many);
-    expect(shifts.size).toBe(3000);
-    expect(cpuMs() - began).toBeLessThan(400);
   });
 });
 
@@ -127,17 +77,16 @@ describe('a page of five thousand labelled links', () => {
     // meets it, first-call costs and all.
     let began = cpuMs();
     const spots = labelSpots(edges, layout, () => null, cache);
-    const first = settleLabels(spots);
     const cold = cpuMs() - began;
     // One link's layout is a new one, as when its device is dragged.
     layout.set('e10', { ...layout.get('e10')! });
     began = cpuMs();
     const again = labelSpots(edges, layout, () => null, cache);
-    const second = settleLabels(again);
     const warm = cpuMs() - began;
-    // The second of each pair's two labels is the one that moves.
-    expect(first.size).toBe(2500);
-    expect(second.size).toBe(2500);
+    // Both labels of every pair are on the page: the links name no port,
+    // so none is drawn under another, and every one has a label.
+    expect(spots).toHaveLength(5000);
+    expect(again).toHaveLength(5000);
     // Only the moved link's spot is worked out again; every other is the
     // one worked out the first time.
     expect(again.filter((s, n) => s !== spots[n]).map((s) => s.id)).toEqual(['e10']);
@@ -334,6 +283,49 @@ describe('labels kept off devices, names, other labels and lines', () => {
       spots = nextSpots;
       shifts = stepped;
     }
+  });
+
+  // A device right under another, a hand apart: its address and status fill
+  // the way between them, so nowhere on the link itself is clear.
+  const close = (label: string) => {
+    const at = (id: string, y: number, name: string) => ({ ...node(id, 0, y), data: { ...node(id, 0, y).data, label: name, showDetails: true, addresses: [{ address: '192.0.2.10' }] } });
+    const ns = [at('top', 0, 'Core switch'), at('under', 130, 'Access switch 1')];
+    const es = [{ id: 'e', source: 'top', target: 'under', sourceHandle: 'b', targetHandle: 't', data: { label, pathType: 'smoothstep' } }];
+    const layout = layoutLinks(ns as never, es as never, { shapeOf });
+    const spots = labelSpots(es, layout, (_id, lay) => lay.sBottom + 50);
+    return { spots, layout, es, scene: sceneOf(ns, es, layout, shapeOf as never, () => 50) };
+  };
+
+  it('are written beside an address where the link has no clear place, never on it', () => {
+    for (const label of ['10 Gb', 'Trunk VLAN 20,30,40']) {
+      const { spots, scene } = close(label);
+      const r = rectOf(spots[0]!, placeLabels(spots, scene).get('e'));
+      expect(scene.boxes.filter((b) => meet(r, b)), label).toEqual([]);
+      // Beside the link still: its own height, a name's half width off.
+      expect(Math.max(r.l - 38, 38 - r.r), label).toBeLessThan(80);
+      expect(r.b, label).toBeGreaterThan(76);
+      expect(r.t, label).toBeLessThan(130);
+    }
+  });
+
+  it('lie on another link\'s line sooner than on a device\'s address', () => {
+    const { spots, scene } = close('10 Gb');
+    // Lines all the way down on both sides of the address.
+    const lines = new Map(scene.lines);
+    for (let i = 0; i < 40; i += 1) if (Math.abs(i * 10 - 162) > 5) lines.set(`x${i}`, [i * 10 - 162, -200, i * 10 - 162, 400]);
+    const r = rectOf(spots[0]!, placeLabels(spots, { boxes: scene.boxes, lines }).get('e'));
+    expect(scene.boxes.filter((b) => meet(r, b))).toEqual([]);
+  });
+
+  it('count the line that says how many links a device has with what is written under it', () => {
+    // Four links at the hub: its name is followed by "4 links", and the
+    // address and status stand a line lower.
+    const ns = [node('hub', 300, 0), ...[0, 1, 2, 3].map((i) => node(`l${i}`, i * 200, 300))];
+    const es = [0, 1, 2, 3].map((i) => ({ id: `e${i}`, source: 'hub', target: `l${i}`, data: { label: 'x', pathType: 'straight' } }));
+    const layout = layoutLinks(ns as never, es as never, { shapeOf });
+    const under = (n: number) => sceneOf(ns, es.slice(0, n), layout, shapeOf as never, () => 50).boxes.find((b) => b.t === 76 && b.r > 300 && b.l < 380)!.b;
+    expect(under(3)).toBe(126);
+    expect(under(4)).toBe(140);
   });
 
   it('placed by hand, stay where they were put', () => {

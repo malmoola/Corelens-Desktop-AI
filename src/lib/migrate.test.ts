@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { migrateDocument } from './migrate';
+import { migrateDocument, pagesAsRead } from './migrate';
 
 const legacyDoc = (nodes: unknown[]) => ({ nodes, edges: [], probes: [], canvas: {} });
 /** A document already in the post-LT-094 shape, so a test can isolate
@@ -17,11 +17,13 @@ const node = (over: Record<string, unknown>) => ({
 
 describe('migrateDocument — page wrapping', () => {
   it('wraps a pre-pages document into one page named "Page 1"', () => {
-    const { doc, changed } = migrateDocument(legacyDoc([node({})]));
+    const { doc, changed, reshaped } = migrateDocument(legacyDoc([node({})]));
     expect(doc.pages).toHaveLength(1);
     expect(doc.pages[0]!.name).toBe('Page 1');
     expect(doc.pages[0]!.id).toBe(doc.activePageId);
     expect(changed).toBeGreaterThan(0);
+    // One for the wrapping; the symbol squared on it is not a new shape.
+    expect(reshaped).toBe(1);
   });
 
   it('carries nodes, edges and canvas settings onto the new page unchanged', () => {
@@ -36,6 +38,20 @@ describe('migrateDocument — page wrapping', () => {
     expect(doc.pages[0]!.edges).toHaveLength(1);
     expect(doc.pages[0]!.canvas.gridEnabled).toBe(false);
     expect(doc.pages[0]!.canvas.nodeStyle).toBe('card');
+  });
+
+  // Pages once carried a field for the overview box, which was only ever
+  // shown or hidden per computer. A file that has it opens as it did.
+  it('opens a page that carries the overview field an older version wrote', () => {
+    const canvas = { gridEnabled: false, snapEnabled: true, minimap: false, nodeStyle: 'card' as const, foldParallel: true };
+    const paged = migrateDocument({ pages: [{ id: 'p1', name: 'Core', nodes: [node({ width: 76, height: 76 })], edges: [], canvas }], activePageId: 'p1', probes: [] }).doc;
+    expect(paged.pages).toHaveLength(1);
+    expect(paged.pages[0]!.name).toBe('Core');
+    expect(paged.pages[0]!.nodes).toHaveLength(1);
+    expect(paged.pages[0]!.canvas).toMatchObject({ gridEnabled: false, snapEnabled: true, nodeStyle: 'card', foldParallel: true });
+    // And one from before pages, where the field sat on the flat canvas.
+    const flat = migrateDocument({ nodes: [], edges: [], probes: [], canvas: { gridEnabled: true, snapEnabled: false, minimap: true } }).doc;
+    expect(flat.pages[0]!.canvas).toMatchObject({ gridEnabled: true, snapEnabled: false });
   });
 
   it('is idempotent on a document that already has pages', () => {
@@ -97,6 +113,66 @@ describe('migrateDocument — glyph squaring', () => {
     // And running it twice does nothing more.
     const once = migrateDocument(pagedDoc([node({})])).doc;
     expect(migrateDocument(once).changed).toBe(0);
+  });
+});
+
+describe('migrateDocument, a device placed at a card\'s footprint on a page of symbols', () => {
+  // What adding a discovery's devices to a page stores: the 176x96 footprint
+  // of a card, on a page drawn as symbols.
+  const placed = (id: string, x: number, y: number) =>
+    node({ id, position: { x, y }, width: 176, height: 96, data: { label: id, deviceType: 'core-switch', tags: ['discovered'], addresses: [], locked: false, maintenance: false, showDetails: true, placedBy: 'layout' } });
+
+  it('is read as its symbol about the same middle', () => {
+    const { doc: out } = migrateDocument(pagedDoc([placed('a', 732, 80)]));
+    const n = out.pages[0]!.nodes[0]!;
+    expect([n.width, n.height]).toEqual([76, 76]);
+    expect(n.position).toEqual({ x: 782, y: 90 });
+  });
+
+  it('is still the document its undo history was taken from', () => {
+    // Reading a symbol into its square gives the page no other shape: the
+    // history kept with the save is read the same way and goes on from it.
+    const { changed, reshaped } = migrateDocument(pagedDoc([placed('a', 0, 0), placed('b', 300, 0)]));
+    expect(changed).toBe(2);
+    expect(reshaped).toBe(0);
+  });
+
+  it('reads a step of the kept history the way it reads the document', () => {
+    const stored = pagedDoc([placed('a', 732, 80)]);
+    const { pages, squared } = pagesAsRead(stored.pages as never);
+    expect(squared).toBe(1);
+    expect(pages[0]!.nodes[0]).toEqual(migrateDocument(stored).doc.pages[0]!.nodes[0]);
+    // And hands back what needed nothing.
+    const again = pagesAsRead(pages);
+    expect(again.squared).toBe(0);
+    expect(again.pages).toBe(pages);
+  });
+});
+
+describe('migrateDocument, what a window left on a saved document', () => {
+  it('reads no selection, no drag and no measured size from it', () => {
+    const stored = {
+      pages: [{
+        id: 'p1', name: 'Page 1', canvas: {},
+        nodes: [node({ id: 'a', width: 76, height: 76, selected: true, dragging: false, resizing: false, measured: { width: 76, height: 76 } }), node({ id: 'b', width: 76, height: 76, selected: false })],
+        edges: [{ id: 'l', source: 'a', target: 'b', selected: true, data: {} }],
+      }],
+      activePageId: 'p1',
+      probes: [],
+    };
+    const { doc: out, changed, reshaped } = migrateDocument(stored);
+    for (const n of out.pages[0]!.nodes) {
+      for (const field of ['selected', 'dragging', 'resizing', 'measured']) expect(field in n, `${n.id} still carries ${field}`).toBe(false);
+    }
+    expect('selected' in out.pages[0]!.edges[0]!).toBe(false);
+    // Nothing of the drawing was brought up to date by it.
+    expect(changed).toBe(0);
+    expect(reshaped).toBe(0);
+  });
+
+  it('hands back the pages of a document that carries none of it', () => {
+    const stored = pagedDoc([node({ width: 76, height: 76 })]);
+    expect(migrateDocument(stored).doc.pages[0]).toBe(stored.pages[0]);
   });
 });
 
@@ -181,11 +257,12 @@ describe('migrateDocument — links whose end is a folded box', () => {
     ],
   });
 
-  it('takes them out, and counts it as a change to be saved', () => {
-    const { doc: out, changed } = migrateDocument(doc());
+  it('takes them out, and the document is then not the one its history was taken from', () => {
+    const { doc: out, changed, reshaped } = migrateDocument(doc());
     expect(out.pages[0]!.edges.map((e) => e.id)).toEqual(['kept']);
     expect(out.probes.map((p) => p.id)).toEqual(['p-kept', 'p-dev']);
     expect(changed).toBeGreaterThan(0);
+    expect(reshaped).toBe(2);
   });
 
   it('changes nothing in a document that has none', () => {

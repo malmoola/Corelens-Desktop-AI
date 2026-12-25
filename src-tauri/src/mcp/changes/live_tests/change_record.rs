@@ -409,6 +409,37 @@ async fn a_chain_that_does_not_verify_exports_nothing() {
     assert!(e.contains("does not verify"), "{e}");
 }
 
+// The checkpoints taken out leave a chain that agrees with itself. No
+// record is made from it, and the export does not sign it in passing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_whose_checkpoints_were_taken_out_exports_nothing_and_is_not_signed() {
+    let lab = lab().await;
+    let c = proposed_with(&lab, description_on_spare(), None).await;
+    crate::mcp::ledger_sign::checkpoint_all(&lab.state, "test");
+    assert!(record::export(&lab.state, "p1", &c.id, record::Format::Json).is_ok());
+    lab.state
+        .db
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint WHERE chain = 'project:p1';")
+        .unwrap();
+    let why = record::export(&lab.state, "p1", &c.id, record::Format::Json).unwrap_err();
+    assert!(why.contains("missing"), "{why}");
+    assert!(why.contains("nothing is signed"), "{why}");
+    let left: i64 = lab
+        .state
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM ledger_checkpoint WHERE chain = 'project:p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
 // Someone holding the database drops the append-only triggers, changes the
 // decision's OS account, and makes every hash after it again: the chain
 // agrees with itself, and only the checkpoint signed before says it was

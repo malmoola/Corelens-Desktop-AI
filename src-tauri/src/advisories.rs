@@ -63,8 +63,10 @@ fn read_key(which: &str) -> CmdResult<Option<Zeroizing<String>>> {
     }
 }
 
-fn present(which: &str) -> bool {
-    read_key(which).map(|k| k.is_some()).unwrap_or(false)
+/// Whether one is kept; `None` where the keychain could not be read. "Not
+/// known" is not "not kept": the page said a saved key was missing.
+fn present(read: CmdResult<Option<Zeroizing<String>>>) -> Option<bool> {
+    read.ok().map(|k| k.is_some())
 }
 
 /// Whether text looks like the key it is offered as: one line, no spaces,
@@ -74,7 +76,23 @@ fn check_shape(which: &str, text: &str) -> CmdResult<Zeroizing<String>> {
     if key.is_empty() {
         return Err("The clipboard is empty: copy the value first, then press Paste.".into());
     }
-    let shortest = if which == "nvdKey" { 20 } else { 8 };
+    crate::licence::not_our_request_code(key)?;
+    if which == "nvdKey" {
+        // NIST issues an NVD API key as a UUID: 36 characters, groups of
+        // 8, 4, 4, 4 and 12 hexadecimal digits joined by hyphens. Any other
+        // text on the clipboard is something else copied by mistake.
+        let groups: Vec<&str> = key.split('-').collect();
+        let shaped = groups.len() == 5
+            && groups
+                .iter()
+                .zip([8, 4, 4, 4, 12])
+                .all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()));
+        if !shaped {
+            return Err("What is on the clipboard is not an NVD API key: NIST sends one as 36 characters, five groups of letters and digits joined by hyphens (8-4-4-4-12). Copy the key itself, then press Paste.".into());
+        }
+        return Ok(Zeroizing::new(key.to_string()));
+    }
+    let shortest = 8;
     if key.chars().any(|c| c.is_whitespace() || c.is_control())
         || key.len() < shortest
         || key.len() > 400
@@ -108,9 +126,11 @@ pub struct AdvisorySettings {
     pub nvd: bool,
     pub kev: bool,
     pub palo_alto: bool,
-    pub cisco_client_id: bool,
-    pub cisco_client_secret: bool,
-    pub nvd_key: bool,
+    /// Of these three: whether one is kept, or none where the keychain
+    /// could not say.
+    pub cisco_client_id: Option<bool>,
+    pub cisco_client_secret: Option<bool>,
+    pub nvd_key: Option<bool>,
     /// Local only is on: nothing is sent off this computer.
     pub local_only: bool,
 }
@@ -130,9 +150,9 @@ fn settings(state: &AppState) -> AdvisorySettings {
         nvd: on("advisoriesNvd"),
         kev: on("advisoriesKev"),
         palo_alto: on("advisoriesPaloAlto"),
-        cisco_client_id: present("ciscoClientId"),
-        cisco_client_secret: present("ciscoClientSecret"),
-        nvd_key: present("nvdKey"),
+        cisco_client_id: present(read_key("ciscoClientId")),
+        cisco_client_secret: present(read_key("ciscoClientSecret")),
+        nvd_key: present(read_key("nvdKey")),
         local_only: crate::ai::local_only_now(state).on(),
     }
 }
@@ -143,7 +163,7 @@ fn enabled(s: &AdvisorySettings) -> Enabled {
     }
     Enabled {
         cisco: s.cisco,
-        cisco_credentials: s.cisco_client_id && s.cisco_client_secret,
+        cisco_credentials: s.cisco_client_id == Some(true) && s.cisco_client_secret == Some(true),
         nvd: s.nvd,
         kev: s.kev,
         paloalto: s.palo_alto,
@@ -506,4 +526,54 @@ pub async fn for_diagnosis(
             ))
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keychain_that_cannot_be_read_is_not_a_key_that_is_not_kept() {
+        assert_eq!(present(Err("the keychain is locked".into())), None);
+        assert_eq!(present(Ok(None)), Some(false));
+        assert_eq!(
+            present(Ok(Some(Zeroizing::new("FIXTURE-not-a-key".into())))),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn an_nvd_key_is_taken_only_in_the_shape_nist_issues() {
+        let key = "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b";
+        assert_eq!(
+            check_shape("nvdKey", &format!("  {key}\n"))
+                .unwrap()
+                .as_str(),
+            key
+        );
+        assert_eq!(
+            check_shape("nvdKey", &key.to_uppercase()).unwrap().as_str(),
+            key.to_uppercase()
+        );
+        // Any other line of text from the clipboard is refused in words:
+        // this application's own licence request code, a word, a hash.
+        for other in [
+            "0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-23",
+            "not-a-key-but-long-enough",
+            "0f1e2d3c4b5a69788a9b0c1d2e3f4a5b",
+            "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5g",
+        ] {
+            let said = check_shape("nvdKey", other).unwrap_err();
+            assert!(said.contains("not an NVD API key"), "{other}: {said}");
+        }
+        // The Cisco values keep their own, looser rule.
+        assert!(check_shape("ciscoClientId", "exampleclientid01").is_ok());
+        // But this program's own request code is no service's value.
+        let ours =
+            corelens_licence::MachineCode::from_os_id("00000000-fixture-machine").to_string();
+        for which in ["ciscoClientId", "ciscoClientSecret", "nvdKey"] {
+            let said = check_shape(which, &ours).unwrap_err();
+            assert!(said.contains("licence request code"), "{which}: {said}");
+        }
+    }
 }

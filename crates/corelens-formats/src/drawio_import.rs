@@ -28,8 +28,8 @@
 use std::collections::HashMap;
 
 use crate::visio_import::{
-    addresses_in, name_without_address, ImportedDevice, ImportedLink, ImportedPage, TextStyle,
-    VisioImport,
+    addresses_in, left_out, name_without_address, ImportedDevice, ImportedLink, ImportedPage,
+    TextStyle, VisioImport, OWN_KINDS,
 };
 
 /// Diagram pixels to the inches the shared model measures in.
@@ -213,7 +213,17 @@ fn num(n: roxmltree::Node, name: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), String> {
+/// The two ports of a line Corelens wrote. It writes any two port names as
+/// this pair, `ha1 <> ha1` and `vmnic0 <> Te1/0/10` as well as those a
+/// reader could tell for ports by their look.
+fn own_pair(label: &str) -> Option<(String, String)> {
+    let (a, b) = label.split_once(" <> ")?;
+    let (a, b) = (a.trim(), b.trim());
+    (!a.is_empty() && !b.is_empty()).then(|| (a.to_string(), b.to_string()))
+}
+
+/// `ours`: the file says Corelens wrote it.
+fn read_page(xml: &str, name: &str, ours: bool) -> Result<(ImportedPage, Vec<String>), String> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| format!("{name}: {e}"))?;
     let mut cells: Vec<Cell> = Vec::new();
     for node in doc.descendants().filter(|n| n.has_tag_name("mxCell")) {
@@ -295,6 +305,11 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
         !shape.contains("group")
             && (shape.starts_with("mxgraph.") || shape == "image" || c.style.contains_key("image"))
     };
+    // The kind Corelens wrote on it, which survives an edit in draw.io.
+    let kind_of = |c: &Cell| -> Option<&'static str> {
+        let said = c.style.get("corelensType")?;
+        OWN_KINDS.iter().map(|(k, _)| *k).find(|k| k == said)
+    };
     // The shape a loose line's end touches: the smallest box within reach
     // that is a drawn shape, so a zone behind a device does not win.
     let touching = |x: f64, y: f64| -> Option<String> {
@@ -364,7 +379,13 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
                     .collect()
             })
             .unwrap_or_default();
-        let (sp, tp) = crate::visio_import::split_port_pair(&e.label).unwrap_or_default();
+        let (sp, tp) = crate::visio_import::split_port_pair(&e.label)
+            .or_else(|| {
+                (ours || e.style.contains_key("corelensPorts"))
+                    .then(|| own_pair(&e.label))
+                    .flatten()
+            })
+            .unwrap_or_default();
         of_line.insert(e.id.as_str(), links.len());
         links.push(ImportedLink {
             source: a,
@@ -432,9 +453,13 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
             continue;
         };
         let is_device = ends.contains(c.id.as_str())
-            || (has_shape(c) && !is_text(c) && !c.style.contains_key("container"));
+            || (has_shape(c) && !is_text(c) && !c.style.contains_key("container"))
+            || kind_of(c).is_some_and(|k| k != "zone" && k != "text");
         if !is_device {
-            if !c.label.is_empty() || has_shape(c) {
+            // What is written beside a line went to that line.
+            let beside =
+                c.style.contains_key("edgeLabel") && of_line.contains_key(c.parent.as_str());
+            if !beside && (!c.label.is_empty() || has_shape(c)) {
                 skipped += 1;
             }
             continue;
@@ -476,8 +501,16 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
                 name
             },
             addresses: addresses_in(&c.label),
-            device_type: device_type_for_shape(&shape, &c.label).to_string(),
-            model: readable_shape,
+            device_type: kind_of(c)
+                .unwrap_or_else(|| device_type_for_shape(&shape, &c.label))
+                .to_string(),
+            // The stencil's name says what was drawn; where the kind is
+            // written it adds nothing.
+            model: if kind_of(c).is_some() {
+                String::new()
+            } else {
+                readable_shape
+            },
             properties: HashMap::new(),
             x: (x + w / 2.0) / PX_PER_INCH,
             y: -(y + h / 2.0) / PX_PER_INCH,
@@ -486,9 +519,7 @@ fn read_page(xml: &str, name: &str) -> Result<(ImportedPage, Vec<String>), Strin
             label_style: (style != TextStyle::default()).then_some(style),
         });
     }
-    if skipped > 0 {
-        warnings.push(format!("{name}: {skipped} area{}, caption{} and other shape{} that are not devices were left out.", if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }, if skipped == 1 { "" } else { "s" }));
-    }
+    warnings.extend(left_out(name, skipped));
     Ok((
         ImportedPage {
             name: name.to_string(),
@@ -504,6 +535,7 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
     let doc =
         roxmltree::Document::parse(text).map_err(|e| format!("This is not a draw.io file: {e}"))?;
     let root = doc.root_element();
+    let ours = root.attribute("host") == Some("Corelens");
     let mut pages = Vec::new();
     let mut warnings = Vec::new();
     let diagrams: Vec<_> = if root.has_tag_name("mxfile") {
@@ -511,7 +543,7 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
             .filter(|n| n.has_tag_name("diagram"))
             .collect()
     } else if root.has_tag_name("mxGraphModel") {
-        let (page, w) = read_page(text, "Page-1")?;
+        let (page, w) = read_page(text, "Page-1", false)?;
         return Ok(VisioImport {
             pages: vec![page],
             warnings: w,
@@ -528,10 +560,9 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
             .map(str::to_string)
             .unwrap_or_else(|| format!("Page-{}", i + 1));
         let result = match d.children().find(|n| n.has_tag_name("mxGraphModel")) {
-            Some(model) => read_page(&text[model.range()], &name),
-            None => {
-                inflate_page(d.text().unwrap_or_default()).and_then(|xml| read_page(&xml, &name))
-            }
+            Some(model) => read_page(&text[model.range()], &name, ours),
+            None => inflate_page(d.text().unwrap_or_default())
+                .and_then(|xml| read_page(&xml, &name, ours)),
         };
         match result {
             Ok((page, w)) => {
@@ -706,6 +737,73 @@ mod tests {
             r.pages[0].devices.len(),
             2,
             "what is written beside a line is not a device"
+        );
+    }
+
+    /// A file Corelens wrote says what each device is and which two texts are
+    /// ports, whatever they look like, and both come back; saved again by
+    /// draw.io, which keeps the styles and writes its own name in the head,
+    /// it says so still. What is written beside a line is not among what was
+    /// left out.
+    #[test]
+    fn a_file_corelens_wrote_comes_back_as_it_was() {
+        let page = r#"<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="z" value="Rack row" style="rounded=0;dashed=1;corelensType=zone;" parent="1" vertex="1"><mxGeometry x="0" y="0" width="600" height="300" as="geometry"/></mxCell>
+            <mxCell id="a" value="CORE-1" style="shape=mxgraph.networks.switch;corelensType=core-switch;" parent="1" vertex="1"><mxGeometry x="0" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="b" value="ESX-1" style="shape=mxgraph.networks.server;corelensType=vm-host;" parent="1" vertex="1"><mxGeometry x="300" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="v" value="TUNNEL" style="rounded=1;dashed=1;corelensType=vpn;" parent="1" vertex="1"><mxGeometry x="500" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="n" value="ODD" style="shape=mxgraph.networks.router;corelensType=not-a-kind;" parent="1" vertex="1"><mxGeometry x="700" y="0" width="60" height="60" as="geometry"/></mxCell>
+            <mxCell id="e1" value="vmnic0 &lt;&gt; Te1/0/10" style="endArrow=none;PORTS" parent="1" source="b" target="a" edge="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+            <mxCell id="e1-label" value="Storage" style="edgeLabel;html=0;" parent="e1" vertex="1" connectable="0"><mxGeometry relative="1" as="geometry"/></mxCell>
+            <mxCell id="e2" value="ha1 &lt;&gt; ha1" style="endArrow=none;PORTS" parent="1" source="a" target="b" edge="1"><mxGeometry relative="1" as="geometry"/></mxCell>
+            </root></mxGraphModel>"#;
+        let read = |host: &str, ports: &str| {
+            let page = page.replace("PORTS", ports);
+            import_drawio(&format!(
+                r#"<mxfile host="{host}"><diagram name="P" id="p">{page}</diagram></mxfile>"#
+            ))
+            .unwrap()
+        };
+        for (host, ports) in [("app.diagrams.net", "corelensPorts=1;"), ("Corelens", "")] {
+            let r = read(host, ports);
+            let kinds: Vec<_> = r.pages[0]
+                .devices
+                .iter()
+                .map(|d| (d.label.as_str(), d.device_type.as_str(), d.model.as_str()))
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    ("CORE-1", "core-switch", ""),
+                    ("ESX-1", "vm-host", ""),
+                    ("TUNNEL", "vpn", ""),
+                    ("ODD", "router", "router"),
+                ]
+            );
+            let links: Vec<_> = r.pages[0]
+                .links
+                .iter()
+                .map(|l| {
+                    (
+                        l.source_port.as_str(),
+                        l.target_port.as_str(),
+                        l.label.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                links,
+                [("vmnic0", "Te1/0/10", "Storage"), ("ha1", "ha1", "")]
+            );
+            assert_eq!(
+                r.warnings,
+                ["P: 1 area, caption or other shape that is not a device was left out."]
+            );
+        }
+        // Anybody else's text of that shape is a label, as it was.
+        assert_eq!(
+            read("app.diagrams.net", "").pages[0].links[1].label,
+            "ha1 <> ha1"
         );
     }
 

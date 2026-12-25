@@ -93,6 +93,25 @@ check("a device with no check says so", status["Last check"] === "No check on th
 check("the recent-status strip is on Status", (await insp.locator(".cv-history").count()) === 1);
 check("and the form is not", (await insp.locator(".cv-field", { hasText: /^Display name/ }).count()) === 0);
 
+// No label of the list runs into its value, at any width the inspector is
+// given: each is read whole, in its own column or on a second line.
+for (const width of [1500, 1280, 1100]) {
+  await page.setViewportSize({ width, height: 900 });
+  await settle(page);
+  const over = await insp.locator(".cv-kv-row").evaluateAll((rows) => rows.flatMap((row) => {
+    const dt = row.querySelector("dt");
+    const dd = row.querySelector("dd");
+    const range = document.createRange();
+    range.selectNodeContents(dt);
+    const text = range.getBoundingClientRect();
+    return text.right > dd.getBoundingClientRect().left + 0.5 || dt.scrollWidth > dt.clientWidth + 1
+      ? [`${dt.innerText}: ${Math.round(text.width)} px in ${Math.round(dt.clientWidth)}`] : [];
+  }));
+  check(`at ${width} px no label of the Status list runs into its value`, (await insp.locator(".cv-kv-row").count()) > 5 && over.length === 0, over.join(" | "));
+}
+await page.setViewportSize({ width: 1500, height: 950 });
+await settle(page);
+
 // Values on Status come from the form, so a change there shows here.
 await tabNamed("Identity").click();
 await settle(page);
@@ -193,6 +212,153 @@ check("SSH with no login says why it did not open", /credential|log ?in|password
   check("and it can be put away", (await said.count()) === 0);
   await st(() => { const s = window.__cvStore.getState(); s.setRegisterOpen(false); s.setPanelOpen(true); });
   await settle(page);
+}
+
+// ------------------------------------------------------------- a section and a boundary are not devices
+{
+  // What is counted, and listed as watched, before anything is drawn about the devices.
+  const counted = async () => {
+    await st(() => { const s = window.__cvStore.getState(); s.select(null, null); s.setPanelOpen(true); s.setDockTab("objects"); });
+    await settle(page);
+    const flat = (texts) => texts.map((s) => s.replace(/\s+/g, " ").trim()).join(" | ");
+    return {
+      top: flat(await page.locator(".cv-topbar .cv-counts .cv-count").allInnerTexts()),
+      drawn: (await insp.locator(".cv-diagram-facts").innerText()).replace(/\s+/g, " "),
+      cells: flat(await insp.locator(".cv-diagram-cell").allInnerTexts()),
+      rows: await page.locator(".cv-targets tbody tr").count(),
+      watched: flat(await page.locator(".cv-targets tbody tr td:first-child").allInnerTexts()),
+    };
+  };
+  const before = await counted();
+  check("two devices are counted to begin with", /2 devices/.test(before.drawn), JSON.stringify(before));
+
+  const shape = (id, label, x, y, extra) => ({
+    id, type: "device", position: { x, y }, width: 420, height: 300,
+    data: { label, deviceType: "zone", tags: [], addresses: [], locked: false, maintenance: false, showDetails: true, ...extra },
+  });
+  await st(({ a, b, c }) => {
+    const s = window.__cvStore.getState();
+    s.addNode(a); s.addNode(b); s.addNode(c);
+  }, {
+    a: shape("sec", "Server room", 300, -40, {}),
+    b: shape("vlan", "VLAN 20", 300, 320, { boundaryKind: "vlan", boundaryId: "20" }),
+    c: { ...shape("box", "Spare", 800, 0, { deviceType: "rectangle" }), width: 160, height: 90 },
+  });
+  await settle(page);
+  const after = await counted();
+  check("a section, a VLAN boundary and a box drawn about them are counted nowhere in the top bar", after.top === before.top, `${before.top} then ${after.top}`);
+  check("nor as devices, or as not checked, in the diagram's summary", after.drawn === before.drawn && after.cells === before.cells, `${before.drawn} / ${before.cells} then ${after.drawn} / ${after.cells}`);
+  check("nor listed among what is watched", after.rows === before.rows && before.rows > 0 && after.watched === before.watched, `${before.rows} then ${after.rows}: ${after.watched}`);
+
+  for (const [id, what, name] of [["sec", "a section", "Server room"], ["vlan", "a VLAN boundary", "VLAN 20"]]) {
+    await st(() => window.__cvStore.getState().setInspectorTab("status"));
+    await st((id) => window.__cvStore.getState().select(id, null), id);
+    await settle(page);
+    const offered = await actions.allInnerTexts();
+    check(`${what} is offered no SSH, Backup, Where is, Diagnose, Advisories or Neighbours`, JSON.stringify(offered) === JSON.stringify(["Ask AI", "Open as drawer"]), offered.join(" | "));
+    check("it is not said to be not checked", (await insp.locator(".cv-inspector-title .cv-status-word").count()) === 0 && !/Not checked/.test(await insp.innerText()), (await insp.locator(".cv-inspector-title").innerText()).replace(/\s+/g, " "));
+    check("its tabs are Identity and Notes", JSON.stringify(await tabs.allInnerTexts()) === JSON.stringify(["Identity", "Notes"]), (await tabs.allInnerTexts()).join(" | "));
+    check("and it opens on what it is called", (await tabNamed("Identity").getAttribute("aria-selected")) === "true" && (await insp.locator(".cv-field", { hasText: /^Display name/ }).locator("input").inputValue()) === name);
+    check("with the tab chosen for devices left as it was", (await st(() => window.__cvStore.getState().inspectorTab)) === "status");
+  }
+  check("the boundary still says which kind it is", (await insp.locator(".cv-field", { hasText: /^Boundary/ }).locator("select").inputValue()) === "vlan");
+
+  // A plain shape keeps its tabs, since a check may have been put on one,
+  // and is no more a device than a section is.
+  await st(() => window.__cvStore.getState().select("box", null));
+  await settle(page);
+  check("a box drawn by hand is offered no device action either", JSON.stringify(await actions.allInnerTexts()) === JSON.stringify(["Ask AI", "Open as drawer"]), (await actions.allInnerTexts()).join(" | "));
+  check("and is not said to be not checked in its title", (await insp.locator(".cv-inspector-title .cv-status-word").count()) === 0);
+
+  // The canvas's own menu on a section.
+  // A spot of it that is in sight and its own: a corner or an edge nothing lies over.
+  const spot = await st(() => {
+    const r = document.querySelector('.react-flow__node[data-id="sec"]').getBoundingClientRect();
+    const xs = [r.left + 14, r.left + r.width / 2, r.right - 14];
+    const ys = [r.top + 14, r.top + r.height / 2, r.bottom - 14];
+    for (const y of ys) for (const x of xs) {
+      if (document.elementFromPoint(x, y)?.closest(".react-flow__node")?.getAttribute("data-id") === "sec") return { x, y };
+    }
+    return null;
+  });
+  check("the section is in sight to be pointed at", spot !== null);
+  await page.mouse.click(spot.x, spot.y, { button: "right" });
+  await settle(page);
+  const items = (await page.locator(".cv-menu button").allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim());
+  check("the canvas's menu on a section has its own entries", items.includes("Edit properties") && items.includes("Duplicate"), items.join(" | "));
+  check("and none to connect to it, read it, diagnose it or ask its neighbours",
+    !items.some((s) => /^Connect|SSH|Telnet|Console|Get device info|Neighbours|Diagnose|advisories/i.test(s)), items.join(" | "));
+  await page.keyboard.press("Escape");
+  await settle(page);
+
+  // Asked about one, the assistant is told what it is; the drawer does not
+  // ask who its neighbours are; and pointed at, it is only named.
+  await st(() => window.__cvStore.getState().select("sec", null));
+  await settle(page);
+  await insp.locator('[data-action="ask-ai-device"]').click();
+  await settle(page);
+  check("Ask AI names it as a section, not as a device", (await st(() => window.__cvStore.getState().aiChatContext)) === "section Server room", String(await st(() => window.__cvStore.getState().aiChatContext)));
+  await st(() => window.__cvStore.getState().setAiChatOpen(false));
+  await st(() => window.__cvStore.getState().openDrawer({ kind: "device", nodeId: "sec" }));
+  await settle(page);
+  check("its drawer has no neighbours to show", (await page.locator(".cv-drawer-device").count()) === 1 && (await page.locator(".cv-drawer-device section[aria-label=Neighbours]").count()) === 0);
+  await st(() => window.__cvStore.getState().closeDrawer());
+  await settle(page);
+  const titles = await st(() => ["sec", "box", "n1"].map((id) => document.querySelector(`.react-flow__node[data-id="${id}"] [title]`)?.getAttribute("title") ?? ""));
+  check("pointed at, a section and a box give their name and no status, a device both", titles[0] === "Server room" && titles[1] === "Spare" && / — /.test(titles[2]), JSON.stringify(titles));
+  // And on a device, everything as before.
+  const sw = await page.locator('.react-flow__node[data-id="n1"]').boundingBox();
+  await page.mouse.click(sw.x + sw.width / 2, sw.y + sw.height / 2, { button: "right" });
+  await settle(page);
+  const forDevice = (await page.locator(".cv-menu button").allInnerTexts()).map((s) => s.replace(/\s+/g, " ").trim());
+  check("a device's menu still has Connect and the rest", forDevice.some((s) => /^Connect/.test(s)) && forDevice.some((s) => /Ask AI and diagnose/.test(s)), forDevice.join(" | "));
+  await page.keyboard.press("Escape");
+  await st(() => window.__cvStore.getState().select("n2", null));
+  await settle(page);
+  check("and a device's inspector its five tabs and its whole action row", (await tabs.count()) === 5 && (await actions.count()) === 8 && (await insp.locator(".cv-inspector-title .cv-status-word").count()) === 1, `${await tabs.count()} tabs, ${await actions.count()} actions`);
+
+  // A check put on a shape makes it something watched: counted by that check.
+  await st(() => {
+    const s = window.__cvStore.getState();
+    s.upsertProbe({ id: "pr-box", projectId: s.meta.id, objectKind: "node", objectId: "box", name: "Management", kind: "icmp", target: "192.0.2.77", tcpPort: null, intervalSeconds: 5, timeoutMs: 1000, failureThreshold: 3, recoveryThreshold: 2, warningLatencyMs: 150, enabled: true, maintenance: false, isPrimary: true });
+  });
+  await settle(page);
+  await st(() => window.__cvStore.getState().select("box", null));
+  await settle(page);
+  check("a box a check was put on says how that check stands", (await insp.locator(".cv-inspector-title .cv-status-word").count()) === 1);
+  const withCheck = await counted();
+  check("and is counted by it in the top bar, and still not as a device", withCheck.top !== before.top && withCheck.drawn === before.drawn, `${withCheck.top} / ${withCheck.drawn}`);
+  check("and is listed among what is watched", withCheck.rows === before.rows + 1 && withCheck.watched !== before.watched, `${before.rows} then ${withCheck.rows}: ${withCheck.watched}`);
+
+  // The container the canvas's own menu adds is a section too, as one
+  // dragged from the palette is: it holds devices and is none.
+  const bare = await st(() => {
+    const pane = document.querySelector(".react-flow__pane");
+    const r = pane.getBoundingClientRect();
+    for (let y = r.bottom - 30; y > r.top + 30; y -= 40) for (let x = r.left + 30; x < r.right - 30; x += 40) {
+      if (document.elementFromPoint(x, y) === pane) return { x, y };
+    }
+    return null;
+  });
+  check("some of the canvas is bare, to open its menu on", bare !== null);
+  const idsBefore = await st(() => window.__cvStore.getState().doc.pages[0].nodes.map((n) => n.id));
+  await page.mouse.click(bare.x, bare.y, { button: "right" });
+  await settle(page);
+  await page.locator(".cv-menu button", { hasText: /^Add container$/ }).click();
+  await settle(page);
+  const added = await st((had) => window.__cvStore.getState().doc.pages[0].nodes.filter((n) => !had.includes(n.id)).map((n) => ({ id: n.id, cls: n.data.deviceType, w: n.width, h: n.height })), idsBefore);
+  check("Add container on the canvas's menu adds a section", added.length === 1 && added[0].cls === "zone" && added[0].w > 200 && added[0].h > 200, JSON.stringify(added));
+  const withContainer = await counted();
+  check("which is counted nowhere, as a device or as not checked", withContainer.top === withCheck.top && withContainer.drawn === withCheck.drawn && withContainer.cells === withCheck.cells, `${withCheck.top} / ${withCheck.drawn} then ${withContainer.top} / ${withContainer.drawn}`);
+  await st(() => window.__cvStore.getState().setInspectorTab("status"));
+  await st((id) => window.__cvStore.getState().select(id, null), added[0]?.id ?? null);
+  await settle(page);
+  check("and is offered no device action", JSON.stringify(await actions.allInnerTexts()) === JSON.stringify(["Ask AI", "Open as drawer"]), (await actions.allInnerTexts()).join(" | "));
+  check("with Identity and Notes for its tabs, and no word on a check", JSON.stringify(await tabs.allInnerTexts()) === JSON.stringify(["Identity", "Notes"]) && (await insp.locator(".cv-inspector-title .cv-status-word").count()) === 0, (await tabs.allInnerTexts()).join(" | "));
+  // Taken off again: the rest of this looks at the page as it was.
+  await st(() => { const s = window.__cvStore.getState(); s.select(null, null); s.undo(); });
+  await settle(page);
+  check("and one Undo takes it off the page", (await st(() => window.__cvStore.getState().doc.pages[0].nodes.length)) === idsBefore.length);
 }
 
 // ------------------------------------------------------------- notes and links are untouched

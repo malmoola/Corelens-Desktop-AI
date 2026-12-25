@@ -9,6 +9,7 @@
  * `unused_ports`), a page at a time. Nothing is sent to a device, and
  * nothing here changes a port.
  */
+import { timesNow } from './useTimes';
 import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
@@ -16,7 +17,6 @@ import type { MessageKey } from '../i18n';
 import { ipc } from '../lib/ipc';
 import type { EndpointFilter, EndpointPage, EndpointSighting, EndpointStatus, EndpointTrack, PortPage } from '../lib/ipc';
 import { formatKnown, knownListText, parseKnownList, readKnownEndpoints, saveKnownEndpoints } from '../lib/knownEndpoints';
-import { formatTime } from '../lib/timeFormat';
 
 /** How many runs a history reads, as the page offers it. */
 const RUN_CHOICES = [5, 10, 20, 30];
@@ -46,7 +46,9 @@ const FILTER_KEY: Record<EndpointFilter, MessageKey> = {
   unknown: 'endpoints.filterUnknown',
 };
 
-const when = (ms: number) => formatTime(ms, 'local-24', false);
+// Read when it is drawn: the Times setting is the application's, changed
+// only on the start screen, never while this is on the screen.
+const when = (ms: number) => timesNow().when(ms, false);
 const fail = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function StatusPill({ status }: { status: EndpointStatus }) {
@@ -100,6 +102,11 @@ function RunsChoice({ runs, onChange }: { runs: number; onChange: (n: number) =>
       </select>
     </label>
   );
+}
+
+/** That stopped runs were left out of what was read, where any was. */
+function PassedOver({ count }: { count: number | undefined }) {
+  return count ? <p className="cv-muted" data-region="whereis-passed-over">{t('endpoints.passedOver', { count })}</p> : null;
 }
 
 /**
@@ -176,6 +183,7 @@ export function MacHistory({ projectId, mac }: { projectId: string; mac: string 
           </table>
         </>
       )}
+      <PassedOver count={page.passedOver} />
     </section>
   );
 }
@@ -231,6 +239,7 @@ export function EndpointHistoryView({ projectId }: { projectId: string }) {
           {page.knownList === 0 && ` ${t('endpoints.noKnownList')}`}
         </p>
       )}
+      <PassedOver count={page?.passedOver} />
       {page && page.endpoints.length === 0 && page.runs.length > 0 && <p className="cv-muted">{t('endpoints.nothing')}</p>}
       {page && page.endpoints.length > 0 && (
         <table className="cv-table cv-endpoint-table">
@@ -252,7 +261,7 @@ export function EndpointHistoryView({ projectId }: { projectId: string }) {
                 <tr key={e.key} data-mac={e.key}>
                   <td className="cv-mono">
                     {e.mac}
-                    {e.randomized && <span className="cv-pill" title={t('endpoints.randomizedTitle')}>{t('endpoints.randomized')}</span>}
+                    {e.randomized && <>{' '}<span className="cv-pill" title={t('endpoints.randomizedTitle')}>{t('endpoints.randomized')}</span></>}
                     {page.knownList > 0 && !e.known && <span className="cv-endpoint-unknown">{t('endpoints.notOnKnownList')}</span>}
                   </td>
                   <td><StatusPill status={e.status} /></td>
@@ -308,11 +317,12 @@ export function UnusedPortsView({ projectId }: { projectId: string }) {
       <p className="cv-help">{t('endpoints.unusedHelp')}</p>
       {problem && <p className="cv-problem">{problem}</p>}
       {page && page.runs.length < page.atLeast && (
-        <p className="cv-muted">{t('endpoints.tooFewRuns', { count: page.runs.length, wanted: page.atLeast })}</p>
+        <p className="cv-muted">{t('endpoints.tooFewRuns', { count: page.runs.length, wanted: t('plural.run', { count: page.atLeast }) })}</p>
       )}
       {page && page.runs.length >= page.atLeast && (
         <p className="cv-muted">{t('endpoints.unusedSummary', { count: page.total, read: page.portsRead, runs: page.atLeast })}</p>
       )}
+      <PassedOver count={page?.passedOver} />
       {page && page.ports.length > 0 && (
         <table className="cv-table cv-unused-table">
           <thead>

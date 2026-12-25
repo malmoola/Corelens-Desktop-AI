@@ -24,11 +24,11 @@
 //! (`crashreport`), with the last lines written here, which are kept in
 //! memory for it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use zeroize::Zeroizing;
@@ -125,6 +125,8 @@ pub fn init(data_dir: &Path) {
     }
     crate::crashreport::set_data_dir(data_dir);
     install_panic_hook();
+    // From here a window's first page is taken to have started.
+    let _ = page_starts();
 }
 
 /// Where the log is written, once [`init`] has run.
@@ -236,17 +238,80 @@ pub fn verbose_with(area: &str, message: impl FnOnce() -> String) {
     }
 }
 
-/// A window's web content process ended (the system ends one that crashes
-/// or takes more memory than it allows) and its page is being loaded again.
-///
-/// One line: which window, and whether a project was open in it, which is
-/// what the page that starts next opens again. Never which project. Without
-/// this line nothing on the computer says why the window started over.
-pub fn web_content_ended(window: &str, project_open: bool) {
-    warn("window", &web_content_ended_line(window, project_open));
+/// What is known of a window at the moment its web content process ends,
+/// from what the application holds itself: nothing is asked of the page,
+/// which is gone, and nothing that could wait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EndedPage {
+    pub project_open: bool,
+    /// Whether monitoring was running.
+    pub monitoring: bool,
+    /// Jobs running or stopping: a crawl, a sweep, a backup, a collection.
+    pub jobs: usize,
+    /// Terminal sessions open.
+    pub shells: usize,
 }
 
-fn web_content_ended_line(window: &str, project_open: bool) -> String {
+/// When each window's page was last loaded again, and when the application
+/// started, which is when a window's first page is taken to have started.
+fn page_starts() -> &'static Mutex<(std::time::Instant, HashMap<String, std::time::Instant>)> {
+    static S: OnceLock<Mutex<(std::time::Instant, HashMap<String, std::time::Instant>)>> =
+        OnceLock::new();
+    S.get_or_init(|| Mutex::new((std::time::Instant::now(), HashMap::new())))
+}
+
+/// How many web content processes have ended since the application started.
+static ENDINGS: AtomicU32 = AtomicU32::new(0);
+
+/// A window's web content process ended (the system ends one that crashes
+/// or takes more memory than it allows), and its page is being loaded again
+/// or, where it has ended each time it was (`page_endings`), is left.
+///
+/// One line: which window, how long its page had been up, how many such
+/// endings there have been since the application started, what is done
+/// about it, whether a project was open in it (which is what the page that
+/// starts next opens again) and what was running. Never which project.
+/// Without this line nothing on the computer says why the window started
+/// over, or why it stopped.
+pub fn web_content_ended(window: &str, page: EndedPage, loaded_again: bool) {
+    let ending = ENDINGS.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = std::time::Instant::now();
+    let up = page_starts().lock().ok().map(|mut starts| {
+        let (started, pages) = &mut *starts;
+        let up = match pages.get(window) {
+            Some(loaded) => PageUp::SinceLoadedAgain(now.duration_since(*loaded).as_secs()),
+            None => PageUp::SinceStart(now.duration_since(*started).as_secs()),
+        };
+        // A window's label is the application's own, and there are few.
+        if loaded_again && (pages.len() < 64 || pages.contains_key(window)) {
+            pages.insert(window.to_string(), now);
+        }
+        up
+    });
+    warn(
+        "window",
+        &web_content_ended_line(window, page, ending, up, loaded_again),
+    );
+}
+
+/// How long a page had been up when it ended, by what is known of when it
+/// started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageUp {
+    /// The window's page had not been loaded again before: seconds since
+    /// the application started.
+    SinceStart(u64),
+    /// Seconds since this window's page was last loaded again.
+    SinceLoadedAgain(u64),
+}
+
+fn web_content_ended_line(
+    window: &str,
+    page: EndedPage,
+    ending: u32,
+    up: Option<PageUp>,
+    loaded_again: bool,
+) -> String {
     // A window's label is the application's own; kept to what one is made of
     // all the same, so the line is one line whatever it is given.
     let window: String = window
@@ -254,12 +319,115 @@ fn web_content_ended_line(window: &str, project_open: bool) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(40)
         .collect();
-    let then = if project_open {
-        "a project was open, and the page that starts opens it again"
-    } else {
-        "no project was open"
+    let then = match (page.project_open, loaded_again) {
+        (true, true) => "a project was open, and the page that starts opens it again",
+        (true, false) => "a project was open",
+        (false, _) => "no project was open",
     };
-    format!("the web content process of the window \"{window}\" ended; its page is loaded again; {then}")
+    let done = if loaded_again {
+        "its page is loaded again".to_string()
+    } else {
+        format!(
+            "its page is not loaded again, having ended each time it was, {} times in {} s: the application has to be started again",
+            crate::page_endings::MOST,
+            crate::page_endings::WITHIN.as_secs()
+        )
+    };
+    let up = match up {
+        Some(PageUp::SinceStart(s)) => format!(" {s} s after the application started"),
+        Some(PageUp::SinceLoadedAgain(s)) => {
+            format!(" {s} s after its page was last loaded again")
+        }
+        None => String::new(),
+    };
+    let mut running = Vec::new();
+    if page.monitoring {
+        running.push("monitoring".to_string());
+    }
+    if page.jobs > 0 {
+        running.push(format!("jobs {}", page.jobs));
+    }
+    if page.shells > 0 {
+        running.push(format!("terminal sessions {}", page.shells));
+    }
+    let running = if running.is_empty() {
+        "nothing".to_string()
+    } else {
+        running.join(", ")
+    };
+    format!(
+        "the web content process of the window \"{window}\" ended{up} (ending {ending} since the application started); {done}; {then}; running then: {running}"
+    )
+}
+
+/// What a page had noted about itself before its process ended, handed over
+/// by the page that started after it.
+///
+/// Numbers and one word of the page's own. No name, address or text of the
+/// project's is in it, and nothing else is accepted.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageNote {
+    /// Seconds from the note to the start of the page that hands it over.
+    pub age_seconds: u64,
+    /// Seconds the page that wrote it had been up by then.
+    pub up_seconds: u64,
+    /// Devices, links and pages of the project that was open.
+    pub devices: u32,
+    pub links: u32,
+    pub pages: u32,
+    /// Objects on the page in front.
+    pub in_front: u32,
+    pub monitoring: bool,
+    pub jobs: u32,
+    pub shells: u32,
+    /// The last thing of weight the page had done, in a word of its own.
+    pub last_action: String,
+    /// Seconds from that to the note.
+    pub last_action_seconds: u64,
+    /// The memory the page's scripts held, in megabytes, where the engine
+    /// tells a page that at all.
+    pub heap_mb: Option<u32>,
+}
+
+/// Writes one `window` line of what the page that ended had noted, unless
+/// pages have handed over more than their share in the last minute.
+pub fn page_note(limiter: &crate::ratelimit::RateLimiter, note: &PageNote) -> Result<(), String> {
+    limiter.allow(crate::ratelimit::Job::PageNote)?;
+    info("window", &page_note_line(note));
+    Ok(())
+}
+
+fn page_note_line(n: &PageNote) -> String {
+    // The page's word for what it did: letters, digits and dashes of its
+    // own, so the line is one line and carries no text of the project's.
+    let action: String = n
+        .last_action
+        .chars()
+        .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-')
+        .take(24)
+        .collect();
+    let action = if action.is_empty() {
+        "nothing noted".to_string()
+    } else {
+        format!("{action}, {} s before the note", n.last_action_seconds)
+    };
+    let memory = match n.heap_mb {
+        Some(mb) => format!("{mb} MB"),
+        None => "not told by this engine".to_string(),
+    };
+    format!(
+        "the page that ended had noted, {} s before the page after it started: up {} s; devices {}, links {}, pages {}, objects on the page in front {}; monitoring {}, jobs {}, terminal sessions {}; last: {action}; script memory {memory}",
+        n.age_seconds,
+        n.up_seconds,
+        n.devices,
+        n.links,
+        n.pages,
+        n.in_front,
+        if n.monitoring { "on" } else { "off" },
+        n.jobs,
+        n.shells,
+    )
 }
 
 /// Something that failed in the page: a render error caught by a
@@ -367,6 +535,13 @@ fn one_line(text: &str) -> String {
         .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c })
         .collect();
     spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A message for a line of the log without what quotes data: quoted text
+/// and addresses of every kind. For an error's own text, whose wording is
+/// someone else's.
+pub(crate) fn without_data(text: &str) -> String {
+    one_line(&mask_data(text))
 }
 
 /// The message without what quotes data: text in double quotes or
@@ -648,11 +823,22 @@ pub(crate) mod tests {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         into(tmp.path());
-        web_content_ended("main", true);
-        web_content_ended("dock-0\nFORGED [vault] line", false);
+        let before = ENDINGS.load(Ordering::Relaxed);
+        web_content_ended(
+            "main",
+            EndedPage {
+                project_open: true,
+                monitoring: true,
+                jobs: 2,
+                shells: 1,
+            },
+            true,
+        );
+        web_content_ended("dock-0\nFORGED [vault] line", EndedPage::default(), true);
+        web_content_ended("main", EndedPage::default(), true);
         let all = everything_written(tmp.path());
         let lines: Vec<&str> = all.lines().filter(|l| l.contains(" [window] ")).collect();
-        assert_eq!(lines.len(), 2, "{all}");
+        assert_eq!(lines.len(), 3, "{all}");
         assert!(
             lines[0].contains(" WARN ")
                 && lines[0].contains("the web content process of the window \"main\" ended")
@@ -661,6 +847,30 @@ pub(crate) mod tests {
             "{all}"
         );
         assert!(lines[1].contains("no project was open"), "{all}");
+        // How long the page had been up: from the application's start the
+        // first time a window's page ends, from its last loading after that.
+        assert!(
+            lines[0].contains(" s after the application started"),
+            "{all}"
+        );
+        assert!(
+            lines[2].contains(" s after its page was last loaded again"),
+            "{all}"
+        );
+        // Each ending is counted, across windows.
+        for (i, line) in lines.iter().enumerate() {
+            let said = format!(
+                "(ending {} since the application started)",
+                before + 1 + i as u32
+            );
+            assert!(line.contains(&said), "{line}");
+        }
+        // What was running, in numbers; and that nothing was.
+        assert!(
+            lines[0].ends_with("running then: monitoring, jobs 2, terminal sessions 1"),
+            "{all}"
+        );
+        assert!(lines[1].ends_with("running then: nothing"), "{all}");
         // A label cannot start a line of its own or pass as another area's.
         assert!(!all.lines().any(|l| l.starts_with("FORGED")), "{all}");
         assert!(!all.contains("[vault] line"), "{all}");
@@ -671,6 +881,133 @@ pub(crate) mod tests {
                 .any(|l| l.contains("the web content process of the window \"main\" ended")),
             "{:?}",
             recent_lines()
+        );
+    }
+
+    #[test]
+    fn a_page_that_is_left_after_ending_says_so_and_does_not_count_as_loaded_again() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let open = EndedPage {
+            project_open: true,
+            ..EndedPage::default()
+        };
+        web_content_ended("left-1", open, true);
+        web_content_ended("left-1", open, false);
+        web_content_ended("left-1", EndedPage::default(), false);
+        let all = everything_written(tmp.path());
+        let lines: Vec<&str> = all.lines().filter(|l| l.contains(" [window] ")).collect();
+        assert_eq!(lines.len(), 3, "{all}");
+        assert!(lines[0].contains("; its page is loaded again; "), "{all}");
+        for line in &lines[1..] {
+            assert!(
+                line.contains(" WARN ")
+                    && line.contains(
+                        "; its page is not loaded again, having ended each time it was, 3 times in 30 s: the application has to be started again; "
+                    )
+                    && !line.contains("its page is loaded again"),
+                "{all}"
+            );
+        }
+        // A project that was open is said to have been, and not that a page
+        // which never starts will open it.
+        assert!(
+            lines[1].contains("; a project was open; ") && !lines[1].contains("opens it again"),
+            "{all}"
+        );
+        assert!(lines[2].contains("; no project was open; "), "{all}");
+        // The page left was not loaded again: the next line still counts
+        // from the last time it was.
+        assert!(
+            lines[1].contains(" s after its page was last loaded again")
+                && lines[2].contains(" s after its page was last loaded again"),
+            "{all}"
+        );
+    }
+
+    fn noted(last_action: &str, heap_mb: Option<u32>) -> PageNote {
+        PageNote {
+            age_seconds: 3,
+            up_seconds: 1340,
+            devices: 150,
+            links: 190,
+            pages: 2,
+            in_front: 152,
+            monitoring: true,
+            jobs: 1,
+            shells: 2,
+            last_action: last_action.to_string(),
+            last_action_seconds: 12,
+            heap_mb,
+        }
+    }
+
+    #[test]
+    fn what_an_ended_page_had_noted_is_one_window_line_of_numbers() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let limiter = crate::ratelimit::RateLimiter::default();
+        page_note(&limiter, &noted("page-switch", Some(38))).unwrap();
+        page_note(
+            &limiter,
+            &noted(
+                "edit\n2026-01-01 00:00:00 ERROR [vault] FORGED CANARY-HOST-7 192.0.2.77",
+                None,
+            ),
+        )
+        .unwrap();
+        let all = everything_written(tmp.path());
+        let lines: Vec<&str> = all
+            .lines()
+            .filter(|l| l.contains("the page that ended had noted"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{all}");
+        assert!(
+            lines[0].contains(" [window] ")
+                && lines[0].contains("3 s before the page after it started")
+                && lines[0].contains("up 1340 s")
+                && lines[0]
+                    .contains("devices 150, links 190, pages 2, objects on the page in front 152")
+                && lines[0].contains("monitoring on, jobs 1, terminal sessions 2")
+                && lines[0].contains("last: page-switch, 12 s before the note")
+                && lines[0].ends_with("script memory 38 MB"),
+            "{all}"
+        );
+        // An engine that tells a page nothing of its memory is said so.
+        assert!(
+            lines[1].ends_with("script memory not told by this engine"),
+            "{all}"
+        );
+        // The page's word is kept to a word: it starts no line of its own
+        // and carries no name or address.
+        assert!(!all.contains("FORGED"), "{all}");
+        assert!(!all.contains("CANARY-HOST-7"), "{all}");
+        assert!(!all.contains("192.0.2.77"), "{all}");
+        assert!(!all.contains("[vault]"), "{all}");
+    }
+
+    #[test]
+    fn a_page_cannot_fill_the_log_with_notes() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        into(tmp.path());
+        let limiter = crate::ratelimit::RateLimiter::default();
+        let mut kept = 0;
+        for _ in 0..40 {
+            if page_note(&limiter, &noted("edit", None)).is_ok() {
+                kept += 1;
+            }
+        }
+        assert!((1..=10).contains(&kept), "{kept}");
+        let all = everything_written(tmp.path());
+        assert_eq!(
+            all.lines()
+                .filter(|l| l.contains("the page that ended had noted"))
+                .count(),
+            kept,
+            "{all}"
         );
     }
 

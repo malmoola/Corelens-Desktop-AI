@@ -1,0 +1,15 @@
+Brief information about all VLANs:
+Supported Minimum VLAN ID: 1
+Supported Maximum VLAN ID: 4094
+Default VLAN ID: 1
+VLAN ID   Name                             Port
+1         VLAN 0001                        FGE1/0/49  FGE1/0/50  XGE1/0/8
+10        STAFF                            XGE1/0/1  XGE1/0/2  XGE1/0/4
+                                           XGE1/0/5  XGE1/0/7
+20        VOICE                            XGE1/0/1  XGE1/0/2  XGE1/0/4
+                                           XGE1/0/5  XGE1/0/7
+30        WIRELESS                         XGE1/0/6
+99        MGMT                             XGE1/0/1  XGE1/0/2  XGE1/0/3
+                                           XGE1/0/4  XGE1/0/5  XGE1/0/6
+                                           XGE1/0/7
+100       TO-HW-AGG-1                      XGE1/0/3

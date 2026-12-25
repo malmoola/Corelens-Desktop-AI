@@ -42,12 +42,19 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
     })
 }
 
-/// `model: RB5009UG+S+` from the routerboard listing, or `board-name:` from
-/// the resource listing on a CHR, which has no routerboard.
+/// `board-name: RB5009UG+S+` from the resource listing: the name the router
+/// gives its neighbours. The routerboard listing's `model` is the maker's
+/// order code, which is another word on many boards (`hAP ac^2` is an
+/// `RBD52G-5HacD2HnD`), and is read only where the first names none.
 pub fn model_of(routerboard: &str, resource: &str) -> Option<String> {
-    labelled(routerboard, "model")
-        .or_else(|| labelled(resource, "board-name"))
-        .map(|m| m.to_ascii_uppercase())
+    labelled(resource, "board-name")
+        .map(str::to_string)
+        .or_else(|| order_code_of(routerboard))
+}
+
+/// `model: RBcAPGi-5acD2nD` from the routerboard listing.
+pub fn order_code_of(routerboard: &str) -> Option<String> {
+    labelled(routerboard, "model").map(str::to_string)
 }
 
 /// `serial-number: ABC123DEF456`.
@@ -271,9 +278,11 @@ pub fn is_route_table(out: &str) -> bool {
 ///  1 ADC  10.0.0.0/24        10.0.0.1        ether2                    0
 /// ```
 ///
-/// The flags are the letters before the prefix; the distance the number at
-/// the end; the gateway the last address between them (v6 prints the
-/// preferred source before it). A connected route has no next hop.
+/// v7 numbers only the routes somebody typed: a dynamic one starts with its
+/// flags. The flags are the letters before the prefix; the distance the
+/// number at the end; the gateway the last address between them (v6 prints
+/// the preferred source before it), with the interface after a `%` where v7
+/// says it (`10.0.0.9%ether3`). A connected route has no next hop.
 pub fn parse_routes(out: &str) -> Vec<Route> {
     let mut routes = Vec::new();
     for line in out.lines() {
@@ -285,10 +294,11 @@ pub fn parse_routes(out: &str) -> Vec<Route> {
         }) else {
             continue;
         };
-        if at == 0 || !f[0].chars().all(|c| c.is_ascii_digit()) {
+        let numbered = f[0].chars().all(|c| c.is_ascii_digit());
+        let flags: String = f[usize::from(numbered)..at].concat();
+        if at == 0 || !flags.chars().all(|c| c.is_ascii_alphabetic() || c == '+') {
             continue;
         }
-        let flags: String = f[1..at].concat();
         if flags.contains('X') {
             continue;
         }
@@ -314,17 +324,25 @@ pub fn parse_routes(out: &str) -> Vec<Route> {
         } else {
             tail
         };
-        let hop = body
-            .iter()
-            .rev()
-            .find(|w| w.parse::<std::net::IpAddr>().is_ok())
-            .map(|w| w.to_string());
-        let interface = body
-            .iter()
-            .find(|w| {
-                w.parse::<std::net::IpAddr>().is_err() && w.chars().any(|c| c.is_ascii_alphabetic())
-            })
-            .map(|w| w.to_string());
+        // `10.0.0.9%ether3`: the next hop, and the interface it is out of.
+        let through = body.iter().find_map(|w| {
+            w.split_once('%')
+                .filter(|(ip, _)| ip.parse::<std::net::IpAddr>().is_ok())
+        });
+        let hop = through.map(|(ip, _)| ip.to_string()).or_else(|| {
+            body.iter()
+                .rev()
+                .find(|w| w.parse::<std::net::IpAddr>().is_ok())
+                .map(|w| w.to_string())
+        });
+        let interface = through.map(|(_, out)| out.to_string()).or_else(|| {
+            body.iter()
+                .find(|w| {
+                    w.parse::<std::net::IpAddr>().is_err()
+                        && w.chars().any(|c| c.is_ascii_alphabetic())
+                })
+                .map(|w| w.to_string())
+        });
         routes.push(Route {
             family: if addr.is_ipv4() { 4 } else { 6 },
             prefix: format!("{addr}/{bits}"),
@@ -418,6 +436,36 @@ mod tests {
         assert_eq!(
             arp.get("005056aabbcc").map(String::as_str),
             Some("10.0.0.10")
+        );
+    }
+
+    /// v7 as its manual prints it: a number on the typed route alone.
+    #[test]
+    fn a_dynamic_route_has_no_number_and_its_gateway_may_name_the_interface() {
+        let got = parse_routes("Flags: D - DYNAMIC; A - ACTIVE; c - CONNECT, s - STATIC, o - OSPF\nColumns: DST-ADDRESS, GATEWAY, DISTANCE\n#     DST-ADDRESS      GATEWAY           DISTANCE\n0  As 0.0.0.0/0        203.0.113.1              1\n  DAc 10.0.0.0/30      ether2                   0\n  DAo 10.0.20.0/24     10.0.0.2%ether2        110\n");
+        let rows: Vec<(&str, &str, String, Option<&str>)> = got
+            .iter()
+            .map(|r| {
+                (
+                    r.prefix.as_str(),
+                    r.protocol.as_str(),
+                    r.next_hops.join(","),
+                    r.interface.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("0.0.0.0/0", "static", "203.0.113.1".to_string(), None),
+                ("10.0.0.0/30", "connected", String::new(), Some("ether2")),
+                (
+                    "10.0.20.0/24",
+                    "ospf",
+                    "10.0.0.2".to_string(),
+                    Some("ether2")
+                ),
+            ]
         );
     }
 

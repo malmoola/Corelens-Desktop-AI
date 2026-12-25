@@ -1,6 +1,6 @@
 [package]
 name = "corelens-advisories"
-version = "2.31.0"
+version = "2.32.0"
 authors = ["Ritaj LLC"]
 edition = "2021"
 rust-version = "1.90"
@@ -10,6 +10,7 @@ license = "LicenseRef-Ritaj-Commercial"
 publish = false
 
 [dependencies]
+corelens-wire = { path = "../corelens-wire" }
 corelens-diagnose = { path = "../corelens-diagnose" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

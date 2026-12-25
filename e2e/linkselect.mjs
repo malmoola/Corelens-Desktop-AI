@@ -97,6 +97,8 @@ const boxed = await chosen();
 check("a box drawn across two links, with no device in it, selects the two", boxed.links === "e1,e2" && boxed.devices === "", JSON.stringify(boxed));
 check("and the mark it drew with is gone", (await page.locator(".react-flow__edge.is-caught").count()) === 0);
 check("the status line says how many, and how to remove them", /2 links selected/.test(await message()), await message());
+await page.waitForTimeout(300);
+check("and goes on saying it while they are selected", /2 links selected/.test(await message()), await message());
 check("the details panel says so too", /2 links selected/.test(await page.locator(".cv-inspector").innerText()), (await page.locator(".cv-inspector").innerText()).slice(0, 80));
 check("no link shows its edit handles while several are selected", (await page.locator(".cv-edge-endpoint").count()) === 0, String(await page.locator(".cv-edge-endpoint").count()));
 
@@ -106,6 +108,29 @@ check("Delete removes them together and leaves the rest", (await links()) === "e
 await page.keyboard.press("Control+z");
 await settle();
 check("and one undo brings them all back", (await links()) === "e1,e2,e3", await links());
+await clear();
+// With devices in the box as well, Delete takes those too, and both are said.
+{
+  const at = await page.locator('.react-flow__node[data-id="a"]').boundingBox(), to = await page.locator('.react-flow__node[data-id="b"]').boundingBox();
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  await page.mouse.move(at.x - 30, two.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, two.y - 30, { steps: 4 });
+  await page.mouse.move(to.x + to.width + 40, Math.max(pane.y + 3, at.y - 12), { steps: 8 });
+  await page.mouse.up();
+  await settle();
+  const both = await chosen();
+  check("a box round two devices takes the links it crosses with them", both.links === "e1,e2" && both.devices === "a,b", JSON.stringify(both));
+  check("and what is said names the devices and the links", /^2 devices and 2 links selected\./.test(await message()), await message());
+  await clear();
+}
+
+// A device chosen after links were: the line is not about it.
+await st(() => { const s = window.__cvStore.getState(); s.onEdgesChange(["e1", "e2"].map((id) => ({ type: "select", id, selected: true }))); s.sayOfDiagram("2 links selected. Delete removes them; one undo brings them back.", "selection"); });
+await settle();
+await page.locator('.react-flow__node[data-id="a"]').click();
+await settle();
+check("a device selected instead, the line no longer says the links are", !/links selected/.test(await message()), await message());
 await clear();
 
 // ------------------------------------------------------------ Ctrl+click

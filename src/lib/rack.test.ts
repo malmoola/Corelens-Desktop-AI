@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { collide, elevation, firstFreeU, placementProblem, racksFromDevices, uAt, type Rack, type Rackable } from './rack';
+import { collide, elevation, firstFreeU, pagesWhereRepeated, placementProblem, racksFromDevices, titleOf, uAt, type Rack, type Rackable } from './rack';
 
 const rack: Rack = { id: 'r1', name: 'Rack A', units: 10 };
 const box = (id: string, over: Partial<Rackable> = {}): Rackable => ({ id, label: id.toUpperCase(), rack: 'Rack A', rackUnits: 1, ...over });
@@ -127,5 +127,16 @@ describe('racks from devices', () => {
   it('makes a rack tall enough for what is in it', () => {
     const devices = Array.from({ length: 25 }, (_, i) => box(`b${i}`, { rack: 'Big', rackUnits: 2 }));
     expect(racksFromDevices([], devices, ids()).racks[0]!.units).toBe(50);
+  });
+});
+
+describe('devices of one name on several pages', () => {
+  const on = (name: string, ...labels: string[]) => ({ name, nodes: labels.map((label, i) => ({ id: `${name}-${i}`, data: { label } })) });
+
+  it('are told by their page, and a name on one page only is left as it is', () => {
+    const at = pagesWhereRepeated([on('Head office', 'EDGE-R1', 'ACC-1', 'ONLY'), on('Copy', 'edge-r1', 'ACC-1'), on('Branch', 'BR-1', 'BR-1')]);
+    expect([...at]).toEqual([['Head office-0', 'Head office'], ['Copy-0', 'Copy'], ['Head office-1', 'Head office'], ['Copy-1', 'Copy']]);
+    expect(titleOf({ label: 'ACC-1', page: 'Copy' })).toBe('ACC-1 · Copy');
+    expect(titleOf({ label: 'ONLY' })).toBe('ONLY');
   });
 });

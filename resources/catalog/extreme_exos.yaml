@@ -15,16 +15,17 @@ os: extreme_exos
 name: ExtremeXOS
 ntc_platform: extreme_exos
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version
   match_regex: ExtremeXOS
 session:
   prompt_pattern: '^(\*\s?)?[\w.\-]+(\.\d+)?\s?[>#]\s?$'
+  # `name.3 #`, then `name.4 #`: a reply ends on it at once, as on any
+  # device's own prompt.
+  prompt_counts_commands:
+    source: netmiko extreme_exos.py; Extreme's ExtremeXOS user guide
   privilege_levels:
     exec:
       pattern: '^(\*\s?)?[\w.\-]+(\.\d+)?\s?[>#]\s?$'
@@ -54,13 +55,25 @@ commands:
   - id: show_version
     cmd: show version
     gate: always
-    parser: none
+    parser: reader:exos_version
     feeds:
       - device
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Extreme's ExtremeXOS command reference
+  # The model, the name and the switch's own MAC, which `show version` has
+  # none of.
+  - id: show_switch
+    cmd: show switch
+    gate: always
+    parser: reader:exos_switch
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader; layout from Extreme's ExtremeXOS command reference
   - id: show_ports_information
     cmd: show ports information
     gate: always
@@ -131,26 +144,26 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (1 captures)
-  - id: show_lldp_neighbors
-    cmd: show lldp neighbors
+  - id: show_lldp_neighbors_detailed
+    cmd: show lldp neighbors detailed
     gate: cap.lldp
-    parser: none
+    parser: reader:exos_lldp_neighbors
     feeds:
       - neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Extreme's ExtremeXOS command reference
   - id: show_iproute
     cmd: show iproute
     gate: cap.routing
-    parser: none
+    parser: reader:exos_iproute
     feeds:
       - route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Extreme's ExtremeXOS command reference
   - id: show_configuration
     cmd: show configuration
     gate: always
@@ -162,4 +175,4 @@ commands:
     verified: docs
     evidence: a configuration; no parser to verify
 live_path: []
-note: 'filled from ntc-templates and netmiko. `show lldp neighbors` and `show iproute` wait for a capture.'
+note: 'filled from ntc-templates and netmiko, with readers built from the command reference where neither reads a reply.'

@@ -45,9 +45,9 @@ const F_A = "20260829-090000-running-config-EXAMPLE-SW-A-192.0.2.11.txt";
 const VERDICTS = [
   { baselineId: "b1", baselineName: "Access", device: "EXAMPLE-SW-A", address: "192.0.2.11", source: "backup", folder: "EXAMPLE-SW-A", file: F_A,
     taken: "20260829-090000", missing: [{ line: 4, text: "ntp server 192.0.2.123", section: [] }],
-    extra: [{ line: 12, text: "transport input telnet ssh", section: ["line vty 0 4"] }], missingCount: 1, extraCount: 1, ignored: 6, truncated: false },
+    extra: [{ line: 12, text: "transport input telnet ssh", section: ["line vty 0 4"] }], missingCount: 1, extraCount: 1, ignored: 6, truncated: false, secrets: 0, cut: 0 },
   { baselineId: "b2", baselineName: "Every device", device: "EXAMPLE-SW-B", address: "192.0.2.12", source: "collection", folder: null, file: null,
-    taken: String(NOW), missing: [], extra: [], missingCount: 0, extraCount: 0, ignored: 2, truncated: false },
+    taken: String(NOW), missing: [], extra: [], missingCount: 0, extraCount: 0, ignored: 2, truncated: false, secrets: 3, cut: 2 },
 ];
 
 const browser = await chromium.launch();
@@ -137,6 +137,12 @@ check("a summary counts the configurations that differ",
 const rowA = section.locator('.cv-baseline-table tr[data-device="EXAMPLE-SW-A"]');
 check("a device that differs says how", (await rowA.getAttribute("data-result")) === "differs" && (await rowA.innerText()).includes("1 missing, 1 extra") && (await rowA.innerText()).includes("Backup"));
 check("one that matches says so", (await section.locator('.cv-baseline-table tr[data-device="EXAMPLE-SW-B"]').innerText()).includes("Matches"));
+check("and says how many secrets were not compared, where a line had one",
+  (await section.locator('.cv-baseline-table tr[data-device="EXAMPLE-SW-B"] [data-region="baseline-secrets"]').innerText().catch(() => "")) === "3 secrets not compared" &&
+    (await rowA.locator('[data-region="baseline-secrets"]').count()) === 0);
+check("a line of which only the first word was kept is not said to match",
+  (await section.locator('.cv-baseline-table tr[data-device="EXAMPLE-SW-B"] [data-region="baseline-cut"]').innerText().catch(() => "")) === "2 lines could not be compared" &&
+    (await rowA.locator('[data-region="baseline-cut"]').count()) === 0);
 await rowA.locator('[data-action="baseline-lines"]').click();
 await settle(page);
 const lines = await section.locator('[data-region="baseline-lines"]').innerText().catch(() => "");
@@ -157,6 +163,13 @@ const form = section.locator('[data-region="baseline-form"]');
 check("and opens as a new golden configuration for that device",
   (await form.getByLabel("Name", { exact: true }).inputValue()) === "EXAMPLE-SW-A" && (await form.getByLabel("For", { exact: true }).inputValue()) === "device" &&
     (await form.getByLabel("Configuration", { exact: true }).inputValue()).includes("<removed-by-corelens>"));
+{
+  const gaps = (await form.locator(".cv-field").evaluateAll((els) => els.map((e) => {
+    const held = [...e.children].filter((c) => c.tagName !== "DATALIST").map((c) => c.getBoundingClientRect());
+    return { name: e.firstElementChild.textContent, empty: Math.round(e.getBoundingClientRect().bottom - Math.max(...held.map((r) => r.bottom))) };
+  }).filter((x) => x.empty > 4)));
+  check("the form's fields follow one another, with no empty panel under any", gaps.length === 0, JSON.stringify(gaps));
+}
 await form.getByLabel("Name", { exact: true }).fill("Access floor 2");
 await form.getByLabel("For", { exact: true }).selectOption("tag");
 check("a tag is offered from the diagram", (await page.locator("#cv-baseline-choices option").evaluateAll((os) => os.map((o) => o.value))).includes("floor-2"));

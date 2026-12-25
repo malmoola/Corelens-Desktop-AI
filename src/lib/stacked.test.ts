@@ -26,15 +26,18 @@ describe('which devices draw the stacked glyph', () => {
 });
 
 describe('the stacked glyph as markup', () => {
-  it('draws the glyph twice, the one behind masked by the one in front', () => {
+  it('draws the glyph twice, the one behind cut away where the one in front is', () => {
     const single = glyphMarkup('access-switch', '#123456');
     const stacked = glyphMarkup('access-switch', '#123456', true);
     expect(single).not.toContain('data-stacked');
     expect(stacked).toContain('data-stacked');
-    // The chassis body: behind, in front, and once more as the mask's shape.
-    expect(stacked.match(/<rect x="2" y="8"/g)).toHaveLength(3);
-    expect(stacked).toContain('mask="url(#cv-stacked-access-switch)"');
-    expect(stacked).toContain('<mask id="cv-stacked-access-switch"');
+    // The chassis body: behind, and in front.
+    expect(stacked.match(/<rect x="2" y="8"/g)).toHaveLength(2);
+    expect(stacked).toContain('clip-path="url(#cv-stacked-access-switch)"');
+    // One path and nothing else: WebKit clips by a single path as it draws,
+    // and makes a picture of anything more, kept at the zoom it was made at.
+    expect(stacked).toMatch(/<clipPath id="cv-stacked-access-switch"><path clip-rule="evenodd" d="[^"]*"><\/path><\/clipPath>/);
+    expect(stacked).not.toContain('<mask');
     expect(stacked).not.toContain('currentColor');
     expect(stacked).toContain('#123456');
   });

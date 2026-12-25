@@ -25,13 +25,29 @@ use crate::ssh::Credentials;
 /// What a binding applies to.
 #[derive(Debug, Clone)]
 pub enum Scope {
-    /// One device, by address or by hostname (case-insensitive).
-    Device(String),
-    /// Every address in a subnet.
-    Subnet(Cidr),
+    /// One device, by address or by hostname (case-insensitive). With a
+    /// port, only the box that answers SSH or telnet on that port of the
+    /// address: two can share an address, each on its own.
+    Device(String, Option<u16>),
+    /// Every address in a subnet; with a port, only what is logged in to
+    /// on it.
+    Subnet(Cidr, Option<u16>),
     /// Every device whose platform or vendor, as a neighbour reported it,
     /// contains this word (case-insensitive): `fortiswitch`, `aruba`.
     Vendor(String),
+}
+
+/// A value's port, where it ends in one: `192.0.2.10:2222`,
+/// `192.0.2.0/24:2222`, `[2001:db8::1]:2222`. An IPv6 address without
+/// brackets has none.
+fn with_port(value: &str) -> (&str, Option<u16>) {
+    let split = match value.strip_prefix('[') {
+        Some(v6) => v6.split_once("]:"),
+        None => value.split_once(':').filter(|(_, p)| !p.contains(':')),
+    };
+    split
+        .and_then(|(rest, port)| Some((rest, port.parse().ok().filter(|p| *p != 0)?)))
+        .map_or((value, None), |(rest, port)| (rest, Some(port)))
 }
 
 impl Scope {
@@ -44,19 +60,26 @@ impl Scope {
             return None;
         }
         match kind {
-            "device" => Some(Scope::Device(value.to_ascii_lowercase())),
-            "subnet" => parse_cidr(value).ok().map(Scope::Subnet),
+            "device" => {
+                let (device, port) = with_port(value);
+                Some(Scope::Device(device.to_ascii_lowercase(), port))
+            }
+            "subnet" => {
+                let (subnet, port) = with_port(value);
+                parse_cidr(subnet).ok().map(|c| Scope::Subnet(c, port))
+            }
             "vendor" => Some(Scope::Vendor(value.to_ascii_lowercase())),
             _ => None,
         }
     }
 
     /// How specific a match is: a device beats a subnet, a longer prefix beats
-    /// a shorter one, and any subnet beats a vendor.
+    /// a shorter one, and any subnet beats a vendor. Of two alike, the one
+    /// that names the port is the more specific.
     pub fn rank(&self) -> u32 {
         match self {
-            Scope::Device(_) => 1_000,
-            Scope::Subnet(c) => 100 + u32::from(c.prefix()),
+            Scope::Device(_, port) => 1_000 + u32::from(port.is_some()),
+            Scope::Subnet(c, port) => 100 + 2 * u32::from(c.prefix()) + u32::from(port.is_some()),
             Scope::Vendor(_) => 10,
         }
     }
@@ -74,6 +97,10 @@ pub struct Binding {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Target<'a> {
     pub address: &'a str,
+    /// The port its command line is logged in to on. None where it is
+    /// asked for another reason (SNMP): a scope with a port is not about
+    /// that.
+    pub port: Option<u16>,
     /// The name a neighbour advertised it under.
     pub hostname: Option<&'a str>,
     /// A neighbour's platform string or the vendor from its MAC. Where the
@@ -89,17 +116,22 @@ pub fn scope_matches(scope: &Scope, target: &Target<'_>) -> bool {
 }
 
 fn matches(scope: &Scope, target: &Target<'_>) -> bool {
+    let on = |port: &Option<u16>| port.is_none() || *port == target.port;
     match scope {
-        Scope::Device(name) => {
-            target.address.eq_ignore_ascii_case(name)
-                || target
-                    .hostname
-                    .is_some_and(|h| h.eq_ignore_ascii_case(name))
+        Scope::Device(name, port) => {
+            on(port)
+                && (target.address.eq_ignore_ascii_case(name)
+                    || target
+                        .hostname
+                        .is_some_and(|h| h.eq_ignore_ascii_case(name)))
         }
-        Scope::Subnet(cidr) => target
-            .address
-            .parse::<Ipv4Addr>()
-            .is_ok_and(|ip| cidr.contains(ip)),
+        Scope::Subnet(cidr, port) => {
+            on(port)
+                && target
+                    .address
+                    .parse::<Ipv4Addr>()
+                    .is_ok_and(|ip| cidr.contains(ip))
+        }
         Scope::Vendor(word) => target
             .platform
             .is_some_and(|p| p.to_ascii_lowercase().contains(word.as_str())),
@@ -187,6 +219,7 @@ mod tests {
         let run = vec![login("everyone")];
         let target = Target {
             address: "192.0.2.130",
+            port: Some(22),
             hostname: Some("CORE-SW1"),
             platform: Some("FortiSwitch-248E"),
         };
@@ -205,6 +238,7 @@ mod tests {
         let run = vec![login("everyone")];
         let target = Target {
             address: "192.0.2.5",
+            port: Some(22),
             hostname: None,
             platform: Some("cisco WS-C2960CX"),
         };
@@ -219,6 +253,41 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(users(&ssh_order(&bindings, &target, &[])), ["by-address"]);
+    }
+
+    /// Two boxes behind one address, each on its own port, were each
+    /// offered the login kept for the other.
+    #[test]
+    fn a_scope_with_a_port_is_for_the_box_on_that_port() {
+        let bindings = vec![
+            bind("subnet", "192.0.2.0/24", "site"),
+            bind("subnet", "192.0.2.0/24:2222", "site-2222"),
+            bind("device", "192.0.2.9:2201", "edge-a"),
+            bind("device", "192.0.2.9:2202", "edge-b"),
+        ];
+        let users_on = |port: Option<u16>| {
+            let target = Target {
+                address: "192.0.2.9",
+                port,
+                ..Default::default()
+            };
+            users(&ssh_order(&bindings, &target, &[]))
+        };
+        assert_eq!(users_on(Some(2201)), ["edge-a", "site"]);
+        assert_eq!(users_on(Some(2202)), ["edge-b", "site"]);
+        assert_eq!(users_on(Some(2222)), ["site-2222", "site"]);
+        assert_eq!(users_on(Some(22)), ["site"]);
+        assert_eq!(users_on(None), ["site"]);
+        // An IPv6 address is not cut at its last colon.
+        assert!(matches!(
+            Scope::parse("device", "2001:db8::1"),
+            Some(Scope::Device(d, None)) if d == "2001:db8::1"
+        ));
+        assert!(matches!(
+            Scope::parse("device", "[2001:db8::1]:2222"),
+            Some(Scope::Device(d, Some(2222))) if d == "2001:db8::1"
+        ));
+        assert!(Scope::parse("subnet", "192.0.2.0/24:port").is_none());
     }
 
     #[test]

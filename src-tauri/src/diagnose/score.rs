@@ -67,6 +67,7 @@ const ACCEPTED: &[(&str, &[&str])] = &[
     ("ap-not-joined", &["ap_not_joined"]),
     ("wlan-disabled", &["wlan_down"]),
     ("ap-poe-denied", &["poe_fault"]),
+    ("bridging-loop", &["bridging_loop"]),
 ];
 
 /// The commands every network's scenarios took in all before automatic runs
@@ -81,7 +82,10 @@ const CEILING: &[(&str, usize)] = &[
     ("wireless-9800", 288),
     ("access-junos", 186),
 ];
-/// Their sum.
+/// Faults added since, each with the commands its own run took then: a run
+/// that finds it may take no more.
+const ADDED: &[(&str, &str, usize)] = &[("campus", "bridging-loop", 133)];
+/// The sum of the ceilings, the faults added since left out.
 const BASELINE_TOTAL: usize = 2805;
 /// The networks with a fault the quick checks do not settle: there the
 /// checks chosen one at a time must take fewer commands than before, so the
@@ -491,7 +495,15 @@ async fn held_to(network: &str, floor: usize) -> Vec<Scored> {
         .filter(|s| s.right_cause && s.right_device)
         .count();
     let total = scored.iter().map(|s| s.commands).sum::<usize>();
-    let ceiling = CEILING.iter().find(|(n, _)| *n == network).map(|(_, c)| *c);
+    let added: usize = ADDED
+        .iter()
+        .filter(|(n, ..)| *n == network)
+        .map(|(.., c)| c)
+        .sum();
+    let ceiling = CEILING
+        .iter()
+        .find(|(n, _)| *n == network)
+        .map(|(_, c)| c + added);
     eprintln!(
         "{network} score: {right} of {} right (cause and device), {total} commands in all{}; {} findings compared across devices, each citing every device it names",
         scored.len(),
@@ -558,17 +570,29 @@ fn the_ceilings_add_up_to_the_baseline() {
         BASELINE_TOTAL
     );
     assert!(SAVES.iter().all(|n| CEILING.iter().any(|(c, _)| c == n)));
+    // Each fault added is one its network has.
+    for (n, fault, _) in ADDED {
+        assert!(
+            network(n)
+                .scenarios()
+                .unwrap()
+                .iter()
+                .any(|s| s.name == *fault),
+            "{n} has no {fault}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diagnose_is_scored_against_every_campus_fault() {
-    let scored = held_to("campus", 10).await;
+    let scored = held_to("campus", 11).await;
     // The faults found by comparing two switches are each cited on both.
     for name in [
         "vlan-missing-on-trunk",
         "mtu-mismatch",
         "native-vlan-mismatch",
         "duplex-mismatch",
+        "bridging-loop",
     ] {
         assert!(
             scored.iter().any(|s| s.scenario == name && s.across > 0),
@@ -834,7 +858,7 @@ async fn the_ai_s_show_command_reads_a_simulated_switch_and_never_configures_it(
     .unwrap();
     assert!(
         ran.text
-            .contains("Parsed with cisco_ios_show_standby_brief.textfsm (4 row(s))"),
+            .contains("Parsed with cisco_ios_show_standby_brief.textfsm (4 rows)"),
         "{}",
         ran.text
     );
@@ -1317,4 +1341,641 @@ healthy_network_with_complaints! {
     complaints_over_a_healthy_site_asa_raise_no_alarm => "site-asa",
     complaints_over_a_healthy_site_ftd_eos_raise_no_alarm => "site-ftd-eos",
     complaints_over_a_healthy_wireless_9800_raise_no_alarm => "wireless-9800",
+}
+
+/// The project with a port-channel between two switches drawn as one link,
+/// named by the bundle at each end: what a discovery draws for one.
+fn with_bundle_drawn(
+    net: &Network,
+    mut document: Value,
+    a: (&str, &str),
+    b: (&str, &str),
+) -> Value {
+    let node = |name: &str| {
+        let i = net
+            .devices
+            .iter()
+            .position(|d| d.spec.name.eq_ignore_ascii_case(name))
+            .unwrap();
+        format!("n{i}")
+    };
+    document["pages"][0]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": format!("bundle-{}-{}", a.1, b.1), "source": node(a.0), "target": node(b.0), "data": { "sourcePortLabel": a.1, "targetPortLabel": b.1 } }));
+    document
+}
+
+/// A simulated network with a fault, its project in a database, and what a
+/// proposal shows the engineer.
+struct Faulted {
+    sim: Simulator,
+    state: crate::AppState,
+    hub: ChangeHub,
+    shown: std::sync::Arc<std::sync::Mutex<Vec<crate::mcp::changes::Change>>>,
+}
+
+impl Faulted {
+    async fn start(net: &Network, scenario: &Scenario, document: Value) -> Self {
+        let sim = Simulator::start(net, Some(scenario), 0).await.unwrap();
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        let package: db::ProjectPackage = serde_json::from_value(json!({
+            "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
+            "document_version": 1,
+            "document": document
+        }))
+        .unwrap();
+        db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+        Self {
+            sim,
+            state,
+            hub: ChangeHub::default(),
+            shown: Default::default(),
+        }
+    }
+
+    fn host<'a>(
+        &'a self,
+        emit_change: &'a (dyn Fn(&crate::mcp::changes::Change) + Send + Sync),
+    ) -> Host<'a> {
+        static NOOP: fn(&Activity) = |_| {};
+        Host {
+            state: &self.state,
+            templates: Some(ntc()),
+            ssh_port: self.sim.port(),
+            emit: &NOOP,
+            changes: Some(&self.hub),
+            emit_change,
+            source: Source::Operator,
+            app: None,
+        }
+    }
+
+    /// Every configuration line any session typed on any device.
+    fn configured(&self) -> Vec<(String, Vec<String>)> {
+        self.sim
+            .configured()
+            .into_iter()
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect()
+    }
+}
+
+// One fault, VLAN 30 taken off DIST-1's port-channel to ACC-3, was listed as
+// three root causes (the bundle and each of its two member ports, which
+// only follow it), each with a high-risk fix step of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vlan_taken_off_a_port_channel_is_one_cause_and_one_step_that_still_asks_for_the_name() {
+    use crate::mcp::changes::risk;
+    use crate::mcp::changes::{decide_as_operator, Change, ChangeStatus};
+    use corelens_diagnose::model::StepStatus;
+    use corelens_diagnose::playbook::FixKind;
+
+    let net = network("campus");
+    let s = scenario(&net, "vlan-missing-on-trunk");
+    // The bundle drawn as a discovery draws it, beside the cables the
+    // switches' neighbour tables show; and the cables alone.
+    for drawn in [true, false] {
+        let document = if drawn {
+            with_bundle_drawn(&net, project_of(&net), ("DIST-1", "Po13"), ("ACC-3", "Po1"))
+        } else {
+            project_of(&net)
+        };
+        let lab = Faulted::start(&net, &s, document).await;
+        let seen = std::sync::Arc::clone(&lab.shown);
+        let emit_change = move |c: &Change| seen.lock().unwrap().push(c.clone());
+        let host = lab.host(&emit_change);
+        let (_stop, cancel) = watch::channel(false);
+        let args: RunArgs = serde_json::from_value(
+            json!({ "scope": "project", "depth": "auto", "symptom": s.symptom.clone() }),
+        )
+        .unwrap();
+        let report = run(
+            &host,
+            "p1",
+            &args,
+            &new_run_id(),
+            &|_: &Progress| {},
+            cancel,
+        )
+        .await
+        .unwrap();
+
+        // One finding, on the bundle, its members named as evidence.
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.check == "x.trunk_vlan_mismatch")
+            .collect();
+        assert_eq!(found.len(), 1, "drawn {drawn}: {found:#?}");
+        let f = found[0];
+        assert_eq!(
+            (
+                f.device.as_str(),
+                f.fields["port"].as_str(),
+                f.fields["vlan"].as_str(),
+                f.fields["peer"].as_str(),
+                f.fields["peer_port"].as_str(),
+            ),
+            ("DIST-1", "Po13", "30", "ACC-3", "Po1"),
+            "drawn {drawn}"
+        );
+        assert!(
+            f.evidence.iter().any(|e| e
+                == "Member ports of DIST-1 Po13, which take the VLANs it carries from it: Twe1/0/5, Twe1/0/6"),
+            "drawn {drawn}: {:?}",
+            f.evidence
+        );
+        for d in ["DIST-1", "ACC-3"] {
+            assert!(
+                f.cites
+                    .iter()
+                    .any(|c| c.device == d && c.command == "show interfaces switchport"),
+                "drawn {drawn}: {d} not cited: {:?}",
+                f.cites
+            );
+        }
+
+        // One cause, and it is the first.
+        let causes: Vec<_> = report
+            .causes
+            .iter()
+            .filter(|c| c.id.starts_with("trunk_vlan_pruned|"))
+            .collect();
+        assert_eq!(causes.len(), 1, "drawn {drawn}: {:#?}", report.causes);
+        assert_eq!(report.causes[0].id, causes[0].id);
+        assert_eq!(
+            causes[0].title,
+            "VLAN 30 is not allowed on DIST-1 Po13 (the trunk to ACC-3)"
+        );
+        assert!(
+            causes[0]
+                .supporting
+                .iter()
+                .any(|e| e.contains("Twe1/0/5, Twe1/0/6")),
+            "drawn {drawn}: {:?}",
+            causes[0].supporting
+        );
+
+        // One step: the bundle's own lines, and nothing for the members,
+        // which the switch configures from the bundle itself.
+        let steps: Vec<_> = report
+            .plan
+            .iter()
+            .filter(|p| p.cause.starts_with("trunk_vlan_pruned|"))
+            .collect();
+        assert_eq!(steps.len(), 1, "drawn {drawn}: {:#?}", report.plan);
+        let step = steps[0];
+        assert_eq!(
+            (step.device.as_str(), step.kind, step.status),
+            ("DIST-1", FixKind::Change, StepStatus::Ready)
+        );
+        assert_eq!(
+            step.commands,
+            ["interface Po13", " switchport trunk allowed vlan add 30"]
+        );
+        assert_eq!(step.verify, ["show interfaces Po13 switchport"]);
+        assert!(
+            step.impact
+                .contains("its member ports (Twe1/0/5, Twe1/0/6)"),
+            "{}",
+            step.impact
+        );
+        assert!(!step.rollback.is_empty());
+        // Its risk is no lower than that of any step it stands for.
+        let dist1 = net
+            .devices
+            .iter()
+            .find(|d| d.spec.name == "DIST-1")
+            .unwrap();
+        let running = dist1.replies[&slug("show running-config")].clone();
+        let path = risk::management_path(&running, &dist1.spec.address);
+        let class_of = |port: &str| {
+            risk::assess(
+                crate::mcp::changes::platform::Platform::CiscoIos,
+                &[
+                    format!("interface {port}"),
+                    " switchport trunk allowed vlan add 30".to_string(),
+                ],
+                &path,
+            )
+            .class
+        };
+        let replaced = ["Po13", "TwentyFiveGigE1/0/5", "TwentyFiveGigE1/0/6"]
+            .into_iter()
+            .map(class_of)
+            .max()
+            .unwrap();
+        assert_eq!(replaced, risk::Class::High);
+        assert!(step.risk.starts_with("High:"), "{}", step.risk);
+
+        // Proposed, it waits like any change: high risk, so a tick alone
+        // is refused and the device's name has to be typed; denied,
+        // nothing was typed on any device.
+        let proposing = super::propose_step(&host, "p1", &report.id, step.seq);
+        tokio::pin!(proposing);
+        let c = crate::test_wait::while_running(&mut proposing, "the proposal to be shown", || {
+            lab.shown
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|c| c.status == ChangeStatus::Pending && lab.hub.is_waiting(&c.id))
+                .cloned()
+        })
+        .await;
+        assert_eq!(c.targets.len(), 1, "{:?}", c.targets);
+        let target = &c.targets[0];
+        assert_eq!(target.device, "DIST-1");
+        assert_eq!(
+            target.commands,
+            ["interface Po13", " switchport trunk allowed vlan add 30"]
+        );
+        assert_eq!(target.assessment.class, risk::Class::High);
+        assert!(
+            !target.rollback_plan.is_empty(),
+            "what undoes it is said: {target:?}"
+        );
+        assert!(
+            decide_as_operator(&lab.state, &lab.hub, &c.id, vec![0], &["".into()], None)
+                .unwrap_err()
+                .contains("type its name"),
+            "a tick alone approves nothing"
+        );
+        assert!(lab.hub.is_waiting(&c.id), "a refused click decides nothing");
+        decide_as_operator(
+            &lab.state,
+            &lab.hub,
+            &c.id,
+            vec![],
+            &[],
+            Some("not now".into()),
+        )
+        .unwrap();
+        proposing.await.unwrap();
+        assert!(
+            lab.configured().is_empty(),
+            "denied, so nothing was typed: {:?}",
+            lab.configured()
+        );
+    }
+}
+
+/// The causes of a scenario's report that are of `kind`, by title.
+async fn causes_of(network_name: &str, scenario_name: &str, kind: &str) -> Vec<String> {
+    let net = network(network_name);
+    let s = scenario(&net, scenario_name);
+    let (report, _) = diagnose(&net, &s).await;
+    report
+        .causes
+        .iter()
+        .filter(|c| c.id.split('|').next() == Some(kind))
+        .map(|c| c.title.clone())
+        .collect()
+}
+
+// An MTU set on a port-channel was a cause for each of its member cables.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_mtu_set_on_a_port_channel_is_one_cause() {
+    assert_eq!(
+        causes_of("campus", "mtu-mismatch", "mtu_mismatch").await,
+        ["MTU 9198 on DIST-1 Port-channel12 but 1500 on ACC-2 Port-channel1"]
+    );
+}
+
+// What the two members of a firewall pair both said was a cause for each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_both_members_of_a_firewall_pair_report_is_one_cause() {
+    assert_eq!(
+        causes_of("branch-fortigate", "ha-out-of-sync", "fw_ha_unsynced").await,
+        ["The HA peers of FGT-1 are out of sync"]
+    );
+    assert_eq!(
+        causes_of("branch-fortigate", "ipsec-tunnel-down", "fw_vpn").await,
+        ["VPN tunnel HQ-VPN on FGT-1 is down"]
+    );
+}
+
+/// Every simulated fault, asked in full: each cause's title is whole (no
+/// `?` where a value was not given) and no two causes of one report are
+/// titled alike, which is one cause listed twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_report_lists_a_cause_twice_or_leaves_a_title_open() {
+    let mut problems = Vec::new();
+    for entry in std::fs::read_dir(networks_dir()).unwrap().flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let net = network(&name);
+        for s in net.scenarios().unwrap() {
+            let args = json!({ "scope": "project", "depth": "full", "symptom": s.symptom });
+            let (report, _) = diagnose_args(&net, Some(&s), args).await;
+            let mut seen = BTreeSet::new();
+            for c in &report.causes {
+                if c.title.contains('?') || c.why.contains('?') {
+                    problems.push(format!("{name}/{}: open: {} {}", s.name, c.title, c.why));
+                }
+                if !seen.insert(c.title.clone()) {
+                    problems.push(format!("{name}/{}: listed twice: {}", s.name, c.title));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "\n{}", problems.join("\n"));
+}
+
+// A link that flaps, and a session that is down, are logged by the devices
+// at both ends, and were a cause at each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_both_ends_of_a_link_or_a_session_report_is_one_cause() {
+    assert_eq!(
+        causes_of("campus", "flapping-uplink", "flapping").await,
+        ["TenGigabitEthernet1/1/1 on ACC-3 is flapping"]
+    );
+    assert_eq!(
+        causes_of("fabric", "bgp-bad-password", "evpn_bgp_down").await,
+        ["LEAF-2's EVPN BGP session to 10.32.0.1 is Active"]
+    );
+}
+
+/// A ring of switches with nothing blocked is one cause, which takes in
+/// what every switch of it logged, names the ring and the cable whose BPDUs
+/// are not heard, and cites all three switches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bridging_loop_is_one_cause_with_its_ring_named() {
+    let net = network("campus");
+    let (report, _) = diagnose(&net, &scenario(&net, "bridging-loop")).await;
+    assert_eq!(report.causes.len(), 1, "{:#?}", report.causes);
+    let c = &report.causes[0];
+    assert!(
+        ["DIST-1", "DIST-2", "ACC-3"]
+            .iter()
+            .all(|d| names(&c.title, d))
+            && !names(&c.title, "ACC-1"),
+        "{}",
+        c.title
+    );
+    let f = report.finding(&c.findings[0]).unwrap();
+    assert_eq!(
+        (
+            f.device.as_str(),
+            f.fields["port"].as_str(),
+            f.fields["peer"].as_str(),
+            f.fields["peer_port"].as_str()
+        ),
+        (
+            "ACC-3",
+            "TenGigabitEthernet1/1/3",
+            "DIST-2",
+            "TwentyFiveGigE1/0/3"
+        )
+    );
+    assert!(f.says.contains("VLANs 10, 20, 30 and 99"), "{}", f.says);
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|f| f.check == "l2.mac_flapping")
+            .count(),
+        3,
+        "each switch of the ring logged it: {:#?}",
+        report.findings
+    );
+    assert!(
+        report
+            .hypotheses
+            .iter()
+            .any(|h| h.cause == "bridging_loop" && h.status == HypothesisStatus::Found),
+        "{:#?}",
+        report.hypotheses
+    );
+}
+
+/// A loop is ruled out over the whole healthy campus, and not over a part
+/// of it whose switches both lead to one that was left out: the report says
+/// which ports leave it open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_is_ruled_out_only_where_every_way_round_was_read() {
+    let net = network("campus");
+    let of = |args: Value| {
+        let net = &net;
+        async move {
+            let (report, _) = diagnose_args(net, None, args).await;
+            let h = report
+                .hypotheses
+                .iter()
+                .find(|h| h.cause == "bridging_loop")
+                .unwrap()
+                .clone();
+            (h.status, h.left)
+        }
+    };
+    let symptom = "there is a broadcast storm, I think somebody made a loop";
+    let whole = json!({ "scope": "project", "depth": "full", "symptom": symptom });
+    assert_eq!(of(whole).await, (HypothesisStatus::RuledOut, Vec::new()));
+    let (status, left) = of(json!({
+        "scope": "devices", "targets": ["DIST-1", "ACC-1", "ACC-3"], "depth": "full", "symptom": symptom
+    }))
+    .await;
+    assert_eq!(status, HypothesisStatus::NotChecked, "{left:#?}");
+    assert!(
+        left.iter().any(|g| g.device == "DIST-1"
+            && g.why
+                .contains("leads to DIST-2, a switch that was not read")),
+        "{left:#?}"
+    );
+}
+
+/// A project with no collection run, its devices answering.
+async fn uncollected(net: &Network) -> (Simulator, crate::AppState) {
+    let sim = Simulator::start(net, None, 0).await.unwrap();
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    let package: db::ProjectPackage = serde_json::from_value(json!({
+        "meta": { "id": "p1", "name": "Simulated", "customer": "", "site": "HQ", "created_at": 1, "updated_at": 1 },
+        "document_version": 1,
+        "document": project_of(net)
+    }))
+    .unwrap();
+    db::upsert_project(&state.db.lock().unwrap(), &package).unwrap();
+    (sim, state)
+}
+
+/// No collection was ever run. A diagnosis of the project in full reads
+/// each switch's MAC address table, so a path from a host begins at the
+/// switch port the host is on, and ends at the server's, and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_from_a_host_begins_at_its_switch_port_without_a_collection() {
+    let net = network("campus");
+    let (sim, state) = uncollected(&net).await;
+    run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "project", "depth": "full" }),
+        None,
+    )
+    .await;
+    let r = run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "path", "src": "10.30.0.25", "dst": "10.100.0.20", "depth": "quick" }),
+        None,
+    )
+    .await;
+    let p = r.path.as_ref().unwrap();
+    assert!(!p.modeled, "{}", p.note);
+    let (first, last) = (&p.hops[0], p.hops.last().unwrap());
+    assert_eq!(
+        (first.device.as_str(), first.in_port.as_str()),
+        ("ACC-3", "Gi1/0/5"),
+        "{p:#?}"
+    );
+    assert_eq!(
+        (last.device.as_str(), last.out_port.as_str()),
+        ("CORE-1", "Twe1/0/10"),
+        "{p:#?}"
+    );
+    assert!(p.open_ends.is_empty(), "{:?}", p.open_ends);
+    assert!(
+        first
+            .checks
+            .iter()
+            .any(|c| c.what == "Gi1/0/5 (in) up" && c.ok),
+        "the host's own port is checked: {first:#?}"
+    );
+    // With whose tables say so, and when they were read.
+    let said = p
+        .note
+        .split_once("10.30.0.25 is plugged into ACC-3 Gi1/0/5: the switch learned its MAC address 0230.0305.0001 there, as the diagnosis of ")
+        .unwrap_or_else(|| panic!("{}", p.note))
+        .1;
+    assert!(
+        said.contains("`show ip arp` at 20")
+            && said.contains("ACC-3 `show mac address-table` at 20"),
+        "{}",
+        p.note
+    );
+    // An address another device holds is that device's, not a host's on the
+    // switch that learned it: CORE-2 is managed on another.
+    let r = run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "path", "src": "10.30.0.25", "dst": "10.0.1.6", "depth": "full" }),
+        None,
+    )
+    .await;
+    let p = r.path.as_ref().unwrap();
+    assert_eq!(p.hops.last().unwrap().device, "CORE-2", "{p:#?}");
+    assert!(p.open_ends.is_empty(), "{:?}", p.open_ends);
+}
+
+/// Only the quick checks were asked before: the path begins at a gateway,
+/// and the run's own tables say which way the host is, naming the switch
+/// that was not read, or place it where the path has its switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_in_full_reads_where_its_hosts_are() {
+    let net = network("campus");
+    let (sim, state) = uncollected(&net).await;
+    run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "project", "depth": "quick" }),
+        None,
+    )
+    .await;
+    let r = run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "path", "src": "10.30.0.25", "dst": "CORE-1", "depth": "full" }),
+        None,
+    )
+    .await;
+    let p = r.path.as_ref().unwrap();
+    assert_eq!(p.open_ends.len(), 1, "{p:#?}");
+    assert!(
+        p.open_ends[0].contains("leads to ACC-3. That switch was not checked."),
+        "{:?}",
+        p.open_ends
+    );
+    let r = run_on(
+        &state,
+        sim.port(),
+        json!({ "scope": "path", "src": "ACC-3", "dst": "10.30.0.25", "depth": "quick" }),
+        None,
+    )
+    .await;
+    let p = r.path.as_ref().unwrap();
+    assert!(
+        p.open_ends
+            .iter()
+            .any(|o| o.contains("is plugged into is not known")),
+        "the quick checks read no MAC address table: {p:#?}"
+    );
+}
+
+/// In every simulated network, a host placed by a full diagnosis's own
+/// tables is on the port the network's answer key has it on, and enough of
+/// them are placed for that to say something. None of the networks has a
+/// loop, so none is found in one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_is_never_placed_on_a_port_that_is_not_its_own() {
+    // `  - [0210.0101.0001, ACC-1, GigabitEthernet1/0/1]`, after `endpoints:`.
+    let line = regex::Regex::new(r#"^\s*- \["?([0-9a-fA-F.:]{14,17})"?, ([^,\s]+), ([^,\]\s]+)\]"#)
+        .unwrap();
+    let hex = |m: &str| -> String {
+        m.chars()
+            .filter(char::is_ascii_hexdigit)
+            .collect::<String>()
+            .to_lowercase()
+    };
+    let mut placed = Vec::new();
+    let mut wrong = Vec::new();
+    for entry in std::fs::read_dir(networks_dir()).unwrap().flatten() {
+        let Ok(text) = std::fs::read_to_string(entry.path().join("truth.yaml")) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let endpoints: Vec<(String, String, String)> = text
+            .lines()
+            .skip_while(|l| !l.starts_with("endpoints:"))
+            .filter_map(|l| line.captures(l))
+            .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
+            .collect();
+        let net = network(&name);
+        let (report, _) =
+            diagnose_args(&net, None, json!({ "scope": "project", "depth": "full" })).await;
+        // Healthy, and read in full: nothing there is a loop.
+        for f in &report.findings {
+            assert!(
+                !["x.bridging_loop", "l2.mac_flapping", "l2.storm"].contains(&f.check.as_str()),
+                "{name}: {f:#?}"
+            );
+        }
+        for (mac, switch, port) in &endpoints {
+            let read = corelens_diagnose::host::Read {
+                tables: &report.tables,
+                sources: &report.sources,
+                links: &[],
+            };
+            let place = corelens_diagnose::host::place_mac(&read, mac, &[]);
+            let corelens_diagnose::host::Place::Plugged(at) = place else {
+                continue;
+            };
+            assert_eq!(hex(&at.mac), hex(mac));
+            let same = at.device.eq_ignore_ascii_case(switch)
+                && corelens_diagnose::analyses::canon_port(&at.port).trim_end_matches(".0")
+                    == corelens_diagnose::analyses::canon_port(port).trim_end_matches(".0");
+            if same {
+                placed.push(format!("{name}: {mac}"));
+            } else {
+                wrong.push(format!(
+                    "{name}: {mac} is on {switch} {port}, not {} {}",
+                    at.device, at.port
+                ));
+            }
+        }
+    }
+    eprintln!("{} hosts placed", placed.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(placed.len() >= 20, "{placed:#?}");
 }

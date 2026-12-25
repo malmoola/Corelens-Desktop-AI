@@ -1,8 +1,8 @@
 /**
- * Both session engines tell a person which setting offers a device the
- * older SSH algorithms at once, and they name it by the label the Discover
- * form shows. The label lives in the catalogue of strings, the engines'
- * copies in their own sources: this holds the three together, so a label
+ * The session engine tells a person which setting offers a device the
+ * older SSH algorithms at once, and it names it by the label the Discover
+ * form shows. The label lives in the catalogue of strings, the engine's
+ * copy in its own source: this holds the two together, so a label
  * reworded in one place cannot send a person looking for a setting that is
  * called something else.
  */
@@ -20,12 +20,6 @@ describe('the setting that offers the older SSH algorithms at once', () => {
   it('is named by the Rust session engine as the form labels it', () => {
     const found = /^pub const OLDER_SSH_SETTING: &str = "(.*)";$/m.exec(source('crates/corelens-collect/src/rust_session/mod.rs'));
     expect(found, 'OLDER_SSH_SETTING in rust_session/mod.rs').not.toBeNull();
-    expect(found![1]).toBe(label);
-  });
-
-  it('is named by the Python session engine as the form labels it', () => {
-    const found = /^OLDER_SSH_SETTING = "(.*)"$/m.exec(source('sidecar/corelens_sidecar/session.py'));
-    expect(found, 'OLDER_SSH_SETTING in session.py').not.toBeNull();
     expect(found![1]).toBe(label);
   });
 

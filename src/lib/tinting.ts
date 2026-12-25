@@ -13,10 +13,11 @@
  * project is opened, and adding a device does not repaint the diagram.
  */
 import type { TopoNode } from '../state/store';
-import type { DeviceNodeData } from '../types/domain';
-import { GROUP_WHEEL_DARK, GROUP_WHEEL_LIGHT, type Ground } from '../theme';
+import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType } from '../types/domain';
+import { GROUP_WHEEL_DARK, GROUP_WHEEL_LIGHT, KIND_COLOURS_DARK, KIND_COLOURS_LIGHT, type Ground } from '../theme';
 import { subnetOf } from './subnetGroups';
 import { releaseOf } from './release';
+import { isDevice } from './deviceKind';
 
 export type ColourBy = 'health' | 'role' | 'subnet' | 'tag' | 'vlan' | 'site' | 'vendor' | 'model' | 'version';
 
@@ -37,7 +38,9 @@ const text = (v: string | undefined) => v?.trim() || null;
 export function keyForData(d: DeviceNodeData, by: ColourBy): string | null {
   switch (by) {
     case 'role':
-      return d.deviceType ?? null;
+      // What a device is. A section, a box or a line of text is drawn about
+      // the devices and is none.
+      return d.deviceType && !SHAPE_DEVICE_TYPES.has(d.deviceType) ? d.deviceType : null;
     case 'subnet': {
       const address =
         d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
@@ -78,7 +81,7 @@ export function keyForData(d: DeviceNodeData, by: ColourBy): string | null {
 }
 
 export function keyFor(node: TopoNode, by: ColourBy): string | null {
-  if (node.type !== 'device') return null;
+  if (!isDevice(node)) return null;
   return keyForData(node.data as DeviceNodeData, by);
 }
 
@@ -104,17 +107,44 @@ export function colourForKey(key: string, ground: Ground): string {
   return wheel[hash(key) % wheel.length]!;
 }
 
+/** The kinds of device, each with a colour of its own at the same place in
+ *  `KIND_COLOURS_*`. A new kind goes at the end: one put in between would
+ *  repaint those after it. */
+export const DEVICE_KINDS: readonly DeviceType[] = [
+  'firewall', 'router', 'core-switch', 'distribution-switch', 'l2-switch', 'l3-switch', 'access-switch',
+  'wireless-controller', 'access-point', 'server', 'vm-host', 'vm', 'endpoint', 'ip-phone', 'printer', 'camera',
+  'storage', 'load-balancer', 'waf', 'internet', 'vpn', 'blade-chassis', 'private-cloud', 'site', 'mpls-cloud',
+  'rack', 'patch-panel', 'pdu', 'ups', 'application', 'database', 'generic', 'custom-image',
+];
+
+/**
+ * The colour a device's group is drawn in, by what the page is coloured by.
+ *
+ * The kinds of device are a list known beforehand, so each has a colour of
+ * its own: a hash put four of sixteen on one. The other groups are whatever
+ * the project holds, and their colour comes from the name.
+ */
+export function groupColour(by: ColourBy, key: string, ground: Ground): string {
+  if (by === 'role') {
+    const own = (ground === 'light' ? KIND_COLOURS_LIGHT : KIND_COLOURS_DARK)[DEVICE_KINDS.indexOf(key as DeviceType)];
+    if (own) return own;
+  }
+  return colourForKey(key, ground);
+}
+
 /**
  * Every key on the diagram, in a stable order, with its colour — for a legend.
  *
  * Sorted by name rather than by appearance, because a legend that reorders
- * itself when a device is added is a legend nobody trusts.
+ * itself when a device is added is a legend nobody trusts. `nameOf` is how a
+ * key is written, where it is not already in a person's words.
  */
 export function legendFor(
   nodes: TopoNode[],
   by: ColourBy,
   ground: Ground,
-): { key: string; colour: string; count: number }[] {
+  nameOf: (key: string) => string = (key) => key,
+): { key: string; name: string; colour: string; count: number }[] {
   if (by === 'health') return [];
   const counts = new Map<string, number>();
   for (const n of nodes) {
@@ -123,6 +153,6 @@ export function legendFor(
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   return [...counts.entries()]
-    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
-    .map(([key, count]) => ({ key, colour: colourForKey(key, ground), count }));
+    .map(([key, count]) => ({ key, name: nameOf(key), colour: groupColour(by, key, ground), count }))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
 }

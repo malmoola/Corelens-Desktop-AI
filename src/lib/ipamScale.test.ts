@@ -10,14 +10,19 @@ import { scaleRegister } from './ipamScale.fixture';
  * exact output the plain one-block-at-a-time build gave for the same
  * invented registers. Any change to how the model is built that changes a
  * single field, count or order changes a digest.
+ *
+ * Pinned again when a typed address linked to a drawn device began to carry
+ * that device's id (`deviceId`), so the row can lead to it on the diagram.
+ * With that one field taken off the address rows, every model here gives
+ * the digest it gave before; nothing else in the model moved.
  */
 describe('the register at scale', () => {
   const pinned = [
-    { subnets: 40, addresses: 300, seed: 7, blocks: 285, sha: 'f3c857d9ba346bbebbde2b2b091344fbbf733761e2c63d762d1b2dd56f8e366d' },
-    { subnets: 200, addresses: 2000, seed: 1, blocks: 893, sha: '5ccd186fc49d46254f0657488951fe5178414141fa1cd5200255b67e932233fd' },
-    { subnets: 200, addresses: 2000, seed: 2, blocks: 884, sha: 'e3ff66b46402b4a508830444d12778f7edcff1335d1de7d83a5ac5da868e90ef' },
-    { subnets: 600, addresses: 4000, seed: 3, blocks: 1379, sha: '2446ab3a19c3882ead3b00bb642ca62913707d3398911170b7451d7342bf42ce' },
-    { subnets: 2000, addresses: 20000, seed: 1, blocks: 3462, sha: 'cbab70e9136e9305db2c2c845b33870e1d55919fd0f9bf59cc41ff2c3b4366d7' },
+    { subnets: 40, addresses: 300, seed: 7, blocks: 285, sha: 'b0b484b20b4b52ea25e7be7ca2bd0cb8d31b3e1eeec0193f11dec0d99ea2b0ce' },
+    { subnets: 200, addresses: 2000, seed: 1, blocks: 893, sha: '47e1f96e48ff06bd2869c80675074b907d041c77cdbba77142a16ddd1aa37288' },
+    { subnets: 200, addresses: 2000, seed: 2, blocks: 884, sha: '0e8bd3f76ca488fab58e6e0fd6826e25b83faef645b5ed125b15b8466adb1764' },
+    { subnets: 600, addresses: 4000, seed: 3, blocks: 1379, sha: 'ff4bd88f08f1a40cbf603e69eee59d4a189171ee4f2081987ffbca7000e8a595' },
+    { subnets: 2000, addresses: 20000, seed: 1, blocks: 3462, sha: '7a58ca36fb9b3a2d6b822d161a41b88744cc929f4ee42be32387c8eb0e07010d' },
   ];
 
   it.each(pinned)('builds exactly the pinned model for $subnets subnets and $addresses addresses (seed $seed)',

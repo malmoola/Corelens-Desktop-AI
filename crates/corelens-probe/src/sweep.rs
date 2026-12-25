@@ -410,9 +410,11 @@ pub struct SweepOptions {
     pub timeout_ms: u64,
     /// How many pings may be in flight at once.
     pub concurrency: usize,
-    /// Whether to ask each host that answers what it is — its name over
-    /// NetBIOS and mDNS as well as DNS, and its MAC and manufacturer from
-    /// this machine's neighbour table.
+    /// Whether to find out what each host that answers is: its name, from
+    /// reverse DNS and from the host over LLMNR, NetBIOS and mDNS, and its
+    /// MAC and manufacturer from this machine's neighbour table. Off, the
+    /// sweep pings and nothing else: no resolver is asked, no host is asked,
+    /// and no port is tried whatever `scan_ports` says.
     #[serde(default = "yes")]
     pub identify: bool,
     /// Whether to try the common TCP ports on each host that answers. Off
@@ -714,20 +716,11 @@ async fn scan_one(
                                 i = identify(ip, &options, neighbours, port_permits) => i,
                             }
                         }
-                        // Identification off still means the name it promised.
-                        Some(_) => {
-                            let hostname = tokio::select! {
-                                _ = cancel.cancelled() => None,
-                                n = reverse_name(IpAddr::V4(ip), timeout_ms) => n,
-                            };
-                            let name_source = hostname.as_ref().map(|_| NameSource::Dns);
-                            Identity {
-                                hostname,
-                                name_source,
-                                ..Identity::default()
-                            }
-                        }
-                        None => Identity::default(),
+                        // Identification off is the address and its reply
+                        // time. A reverse lookup is a query to the machine's
+                        // resolver for every address that answers, which a
+                        // person who turned the lookups off did not ask for.
+                        _ => Identity::default(),
                     };
                     (ip, hit, identity)
                 });
@@ -1259,7 +1252,7 @@ mod tests {
         let cidr = parse_cidr("127.0.0.0/24").unwrap();
         let cancel = CancellationToken::new();
         let options = SweepOptions {
-            // Loopback answers at once; the short wait bounds each name lookup.
+            // Loopback answers at once, and nothing is looked up about it.
             timeout_ms: 100,
             concurrency: MIN_CONCURRENCY,
             identify: false,
@@ -1281,6 +1274,46 @@ mod tests {
             scanned < 254 / 2,
             "the first answer arrived only after {scanned} of 254 addresses were tried"
         );
+    }
+
+    /// Identification off is a sweep that pings and asks nothing else: no
+    /// name from the machine's resolver or from the host, no neighbour
+    /// table, no port. Loopback answers, and almost every machine's
+    /// resolver has a name for it, which is what makes this a check.
+    #[tokio::test]
+    async fn with_identification_off_nothing_is_looked_up_about_a_host_that_answers() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let cidr = parse_cidr("127.0.0.1/32").unwrap();
+        let options = SweepOptions {
+            timeout_ms: 1_000,
+            concurrency: MIN_CONCURRENCY,
+            identify: false,
+            // The port scan belongs to identification and goes with it.
+            scan_ports: true,
+            ports: Vec::new(),
+        };
+        let run = tokio::spawn(sweep_many(
+            vec![cidr],
+            options,
+            tx,
+            CancellationToken::new(),
+        ));
+        let mut hits = Vec::new();
+        while let Some(event) = rx.recv().await {
+            if let SweepEvent::Alive(hit) = event {
+                hits.push(hit);
+            }
+        }
+        run.await.unwrap();
+        assert_eq!(hits.len(), 1, "loopback answers a ping: {hits:?}");
+        let hit = &hits[0];
+        assert_eq!(
+            (&hit.hostname, &hit.name_source),
+            (&None, &None),
+            "a name was looked up with identification off"
+        );
+        assert_eq!((&hit.mac, &hit.vendor), (&None, &None));
+        assert!(hit.ports.is_empty(), "{:?}", hit.ports);
     }
 
     fn progress(done: u32) -> SweepEvent {

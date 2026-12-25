@@ -112,10 +112,110 @@ pub fn asa_asp_routing(raw: &str) -> Vec<Value> {
     out
 }
 
+/// `show ip policy`, IOS and NX-OS: which route-map each interface applies to
+/// the packets that arrive on it, and, as `local`, the one the device applies
+/// to its own. The row says no route: `applies` is the route-map, whose
+/// entries `show route-map` gives.
+///
+/// IOS lists an interface and a route-map (IP Routing:
+/// Protocol-Independent Command Reference); NX-OS adds a status and a VRF
+/// (Nexus 9000 Unicast Routing Configuration Guide), and a policy that is not
+/// active steers nothing. A table read whole with none active in it is a row
+/// saying that none is applied, which is not the same as nobody having asked.
+/// From those documents' examples, not from a captured device.
+pub fn ip_policy(raw: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    // The columns after the interface and the route-map, once the heading
+    // that makes this the table it is has been read.
+    let mut columns: Option<Vec<String>> = None;
+    let mut unread = false;
+    for line in raw.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        if w.is_empty() || line.trim().trim_matches(['-', ' ']).is_empty() {
+            continue;
+        }
+        if w.first()
+            .is_some_and(|f| f.eq_ignore_ascii_case("interface"))
+        {
+            let heading = w[1..]
+                .join(" ")
+                .to_ascii_lowercase()
+                .replace("route map", "route-map");
+            let mut names = heading.split_whitespace();
+            if names.next() == Some("route-map") {
+                columns = Some(names.map(str::to_string).collect());
+            }
+            continue;
+        }
+        let (Some(more), [interface, map, rest @ ..]) = (&columns, w.as_slice()) else {
+            unread = true;
+            continue;
+        };
+        let said = |column: &str| {
+            let at = more.iter().position(|c| c == column)?;
+            rest.get(at).copied().filter(|v| *v != "--")
+        };
+        if said("status").is_some_and(|s| !s.eq_ignore_ascii_case("active")) {
+            continue;
+        }
+        let mut row = json!({ "in_if": interface, "seq": map, "applies": map });
+        if let Some(vrf) = said("vrf-name") {
+            row["vrf"] = json!(vrf);
+        }
+        out.push(row);
+    }
+    if out.is_empty() && columns.is_some() && !unread {
+        out.push(json!({ "seq": "none", "applied": "nowhere" }));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     //! Layouts from the command references, invented addresses.
     use super::*;
+
+    /// The examples of the IOS command reference and of the Nexus 9000
+    /// configuration guide, with interfaces added.
+    #[test]
+    fn where_a_route_map_is_applied_is_read_on_ios_and_nxos() {
+        let of = |raw: &str| -> Vec<(String, String)> {
+            ip_policy(raw)
+                .iter()
+                .map(|r| {
+                    let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+                    (s("in_if"), s("applies"))
+                })
+                .collect()
+        };
+        assert_eq!(
+            of("Interface      Route map\r\nlocal          equal\r\nEthernet0/2    equal\r\nEthernet0/3    AAA-02/06/04-14:01:26.619-1-AppSpec (Dynamic)\r\n"),
+            [
+                ("local".to_string(), "equal".to_string()),
+                ("Ethernet0/2".into(), "equal".into()),
+                ("Ethernet0/3".into(), "AAA-02/06/04-14:01:26.619-1-AppSpec".into()),
+            ]
+        );
+        assert_eq!(
+            of("Interface        Route-map        Status  VRF-Name\nEthernet1/2      pbr-sample       Active  --\nVlan20           pbr-other        Inactive  --\n"),
+            [("Ethernet1/2".to_string(), "pbr-sample".to_string())]
+        );
+        assert!(of("% Invalid input detected at '^' marker.\n").is_empty());
+        assert!(of("").is_empty());
+        // The table with nothing active in it says that none is applied; one
+        // with a line that could not be read says nothing.
+        for none in [
+            "Interface      Route map\r\n",
+            "Interface        Route-map        Status  VRF-Name\nVlan20           pbr-other        Inactive  --\n",
+        ] {
+            assert_eq!(
+                ip_policy(none),
+                [json!({ "seq": "none", "applied": "nowhere" })],
+                "{none}"
+            );
+        }
+        assert!(of("Interface      Route map\nEthernet0/2\n").is_empty());
+    }
 
     /// IOS XR's `show running-config hostname` (from the command
     /// reference, not a capture): the time line first, then the one line.
@@ -149,6 +249,23 @@ mod tests {
         );
     }
 
+    /// The gateway a switch is set with is one; the next hop of a routing
+    /// device's default route is not, and is in its table.
+    #[test]
+    fn a_default_gateway_is_only_what_a_switch_that_does_not_route_is_set_with() {
+        assert_eq!(
+            ios_default_gateway("Default gateway is 192.0.2.1\n\nHost               Gateway           Last Use    Total Uses  Interface\nICMP redirect cache is empty\n"),
+            vec![json!({"default_gateway": "192.0.2.1"})]
+        );
+        for other in [
+            "Routing entry for 0.0.0.0/0, supernet\n  Known via \"static\", distance 1, metric 0, candidate default path\n  Routing Descriptor Blocks:\n  * 192.0.2.1\n      Route metric is 0, traffic share count is 1\n",
+            "Default gateway is not set\n\nHost               Gateway           Last Use    Total Uses  Interface\nICMP redirect cache is empty\n",
+            "% Network not in table\n",
+        ] {
+            assert!(ios_default_gateway(other).is_empty(), "{other:?}");
+        }
+    }
+
     #[test]
     fn asa_asp_routing_keeps_the_in_rows() {
         let raw = "in   255.255.255.255 255.255.255.255 identity\nin   192.0.2.1       255.255.255.255 identity\nin   192.0.2.0       255.255.255.0   inside\nin   0.0.0.0         0.0.0.0         via 198.51.100.1, outside\nout  255.255.255.255 255.255.255.255 inside\nout  192.0.2.0       255.255.255.0   inside\nout  0.0.0.0         0.0.0.0         via 198.51.100.1, outside\n";
@@ -167,6 +284,17 @@ mod tests {
             json!({"prefix": "0.0.0.0", "mask": "0.0.0.0", "next_hop": "198.51.100.1", "interface": "outside"})
         );
     }
+}
+
+/// `show ip route 0.0.0.0` on a switch that does not route: `Default
+/// gateway is 192.0.2.1`, over its redirect cache. One that routes answers
+/// with its default route, which is no setting of its own: that route is in
+/// its table, and it is no host that sends all it has to one gateway.
+pub fn ios_default_gateway(raw: &str) -> Vec<Value> {
+    corelens_discover::defaultroute::stated_gateway(raw)
+        .map(|ip| json!({ corelens_discover::defaultroute::STATED_GATEWAY: ip.to_string() }))
+        .into_iter()
+        .collect()
 }
 
 /// IOS and IOS-XE `show interfaces trunk`: four sections, each headed

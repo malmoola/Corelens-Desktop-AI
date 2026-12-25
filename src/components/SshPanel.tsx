@@ -9,14 +9,18 @@ import { t } from '../i18n';
 import { Colouriser } from '../lib/colourise';
 import { CONSOLE_SPEEDS, portOption } from '../lib/consolePort';
 import { linesBetween } from '../lib/copilot';
+import { loginPort, ownPort } from '../lib/devicePort';
 import { ipc, isDesktop, type ConsolePort } from '../lib/ipc';
 import { clipboardForPaste } from '../lib/terminalPaste';
+import { shortPath } from '../lib/fileNames';
 import { formatTime } from '../lib/timeFormat';
 import { useStore, type SshTab } from '../state/store';
+import type { DeviceNodeData } from '../types/domain';
 import { ChromeIcon } from './chromeIcons';
+import { NumberField } from './NumberField';
 import { SshConnect } from './SshConnect';
-import { openConsole } from './sshActions';
-import { dispose, hold, terminals, warningsTo, type Held } from './sshFeed';
+import { openConsole, startSessionLog } from './sshActions';
+import { dispose, fitKeeping, followScrolling, followUnlessAway, hideSelectionOutOfView, hold, keepAtNewest, reopenIn, terminals, warningsTo, type Held } from './sshFeed';
 
 /**
  * Open shells, one tab each, with the controls that make one usable
@@ -59,12 +63,16 @@ async function reconnect(held: Held) {
     useStore.getState().requestTerminalConnect({
       address: tab.address,
       ...(tab.nodeId ? { nodeId: tab.nodeId } : {}),
-      ...(tab.port ? { port: tab.port } : {}),
+      ...(tab.portTyped && tab.port ? { port: tab.port } : {}),
     });
     return;
   }
   if (!tab.credentialId && !tab.console && !tab.telnet) return;
   held.reconnecting = true;
+  // The port typed for it, else the one its device keeps now: a port put
+  // right on the device is the one a session opened again dials.
+  const node = tab.nodeId ? useStore.getState().doc.pages.flatMap((p) => p.nodes).find((n) => n.id === tab.nodeId) : undefined;
+  const port = loginPort(tab.portTyped ? tab.port : null, node ? ownPort(node.data as DeviceNodeData, tab.telnet ? 'telnet' : 'ssh') : tab.port);
   // Whether what it said was being written down when it ended.
   const logged = Boolean(tab.logPath);
   held.term.write(`\r\n\x1b[2m${t('ssh.reconnecting', { name: tab.label })}\x1b[0m\r\n`);
@@ -76,8 +84,8 @@ async function reconnect(held: Held) {
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
       : tab.telnet
-      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, tab.port)
-      : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, tab.port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId);
+      ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, port)
+      : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId, undefined, tab.via?.port);
     // The tab was closed, or its project was, while the device was letting
     // it in. Nothing is left to show the session in, so it is ended: it
     // used to stay logged in with no tab, kept awake and written to a
@@ -87,12 +95,10 @@ async function reconnect(held: Held) {
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }
-    terminals.delete(held.id);
-    held.id = id;
-    // A new session begins on a whole character.
-    held.decoder = new TextDecoder();
-    hold(held);
-    useStore.getState().reopenSshTab(tab.id, id);
+    reopenIn(tab.id, id);
+    if (port !== tab.port) useStore.setState((s) => ({ sshSessions: s.sshSessions.map((x) => (x.id === id ? { ...x, port } : x)) }));
+    // The strip said it was connecting; over telnet it says what telnet is.
+    useStore.getState().setStatusMessage(tab.telnet ? t('telnet.opened', { name: tab.device ?? tab.label }) : null);
     // The transcript goes on with the session: when every session is
     // logged, and when this one was being logged by hand as it ended. It is
     // asked for as it was the first time, with the device's site, so that a
@@ -111,15 +117,17 @@ async function reconnect(held: Held) {
           ? useStore.getState().doc.pages.flatMap((page) => page.nodes).find((n) => n.id === tab.nodeId)
           : undefined;
         const site = ((node?.data ?? {}) as { site?: string }).site ?? '';
-        await ipc
-          .sshLogStart(id, { folder, device: tab.device ?? tab.label, address: tab.address, site })
+        await startSessionLog(id, { folder, device: tab.device ?? tab.label, address: tab.address, site })
           .catch((e: unknown) => said(e instanceof Error ? e.message : String(e)));
       }
     }
   } catch (e: unknown) {
-    // Only on a screen that is still there.
+    // Only for a tab that is still there.
     if (terminals.get(held.id) === held) {
-      held.term.write(`\x1b[2m${e instanceof Error ? e.message : String(e)}\x1b[0m\r\n\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`);
+      const why = e instanceof Error ? e.message : String(e);
+      held.term.write(`\x1b[2m${why}\x1b[0m\r\n\x1b[2m${t('ssh.pressEnter')}\x1b[0m\r\n`);
+      // The strip went on saying it was connecting.
+      useStore.getState().setStatusMessage(why);
     }
   } finally {
     held.reconnecting = false;
@@ -138,6 +146,19 @@ const FONTS: { value: string; label: string }[] = [
 ];
 
 const SYSTEM_MONO = 'ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace';
+
+/** How many matches a search marks; past it, the count says "or more". */
+const FIND_LIMIT = 1000;
+
+/** How a search marks its matches, from the chrome's own tokens: a frame
+ *  round each, the selected one in the warning colour. */
+function findMarks() {
+  const css = getComputedStyle(document.documentElement);
+  const token = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  const accent = token('--accent', '#5ea1ff');
+  const warning = token('--warning', '#f2b544');
+  return { matchBorder: accent, matchOverviewRuler: accent, activeMatchBorder: warning, activeMatchColorOverviewRuler: warning };
+}
 
 /** The colours a terminal draws with, read from the chrome's own tokens so a
  *  shell does not sit in the window looking like a different application. */
@@ -300,13 +321,39 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
     }
   };
 
-  /** Find in the session in front of you. */
+  /** Find in the session in front of you. Every match is marked, so the
+   *  search can say how many there are and which one is selected. */
   const find = (forward: boolean) => {
     const held = active ? terminals.get(active) : undefined;
     if (!held || !finding) return;
-    if (forward) held.search.findNext(finding);
-    else held.search.findPrevious(finding);
+    setSearched(finding);
+    const options = { decorations: findMarks() };
+    const went = forward ? held.search.findNext(finding, options) : held.search.findPrevious(finding, options);
+    if (went) followUnlessAway(held);
   };
+  // How many matches there are and which is selected, as the search says;
+  // it says again when the device writes more. Said only for the text that
+  // was searched for, while it is still the text in the box.
+  const [found, setFound] = useState<{ at: number; count: number } | null>(null);
+  const [searched, setSearched] = useState('');
+  useEffect(() => {
+    const held = findOpen && active ? terminals.get(active) : undefined;
+    if (!held) return;
+    const heard = held.search.onDidChangeResults(({ resultIndex, resultCount }) => setFound({ at: resultIndex, count: resultCount }));
+    return () => {
+      heard.dispose();
+      held.search.clearDecorations();
+      setFound(null);
+      setSearched('');
+    };
+  }, [findOpen, active]);
+  const foundSaid = found && searched && searched === finding
+    ? found.count === 0
+      ? t('ssh.findNone')
+      : found.at < 0
+        ? found.count >= FIND_LIMIT ? t('ssh.findCountMany', { count: found.count }) : t('ssh.findCount', { count: found.count })
+        : t(found.count >= FIND_LIMIT ? 'ssh.findAtMany' : 'ssh.findAt', { at: found.at + 1, count: found.count })
+    : null;
 
   /**
    * Send the command to every ticked session.
@@ -342,7 +389,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       held.term.options.fontSize = terminal.fontSize;
       const { cols, rows } = held.term;
       try {
-        held.fit.fit();
+        fitKeeping(held);
         // Bigger letters are fewer columns in the same room, and the box
         // the screen sits in did not change, so nothing else says so: the
         // device went on wrapping and paging for the size it had.
@@ -383,14 +430,12 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           .find((n) => n.id === tab.nodeId)
       : undefined;
     const data = (node?.data ?? {}) as { site?: string };
-    void ipc
-      .sshLogStart(tab.id, {
-        folder: backupFolder,
-        device: tab.device ?? tab.label,
-        address: tab.address,
-        site: data.site ?? '',
-        pattern: undefined,
-      })
+    void startSessionLog(tab.id, {
+      folder: backupFolder,
+      device: tab.device ?? tab.label,
+      address: tab.address,
+      site: data.site ?? '',
+    })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
@@ -407,8 +452,10 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       </label>
       <label className="cv-field cv-field-narrow cv-ssh-size">
         <span>{t('ssh.size')}</span>
-        <input className="cv-input" type="number" min={8} max={32} value={terminal.fontSize}
-          onChange={(e) => setTerminal({ fontSize: Math.min(Math.max(Number(e.target.value) || 12, 8), 32) })} />
+        {/* Taken as typed, and put in range when the field is left: read
+            at each keystroke, the 1 of 14 became 8. */}
+        <NumberField className="cv-input" type="number" min={8} max={32} value={terminal.fontSize} data-field="ssh-size"
+          onCommit={(size) => { if (size !== null) setTerminal({ fontSize: size }); }} />
       </label>
       <label className="cv-check cv-check-inline" title={t('ssh.colourHint')}>
         <input type="checkbox" checked={terminal.colourise}
@@ -435,9 +482,13 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           timeout logs it out all the same: both kinds keep the line awake. */}
       <label className="cv-field cv-field-narrow cv-ssh-size" title={t(kind === 'console' ? 'console.keepaliveHint' : 'ssh.keepaliveHint')}>
         <span>{t('ssh.keepalive')}</span>
-        <input className="cv-input" type="number" min={0} max={3600} value={terminal.keepaliveSeconds}
-          onChange={(e) => {
-            const seconds = Math.min(Math.max(Number(e.target.value) || 0, 0), 3600);
+        {/* Taken when the field is left or Enter is pressed, never while it
+            is typed: each number taken is sent to every open session, and
+            120 typed was 1 second and then 12 on the way. */}
+        <NumberField className="cv-input" type="number" min={0} max={3600} live={false} value={terminal.keepaliveSeconds}
+          data-field="ssh-keepalive"
+          onCommit={(seconds) => {
+            if (seconds === null) return;
             setTerminal({ keepaliveSeconds: seconds });
             // Every open session follows, not just the next one opened.
             for (const tab of useStore.getState().sshSessions) {
@@ -567,8 +618,8 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
                 useStore.getState().moveSshTab(tab.id, e.key === 'ArrowLeft' ? -1 : 1);
               }}
               onClick={() => setActive(tab.id)}>
-              <span className={`cv-ssh-dot${tab.status === 'closed' ? ' is-closed' : ''}`} aria-hidden="true" />{' '}
-              {tab.label}
+              <span className={`cv-ssh-dot${tab.status === 'closed' ? ' is-closed' : ''}`} aria-hidden="true" />
+              <span className="cv-ssh-tab-name">{tab.label}</span>
               {tab.logPath ? <> <ChromeIcon name="pen" size={11} /><span className="cv-sr">{t('ssh.logging')}</span></> : null}
             </button>
             <button type="button" className="cv-ssh-close" aria-label={t('ssh.closeOne', { name: tab.label })}
@@ -600,6 +651,7 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
             aria-label={t('ssh.findNext')}>›</button>
           <button type="button" className="cv-btn cv-btn-small" onClick={() => setFindOpen(false)}
             aria-label={t('ssh.findClose')}>×</button>
+          <span className="cv-ssh-find-said" data-region="ssh-find-said" role="status" aria-live="polite">{foundSaid}</span>
         </div>
       )}
       {sending && (
@@ -665,8 +717,9 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           )}
         </div>
       )}
-      {problem && <p className="cv-problem">{problem}</p>}
-      {!problem && note && <p className="cv-help">{note}</p>}
+      {/* The panel's own notices, as a line across it under the controls. */}
+      {problem && <p className="cv-ssh-notice is-problem" data-region="ssh-notice" role="alert">{problem}</p>}
+      {!problem && note && <p className="cv-ssh-notice" data-region="ssh-notice" role="status">{note}</p>}
       <div className="cv-ssh-screens">
         {tabs.map((tab) => (
           <SshTerminal key={tab.tabKey ?? tab.id} tab={tab} visible={tab.id === active} />
@@ -675,8 +728,14 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       {/* The terminal's own footer: which session, whether it is logging,
           and when it last answered a keepalive. */}
       <div className="cv-ssh-foot" data-region="ssh-foot">
-        <span className="cv-ssh-foot-name">{current ? current.label : t('ssh.noSession')}</span>
-        {current?.logPath && <span className="cv-ssh-logging">{t('ssh.logTo', { path: current.logPath })}</span>}
+        <span className="cv-ssh-foot-name" title={current?.label}>{current ? current.label : t('ssh.noSession')}</span>
+        {/* The folder of the device and the file; the whole path on hover.
+            The file's name gives way before the time beside it does. */}
+        {current?.logPath && (
+          <span className={`cv-ssh-foot-log${current.status === 'open' ? ' cv-ssh-logging' : ''}`} title={current.logPath} data-field="ssh-log-path">
+            {t(current.status === 'open' ? 'ssh.logTo' : 'ssh.loggedTo', { path: shortPath(current.logPath) })}
+          </span>
+        )}
         {current?.lastAlive !== undefined && (
           <span className="cv-ssh-foot-alive">{t('ssh.aliveAt', { time: formatTime(current.lastAlive, timeFormat) })}</span>
         )}
@@ -705,12 +764,15 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
         theme: themeFromChrome(),
         // The device decides when to wrap, which is what the PTY size is for.
         convertEol: false,
+        // The search marks its matches with decorations, which xterm
+        // offers only with this set.
+        allowProposedApi: true,
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
       // A `show running-config` scrolls past long before it can be
       // read, and scrollback nobody can search is scrollback nobody uses.
-      const search = new SearchAddon();
+      const search = new SearchAddon({ highlightLimit: FIND_LIMIT });
       term.loadAddon(search);
       held = { term, fit, search, colour: new Colouriser(), decoder: new TextDecoder(), id: tab.id };
 
@@ -745,16 +807,19 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
     // until it is, which is why the screen came back blank.
     if (isNew) {
       held.term.open(mount);
+      followScrolling(held);
+      hideSelectionOutOfView(held);
       // And what the session said before it had a screen.
       hold(held);
     } else if (held.term.element && held.term.element.parentElement !== mount) {
       mount.appendChild(held.term.element);
       try {
-        held.fit.fit();
+        fitKeeping(held);
       } catch {
         // no size yet; the visible effect below fits once there is one
       }
       held.term.refresh(0, held.term.rows - 1);
+      keepAtNewest(held);
     }
     return () => undefined;
   }, [tab.id]);
@@ -767,8 +832,9 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
     const mount = host.current;
     if (!held || !mount) return;
     const settle = () => {
+      // Less room or more, a screen at its newest line stays there.
       try {
-        held.fit.fit();
+        fitKeeping(held);
       } catch {
         return;
       }
@@ -780,6 +846,7 @@ function SshTerminal({ tab, visible }: { tab: SshTab; visible: boolean }) {
     // A repaint after the fit, so a terminal that was off-screen and
     // has just come back draws its buffer rather than an empty screen.
     held.term.refresh(0, held.term.rows - 1);
+    keepAtNewest(held);
     held.term.focus();
     const observer = new ResizeObserver(settle);
     observer.observe(mount);

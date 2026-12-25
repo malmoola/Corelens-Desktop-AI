@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+import { isDevice, isShape } from './deviceKind';
 import { tiersFor } from './hierarchyLayout';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
@@ -133,20 +135,39 @@ export function hiddenByAll(collapsed: Iterable<string>, nodes: TopoNode[], edge
   return hidden;
 }
 
-/** How many devices a collapsed one is holding, for the badge on it. */
-export function foldedCount(id: string, nodes: TopoNode[], edges: TopoEdge[]): number {
-  return hiddenByCollapsing(id, nodes, edges).size;
+/** What a set of nodes is, in words: "2 devices, 1 shape". A shape and a
+ *  note are not counted as devices. */
+export function nodesInWords(nodes: readonly TopoNode[]): string {
+  const devices = nodes.filter(isDevice).length;
+  const shapes = nodes.filter(isShape).length;
+  const notes = nodes.length - devices - shapes;
+  return [
+    devices > 0 || nodes.length === 0 ? t('plural.device', { count: devices }) : '',
+    shapes > 0 ? t('plural.shape', { count: shapes }) : '',
+    notes > 0 ? t('plural.note', { count: notes }) : '',
+  ].filter(Boolean).join(', ');
 }
 
-/** Whether collapsing this device would fold anything away. A leaf holds
- *  nothing, and offering to collapse it is offering to do nothing. */
+/** What a collapsed device is holding. */
+export function foldedNodes(id: string, nodes: TopoNode[], edges: TopoEdge[]): TopoNode[] {
+  const hidden = hiddenByCollapsing(id, nodes, edges);
+  return nodes.filter((n) => hidden.has(n.id));
+}
+
+/** How many devices a collapsed one is holding. */
+export function foldedCount(id: string, nodes: TopoNode[], edges: TopoEdge[]): number {
+  return foldedNodes(id, nodes, edges).filter(isDevice).length;
+}
+
+/** Whether collapsing this device would fold anything away, a shape or a
+ *  note too. A leaf holds nothing, and offering to collapse it is offering
+ *  to do nothing. */
 export function worthCollapsing(id: string, nodes: TopoNode[], edges: TopoEdge[]): boolean {
-  return foldedCount(id, nodes, edges) > 0;
+  return hiddenByCollapsing(id, nodes, edges).size > 0;
 }
 
 /** The menu item's words, so it says what will happen before it happens. */
 export function collapseLabel(id: string, nodes: TopoNode[], edges: TopoEdge[], collapsed: Set<string>): string {
-  const n = foldedCount(id, nodes, edges);
-  const devices = `${n} device${n === 1 ? '' : 's'}`;
-  return collapsed.has(id) ? `Expand — ${devices} hidden` : `Collapse — ${devices}`;
+  const what = nodesInWords(foldedNodes(id, nodes, edges));
+  return collapsed.has(id) ? `Expand — ${what} hidden` : `Collapse — ${what}`;
 }

@@ -34,12 +34,17 @@
 //! route's public next hop is the provider's router, a node of its own kind
 //! linked on the interface the route leaves by (`wayout`); what a
 //! controller administers with no port named is a relation and no cable
-//! (`Graph::managed`). `crawl_view`
+//! (`Graph::managed`). Each collected device's own tables are kept in the
+//! shapes a crawl reports them: spanning tree with the ports it holds
+//! back, port states, VLAN modes, VLANs, error counters and uptime
+//! (`details`), with the addresses it answers for that are nobody's own
+//! (`virtuals`). `crawl_view`
 //! turns the graph into the crawl result the review screen and the diagram
 //! already draw.
 
 pub mod aps;
 pub mod crawl_view;
+pub mod details;
 pub mod diff;
 pub mod fdb;
 pub mod filters;
@@ -53,8 +58,11 @@ pub mod links;
 pub mod model;
 pub mod stp;
 pub mod unreached;
+pub mod virtuals;
 pub mod wayout;
 
+/// Whether a MAC table's port is an overlay's, its MACs behind another switch.
+pub use corelens_discover::mac_table::is_tunnel_port;
 pub use model::*;
 
 /// What the user adds to discovery: a pattern that reads links from
@@ -127,6 +135,8 @@ pub fn build_with(devices: &[DeviceIn], options: &BuildOptions) -> Graph {
     filters::duplicates(devices, &mut graph, &ids);
     filters::not_collected(&mut graph);
     filters::tables_apart(devices, &mut graph, &ids);
+    details::device_details(devices, &mut graph, &ids);
+    virtuals::virtual_addresses(devices, &mut graph, &ids);
     graph
         .nodes
         .sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));

@@ -104,6 +104,7 @@ fn judge(
             targeted: true,
             budget,
             online_advisories: None,
+            beside: None,
         },
     )
 }
@@ -587,6 +588,7 @@ fn a_found_cause_is_supported_only_where_its_explanations_join() {
         0,
         Cause {
             id: "mtu_mismatch|x.mtu_mismatch|sw1|gi0/1".into(),
+            risk: false,
             title: "MTU 9000 on SW1".into(),
             severity: Severity::Critical,
             confidence: 0.6,
@@ -658,6 +660,17 @@ fn a_hypothesis_is_ruled_out_only_where_every_device_answered() {
         matches!(one_lacks.state("services.aaa_down", "SW2"), DevState::NotApplicable(ref w) if w.contains("does not have"))
     );
     assert_eq!(one_lacks.view("aaa_down").standing, Standing::RuledOut);
+    // A path that stops before the far end: what is past there was not
+    // looked at, and may be where the fault is.
+    let mut short = one_lacks;
+    short.report.path = Some(corelens_diagnose::model::PathResult {
+        legs: vec![corelens_diagnose::model::PathLeg {
+            ends_at: Some("SW1".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    assert_eq!(short.view("aaa_down").standing, Standing::NotChecked);
     let fails = Case::new(
         vec![answered(quick("SW1", ""), "interfaces", refused)],
         "large file transfers stall",

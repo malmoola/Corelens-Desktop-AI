@@ -1,5 +1,5 @@
 name: edge-and-rack
-description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through both session engines. Written from each vendor's public documentation, never from a device.
+description: A branch's edge on routers that speak their own shells - MikroTik RouterOS, Ubiquiti EdgeOS, VyOS - and a rack of switches on Linux - NVIDIA Cumulus Linux with NCLU and with NVUE, SONiC - built to exercise each of these operating systems' catalog session block and read commands through the session engine. Written from each vendor's public documentation, never from a device.
 # Each platform's console is written from its vendor's documentation (see
 # crates/corelens-sim/src/platform/). The replies are written by hand in the
 # layouts those documents and ntc-templates' captures show. Invented names

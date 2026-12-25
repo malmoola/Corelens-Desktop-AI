@@ -83,6 +83,11 @@ pub struct Check {
     pub output: String,
 }
 
+/// The port a change was dialled on before its record said which.
+pub(super) fn usual_port() -> u16 {
+    crate::device_port::Over::Ssh.usual()
+}
+
 /// One device's part of a change.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,6 +95,19 @@ pub struct Target {
     pub seq: u32,
     pub device: String,
     pub address: String,
+    /// The SSH port the device was read on for the proposal, fixed then:
+    /// its push, its checks, its save and its rollback are dialled there
+    /// and nowhere else, since another box can answer on the address at
+    /// another port. A record from before it was kept is of a device
+    /// dialled on 22.
+    #[serde(default = "usual_port")]
+    pub port: u16,
+    /// Whether that was a port the device kept itself in the project. Where
+    /// it was not, a run that meets the device elsewhere afterwards does
+    /// not stand in the way of a rollback to this one; a port the engineer
+    /// has taken off the device or changed does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub port_kept: bool,
     pub platform: Platform,
     pub platform_name: String,
     /// The lines as the engineer approves them, through the gate: a secret
@@ -215,6 +233,12 @@ pub struct Undo {
 }
 
 impl Target {
+    /// Where the device is dialled, as a person reads it: the port with the
+    /// address wherever it is not 22.
+    pub fn place(&self) -> String {
+        crate::device_port::place(&self.address, self.port)
+    }
+
     /// Whether approving this device needs the engineer's tick that the
     /// change cannot be undone by Corelens.
     pub fn irreversible(&self) -> bool {

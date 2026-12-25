@@ -48,13 +48,6 @@ pub enum SourceId {
 }
 
 impl SourceId {
-    pub const ONLINE: [SourceId; 4] = [
-        SourceId::CiscoPsirt,
-        SourceId::Nvd,
-        SourceId::CisaKev,
-        SourceId::PaloAlto,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             SourceId::Builtin => "Built-in list",

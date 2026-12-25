@@ -12,9 +12,11 @@ import { moveNotes, type MoveNote } from '../lib/startScreen';
 import { UNASSIGNED, importNotes, sameNamed, type ImportNote, type Workspace, type WorkspaceSettings, type WorkspaceStamp, type WorkspaceTree } from '../lib/workspaces';
 import type { ProjectMeta } from '../types/domain';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
+import { WORKSPACE_NAME_MAX } from '../lib/nameLimits';
 import { t } from '../i18n';
+import { problemText } from '../lib/problem';
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const said = (e: unknown) => (problemText(e));
 
 /** The name a workspace is shown by; Unassigned in the page's own words. */
 export function workspaceLabel(w: Workspace): string {
@@ -82,8 +84,9 @@ function NewWorkspaceFields({ value, onChange, autoFocus }: { value: WorkspaceCh
     <div className="cv-ws-new" data-region="workspace-new-fields">
       <label className="cv-field">
         <span className="cv-field-label">{t('workspaces.name')}</span>
-        <input className="cv-input" data-field="workspace-name" maxLength={80} autoFocus={autoFocus} value={value.newName}
+        <input className="cv-input" data-field="workspace-name" maxLength={WORKSPACE_NAME_MAX} autoFocus={autoFocus} value={value.newName}
           onChange={(e) => onChange({ ...value, newName: e.target.value })} />
+        <span className="cv-help">{t('names.limit', { count: WORKSPACE_NAME_MAX })}</span>
       </label>
       <label className="cv-check">
         <input type="checkbox" data-field="workspace-local-only" checked={value.localOnly} onChange={(e) => onChange({ ...value, localOnly: e.target.checked })} />
@@ -137,14 +140,13 @@ export function NewWorkspaceDialog({ onClose, onMade }: { onClose: () => void; o
     <div className="cv-modal-backdrop" role="presentation">
       <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('workspaces.new')} data-region="workspace-create"
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type !== 'checkbox') void make();
-          if (e.key === 'Escape') onClose();
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && (e.target as HTMLElement).tagName === 'INPUT' && (e.target as HTMLInputElement).type !== 'checkbox') void make();
         }}>
         <h2>{t('workspaces.new')}</h2>
         <NewWorkspaceFields value={value} onChange={setValue} autoFocus />
         {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" onClick={onClose}>{t('workspaces.cancel')}</button>
+          <button type="button" className="cv-btn" data-escape onClick={onClose}>{t('workspaces.cancel')}</button>
           <button type="button" className="cv-btn cv-btn-start" data-action="workspace-create" disabled={!choiceReady(value) || busy} onClick={() => void make()}>
             {t('workspaces.create')}
           </button>
@@ -192,8 +194,7 @@ export function MoveToWorkspaceDialog({ project, from, to, onClose }: { project:
   };
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('workspaces.moveDialog')} data-region="workspace-move"
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('workspaces.moveDialog')} data-region="workspace-move">
         <h2>{t('workspaces.moveTitle', { name: project.name, to: names.to })}</h2>
         <p>{t('workspaces.moveBody', { from: names.from })}</p>
         {notes === null ? (
@@ -211,7 +212,7 @@ export function MoveToWorkspaceDialog({ project, from, to, onClose }: { project:
         )}
         {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" autoFocus onClick={onClose}>{t('workspaces.moveKeep')}</button>
+          <button type="button" className="cv-btn" data-escape autoFocus onClick={onClose}>{t('workspaces.moveKeep')}</button>
           <button type="button" className="cv-btn cv-btn-start" data-action="workspace-move-confirm" disabled={notes === null || busy} onClick={() => void move()}>
             {t('workspaces.moveConfirm', { to: names.to })}
           </button>
@@ -241,7 +242,8 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
     setProblem(null);
     try {
       const text = await ipc.auditExportWorkspace(workspace.id);
-      if (await saveExport(`${slug(workspace.name)}-workspace-ledger.jsonl`, text, 'application/x-ndjson')) setSaved(true);
+      // Asked from the start screen, where no project is open: no folder.
+      if (await saveExport(`${slug(workspace.name)}-workspace-ledger.jsonl`, text, 'application/x-ndjson', null)) setSaved(true);
     } catch (e) {
       setProblem(said(e));
     }
@@ -261,8 +263,7 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
   };
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('workspaces.deleteDialog')} data-region="workspace-delete"
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-label={t('workspaces.deleteDialog')} data-region="workspace-delete">
         <h2>{t('workspaces.deleteTitle', { name: workspace.name })}</h2>
         <p>{projects.length > 0 ? t('workspaces.deleteBody', { projects: t('workspaces.projectCount', { count: projects.length }) }) : t('workspaces.deleteEmpty')}</p>
         {projects.length > 0 && isDesktop && (
@@ -296,7 +297,7 @@ export function DeleteWorkspaceDialog({ workspace, projects, onClose, onDeleted 
         )}
         {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" autoFocus onClick={onClose}>{t('workspaces.keep')}</button>
+          <button type="button" className="cv-btn" data-escape autoFocus onClick={onClose}>{t('workspaces.keep')}</button>
           <button type="button" className="cv-btn is-danger" data-action="workspace-delete-confirm" disabled={!confirmed || busy} onClick={() => void remove()}>
             {t('workspaces.deleteConfirm')}
           </button>
@@ -323,11 +324,19 @@ export function proposedChoice(tree: WorkspaceTree, stamp: WorkspaceStamp | null
  * closed to assistants, where the project came from one that was, and
  * what the chosen workspace then allows is said as a move says it.
  */
-export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bring }: {
+export function ImportWorkspaceDialog({ projectName, title, stamp, count = 1, mixed = false, unstamped = 0, onCancel, bring }: {
   projectName: string;
   /** The question, where it is about several projects rather than one. */
   title?: string;
   stamp: WorkspaceStamp | null;
+  /** How many projects it brings in; the wording follows. */
+  count?: number;
+  /** Several projects whose files do not all name one workspace: `stamp`
+   *  names one of them and carries the strictest of what they say
+   *  (`importOrigin`), and the dialog says so. */
+  mixed?: boolean;
+  /** Among those, how many files say nothing about where they belong. */
+  unstamped?: number;
   onCancel: () => void;
   /** Brings the project in to the workspace chosen; a failure is shown here. */
   bring: (target: ImportTarget) => Promise<void>;
@@ -374,20 +383,27 @@ export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bri
   const warn = (n: ImportNote) => n === 'madeLocalOnly' || n === 'keptAssistantsOut' || n === 'notLocalOnly' || n === 'assistantsIn';
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('workspaces.import.dialog')} data-region="import-workspace"
-        onKeyDown={(e) => e.key === 'Escape' && !busy && onCancel()}>
+      <div ref={keepKeyboardIn} className="cv-modal" role="dialog" aria-modal="true" aria-label={t('workspaces.import.dialog')} data-region="import-workspace">
         <h2>{title ?? t('workspaces.import.title', { name: projectName })}</h2>
-        {stamp && (
+        {stamp && !mixed && (
           <p data-region="import-workspace-from">
-            {stamp.name ? t('workspaces.import.from', { from: stamp.name }) : t('workspaces.import.fromUnassigned')}{' '}
+            {stamp.name ? t('workspaces.import.from', { from: stamp.name, count }) : t('workspaces.import.fromUnassigned', { count })}{' '}
             {stamp.localOnly
               ? t('workspaces.import.fromLocalOnly')
               : stamp.assistants
-                ? t('workspaces.import.fromAssistants')
+                ? t('workspaces.import.fromAssistants', { count })
                 : t('workspaces.import.fromAssistantsOut')}
           </p>
         )}
-        {proposed && <p className="cv-help" data-hint="import-proposed">{t('workspaces.import.proposed')}</p>}
+        {/* Of several origins: one of them is named, and what held there is
+            left to the notes below, which say what joining does. */}
+        {stamp && mixed && (
+          <p data-region="import-workspace-from">
+            {stamp.name ? t('workspaces.import.fromSeveral', { from: stamp.name }) : t('workspaces.import.fromSeveralUnassigned')}
+            {unstamped > 0 && ` ${t('workspaces.import.someNoStamp', { count: unstamped })}`}
+          </p>
+        )}
+        {proposed && <p className="cv-help" data-hint="import-proposed">{t('workspaces.import.proposed', { count })}</p>}
         {!proposed && stamp?.name && <p className="cv-help" data-hint="import-new-proposed">{t('workspaces.import.newProposed')}</p>}
         <label className="cv-field">
           <span className="cv-field-label">{t('workspaces.choose')}</span>
@@ -400,8 +416,10 @@ export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bri
         {making && (
           <label className="cv-field">
             <span className="cv-field-label">{t('workspaces.import.newName')}</span>
-            <input className="cv-input" data-field="import-workspace-name" maxLength={80} value={choice.newName} disabled={busy}
-              onChange={(e) => setChoice({ ...choice, newName: e.target.value })} />
+            <input className="cv-input" data-field="import-workspace-name" maxLength={WORKSPACE_NAME_MAX} value={choice.newName} disabled={busy}
+              onChange={(e) => setChoice({ ...choice, newName: e.target.value })}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void confirm(); }} />
+            <span className="cv-help">{t('names.limit', { count: WORKSPACE_NAME_MAX })}</span>
           </label>
         )}
         {notes === null ? (
@@ -411,7 +429,9 @@ export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bri
             <ul className="cv-ws-notes" data-region="import-workspace-notes">
               {notes.map((n) => (
                 <li key={n} data-note={n} className={warn(n) ? 'is-warn' : undefined}>
-                  {t(`workspaces.import.note.${n}`, { to, problem: unread })}
+                  {mixed && (n === 'madeLocalOnly' || n === 'keptAssistantsOut')
+                    ? t(`workspaces.import.note.${n}Some`, { to })
+                    : t(`workspaces.import.note.${n}`, { to, problem: unread, count })}
                 </li>
               ))}
             </ul>
@@ -419,9 +439,9 @@ export function ImportWorkspaceDialog({ projectName, title, stamp, onCancel, bri
         )}
         {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" autoFocus disabled={busy} onClick={onCancel}>{t('workspaces.import.cancel')}</button>
+          <button type="button" className="cv-btn" data-escape autoFocus disabled={busy} onClick={onCancel}>{t('workspaces.import.cancel')}</button>
           <button type="button" className="cv-btn cv-btn-start" data-action="import-workspace-confirm" disabled={!ready} onClick={() => void confirm()}>
-            {making ? t('workspaces.import.confirmNew', { to }) : t('workspaces.import.confirm', { to })}
+            {making ? t('workspaces.import.confirmNew', { to, count }) : t('workspaces.import.confirm', { to, count })}
           </button>
         </div>
       </div>

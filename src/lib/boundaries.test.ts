@@ -59,5 +59,9 @@ describe('logical boundaries', () => {
     expect(boundaryChip({ boundaryKind: 'vrf' })).toBe('VRF');
     expect(boundaryChip({ boundaryKind: 'subnet' })).toBe('Subnet');
     expect(boundaryChip({})).toBe('');
+    // Just drawn, it is called what it is: that is said once.
+    for (const kind of BOUNDARY_KINDS) expect(boundaryChip({ boundaryKind: kind, label: BOUNDARIES[kind].label })).toBe('');
+    expect(boundaryChip({ boundaryKind: 'vlan', label: 'Users west' })).toBe('VLAN');
+    expect(boundaryChip({ boundaryKind: 'vlan', boundaryId: '20', label: 'VLAN boundary' })).toBe('VLAN 20');
   });
 });

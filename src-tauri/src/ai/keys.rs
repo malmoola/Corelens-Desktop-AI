@@ -39,8 +39,9 @@ pub fn read(provider: &str) -> Result<Option<Zeroizing<String>>, String> {
     }
 }
 
-pub fn present(provider: &str) -> bool {
-    read(provider).map(|k| k.is_some()).unwrap_or(false)
+/// Whether a key is kept, or why the keychain could not say.
+pub fn kept(provider: &str) -> Result<bool, String> {
+    read(provider).map(|k| k.is_some())
 }
 
 pub fn forget(provider: &str) -> Result<(), String> {
@@ -56,8 +57,9 @@ pub fn forget(provider: &str) -> Result<(), String> {
 pub fn check(provider: &str, text: &str) -> Result<Zeroizing<String>, String> {
     let key = text.trim();
     if key.is_empty() {
-        return Err("The clipboard is empty: copy the API key first, then press Paste key.".into());
+        return Err("The clipboard is empty: copy the API key first, then press Paste key from the clipboard.".into());
     }
+    crate::licence::not_our_request_code(key)?;
     // A server on this computer may want a key of its own choosing, or
     // none: any one line is taken, however short.
     let shortest = if provider == "local" { 1 } else { 20 };

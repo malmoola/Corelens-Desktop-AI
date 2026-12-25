@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinPolicy {
@@ -40,9 +39,7 @@ impl CertPin {
         self.seen.lock().unwrap().clone()
     }
     pub fn fingerprint(der: &[u8]) -> String {
-        let mut h = Sha256::new();
-        h.update(der);
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+        corelens_wire::tls::fingerprint(der)
     }
 }
 
@@ -80,12 +77,7 @@ impl ServerCertVerifier for CertPin {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
+        corelens_wire::tls::verify_tls12(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -94,18 +86,11 @@ impl ServerCertVerifier for CertPin {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
+        corelens_wire::tls::verify_tls13(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        corelens_wire::tls::schemes()
     }
 }
 

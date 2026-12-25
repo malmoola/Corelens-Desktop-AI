@@ -9,6 +9,7 @@
 import { shortPortLabel } from './portLabels';
 import type { ProjectPage } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
+import { standsForDevice } from './deviceKind';
 
 export interface DiagramPlace {
   pageId: string;
@@ -31,6 +32,33 @@ export function samePort(label: string | null | undefined, port: string): boolea
   return words.includes(want);
 }
 
+/** The link drawn on a port of a device on its page, or null when none is. */
+export function edgeOnPort(page: Pick<ProjectPage, 'edges'>, nodeId: string, port: string | null | undefined): string | null {
+  if (!port || !port.trim()) return null;
+  const edge = page.edges.find((e) => {
+    const d = (e.data ?? {}) as Partial<LinkData>;
+    return (e.source === nodeId && samePort(d.sourcePortLabel, port)) || (e.target === nodeId && samePort(d.targetPortLabel, port));
+  });
+  return edge?.id ?? null;
+}
+
+const pageOfCache = new WeakMap<readonly ProjectPage[], Map<string, string>>();
+
+/**
+ * The page each drawn device is on, by the device's id. Built once for a
+ * list of pages and kept while that list is the document's, so a table of
+ * thousands of rows asks for a row's page without walking the pages again.
+ */
+export function pageOfNode(pages: readonly ProjectPage[]): Map<string, string> {
+  let map = pageOfCache.get(pages);
+  if (!map) {
+    map = new Map();
+    for (const page of pages) for (const n of page.nodes) if (n.type === 'device' && !map.has(n.id)) map.set(n.id, page.id);
+    pageOfCache.set(pages, map);
+  }
+  return map;
+}
+
 /** The drawn device a result is about, and the link on its port. */
 export function findOnDiagram(
   pages: readonly ProjectPage[],
@@ -44,21 +72,13 @@ export function findOnDiagram(
   const ordered = [...pages].sort((a, b) => Number(b.id === activePageId) - Number(a.id === activePageId));
   for (const page of ordered) {
     const node = page.nodes.find((n) => {
-      if (n.type !== 'device') return false;
+      if (!standsForDevice(n)) return false;
       const d = n.data as DeviceNodeData;
       if (name && (fold(d.hostname) === name || fold(d.label) === name)) return true;
       return !!address && (d.addresses ?? []).some((a) => fold(a.address) === address);
     });
     if (!node) continue;
-    let edgeId: string | null = null;
-    if (port && port.trim()) {
-      const edge = page.edges.find((e) => {
-        const d = (e.data ?? {}) as Partial<LinkData>;
-        return (e.source === node.id && samePort(d.sourcePortLabel, port)) || (e.target === node.id && samePort(d.targetPortLabel, port));
-      });
-      edgeId = edge?.id ?? null;
-    }
-    return { pageId: page.id, nodeId: node.id, data: node.data as DeviceNodeData, edgeId };
+    return { pageId: page.id, nodeId: node.id, data: node.data as DeviceNodeData, edgeId: edgeOnPort(page, node.id, port) };
   }
   return null;
 }

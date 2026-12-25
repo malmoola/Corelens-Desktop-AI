@@ -103,6 +103,14 @@ export function effectivePage(stored: Rect | undefined, visibleNodes: TopoNode[]
   return c ? unionRect(page, c) : page;
 }
 
+/** How many of these stand wholly or in part off a sheet of a set size,
+ *  which a print of that sheet leaves out. */
+export function offTheSheet(nodes: readonly TopoNode[], sheet: Rect): number {
+  return nodes.filter((n) => !contains(sheet, {
+    x: n.position.x, y: n.position.y, w: n.width ?? n.measured?.width ?? 168, h: n.height ?? n.measured?.height ?? 92,
+  })).length;
+}
+
 export function sameRect(a: Rect, b: Rect): boolean {
   return a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 }

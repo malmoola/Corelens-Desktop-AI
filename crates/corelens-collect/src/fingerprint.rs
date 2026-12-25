@@ -340,10 +340,12 @@ mod tests {
         assert!(read >= 4, "the EOS captures were read: {read}");
     }
 
-    /// The hosts, each by its own probe; a switch's `show version`
-    /// is tried first, and a host's probe never claims a network device.
+    /// Linux and Proxmox hosts by their own probe; a switch's `show version`
+    /// is tried first, and a host's probe never claims a network device. No
+    /// catalog reads ESXi or Windows, so neither an `esxcli` nor a
+    /// PowerShell line is among the probes an unrecognised device is sent.
     #[test]
-    fn hosts_esxi_and_windows_are_recognised_by_their_probes() {
+    fn hosts_are_recognised_by_their_probe() {
         let c = catalogs();
         let p = probes(&c);
         let at = |x: &str| {
@@ -356,23 +358,18 @@ mod tests {
             identify(&c, "ip -j link", r#"[{"ifindex":1,"ifname":"lo"}]"#).map(|i| i.os),
             Some("hosts".into())
         );
+        assert!(
+            !p.iter()
+                .any(|q| q.starts_with("esxcli") || q.contains("ConvertTo-Json")),
+            "{p:?}"
+        );
         assert_eq!(
             identify(
                 &c,
                 "esxcli --formatter=json system version get",
                 r#"{"Build":"Releasebuild-0","Product":"VMware ESXi","Version":"8.0.2"}"#
-            )
-            .map(|i| i.os),
-            Some("esxi".into())
-        );
-        assert_eq!(
-            identify(
-                &c,
-                "Get-NetAdapter | ConvertTo-Json",
-                r#"[{"Name":"Ethernet0","InterfaceDescription":"Fake Adapter"}]"#
-            )
-            .map(|i| i.os),
-            Some("windows".into())
+            ),
+            None
         );
         assert_eq!(
             identify(&c, "ip -j link", "% Invalid input detected at '^' marker."),

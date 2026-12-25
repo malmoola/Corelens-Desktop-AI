@@ -43,9 +43,9 @@ const timerOf = (command, minutes) => ({ minutes, unit: "minutes", command: comm
 
 // Each device and the sentence Rust gave it.
 const devices = [
-  { device: "SW1", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", net: rows.ciscoIos, timer: timerOf(rows.ciscoIos.timer.command, 7), sentence: "IOS-ARCHIVE-SENTENCE: the push runs under the device's revert timer of 7 minute(s)." },
+  { device: "SW1", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", net: rows.ciscoIos, timer: timerOf(rows.ciscoIos.timer.command, 7), sentence: "IOS-ARCHIVE-SENTENCE: the push runs under the device's revert timer of 7 minutes." },
   { device: "SW2", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE", net: rows.ciscoIos, timer: null, sentence: "IOS-PLAIN-SENTENCE: this device has no archive path configured, so it has no revert timer." },
-  { device: "SW3", platform: "junos", platformName: "Juniper Junos", net: rows.junos, timer: timerOf(rows.junos.timer.command, 9), sentence: "JUNOS-SENTENCE: commit confirmed with a timer of 9 minute(s); any commit confirms it, another administrator's too." },
+  { device: "SW3", platform: "junos", platformName: "Juniper Junos", net: rows.junos, timer: timerOf(rows.junos.timer.command, 9), sentence: "JUNOS-SENTENCE: commit confirmed with a timer of 9 minutes; any commit confirms it, another administrator's too." },
   { device: "SW4", platform: "ciscoNxOs", platformName: "Cisco NX-OS", net: rows.ciscoNxOs, timer: null, sentence: "NXOS-SENTENCE: a checkpoint first." },
   { device: "SW5", platform: "arubaOsCx", platformName: "Aruba AOS-CX", net: rows.arubaOsCx, timer: null, sentence: "AOSCX-SENTENCE: a checkpoint first." },
   { device: "FW1", platform: "fortiOs", platformName: "Fortinet FortiOS", net: rows.fortiOs, timer: null, sentence: "FORTIOS-SENTENCE: a configuration transaction, aborted on any error." },
@@ -105,7 +105,9 @@ await settle(page);
 
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
 const changeCalls = () => page.evaluate(() => window.__calls.filter((x) => x.cmd.startsWith("change_") && x.cmd !== "change_list").map((x) => x.cmd));
-const shownAt = (ms) => page.evaluate((m) => new Date(m).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }), ms);
+// A time of day as the dialog writes it: the way the Times setting says,
+// by the same formatter the page uses.
+const shownAt = (ms) => page.evaluate(async (m) => (await import("/src/lib/timeFormat.ts")).formatClock(m, window.__cvStore.getState().settings.timeFormat), ms);
 const dialog = page.locator('[data-region="change-approval"]');
 const card = (device) => dialog.locator(`.cv-change-target[data-device="${device}"]`);
 

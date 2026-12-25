@@ -26,6 +26,7 @@
 //! it, and a live session started, stopped or run out — is told to the
 //! window on [`EVENT`] through [`Waits::report_to`], whoever caused it.
 
+use corelens_diagnose::report::counted;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -148,21 +149,26 @@ impl Wanted {
     }
 
     /// The device a session asked for as `asked` would reach: the entry's
-    /// own, or another device discovery met at an address the entry lists.
-    /// `found` is `(address, hostname)` as discovery met them.
-    pub fn reached(d: &project::Device, asked: &str, found: &[(String, String)]) -> Wanted {
-        let other = project::session_address(d, asked, found)
-            .filter(|a| !d.target().is_some_and(|p| p.eq_ignore_ascii_case(a)))
-            .map(|a| project::label_at(d, &a, found))
-            .filter(|l| l != d.label());
-        match other {
+    /// own, or another device discovery met at an address the entry lists,
+    /// or the reason where which of several is not known. `found` is what
+    /// discovery met; without it a name is the entry it leads to.
+    pub(crate) fn reached(
+        d: &project::Device,
+        asked: &str,
+        found: Option<&super::Discovered<'_>>,
+    ) -> Result<Wanted, String> {
+        let other = match found {
+            Some(found) => found.listed(d, asked)?,
+            None => None,
+        };
+        Ok(match other {
             Some(label) => Wanted {
                 label,
                 ids: d.drawing_ids(),
                 listed: true,
             },
             None => Wanted::of(d),
-        }
+        })
     }
 
     /// A device known by its name alone.
@@ -218,7 +224,7 @@ fn shown(all: &[project::Device], d: &project::Device) -> String {
 /// The devices a list of names means, each once: how each is shown, and
 /// the ids of its drawings.
 fn scope_of(all: &[project::Device], names: &[String]) -> Result<Vec<Wanted>, String> {
-    scope_found(all, names, &[])
+    scope_found(all, names, None)
 }
 
 /// [`scope_of`], knowing what discovery met at each address: a name that
@@ -227,12 +233,12 @@ fn scope_of(all: &[project::Device], names: &[String]) -> Result<Vec<Wanted>, St
 fn scope_found(
     all: &[project::Device],
     names: &[String],
-    found: &[(String, String)],
+    found: Option<&super::Discovered<'_>>,
 ) -> Result<Vec<Wanted>, String> {
     let mut out: Vec<Wanted> = Vec::new();
     for name in names {
         let d = project::resolve(all, name)?;
-        let mut w = Wanted::reached(d, name, found);
+        let mut w = Wanted::reached(d, name, found)?;
         if !w.listed {
             w.label = shown(all, d);
         }
@@ -384,6 +390,9 @@ pub struct Waits {
     sink: Mutex<Option<Sink>>,
     /// The calls running now in each investigation, by its id.
     running: Mutex<HashMap<String, u32>>,
+    /// The clock's bell, rung when an investigation or a live session
+    /// opens: with neither open the clock sleeps on it.
+    clock: super::bell::Bell,
 }
 
 impl Waits {
@@ -394,8 +403,12 @@ impl Waits {
         }
     }
 
-    /// Tells the sink of a change, outside its lock.
+    /// Tells the sink of a change, outside its lock; one that opens an
+    /// investigation or a live session wakes the clock.
     pub fn changed(&self, c: Changed) {
+        if matches!(c.what, What::Approved | What::Opened | What::LiveStarted) {
+            self.clock.ring();
+        }
         let sink = self.sink.lock().ok().and_then(|s| s.clone());
         if let Some(sink) = sink {
             sink(&c);
@@ -409,6 +422,17 @@ impl Waits {
             .ok()
             .and_then(|l| l.clone())
             .filter(|l| now_ms() < l.until_ms)
+    }
+
+    /// Whether a live session is held, run out or not: the clock ends one
+    /// that has run out.
+    fn live_held(&self) -> bool {
+        self.live.lock().map(|l| l.is_some()).unwrap_or(false)
+    }
+
+    /// Ends the clock at its next wait.
+    pub fn stop_clock(&self) {
+        self.clock.stop();
     }
 
     fn set_live(&self, live: Option<Live>) -> Option<Live> {
@@ -721,20 +745,20 @@ pub async fn propose(
             &inv,
             "opened",
             format!(
-                "{OPENED_BY_CHAT}: {} device(s), {} commands counted",
-                inv.devices.len(),
-                inv.budget
+                "{OPENED_BY_CHAT}: {}, {} counted",
+                counted(inv.devices.len(), "device", "devices"),
+                counted(inv.budget as usize, "command", "commands")
             ),
             ledger::CORELENS,
         );
         hub.investigations.changed(Changed::of(What::Opened, &inv));
         recorded(&inv.id);
         raw.result = Ok(format!(
-            "Opened: investigation {} ({} device(s): {}; up to {} commands counted). Nobody was asked: in the chat an investigation is the record of the work, not a permission. Pass investigation_id \"{}\" to run_show_command and run_diagnostic so they are counted under it and an incident report can be written from it. It ends when closed or after {} minutes unused.",
+            "Opened: investigation {} ({}: {}; up to {} counted). Nobody was asked: in the chat an investigation is the record of the work, not a permission. Pass investigation_id \"{}\" to run_show_command and run_diagnostic so they are counted under it and an incident report can be written from it. It ends when closed or after {} minutes unused.",
             inv.id,
-            inv.devices.len(),
+            counted(inv.devices.len(), "device", "devices"),
             inv.devices.join(", "),
-            inv.budget,
+            counted(inv.budget as usize, "command", "commands"),
             inv.id,
             IDLE_MS / 60_000
         ));
@@ -761,10 +785,10 @@ pub async fn propose(
             &inv,
             "approved_live",
             format!(
-                "started inside the live session (until {}): {} device(s), {} commands",
+                "started inside the live session (until {}): {}, {}",
                 live.until_ms,
-                inv.devices.len(),
-                inv.budget
+                counted(inv.devices.len(), "device", "devices"),
+                counted(inv.budget as usize, "command", "commands")
             ),
             ledger::CORELENS,
         );
@@ -772,11 +796,11 @@ pub async fn propose(
             .changed(Changed::of(What::Approved, &inv));
         recorded(&inv.id);
         raw.result = Ok(format!(
-            "Approved inside the engineer's live session: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. It ends when the live session ends ({} minutes from now at most), when closed, or after {} minutes unused.",
+            "Approved inside the engineer's live session: investigation {} ({}: {}; a budget of {}). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. It ends when the live session ends ({} minutes from now at most), when closed, or after {} minutes unused.",
             inv.id,
-            inv.devices.len(),
+            counted(inv.devices.len(), "device", "devices"),
             inv.devices.join(", "),
-            inv.budget,
+            counted(inv.budget as usize, "command", "commands"),
             inv.id,
             ((live.until_ms - now_ms()) / 60_000).max(0),
             IDLE_MS / 60_000
@@ -824,19 +848,19 @@ pub async fn propose(
                 &inv,
                 "approved",
                 format!(
-                    "approved: {} device(s), {} commands",
-                    inv.devices.len(),
-                    inv.budget
+                    "approved: {}, {}",
+                    counted(inv.devices.len(), "device", "devices"),
+                    counted(inv.budget as usize, "command", "commands")
                 ),
                 ledger::ENGINEER,
             );
             (
                 Ok(format!(
-                    "Approved: investigation {} ({} device(s): {}; a budget of {} commands). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
+                    "Approved: investigation {} ({}: {}; a budget of {}). Pass investigation_id \"{}\" to run_show_command and run_diagnostic. Neither the devices nor the budget can grow: ask again with propose_investigation for more. It expires when closed or after {} minutes unused.",
                     inv.id,
-                    inv.devices.len(),
+                    counted(inv.devices.len(), "device", "devices"),
                     inv.devices.join(", "),
-                    inv.budget,
+                    counted(inv.budget as usize, "command", "commands"),
                     inv.id,
                     IDLE_MS / 60_000
                 )),
@@ -923,10 +947,10 @@ fn already_approved(
             && wanted.iter().all(|d| covers(&i.devices, &i.device_ids, d))
     })?;
     let text = format!(
-        "Already open: investigation {} covers {} with {} commands left to count, so another was not opened. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
+        "Already open: investigation {} covers {} with {} left to count, so another was not opened. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
         found.id,
         found.devices.join(", "),
-        found.left(),
+        counted(found.left() as usize, "command", "commands"),
         found.id
     );
     Some((found.id, text))
@@ -966,17 +990,15 @@ fn proposal(
             "propose_investigation needs budget: the most commands to send, 1 to {MAX_BUDGET}."
         ))? as u32;
     // By every name the read tools take, the ones discovery found too.
-    let (all, found) = {
+    let wanted = {
         let conn = host.state.db.lock().map_err(db_err)?;
         let package = crate::db::load_project(&conn, project_id)
             .map_err(db_err)?
             .ok_or("The project open in Corelens could not be read.")?;
-        (
-            super::devices_named(&conn, project_id, &package.document),
-            super::discovered_names(&conn, project_id),
-        )
+        let all = super::devices_named(&conn, project_id, &package.document);
+        let found = super::Discovered::of(&conn, project_id, &all, host.ssh_port);
+        scope_found(&all, &asked, Some(&found))?
     };
-    let wanted = scope_found(&all, &asked, &found)?;
     // Through the gate whole, then cut: a secret across the cut would
     // otherwise be cut in two and its first part kept and shown.
     let symptom = super::redact::gate(symptom, &super::vault_secrets(host.state)).map_err(|_| "propose_investigation: the symptom looked as if it held a password or a key; describe it without one.".to_string())?;
@@ -1110,7 +1132,7 @@ pub fn admit_devices<'h>(
         ));
     }
     if inv.left() == 0 {
-        return Err(format!("Investigation {id} has used its whole budget of {} commands. Its budget cannot grow: propose a new investigation.", inv.budget));
+        return Err(format!("Investigation {id} has used its whole budget of {}. Its budget cannot grow: propose a new investigation.", counted(inv.budget as usize, "command", "commands")));
     }
     inv.last_used_ms = now_ms();
     if matches!(host.source, Source::Mcp { .. }) {
@@ -1233,7 +1255,11 @@ pub fn close_tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             .and_then(|c| super::investigation_cost::summary(&c, &i).ok())
             .map(|s| super::investigation_cost::describe(&s))
             .unwrap_or_else(|| {
-                format!("It used {} of its budget of {} commands.", i.used, i.budget)
+                format!(
+                    "It used {} of its budget of {}.",
+                    i.used,
+                    counted(i.budget as usize, "command", "commands")
+                )
             });
         format!(
             "Investigation {} is closed: no device is contacted in it any more. {used}",
@@ -1360,11 +1386,20 @@ pub fn live_now(state: &AppState, waits: &Waits) -> Option<Live> {
 /// or was started inside a live session that is no longer on (one from
 /// before a restart, which ends every live session), each said so. Returns
 /// how many.
+#[cfg(test)]
 pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
+    sweep(state, waits, now).map_or(0, |(expired, _)| expired)
+}
+
+/// [`expire_stale`], and how many it looked at are still open: none means
+/// the clock has nothing to sweep for until one opens. None when the
+/// database could not be read, so nothing is known.
+fn sweep(state: &AppState, waits: &Waits, now: i64) -> Option<(usize, usize)> {
     let current = waits.live().map(|l| l.started_ms);
+    let mut still_open = 0;
     let stale: Vec<(Investigation, String)> = {
-        let Ok(conn) = state.db.lock() else { return 0 };
-        let Ok(mut stmt) = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'") else { return 0 };
+        let conn = state.db.lock().ok()?;
+        let mut stmt = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'").ok()?;
         let open: Vec<Investigation> = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .map(|rows| {
@@ -1381,10 +1416,18 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
                 } else if idle(&i, Some(waits), now) {
                     format!("unused for more than {} minutes", IDLE_MS / 60_000)
                 } else {
+                    still_open += 1;
                     return None;
                 };
                 i.state = State::Expired;
-                put(&conn, &i).ok().map(|_| (i, why))
+                match put(&conn, &i) {
+                    Ok(()) => Some((i, why)),
+                    Err(_) => {
+                        // Not expired after all: it is looked at again.
+                        still_open += 1;
+                        None
+                    }
+                }
             })
             .collect()
     };
@@ -1392,29 +1435,77 @@ pub fn expire_stale(state: &AppState, waits: &Waits, now: i64) -> usize {
         note(state, i, "expired", why.clone(), ledger::CORELENS);
         waits.changed(Changed::of(What::Expired, i));
     }
-    stale.len()
+    Some((stale.len(), still_open))
 }
 
-/// The clock behind the window's picture: once a second a live session
-/// whose time has run out is ended, and every [`SWEEP_MS`] a stale
-/// investigation is expired, each told on [`EVENT`] when it happens rather
-/// than when something next asks.
+/// The clock behind the window's picture: once a second while a live
+/// session is held, one whose time has run out is ended, and every
+/// [`SWEEP_MS`] while an investigation is open a stale one is expired,
+/// each told on [`EVENT`] when it happens rather than when something next
+/// asks. With neither open it sleeps until one opens.
 pub fn keep_time(app: tauri::AppHandle) {
     use tauri::Manager;
-    tauri::async_runtime::spawn(async move {
-        let mut last_sweep = 0;
-        loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+    let spawned = std::thread::Builder::new()
+        .name("investigations-clock".into())
+        .spawn(move || {
             let state = app.state::<AppState>();
             let hub = app.state::<super::changes::ChangeHub>();
-            live_now(&state, &hub.investigations);
-            let now = now_ms();
-            if now - last_sweep >= SWEEP_MS {
-                last_sweep = now;
-                expire_stale(&state, &hub.investigations, now);
-            }
+            run_clock(
+                &state,
+                &hub.investigations,
+                Duration::from_secs(1),
+                SWEEP_MS,
+                || {},
+            );
+        });
+    if let Err(e) = spawned {
+        crate::applog::warn(
+            "investigations",
+            &format!("the investigations clock could not start: {e}"),
+        );
+    }
+}
+
+/// The clock's loop until [`Waits::stop_clock`]: a look every `tick`
+/// while a live session is held, a sweep every `sweep_ms` while an
+/// investigation is open, and no look at all while neither is. `looked` is
+/// called after each look. Its first look is one `tick` after it starts,
+/// and sweeps whatever was left open before a restart.
+pub(crate) fn run_clock(
+    state: &AppState,
+    waits: &Waits,
+    tick: Duration,
+    sweep_ms: i64,
+    mut looked: impl FnMut(),
+) {
+    let mut within = Some(tick);
+    let mut last_sweep: Option<i64> = None;
+    loop {
+        if !waits.clock.wait(within) {
+            return;
         }
-    });
+        live_now(state, waits);
+        let now = now_ms();
+        // Until a sweep has said none is, something may be open: woken by
+        // an investigation opening before the next sweep is due, that
+        // sweep looks at it.
+        let mut open = true;
+        if last_sweep.is_none_or(|at| now - at >= sweep_ms) {
+            last_sweep = Some(now);
+            open = sweep(state, waits, now).is_none_or(|(_, still)| still > 0);
+        }
+        within = if waits.live_held() {
+            Some(tick)
+        } else if open {
+            let since = now_ms() - last_sweep.unwrap_or(now);
+            Some(Duration::from_millis(
+                (sweep_ms - since).clamp(0, sweep_ms) as u64
+            ))
+        } else {
+            None
+        };
+        looked();
+    }
 }
 
 fn live_note(state: &AppState, live: &Live, what: &str, result: String, actor: &str) {
@@ -2584,16 +2675,13 @@ mod tests {
         assert_eq!(both.devices, ["CORE-A", SECOND]);
         assert!(w.iter().all(|d| covers(&both.devices, &both.device_ids, d)));
         // What a call would reach is told the same way.
-        let (all, found) = {
+        let reached = |name: &str| {
             let conn = state.db.lock().unwrap();
             let package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
-            (
-                super::super::devices_named(&conn, "p1", &package.document),
-                super::super::discovered_names(&conn, "p1"),
-            )
+            let all = super::super::devices_named(&conn, "p1", &package.document);
+            let found = super::super::Discovered::of(&conn, "p1", &all, 22);
+            Wanted::reached(project::resolve(&all, name).unwrap(), name, Some(&found)).unwrap()
         };
-        let reached =
-            |name: &str| Wanted::reached(project::resolve(&all, name).unwrap(), name, &found);
         assert_eq!(reached("CORE-B"), w[1]);
         assert_eq!(reached("192.0.2.12"), w[1]);
         assert_eq!(reached("CORE-A").label, "CORE-A");
@@ -2673,8 +2761,8 @@ mod tests {
                 listed: false
             }]
         );
-        let login = super::super::login_for(&state, "p1", name).unwrap();
-        assert_eq!(login.0.id, "n1", "a command on it finds its login");
+        let login = super::super::login_for(&state, "p1", name, 22).unwrap();
+        assert_eq!(login.device.id, "n1", "a command on it finds its login");
         let resolved = crate::diagnose::resolve(
             &state,
             "p1",
@@ -2781,5 +2869,160 @@ mod tests {
                 refused.text
             );
         }
+    }
+
+    /// Looks at `done` until it holds; a hang guard only.
+    fn clock_waits_for(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while !done() {
+            assert!(std::time::Instant::now() < deadline, "waited for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn put_as(state: &AppState, id: &str, f: impl FnOnce(&mut Investigation)) -> Investigation {
+        let conn = state.db.lock().unwrap();
+        let mut i = get(&conn, TEST_ID).unwrap().unwrap();
+        i.id = id.into();
+        f(&mut i);
+        put(&conn, &i).unwrap();
+        i
+    }
+
+    fn state_of(state: &AppState, id: &str) -> State {
+        get(&state.db.lock().unwrap(), id).unwrap().unwrap().state
+    }
+
+    /// Stops the clock when dropped, so a failed assertion ends the test
+    /// rather than leaving it waiting on the clock's thread.
+    struct StopsClock<'a>(&'a Waits);
+
+    impl Drop for StopsClock<'_> {
+        fn drop(&mut self) {
+            self.0.stop_clock();
+        }
+    }
+
+    /// The clock's first look closes what a restart left open, then, with
+    /// no investigation and no live session open, it makes no look at all
+    /// until one opens; a ring from an investigation opening wakes it, and
+    /// once that has expired it sleeps again. Stopped, it ends.
+    #[test]
+    fn the_clock_sleeps_with_nothing_open_and_wakes_when_something_opens() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let waits = Waits::default();
+        let seen = recorder(&waits);
+        put_as(&state, TEST_ID, |i| i.state = State::Closed);
+        // Started in a live session from before a restart.
+        put_as(&state, "i-restart", |i| {
+            i.state = State::Approved;
+            i.last_used_ms = now_ms();
+            i.live = Some(1);
+        });
+        let (tick, sweep_ms) = (Duration::from_millis(20), 100);
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let looks_now = || looks.load(std::sync::atomic::Ordering::SeqCst);
+        std::thread::scope(|s| {
+            let clock = s.spawn(|| {
+                run_clock(&state, &waits, tick, sweep_ms, || {
+                    looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+            });
+            let _stops = StopsClock(&waits);
+            clock_waits_for("the first look", || looks_now() == 1);
+            clock_waits_for("the clock to sleep", || waits.clock.asleep());
+            assert_eq!(state_of(&state, "i-restart"), State::Expired);
+            assert_eq!(
+                seen.lock().unwrap().clone(),
+                [(What::Expired, "i-restart".to_string())]
+            );
+            // Many ticks and sweeps long: not one look.
+            std::thread::sleep(Duration::from_millis(20 * sweep_ms as u64));
+            assert_eq!(looks_now(), 1, "no look with nothing open");
+
+            // Opened, and already past its idle limit by the next sweep.
+            let opened = put_as(&state, "i-opened", |i| {
+                i.state = State::Approved;
+                i.live = None;
+                i.last_used_ms = now_ms() - IDLE_MS + 50;
+            });
+            waits.changed(Changed::of(What::Approved, &opened));
+            // The window is told once it is written.
+            clock_waits_for("the clock to expire it", || {
+                seen.lock().unwrap().last().cloned()
+                    == Some((What::Expired, "i-opened".to_string()))
+            });
+            assert_eq!(state_of(&state, "i-opened"), State::Expired);
+            assert!(looks_now() > 1);
+            // The sweep that expired it found nothing else open.
+            clock_waits_for("the clock to sleep again", || waits.clock.asleep());
+            let asleep = looks_now();
+            std::thread::sleep(Duration::from_millis(10 * sweep_ms as u64));
+            assert_eq!(looks_now(), asleep, "asleep again");
+            assert!(waits.clock.asleep());
+
+            waits.stop_clock();
+            clock.join().unwrap();
+        });
+    }
+
+    /// A live session's time and an investigation's idle limit fall due
+    /// with nothing else happening: the clock ends and expires each when
+    /// due, and the investigation under a running call is left open.
+    #[test]
+    fn the_clock_enforces_a_limit_that_falls_due_while_all_else_is_idle() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let waits = Waits::default();
+        let seen = recorder(&waits);
+        put_as(&state, TEST_ID, |i| i.state = State::Closed);
+        let (tick, sweep_ms) = (Duration::from_millis(20), 100);
+        std::thread::scope(|s| {
+            let clock = s.spawn(|| run_clock(&state, &waits, tick, sweep_ms, || {}));
+            let _stops = StopsClock(&waits);
+            // A live session that runs out in a moment.
+            let now = now_ms();
+            let live = Live {
+                project_id: "p1".into(),
+                devices: vec!["SW1".into()],
+                device_ids: Vec::new(),
+                started_ms: now,
+                until_ms: now + 150,
+            };
+            waits.set_live(Some(live.clone()));
+            waits.changed(Changed::of_live(What::LiveStarted, &live));
+            // Two investigations that go idle soon, one under a call.
+            let quiet = put_as(&state, "i-quiet", |i| {
+                i.state = State::Approved;
+                i.live = None;
+                i.last_used_ms = now_ms() - IDLE_MS + 200;
+            });
+            let busy = put_as(&state, "i-busy", |i| {
+                i.state = State::Approved;
+                i.live = None;
+                i.last_used_ms = now_ms() - IDLE_MS + 200;
+            });
+            waits.call_started(&busy.id);
+            waits.changed(Changed::of(What::Approved, &quiet));
+            // Each is told the window once it is written.
+            let told =
+                |what: What, about: &str| seen.lock().unwrap().contains(&(what, about.to_string()));
+            clock_waits_for("the live session to end", || told(What::LiveEnded, "live"));
+            assert!(waits.live.lock().unwrap().is_none());
+            clock_waits_for("the idle one to expire", || told(What::Expired, "i-quiet"));
+            assert_eq!(state_of(&state, "i-quiet"), State::Expired);
+            std::thread::sleep(Duration::from_millis(3 * sweep_ms as u64));
+            assert_eq!(
+                state_of(&state, "i-busy"),
+                State::Approved,
+                "a call runs in it"
+            );
+            waits.call_ended(&busy.id);
+            clock_waits_for("the busy one to expire once its call ends", || {
+                told(What::Expired, "i-busy")
+            });
+            assert_eq!(state_of(&state, "i-busy"), State::Expired);
+            waits.stop_clock();
+            clock.join().unwrap();
+        });
     }
 }

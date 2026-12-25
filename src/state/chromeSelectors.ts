@@ -21,8 +21,8 @@ import { isVisible, layersOf } from '../lib/layers';
 import { DEFAULT_PAGE, effectivePage, sameRect, type Rect } from '../lib/pageRect';
 import { activePage, allEdges, allNodes } from '../lib/pages';
 import { sameValues, steadyFrom, steadyList } from '../lib/steady';
-import type { DeviceNodeData, HealthStatus, Probe, ProbeRuntime } from '../types/domain';
-import { SHAPE_DEVICE_TYPES } from '../types/domain';
+import type { HealthStatus, Probe, ProbeRuntime } from '../types/domain';
+import { checkedIds, countedByHealth, isDevice } from '../lib/deviceKind';
 
 import type { ProjectPage, TopoEdge, TopoNode, useStore } from './store';
 
@@ -36,8 +36,8 @@ const sameFlag = (a: boolean, b: boolean) => a === b;
 const selectedNodesOf = steadyFrom<TopoNode, readonly string[]>((nodes) => nodes.filter((n) => n.selected).map((n) => n.id), sameValues);
 const selectedEdgesOf = steadyFrom<TopoEdge, readonly string[]>((edges) => edges.filter((e) => e.selected).map((e) => e.id), sameValues);
 const pinnedOf = steadyFrom<TopoNode, number>((nodes) => nodes.filter((n) => (n.data as { placedBy?: string }).placedBy === 'hand').length, sameNumber);
-const deviceSelectedOf = steadyFrom<TopoNode, boolean>((nodes) => nodes.some((n) => n.selected && n.type === 'device'), sameFlag);
-const anyDeviceOf = steadyFrom<TopoNode, boolean>((nodes) => nodes.some((n) => n.type === 'device'), sameFlag);
+const deviceSelectedOf = steadyFrom<TopoNode, boolean>((nodes) => nodes.some((n) => n.selected && isDevice(n)), sameFlag);
+const anyDeviceOf = steadyFrom<TopoNode, boolean>((nodes) => nodes.some(isDevice), sameFlag);
 
 /** The ids of the devices selected on the open page, in the page's order:
  *  the same array for as long as they are the same ones. */
@@ -91,7 +91,9 @@ export const pageEdgesAsDrawn = (s: State): readonly TopoEdge[] => whatEdges(act
 
 export type HealthCounts = Readonly<Record<HealthStatus, number>>;
 export interface HealthTally {
-  /** Every device of every page: what the top bar's strip counts. */
+  /** Every device of every page, and each shape a check was put on: what
+   *  the top bar's strip counts. A section, a boundary or a box nobody
+   *  checks is not something that was not checked. */
   all: HealthCounts;
   /** The same less what is drawn and not a device (a section, a box, text):
    *  what the diagram's own summary counts. */
@@ -115,11 +117,12 @@ export function healthTally(s: State): HealthTally {
   const all = noCounts();
   const devices = noCounts();
   let deviceCount = 0;
+  const checked = checkedIds(s.doc.probes);
   for (const n of nodes) {
-    if (n.type !== 'device') continue;
+    if (!countedByHealth(n, checked)) continue;
     const status = s.nodeStatus(n.id);
     all[status] += 1;
-    if (SHAPE_DEVICE_TYPES.has((n.data as DeviceNodeData).deviceType)) continue;
+    if (!isDevice(n)) continue;
     devices[status] += 1;
     deviceCount += 1;
   }

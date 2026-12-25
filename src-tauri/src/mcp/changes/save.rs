@@ -48,11 +48,21 @@ pub(super) async fn propose_save_inner(
         .map(|k| k.is_none())
         .unwrap_or(true)
     {
-        return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
+        return Err(super::super::vault_closed(
+            host.state,
+            "no login can be used",
+            ", then ask again.",
+        ));
     }
     let secrets = super::super::vault_secrets(host.state);
-    let (device, address, _) = super::super::login_for(host.state, project_id, &args.target)?;
-    not_held(host.state, device.label(), &address, None)?;
+    let login = super::super::login_for(host.state, project_id, &args.target, host.ssh_port)?;
+    not_held(
+        host.state,
+        login.device.label(),
+        &login.address,
+        login.port,
+        None,
+    )?;
     let id = id.unwrap_or_else(new_id);
     let proposer = host.source.describe();
     ledger::note_logged(
@@ -63,10 +73,11 @@ pub(super) async fn propose_save_inner(
         &proposer,
         json!({ "change": id, "kind": Kind::Save, "source": host.source.kind(), "reason": args.reason.trim(), "devices": [args.target] }),
     );
-    let mut s = open_session(
+    let mut s = open_login(
         host,
         project_id,
-        &args.target,
+        login,
+        CHANGE_USE,
         For {
             change: &id,
             step: "proposal",
@@ -75,13 +86,14 @@ pub(super) async fn propose_save_inner(
     )
     .await?;
     raw.device = s.label.clone();
-    raw.address = s.address.clone();
+    let place = s.place();
+    raw.address = place.clone();
     // Only FortiOS's save depends on what is configured, and only there is
     // the running configuration read before it is known whether there is
     // anything to save.
     if s.platform.save_command().is_none() && s.platform != Platform::FortiOs {
         s.wire.close().await;
-        return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, s.address, s.platform.name()));
+        return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, place, s.platform.name()));
     }
     // What saving would write over: the startup configuration against the
     // running one. That running read is what the engineer approves saving,
@@ -98,13 +110,13 @@ pub(super) async fn propose_save_inner(
         (Platform::FortiOs, None) => {
             s.wire.close().await;
             return match platform::fortios_cfg_save(&running) {
-                platform::CfgSave::Revert(timeout) => Err(format!("{} ({}) is not saved by Corelens: {}.", s.label, s.address, platform::fortios_revert_refused(timeout))),
-                _ => Ok(format!("{} ({}) runs FortiOS and saves every committed change as it is made (cfg-save automatic), so there is nothing to save.", s.label, s.address)),
+                platform::CfgSave::Revert(timeout) => Err(format!("{} ({}) is not saved by Corelens: {}.", s.label, place, platform::fortios_revert_refused(timeout))),
+                _ => Ok(format!("{} ({}) runs FortiOS and saves every committed change as it is made (cfg-save automatic), so there is nothing to save.", s.label, place)),
             };
         }
         (_, None) => {
             s.wire.close().await;
-            return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, s.address, s.platform.name()));
+            return Ok(format!("{} ({}) runs {}: a committed change is already its saved configuration, so there is nothing to save.", s.label, place, s.platform.name()));
         }
     };
     raw.command = save_cmd.into();
@@ -148,6 +160,8 @@ pub(super) async fn propose_save_inner(
             seq: 0,
             device: s.label.clone(),
             address: s.address.clone(),
+            port: s.port,
+            port_kept: s.port_kept,
             platform,
             platform_name: platform.name().into(),
             commands: vec![save_cmd.into()],
@@ -259,6 +273,7 @@ pub(super) async fn save_on(
         host.state,
         &target,
         &change.targets[0].address,
+        change.targets[0].port,
         Some(&change.id),
     ) {
         change.targets[0].status = TargetStatus::SaveFailed;
@@ -266,7 +281,7 @@ pub(super) async fn save_on(
         return false;
     }
     // Nothing is sent before the ledger holds that the save started.
-    let started = json!({ "seq": 0, "device": change.targets[0].device, "address": change.targets[0].address });
+    let started = json!({ "seq": 0, "device": change.targets[0].device, "address": change.targets[0].address, "port": change.targets[0].port });
     if let Err(e) = note(
         host,
         change,
@@ -281,14 +296,10 @@ pub(super) async fn save_on(
         );
         return false;
     }
-    let (address, platform) = (
-        change.targets[0].address.clone(),
-        change.targets[0].platform,
-    );
     let mut s = match open_approved(
         host,
         project_id,
-        (&target, &address, platform),
+        &change.targets[0],
         For {
             change: &change.id,
             step: "save",

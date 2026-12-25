@@ -41,6 +41,17 @@ export function projectsIn<P extends Pick<ProjectMeta, 'id'>>(tree: FolderTree, 
   return projects.filter((p) => folderOf(tree, p.id) === parent);
 }
 
+/** The projects in `parent` and in every folder under it; from the top
+ *  (null), every project, wherever it is filed. Order is the caller's. */
+export function projectsWithin<P extends Pick<ProjectMeta, 'id'>>(tree: FolderTree, projects: readonly P[], parent: string | null): P[] {
+  if (parent === null) return [...projects];
+  const inside = subtreeIds(tree, parent);
+  return projects.filter((p) => {
+    const f = folderOf(tree, p.id);
+    return f !== null && inside.has(f);
+  });
+}
+
 /** From the top down to `id`, inclusive. Empty for the top itself or a
  *  folder that no longer exists. Stops on a cycle rather than spinning. */
 export function pathTo(tree: FolderTree, id: string | null): ProjectFolder[] {
@@ -94,6 +105,16 @@ export function destinations(tree: FolderTree, moving?: string): { id: string; l
     .filter((f) => !excluded.has(f.id))
     .map((f) => ({ id: f.id, label: pathLabel(tree, f.id) }))
     .sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base', numeric: true }));
+}
+
+/**
+ * Where a project can be moved to: every folder but the one it is in, and
+ * the top unless it is there already. From the project's own folder, not
+ * from the folder that is open: a search lists projects filed below it.
+ */
+export function moveTargets(tree: FolderTree, projectId: string): { top: boolean; folders: { id: string; label: string }[] } {
+  const own = folderOf(tree, projectId);
+  return { top: own !== null, folders: destinations(tree).filter((d) => d.id !== own) };
 }
 
 /** A reply from Rust, or from a stub that knows nothing of folders, as a tree. */

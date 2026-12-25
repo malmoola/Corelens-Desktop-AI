@@ -265,12 +265,23 @@ check("with a header and every hit shown", csv1.startsWith("What,Address,MAC,See
 check("a name that would be a formula is written as text", csv1.includes("\"'=cmd|' /C calc'!A0\"") || csv1.includes("'=cmd|' /C calc'!A0"), csv1);
 check("and so is a maker that starts with a plus", csv1.includes(",'+Example,"), csv1);
 check("it says where it was saved", /Saved to \/nowhere\/where-is-whereis-gi1-0\.csv/.test(await page.locator(".cv-whereis").innerText()));
+// Beside the path, the way to its folder.
+{
+  const show = page.locator('.cv-whereis [data-action="show-in-folder"]');
+  check("with Show in folder beside the path", (await show.count()) === 1, String(await show.count()));
+  await show.first().click();
+  await settle(page);
+  const opened = (await calls1("open_attachment")).at(-1);
+  check("which opens the folder the file is in, not the file", opened?.path === "/nowhere/where-is-whereis-gi1-0.csv" && opened.reveal === true, JSON.stringify(opened));
+}
 
 // ---- A project with a collection run: the question goes to the run. ----
 
 const HOUR = 3_600_000;
 const STARTED = Date.now() - 3 * HOUR;
 const RUN = "col-1764800000000";
+/** How the backend writes a time in a sentence. */
+const utc = (ms) => `${new Date(ms).toISOString().slice(0, 19).replace("T", " ")} UTC`;
 const cite = (device, table, command, seq) => ({
   run: RUN, runSource: "live", device, table, command, seq, at: STARTED + 4000, atKind: "reply",
   handle: `ev:${RUN}/${device}/${seq}/${table}/0123456789ab`,
@@ -280,11 +291,11 @@ const located = {
   times: "Corelens's clock when each reply arrived",
   facts: [
     { device: "ACC-1", likeliest: true,
-      says: `0210.0101.0001 was seen on ACC-1 Gi1/0/1 in VLAN 10 in run ${RUN}; no LLDP or CDP neighbour on that port and it is not a trunk`,
+      says: `0210.0101.0001 was seen on ACC-1 Gi1/0/1 in VLAN 10 in the run of ${utc(STARTED)}, read at ${utc(STARTED + 4000)}; no LLDP or CDP neighbour on that port and it is not a trunk`,
       fields: { mac: "0210.0101.0001", port: "Gi1/0/1", vlan: "10" },
       cites: [cite("dev-acc-1", "mac_table", "show mac address-table", 21)] },
     { device: "DIST-1",
-      says: `0210.0101.0001 was seen on DIST-1 Po11 in VLAN 10 in run ${RUN}; that port leads on: a bundle to ACC-1`,
+      says: `0210.0101.0001 was seen on DIST-1 Po11 in VLAN 10 in the run of ${utc(STARTED)}, read at ${utc(STARTED + 4000)}; that port leads on: a bundle to ACC-1`,
       fields: { mac: "0210.0101.0001", port: "Po11", vlan: "10", leads: "a bundle to ACC-1" },
       cites: [cite("dev-dist-1", "mac_table", "show mac address-table", 21)] },
   ],
@@ -293,7 +304,7 @@ const located = {
   notes: ["ACC-1 Gi1/0/1 is the likeliest port: no LLDP or CDP neighbour on it and it is not a trunk."],
   shown: 2, total: 2,
 };
-const nothing = { ...located, facts: [], coverage: [], notes: [`No MAC table of run ${RUN} holds 0000.0000.0bad.`], shown: 0, total: 0 };
+const nothing = { ...located, facts: [], coverage: [], notes: [`No MAC table of the run of ${utc(STARTED)} holds 0000.0000.0bad.`], shown: 0, total: 0 };
 
 // Three kept runs, newest first, and what the history makes of them.
 const DAY = 86_400_000;
@@ -345,7 +356,7 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
     const f = a.filter ?? "all";
     const chosen = rows.filter((t) => f === "all" || (f === "unknown" ? unknown(t) : t.status === f));
     const offset = a.offset ?? 0;
-    return { runs: kept.slice(0, a.runs ?? 10), counts, knownList: known.length, total: chosen.length, offset, endpoints: chosen.slice(offset, offset + (a.limit ?? 100)) };
+    return { runs: kept.slice(0, a.runs ?? 10), passedOver: 2, counts, knownList: known.length, total: chosen.length, offset, endpoints: chosen.slice(offset, offset + (a.limit ?? 100)) };
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
@@ -364,7 +375,7 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
       if (cmd === "unused_ports") {
         const atLeast = args.atLeast ?? 3;
         const ports = kept.length >= atLeast ? portUse.filter((x) => x.unusedRuns >= atLeast) : [];
-        return Promise.resolve({ runs: kept, atLeast, portsRead: 40, total: ports.length, offset: 0, ports });
+        return Promise.resolve({ runs: kept, passedOver: 1, atLeast, portsRead: 40, total: ports.length, offset: 0, ports });
       }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
@@ -376,10 +387,14 @@ await page2.addInitScript(({ p, c, run, located, nothing, tracks, kept, portUse 
       if (cmd === "list_collection_runs") return Promise.resolve([
         { id: "col-plan", projectId: p.meta.id, seed: "192.0.2.1", startedMs: run.startedMs + 60000, finishedMs: null, status: "finished", planOnly: true, diagnosticDir: null, source: "live", devices: 0 },
         { id: run.id, projectId: p.meta.id, seed: "192.0.2.1", startedMs: run.startedMs, finishedMs: run.startedMs + 9000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 7 },
+        // An earlier run that read more of the network.
+        { id: "col-full", projectId: p.meta.id, seed: "192.0.2.0/28", startedMs: run.startedMs - 86400000, finishedMs: run.startedMs - 86390000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 12 },
       ]);
       if (cmd === "query_run") {
         const what = args?.args?.what ?? "";
         if (what === "boom") return Promise.reject(new Error("There is no query called boom."));
+        // Held until the harness lets it go, where it asks for that.
+        if (window.__holdAnswer) return new Promise((done) => { window.__letAnswerGo = () => done(what.startsWith("0210") ? located : nothing); });
         return Promise.resolve(what.startsWith("0210") ? located : nothing);
       }
       return Promise.resolve([]);
@@ -406,7 +421,7 @@ check("the newest collection run is the source, not the one that only planned",
 check("the source names the run and its age",
   /3 hours ago/.test(await select.locator("option:checked").innerText()), await select.locator("option:checked").innerText());
 check("the panel says the run is asked, how old it is and that nothing is sent",
-  /Asking collection run col-1764800000000, collected 3 hours ago/.test(await panel.innerText()) && /Nothing is sent/.test(await panel.innerText()),
+  /Asking the run collected 3 hours ago/.test(await panel.innerText()) && !/col-1764800000000/.test(await panel.innerText()) && /Nothing is sent/.test(await panel.innerText()),
   await panel.innerText());
 
 const box2 = panel.locator("input.cv-mono").first();
@@ -424,8 +439,11 @@ check("each fact the run gave is a row", (await factRows.count()) === 2, String(
 const firstRow = await factRows.first().innerText();
 check("the likeliest port comes first and is marked", /ACC-1/.test(firstRow) && /Gi1\/0\/1/.test(firstRow) && /likeliest port/.test(firstRow), firstRow);
 check("it says where the run saw it, never where it is", /was seen on ACC-1 Gi1\/0\/1/.test(firstRow) && !/ is at /.test(firstRow), firstRow);
-check("each fact names its command, device and time", /show mac address-table on dev-acc-1, reply at /.test(firstRow), firstRow);
-check("and its evidence", (await factRows.first().locator(".cv-cite-chip").count()) === 1 && /mac_table · dev-acc-1/.test(firstRow), firstRow);
+check("each fact names its command, its device as the fact names it, and the time", /show mac address-table on ACC-1, reply at /.test(firstRow) && !/dev-acc-1/.test(firstRow), firstRow);
+check("and its evidence, the table and the device by the names a person reads", (await factRows.first().locator(".cv-cite-chip").count()) === 1 && /MAC table · ACC-1/.test(firstRow) && !/mac_table/.test(firstRow), firstRow);
+check("the handle itself stays behind the chip, for whoever wants it", ((await factRows.first().locator(".cv-cite-chip").getAttribute("title")) ?? "").includes(`ev:${RUN}/dev-acc-1/21/mac_table/0123456789ab`) && /show mac address-table on ACC-1/.test((await factRows.first().locator(".cv-cite-chip").getAttribute("title")) ?? ""));
+check("the mark is a word of its own beside the name", /^ACC-1 likeliest port$/.test((await factRows.first().locator("td").first().textContent()).trim()), await factRows.first().locator("td").first().textContent());
+check("what the run says names no run by its id: the run asked is named above the rows", !new RegExp(RUN).test(await panel.innerText()) && /VLAN 10; no LLDP or CDP neighbour/.test(firstRow), firstRow);
 check("the port it leads on from is not marked", !/likeliest port/.test(await factRows.nth(1).innerText()), await factRows.nth(1).innerText());
 const factShow = factRows.first().locator('[data-action="whereis-show"]');
 const factSsh = factRows.first().locator('[data-action="whereis-ssh"]');
@@ -438,19 +456,44 @@ await settle(page2);
 const factCsvCall = await page2.evaluate(() => window.__calls.filter((c) => c.cmd === "save_export").at(-1)?.args);
 const factCsv = factCsvCall ? Buffer.from(factCsvCall.contentsB64, "base64").toString("utf8") : "";
 check("the run's answer saves as CSV, each fact with its command and handle",
-  factCsv.startsWith("Device,Port,VLAN,Likeliest,Says,Evidence,Handles,Run\r\nACC-1,Gi1/0/1,10,yes,") && factCsv.includes(`ev:${RUN}/dev-acc-1/21/mac_table/0123456789ab`) && /show mac address-table on dev-acc-1/.test(factCsv),
+  factCsv.startsWith("Device,Port,VLAN,Likeliest,Says,Evidence,Handles,Run\r\nACC-1,Gi1/0/1,10,yes,") && factCsv.includes(`ev:${RUN}/dev-acc-1/21/mac_table/0123456789ab`) && /show mac address-table on ACC-1, reply at /.test(factCsv) && /show mac address-table on DIST-1, reply at /.test(factCsv),
   factCsv);
+check("nor is the run called by its id in any sentence, on screen or in the file", !/run col-/.test(await panel.innerText()) && !/run col-/.test(factCsv) && /in the run of \d{4}-/.test(factCsv), firstRow);
 check("the run's notes are shown", /is the likeliest port/.test(await panel.innerText()));
 
 const gaps = panel.locator("details.cv-whereis-gaps");
 check("a device whose table held nothing is counted", /1 device holds nothing to search here/.test(await gaps.innerText()), await gaps.innerText());
 await gaps.locator("summary").click();
-check("and says why: asked, and none found", /CORE-1 — mac_table: None found by show mac address-table at /.test(await gaps.innerText()), await gaps.innerText());
+check("and says why: asked, and none found, the table by its name", /CORE-1 — MAC table: None found by show mac address-table at /.test(await gaps.innerText()) && !/mac_table/.test(await gaps.innerText()), await gaps.innerText());
 
+// While the next question is asked, the last answer is not under it.
+await page2.evaluate(() => { window.__holdAnswer = true; });
 await box2.fill("0000.0000.0bad");
 await settle(page2);
-check("a miss in the run says so", /Nothing in collection run col-1764800000000 matches "0000.0000.0bad"/.test(await panel.innerText()), await panel.innerText());
+await page2.waitForFunction(() => Boolean(window.__letAnswerGo));
+check("while a question is asked the last answer's rows are gone, and it says it is asking",
+  (await factRows.count()) === 0 && /Asking/.test(await panel.innerText()) && !/Nothing in the run/.test(await panel.innerText()), await panel.innerText());
+await page2.evaluate(() => { window.__holdAnswer = false; window.__letAnswerGo(); });
+await settle(page2);
+check("a miss in the run says so", /Nothing in the run of .+ matches "0000.0000.0bad"/.test(await panel.innerText()), await panel.innerText());
 check("and lists nothing", (await factRows.count()) === 0);
+check("the run's own note names the run by when it was run", /No MAC table of the run of .+ holds 0000\.0000\.0bad/.test(await panel.innerText()) && !new RegExp(RUN).test(await panel.innerText()), await panel.innerText());
+check("and names the earlier run that read more devices, to be chosen above",
+  /The run of .+ read 12 devices, more than this one: choose it under Found by to ask it\./.test(await panel.innerText()) && !/col-full/.test(await panel.innerText()), await panel.innerText());
+check("every run that can be asked is offered, each with what it read",
+  (await select.locator('option[value="collected:col-full"]').count()) === 1 && /12 devices/.test(await select.locator('option[value="collected:col-full"]').innerText()) && (await select.locator('option[value="collected:col-plan"]').count()) === 0,
+  (await select.locator("option").allInnerTexts()).join(" | "));
+await select.selectOption("collected:col-full");
+await settle(page2);
+{
+  const asked = await page2.evaluate(() => window.__calls.filter((c) => c.cmd === "query_run").map((c) => c.args));
+  check("the run chosen is the one asked, and named beside the answer",
+    asked.at(-1)?.runId === "col-full" && asked.at(-1)?.args?.what === "0000.0000.0bad" && /Asking the run collected 27 hours ago/.test(await panel.innerText()),
+    JSON.stringify(asked.at(-1)));
+  check("an older run that read more says nothing of another run", !/more than this one/.test(await panel.innerText()));
+}
+await select.selectOption(`collected:${RUN}`);
+await settle(page2);
 
 await box2.fill("boom");
 await settle(page2);
@@ -491,6 +534,8 @@ const endpointRows = endpoints.locator("table tbody tr");
 check("every MAC the kept runs saw is listed, a page at a time", (await endpointRows.count()) === 50, String(await endpointRows.count()));
 check("the page says which runs it read and that nothing is sent", /Read from 3 kept collection runs, .* to .*\. Nothing is sent\./.test(await endpoints.innerText()), await endpoints.innerText());
 check("without a known list it says nothing is flagged unknown", /No known-device list is kept/.test(await endpoints.innerText()));
+check("and how many stopped runs were passed over, which say nothing of what is gone",
+  /^2 runs that were stopped or did not finish are passed over: what they did not read is neither gone nor unused\.$/.test(await endpoints.locator('[data-region="whereis-passed-over"]').innerText().catch(() => "")), await endpoints.innerText());
 const filter = endpoints.locator('[data-field="endpoint-filter"]');
 const options = (await filter.locator("option").allTextContents()).join(" | ");
 check("the filter counts what each holds", /New since the run before \(1\)/.test(options) && /Moved \(1\)/.test(options) && /All \(65\)/.test(options), options);
@@ -536,6 +581,7 @@ const unusedRows = unused.locator("table tbody tr");
 check("access ports unused in the newest three runs are listed", (await unusedRows.count()) === 2 && (await lastCall("unused_ports"))?.atLeast === 3,
   JSON.stringify(await lastCall("unused_ports")));
 check("with how many runs and how many ports were read", /2 of 40 access ports were unused in each of the newest 3 runs/.test(await unused.innerText()), await unused.innerText());
+check("and that a stopped run took no part in the count", /1 run that was stopped or did not finish is passed over/.test(await unused.innerText()), await unused.innerText());
 check("each says its state and that it was not used in the runs read", /GigabitEthernet1\/0\/20\s+down\s+spare\s+3 runs/.test(await unusedRows.first().innerText()) && /Not in the runs read/.test(await unusedRows.first().innerText()),
   await unusedRows.first().innerText());
 await unused.locator('[data-field="unused-at-least"]').selectOption("2");

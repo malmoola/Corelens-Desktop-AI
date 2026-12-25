@@ -1,0 +1,4 @@
+Displaying ipv4 routes selected for forwarding
+
+198.51.100.0/24, vrf default
+	nullroute,  [1/0],  static

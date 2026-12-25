@@ -1,3 +1,4 @@
+import { useTimes } from './useTimes';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
@@ -7,6 +8,7 @@ import { ipc, isDesktop, type IncidentAudience, type IncidentSummary, type Inves
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
+import { ShowInFolder } from './ShowInFolder';
 
 /**
  * Investigations: an assistant reaches a device only inside one the
@@ -194,6 +196,7 @@ export function LiveSessionSign() {
  * with what it has used, an open one closable.
  */
 export function LiveSessionSetup() {
+  const times = useTimes();
   const doc = useStore((s) => s.doc);
   const view = useStore((s) => s.investigations);
   const names = useMemo(() => deviceNames(doc.pages), [doc]);
@@ -292,8 +295,8 @@ export function LiveSessionSetup() {
             return (
               <li key={i.id} data-investigation={i.id} data-state={i.state}>
                 <span>
-                  <span className="cv-mono">{new Date(i.createdMs).toLocaleString()}</span> · {t(`investigations.state.${i.state}`)} · {i.devices.join(', ')} ·{' '}
-                  <span data-hint="investigation-used">{t('investigations.used', { used: i.used, budget: i.budget })}</span>
+                  <span className="cv-mono">{times.when(i.createdMs)}</span> · {t(`investigations.state.${i.state}`)} · {i.devices.join(', ')} ·{' '}
+                  <span data-hint="investigation-used">{t('investigations.used', { used: i.used, count: i.budget })}</span>
                 </span>
                 <span className="cv-help"> {i.symptom}</span>
                 {summary?.chat && (
@@ -380,7 +383,7 @@ function IncidentReportDialog({ inv, onClose }: { inv: Investigation; onClose: (
     setSaved(null);
     try {
       const bytes = await ipc.incidentReport(inv.id, audience, format, summary, read);
-      const path = await saveExport(`${slug(projectName)}-incident-${audience}.${format}`, bytes, format === 'pdf' ? 'application/pdf' : 'text/markdown');
+      const path = await saveExport(`${slug(projectName)}-incident-${audience}.${format}`, bytes, format === 'pdf' ? 'application/pdf' : 'text/markdown', useStore.getState().settings.exportFolder);
       if (path) setSaved(path);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -444,9 +447,9 @@ function IncidentReportDialog({ inv, onClose }: { inv: Investigation; onClose: (
           )}
         </section>
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
-        {saved && <p className="cv-help" role="status" data-hint="incident-saved">{t('incidentReport.saved', { path: saved })}</p>}
+        {saved && <p className="cv-help" role="status" data-hint="incident-saved">{t('incidentReport.saved', { path: saved })}<ShowInFolder path={saved} /></p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" data-action="incident-cancel" onClick={onClose}>{t('incidentReport.cancel')}</button>
+          <button type="button" className="cv-btn" data-action="incident-cancel" data-escape onClick={onClose}>{t('incidentReport.cancel')}</button>
           <button type="button" className="cv-btn cv-btn-primary" data-action="incident-export" disabled={busy || asking || unread} onClick={() => void save()}>
             {busy ? t('incidentReport.exporting') : t('incidentReport.export')}
           </button>

@@ -1041,6 +1041,50 @@ pub fn scan_watched(
     progress: ScanProgress<'_>,
     stopped: &(dyn Fn() -> bool + Sync),
 ) -> Result<IconLibrary, String> {
+    scan_with(dir, skip, progress, stopped, &Visio::system(), None)
+}
+
+/// [`scan_watched`], keeping what each Visio stencil in the folder converts
+/// to in `cache`, a folder of the data folder: the next scan converts only
+/// the stencils that are new or changed, or all of them if the converter
+/// changed.
+pub fn scan_cached(
+    dir: &str,
+    skip: &[String],
+    progress: ScanProgress<'_>,
+    stopped: &(dyn Fn() -> bool + Sync),
+    cache: &Path,
+) -> Result<IconLibrary, String> {
+    scan_with(dir, skip, progress, stopped, &Visio::system(), Some(cache))
+}
+
+/// How a scan converts a Visio file: whether it can, the conversion, and
+/// who converts, which a kept conversion must match.
+pub(crate) struct Visio<'a> {
+    pub available: &'a dyn Fn() -> bool,
+    pub convert: &'a dyn Fn(&Path) -> Result<crate::shapeconv::VisioDrawings, String>,
+    pub identity: &'a dyn Fn() -> String,
+}
+
+impl Visio<'static> {
+    /// libvisio's tools on this computer.
+    fn system() -> Visio<'static> {
+        Visio {
+            available: &crate::shapeconv::libvisio_available,
+            convert: &crate::shapeconv::convert_visio,
+            identity: &crate::shapeconv::visio_converter_identity,
+        }
+    }
+}
+
+pub(crate) fn scan_with(
+    dir: &str,
+    skip: &[String],
+    progress: ScanProgress<'_>,
+    stopped: &(dyn Fn() -> bool + Sync),
+    visio: &Visio<'_>,
+    cache: Option<&Path>,
+) -> Result<IconLibrary, String> {
     let root = PathBuf::from(dir);
     if !root.is_dir() {
         return Err(format!("{dir} is not a directory"));
@@ -1297,14 +1341,18 @@ pub fn scan_watched(
     // named with what the converter said, and the rest go on.
     let system = crate::shapeconv::System::this();
     if !halted && !full && !found.visio.is_empty() {
-        if !crate::shapeconv::libvisio_available() {
+        if !(visio.available)() {
             notes.push(ScanNote::ConverterMissing {
                 converter: Converter::Libvisio,
                 files: found.visio.len(),
-                advice: crate::edition::converter_advice(crate::shapeconv::libvisio_advice(system)),
+                advice: crate::shapeconv::libvisio_advice(system),
             });
         } else {
             let (mut converted, mut made, mut metafiles) = (0usize, 0usize, 0usize);
+            // A stencil in the folder itself is kept by its path; one out of
+            // an archive has a path of this scan's own and is converted.
+            let mut kept =
+                cache.map(|dir| crate::stencil_cache::Cache::open(dir, (visio.identity)()));
             'files: for item in std::mem::take(&mut found.visio) {
                 if stopped() {
                     halted = true;
@@ -1312,11 +1360,47 @@ pub fn scan_watched(
                 }
                 read += 1;
                 progress(&format!("Converting {}", item.name), read, Some(total));
-                let svgs = match crate::shapeconv::convert_visio(&item.path) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        problems.push(Problem::new(item.label, Why::ConversionFailed, Some(e)));
-                        continue;
+                let stamp = if item.loose {
+                    crate::stencil_cache::Stamp::of(&item.path)
+                } else {
+                    None
+                };
+                let earlier = match (kept.as_mut(), stamp) {
+                    (Some(k), Some(st)) => k.get(&item.path, st),
+                    _ => None,
+                };
+                let svgs = match earlier {
+                    Some(v) => v,
+                    None => {
+                        match (visio.convert)(&item.path) {
+                            Ok(drawn) => {
+                                // Kept as the file was before it was read: one
+                                // that changed meanwhile is converted again,
+                                // and so is one whose pictures did not all
+                                // come out this time.
+                                if let (Some(k), Some(st)) = (kept.as_mut(), stamp) {
+                                    if drawn.whole
+                                        && crate::stencil_cache::Stamp::of(&item.path) == Some(st)
+                                    {
+                                        k.put(&item.path, st, &drawn.svgs);
+                                    } else {
+                                        k.forget(&item.path);
+                                    }
+                                }
+                                drawn.svgs
+                            }
+                            Err(e) => {
+                                if let Some(k) = kept.as_mut() {
+                                    k.forget(&item.path);
+                                }
+                                problems.push(Problem::new(
+                                    item.label,
+                                    Why::ConversionFailed,
+                                    Some(e),
+                                ));
+                                continue;
+                            }
+                        }
                     }
                 };
                 converted += 1;
@@ -1361,6 +1445,9 @@ pub fn scan_watched(
                     });
                 }
             }
+            if let Some(k) = kept {
+                k.finish();
+            }
             if converted > 0 {
                 notes.push(ScanNote::VisioConverted {
                     files: converted,
@@ -1374,9 +1461,7 @@ pub fn scan_watched(
             if metafiles > 0 && !crate::shapeconv::soffice_available() {
                 notes.push(ScanNote::MetafilePictures {
                     icons: metafiles,
-                    advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
-                        system,
-                    )),
+                    advice: crate::shapeconv::libreoffice_advice(system),
                 });
             }
         }
@@ -1390,9 +1475,7 @@ pub fn scan_watched(
             notes.push(ScanNote::ConverterMissing {
                 converter: Converter::Libreoffice,
                 files: found.convertible.len(),
-                advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
-                    system,
-                )),
+                advice: crate::shapeconv::libreoffice_advice(system),
             });
         } else {
             // Unique per *invocation*, not per process. Named by pid
@@ -2342,9 +2425,7 @@ mod folder_tests {
         let missing = super::ScanNote::ConverterMissing {
             converter: super::Converter::Libreoffice,
             files: 1,
-            advice: crate::edition::converter_advice(crate::shapeconv::libreoffice_advice(
-                crate::shapeconv::System::this(),
-            )),
+            advice: crate::shapeconv::libreoffice_advice(crate::shapeconv::System::this()),
         };
         assert!(
             lib.skipped.iter().any(|s| s.contains("router.emf")) || lib.notes.contains(&missing),
@@ -3134,33 +3215,6 @@ mod folder_tests {
         assert_eq!(broken.why, super::Why::ConversionFailed);
     }
 
-    /// The App Store's copy starts no converter: a folder of stencils there
-    /// is reported as needing one it cannot start, never converted.
-    #[test]
-    fn the_store_edition_still_converts_nothing() {
-        if !crate::edition::STORE {
-            assert_eq!(
-                crate::edition::converter_advice(crate::shapeconv::Advice::ReinstallCorelens),
-                crate::shapeconv::Advice::ReinstallCorelens
-            );
-            return;
-        }
-        assert!(!crate::shapeconv::libvisio_available());
-        assert!(!crate::shapeconv::soffice_available());
-        let dir = tempfile::tempdir().expect("tempdir");
-        write(&dir.path().join("stencil.vss"), "binary-ish");
-        let lib = super::scan(dir.path().to_str().unwrap()).expect("scan");
-        assert!(lib.icons.is_empty());
-        assert_eq!(
-            lib.notes,
-            vec![super::ScanNote::ConverterMissing {
-                converter: super::Converter::Libvisio,
-                files: 1,
-                advice: crate::shapeconv::Advice::StoreEdition
-            }]
-        );
-    }
-
     /// The notes travel as the page reads them: a kind and counts.
     #[test]
     fn the_notes_reach_the_page_as_kinds_and_counts() {
@@ -3219,5 +3273,185 @@ mod folder_tests {
             lib.notes
         );
         eprintln!("3,600 SVGs scanned in {:?}", started.elapsed());
+    }
+
+    /// A scan of `dir` through a stand-in for libvisio that counts what it
+    /// converts, keeping conversions in `cache`. A stencil whose contents
+    /// say "broken" fails to convert.
+    fn scan_counting(
+        dir: &std::path::Path,
+        cache: &std::path::Path,
+        converted: &std::sync::Mutex<Vec<String>>,
+    ) -> super::IconLibrary {
+        scan_through(dir, cache, converted, &|| true)
+    }
+
+    /// [`scan_counting`], where `pictures` says whether this conversion's
+    /// pictures all came out.
+    fn scan_through(
+        dir: &std::path::Path,
+        cache: &std::path::Path,
+        converted: &std::sync::Mutex<Vec<String>>,
+        pictures: &dyn Fn() -> bool,
+    ) -> super::IconLibrary {
+        let convert = |p: &std::path::Path| -> Result<crate::shapeconv::VisioDrawings, String> {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            converted.lock().unwrap().push(name);
+            let body = fs::read_to_string(p).map_err(|e| e.to_string())?;
+            if body.contains("broken") {
+                return Err("the stand-in could not read it".into());
+            }
+            Ok(crate::shapeconv::VisioDrawings {
+                svgs: vec![format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="{}" height="4"/></svg>"#,
+                    body.len()
+                )],
+                whole: pictures(),
+            })
+        };
+        let visio = super::Visio {
+            available: &|| true,
+            convert: &convert,
+            identity: &|| "stand-in 1".to_string(),
+        };
+        super::scan_with(
+            dir.to_str().unwrap(),
+            &[],
+            &|_, _, _| {},
+            &|| false,
+            &visio,
+            Some(cache),
+        )
+        .expect("scan")
+    }
+
+    fn taken(converted: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+        let mut v = std::mem::take(&mut *converted.lock().unwrap());
+        v.sort();
+        v
+    }
+
+    /// The second scan of a folder converts nothing and draws the same
+    /// palette; a stencil that changed is converted again, and only it; a
+    /// new one is converted; a removed one's entry goes; one that failed
+    /// is tried again on every scan until it converts.
+    #[test]
+    fn a_stencil_is_converted_again_only_when_it_is_new_changed_or_failed() {
+        let lib_dir = tempfile::tempdir().expect("tempdir");
+        let data = tempfile::tempdir().expect("tempdir");
+        let cache = data.path().join(crate::stencil_cache::FOLDER);
+        let converted = std::sync::Mutex::new(Vec::new());
+        write(&lib_dir.path().join("racks.vss"), "racks");
+        write(&lib_dir.path().join("Cisco/switches.vssx"), "switches");
+        write(&lib_dir.path().join("odd.vss"), "broken");
+
+        let first = scan_counting(lib_dir.path(), &cache, &converted);
+        assert_eq!(taken(&converted), ["odd.vss", "racks.vss", "switches.vssx"]);
+        assert!(first
+            .problems
+            .iter()
+            .any(|p| p.file == "odd.vss" && p.why == super::Why::ConversionFailed));
+
+        let second = scan_counting(lib_dir.path(), &cache, &converted);
+        assert_eq!(taken(&converted), ["odd.vss"], "only the one that failed");
+        let svgs = |l: &super::IconLibrary| {
+            l.icons
+                .iter()
+                .map(|i| {
+                    (
+                        i.id.clone(),
+                        i.name.clone(),
+                        i.category.clone(),
+                        i.svg.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(svgs(&first), svgs(&second), "the same palette");
+        assert_eq!(first.notes, second.notes);
+
+        // Changed: a new size, and a time of its own.
+        write(&lib_dir.path().join("racks.vss"), "racks, two of them");
+        write(&lib_dir.path().join("odd.vss"), "mended");
+        write(&lib_dir.path().join("new.vsd"), "new");
+        let third = scan_counting(lib_dir.path(), &cache, &converted);
+        assert_eq!(taken(&converted), ["new.vsd", "odd.vss", "racks.vss"]);
+        assert_eq!(third.icons.len(), 4);
+        scan_counting(lib_dir.path(), &cache, &converted);
+        assert!(taken(&converted).is_empty(), "all of them kept now");
+
+        let entries = || {
+            fs::read_dir(&cache)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().len() == 64 + ".json".len())
+                .count()
+        };
+        assert_eq!(entries(), 4);
+        fs::remove_file(lib_dir.path().join("Cisco/switches.vssx")).unwrap();
+        let fourth = scan_counting(lib_dir.path(), &cache, &converted);
+        assert!(taken(&converted).is_empty());
+        assert_eq!(fourth.icons.len(), 3);
+        assert_eq!(entries(), 3, "the removed stencil's entry went");
+    }
+
+    /// A stencil whose pictures did not all come out, LibreOffice having
+    /// failed that once, is not kept: the next scan converts it again, and
+    /// once it comes out whole it is kept. An entry kept earlier for it
+    /// goes when a conversion is not whole.
+    #[test]
+    fn a_stencil_whose_pictures_did_not_come_out_is_converted_again() {
+        let lib_dir = tempfile::tempdir().expect("tempdir");
+        let data = tempfile::tempdir().expect("tempdir");
+        let cache = data.path().join(crate::stencil_cache::FOLDER);
+        let converted = std::sync::Mutex::new(Vec::new());
+        write(&lib_dir.path().join("racks.vss"), "racks");
+        let entries = || {
+            fs::read_dir(&cache)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().len() == 64 + ".json".len())
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+
+        let first = scan_through(lib_dir.path(), &cache, &converted, &|| false);
+        assert_eq!(first.icons.len(), 1, "the stencil is still drawn");
+        assert_eq!(taken(&converted), ["racks.vss"]);
+        assert_eq!(entries(), 0, "nothing kept for it");
+        scan_through(lib_dir.path(), &cache, &converted, &|| true);
+        assert_eq!(taken(&converted), ["racks.vss"], "converted again");
+        assert_eq!(entries(), 1);
+        scan_through(lib_dir.path(), &cache, &converted, &|| false);
+        assert!(taken(&converted).is_empty(), "whole, so kept");
+
+        // Changed, and this time not whole: the earlier entry goes.
+        write(&lib_dir.path().join("racks.vss"), "racks, two of them");
+        scan_through(lib_dir.path(), &cache, &converted, &|| false);
+        assert_eq!(taken(&converted), ["racks.vss"]);
+        assert_eq!(entries(), 0, "the old entry went");
+        scan_through(lib_dir.path(), &cache, &converted, &|| false);
+        assert_eq!(taken(&converted), ["racks.vss"], "and it is tried again");
+    }
+
+    /// A stencil out of a zip is converted on every scan: its file is one
+    /// this scan made, so nothing is kept for it.
+    #[test]
+    fn a_stencil_out_of_an_archive_is_not_kept() {
+        let lib_dir = tempfile::tempdir().expect("tempdir");
+        let data = tempfile::tempdir().expect("tempdir");
+        let cache = data.path().join(crate::stencil_cache::FOLDER);
+        let converted = std::sync::Mutex::new(Vec::new());
+        fs::write(
+            lib_dir.path().join("pack.zip"),
+            zip_of(&[("pack/racks.vss", b"racks")]),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let lib = scan_counting(lib_dir.path(), &cache, &converted);
+            assert_eq!(lib.icons.len(), 1);
+            assert_eq!(taken(&converted).len(), 1);
+        }
     }
 }

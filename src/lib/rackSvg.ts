@@ -12,6 +12,7 @@
 import { elevation, furnitureRackables, placeOf, usageOf, type Rack, type RackFace, type Rackable } from './rack';
 import { cableColour, isUnracked, patchCablesFor, powerCordsFor, spreadStubs, type LinkLike } from './rackCables';
 import { stackCables, stackPreset, type Stack } from './stacking';
+import { textWidth } from './textWidth';
 
 const UNIT = 18;
 const RACK_W = 220;
@@ -23,6 +24,15 @@ const WHEEL = ['#2563eb', '#16a34a', '#d97706', '#9333ea', '#dc2626', '#0891b2']
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+/** As much of a name as fits in `room`, at the size names are written, with
+ *  dots where it was cut. */
+function shortened(name: string, room: number): string {
+  if (textWidth(name, 11) <= room) return name;
+  let cut = name.length;
+  while (cut > 1 && textWidth(`${name.slice(0, cut)}…`, 11) > room) cut -= 1;
+  return `${name.slice(0, cut).trimEnd()}…`;
 }
 
 export function rackElevationSvg(
@@ -86,7 +96,6 @@ export function rackElevationSvg(
       const label = `${item.device.label}${reserved && item.device.note ? ` — ${item.device.note}` : ''}${item.seen === 'behind' ? ' (rear)' : ''}`;
       parts.push(
         `<rect x="${plateX}" y="${y + 1}" width="${plateW}" height="${h - 2}" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="${item.clash ? 2 : 1}"${reserved ? ' stroke-dasharray="4 3"' : ''}/>`,
-        `<text x="${x + RAIL + RACK_W / 2}" y="${y + h / 2 + 4}" text-anchor="middle" font-size="11" fill="#1f2933"${item.seen === 'behind' ? ' font-style="italic"' : ''}>${esc(label)}</text>`,
       );
       if (item.device.stack) {
         parts.push(`<circle cx="${x + RAIL + 12}" cy="${y + h / 2}" r="6" fill="#1f2933"/>`, `<text x="${x + RAIL + 12}" y="${y + h / 2 + 3}" text-anchor="middle" font-size="8" fill="#ffffff">${item.device.stack.member}</text>`);
@@ -96,6 +105,9 @@ export function rackElevationSvg(
       const ports = face === 'front'
         ? (d.kind === 'furniture' ? (d.furniture === 'patch-panel' ? 24 : d.furniture === 'fibre-panel' ? 12 : d.furniture === 'pdu' ? (d.outlets ?? 8) : 0) : (d.portCount ?? 0))
         : (d.kind === 'furniture' ? (d.furniture === 'pdu' ? (d.outlets ?? 8) : 0) : 2);
+      // Where what is drawn at the right of the faceplate begins: the name is
+      // at its left, as on the screen, and ends before it.
+      let taken = plateX + plateW - (item.device.airflow && item.device.airflow !== 'passive' ? 14 : 4);
       if (item.seen === 'face' || face === 'rear') {
         const n = Math.min(ports, 48);
         const rows = face === 'rear' && d.kind !== 'furniture' ? 1 : 2;
@@ -103,6 +115,7 @@ export function rackElevationSvg(
         const cell = face === 'rear' && d.kind !== 'furniture' ? 10 : 4;
         const x0 = plateX + plateW - 7 - cols * cell;
         const y0 = y + (rows === 1 ? h / 2 - 3 : h / 2 - 4);
+        if (n > 0) taken = Math.min(taken, x0);
         for (let i = 0; i < n; i++) {
           const col = Math.floor(i / rows);
           const row = i % rows;
@@ -114,6 +127,8 @@ export function rackElevationSvg(
           return { x: x0 + Math.floor(i / rows) * cell + (cell - 1) / 2, y: y0 + (i % rows) * 4 + (rows === 1 ? 3 : 1.5), top: y, bottom: y + h };
         });
       }
+      const nameX = item.device.stack ? x + RAIL + 22 : plateX + 7;
+      parts.push(`<text x="${nameX}" y="${y + h / 2 + 4}" font-size="11" fill="#1f2933"${item.seen === 'behind' ? ' font-style="italic"' : ''}>${esc(shortened(label, taken - 6 - nameX))}</text>`);
       if (item.device.airflow && item.device.airflow !== 'passive') {
         const intake = (item.device.airflow === 'front-to-back') === (face === 'front');
         parts.push(`<text x="${plateX + plateW - 7}" y="${y + h / 2 + 4}" text-anchor="middle" font-size="10" fill="${intake ? '#2563eb' : '#dc2626'}">${item.device.airflow === 'side-to-side' ? '⇆' : intake ? '⇥' : '⇤'}</text>`);
@@ -236,6 +251,8 @@ export function rackElevationSvg(
   const tbH = 62;
   const tbX = width - GAP - tbW;
   const tbY = height - tbH - 8;
+  // The drawing's date is fixed, year first, whatever the Times setting, as
+  // the CAD file of the same racks writes it.
   const date = (options.date ?? new Date()).toISOString().slice(0, 10);
   const places = [...new Set(racks.map(placeOf).filter(Boolean))].join('; ');
   parts.push(

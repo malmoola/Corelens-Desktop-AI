@@ -47,16 +47,16 @@ const report = {
   startedMs: NOW,
   finishedMs: NOW + 9000,
   cancelled: false,
-  summary: ["1 of 2 device(s) in the whole project checked (quick run).", "2 critical and 0 warning finding(s); 31 check(s) passed.", "Most likely cause: VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1) (95% confidence)."],
+  summary: ["1 of 2 devices in the whole project checked (quick run).", "2 critical findings; 31 checks passed.", "Most likely cause: VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1) (95% confidence)."],
   devices: [
     { name: "SW1", address: "192.0.2.10", platform: "cisco_ios", reached: true, error: null, commandsRun: 22, commandsFailed: 0 },
     { name: "SW2", address: "192.0.2.11", platform: "", reached: false, error: "There is no route from this computer to 192.0.2.11", commandsRun: 0, commandsFailed: 0 },
   ],
   symptomPlaybook: "no-ip-address@1",
   timeline: [
-    { atMs: NOW + 3000, title: "Quick checks on 1 of 2 device(s)", detail: "22 answers read so far; no cause found yet" },
+    { atMs: NOW + 3000, title: "Quick checks on 1 of 2 devices", detail: "22 answers read so far; no cause found yet" },
     { atMs: NOW + 3100, title: "Deeper", detail: "No cause came out a warning with at least 80% confidence, so the rest of each playbook's commands are asked." },
-    { atMs: NOW + 9000, title: "Full checks on 1 of 2 device(s)", detail: "40 answers read so far; most likely: VLAN 20 is not allowed (95% confidence)" },
+    { atMs: NOW + 9000, title: "Full checks on 1 of 2 devices", detail: "40 answers read so far; most likely: VLAN 20 is not allowed (95% confidence)" },
   ],
   specialists: [
     { id: "switching", title: "Switching and spanning tree", called: true, passed: 9, findings: 1, worst: "critical", notChecked: 0, causes: ["VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)"] },
@@ -69,6 +69,7 @@ const report = {
   hypotheses: [
     { cause: "dhcp_helper", title: "DHCP relay missing on a VLAN", status: "ruled_out", why: "The VLAN's gateway does not relay DHCP to the server.", found: null },
     { cause: "trunk_vlan_pruned", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", status: "found", why: "The VLAN is missing on a trunk.", found: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20" },
+    { cause: "ospf_not_full", title: "OSPF neighbour not FULL", status: "explained", why: "An adjacency is not full.", found: null, left: [], note: "Its check found something, which a more likely cause explains." },
     { cause: "svi_down", title: "A VLAN interface down", status: "not_checked", why: "The VLAN's gateway interface is down.", found: null },
   ],
   causes: [{ id: "trunk_vlan_pruned|x.trunk_vlan_mismatch|sw2|gi1/0/1|20", title: "VLAN 20 is not allowed on SW2 Gi1/0/1 (the trunk to SW1)", severity: "critical", confidence: 0.95, why: "The VLAN exists on both switches but only one end of the trunk carries it.", findings: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20", "x.fhrp_split|sw1|192.0.2.129"], supporting: ["SW2: allowed: 1,10", "SW1 — SW1, SW2 are all active for gateway 192.0.2.129"], rulingOut: ["No interface errors on SW2, so it is not a bad cable."] }],
@@ -78,16 +79,20 @@ const report = {
     { id: "x.fhrp_split|sw1|192.0.2.129", check: "x.fhrp_split", title: "Gateway redundancy split", layer: "l3", severity: "critical", device: "SW1", says: "SW1, SW2 are all active for gateway 192.0.2.129", fields: {}, evidence: [] },
   ],
   passed: [{ check: "l2.err_disabled", title: "Port err-disabled", layer: "l2", devices: ["SW1"], says: "No port is err-disabled." }],
-  notChecked: [{ device: "SW2", check: "*", why: "There is no route from this computer to 192.0.2.11" }],
+  notChecked: [
+    { device: "SW2", check: "*", why: "There is no route from this computer to 192.0.2.11" },
+    { device: "SW1", check: "l3.bgp_down", title: "BGP session not established", why: "this device does not have `show ip bgp summary`", absent: true },
+    { device: "SW3", check: "l3.bgp_down", title: "BGP session not established", why: "this device does not have `show ip bgp summary`", absent: true },
+  ],
   plan: [
     { seq: 1, cause: "trunk_vlan_pruned|x", device: "SW2", kind: "change", title: "Allow VLAN 20 on Gi1/0/1 of SW2", commands: ["interface Gi1/0/1", " switchport trunk allowed vlan add 20"], verify: ["show interfaces Gi1/0/1 switchport"], impact: "VLAN 20 is carried again.", rollback: "Snapshot first; one click rolls back.", risk: "Low: one interface", status: "proposed", note: "", proposalId: "c1" },
     { seq: 2, cause: "err|x", device: "SW1", kind: "change", title: "Fix by hand on SW1", commands: [], verify: [], impact: "", rollback: "", risk: "", status: "manual", note: "What the device said for interface is not a value Corelens will put into a command.", proposalId: null },
     // Asked for by an AI set to diagnose only: a suggestion, not proposed.
-    { seq: 3, cause: "trunk_vlan_pruned|x", device: "SW1", kind: "change", title: "Allow VLAN 20 on Gi1/0/2 of SW1", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again.", rollback: "Snapshot first.", risk: "Low: one interface", status: "suggested", note: "", proposalId: null },
+    { seq: 3, cause: "trunk_vlan_pruned|x", device: "SW1", kind: "change", title: "Allow VLAN 20 on Gi1/0/2 of SW1", commands: ["interface Gi1/0/2", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again, as it was in the collection run of 2025-08-24 01:46 UTC.", rollback: "Where the device has `archive` with a `path`, it puts the change back by itself.", risk: "Low: one interface", status: "suggested", note: "", proposalId: null },
     // Its proposal could not be made: nothing waits, and the note says why.
     { seq: 4, cause: "trunk_vlan_pruned|x", device: "SW3", kind: "change", title: "Allow VLAN 20 on Gi1/0/3 of SW3", commands: ["interface Gi1/0/3", " switchport trunk allowed vlan add 20"], verify: [], impact: "VLAN 20 is carried again.", rollback: "Snapshot first.", risk: "Low: one interface", status: "notProposed", note: "SW3 refused the login, so its configuration could not be read.", proposalId: null },
   ],
-  diff: { previousId: "d0", previousMs: NOW - 86400000, new: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20"], resolved: ["SW1 — Gi0/3 is err-disabled (bpduguard)"], unchanged: 0 },
+  diff: { previousId: "d0", previousMs: NOW - 86400000, new: ["x.trunk_vlan_mismatch|sw2|gi1/0/1|20"], resolved: ["SW1 — Gi0/3 is err-disabled (bpduguard)"], unchanged: 0, notChecked: ["SW2 — Gi1/0/4 is err-disabled (bpduguard)"] },
   path: null,
   playbooks: ["cisco_ios@1"],
   tables: {},
@@ -137,6 +142,13 @@ await page.addInitScript(({ p, rep, inv, done }) => {
   window.__calls = [];
   window.__listeners = {};
   let next = 1;
+  // Two kept patterns: one of this project with its complaint, one kept
+  // in another project that shows only the kind of cause.
+  window.__patterns = [
+    { id: 1, savedMs: Date.now() - 3600000, playbook: "no_ip", cause: "trunk_vlan_pruned", platform: "cisco_ios", sameProject: true, symptom: "phones get no IP", commands: ["switchport trunk allowed vlan add 20"], runId: "d0" },
+    { id: 2, savedMs: Date.now() - 7200000, playbook: "slow", cause: "duplex_mismatch", platform: "", sameProject: false, symptom: "", commands: [], runId: "" },
+  ];
+  window.__historyCleared = false;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; window[`_${id}`] = cb; return id; },
@@ -153,13 +165,20 @@ await page.addInitScript(({ p, rep, inv, done }) => {
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: true, agreed: true, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "x", ollama: "x" }, keys: { anthropic: true, openai: false } });
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
+      // What a run says before the page has been told its id.
+      if (cmd === "diagnose_start") for (const p of window.__early ?? []) window.__emit("corelens://diagnose", p);
       if (cmd === "diagnose_start") return Promise.resolve(`d${window.__calls.filter((c) => c.cmd === "diagnose_start").length}`);
+      if (cmd === "vault_status") return Promise.resolve(window.__vault ?? { exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
       if (cmd === "diagnose_cancel") return Promise.resolve(true);
       if (cmd === "diagnose_pattern_save") return Promise.resolve([]);
+      if (cmd === "diagnose_patterns") return Promise.resolve(window.__patterns);
+      if (cmd === "diagnose_pattern_delete") { window.__patterns = window.__patterns.filter((x) => x.id !== args.id); return Promise.resolve(window.__patterns); }
+      if (cmd === "diagnose_clear") { window.__historyCleared = true; return Promise.resolve(2); }
       if (cmd === "diagnose_specialists") return Promise.resolve([{ id: "switching", title: "Switching and spanning tree", about: "Ports and VLANs." }, { id: "routing", title: "Routing (OSPF, BGP, EIGRP)", about: "Neighbours." }]);
       if (cmd === "diagnose_preview") return Promise.resolve(args.depth === "auto"
         ? [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief"], then: ["show logging", "show ip arp"] }]
         : [{ platform: "cisco_ios", title: "Cisco IOS and IOS XE", first: ["show version", "show interfaces status", "show vlan brief", "show logging", "show ip arp"], then: [] }]);
+      if (cmd === "diagnose_list" && window.__historyCleared) return Promise.resolve([]);
       if (cmd === "diagnose_list") return Promise.resolve([{ id: "d0", scope: "the whole project", startedMs: Date.now() - 86400000, source: "operator", critical: 1, warning: 2, topCause: "Gi0/3 is err-disabled", cancelled: false }, { id: "d9", scope: "the whole project", startedMs: Date.now() - 2 * 86400000, source: "operator", critical: 0, warning: 1, topCause: "A WLAN is shut down", cancelled: false }]);
       if (cmd === "diagnose_get") return Promise.resolve(args.runId === "d0" ? inv : args.runId === "d9" ? done : rep);
       if (cmd === "diagnose_export_md") return Promise.resolve("# Diagnosis — Example project\n");
@@ -184,6 +203,18 @@ const sent = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd ==
 const emit = (event, payload) => page.evaluate(([e, p]) => window.__emit(e, p), [event, payload]);
 const progress = (over) => ({ runId: "d1", projectId: "p1", kind: "device", scope: "the whole project", devices: [], device: "", state: "", done: 0, total: 0, command: "", summary: [], error: "", ...over });
 const panel = page.locator('[data-region="diagnose"]');
+// Closes the panel. With `after`, the panel should be open at this point:
+// its Close is waited for a short while and a missing one is a failure named
+// by `after`. Without it the panel may already be shut and nothing waits.
+const closeDiagnose = async (after = "") => {
+  const close = panel.locator('[data-region="diagnose-close"]');
+  if (after) {
+    const there = await close.waitFor({ state: "visible", timeout: 5000 }).then(() => true, () => false);
+    check(`the panel is open to close after ${after}`, there);
+    if (!there) return;
+  } else if ((await close.count()) === 0) return;
+  await close.click();
+};
 
 // ------------------------------------------------- the form
 check("the top bar has Diagnose", (await page.locator('[data-action="diagnose-open"]').count()) === 1);
@@ -229,6 +260,33 @@ check("a run starts as automatic: the quick checks first, deeper only when they 
   await pv.locator('[data-platform="cisco_ios"] > summary').click();
   const lines = await pv.locator('[data-platform="cisco_ios"] li').allInnerTexts();
   check("before anything is sent, the form shows what each platform will be asked, the deeper ones marked", lines.length === 5 && /^show version/.test(lines[0]) && /only if needed/.test(lines[3]) && (await sent("diagnose_preview")).at(-1)?.args.depth === "auto", lines.join(" | "));
+  {
+    // Typed a key at a time, as a person does: nothing typed is taken away
+    // or replaced while the field is being typed in.
+    const budget = panel.locator('[data-field="diagnose-budget"]');
+    await budget.click();
+    await budget.pressSequentially("0");
+    check("a budget being typed keeps what is typed, even before it is a number the run takes", (await budget.inputValue()) === "0", await budget.inputValue());
+    await budget.press("Backspace");
+    await budget.pressSequentially("12");
+    check("and a whole one is taken as typed", (await budget.inputValue()) === "12", await budget.inputValue());
+    await budget.press("Control+a");
+    await budget.press("Backspace");
+    await budget.press("Tab");
+    check("emptied, it is no budget", (await budget.inputValue()) === "" && (await panel.locator('[data-hint="diagnose-budget-low"]').count()) === 0, await budget.inputValue());
+    // Enter sends the form. A budget the field had to correct is shown
+    // first: the run does not start with the budget from before it.
+    const started = (await sent("diagnose_start")).length;
+    await budget.click();
+    await budget.pressSequentially("0");
+    await budget.press("Enter");
+    await settle(page);
+    check("Enter on a budget of 0 corrects it and starts nothing", (await budget.inputValue()) === "1" && (await sent("diagnose_start")).length === started &&
+      (await panel.locator('[data-hint="diagnose-budget-low"]').count()) === 1, `${await budget.inputValue()} ${(await sent("diagnose_start")).length - started} started`);
+    await budget.press("Control+a");
+    await budget.press("Backspace");
+    await budget.press("Tab");
+  }
   await panel.locator('[data-field="diagnose-budget"]').fill("2");
   check("a budget below what identifies a device is refused before Run", (await panel.locator('[data-hint="diagnose-budget-low"]').count()) === 1 && (await panel.locator('[data-action="diagnose-run"]').isDisabled()));
   await panel.locator('[data-field="diagnose-budget"]').fill("4");
@@ -243,8 +301,14 @@ await panel.locator('[data-field="diagnose-depth"]').selectOption("full");
 await settle(page);
 check("the preview follows the depth", (await sent("diagnose_preview")).at(-1)?.args.depth === "full" && (await panel.locator('[data-region="diagnose-preview"] li[data-then]').count()) === 0);
 await panel.locator('[data-field="diagnose-symptom"]').fill("phones get no IP");
+await page.evaluate((p) => { window.__early = [p]; }, progress({ kind: "started", devices: ["SW1", "SW2"] }));
 await panel.locator('[data-action="diagnose-run"]').click();
 await settle(page);
+await page.evaluate(() => { window.__early = []; });
+{
+  const said = await panel.locator('[data-region="diagnose-progress"]').innerText().catch(() => "");
+  check("a run says what it is about and which devices it asks, however early it said so", /^Diagnosing the whole project…/.test(said.trim()) && /SW1 waiting/.test(said) && /SW2 waiting/.test(said), said);
+}
 const started = (await sent("diagnose_start")).at(-1)?.args;
 check("Run sends the scope, the depth, the symptom, the budget and the specialists", started?.scope === "project" && started.depth === "full" && started.symptom === "phones get no IP" && started.budget === 4 && JSON.stringify(started.specialists) === '["routing"]', JSON.stringify(started));
 
@@ -260,6 +324,13 @@ const bar = Number(await live.locator("progress").getAttribute("value"));
 check("the bar counts finished devices and commands", bar > 0.5 && bar < 0.6, String(bar));
 await panel.locator('[data-action="diagnose-cancel"]').click();
 await settle(page);
+{
+  const stop = panel.locator('[data-action="diagnose-cancel"]');
+  check("Stop shows that it was taken, and what comes of it", (await stop.isDisabled()) && (await stop.innerText()) === "Stopping…" && /What was read until now is judged/.test(await live.innerText()), await live.innerText());
+}
+await emit("corelens://diagnose", progress({ device: "SW1", state: "done" }));
+await settle(page);
+check("every device answered, the panel says the report is being worked out", (await live.locator('[data-hint="diagnose-phase"]').getAttribute("data-phase")) === "judging" && /Working out the report/.test(await live.innerText()), await live.innerText());
 check("Stop asks Rust to stop that run", (await sent("diagnose_cancel")).at(-1)?.args.runId === "d1");
 
 // ------------------------------------------------- the report
@@ -267,12 +338,15 @@ await emit("corelens://diagnose", progress({ kind: "finished", summary: report.s
 await settle(page);
 const rep = panel.locator('[data-region="diagnose-report"]');
 check("when it finishes the report is fetched and shown", (await sent("diagnose_get")).at(-1)?.args.runId === "d1" && (await rep.count()) === 1);
+check("a report Stop came too late for says that it is complete", (await rep.locator('[data-hint="diagnose-stop-late"]').count()) === 1);
 check("the summary leads", /Most likely cause: VLAN 20/.test(await rep.locator('[data-region="diagnose-summary"]').innerText()));
 {
   const hyp = rep.locator('[data-region="diagnose-hypotheses"]');
   const statuses = await hyp.locator('li').evaluateAll((ls) => ls.map((l) => `${l.dataset.hypothesis}:${l.dataset.status}`));
   check("what the complaint's playbook considered is shown, each found, ruled out or not checked",
-    statuses.join(",") === "dhcp_helper:ruled_out,trunk_vlan_pruned:found,svi_down:not_checked" && /Ruled out/.test(await hyp.innerText()), statuses.join(","));
+    statuses.join(",") === "dhcp_helper:ruled_out,trunk_vlan_pruned:found,ospf_not_full:explained,svi_down:not_checked" && /Ruled out/.test(await hyp.innerText()), statuses.join(","));
+  const explained = await hyp.locator('li[data-status="explained"]').innerText();
+  check("one whose check found something is not called unchecked", /^Found, explained/.test(explained.trim()) && !/Not checked/.test(explained), explained);
 }
 {
   const tl = rep.locator('[data-region="diagnose-timeline"]');
@@ -293,6 +367,12 @@ check("a step without a safe value is by hand, with no commands", (await rep.loc
   const s3 = rep.locator('[data-step="3"][data-state="suggested"]');
   check("a step an AI set to diagnose only asked for is a suggestion, with Propose for the engineer",
     (await s3.count()) === 1 && /a suggestion: nothing was proposed/.test(await s3.innerText()) && (await s3.locator('[data-action="diagnose-propose-again"]').innerText()) === "Propose");
+}
+{
+  const s3 = rep.locator('[data-step="3"]');
+  check("a command inside a sentence of the plan is shown as one, without the signs that mark it",
+    !/`/.test(await s3.innerText()) && JSON.stringify(await s3.locator("p code").allInnerTexts()) === '["archive","path"]', await s3.innerText());
+  check("and a moment in it is written the way every other on the screen is", !/UTC/.test(await s3.innerText()) && /collection run of 240146Z AUG 25/.test(await s3.innerText()), await s3.innerText());
 }
 {
   const s4 = rep.locator('[data-step="4"][data-state="notProposed"]');
@@ -361,7 +441,12 @@ check("a finding lists each answer it was read from, device, command and time",
 check("a finding with no list shows none", (await rep.locator('[data-check="x.fhrp_split"] [data-region="diagnose-cites"]').count()) === 0);
 check("findings are grouped worst first", (await rep.locator('details[data-severity="critical"] [data-check="x.trunk_vlan_mismatch"]').count()) === 1);
 check("what could not be checked is open when a device was not reached", /SW2.*no route/s.test(await rep.locator('[data-region="diagnose-not-checked"]').innerText()));
-check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/.test(await rep.innerText()));
+{
+  const said = await rep.locator('[data-region="diagnose-not-checked"]').innerText();
+  check("a check that could not run is named in words, once, with the devices it holds for", (said.match(/BGP session not established/g) ?? []).length === 1 && /SW1, SW3/.test(said) && !/l3\./.test(said), said);
+}
+check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged, 1 not checked again/.test(await rep.innerText()));
+check("a finding nobody looked at again is not listed as gone", /not checked again: SW2 — Gi1\/0\/4/.test(await rep.innerText()) && !/− SW2/.test(await rep.innerText()));
 
 // ------------------------------------------------- the report on the map
 {
@@ -400,14 +485,19 @@ check("the change since the last run is shown", /1 new, 1 resolved, 0 unchanged/
   await exportDiagram("Diagram as SVG");
   check("and off the exported picture", !(await lastSaved()).includes("cv-diag") && (await lastSaved()).includes("SW1"));
 }
+// An export goes where the project's exports go, and says where it went.
+await page.evaluate(() => { const st = window.__cvStore; st.setState({ settings: { ...st.getState().settings, exportFolder: "/nowhere/exports" } }); });
 await rep.locator('[data-action="diagnose-export-md"]').click();
+await settle(page);
+check("the report goes to the project's export folder", (await sent("pick_export_target")).at(-1)?.args.folder === "/nowhere/exports", JSON.stringify((await sent("pick_export_target")).at(-1)?.args));
+check("and the window says where it was saved, with Show in folder", /Saved to \/nowhere\/x/.test(await rep.locator('[data-hint="diagnose-saved"]').innerText().catch(() => "")) && (await rep.locator('[data-hint="diagnose-saved"] [data-action="show-in-folder"]').count()) === 1);
 await settle(page);
 await rep.locator('[data-action="diagnose-export-pdf"]').click();
 await settle(page);
 check("Markdown and PDF are made by Rust and saved", (await sent("diagnose_export_md")).length === 1 && (await sent("diagnose_export_pdf")).length === 1 && (await sent("save_export")).length >= 2);
 {
   const map = (await sent("diagnose_export_pdf")).at(-1)?.args.mapSvg ?? "";
-  check("the PDF carries a map page of the report though it is not on the map", typeof map === "string" && map.includes('<g class="cv-diag" data-run="d1" data-kind="findings"') && map.includes("SW1") && map.includes("SW2") && map.includes("diagnosis d1"), map.slice(0, 200));
+  check("the PDF carries a map page of the report though it is not on the map", typeof map === "string" && map.includes('<g class="cv-diag" data-run="d1" data-kind="findings"') && map.includes("SW1") && map.includes("SW2") && /diagnosis of \S/.test(map) && !map.includes("diagnosis d1"), map.slice(0, 200));
   check("drawn with the imported artwork while vendor-safe is off", map.includes(ART));
   await rep.locator('[data-field="diagnose-export-vendor-safe"]').check();
   await rep.locator('[data-action="diagnose-export-pdf"]').click();
@@ -494,7 +584,7 @@ if (await linkItem.count()) {
   await settle(page);
 }
 check("a link's menu diagnoses both its ends", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1","SW2"]', JSON.stringify((await sent("diagnose_start")).at(-1)?.args));
-await panel.locator('[data-region="diagnose-close"]').click().catch(() => undefined);
+await closeDiagnose();
 await settle(page);
 await page.keyboard.press("Escape");
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
@@ -502,7 +592,7 @@ await settle(page);
 await page.locator('[data-action="diagnose-device"]').click();
 await settle(page);
 check("the inspector's Diagnose runs on that device", JSON.stringify((await sent("diagnose_start")).at(-1)?.args.targets) === '["SW1"]' && (await sent("diagnose_start")).length === before + 3);
-await panel.locator('[data-region="diagnose-close"]').click().catch(() => undefined);
+await closeDiagnose("the inspector's Diagnose");
 await settle(page);
 await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
 await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ modifiers: ["Control"] });
@@ -513,11 +603,166 @@ await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagn
 await page.locator(".cv-menu button", { hasText: "Diagnose the path between these two" }).click();
 await settle(page);
 check("two selected devices offer the path between them, in the form", (await panel.locator('[data-field="diagnose-scope-path"]').isChecked()) && (await panel.locator('[data-field="diagnose-src"]').inputValue()) !== "" && (await panel.locator('[data-field="diagnose-dst"]').inputValue()) !== "");
+{
+  // A port beyond the largest, then Enter: the field is put in range and
+  // nothing is sent with a port that was only on the way to the one typed.
+  const port = panel.locator('[data-field="diagnose-port"]');
+  const started = (await sent("diagnose_start")).length;
+  await port.click();
+  await port.pressSequentially("70000");
+  await port.press("Enter");
+  await settle(page);
+  check("Enter on a port out of range corrects it and starts nothing", (await port.inputValue()) === "65535" && (await sent("diagnose_start")).length === started,
+    `${await port.inputValue()} ${JSON.stringify((await sent("diagnose_start")).at(-1)?.args?.port)}`);
+  await port.press("Control+a");
+  await port.press("Backspace");
+  await port.pressSequentially("70");
+  await port.press("Escape");
+  await settle(page);
+  check("Escape puts back the port the field had when it was entered", (await port.inputValue()) === "65535", await port.inputValue());
+}
 await panel.locator('[data-field="diagnose-port"]').fill("8443");
 await panel.locator('[data-action="diagnose-run"]').click();
 await settle(page);
 const path = (await sent("diagnose_start")).at(-1)?.args;
 check("and runs it with the port", path?.scope === "path" && [path.src, path.dst].sort().join() === "SW1,SW2" && path.port === 8443, JSON.stringify(path));
+
+// Several devices selected: the menu of any of them, and the inspector of the
+// selection, act on all of them beside the one under the pointer. The two
+// are still selected from the path above, where a Ctrl+click on SW2 would
+// take it out again: the selection starts empty.
+await closeDiagnose("the path run");
+await settle(page);
+await page.evaluate(() => window.__cvStore.getState().selectNone());
+await settle(page);
+await page.locator(".react-flow__node", { hasText: "SW1" }).first().click();
+await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ modifiers: ["Control"] });
+await settle(page);
+await page.locator(".react-flow__node", { hasText: "SW2" }).first().click({ button: "right" });
+await settle(page);
+await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
+await settle(page);
+{
+  const offered = (await page.locator(".cv-menu button").allInnerTexts()).map((x) => x.trim());
+  check("two selected devices are offered together, beside the one under the pointer",
+    ["Diagnose this device", "Diagnose these 2", "Ask AI about these 2", "Check advisories for these 2"].every((x) => offered.includes(x)), JSON.stringify(offered));
+  const starts = (await sent("diagnose_start")).length;
+  await page.locator(".cv-menu button", { hasText: /^Diagnose these 2$/ }).click();
+  await settle(page);
+  const both = (await sent("diagnose_start")).at(-1)?.args;
+  check("Diagnose these 2 runs one diagnosis of both",
+    (await sent("diagnose_start")).length === starts + 1 && both?.scope === "devices" && JSON.stringify([...(both.targets ?? [])].sort()) === '["SW1","SW2"]', JSON.stringify(both));
+  await closeDiagnose("Diagnose these 2");
+  await settle(page);
+  const button = page.locator('.cv-inspector [data-action="diagnose-selection"]');
+  check("the inspector of the two offers the same",
+    (await button.count()) === 1 && (await button.innerText()).trim() === "Diagnose these 2", await button.innerText().catch(() => "absent"));
+  await button.click().catch(() => undefined);
+  await settle(page);
+  const again = (await sent("diagnose_start")).at(-1)?.args;
+  check("and runs it", (await sent("diagnose_start")).length === starts + 2 && JSON.stringify([...(again?.targets ?? [])].sort()) === '["SW1","SW2"]', JSON.stringify(again));
+  await closeDiagnose("the inspector's Diagnose these 2");
+  await settle(page);
+  // A question about both: each by its name and address, as one device is.
+  const ask = page.locator('.cv-inspector [data-action="ask-ai-selection"]');
+  check("the inspector offers a question about both", (await ask.count()) === 1 && (await ask.innerText()).trim() === "Ask AI about these 2", await ask.innerText().catch(() => "absent"));
+  await ask.click().catch(() => undefined);
+  await settle(page);
+  const about = await page.evaluate(() => { const s = window.__cvStore.getState(); return { open: s.aiChatOpen, context: s.aiChatContext }; });
+  check("which opens the chat about the two", about.open === true && about.context === "devices SW1 (192.0.2.10), SW2 (192.0.2.11)", JSON.stringify(about));
+  await page.evaluate(() => window.__cvStore.setState({ aiChatOpen: false, aiChatContext: null }));
+  await settle(page);
+}
+
+// ------------------------------------------------- kept patterns and the history cleared
+// Closed above, before the chat was asked.
+await closeDiagnose();
+await settle(page);
+await page.locator('[data-action="diagnose-open"]').click();
+await settle(page);
+{
+  const kept = panel.locator('[data-region="diagnose-patterns"]');
+  check("the form lists the kept patterns", (await sent("diagnose_patterns")).length > 0 && (await kept.locator("li[data-pattern]").count()) === 2, await kept.innerText().catch(() => "none"));
+  check("a pattern of this project shows its complaint, one of another only the kind of cause",
+    /trunk_vlan_pruned.*phones get no IP/s.test(await kept.locator('li[data-pattern="1"]').innerText()) && /kept in another project/.test(await kept.locator('li[data-pattern="2"]').innerText()), await kept.innerText().catch(() => "none"));
+  check("a pattern kept in another project offers no Delete here", (await kept.locator('li[data-pattern="2"] [data-action="diagnose-pattern-delete"]').count()) === 0 && (await kept.locator('li[data-pattern="1"] [data-action="diagnose-pattern-delete"]').count()) === 1);
+  await kept.locator('li[data-pattern="1"] [data-action="diagnose-pattern-delete"]').click();
+  await settle(page);
+  check("Delete asks first and deletes nothing yet", (await kept.locator('[data-region="diagnose-pattern-delete-ask"]').count()) === 1 && (await sent("diagnose_pattern_delete")).length === 0);
+  await kept.locator('[data-action="diagnose-pattern-delete-no"]').click();
+  await settle(page);
+  check("Keep it leaves the pattern", (await sent("diagnose_pattern_delete")).length === 0 && (await kept.locator("li[data-pattern]").count()) === 2);
+  await kept.locator('li[data-pattern="1"] [data-action="diagnose-pattern-delete"]').click();
+  await kept.locator('[data-action="diagnose-pattern-delete-yes"]').click();
+  await settle(page);
+  check("Delete it names that pattern and the list follows", (await sent("diagnose_pattern_delete")).at(-1)?.args.id === 1 && (await kept.locator("li[data-pattern]").count()) === 1 && (await kept.locator('li[data-pattern="2"]').count()) === 1);
+
+  await panel.locator('[data-action="diagnose-clear-history"]').click();
+  await settle(page);
+  check("Clear asks first and clears nothing yet", (await panel.locator('[data-region="diagnose-clear-ask"]').count()) === 1 && (await sent("diagnose_clear")).length === 0);
+  await panel.locator('[data-action="diagnose-clear-no"]').click();
+  await settle(page);
+  check("Keep them leaves the history", (await sent("diagnose_clear")).length === 0 && (await panel.locator('[data-action="diagnose-open-report"]').count()) === 2);
+  await panel.locator('[data-action="diagnose-clear-history"]').click();
+  await panel.locator('[data-action="diagnose-clear-yes"]').click();
+  await settle(page);
+  check("Delete them clears the history and says how many went",
+    (await sent("diagnose_clear")).length === 1 && (await panel.locator('[data-action="diagnose-open-report"]').count()) === 0 && /2 earlier diagnoses deleted/.test(await panel.locator('[data-hint="diagnose-history-cleared"]').innerText()));
+  check("with no history left there is nothing to clear", (await panel.locator('[data-action="diagnose-clear-history"]').count()) === 0);
+  check("kept patterns stay when the history goes", (await kept.locator("li[data-pattern]").count()) === 1);
+  await closeDiagnose("the history was cleared");
+  await settle(page);
+  await page.locator('[data-action="diagnose-open"]').click();
+  await settle(page);
+  check("the note of a cleared history goes when the form is opened again", (await panel.locator('[data-hint="diagnose-history-cleared"]').count()) === 0);
+}
+await closeDiagnose("the form was opened again");
+await settle(page);
+
+// ------------------------------------------------- a diagnosis that cannot start
+// No vault was made yet: said over the form, which keeps what was typed,
+// with the way to where a login is saved.
+{
+  const starts = (await sent("diagnose_start")).length;
+  await page.evaluate(() => { window.__vault = { exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 }; });
+  await page.locator('[data-action="diagnose-open"]').click();
+  await settle(page);
+  await panel.locator('[data-field="diagnose-scope-path"]').check();
+  check("Run is grey for want of endpoints, and says so", /both endpoints/.test((await panel.locator('[data-action="diagnose-run"]').getAttribute("title")) ?? ""));
+  await panel.locator('[data-field="diagnose-src"]').fill("SW1");
+  await panel.locator('[data-field="diagnose-dst"]').fill("SW2");
+  await panel.locator('[data-action="diagnose-run"]').click();
+  await settle(page);
+  const why = panel.locator('[data-region="diagnose-no-logins"]');
+  const words = await why.innerText().catch(() => "");
+  check("without a saved login the panel says that it did not run and what to do first", /The diagnosis did not run/.test(words) && /Save a login first/.test(words) && !/engineer/.test(words), words || await panel.innerText());
+  check("nothing was started and nothing looks as if it runs", (await sent("diagnose_start")).length === starts && (await panel.locator('[data-region="diagnose-progress"]').count()) === 0);
+  const ends = async () => [await panel.locator('[data-field="diagnose-src"]').inputValue().catch(() => ""), await panel.locator('[data-field="diagnose-dst"]').inputValue().catch(() => "")].join(" ");
+  check("the form is as it was filled in", (await ends()) === "SW1 SW2", await ends());
+  await panel.locator('[data-action="diagnose-to-logins"]').click().catch(() => undefined);
+  await settle(page);
+  check("the button opens this project's saved logins", (await page.locator('[data-settings="project"] [role="tab"][data-section="credentials"]').getAttribute("aria-selected").catch(() => "")) === "true" && (await page.locator('#settings-credentials').isVisible()) && (await panel.count()) === 0);
+  // Saved: back in Diagnose the form still holds its endpoints.
+  await page.evaluate(() => { window.__vault = { exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 }; window.__cvStore.getState().bumpVault(); });
+  await page.evaluate(() => window.__cvStore.getState().setToolsOpen(false));
+  await page.locator('[data-action="diagnose-open"]').click();
+  await settle(page);
+  check("opened again, the form still holds the endpoints and the note is gone", (await ends()) === "SW1 SW2" && (await panel.locator('[data-region="diagnose-no-logins"]').count()) === 0, await ends());
+  await panel.locator('[data-action="diagnose-run"]').click();
+  await settle(page);
+  const live = await panel.locator('[data-region="diagnose-progress"]').innerText().catch(() => "");
+  check("a path names its endpoints from the first moment, and what is being worked out", /Diagnosing the path from SW1 to SW2…/.test(live) && /Working out which devices are between the two/.test(live), live);
+  const id = `d${(await sent("diagnose_start")).length}`;
+  await emit("corelens://diagnose", { ...progress({ kind: "failed", scope: "", error: "The project’s links do not join SW1 and SW2." }), runId: id });
+  await settle(page);
+  check("a run that fails says so over the form, not under a bar that is full", (await panel.locator("progress").count()) === 0 && /The diagnosis did not run: The project’s links do not join/.test(await panel.locator('[data-hint="diagnose-problem"]').innerText().catch(() => "")) && (await ends()) === "SW1 SW2", await panel.innerText());
+  // No device of the project has a site.
+  await page.evaluate(() => { for (const n of window.__cvStore.getState().doc.pages[0].nodes) window.__cvStore.getState().updateNodeData(n.id, { site: "" }); });
+  await panel.locator('[data-field="diagnose-scope-site"]').check();
+  await settle(page);
+  check("One site where no device has one says why there is nothing to choose", /No device here has a site/.test(await panel.locator('[data-hint="diagnose-no-sites"]').innerText().catch(() => "")) && /No device here has a site/.test((await panel.locator('[data-action="diagnose-run"]').getAttribute("title")) ?? ""));
+  await closeDiagnose("a diagnosis that could not start");
+}
 
 // ================================================= a diagnosis on the map
 // A project of three pages. A path from R1 to SRV breaks at FW1, which only
@@ -662,7 +907,8 @@ await settle(mp);
 {
   const drawer = mp.locator('.cv-drawer[data-kind="diagnoseHop"]');
   const text = await drawer.innerText().catch(() => "");
-  const time = await mp.evaluate((ms) => new Date(ms).toLocaleString(), NOW - 70000);
+  // The time as the page writes it: the way the Times setting says.
+  const time = await mp.evaluate(async (ms) => (await import("/src/lib/timeFormat.ts")).formatTime(ms, window.__cvStore.getState().settings.timeFormat), NOW - 70000);
   check("clicking hop 3 shows its device, the command and the time asked", /Hop 3: SW2/.test(text) && text.includes(`Asked show interfaces status at ${time}`), text.slice(0, 300));
   check("and the counters row its checks read", (await drawer.locator('[data-table="counters"] td', { hasText: "731" }).count()) === 1);
   await drawer.locator('[data-action="diagnosis-select-device"]').click();

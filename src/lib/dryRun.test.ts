@@ -119,6 +119,14 @@ describe('a crawl dry run', () => {
     expect(dryRun({ ...base, engine: 'collector' }, label, 'x').loginsNote).toBe(note);
   });
 
+  it('says which logins a locked vault keeps out of the run, or that the run waits for it', () => {
+    const more = { ...base, keptLeftOut: 2 };
+    for (const engine of ['collector', 'classic'] as const) {
+      expect(dryRun({ ...more, engine }, label, 'x').loginsNote).toMatch(/^The vault is locked, so the 2 logins this project keeps are left out/);
+      expect(dryRun({ ...base, engine, vaultWaits: true }, label, 'x').loginsNote).toMatch(/^The vault is locked and a login chosen for this run is in it: the run waits/);
+    }
+  });
+
   // A listed public range lets a neighbour there be logged in to. What only
   // answered a scan of it is another matter, and the two engines differ.
   it('says what a scan of a public range leads to under each engine', () => {
@@ -190,7 +198,7 @@ describe('a collector dry run', () => {
 
   it('lists the pace, the time and the retries the collector is sent, and the hop and SNMP it uses', () => {
     const plan = dryRun(base, label, 'x');
-    expect(plan.limits).toContain(t('dryRun.collectorAtOnceCapped', { count: 16 }));
+    expect(plan.limits).toContain(t('dryRun.collectorAtOnce', { count: 16 }));
     expect(plan.limits).toContain(t('dryRun.collectorPush'));
     expect(plan.limits).toContain(t('dryRun.collectorGiveUp', { minutes: 5, count: 2 }));
     expect(plan.limits).toContain(t('dryRun.collectorHop'));
@@ -204,18 +212,14 @@ describe('a collector dry run', () => {
     expect(plain.snmp).toMatch(/No SNMP/);
   });
 
-  // The limit of 8 at once is the sidecar's. With every OS on the Rust
-  // session engine it does not apply, and the dry run said it anyway.
-  it('says the sidecar holds the run to 8 at once only while a session goes through it', () => {
-    const capped = t('dryRun.collectorAtOnceCapped', { count: 16 });
-    const rust = dryRun({ ...base, everyRust: true }, label, 'x').limits;
-    expect(rust).not.toContain(capped);
-    expect(rust).toContain(t('dryRun.collectorAtOnce', { count: 16 }));
-    expect(dryRun({ ...base, everyRust: false }, label, 'x').limits).toContain(capped);
-    // Not told which engines are in use, it still says what could hold the run back.
-    expect(dryRun(base, label, 'x').limits).toContain(capped);
-    // At 8 or fewer nothing is capped under either.
-    expect(dryRun({ ...base, concurrency: 8, everyRust: false }, label, 'x').limits).toContain(t('dryRun.collectorAtOnce', { count: 8 }));
+  // The collector takes as many at once as At once offers, and the dry run
+  // says the number asked, with no lower limit of its own.
+  it('says as many at once as were asked, above 8 as well', () => {
+    for (const count of [8, 16, 32]) {
+      const limits = dryRun({ ...base, concurrency: count }, label, 'x').limits;
+      expect(limits).toContain(t('dryRun.collectorAtOnce', { count }));
+      expect(limits.join(' ')).not.toMatch(/at most 8/);
+    }
   });
 
   // A range's answers were said to be collected in its place among the

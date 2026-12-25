@@ -44,6 +44,77 @@ describe('building racks from devices', () => {
   });
 });
 
+describe('building racks from devices that say no height', () => {
+  const drawn = (id: string, label: string, over: Record<string, unknown> = {}) =>
+    ({ id, type: 'device', position: { x: 0, y: 0 }, data: { label, deviceType: 'access-switch', tags: ['discovered'], addresses: [], rack: 'R1', model: 'ZZ-48P', ...over } }) as never;
+  const draw = (nodes: never[], over: Record<string, unknown> = {}) => useStore.setState((st) => ({
+    doc: { ...st.doc, deviceTemplates: [], racks: [], ...over, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes } : p)) },
+    past: [],
+  }));
+  const data = (id: string) => useStore.getState().doc.pages[0]!.nodes.find((n) => n.id === id)!.data as Record<string, unknown>;
+
+  // No discovery says a height, so three switches that named their rack made
+  // none, and the message said every one of them was already in it.
+  it('places them at one unit, names them, and one undo takes it all back', () => {
+    draw([drawn('a', 'ACC-1'), drawn('b', 'ACC-2'), drawn('c', 'ACC-3')]);
+    const said = useStore.getState().buildRacksFromDevices();
+    expect(said).toMatchObject({ racks: 1, placed: 3, full: [], assumed: ['ACC-1', 'ACC-2', 'ACC-3'], stacked: [], unsaid: [], blocked: [] });
+    expect(useStore.getState().doc.racks!.map((r) => r.name)).toEqual(['R1']);
+    expect(['a', 'b', 'c'].map((id) => [data(id).rackUnits, data(id).rackU])).toEqual([[1, 42], [1, 41], [1, 40]]);
+    // Built again, there is nothing to add and nothing is taken for granted.
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 0, placed: 0, assumed: [], named: 3 });
+    useStore.getState().undo();
+    expect(data('a').rackUnits).toBeUndefined();
+    expect(useStore.getState().doc.racks ?? []).toEqual([]);
+  });
+
+  it('takes the height an imported template or the stack\'s own members give', () => {
+    draw([
+      drawn('t', 'CORE', { model: 'EX-96P-R' }),
+      drawn('s', 'STACK', { stackKind: 'StackWise', stackMembers: '1 active FOC0000TEST\n2 standby FOC0001TEST\n3 member FOC0002TEST' }),
+      drawn('h', 'HALF', { stackKind: 'StackWise Virtual', stackSplit: true, stackMembers: '1 active FOC0003TEST\n2 standby FOC0004TEST' }),
+    ], { deviceTemplates: [{ id: 'nb', name: 'EX 96P', source: 'netbox', manufacturer: 'Example Networks', model: 'EX Series 96P', partNumber: 'EX-96P-R', units: 2, depth: 'full' }] });
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ placed: 3, assumed: ['HALF'], stacked: [{ label: 'STACK', units: 3 }] });
+    expect(data('t')).toMatchObject({ rackUnits: 2, rackU: 41, rackDepth: 'full' });
+    expect(data('s')).toMatchObject({ rackUnits: 3, rackU: 38 });
+    expect(data('h')).toMatchObject({ rackUnits: 1, rackU: 37 });
+  });
+
+  it('takes no height for granted on what is not mounted in a rack, and says which those are', () => {
+    // The field is Rack / room: an access point may name a room by it.
+    draw([drawn('p', 'AP-1', { deviceType: 'access-point', rack: 'Room 2' }), drawn('q', 'PDU-1', { deviceType: 'pdu' })]);
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 0, placed: 0, unsaid: ['AP-1', 'PDU-1'], named: 2 });
+    expect(data('p').rackUnits).toBeUndefined();
+    expect(useStore.getState().past).toHaveLength(0);
+  });
+
+  it('keeps the U a device already says, and leaves one alone that does not fit there', () => {
+    draw([drawn('n', 'NEIGH', { rackUnits: 1, rackU: 10 }), drawn('x', 'SAME-U', { rackU: 10 }), drawn('y', 'ROOMY', { rackU: 3 })]);
+    const said = useStore.getState().buildRacksFromDevices();
+    expect(said).toMatchObject({ placed: 1, assumed: ['ROOMY'] });
+    expect(said.blocked.map((b) => b.label)).toEqual(['SAME-U']);
+    expect(data('y')).toMatchObject({ rackUnits: 1, rackU: 3 });
+    expect(data('x').rackUnits).toBeUndefined();
+    expect(data('x').rackU).toBe(10);
+  });
+
+  it('gives no height to a device its rack has no room for', () => {
+    draw([drawn('a', 'ACC-1'), drawn('b', 'ACC-2')], { racks: [{ id: 'r', name: 'R1', units: 1 }] });
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ placed: 1, full: ['ACC-2'], assumed: ['ACC-1'] });
+    expect(data('b').rackUnits).toBeUndefined();
+  });
+
+  it('makes the rack a zero-U device alone names', () => {
+    draw([drawn('q', 'PDU-1', { deviceType: 'pdu', rackUnits: 0 })]);
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 1, placed: 0, unsaid: [] });
+  });
+
+  it('says that no device names a rack where none does', () => {
+    draw([drawn('a', 'ACC-1', { rack: '' })]);
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 0, placed: 0, named: 0 });
+  });
+});
+
 describe('a rack item moved to another rack', () => {
   // It was made again in the other rack and taken out of this one: a bare
   // item of the same kind arrived, in two steps of undo, and its note, its
@@ -95,8 +166,9 @@ describe('filling heights from the imported templates', () => {
     expect(data('a')).toMatchObject({ rackUnits: 1, rackDepth: 'full', airflow: 'front-to-back', vendor: 'Example Networks', model: 'EX-48P-R' });
     expect(data('b')).toMatchObject({ rackUnits: 2, model: 'ex 96p r' });
     expect(data('c').rackUnits).toBeUndefined();
-    // With heights, the racks build themselves around them.
-    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 1, placed: 2 });
+    // With heights, the racks build themselves around them; the two that no
+    // template gave one stand as 1U, and are named.
+    expect(useStore.getState().buildRacksFromDevices()).toMatchObject({ racks: 1, placed: 4, assumed: ['CORE', 'Unnamed'] });
 
     useStore.getState().undo();
     useStore.getState().undo();
@@ -132,5 +204,44 @@ describe('filling heights from the imported templates', () => {
     expect(data('y').rackUnits).toBeUndefined();
     expect(data('w').rackUnits).toBeUndefined();
     expect(data('z').rackUnits).toBe(2);
+  });
+});
+
+describe('undoing work in the racks', () => {
+  const said = () => useStore.getState().statusMessage;
+  const rack = { id: 'r', name: 'Rack A', units: 10, items: [] };
+  const start = () => useStore.setState((st) => ({
+    doc: { ...st.doc, racks: [rack] as never, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [device('sw', 'SW-1', '', 1), device('sx', 'SX-1', '', 1)] } : p)) },
+    past: [], future: [], statusMessage: null, toolsOpen: false, registerOpen: false,
+  }));
+
+  it('is said on the diagram, where nothing of it is seen, with what it was about', () => {
+    start();
+    useStore.getState().placeInRack('sw', 'r', 4);
+    expect(u('sw')).toBe(4);
+    useStore.getState().undo();
+    expect(u('sw')).toBeUndefined();
+    expect(said()).toBe('Undone in Racks: SW-1.');
+    useStore.getState().redo();
+    expect(u('sw')).toBe(4);
+    expect(said()).toBe('Done again in Racks: SW-1.');
+    useStore.getState().addRack('Rack B', 12);
+    useStore.getState().undo();
+    expect(said()).toBe('Undone in Racks: Rack B.');
+  });
+
+  it('is not said on the racks themselves, nor is an edit the diagram shows', () => {
+    start();
+    useStore.setState({ toolsOpen: true, toolsView: 'racks' });
+    useStore.getState().placeInRack('sw', 'r', 4);
+    useStore.setState({ statusMessage: null });
+    useStore.getState().undo();
+    expect(said()).toBeNull();
+    useStore.setState({ toolsOpen: false });
+    useStore.getState().commit();
+    useStore.getState().updateNodeData('sw', { label: 'SW-ONE' });
+    useStore.setState({ statusMessage: null });
+    useStore.getState().undo();
+    expect(said()).toBeNull();
   });
 });

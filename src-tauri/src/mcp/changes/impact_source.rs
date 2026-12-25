@@ -39,6 +39,8 @@ pub(crate) struct RunDevice {
     pub name: String,
     /// The address it was collected at.
     pub host: String,
+    /// The SSH port it was logged in to on, where the run kept it.
+    pub port: Option<u16>,
     pub role: Option<String>,
     pub caps: Vec<String>,
     /// Names to expand a `foreach` over, by kind (`vrf` → the VRFs the run
@@ -63,6 +65,40 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    /// The run as a change to the device `label`, dialled at `address` on
+    /// `port`, reads it. A device the run logged in to at that address on
+    /// another port is another box: it is not taken for this one by its
+    /// address, nor, where the two are called the same, by its name. What
+    /// the run says under a name is then dropped with it, so that nothing
+    /// of the other box is said of this one and what the change reaches is
+    /// not known, which makes it high risk.
+    pub fn as_dialled(
+        &self,
+        label: &str,
+        address: &str,
+        port: u16,
+    ) -> std::borrow::Cow<'_, Source> {
+        let other = |d: &RunDevice| {
+            d.host.eq_ignore_ascii_case(address) && d.port.is_some_and(|p| p != port)
+        };
+        if !self.devices.iter().any(other) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut seen = self.clone();
+        let key = name_key(label);
+        let namesake = |d: &RunDevice| other(d) && name_key(&d.name) == key;
+        if self.devices.iter().any(namesake) {
+            // The rows and the cables are kept by name, and one name here
+            // is two boxes'.
+            seen.run.devices.retain(|r| name_key(&r.name) != key);
+        }
+        seen.devices.retain(|d| !namesake(d));
+        for d in seen.devices.iter_mut().filter(|d| other(d)) {
+            d.host.clear();
+        }
+        std::borrow::Cow::Owned(seen)
+    }
+
     /// The device `label` at `address` names: the run's device of that
     /// name, else the one collected at that address.
     pub fn device(&self, label: &str, address: &str) -> Option<&RunDevice> {
@@ -103,6 +139,10 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
             .unwrap_or_else(|| device_id.to_string())
     };
     let summaries = cdb::list_devices(conn, run_id)?;
+    // The SSH port each was logged in to on; for a run of an earlier
+    // version, the one the whole run was pointed at. A telnet login says
+    // nothing of it, nor does a device the run knows no port of.
+    let ports = cdb::ssh_ports_met(conn, run_id)?;
     let mut devices = Vec::new();
     let mut rows = Vec::new();
     for d in &input {
@@ -199,6 +239,7 @@ pub(crate) fn load(conn: &rusqlite::Connection, run_id: &str) -> rusqlite::Resul
         devices.push(RunDevice {
             name,
             host: d.host.clone(),
+            port: ports.get(&d.device_id).copied(),
             role: summary
                 .and_then(|s| s.role.clone())
                 .or_else(|| d.role.clone()),
@@ -363,6 +404,9 @@ pub struct NeighbourSeen {
     pub run_name: String,
     /// The diagram's address for it: the one address that is dialled.
     pub address: Option<String>,
+    /// The port it is dialled on, where that is not 22.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     pub read: bool,
     pub why: Option<String>,
     pub steps: Vec<super::checks::PlannedCheck>,
@@ -417,6 +461,8 @@ pub(crate) struct Neighbour {
     pub id: String,
     pub label: String,
     pub address: String,
+    /// The port it is dialled on, fixed with the proposal.
+    pub port: u16,
     pub platform: Platform,
     pub planned: super::checks::Planned,
 }
@@ -426,6 +472,8 @@ pub(crate) struct Ask<'a> {
     /// The target as the diagram names it, and the address it was read at.
     pub label: &'a str,
     pub address: &'a str,
+    /// The port a device of the diagram is dialled on at an address.
+    pub ports: &'a (dyn Fn(&project::Device, &str) -> u16 + Sync),
     /// The running configuration read for the proposal.
     pub running: &'a str,
     /// The run's kept running configuration of the target, where it kept one.
@@ -458,10 +506,10 @@ fn platform_of_os(os: Option<&str>) -> Option<Platform> {
 
 /// A configuration as staleness compares it: through the same scrubbing
 /// a collection run keeps its replies through, so a secret taken out of
-/// the kept copy is taken out of the live one the same way, and the lines
-/// that only space it left aside. Only how many lines differ is kept.
+/// the kept copy is taken out of the live one the same way, whichever
+/// version kept it, and the lines that only space it left aside. Only how many lines differ is kept.
 fn comparable(text: &str, secrets: &[String]) -> String {
-    let scrubbed = corelens_discover::support::redact(
+    let scrubbed = corelens_discover::support::least_told(
         &corelens_collect::scrub::scrub(&text.replace("\r\n", "\n")),
         secrets,
     );
@@ -535,6 +583,9 @@ pub(crate) fn flows_of_interest(
 ) -> Vec<Flow> {
     let mut diagnose = Vec::new();
     let mut checks = Vec::new();
+    // A path scope is kept in small letters, to know one asked twice.
+    // Its ends are shown as the devices of the diagram write their names.
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
     if let Ok(conn) = state.db.lock() {
         if let Ok(mut st) = conn.prepare("SELECT DISTINCT scope_key FROM diagnostic_runs WHERE project_id = ?1 AND scope_key LIKE 'path:%' LIMIT 50") {
             if let Ok(rows) = st.query_map([project_id], |r| r.get::<_, String>(0)) {
@@ -547,6 +598,11 @@ pub(crate) fn flows_of_interest(
         }
         if let Ok(Some(package)) = crate::db::load_project(&conn, project_id) {
             let devices = project::devices(&package.document);
+            for n in devices.iter().flat_map(project::Device::names) {
+                names
+                    .entry(n.trim().to_lowercase())
+                    .or_insert_with(|| n.trim().to_string());
+            }
             for p in package
                 .document
                 .get("probes")
@@ -575,6 +631,11 @@ pub(crate) fn flows_of_interest(
         }
     }
     let mut out = paths::flows_of_interest(proposal, &diagnose, &checks);
+    for end in out.iter_mut().flat_map(|f| [&mut f.from, &mut f.to]) {
+        if let Some(n) = names.get(&end.trim().to_lowercase()) {
+            end.clone_from(n);
+        }
+    }
     out.truncate(MAX_FLOWS);
     out
 }
@@ -701,6 +762,7 @@ pub(crate) fn blast_radius(
                 device,
                 run_name: shown_name.clone(),
                 address,
+                port: None,
                 read: false,
                 why: Some(why.to_string()),
                 steps: Vec::new(),
@@ -766,10 +828,22 @@ pub(crate) fn blast_radius(
                 ));
                 continue;
             }
+            let port = (ask.ports)(d, &address);
+            // What the run calls by this name may be the box behind another
+            // port of the address, which is not the one drawn.
+            if rd.host.eq_ignore_ascii_case(&address) && rd.port.is_some_and(|p| p != port) {
+                neighbours_seen.push(not(
+                    label,
+                    Some(address),
+                    "not read: the run met it on another port than the diagram's device is logged in to on",
+                ));
+                continue;
+            }
             neighbours_seen.push(NeighbourSeen {
                 device: label.clone(),
                 run_name: shown_name,
                 address: Some(address.clone()),
+                port: Some(port).filter(|p| *p != 22),
                 read: true,
                 why: None,
                 steps: planned.plan.steps.clone(),
@@ -778,6 +852,7 @@ pub(crate) fn blast_radius(
                 id: d.id.clone(),
                 label,
                 address,
+                port,
                 platform,
                 planned,
             });
@@ -860,7 +935,7 @@ pub(crate) fn for_model(b: &BlastRadius) -> String {
         )
         .collect();
     let flows: Vec<Value> = b.flows.iter().map(|f| serde_json::json!({ "flow": f.get("flow"), "verdict": f.get("verdict"), "narrowed": f.get("narrowed") })).collect();
-    let neighbours: Vec<Value> = b.neighbours.iter().map(|n| serde_json::json!({ "device": n.device, "address": n.address, "read": n.read, "why": n.why })).collect();
+    let neighbours: Vec<Value> = b.neighbours.iter().map(|n| serde_json::json!({ "device": n.device, "address": n.address, "port": n.port, "read": n.read, "why": n.why })).collect();
     let mut body = serde_json::json!({
         "run": b.run,
         "staleness": b.staleness,
@@ -891,6 +966,7 @@ pub(crate) fn for_model(b: &BlastRadius) -> String {
 mod tests {
     use super::*;
     use crate::mcp::changes::{check_confirmations, objects, rollback, Kind as ChangeKind};
+    use serde_json::json;
 
     fn ask<'a>(
         mapped: &'a [Mapped],
@@ -902,6 +978,7 @@ mod tests {
         Ask {
             label: "R1",
             address: "192.0.2.1",
+            ports: &|_, _| 22,
             running: "",
             kept: None,
             mapped,
@@ -944,6 +1021,205 @@ mod tests {
         assert!(check_confirmations(&change, &[0], &["SW1".into()]).is_ok());
     }
 
+    /// A run that logged in to boxes at one address: each by its name, the
+    /// port it was met on (none, where the run kept none) and whether over
+    /// telnet.
+    fn run_of(met: &[(&str, Option<(u16, bool)>)], scope: Value) -> Source {
+        let conn = crate::db::open(std::path::Path::new(":memory:")).unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, created_at, updated_at) VALUES ('p1','P',0,0)",
+            [],
+        )
+        .unwrap();
+        cdb::open_run(&conn, "run-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        cdb::set_scope(&conn, "run-1", &scope).unwrap();
+        for (n, (name, port)) in met.iter().enumerate() {
+            let id = format!("d{n}");
+            cdb::write_device(
+                &conn,
+                "run-1",
+                &id,
+                "192.0.2.1",
+                Some("cisco_ios"),
+                None,
+                &[],
+                "",
+                &format!("{name}#"),
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            if let Some((port, telnet)) = port {
+                cdb::set_login_port(&conn, "run-1", &id, *port, *telnet).unwrap();
+            }
+        }
+        let mut s = load(&conn, "run-1").unwrap();
+        // The graph takes two of one name at one address for one: what a
+        // run holds of each is put under the name it was met by.
+        for (n, (name, _)) in met.iter().enumerate() {
+            s.devices[n].name = name.to_string();
+            s.run.devices[n].name = name.to_string();
+        }
+        s
+    }
+
+    fn shut_uplink(source: &Source, label: &str) -> BlastRadius {
+        let secrets = redact::Secrets::new(Vec::new());
+        let running = "interface GigabitEthernet1/0/1\n description uplink\n";
+        let planned = super::super::checks::plan(
+            Platform::CiscoIos,
+            label,
+            "192.0.2.1",
+            running,
+            &["interface GigabitEthernet1/0/1".into(), " shutdown".into()],
+            &[],
+            Some(source),
+            &secrets,
+        );
+        let mut asked = ask(
+            &planned.mapped,
+            &planned.touched,
+            &planned.expected,
+            &[],
+            &secrets,
+        );
+        asked.label = label;
+        blast_radius(Some(source), &asked).0
+    }
+
+    /// Two boxes of one name at one address, of which the run met the one
+    /// on 2201: nothing it says of that one is said of the one on 2202, and
+    /// what the change reaches there is not known.
+    #[test]
+    fn a_box_of_the_same_name_on_another_port_is_not_the_changes_device() {
+        let run = run_of(&[("Switch", Some((2201, false)))], json!({}));
+        let same = run.as_dialled("Switch", "192.0.2.1", 2201);
+        assert!(same.device("Switch", "192.0.2.1").is_some());
+        let other = run.as_dialled("Switch", "192.0.2.1", 2202);
+        assert!(other.device("Switch", "192.0.2.1").is_none());
+        let b = shut_uplink(&other, "Switch");
+        assert!(b.objects.iter().all(|o| !o.known), "{:?}", b.objects);
+        assert!(b.raised.contains(&Raise::Unknown), "{:?}", b.raised);
+        assert_eq!(b.staleness, Staleness::NotInRun);
+        // With both met, each is the one on its port.
+        let both = run_of(
+            &[
+                ("Switch", Some((2201, false))),
+                ("Switch", Some((2202, false))),
+            ],
+            json!({}),
+        );
+        for port in [2201, 2202] {
+            let seen = both.as_dialled("Switch", "192.0.2.1", port);
+            assert_eq!(
+                seen.device("Switch", "192.0.2.1").and_then(|d| d.port),
+                Some(port)
+            );
+        }
+    }
+
+    /// A run of an earlier version kept only what it was pointed at, and a
+    /// telnet login says nothing of the port SSH answers on.
+    #[test]
+    fn the_port_a_run_met_a_box_on_is_read_as_the_run_kept_it() {
+        let of = |port, scope| run_of(&[("Switch", port)], scope);
+        let found = |s: &Source, port| {
+            s.as_dialled("Switch", "192.0.2.1", port)
+                .device("Switch", "192.0.2.1")
+                .is_some()
+        };
+        let earlier = of(None, json!({ "port": 2201 }));
+        assert!(found(&earlier, 2201) && !found(&earlier, 2202));
+        let telnet = of(
+            Some((23, true)),
+            json!({ "port": 23, "transport": "telnet" }),
+        );
+        assert!(found(&telnet, 22));
+    }
+
+    /// A neighbour the run met on another port of the address than the drawn
+    /// device of its name is dialled on is the box behind that port, which
+    /// nobody drew: the drawn one is not read in its place.
+    #[test]
+    fn a_neighbour_met_on_another_port_is_not_read_as_the_device_drawn_there() {
+        let mut run = run_of(
+            &[("SW1", Some((22, false))), ("EDGE-B", Some((2202, false)))],
+            json!({}),
+        );
+        run.devices[0].host = "192.0.2.10".into();
+        let row = corelens_topology::Row {
+            command: "show cdp neighbors detail".into(),
+            columns: [
+                ("local_if", "GigabitEthernet1/0/1"),
+                ("rem_sysname", "EDGE-B"),
+                ("rem_port", "GigabitEthernet0/1"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .into(),
+            extra: Default::default(),
+            at: Some(1),
+        };
+        run.run.devices[0].tables.insert(
+            "neighbor".into(),
+            vec![CitedRow {
+                row,
+                cite: Cite {
+                    device: "SW1".into(),
+                    command: "show cdp neighbors detail".into(),
+                    ran_at: 1,
+                },
+            }],
+        );
+        run.run.links = vec![Cable {
+            a_dev: "SW1".into(),
+            a_if: Some("GigabitEthernet1/0/1".into()),
+            b_dev: "EDGE-B".into(),
+            b_if: Some("GigabitEthernet0/1".into()),
+            kind: "physical".into(),
+        }];
+        // Drawn as EDGE-A; EDGE-B is a name discovery found at its address.
+        let mut diagram = project::devices(
+            &json!({ "pages": [{ "id": "p", "name": "Page 1", "nodes": [
+            { "id": "n1", "type": "device", "data": { "label": "EDGE-A", "hostname": "EDGE-A", "addresses": [{ "id": "a", "label": "", "address": "192.0.2.1", "isPrimary": true }] } }
+        ] }] }),
+        );
+        project::with_discovered_names(
+            &mut diagram,
+            &[("192.0.2.1".to_string(), "EDGE-B".to_string()).into()],
+        );
+        let secrets = redact::Secrets::new(Vec::new());
+        let planned = super::super::checks::plan(
+            Platform::CiscoIos,
+            "SW1",
+            "192.0.2.10",
+            "interface GigabitEthernet1/0/1\n description uplink\n",
+            &["interface GigabitEthernet1/0/1".into(), " shutdown".into()],
+            &[],
+            Some(&run),
+            &secrets,
+        );
+        for (port, read) in [(2202, true), (22, false)] {
+            let mut asked = ask(
+                &planned.mapped,
+                &planned.touched,
+                &planned.expected,
+                &diagram,
+                &secrets,
+            );
+            let ports = move |_: &project::Device, _: &str| port;
+            asked.label = "SW1";
+            asked.address = "192.0.2.10";
+            asked.ports = &ports;
+            let (b, neighbours) = blast_radius(Some(&run), &asked);
+            assert_eq!(neighbours.len(), usize::from(read), "{:?}", b.neighbours);
+            assert_eq!(b.neighbours[0].read, read);
+            assert_eq!(b.neighbours[0].why.is_some(), !read);
+        }
+    }
+
     #[test]
     fn a_device_a_run_names_is_read_only_where_the_diagram_has_it_by_name() {
         let diagram = project::devices(&project::fixture::document());
@@ -958,6 +1234,33 @@ mod tests {
         // An address is never a name, even one the diagram has.
         assert!(diagram_device(&diagram, "192.0.2.1").is_none());
         assert!(diagram_device(&diagram, "CORE-9").is_none());
+    }
+
+    /// A path diagnosed before is a flow of interest, by the names its two
+    /// ends have in the diagram and not by the key the run is kept under.
+    /// An address, and a name no device has, are left as they are.
+    #[test]
+    fn a_flow_from_a_diagnosed_path_names_its_devices_as_the_diagram_does() {
+        let state = crate::mcp::roundtrip::app_state_as("Core-1 HQ", false);
+        {
+            let conn = state.db.lock().unwrap();
+            for (id, key) in [
+                ("d1", "path:core-1 hq>10.100.0.20"),
+                ("d2", "path:gone-9>core-1 hq"),
+            ] {
+                conn.execute("INSERT INTO diagnostic_runs (id, project_id, scope_key, started_ms, source, body) VALUES (?1, 'p1', ?2, 1, 'operator', '{}')", [id, key]).unwrap();
+            }
+        }
+        let flows = flows_of_interest(&state, "p1", &[]);
+        let mut ends: Vec<(&str, &str)> = flows
+            .iter()
+            .map(|f| (f.from.as_str(), f.to.as_str()))
+            .collect();
+        ends.sort_unstable();
+        assert_eq!(
+            ends,
+            [("Core-1 HQ", "10.100.0.20"), ("gone-9", "Core-1 HQ")]
+        );
     }
 
     #[test]

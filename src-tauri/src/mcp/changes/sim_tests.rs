@@ -1,6 +1,6 @@
 //! Changes on the simulated campus (`crates/corelens-sim/networks/campus`),
 //! end to end: the project drawn at the simulator's addresses, a collection
-//! run of the campus as it is written to the database with no sidecar, a
+//! run of the campus as it is written to the database with no session, a
 //! proposal approved the way the window approves it, and the push, its
 //! checks before and after, and the comparison over the devices' own
 //! replies, which change as the simulator's effects say a configured line
@@ -290,9 +290,13 @@ impl Campus {
         let dialled = self.dialled();
         assert!(!dialled.is_empty());
         assert!(
-            dialled.iter().all(|a| a
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.octets()[0] == 127)),
+            dialled.iter().all(|a| {
+                // With the port it was dialled on, where that is not 22.
+                a.parse::<std::net::SocketAddrV4>()
+                    .map(|at| *at.ip())
+                    .or_else(|_| a.parse::<std::net::Ipv4Addr>())
+                    .is_ok_and(|ip| ip.octets()[0] == 127)
+            }),
             "{dialled:?}"
         );
         assert!(self

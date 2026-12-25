@@ -1,5 +1,5 @@
 //! The simulated campus read as a collection run, from its replies with no
-//! sidecar and no device: shared by the tests in this folder.
+//! session and no device: shared by the tests in this folder.
 
 #![allow(dead_code, clippy::new_without_default)]
 
@@ -106,9 +106,7 @@ impl Campus {
             Platform::Sonic => "sonic",
             Platform::Onyx => "onyx",
             Platform::DellOs10 => "dell_os10",
-            Platform::Esxi => "esxi",
             Platform::Linux => "hosts",
-            Platform::Windows => "windows",
         };
         self.catalogs.iter().find(|c| c.os == os).unwrap()
     }

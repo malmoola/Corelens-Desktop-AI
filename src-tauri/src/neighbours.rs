@@ -185,6 +185,39 @@ fn neighbours_in(
     Some((device.hostname.clone(), neighbors, port_channels))
 }
 
+/// Whether run `run_id` logged in at `address` on another port than the
+/// device drawn there as `name` is logged in to on.
+fn another_box_met(
+    conn: &rusqlite::Connection,
+    project: &str,
+    run_id: &str,
+    address: &str,
+    name: &str,
+) -> bool {
+    let met = || {
+        let ports = cdb::login_ports(conn, run_id).ok()?;
+        let row = cdb::list_devices(conn, run_id)
+            .ok()?
+            .into_iter()
+            .find(|d| d.host.eq_ignore_ascii_case(address.trim()))?;
+        ports.get(&row.device_id).copied()
+    };
+    let Some((port, false)) = met() else {
+        return false;
+    };
+    let drawn = crate::db::load_project(conn, project)
+        .ok()
+        .flatten()
+        .map(|p| crate::mcp::project::devices(&p.document))
+        .unwrap_or_default();
+    let mut there = drawn
+        .iter()
+        .filter(|d| d.answers_at(address) && d.calls_itself(name));
+    there.next().is_some_and(|d| {
+        crate::device_port::of_device(conn, project, &drawn, d, address.trim(), 22) != port
+    })
+}
+
 /// The newest collection run of `project` that collected something and is
 /// not still running, read for the device at `address` or called `name`.
 pub(crate) fn stored(
@@ -199,6 +232,13 @@ pub(crate) fn stored(
     };
     let input = cdb::topology_input(conn, &run.id).map_err(|e| e.to_string())?;
     let options = crate::collection::topology_options(conn, project);
+    // What the run met at the address may be another box, on another port:
+    // the device is then in the run by its name or not at all.
+    let address = if another_box_met(conn, project, &run.id, address, name) {
+        ""
+    } else {
+        address
+    };
     // The catalog that read it, off the run's own record of the device.
     let os_of = |hostname: &str| {
         input
@@ -340,8 +380,9 @@ pub fn device_neighbours(
     name: String,
 ) -> CmdResult<DeviceNeighbours> {
     crate::commands::not_another_project(&state, &project_id)?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    stored(&conn, project_id.trim(), &address, &name)
+    crate::db::reading(&state.db, |conn| {
+        stored(conn, project_id.trim(), &address, &name)
+    })
 }
 
 /// An address or a host name, and nothing a session could take for more.
@@ -384,36 +425,35 @@ pub async fn device_neighbours_live(
     if credential_id.is_empty() {
         return Err("A saved login is needed to read a device's neighbours.".into());
     }
-    let port = input.port.unwrap_or(22);
+    let port = crate::device_port::for_page(
+        &state,
+        None,
+        &host,
+        input.port,
+        crate::device_port::Over::Ssh,
+    );
     let project = crate::commands::open_project(&state);
     let chain = crate::vault_commands::ssh_login_chain_for(
         &state,
         project.as_deref(),
         &credential_id,
         true,
-        &host,
+        (&host, port),
     )?;
     if chain.logins.is_empty() {
         return Err("A saved login is needed to read a device's neighbours.".into());
     }
     let catalogs = crate::collection::load_catalogs(&app)?;
-    let (engines, remembered_os) = {
+    let remembered_os = {
         let conn = state.db.lock().map_err(|e| e.to_string())?;
-        (
-            crate::session_shadow::switch(&conn)
-                .choice(&catalogs, &crate::session_shadow::chosen(&conn)),
-            cdb::last_os_by_host(&conn, project.as_deref().unwrap_or_default()).unwrap_or_default(),
-        )
+        let project = project.as_deref().unwrap_or_default();
+        let elsewhere =
+            cdb::hosts_met_on_another_port(&conn, project, port).map_err(|e| e.to_string())?;
+        let mut os = cdb::last_os_by_host(&conn, project).unwrap_or_default();
+        os.retain(|host, _| !elsewhere.contains(host));
+        os
     };
-    let location = corelens_collect::engine::EngineLocation::with_choice(
-        crate::collection::sidecar_for_run(
-            crate::collection::sidecar_location(&app),
-            || crate::collection::templates_dir(&app),
-            &engines,
-            false,
-        )?,
-        engines,
-    );
+    let location = crate::collection::session_start(&app)?;
     let host_keys = crate::discovery::load_host_keys(&state)?;
     let memory =
         crate::vault_commands::AcceptedLogins::load(&state, project.as_deref().unwrap_or_default());
@@ -431,7 +471,8 @@ pub async fn device_neighbours_live(
     let _ticket = state.jobs.start(crate::jobs::Kind::Collect)?;
     // In the ledger before the device is dialled; a reading that cannot
     // be recorded is not made.
-    crate::device_ledger::device_action(&state, PURPOSE, &host, Some(&credential_id))?;
+    let place = crate::device_port::place(&host, port);
+    crate::device_ledger::device_action(&state, PURPOSE, &place, Some(&credential_id))?;
     let known_host_key = host_keys.lock().ok().and_then(|k| k.known(&host, port));
     let target = Target {
         host: host.clone(),
@@ -455,7 +496,7 @@ pub async fn device_neighbours_live(
     .await;
     // Only a refused login moves on to the next.
     for (i, (_, login)) in chain.logins.iter().enumerate().skip(1) {
-        if run.failure.as_deref() != Some("auth") {
+        if !run.login_refused() {
             break;
         }
         run = collect_device(
@@ -476,7 +517,7 @@ pub async fn device_neighbours_live(
         } else {
             format!("{PURPOSE} (fallback login)")
         };
-        crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &host);
+        crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &place);
     }
     // The login it took is the first the next job offers it; one that
     // refused every login no longer counts as taking the one remembered.
@@ -484,7 +525,7 @@ pub async fn device_neighbours_live(
         let name = Some(run.prompt.trim_end_matches(['#', '>', '$', ' ']).trim())
             .filter(|n| !n.is_empty());
         chain.accepted(&state, taken, name);
-    } else if run.failure.as_deref() == Some("auth") {
+    } else if run.login_refused() {
         chain.refused_all(&state);
     }
     if let (true, Some(key)) = (run.host_key_first_seen, run.host_key.clone()) {
@@ -711,6 +752,40 @@ mod tests {
         assert_eq!(read.state, "failed");
         assert_eq!(read.failure.as_deref(), Some("auth"));
         assert!(read.neighbors.is_empty());
+    }
+
+    /// Two boxes behind one address, each on its own port: what the run read
+    /// of the one it logged in to is not shown as the other's neighbours.
+    #[test]
+    fn the_box_on_another_port_of_the_address_is_not_the_device() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let conn = state.db.lock().unwrap();
+        let run = crate::collection::write_offline_run(&conn, "p1", &runs(None)).unwrap();
+        let met = cdb::list_devices(&conn, &run)
+            .unwrap()
+            .into_iter()
+            .find(|d| d.host == "127.31.1.11")
+            .unwrap();
+        cdb::set_login_port(&conn, &run, &met.device_id, 2202, false).unwrap();
+        let mut package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+        let at = serde_json::json!([{ "id": "a", "label": "", "address": "127.31.1.11", "isPrimary": true }]);
+        package.document["pages"][0]["nodes"] = serde_json::json!([
+            { "id": "a", "type": "device", "data": { "label": "EDGE-A", "hostname": "EDGE-A", "addresses": at } },
+            { "id": "b", "type": "device", "data": { "label": "DIST-1", "hostname": "DIST-1", "sshPort": 2202, "addresses": at } },
+        ]);
+        crate::db::upsert_project(&conn, &package).unwrap();
+        assert_eq!(
+            stored(&conn, "p1", "127.31.1.11", "EDGE-A").unwrap().state,
+            "notInRun"
+        );
+        let own = stored(&conn, "p1", "127.31.1.11", "DIST-1").unwrap();
+        assert_eq!(own.state, "run");
+        assert_eq!(cables(&own), DIST_1);
+        // What was learned of the host on that port is not taken for a
+        // login on another.
+        let elsewhere = |port| cdb::hosts_met_on_another_port(&conn, "p1", port).unwrap();
+        assert!(elsewhere(22).contains("127.31.1.11"));
+        assert!(!elsewhere(2202).contains("127.31.1.11"));
     }
 
     #[test]

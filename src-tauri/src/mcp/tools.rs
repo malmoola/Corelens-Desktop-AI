@@ -11,14 +11,25 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
+use corelens_diagnose::report::counted;
+
 use super::project::{self, Device};
 use crate::db::ProjectPackage;
+
+/// The vault of saved logins as a tool may describe it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vault {
+    /// Never made: no login has been saved on this computer.
+    None,
+    Locked,
+    Unlocked,
+}
 
 pub struct Ctx<'a> {
     pub conn: &'a Connection,
     pub project: &'a ProjectPackage,
     pub backup_root: Option<PathBuf>,
-    pub vault_unlocked: bool,
+    pub vault: Vault,
 }
 
 /// A tool's arguments, or an error naming the tool and the keys it was
@@ -130,7 +141,8 @@ pub(crate) fn part_of(head: &str, runs: &[&[String]], part: usize) -> Result<Str
     let part = part.max(1);
     if part > n {
         return Err(format!(
-            "This answer has {n} part(s); part {part} is past the end."
+            "This answer has {}; part {part} is past the end.",
+            counted(n, "part", "parts")
         ));
     }
     let mut out = String::from(head);
@@ -218,6 +230,14 @@ fn devices(ctx: &Ctx) -> Vec<Device> {
     super::devices_named(ctx.conn, &ctx.project.meta.id, &ctx.project.document)
 }
 
+/// How many SSH logins the project keeps, its workspace's included: the
+/// ones a device with no login of its own is tried with.
+fn project_logins(ctx: &Ctx) -> usize {
+    crate::db::list_credentials(ctx.conn, &ctx.project.meta.id)
+        .map(|rows| rows.iter().filter(|(_, _, kind, ..)| kind == "ssh").count())
+        .unwrap_or(0)
+}
+
 fn status(ctx: &Ctx) -> Result<String, String> {
     let m = &ctx.project.meta;
     // Devices, not drawings: one shown on two pages is one device.
@@ -234,15 +254,21 @@ fn status(ctx: &Ctx) -> Result<String, String> {
             out.push_str(&format!(" · {label} {v}"));
         }
     }
+    let own = devs.iter().filter(|d| d.has_login()).count();
     out.push_str(&format!(
-        "\n{} device(s), {} link(s), {} with a saved login.\nVault: {}.\n",
-        devs.len(),
-        links.len(),
-        devs.iter().filter(|d| d.has_login()).count(),
-        if ctx.vault_unlocked {
-            "unlocked — run_show_command can log in"
-        } else {
-            "locked — run_show_command needs the engineer to unlock it in Corelens first"
+        "\n{}, {}, {own} with a login of {} own.\n{}\nVault: {}.\n",
+        counted(devs.len(), "device", "devices"),
+        counted(links.len(), "link", "links"),
+        if own == 1 { "its" } else { "their" },
+        match project_logins(ctx) {
+            0 => "The project keeps no SSH login: a device without one of its own cannot be logged in to.".to_string(),
+            1 => "The project keeps 1 SSH login, tried on a device that has none of its own.".to_string(),
+            n => format!("The project keeps {n} SSH logins, tried in turn on a device that has none of its own."),
+        },
+        match ctx.vault {
+            Vault::Unlocked => "unlocked — run_show_command can log in",
+            Vault::Locked => "locked — run_show_command needs the engineer to unlock it in Corelens first",
+            Vault::None => "none yet: no login has been saved on this computer, so run_show_command has none to log in with until the engineer saves one in Corelens",
         }
     ));
     let crawls = crawl_runs(ctx.conn, &m.id, 3).map_err(|e| e.to_string())?;
@@ -252,8 +278,9 @@ fn status(ctx: &Ctx) -> Result<String, String> {
         out.push_str("Discovery runs (newest first):\n");
         for (id, at, seed, n, status) in crawls {
             out.push_str(&format!(
-                "- {id}: {} from {seed}, {n} device(s), {status}\n",
-                when(at)
+                "- {id}: {} from {seed}, {}, {status}\n",
+                when(at),
+                counted(n as usize, "device", "devices")
             ));
         }
     }
@@ -262,8 +289,9 @@ fn status(ctx: &Ctx) -> Result<String, String> {
         out.push_str("Collection runs (newest first):\n");
         for (id, at, seed, status, n) in collections {
             out.push_str(&format!(
-                "- {id}: {} from {seed}, {n} device(s), {status}\n",
-                when(at)
+                "- {id}: {} from {seed}, {}, {status}\n",
+                when(at),
+                counted(n as usize, "device", "devices")
             ));
         }
     }
@@ -305,20 +333,29 @@ fn list_devices(ctx: &Ctx, filter: Option<&str>, page: usize) -> String {
     let start = (page - 1) * PAGE;
     if start >= all.len() {
         return format!(
-            "There are {} device(s), {} page(s) of {PAGE}; page {page} is past the end.",
-            all.len(),
-            pages
+            "The project has {}, on {} of {PAGE}; page {page} is past the end.",
+            counted(all.len(), "device", "devices"),
+            counted(pages, "page", "pages")
         );
     }
     let mut out = format!(
-        "{} device(s){}; page {page} of {pages}:\n",
-        all.len(),
+        "{}{}; page {page} of {pages}:\n",
+        counted(all.len(), "device", "devices"),
         wanted
             .map(|w| format!(" matching \"{w}\""))
             .unwrap_or_default()
     );
-    for d in all.iter().skip(start).take(PAGE) {
+    let shown: Vec<&&Device> = all.iter().skip(start).take(PAGE).collect();
+    for d in &shown {
         out.push_str(&format!("- {}\n", d.summary()));
+    }
+    // "No login of its own" is not "cannot be logged in to": say which.
+    if shown.iter().any(|d| !d.has_login()) {
+        out.push_str(&match project_logins(ctx) {
+            0 => "A device with no login of its own cannot be logged in to: the project keeps no SSH login.\n".to_string(),
+            1 => "A device with no login of its own is tried with the SSH login the project keeps.\n".to_string(),
+            n => format!("A device with no login of its own is tried with the {n} SSH logins the project keeps.\n"),
+        });
     }
     out
 }
@@ -547,18 +584,31 @@ fn link_line(l: &project::Link, name_of: &dyn Fn(&str) -> String) -> String {
     )
 }
 
+/// The name of a link's end: the device's, or a shape's with what it is,
+/// since a line may be drawn to a cloud or a box as well.
+fn end_name(devices: &[&Device], shapes: &[Device], id: &str) -> String {
+    if let Some(d) = devices.iter().find(|d| d.id == id) {
+        return d.label().to_string();
+    }
+    match shapes.iter().find(|x| x.id == id) {
+        Some(x) => format!(
+            "{} (a {} drawn on the page)",
+            x.label(),
+            project::shape_word(x)
+        ),
+        None => id.to_string(),
+    }
+}
+
 fn get_topology(ctx: &Ctx, scope: Option<&str>, part: usize) -> Result<String, String> {
     let all = devices(ctx);
     let only = match scope.map(str::trim).filter(|s| !s.is_empty()) {
         Some(name) => Some(project::resolve(&all, name)?),
         None => None,
     };
-    let name_of = |id: &str| {
-        all.iter()
-            .find(|d| d.id == id)
-            .map(|d| d.label().to_string())
-            .unwrap_or_else(|| id.to_string())
-    };
+    let shapes = project::shapes(&ctx.project.document);
+    let ends: Vec<&Device> = all.iter().collect();
+    let name_of = |id: &str| end_name(&ends, &shapes, id);
     // A link of the device on any page it is drawn on; and one cable drawn
     // on two pages is one link.
     let mut lines: Vec<String> = Vec::new();
@@ -572,8 +622,8 @@ fn get_topology(ctx: &Ctx, scope: Option<&str>, part: usize) -> Result<String, S
         }
     }
     let head = format!(
-        "{} link(s){}:",
-        lines.len(),
+        "{}{}:",
+        counted(lines.len(), "link", "links"),
         only.map(|o| format!(" of {}", o.label()))
             .unwrap_or_default()
     );
@@ -594,20 +644,20 @@ fn get_diagram(ctx: &Ctx, page: Option<&str>, part: usize) -> Result<String, Str
     let pages = project::pages(doc);
     let Some(wanted) = page.map(str::trim).filter(|p| !p.is_empty()) else {
         let mut out = format!(
-            "The diagram in the Corelens window has {} page(s):\n",
-            pages.len()
+            "The diagram in the Corelens window has {}:\n",
+            counted(pages.len(), "page", "pages")
         );
         for p in &pages {
             out.push_str(&format!(
-                "- {}{}: {} device(s), {} link(s)\n",
+                "- {}{}: {}, {}\n",
                 p.name,
                 if p.active {
                     " (open in the window)"
                 } else {
                     ""
                 },
-                p.devices,
-                p.links
+                counted(p.devices, "device", "devices"),
+                counted(p.links, "link", "links")
             ));
         }
         out.push_str("Pass diagram_page for what is on one.\n");
@@ -648,27 +698,34 @@ fn get_diagram(ctx: &Ctx, page: Option<&str>, part: usize) -> Result<String, Str
         }
         lines.push(format!("- {}", parts.join(" · ")));
     }
-    let name_of = |id: &str| {
-        here.iter()
-            .find(|d| d.id == id)
-            .map(|d| d.label().to_string())
-            .unwrap_or_else(|| id.to_string())
-    };
+    let shapes: Vec<Device> = project::shapes(doc)
+        .into_iter()
+        .filter(|x| x.page == found.name)
+        .collect();
+    if !shapes.is_empty() {
+        lines.push("Drawn about the diagram, not devices:".to_string());
+        lines.extend(
+            shapes
+                .iter()
+                .map(|x| format!("- {} [{}] · {}", x.label(), x.id, project::shape_word(x))),
+        );
+    }
+    let name_of = |id: &str| end_name(&here, &shapes, id);
     let links = project::links_on(doc, &found.name);
     if !links.is_empty() {
         lines.push("Links:".to_string());
         lines.extend(links.iter().map(|l| link_line(l, &name_of)));
     }
     let head = format!(
-        "Page \"{}\"{}: {} device(s), {} link(s).{}",
+        "Page \"{}\"{}: {}, {}.{}",
         found.name,
         if found.active {
             " (open in the window)"
         } else {
             ""
         },
-        here.len(),
-        links.len(),
+        counted(here.len(), "device", "devices"),
+        counted(links.len(), "link", "links"),
         if here.is_empty() { "" } else { "\nDevices:" }
     );
     let runs: Vec<&[String]> = lines.chunks(PAGE).collect();
@@ -796,7 +853,10 @@ fn discovery_results(ctx: &Ctx, run: Option<&str>) -> Result<String, String> {
                 .unwrap_or_default();
         }
         let mut out = format!("Discovery run {id}: {} from {seed}, {status}.\n", when(at));
-        out.push_str(&format!("Reached {} device(s):\n", devices.len()));
+        out.push_str(&format!(
+            "Reached {}:\n",
+            counted(devices.len(), "device", "devices")
+        ));
         for d in &devices {
             let name = [text(d, "hostname"), text(d, "name"), text(d, "address")]
                 .into_iter()
@@ -878,9 +938,9 @@ fn discovery_results(ctx: &Ctx, run: Option<&str>) -> Result<String, String> {
         .filter_map(Result::ok)
         .collect();
     let mut out = format!(
-        "Collection run {id}: {} from {seed}, {status}, {} device(s):\n",
+        "Collection run {id}: {} from {seed}, {status}, {}:\n",
         when(at),
-        rows.len()
+        counted(rows.len(), "device", "devices")
     );
     for (host, os, role, failure) in rows {
         out.push_str(&format!(
@@ -1051,9 +1111,9 @@ fn get_config(
     let from = from.max(1);
     if from > lines.len() && !lines.is_empty() {
         return Err(format!(
-            "{} has {} lines; from_line {from} is past the end.",
+            "{} has {}; from_line {from} is past the end.",
             file_name(chosen),
-            lines.len()
+            counted(lines.len(), "line", "lines")
         ));
     }
     let end = (from - 1 + max).min(lines.len());
@@ -1069,8 +1129,8 @@ fn get_config(
     }
     if end < lines.len() {
         out.push_str(&format!(
-            "[... {} more lines: ask again with from_line {}]\n",
-            lines.len() - end,
+            "[... {}: ask again with from_line {}]\n",
+            counted(lines.len() - end, "more line", "more lines"),
             end + 1
         ));
     }
@@ -1193,7 +1253,10 @@ fn search(ctx: &Ctx, query: &str) -> Result<String, String> {
         return Ok(format!("Nothing in the open project matches \"{query}\"."));
     }
     let more = hits.len().saturating_sub(LIMIT);
-    let mut out = format!("{} match(es) for \"{query}\":\n", hits.len().min(LIMIT));
+    let mut out = format!(
+        "{} for \"{query}\":\n",
+        counted(hits.len().min(LIMIT), "match", "matches")
+    );
     for h in hits.into_iter().take(LIMIT) {
         out.push_str(&format!("- {h}\n"));
     }
@@ -1231,7 +1294,7 @@ mod tests {
             conn: c,
             project: p,
             backup_root: root,
-            vault_unlocked: false,
+            vault: Vault::Locked,
         }
     }
 
@@ -1338,7 +1401,7 @@ mod tests {
         let p = drawn_twice();
         let cx = ctx(&c, &p, None);
         let all = run(&cx, "list_devices", &json!({})).unwrap();
-        assert!(all.starts_with("4 device(s); page 1 of 1:"), "{all}");
+        assert!(all.starts_with("4 devices; page 1 of 1:"), "{all}");
         assert_eq!(
             all.lines().filter(|l| l.starts_with("- SW1 ")).count(),
             1,
@@ -1347,17 +1410,63 @@ mod tests {
         assert!(all.contains("drawn on: Core, Servers"), "{all}");
         let status = run(&cx, "corelens_status", &json!({})).unwrap();
         assert!(
-            status.contains("4 device(s), 2 link(s), 1 with a saved login"),
+            status.contains("4 devices, 2 links, 1 with a login of its own"),
             "{status}"
         );
         let one = run(&cx, "get_device", &json!({ "target": "SW1" })).unwrap();
         assert!(one.starts_with("SW1 [n1] on page Core"), "{one}");
         // Its links on either page are its links.
         let links = run(&cx, "get_topology", &json!({ "target": "SW1" })).unwrap();
-        assert!(links.starts_with("2 link(s) of SW1:"), "{links}");
+        assert!(links.starts_with("2 links of SW1:"), "{links}");
         assert!(
             links.contains("- SW1 Gi1/0/1 — RTR1 Gi0/0")
                 && links.contains("- SRV-1 eth0 — SW1 Gi1/0/5"),
+            "{links}"
+        );
+    }
+
+    /// What is drawn about the diagram is told apart from the devices: not
+    /// counted or listed among them, and named as what it is where a page
+    /// or a link shows it.
+    #[test]
+    fn sections_and_shapes_are_not_listed_as_devices() {
+        let c = conn();
+        let mut p = package();
+        p.document = project::fixture::document_with_shapes();
+        let cx = ctx(&c, &p, None);
+        let status = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(status.contains("\n3 devices, "), "{status}");
+        let list = run(&cx, "list_devices", &json!({})).unwrap();
+        assert!(
+            list.starts_with("3 devices")
+                && !list.contains("Server room")
+                && !list.contains("Provider")
+                && !list.contains("Floor 2"),
+            "{list}"
+        );
+        let pages = run(&cx, "get_diagram", &json!({})).unwrap();
+        assert!(
+            pages.contains("- Core (open in the window): 2 devices, 2 links"),
+            "{pages}"
+        );
+        let one = run(&cx, "get_diagram", &json!({ "diagram_page": "Core" })).unwrap();
+        assert!(
+            one.starts_with("Page \"Core\" (open in the window): 2 devices, 2 links."),
+            "{one}"
+        );
+        assert!(
+            one.contains(
+                "Drawn about the diagram, not devices:\n- Server room [z1] · section\n- Provider [c1] · cloud\n- Floor 2 [t1] · text"
+            ),
+            "{one}"
+        );
+        assert!(
+            one.contains("- RTR1 Gi0/1 — Provider (a cloud drawn on the page)"),
+            "{one}"
+        );
+        let links = run(&cx, "get_topology", &json!({ "target": "RTR1" })).unwrap();
+        assert!(
+            links.contains("- RTR1 Gi0/1 — Provider (a cloud drawn on the page)"),
             "{links}"
         );
     }
@@ -1369,20 +1478,17 @@ mod tests {
         let cx = ctx(&c, &p, None);
         let pages = run(&cx, "get_diagram", &json!({})).unwrap();
         assert!(
-            pages.starts_with("The diagram in the Corelens window has 3 page(s):"),
+            pages.starts_with("The diagram in the Corelens window has 3 pages:"),
             "{pages}"
         );
         assert!(
-            pages.contains("- Core (open in the window): 2 device(s), 1 link(s)"),
+            pages.contains("- Core (open in the window): 2 devices, 1 link"),
             "{pages}"
         );
-        assert!(
-            pages.contains("- Servers: 2 device(s), 1 link(s)"),
-            "{pages}"
-        );
+        assert!(pages.contains("- Servers: 2 devices, 1 link"), "{pages}");
         let one = run(&cx, "get_diagram", &json!({ "diagram_page": "servers" })).unwrap();
         assert!(
-            one.starts_with("Page \"Servers\": 2 device(s), 1 link(s).\nDevices:\n"),
+            one.starts_with("Page \"Servers\": 2 devices, 1 link.\nDevices:\n"),
             "{one}"
         );
         assert!(
@@ -1421,13 +1527,13 @@ mod tests {
         assert!(n > 5);
         let mut seen = Vec::new();
         for part in 1..=n {
-            let out = part_of("1000 link(s):", &runs, part).unwrap();
+            let out = part_of("1000 links:", &runs, part).unwrap();
             assert!(
                 out.len() <= 2_000 + 120,
                 "part {part} is {} long",
                 out.len()
             );
-            assert!(out.starts_with("1000 link(s):\n"));
+            assert!(out.starts_with("1000 links:\n"));
             let last = out.lines().last().unwrap();
             if part < n {
                 assert_eq!(
@@ -1450,12 +1556,12 @@ mod tests {
         // What fits is one part and says nothing of parts.
         let few = vec!["- one".to_string()];
         assert_eq!(
-            part_of("1 link(s):", &runs_by_size(&few, 2_000), 1).unwrap(),
-            "1 link(s):\n- one\n"
+            part_of("1 link:", &runs_by_size(&few, 2_000), 1).unwrap(),
+            "1 link:\n- one\n"
         );
         assert_eq!(
-            part_of("0 link(s):", &runs_by_size(&[], 2_000), 1).unwrap(),
-            "0 link(s):\n"
+            part_of("0 links:", &runs_by_size(&[], 2_000), 1).unwrap(),
+            "0 links:\n"
         );
     }
 
@@ -1470,7 +1576,7 @@ mod tests {
         }
         let cx = ctx(&c, &p, None);
         let first = run(&cx, "get_topology", &json!({})).unwrap();
-        assert!(first.starts_with("601 link(s):"), "{}", &first[..40]);
+        assert!(first.starts_with("601 links:"), "{}", &first[..40]);
         assert!(first.len() <= PART_CHARS + 200);
         let n: usize = first
             .lines()
@@ -1516,6 +1622,79 @@ mod tests {
         }
     }
 
+    /// A login the project keeps, as the vault would hold it: the status
+    /// reads only that there is one.
+    fn keep_a_project_login(c: &Connection, id: &str) {
+        let login = crate::db::StoredCredential {
+            id: id.into(),
+            label: id.into(),
+            kind: "ssh".into(),
+            username: "reader".into(),
+            secret: (vec![1], vec![2]),
+            extra: None,
+            detail: String::new(),
+            workspace_key: None,
+        };
+        crate::db::save_credential(c, "p1", &login, 1).unwrap();
+    }
+
+    /// A vault that was never made is said to be that, not locked: nothing
+    /// is there for the engineer to unlock.
+    #[test]
+    fn status_says_no_vault_was_made_where_none_was() {
+        let c = conn();
+        let p = package();
+        let mut cx = ctx(&c, &p, None);
+        cx.vault = Vault::None;
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(
+            out.contains("Vault: none yet: no login has been saved on this computer"),
+            "{out}"
+        );
+        assert!(!out.contains("locked"), "{out}");
+        cx.vault = Vault::Locked;
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(out.contains("Vault: locked"), "{out}");
+        cx.vault = Vault::Unlocked;
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(out.contains("Vault: unlocked"), "{out}");
+    }
+
+    /// The logins the project keeps are tried on a device that has none of
+    /// its own, so the status counts them and no device is said to have no
+    /// login when one of them would be used.
+    #[test]
+    fn status_and_the_device_list_count_the_logins_the_project_keeps() {
+        let c = conn();
+        let p = package();
+        let cx = ctx(&c, &p, None);
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(
+            out.contains("3 devices, 1 link, 1 with a login of its own.\nThe project keeps no SSH login: a device without one of its own cannot be logged in to."),
+            "{out}"
+        );
+        keep_a_project_login(&c, "ops");
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(
+            out.contains("3 devices, 1 link, 1 with a login of its own.\nThe project keeps 1 SSH login, tried on a device that has none of its own."),
+            "{out}"
+        );
+        assert!(!out.contains("with a saved login"), "{out}");
+        keep_a_project_login(&c, "ops-2");
+        let out = run(&cx, "corelens_status", &json!({})).unwrap();
+        assert!(
+            out.contains("The project keeps 2 SSH logins, tried in turn on a device that has none of its own."),
+            "{out}"
+        );
+        let list = run(&cx, "list_devices", &json!({})).unwrap();
+        assert!(!list.contains("no login saved"), "{list}");
+        assert!(
+            list.contains("no login of its own")
+                && list.trim_end().ends_with("A device with no login of its own is tried with the 2 SSH logins the project keeps."),
+            "{list}"
+        );
+    }
+
     #[test]
     fn status_names_the_project_and_what_is_missing() {
         let c = conn();
@@ -1527,7 +1706,7 @@ mod tests {
             ),
             "{out}"
         );
-        assert!(out.contains("3 device(s), 1 link(s), 1 with a saved login"));
+        assert!(out.contains("3 devices, 1 link, 1 with a login of its own"));
         assert!(out.contains("Vault: locked"));
         assert!(out.contains("No discovery runs yet"));
         assert!(out.contains("no backup folder is set"));
@@ -1543,7 +1722,7 @@ mod tests {
         let p = package();
         let cx = ctx(&c, &p, None);
         let all = run(&cx, "list_devices", &json!({})).unwrap();
-        assert!(all.starts_with("3 device(s); page 1 of 1:"), "{all}");
+        assert!(all.starts_with("3 devices; page 1 of 1:"), "{all}");
         let fw = run(&cx, "list_devices", &json!({ "filter": "fortinet" })).unwrap();
         assert!(fw.contains("FW1") && !fw.contains("SW1"), "{fw}");
         assert!(run(&cx, "list_devices", &json!({ "page": 2 }))
@@ -1587,7 +1766,7 @@ mod tests {
         assert!(out.contains("- SW1 Gi1/0/1 — RTR1 Gi0/0"), "{out}");
         assert!(run(&cx, "get_topology", &json!({ "target": "FW1" }))
             .unwrap()
-            .starts_with("0 link(s) of FW1"));
+            .starts_with("0 links of FW1"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! What depends on a touched object, on a run of the simulated campus read
-//! from its replies with no sidecar and no device, the way a collection
+//! from its replies with no session and no device, the way a collection
 //! reads them: each dependent cited by device, command and time, and every
 //! fact a change on the campus moves predicted.
 
@@ -305,6 +305,14 @@ fn what_a_trunk_change_expects_does_not_cover_an_unrelated_fault() {
     let peer = named(deps, "ACC-3", Kind::TrunkPeer, "Po1");
     assert_eq!(peer.len(), 1, "{deps:#?}");
     assert_eq!(peer[0].cite.command, "show interfaces trunk");
+    // Once: its cables name the bundle in one spelling, its member ports'
+    // table in another.
+    let peers: Vec<&str> = deps
+        .iter()
+        .filter(|d| d.kind == Kind::TrunkPeer)
+        .map(|d| d.subject.as_str())
+        .collect();
+    assert_eq!(peers.len(), 1, "{peers:?}");
     let elsewhere = campus.moved("port-channel-member-suspended");
     assert!(
         elsewhere.iter().any(|f| !expected.covers(f)),

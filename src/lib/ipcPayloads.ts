@@ -123,7 +123,7 @@ export const crawlInput = (input: object) => {
 export const backupInput = (input: object) => {
   const i = input as Obj;
   const out = pickAll(i, ['credentialId', 'targets', 'kinds', 'secondFactor', 'port', 'showCommands', 'paging', 'filePattern', 'snmpCopy', 'tables', 'transport']);
-  if (Array.isArray(i.targets)) out.targets = i.targets.map((t) => pickAll(t, ['address', 'name', 'commands', 'site']));
+  if (Array.isArray(i.targets)) out.targets = i.targets.map((t) => pickAll(t, ['address', 'name', 'commands', 'site', 'sshPort', 'telnetPort']));
   if (i.snmpCopy && typeof i.snmpCopy === 'object') out.snmpCopy = pickAll(i.snmpCopy, ['credentialId', 'port']);
   return out;
 };
@@ -131,7 +131,7 @@ export const backupInput = (input: object) => {
 /** `CollectionInput` in `src-tauri/src/collection.rs`. */
 export const collectionInput = (o: object) => {
   const i = o as Obj;
-  const out = pickAll(i, ['projectId', 'targets', 'port', 'osHint', 'roleOverride', 'planOnly', 'lightOnly', 'credentialId', 'keepDiagnostic', 'askAgain', 'loginClasses', 'transport', 'hopThrough', 'connectTimeoutSecs', 'authTimeoutSecs', 'apiCredentialId', 'fmcHost', 'snmpCredentialId', 'follow', 'fallbackCredentialIds', 'scanSubnets', 'legacySshHosts', 'forbidOlderSsh', 'sessionShadow', 'sessionEngineOverride', 'secondFactor', 'atOnce', 'perHostTimeoutSecs', 'retries', 'sessionRetries', 'loginGapSecs', 'jumpGapSecs', 'commandPauseMs']);
+  const out = pickAll(i, ['projectId', 'targets', 'port', 'osHint', 'roleOverride', 'planOnly', 'lightOnly', 'credentialId', 'keepDiagnostic', 'askAgain', 'loginClasses', 'transport', 'hopThrough', 'connectTimeoutSecs', 'authTimeoutSecs', 'apiCredentialId', 'fmcHost', 'snmpCredentialId', 'follow', 'fallbackCredentialIds', 'scanSubnets', 'legacySshHosts', 'forbidOlderSsh', 'secondFactor', 'atOnce', 'perHostTimeoutSecs', 'retries', 'sessionRetries', 'loginGapSecs', 'jumpGapSecs', 'commandPauseMs']);
   // How far to follow neighbours.
   if (i.follow && typeof i.follow === 'object') out.follow = pickAll(i.follow, ['maxHops', 'maxDevices', 'subnetLimit', 'followAnywhere']);
   // The jump server: where it is, its own saved login by id, and its reach.
@@ -162,6 +162,10 @@ export const pathLiveInput = (o: object) => {
 
 /** `NeighboursInput` in `src-tauri/src/neighbours.rs`: a saved login by id, never one typed. */
 export const neighboursInput = (o: object) => pickAll(o, ['projectId', 'address', 'credentialId', 'port']);
+
+/** `CompareLiveInput` in `src-tauri/src/live_compare.rs`: one capture, and how its device is reached. */
+export const compareLiveInput = (o: object) =>
+  pickAll(o, ['device', 'filename', 'address', 'site', 'credentialId', 'port', 'telnetPort', 'transport', 'paging', 'filePattern']);
 
 /** `SweepOptions` in `corelens-probe/src/sweep.rs`. */
 export const sweepOptions = (o: object) => pickAll(o, ['timeoutMs', 'concurrency', 'identify', 'scanPorts', 'ports']);
@@ -224,6 +228,11 @@ export const visioDrawing = (d: object) => {
 
 /** `ClientError` in `src-tauri/src/applog.rs`: an error in the page, for the app's log. */
 export const clientError = (e: object) => pickAll(e, ['where', 'kind', 'message', 'stack']);
+
+/** `PageNote` in `src-tauri/src/applog.rs`: what a page whose process ended
+ *  had noted about itself, for the app's log. Numbers and one word. */
+export const pageNote = (n: object) =>
+  pickAll(n, ['ageSeconds', 'upSeconds', 'devices', 'links', 'pages', 'inFront', 'monitoring', 'jobs', 'shells', 'lastAction', 'lastActionSeconds', 'heapMb']);
 
 /** `DeviceIn` in `crates/corelens-advisories/src/lib.rs`: a device for a
  *  known-advisory check. Only the platform, model and version read from it

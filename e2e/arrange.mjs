@@ -302,13 +302,19 @@ if (await front.count()) {
     const items = await page.locator(".cv-menu button").allInnerTexts();
     check("the canvas menu opens", items.length > 0, JSON.stringify(items));
     check("and lists no layout or colouring: those are in the strip",
-      !items.some((x) => /^(Lay out|Tidy the layout|Arrange by layer|Layered \(ELK\)|Colour devices by)/.test(x)), JSON.stringify(items));
+      !items.some((x) => /^(Lay out|Tidy the layout|Arrange by layer|Colour devices by)/.test(x)), JSON.stringify(items));
+    // Nor the grid or the overview box a second time: the strip's Grid menu
+    // and overview button are the one control each.
+    check("and no grid or overview switch: those are in the strip too",
+      !items.some((x) => /^(Show grid|Hide grid|Show the overview box|Hide the overview box)/.test(x.trim())), JSON.stringify(items));
+    check("the strip has the Grid menu and the overview button",
+      (await page.locator('[data-region="grid-menu"]').count()) === 1 && (await page.locator('[data-region="overview-toggle"]').count()) === 1);
     await page.keyboard.press("Escape");
     await settle(page);
   }
   // Lock one box, which every layout must leave where it is.
   await st(() => window.__cvStore.getState().updateNodeData("c", { locked: true }));
-  for (const [label, name] of [["Lay out radially", "radial"], ["Lay out as a mesh", "force-directed"], ["Lay out on a grid", "orthogonal"]]) {
+  for (const [label, name] of [["Lay out as hub and spoke", "hub and spoke"], ["Lay out as a mesh", "force-directed"]]) {
     const before = await positions();
     const offered = await menu(label);
     check(`the strip's layout menu offers the ${name} layout`, offered);
@@ -323,7 +329,7 @@ if (await front.count()) {
   // On a selection, only the selection moves.
   await selectOnly("d", "e", "f");
   const before = await positions();
-  await menu("Lay out radially");
+  await menu("Lay out as hub and spoke");
   const after = await positions();
   const movedIds = Object.keys(after).filter((id) => after[id].x !== before[id].x || after[id].y !== before[id].y);
   check("with a selection, only the selection is laid out",
@@ -487,13 +493,20 @@ if (await front.count()) {
   check("the next arrangement leaves it where it was put", second.f.x === dropped.x && second.f.y === dropped.y, JSON.stringify([dropped, second.f]));
   check("and says so", /1 device you moved by hand stayed put/.test(await message()), await message());
 
-  // The Arrange menu names radial, and releases the pin.
+  // The Arrange menu releases the pin, and repeats no layout: those are one
+  // list, behind the arrow beside Arrange by layer.
   await page.locator('[data-region="arrange-menu"]').click();
   await settle(page);
   const menu = page.locator(".cv-arrange-menu .cv-dropdown-menu");
-  check("the Arrange menu offers the radial layout by name", (await menu.locator("button", { hasText: "Lay out radially" }).count()) === 1);
+  {
+    const items = await menu.locator("button").allInnerTexts();
+    check("the Arrange menu lists no layout a second time",
+      !items.some((x) => /^(Lay out|Tidy the layout|Arrange by layer)/.test(x.trim())), JSON.stringify(items));
+    check("and keeps unpinning, folding and lining up",
+      items.some((x) => /^Unpin moved devices/.test(x.trim())) && items.some((x) => /^Expand everything/.test(x.trim())) && items.some((x) => /^Line up their left edges/.test(x.trim())), JSON.stringify(items));
+  }
   const unpin = menu.locator('[data-region="unpin-moved"]');
-  check("and Unpin moved devices, counting the one", /^Unpin moved devices \(1\)$/.test((await unpin.innerText()).trim()), await unpin.innerText());
+  check("it offers Unpin moved devices, counting the one", /^Unpin moved devices \(1\)$/.test((await unpin.innerText()).trim()), await unpin.innerText());
   await unpin.click();
   await settle(page);
   check("unpinning says what it released", /^1 device unpinned/.test(await message()), await message());

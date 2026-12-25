@@ -44,5 +44,5 @@ runs:
         Write-Host "::notice title=Code signing::Signing as $($cert.Subject) - thumbprint $($cert.Thumbprint)"
 
         node .github/actions/sign-windows/configure.mjs "$($cert.Thumbprint)"
-        # The sidecar's PEs are signed by sidecar/build/sign.ps1 with the same certificate.
+        # The Visio converter's PEs are signed by scripts/sign-windows-folder.ps1 with the same certificate.
         "CORELENS_SIGN_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV

@@ -117,6 +117,10 @@
     1px 1px 0 var(--bp-canvas), -1px -1px 0 var(--bp-canvas),
     1px -1px 0 var(--bp-canvas), -1px 1px 0 var(--bp-canvas);
 }
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label.has-room {
+  font-size: calc(10.5px * var(--cv-name-k));
+  max-width: calc(132px * var(--cv-name-k));
+}
 @supports (paint-order: stroke fill) and ((color: light-dark(#000, #fff)) or (font: -apple-system-body)) {
   .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label {
     text-shadow: none;
@@ -129,6 +133,11 @@
   line-height: 1.05;
 }
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-art { shape-rendering: crispEdges; }
+/* Drawn smaller than it is, a line of the art is thinner than a pixel, and
+   one without smoothing was left out where it fell between two: a server was
+   a few dots with no box round them. Smoothed, it is faint and whole. */
+.cv-canvas[data-theme="blueprint-classic"].is-reduced :is([data-bp-kind], .cv-glyph-art),
+.cv-canvas[data-theme="blueprint-classic"].is-reduced [data-bp-kind] g { shape-rendering: geometricPrecision; }
 
 /* Selected: a square outline, four pixels clear of the art. */
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node.is-selected::after {
@@ -138,12 +147,16 @@
   background: none;
 }
 /* Under the pointer: the same outline, lighter, with a soft glow; nothing
-   grows. */
+   grows. The glow is a shadow each side of the outline, which is only
+   painted. A filter is something an engine may set apart in a layer of its
+   own for as long as the pointer stays (the Linux window did not; WebKit
+   on a Mac composes filters), and a layer inside the drawing makes one of
+   the whole drawing (styles.css, `.cv-note`). */
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node:not(.is-selected):hover::after {
   content: ''; position: absolute; inset: -2px; pointer-events: none;
   border: 2px solid var(--bp-select);
   border-radius: 0;
-  filter: drop-shadow(0 0 4px rgb(30 136 199 / 0.25));
+  box-shadow: 0 0 4px rgb(30 136 199 / 0.25), inset 0 0 4px rgb(30 136 199 / 0.25);
 }
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node:hover .react-flow__handle { visibility: visible; }
 
@@ -183,7 +196,8 @@
 
 /* --------------------------------------------------------------- zones */
 
-/* An area: no fill, its title large and bold at the bottom left. */
+/* An area: no fill, its title large and bold at the bottom left, or where
+   that is clear of what stands in it (lib/areaCaption.ts). */
 .cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone {
   background: transparent;
   border: 2.5px dashed var(--bp-boundary);
@@ -197,8 +211,12 @@
 .cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-body { align-self: flex-end; }
 .cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-text {
   background: transparent;
-  padding: 0 0 6px 10px;
+  position: absolute; bottom: 0; left: 0;
+  padding: 3px 10px;
 }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-text[data-caption$="right"] { left: auto; right: 0; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-text[data-caption^="top"] { bottom: auto; top: 0; }
+.cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-text[data-caption="above"] { bottom: 100%; }
 .cv-canvas[data-theme="blueprint-classic"] .cv-node.cv-zone .cv-node-label {
   font-size: 14px;
   font-weight: 700;
@@ -249,30 +267,39 @@
 .cv-canvas[data-theme="blueprint-classic"] .cv-legend .cv-legend-links:not(:first-child) { border-top-color: var(--bp-frame); }
 .cv-bp-swatch { flex: none; }
 .cv-bp-title {
-  display: grid;
-  grid-template-columns: auto auto auto 1.4fr 1.8fr auto;
+  /* One row of cells where there is room for it, the customer and the
+     drawing's title taking nearly all that is left over. Its room is set
+     where it is drawn, beside the overview; short of it the cells go on
+     to a second row, each row filled from side to side, and a value
+     longer than the block is wide breaks inside its cell. Nothing of it
+     is cut off: a block held to its room with what did not fit hidden
+     showed no page number on a narrow canvas. */
+  display: flex; flex-wrap: wrap;
   font-size: 10px;
-  min-width: 36rem;
+  min-width: min(36rem, var(--bp-title-room, 100%));
+  max-width: var(--bp-title-room, none);
 }
 .cv-bp-title > dl {
+  flex: 1 1 auto; min-width: 0;
   margin: 0;
-  border-left: 1px solid var(--bp-frame);
   padding: 3px 7px 4px;
   display: grid; align-content: start; gap: 1px;
+  /* The rule on its left and the one above it, drawn outside the cell: in
+     the first column and the first row they fall on the block's frame. */
+  box-shadow: -1px 0 0 var(--bp-frame), 0 -1px 0 var(--bp-frame);
 }
-.cv-bp-title > dl:first-child { border-left: 0; }
-.cv-bp-title .is-centred { text-align: center; }
-.cv-bp-title dt { font-size: 9px; font-weight: 700; color: var(--bp-text); }
-.cv-bp-title dd { margin: 0; color: var(--bp-meta); font-weight: 400; }
+.cv-bp-title > .is-centred { flex-grow: 14; text-align: center; }
+.cv-bp-title > .is-centred + .is-centred { flex-grow: 18; }
+/* No room for it under the legend: see where it is drawn. Kept in the
+   layout, so that its height is still known when the room comes back. */
+.cv-bp-title[data-crowded] { visibility: hidden; pointer-events: none; }
+.cv-bp-title dt { font-size: 9px; font-weight: 700; color: var(--bp-text); white-space: nowrap; }
+.cv-bp-title dd { margin: 0; color: var(--bp-meta); font-weight: 400; overflow-wrap: anywhere; }
 
 /* A picture being made of the canvas shows the drawing, not the tools. */
 .cv-canvas[data-theme="blueprint-classic"].is-exporting :is(.react-flow__handle, .react-flow__minimap, .react-flow__controls) {
   display: none;
 }
-
-/* Clear of the page tabs, which lie over the foot of the canvas. */
-.cv-bp-title.react-flow__panel { margin-bottom: calc(2.15384615rem + 10px); }
-.cv-bp-title dd { white-space: nowrap; }
 
 /* A starred device's star, in the theme's own colours. */
 .cv-canvas[data-theme="blueprint-classic"] .cv-star { fill: var(--bp-star); stroke: var(--bp-star-stroke); }

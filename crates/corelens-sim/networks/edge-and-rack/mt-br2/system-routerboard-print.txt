@@ -1,0 +1,8 @@
+       routerboard: yes
+        board-name: SIM-hEX
+             model: SIM-hEX-CODE
+     serial-number: FAKEMT640001
+     firmware-type: simulated
+  factory-firmware: 7.1
+  current-firmware: 7.14.3
+  upgrade-firmware: 7.14.3

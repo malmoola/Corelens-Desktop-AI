@@ -25,5 +25,5 @@ release carries them.
    `ErrorAction`, worded as Python TextFSM's `TextFSMError` (`State Error
    raised. Rule Line: N. Input Line: ...`, or `Error: "message". Rule Line:
    N. Input Line: ....` where the rule gives a message), with the rule's line
-   in the template, so a reply a template refuses is reported in the same
-   words by the Rust reader and the Python sidecar.
+   in the template, so a reply a template refuses is reported in the
+   words Python TextFSM uses for it.

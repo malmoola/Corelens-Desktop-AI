@@ -16,10 +16,7 @@ os: mikrotik_routeros
 name: RouterOS
 ntc_platform: mikrotik_routeros
 phase: 2
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: /system resource print
@@ -43,7 +40,15 @@ session:
     # terminal (e), no terminal detection (t), 511 columns, 4098 rows.
     username_suffix: "+cet511w4098h"
     source: scrapli_community mikrotik_routeros MikrotikRouterOSDriver (user name and comms_return_char); MikroTik console login documentation
-role_hint: []
+role_hint:
+  # What runs RouterOS routes, unless its board is one of the switches or
+  # access points that run it too.
+  - match: 'board-name:\s*(CRS|CSS)\d'
+    role: switch
+  - match: '(?i)board-name:\s*(RB)?[cw]AP'
+    role: ap
+  - match: 'platform:\s*MikroTik|RouterOS'
+    role: router
 role_defaults: {}
 caps_probe: []
 commands:
@@ -57,6 +62,17 @@ commands:
     timeout: 30
     verified: lab
     evidence: ntc-templates tests (4 captures)
+    corelens_reader: true
+  - id: system_routerboard_print
+    cmd: /system routerboard print
+    gate: always
+    parser: reader:routeros_routerboard
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens routers reader; RouterOS manual, RouterBOARD
     corelens_reader: true
   - id: interface_print
     cmd: /interface print
@@ -127,22 +143,22 @@ commands:
   - id: routing_bgp_session_print
     cmd: /routing bgp session print
     gate: always
-    parser: none
+    parser: reader:routeros_bgp_sessions
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from MikroTik's RouterOS manual
   - id: ip_route_print
     cmd: /ip route print
     gate: always
-    parser: none
+    parser: reader:routeros_routes
     feeds:
       - route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from MikroTik's RouterOS manual; the classic crawler's reading
 live_path: []
-note: "Phase-2 stub: the commands are catalogued, the session block is taken from scrapli; parsers come with Phase 2."
+note: "The session block is taken from scrapli; what no template reads is read by readers built from the manual."

@@ -15,6 +15,7 @@ import { t } from '../i18n';
 import { buildIpam, type IpamState } from './ipam';
 import { allNodes } from './pages';
 import { subnetReach } from './subnetReach';
+import { parseCidr } from './dryRun';
 import type { ProjectDocument, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType } from '../types/domain';
 
@@ -76,6 +77,11 @@ export function discoverySuggestions(doc: ProjectDocument, most = MOST_SEEDS): D
     if (reach === 'private') subnets.push(b.cidr);
     else if (reach === 'public') publicSubnets.push(b.cidr);
   }
+  // A block inside another one offered (a loopback /32, a point-to-point /31
+  // inside the site's range) limits nothing the wider one does not, and only
+  // makes the list longer.
+  const offered = withoutCovered(subnets);
+  const publicOffered = withoutCovered(publicSubnets);
 
   const candidates: { address: string; rank: number; crawled: boolean; label: string }[] = [];
   let skipped = 0;
@@ -111,7 +117,106 @@ export function discoverySuggestions(doc: ProjectDocument, most = MOST_SEEDS): D
     if (seeds.length >= most) break;
   }
 
-  return { seeds, subnets, publicSubnets, skipped };
+  return { seeds, subnets: offered, publicSubnets: publicOffered, skipped };
+}
+
+type Block = { network: number; prefix: number };
+
+const blockOf = (text: string): Block | null => parseCidr(text.trim());
+const endOf = (b: Block): number => b.network + 2 ** (32 - b.prefix);
+
+/**
+ * Which of `blocks` no other one of them holds, by index; of two equal
+ * ones the first. A row that is no block (`null`: empty, half typed) is
+ * held by nothing and stays.
+ *
+ * Each row is read once and the rows are walked once in address order,
+ * wider first: two blocks either nest or do not touch, so a block is held
+ * by another exactly when it lies inside the last one kept. A project of
+ * some thousands of subnets is sorted, not compared pair by pair.
+ */
+function outermost(blocks: readonly (Block | null)[]): Set<number> {
+  const kept = new Set<number>();
+  const ordered: { at: number; block: Block }[] = [];
+  blocks.forEach((block, at) => {
+    if (block) ordered.push({ at, block });
+    else kept.add(at);
+  });
+  ordered.sort((a, b) => a.block.network - b.block.network || a.block.prefix - b.block.prefix || a.at - b.at);
+  let last: Block | null = null;
+  for (const { at, block } of ordered) {
+    if (last && block.network < endOf(last)) continue;
+    kept.add(at);
+    last = block;
+  }
+  return kept;
+}
+
+/** The list without a block another one in it already holds; the first of
+ *  two equal ones stays. */
+function withoutCovered(list: readonly string[]): string[] {
+  const kept = outermost(list.map(blockOf));
+  return list.filter((_, at) => kept.has(at));
+}
+
+/**
+ * The form's subnets with `found` added: every row already there stays as
+ * it is (typed by hand, or half typed), and a found one is added only where
+ * no row there, and no other found one, already covers it.
+ */
+export function withSubnetsAdded(rows: readonly string[], found: readonly string[]): string[] {
+  // The rows' blocks that no other row holds: they do not touch one
+  // another, so in address order the one that could hold a found block is
+  // the last that begins at or before it.
+  const rowBlocks = rows.map(blockOf);
+  const wide = [...outermost(rowBlocks)]
+    .map((at) => rowBlocks[at])
+    .filter((b): b is Block => b != null)
+    .sort((a, b) => a.network - b.network);
+  const held = (c: Block): boolean => {
+    let low = 0;
+    let high = wide.length - 1;
+    let at = -1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (wide[mid]!.network <= c.network) { at = mid; low = mid + 1; } else high = mid - 1;
+    }
+    const row = at < 0 ? undefined : wide[at];
+    return row !== undefined && row.prefix <= c.prefix && c.network < endOf(row);
+  };
+  const foundBlocks = found.map(blockOf);
+  const offered = outermost(foundBlocks);
+  const adding = found.filter((_, at) => {
+    const block = foundBlocks[at];
+    return offered.has(at) && !(block && held(block));
+  });
+  return [...rows, ...adding];
+}
+
+/** What a fill put into the form, and the form after it. */
+export interface Filled {
+  seed: string;
+  subnets: string[];
+  /** What was not there before: the seeds and the subnets the fill added. */
+  added: { seeds: number; subnets: number };
+}
+
+/**
+ * The form's seeds and subnets with what the project offers put in: a seed
+ * already typed is not typed again, and a subnet a row already covers is
+ * not added. Counted, so that what the form says afterwards is what went
+ * in and not what the project holds.
+ */
+export function filledFrom(seed: string, subnets: readonly string[], found: DiscoverySuggestion): Filled {
+  const typed = seed.split(/[\s,;]+/).filter(Boolean);
+  const fresh = [...new Set(found.seeds)].filter((s) => !typed.includes(s));
+  const next = withSubnetsAdded(subnets, found.subnets);
+  return {
+    // Seeds typed stay as they were typed where nothing is added to them.
+    seed: found.seeds.length ? [...new Set([...typed, ...found.seeds])].join(', ') : seed,
+    subnets: next,
+    added: { seeds: fresh.length, subnets: next.length - subnets.length },
+  };
 }
 
 /** The most left-out ranges a status line names before it counts the rest. */
@@ -121,9 +226,15 @@ const MOST_NAMED = 3;
  * What the form says after filling itself from `found`: what went in, and
  * the public ranges that did not, by name, with the way to add one. A
  * public range already among `listed` (the form's subnets before the fill)
- * was put there by hand and is not reported as left out.
+ * was put there by hand and is not reported as left out. `added` is what
+ * the fill put in that was not there: pressed a second time it adds
+ * nothing, and says so instead of counting the project again.
  */
-export function fillSummary(found: DiscoverySuggestion, listed: readonly string[] = []): string {
+export function fillSummary(
+  found: DiscoverySuggestion,
+  listed: readonly string[] = [],
+  added: Filled['added'] = { seeds: found.seeds.length, subnets: found.subnets.length },
+): string {
   const leftOut = found.publicSubnets.filter((c) => !listed.includes(c));
   const more = leftOut.length - MOST_NAMED;
   const ranges = leftOut.slice(0, MOST_NAMED).join(', ') + (more > 0 ? t('discover.fillPublicMore', { count: more }) : '');
@@ -131,8 +242,9 @@ export function fillSummary(found: DiscoverySuggestion, listed: readonly string[
   if (!found.seeds.length && !found.subnets.length) {
     return (leftOut.length ? t('discover.fillNothingPrivate') : t('discover.fillNothing')) + publicNote;
   }
+  if (!added.seeds && !added.subnets) return t('discover.fillNothingNew') + publicNote;
   return t('discover.fillDone', {
-    seeds: t('plural.seed', { count: found.seeds.length }),
-    subnets: t('plural.subnet', { count: found.subnets.length }),
+    seeds: t('plural.seed', { count: added.seeds }),
+    subnets: t('plural.subnet', { count: added.subnets }),
   }) + publicNote;
 }

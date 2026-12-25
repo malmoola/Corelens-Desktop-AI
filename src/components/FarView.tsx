@@ -14,14 +14,15 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useStoreApi, type NodeChange } from '@xyflow/react';
 
 import { t } from '../i18n';
+import { isCollapsed } from '../lib/collapse';
 import { deviceAt, farScene, paintFar, type FarDevice, type FarScene } from '../lib/farView';
 import { stepAlong } from '../lib/linkStyle';
 import { isEditable, layersOf } from '../lib/layers';
 import { activePage } from '../lib/pages';
 import { useFarView } from '../state/farView';
-import { useRuntimeSlowly, useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { foldsNow, useRuntimeSlowly, useStore, type TopoEdge, type TopoNode } from '../state/store';
 import { canvasPalette } from '../theme';
-import { groundFor } from '../themes/blueprint-classic';
+import { colouringFor, groundFor } from '../themes/blueprint-classic';
 
 /** A press on the far view, offered by the canvas's wrapper before the pane
  *  hears of it. Answers whether it took the press: one on a device is
@@ -39,6 +40,8 @@ export interface FarViewProps {
   edges: readonly TopoEdge[];
   /** What a filter or focus leaves lit; null when nothing is faded. */
   lit: ReadonlySet<string> | null;
+  /** What can be selected: of a folded site, what no filter hides. */
+  reach: ReadonlySet<string>;
   /** The page is drawn far and worked from here. False while the elements
    *  are taking it back: the canvas still draws what they have not. */
   live: boolean;
@@ -51,13 +54,14 @@ export interface FarViewProps {
   onDragStop: () => void;
 }
 
-export const FarView = memo(function FarView({ nodes, edges, lit, live, elements, blank, onNodesChange, onDragStart, onDragStop }: FarViewProps) {
+export const FarView = memo(function FarView({ nodes, edges, lit, reach, live, elements, blank, onNodesChange, onDragStart, onDragStop }: FarViewProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const flow = useStoreApi();
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
-  const colourBy = useStore((s) => activePage(s.doc).canvas.colourBy ?? 'health');
+  const colourBy = useStore((s) => colouringFor(s.settings.canvasTheme, activePage(s.doc).canvas.colourBy));
   const highlight = useStore((s) => s.canvasHighlight);
   const path = useStore((s) => s.canvasPath);
+  const pathLit = useStore((s) => s.highlightOwner === 'path');
   const picked = useStore((s) => s.selectedNodeId);
   // A device's health is read from the probes, their results and whether a
   // session runs; the results are listened to slowly, as a panel does: far
@@ -82,9 +86,10 @@ export const FarView = memo(function FarView({ nodes, edges, lit, live, elements
       lit,
       highlight,
       picked,
-      traced: path ? (a, b) => stepAlong(path, a, b) !== 0 : undefined,
+      traced: path ? (id) => stepAlong(path, id) !== 0 : undefined,
+      onlyTraced: pathLit,
     });
-  }, [nodes, edges, ground, colourBy, lit, highlight, picked, path, runtime, session, probes]);
+  }, [nodes, edges, ground, colourBy, lit, highlight, picked, path, pathLit, runtime, session, probes]);
 
   // What the pointer and the keys work from, for as long as this is what
   // the page is worked through.
@@ -94,12 +99,12 @@ export const FarView = memo(function FarView({ nodes, edges, lit, live, elements
   useEffect(() => () => useFarView.getState().setScene(null), []);
 
   // What a frame draws from, read as the frame arrives.
-  const now = useRef({ scene, caught, elements, blank, ground });
+  const now = useRef({ scene, caught, elements, blank, ground, reach });
   const wake = useRef<() => void>(() => {});
   useLayoutEffect(() => {
-    now.current = { scene, caught, elements, blank, ground };
+    now.current = { scene, caught, elements, blank, ground, reach };
     wake.current();
-  }, [scene, caught, elements, blank, ground]);
+  }, [scene, caught, elements, blank, ground, reach]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -186,8 +191,22 @@ export const FarView = memo(function FarView({ nodes, edges, lit, live, elements
       if (!hit) return false;
       const st = useStore.getState();
       const page = activePage(st.doc);
-      const node = page.nodes.find((n) => n.id === hit.id);
+      // A folded site's box is what it holds: pressed, selected and carried
+      // as those are.
+      const inBox = isCollapsed(hit.id) ? new Set(foldsNow(st).behind.get(hit.id) ?? []) : null;
+      const node = page.nodes.find((n) => (inBox ? inBox.has(n.id) : n.id === hit.id));
       if (!node) return false;
+      // Less, of a box, what a filter hides of it.
+      const picks = inBox ? [...inBox].filter((id) => now.current.reach.has(id)) : [node.id];
+      const isMarked = () => {
+        const on = activePage(useStore.getState().doc).nodes;
+        return inBox ? on.some((n) => n.selected && inBox.has(n.id)) : Boolean(on.find((n) => n.id === node.id)?.selected);
+      };
+      const alone = () => {
+        const st = useStore.getState();
+        st.selectOnly(inBox ? null : node.id, null);
+        if (inBox) st.selectAll(new Set(picks));
+      };
       const zoom = flow.getState().transform[2];
       const adding = e.ctrlKey || e.metaKey || e.shiftKey;
       const layers = layersOf(page.canvas.layers);
@@ -202,12 +221,11 @@ export const FarView = memo(function FarView({ nodes, edges, lit, live, elements
         const dx = ev.clientX - from.x;
         const dy = ev.clientY - from.y;
         if (!carried) {
-          if (Math.hypot(dx, dy) < DRAG_START_PX || st.viewOnly || fixed(node)) return;
+          if (Math.hypot(dx, dy) < DRAG_START_PX || st.viewOnly || (!inBox && fixed(node))) return;
           // A device dragged while it is not selected is selected alone,
           // as one dragged by its element is.
-          const fresh = activePage(useStore.getState().doc);
-          if (!fresh.nodes.find((n) => n.id === node.id)?.selected) useStore.getState().selectOnly(node.id, null);
-          const going = activePage(useStore.getState().doc).nodes.filter((n) => n.selected && !fixed(n) && now.current.scene.at.has(n.id));
+          if (!isMarked()) alone();
+          const going = activePage(useStore.getState().doc).nodes.filter((n) => !fixed(n) && (inBox?.has(n.id) || (n.selected && now.current.scene.at.has(n.id))));
           carried = going.map((n) => ({ id: n.id, x: n.position.x, y: n.position.y }));
           handlers.current.onDragStart();
         }
@@ -231,12 +249,13 @@ export const FarView = memo(function FarView({ nodes, edges, lit, live, elements
           return;
         }
         const s = useStore.getState();
-        const marked = Boolean(activePage(s.doc).nodes.find((n) => n.id === node.id)?.selected);
+        const marked = isMarked();
         if (adding) {
           // Ctrl, Command or Shift adds it to what is selected, or takes it out.
-          s.onNodesChange([{ type: 'select', id: node.id, selected: !marked }]);
-          if (!marked) s.select(node.id, null);
-        } else s.selectOnly(node.id, null);
+          if (inBox && marked) s.unselectFolded(hit.id);
+          else s.onNodesChange(picks.map((id) => ({ type: 'select' as const, id, selected: !marked })));
+          if (!marked && !inBox) s.select(node.id, null);
+        } else alone();
       };
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', end);

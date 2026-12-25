@@ -46,7 +46,7 @@ export function deviceInfoPatch(
   const changed = FIELDS.filter(([key]) => said[key] !== undefined && said[key] !== had[key]).map(([, word]) => word);
   // Its own interface addresses, listed under its checks; the one it is
   // managed on stays the primary.
-  const addresses = withInterfaceAddresses(had.addresses, reachedOn, info.addresses ?? [], newId);
+  const addresses = withInterfaceAddresses(had.addresses, reachedOn, info.addresses ?? [], newId, { dialled: true });
   if (!sameAddresses(addresses, had.addresses)) {
     said.addresses = addresses;
     changed.push('interface addresses');

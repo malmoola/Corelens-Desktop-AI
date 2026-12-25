@@ -1,18 +1,19 @@
-//! The session a collection talks to a device through, whatever carries it.
+//! The session a collection talks to a device through.
 //!
 //! `CollectorSession` is the four operations a collection, a live question
 //! and a fingerprint pass use: open, run, switch and close (and quit, for the
-//! engine behind them). The sidecar implements it today; another engine
-//! implements the same trait with the same `Reply` and the same status words
-//! (`ok`, `auth`, `host_key`, `timeout`, `error`, `unsupported`, `refused`, …).
+//! engine behind them). The Rust session engine (`rust_session`) implements
+//! it; anything else that does answers with the same [`Reply`] and the same
+//! status words (`ok`, `auth`, `host_key`, `timeout`, `error`,
+//! `unsupported`, `refused`, …).
 //!
 //! **The read-only guard sits above every implementation.** A command
 //! reaches an implementation only as an [`Allowed`], and the one place an
 //! `Allowed` is made is [`guarded_run`], after the read-only allowlist
 //! (`corelens_catalog::verdict`) has passed it. A command the allowlist
 //! refuses is answered `refused` there and no implementation is called, so
-//! no engine can be handed a command the allowlist refuses, whichever
-//! engine it is and whatever built the command.
+//! no engine can be handed a command the allowlist refuses, whatever built
+//! the command.
 //!
 //! An `Allowed` cannot be made anywhere else:
 //!
@@ -20,13 +21,75 @@
 //! let forged = corelens_collect::session::Allowed { cmd: "reload".to_string() };
 //! ```
 
+use std::collections::HashMap;
 use std::future::Future;
+use std::time::Duration;
 
 use corelens_catalog::Verdict;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use thiserror::Error;
 
 use crate::run::ViaHop;
-pub use crate::sidecar::{Auth, Reply, SidecarError as SessionError};
+
+/// The failure a device ends with when its session engine stopped
+/// answering or could not be started. A run stored by a version that had
+/// a second engine may carry `sidecar` for the same thing.
+pub const ENGINE_FAILED: &str = "engine";
+
+/// One answer from a session engine, as the contract defines it.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Reply {
+    pub id: Value,
+    pub status: String,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub device: Option<String>,
+    #[serde(default)]
+    pub cmd: Option<String>,
+    #[serde(default)]
+    pub rows: Vec<Value>,
+    #[serde(default)]
+    pub raw: String,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Anything else the engine put beside the contract's fields
+    /// (`prompt`, `contexts`, `engine`, `host_key`, …).
+    #[serde(flatten)]
+    pub extra: HashMap<String, Value>,
+}
+
+/// A login, as a session's `open` wants it. Deliberately not `Debug`.
+#[derive(Clone, Serialize)]
+pub struct Auth {
+    pub username: String,
+    pub password: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+}
+
+/// Why an engine gave no reply at all. A device that refused a login, did
+/// not answer a command or closed its connection is a [`Reply`] with that
+/// status, never one of these.
+#[derive(Debug, Error)]
+pub enum SessionError {
+    /// The engine is gone: nothing more will come from it.
+    #[error("the session engine stopped answering")]
+    Closed,
+    /// The engine is still busy with what it was asked and did not answer
+    /// in the time given.
+    #[error("the session engine did not answer within {0:?}")]
+    Timeout(Duration),
+    /// A command timed out on the device and its session closed with it;
+    /// the engine itself is fine and keeps serving.
+    #[error("the device's session closed after a command timed out")]
+    SessionGone,
+}
 
 /// A command the read-only allowlist has passed. Only [`guarded_run`]
 /// makes one.
@@ -126,8 +189,8 @@ pub(crate) fn check(cmd: &str) -> Result<Allowed, String> {
     }
 }
 
-/// The answer to a refused command: the same reply the sidecar's client
-/// has always given, with the allowlist's reason.
+/// The answer to a refused command: the contract's `refused`, with the
+/// allowlist's reason.
 fn refused_reply(session: &str, cmd: &str, reason: &str) -> Reply {
     Reply {
         id: Value::Null,
@@ -139,9 +202,9 @@ fn refused_reply(session: &str, cmd: &str, reason: &str) -> Reply {
     }
 }
 
-/// Starts the engine a run's sessions go through: the sidecar's location
-/// starts a sidecar. A run keeps one per slot (`collector::SessionSlot`)
-/// and starts another when one stops answering.
+/// Starts the engine a run's sessions go through (`rust_session::RustStart`
+/// starts the Rust session engine). A run keeps one per slot
+/// (`collector::SessionSlot`) and starts another when one stops answering.
 pub trait StartSession {
     type Session: CollectorSession;
     /// Start it, or say why it could not be started.
@@ -240,7 +303,7 @@ mod tests {
             .collect()
     }
 
-    /// Every case the three allowlist implementations share, through the
+    /// Every case the allowlist implementations share, through the
     /// guard: a refused one is answered `refused` with the allowlist's own
     /// reason and never reaches the engine; an allowed one reaches it once,
     /// unchanged.

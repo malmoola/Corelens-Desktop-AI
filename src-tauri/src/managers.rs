@@ -196,6 +196,16 @@ pub(crate) fn secrets(conn: &Connection, key: &vault::VaultKey) -> Vec<String> {
         .collect()
 }
 
+/// How many connections are saved, whoever's: what discarding the vault
+/// takes besides the logins.
+pub(crate) fn count(conn: &Connection) -> rusqlite::Result<usize> {
+    table(conn)?;
+    conn.query_row("SELECT count(*) FROM manager_connections", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .map(|n| n as usize)
+}
+
 /// Removes every connection, as the vault they were sealed under goes.
 pub(crate) fn discard(conn: &Connection) -> rusqlite::Result<usize> {
     table(conn)?;
@@ -576,7 +586,7 @@ pub fn open(
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard
         .as_ref()
-        .ok_or("The vault in Corelens is locked, so no FMC or ISE login can be used. The engineer unlocks it in the Corelens window.")?;
+        .ok_or_else(|| crate::mcp::vault_closed(state, "no FMC or ISE login can be used", "."))?;
     let all: Vec<Row> = {
         let conn = state.db.lock().map_err(db_err)?;
         rows(&conn, project).map_err(db_err)?
@@ -2559,6 +2569,22 @@ pub(crate) mod tests {
 
     fn ids(list: &[ConnectionSummary]) -> Vec<String> {
         list.iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// Discarding the vault takes every project's connections, so the
+    /// question before it can say how many there are.
+    #[test]
+    fn the_connections_a_discarded_vault_takes_are_counted() {
+        let state = state("fmc");
+        open_project(&state, "p1");
+        save_in(&state, "p1", "FMC one", "192.0.2.50", "not-a-real-password");
+        open_project(&state, "p2");
+        save_in(&state, "p2", "FMC two", "192.0.2.51", "not-a-real-password");
+        let conn = state.db.lock().unwrap();
+        let there = count(&conn).unwrap();
+        assert!(there >= 2, "{there}");
+        assert_eq!(discard(&conn).unwrap(), there);
+        assert_eq!(count(&conn).unwrap(), 0);
     }
 
     /// One project's connections are its own: another project open sees,

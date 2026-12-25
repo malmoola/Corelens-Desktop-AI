@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createErrorReporter, describeError, describeRejection, SAME_ERROR_MS, watchUnhandled, WINDOW_WAIT_MS, type ClientErrorReport } from './unhandled';
+import { createErrorReporter, describeError, describeRejection, reportSaveFailure, SAME_ERROR_MS, setErrorReporter, watchUnhandled, WINDOW_WAIT_MS, type ClientErrorReport } from './unhandled';
 
 describe('a promise nobody caught', () => {
   it('describes whatever was thrown in one line, and never throws itself', () => {
@@ -82,6 +82,47 @@ describe('an error in the page, for the app\'s log', () => {
     ]);
     stop();
     expect(listeners.size).toBe(0);
+  });
+
+  it('leaves out the browser\'s note about a size that changed twice, and nothing else', () => {
+    vi.useFakeTimers();
+    const listeners = new Map<string, (e: Event) => void>();
+    const target = {
+      addEventListener: (type: string, fn: EventListenerOrEventListenerObject) => listeners.set(type, fn as (e: Event) => void),
+      removeEventListener: (type: string) => listeners.delete(type),
+    } as unknown as Window;
+    const sent: ClientErrorReport[] = [];
+    watchUnhandled(target, () => undefined, createErrorReporter((x) => sent.push(x)));
+    const quiet = vi.fn();
+    for (const message of ['ResizeObserver loop completed with undelivered notifications.', 'ResizeObserver loop limit exceeded']) {
+      listeners.get('error')!({ error: null, message, preventDefault: quiet } as unknown as Event);
+    }
+    vi.advanceTimersByTime(WINDOW_WAIT_MS);
+    expect(sent).toEqual([]);
+    expect(quiet).toHaveBeenCalledTimes(2);
+    // Something that failed inside a size observer is a fault like any other.
+    listeners.get('error')!({ error: new TypeError('ResizeObserver callback broke'), message: 'Uncaught TypeError: ResizeObserver callback broke' } as unknown as Event);
+    vi.advanceTimersByTime(WINDOW_WAIT_MS);
+    expect(sent.map((x) => x.kind)).toEqual(['TypeError']);
+  });
+
+  it('sends why a save failed, without the folder it was to or any other path', () => {
+    const sent: ClientErrorReport[] = [];
+    setErrorReporter(createErrorReporter((x) => sent.push(x)));
+    try {
+      reportSaveFailure('autosave', 'Local database error: database is locked');
+      reportSaveFailure('shared folder', 'Could not write /srv/Example Customer/branch/project.corelens: Permission denied (os error 13)', ['/srv/Example Customer/branch']);
+      reportSaveFailure('shared folder', 'Z:\\Example Customer\\branch is not there: the shared folder has moved', ['Z:\\Example Customer']);
+      reportSaveFailure('save', 'The file /home/example/other.db could not be opened: read only');
+    } finally {
+      setErrorReporter(null);
+    }
+    expect(sent.map((x) => [x.where, x.kind, x.message])).toEqual([
+      ['autosave', 'SaveFailed', 'Local database error: database is locked'],
+      ['shared folder', 'SaveFailed', 'Could not write <folder>: Permission denied (os error 13)'],
+      ['shared folder', 'SaveFailed', '<folder>: the shared folder has moved'],
+      ['save', 'SaveFailed', 'The file <path>: read only'],
+    ]);
   });
 
   it('never lets a failed report become another error', () => {

@@ -6,6 +6,8 @@
  * mirrors its rules so the Backups tab can show a preview and say what is
  * wrong while the pattern is being typed, rather than after Back up.
  */
+import { stampMs } from './stamp';
+import { formatTime, type TimeFormat } from './timeFormat';
 
 /** `{stamp}-{kind}` is unambiguous in the device's own folder and
  *  nowhere else. Mirrors `backup::DEFAULT_PATTERN`, which names the real file;
@@ -26,6 +28,15 @@ export type CaptureKind = 'running-config' | 'startup-config' | 'show-commands';
 const KINDS: CaptureKind[] = ['running-config', 'startup-config', 'show-commands'];
 const MAX_STEM = 92;
 const MAX_TOKEN = 32;
+
+/** A file's path as its folder and its name, for a line with no room for
+ *  the whole: `…/CORE-SW1/20260828-101530-session.txt`. */
+export function shortPath(path: string): string {
+  const parts = path.split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 3) return path;
+  const sep = path.includes('\\') ? '\\' : '/';
+  return `…${sep}${parts.slice(-2).join(sep)}`;
+}
 
 /** What is wrong with a pattern, or null when it can be used. Blank is the
  *  default and is fine. */
@@ -105,20 +116,22 @@ export function previewFileName(
   return `${stem}.txt`;
 }
 
-/** A run's stamp, `20260828-101530`, as `2026-08-28 10:15:30`. */
-export function describeStamp(stamp: string): string {
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(stamp);
-  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : stamp;
+/** A run's stamp, `20260828-101530`, written the way times are on this
+ *  computer; with no format given, as `2026-08-28 10:15:30`, for a document
+ *  that reads the same everywhere. */
+export function describeStamp(stamp: string, format: TimeFormat = 'local-24'): string {
+  const ms = stampMs(stamp);
+  return ms === null ? stamp : formatTime(ms, format);
 }
 
 /** A capture's filename read back as a date and a kind, wherever a pattern put
  *  them. Anything unrecognised is shown as the filename itself. */
-export function describeCapture(filename: string): string {
+export function describeCapture(filename: string, format?: TimeFormat): string {
   const m = /(?<!\d)(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?!\d)/.exec(filename);
   const kind = KINDS.find((k) => filename.includes(k));
   if (!m || !kind) return filename;
   const [, y, mo, d, h, mi, s] = m;
-  const label = `${y}-${mo}-${d} ${h}:${mi}:${s} · ${kind.replace('-', ' ')}`;
+  const label = `${describeStamp(`${y}${mo}${d}-${h}${mi}${s}`, format)} · ${kind.replace('-', ' ')}`;
   // A pattern with other text in it is the operator's naming; show the file too.
   const plain = filename === `${y}${mo}${d}-${h}${mi}${s}-${kind}.txt`;
   return plain ? label : `${label} — ${filename}`;

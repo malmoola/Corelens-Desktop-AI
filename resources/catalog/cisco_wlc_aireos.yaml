@@ -16,10 +16,7 @@ os: cisco_wlc_aireos
 name: AireOS WLC
 ntc_platform: cisco_wlc_ssh
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show sysinfo
@@ -54,7 +51,8 @@ session:
       - config paging enable
     source: scrapli_community cisco_aireos on_open; netmiko cisco_wlc_ssh.py session_preparation / cleanup
 role_hint:
-  - match: AIR-CT|5520|8540|3504
+  # AireOS runs on a wireless controller and nothing else.
+  - match: Cisco Controller|Product Name|AIR-CT
     role: wlc
 role_defaults:
   wlc:
@@ -181,11 +179,11 @@ commands:
   - id: show_client_summary
     cmd: show client summary
     gate: always
-    parser: none
+    parser: reader:aireos_client_summary
     feeds:
       - endpoint
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Cisco's AireOS command reference
 live_path: []

@@ -90,6 +90,20 @@ const names = () => screen.locator(".cv-inventory-table tbody tr td:first-child"
 await page.locator(".cv-nav-item", { hasText: /^Inventory$/ }).click();
 await settle(page);
 check("Inventory opens on the device table", (await screen.count()) === 1 && (await screen.locator(".cv-inventory-table").count()) === 1);
+{
+  // A device's name is on one line, not broken at its hyphens, while a model of many words may wrap.
+  const broken = await screen.locator(".cv-inventory-table tbody tr td:first-child").evaluateAll((cells) => cells.filter((c) => {
+    const range = document.createRange();
+    range.selectNodeContents(document.createTreeWalker(c, NodeFilter.SHOW_TEXT).nextNode());
+    return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1;
+  }).map((c) => c.textContent));
+  await page.setViewportSize({ width: 1100, height: 950 });
+  await settle(page);
+  const narrow = await screen.locator(".cv-inventory-table tbody tr td:first-child").evaluateAll((cells) => cells.map((c) => getComputedStyle(c).whiteSpace));
+  check("no device's name is broken over two lines", broken.length === 0 && narrow.every((w) => w === "nowrap"), JSON.stringify({ broken, narrow }));
+  await page.setViewportSize({ width: 1500, height: 950 });
+  await settle(page);
+}
 const heads = await screen.locator(".cv-inventory-table thead th").allInnerTexts();
 check("with what a device is, where, what it runs, when it was read and its lifecycle",
   JSON.stringify(heads.map((h) => h.trim())) === JSON.stringify(["Device", "Address", "Vendor", "Model", "Serial", "Release", "Site", "Rack", "Last read", "Lifecycle", "Golden configuration"]), heads.join(" | "));
@@ -174,6 +188,23 @@ check("the model's button pressed again shows every model", (await names()).leng
 const life = page.locator('[data-region="inventory-lifecycle"]');
 check("the lifecycle table is still on the screen, below", (await life.count()) === 1 && /End of sale and end of support/.test(await life.innerText()));
 check("and still reads the table kept in the project", /1 model in the table/.test(await life.innerText()));
+
+// ------------------------------------------------- from a row to its device
+// A device's name in the table is the way to it: the screen closes, the
+// device is selected and the view moves to it. Finding the one switch on an
+// odd release used to mean reading its name and searching the diagram.
+{
+  const link = screen.locator('tr[data-node="c"] td:first-child [data-action="show-on-diagram"]');
+  check("a device's name in the table is a link to it on the diagram",
+    (await link.count()) === 1 && (await link.getAttribute("title")) === "Select SW-10 on the diagram and zoom to it.", String(await link.getAttribute("title").catch(() => null)));
+  await link.click();
+  await settle(page);
+  await page.waitForTimeout(500);
+  const went = await page.evaluate(() => { const s = window.__cvStore.getState(); return { tools: s.toolsOpen, selected: s.selectedNodeId }; });
+  check("following it closes Inventory and selects that device", went.tools === false && went.selected === "c" && (await screen.count()) === 0, JSON.stringify(went));
+  const box = await page.locator('.react-flow__node[data-id="c"]').boundingBox();
+  check("and the diagram has moved to it", !!box && box.x >= 0 && box.y >= 0 && box.x + box.width <= 1500 && box.y + box.height <= 950, JSON.stringify(box));
+}
 
 // ------------------------------------------------- colour by on the diagram
 await page.keyboard.press("Escape");

@@ -25,6 +25,7 @@
 //! agrees with itself, signatures included. Only a copy kept somewhere
 //! else, such as an earlier export of this file, shows that.
 
+use corelens_diagnose::report::counted;
 use std::collections::HashMap;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,7 +35,7 @@ use serde_json::{json, Value};
 use ed25519_dalek::SigningKey;
 
 use super::ledger::{self, APP_CHAIN};
-use super::ledger_sign::{self, Problem, SignedVerification};
+use super::ledger_sign::{self, CheckpointsThere, Problem, SignedVerification, Standing};
 use crate::commands::AppState;
 
 /// What the first line of an export says the file is.
@@ -46,6 +47,13 @@ pub const VERSION: i64 = 1;
 /// The version of a workspace's export, where some bodies are left out or
 /// shown redacted; the newest this reads.
 pub const SHAPED_VERSION: i64 = 2;
+
+/// Signing asked for with the vault locked.
+const NOTHING_SIGNS: &str = "The vault is locked, so nothing can be signed: the signing key opens with it. Unlock it, then press the button again.";
+
+/// Signing asked for with no vault on this computer, as after one was
+/// discarded: there is nothing to unlock.
+const NO_VAULT_SIGNS: &str = "There is no vault on this computer, so nothing can be signed: the signing key is kept with it. Create one in the application's Settings, under Saved credentials: that makes a signing key and signs every record there is.";
 
 const NOT_AN_EXPORT: &str =
     "This is not an export of Corelens's ledger: its first line does not say it is one.";
@@ -63,6 +71,16 @@ pub struct ChainCheck {
     pub ok: bool,
     #[serde(flatten)]
     pub found: SignedVerification,
+    /// For a chain of this computer whose records follow one another: why
+    /// nothing vouches for it where no checkpoint signs it, or that
+    /// signatures of it are missing, whatever is left of them. `ok` is
+    /// false with either.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsigned: Option<Unsigned>,
+    /// The chain was signed from a record on although signatures before it
+    /// were missing, because a person asked: that record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_from: Option<SignedFrom>,
     /// Read from an export: where the chain disagrees with the file's
     /// signed first line, or why that line cannot be trusted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +93,30 @@ pub struct ChainCheck {
     /// workspace's or project's name replaced.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub redacted: Vec<i64>,
+}
+
+/// The record that says signatures before it were missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedFrom {
+    pub seq: i64,
+    pub at_ms: i64,
+}
+
+/// Why nothing vouches for a whole chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Unsigned {
+    /// None has been signed yet: every checkpoint this computer signed is
+    /// still in the ledger, and none is of this chain.
+    NotYet,
+    /// Checkpoints this computer signed of the chain are gone from the
+    /// ledger, or, where what it keeps of them does not agree with the
+    /// ledger at all, may be. It is not signed again unless a person asks
+    /// for it ([`sign_from_here`]).
+    Missing,
+    /// Whether one was removed cannot be told here.
+    Unknown,
 }
 
 fn is_zero(n: &i64) -> bool {
@@ -104,6 +146,9 @@ pub enum ExportProblem {
     },
     /// The chain's last record is not the one the first line signed.
     Rewritten { seq: i64 },
+    /// The computer that made the export said that checkpoints it had signed
+    /// of the chain were missing from its ledger.
+    SignaturesMissing,
     /// The chain is in the file but not among those the first line signed.
     NotSigned,
     /// A record came without its content where the export kept it.
@@ -194,15 +239,103 @@ pub fn check_chain(
         |r| r.get(0),
     )?;
     let found = ledger_sign::verify(conn, chain, pinned)?;
+    let signed_from =
+        ledger_sign::signed_from(conn, chain)?.map(|(seq, at_ms)| SignedFrom { seq, at_ms });
     Ok(ChainCheck {
         name: chain.to_string(),
         records,
         ok: found.ok(),
         found,
+        unsigned: None,
+        signed_from,
         export: None,
         withheld: 0,
         redacted: Vec::new(),
     })
+}
+
+/// [`check`] of this computer's own ledger, with what the keychain keeps of
+/// the checkpoints signed: a whole chain that no checkpoint signs says why,
+/// and one missing any is not intact, whatever is left of them. Takes the database, not held by the caller.
+pub fn check_own(
+    state: &AppState,
+    chains: &[String],
+    typed: Option<&str>,
+) -> Result<AuditCheck, String> {
+    let standing = ledger_sign::standing(state);
+    let mut out = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be read".to_string())?;
+        check(&conn, chains, typed)?
+    };
+    for c in &mut out.chains {
+        let there = standing.of(&c.name);
+        let nothing_signs =
+            c.found.checkpoints == 0 && c.found.problem == Some(Problem::NoSignedCheckpoint);
+        c.unsigned = match there {
+            _ if !c.found.chain.ok() => None,
+            CheckpointsThere::Missing => Some(Unsigned::Missing),
+            CheckpointsThere::All => nothing_signs.then_some(Unsigned::NotYet),
+            CheckpointsThere::Unknown => nothing_signs.then_some(Unsigned::Unknown),
+        };
+        c.ok = c.ok && there != CheckpointsThere::Missing;
+    }
+    Ok(out)
+}
+
+/// Signs the chains named that are whole and not signed yet, and no other,
+/// and checks them all again. A chain that is broken, or whose checkpoint
+/// may have been removed, is never signed by this: a signature over it
+/// would say what nobody can.
+pub fn sign_unsigned(state: &AppState, chains: &[String]) -> Result<AuditCheck, String> {
+    let before = check_own(state, chains, None)?;
+    can_sign(state)?;
+    for c in &before.chains {
+        if c.unsigned == Some(Unsigned::NotYet) {
+            if let ledger_sign::Outcome::Owed { because, .. } =
+                ledger_sign::checkpoint(state, &c.name, "asked for")?
+            {
+                return Err(format!("Nothing was signed: {because}."));
+            }
+        }
+    }
+    check_own(state, chains, None)
+}
+
+/// Signs the chains named that are missing signatures from here on, because
+/// a person decided to, each with a record in it that says so, and checks
+/// them all again. One whose records are broken, or that contradicts a
+/// checkpoint that is left, is not signed: no new signature would make it
+/// hold.
+pub fn sign_from_here(state: &AppState, chains: &[String]) -> Result<AuditCheck, String> {
+    let before = check_own(state, chains, None)?;
+    can_sign(state)?;
+    for c in &before.chains {
+        if c.unsigned == Some(Unsigned::Missing) && c.found.can_be_signed_from_here() {
+            ledger_sign::sign_from_here(state, &c.name)
+                .map_err(|why| format!("Nothing was signed: {why}."))?;
+        }
+    }
+    check_own(state, chains, None)
+}
+
+/// An error, in words for the page, unless the vault is open.
+fn can_sign(state: &AppState) -> Result<(), String> {
+    if state.vault_key.lock().is_ok_and(|k| k.is_some()) {
+        return Ok(());
+    }
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be read".to_string())?;
+    let vault = crate::db::vault_header(&conn).map_err(|e| e.to_string())?;
+    Err(match vault {
+        Some(_) => NOTHING_SIGNS,
+        None => NO_VAULT_SIGNS,
+    }
+    .into())
 }
 
 /// Checks the chains named, in that order, against the fingerprints typed
@@ -246,25 +379,21 @@ pub fn export_signed(state: &AppState, chains: &[String], at_ms: i64) -> Result<
         ledger_sign::checkpoint_logged(state, chain, "export");
     }
     let key = ledger_sign::signing_key(state);
+    let standing = ledger_sign::standing(state);
     let conn = state
         .db
         .lock()
         .map_err(|_| "the database could not be read".to_string())?;
-    export(&conn, chains, at_ms, key.as_ref().map_err(|e| e.because())).map_err(|e| e.to_string())
-}
-
-/// The chains named, as JSON lines: a header, then each chain's records and
-/// its checkpoints. The header names each chain's last record and is
-/// signed with `key`; where there is none, it says why it is not signed.
-pub fn export(
-    conn: &Connection,
-    chains: &[String],
-    at_ms: i64,
-    key: Result<&SigningKey, String>,
-) -> rusqlite::Result<String> {
-    export_shaped(conn, chains, at_ms, key, json!({}), &|_, _, _, _| {
-        Shown::Whole
-    })
+    export_shaped(
+        &conn,
+        chains,
+        at_ms,
+        key.as_ref().map_err(|e| e.because()),
+        json!({}),
+        &|_, _, _, _| Shown::Whole,
+        &standing,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// How one record's body goes into a file.
@@ -282,9 +411,12 @@ pub enum Shown {
 /// Decides how a record is shown: given its chain, number, kind and body.
 pub(super) type Shaper<'a> = dyn Fn(&str, i64, &str, Option<&Value>) -> Shown + 'a;
 
-/// [`export`], with more said in the header (`extra`, merged into it
-/// before it is signed) and each body that is kept shaped by `shape`,
-/// given the chain, the record's number and kind, and the body (`None`
+/// The chains named, as JSON lines: a header, then each chain's records and
+/// its checkpoints. The header names each chain's last record and is
+/// signed with `key`; where there is none, it says why it is not signed.
+/// More is said in the header (`extra`, merged into it before it is signed),
+/// a chain missing signatures in `standing` says so in its entry, and each
+/// body that is kept is shaped by `shape`, given the chain, the record's number and kind, and the body (`None`
 /// where the body does not read as JSON). A chain whose bodies were withheld or redacted says which in
 /// its entry of the header's heads, so the signature covers that too.
 pub(super) fn export_shaped(
@@ -294,6 +426,7 @@ pub(super) fn export_shaped(
     key: Result<&SigningKey, String>,
     extra: Value,
     shape: &Shaper<'_>,
+    standing: &Standing,
 ) -> rusqlite::Result<String> {
     let shaping = extra.as_object().is_some_and(|o| !o.is_empty());
     let mut body_lines = String::new();
@@ -376,6 +509,11 @@ pub(super) fn export_shaped(
                 "signature": r.get::<_, String>(6)?,
             });
             push_line(&mut body_lines, &line);
+        }
+        // Said in the file, whatever checkpoints of the chain are left in it:
+        // whoever checks it has no other way to know.
+        if standing.of(chain) == CheckpointsThere::Missing {
+            head["signaturesMissing"] = json!(true);
         }
         if shaping {
             head["withheld"] = json!(ranges(&withheld));
@@ -503,6 +641,8 @@ fn export_problems(
             })
         } else if hash != signed_hash {
             Some(ExportProblem::Rewritten { seq: end })
+        } else if head["signaturesMissing"] == true {
+            Some(ExportProblem::SignaturesMissing)
         } else {
             // Each body left out or redacted must be one the header says
             // was, and a redacted one the content it signed.
@@ -835,16 +975,28 @@ pub fn describe_record_file(file: &str, r: &RecordFileCheck) -> String {
     )
 }
 
+fn record_noun(n: usize) -> &'static str {
+    if n == 1 {
+        "record"
+    } else {
+        "records"
+    }
+}
+
 /// The check put in words, a line or more per chain, for the command line.
 pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
     let when = super::audit_time;
     let mut out = String::new();
     if let Some(w) = &check.workspace {
         out.push_str(&format!(
-            "Workspace {}: the ledger of its {} project(s){} and the application's records that name them\n",
+            "Workspace {}: the ledger of its {}{} and the application's records that name them\n",
             w.name,
-            w.projects.len(),
-            if w.projects.is_empty() { String::new() } else { format!(" ({})", w.projects.join(", ")) }
+            counted(w.projects.len(), "project", "projects"),
+            if w.projects.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", w.projects.join(", "))
+            }
         ));
         if w.contains_device_output {
             out.push_str("This file holds output read from devices: keep it as you keep their configurations.\n");
@@ -863,7 +1015,7 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
         let head = if let Some(b) = &v.chain.broken {
             format!("BROKEN at record {}: {}", b.seq, break_words(&b.reason))
         } else if let Some(p) = &v.problem {
-            format!("NOT INTACT: {}", problem_words(p, holds_app_chain))
+            problem_head(p, holds_app_chain)
         } else if let Some(p) = &c.export {
             format!("NOT INTACT: {}", export_words(p))
         } else {
@@ -879,7 +1031,15 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
                     )
                 })
                 .unwrap_or_default();
-            format!("Intact: {} records{last}", c.records)
+            match c.signed_from {
+                Some(from) => format!(
+                    "Intact from record {} on, where it was signed again as asked at {}, signatures before it being missing; nothing vouches for the records before it: {}{last}",
+                    from.seq,
+                    when(from.at_ms),
+                    records(c.records)
+                ),
+                None => format!("Intact: {}{last}", records(c.records)),
+            }
         };
         out.push_str(&format!("{}: {head}\n", c.name));
         if v.chain.broken.is_some() {
@@ -896,13 +1056,14 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
         }
         if v.unsigned_after > 0 && v.last_signed.is_some() {
             out.push_str(&format!(
-                "  {} record(s) after the last signed checkpoint are not signed yet\n",
-                v.unsigned_after
+                "  {} after the last signed checkpoint, not signed yet\n",
+                counted(v.unsigned_after as usize, "record", "records")
             ));
         }
         if !v.owed.is_empty() {
             out.push_str(&format!(
-                "  a checkpoint was owed while the vault was locked, at record(s) {}\n",
+                "  a checkpoint was owed while the vault was locked, at {} {}\n",
+                record_noun(v.owed.len()),
                 join(&v.owed)
             ));
         }
@@ -916,18 +1077,25 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
             ));
         }
         if c.withheld > 0 {
-            out.push_str(&format!("  {} record(s) of other workspaces are in this file without their content, their hashes kept\n", c.withheld));
+            out.push_str(&format!(
+                "  {} of other workspaces {} in this file without {} content, {} hashes kept\n",
+                counted(c.withheld as usize, "record", "records"),
+                if c.withheld == 1 { "is" } else { "are" },
+                if c.withheld == 1 { "its" } else { "their" },
+                if c.withheld == 1 { "its" } else { "their" }
+            ));
         }
         if !c.redacted.is_empty() {
             out.push_str(&format!(
-                "  record(s) {}: the name of another workspace or of its project is replaced\n",
+                "  {} {}: the name of another workspace or of its project is replaced\n",
+                record_noun(c.redacted.len()),
                 join(&c.redacted)
             ));
         }
         if !v.chain.erased.is_empty() {
             out.push_str(&format!(
-                "  {} body(ies) erased, the hashes kept: {}\n",
-                v.chain.erased.len(),
+                "  {} erased, the hashes kept: {}\n",
+                counted(v.chain.erased.len(), "body", "bodies"),
                 v.chain
                     .erased
                     .iter()
@@ -960,6 +1128,11 @@ fn break_words(b: &ledger::Break) -> &'static str {
     }
 }
 
+/// `1 record`, `12 records`.
+fn records(n: i64) -> String {
+    format!("{n} {}", if n == 1 { "record" } else { "records" })
+}
+
 fn export_words(p: &ExportProblem) -> String {
     match p {
         ExportProblem::Unsigned { because } => format!(
@@ -969,15 +1142,31 @@ fn export_words(p: &ExportProblem) -> String {
         ExportProblem::BadSignature => "the signature of the file's first line does not verify".into(),
         ExportProblem::UnpinnedKey { fingerprint } => format!("the file's first line is signed by key {fingerprint}, which is not pinned"),
         ExportProblem::Extent { signed_head_seq, chain_ends_at } if chain_ends_at < signed_head_seq => {
-            format!("the export signed {signed_head_seq} records and the file ends at {chain_ends_at}; records were cut off the end")
+            format!("the export signed {} and the file ends at {chain_ends_at}; records were cut off the end", records(*signed_head_seq))
         }
         ExportProblem::Extent { signed_head_seq, chain_ends_at } => {
-            format!("the export signed {signed_head_seq} records and the file holds {chain_ends_at}; records were added after the end it signed")
+            format!("the export signed {} and the file holds {chain_ends_at}; records were added after the end it signed", records(*signed_head_seq))
         }
         ExportProblem::Rewritten { seq } => format!("record {seq} is not the last record the export signed"),
+        ExportProblem::SignaturesMissing => "checkpoints the exporting computer had signed of this chain were missing from its ledger when it was exported: they were removed, or its data was put back to an earlier copy".into(),
         ExportProblem::NotSigned => "the chain is not among those the export signed".into(),
         ExportProblem::Withheld { seq } => format!("record {seq} is in the file without its content, which the export did not leave out"),
         ExportProblem::Redaction { seq } => format!("record {seq}'s redacted content is not what the export signed"),
+    }
+}
+
+/// A chain's verdict line for a problem. A key change the application's
+/// chain declares is said to be one in the first words, so that it is not
+/// read as tampering; the verdict itself (not intact) is the same.
+fn problem_head(p: &Problem, holds_app_chain: bool) -> String {
+    match p {
+        Problem::UnpinnedKey { declared: true, .. } => {
+            format!(
+                "KEY CHANGE DECLARED, NOT INTACT UNTIL BOTH KEYS ARE GIVEN: {}",
+                problem_words(p, holds_app_chain)
+            )
+        }
+        _ => format!("NOT INTACT: {}", problem_words(p, holds_app_chain)),
     }
 }
 
@@ -985,8 +1174,10 @@ fn problem_words(p: &Problem, holds_app_chain: bool) -> String {
     match p {
         Problem::BadSignature { head_seq, .. } => format!("the signature of the checkpoint at record {head_seq} does not verify"),
         Problem::Rewritten { seq, .. } => format!("record {seq} is not the one a checkpoint signed; the chain was rewritten at or before it"),
-        Problem::Truncated { signed_head_seq, chain_ends_at, .. } => format!("a checkpoint signed {signed_head_seq} records and the chain ends at {chain_ends_at}; records were cut off the end"),
-        Problem::UnpinnedKey { fingerprint, declared: true } => format!("a checkpoint is signed by key {fingerprint}, which is not pinned; the application's chain declares the change to it"),
+        Problem::Truncated { signed_head_seq, chain_ends_at, .. } => format!("a checkpoint signed {} and the chain ends at {chain_ends_at}; records were cut off the end", records(*signed_head_seq)),
+        Problem::UnpinnedKey { fingerprint, declared: true } => format!(
+            "the signing key was replaced, and the application's chain records the change, signed by the newer key; checkpoints from before it are signed by the earlier key {fingerprint}, which is not pinned: give it with --key as well if you trust it"
+        ),
         Problem::UnpinnedKey { fingerprint, declared: false } if !holds_app_chain => {
             format!("a checkpoint is signed by key {fingerprint}, which is not pinned; this file does not hold the application's chain, so a key change cannot be shown as declared: pin that key as well if you trust it")
         }
@@ -1142,6 +1333,494 @@ mod tests {
         v["type"] == "record" && v["chain"] == chain() && v["seq"] == seq
     }
 
+    fn chain_of<'a>(check: &'a AuditCheck, name: &str) -> &'a ChainCheck {
+        check.chains.iter().find(|c| c.name == name).unwrap()
+    }
+
+    fn others_chain() -> String {
+        ledger::project_chain("p2")
+    }
+
+    /// A record on another project's chain, with nothing signed of it.
+    fn note_unsigned(state: &AppState) {
+        ledger::note(
+            state,
+            &super::super::redact::Secrets::default(),
+            Some("p2"),
+            "note",
+            "test",
+            json!({ "text": "used, and nothing signed yet" }),
+        )
+        .unwrap();
+    }
+
+    /// A project made and used since the vault was opened: its chain is
+    /// whole and no checkpoint has signed it. That is said as what it is,
+    /// it is never called intact, and signing it when asked makes it so.
+    #[test]
+    fn a_whole_chain_no_checkpoint_has_signed_yet_is_told_from_a_broken_one() {
+        let (state, _) = signed();
+        note_unsigned(&state);
+        let all = [chain(), others_chain(), APP_CHAIN.to_string()];
+        let check = check_own(&state, &all, None).unwrap();
+        let new = chain_of(&check, &others_chain());
+        assert_eq!(new.unsigned, Some(Unsigned::NotYet), "{new:?}");
+        assert!(!new.ok && !check.ok(), "unsigned is never intact");
+        assert_eq!(new.found.problem, Some(Problem::NoSignedCheckpoint));
+        assert_eq!(chain_of(&check, &chain()).unsigned, None, "signed already");
+
+        let after = sign_unsigned(&state, &all).unwrap();
+        assert!(after.ok(), "{after:?}");
+        assert!(after.chains.iter().all(|c| c.unsigned.is_none()));
+    }
+
+    /// Signing is refused with the vault locked, and nothing is written.
+    #[test]
+    fn nothing_is_signed_when_asked_while_the_vault_is_locked() {
+        let (state, _) = signed();
+        note_unsigned(&state);
+        *state.vault_key.lock().unwrap() = None;
+        let why = sign_unsigned(&state, &[others_chain()]).unwrap_err();
+        assert!(why.contains("The vault is locked"), "{why}");
+        let check = check_own(&state, &[others_chain()], None).unwrap();
+        assert_eq!(check.chains[0].records, 1, "no record was added");
+        assert_eq!(check.chains[0].unsigned, Some(Unsigned::NotYet));
+    }
+
+    /// With the vault discarded there is none to unlock: the refusal says to
+    /// make one, and making it signs the chain.
+    #[test]
+    fn with_no_vault_signing_says_to_make_one_and_making_it_signs() {
+        let (state, _) = signed();
+        crate::vault_commands::discard(&state).unwrap();
+        note_unsigned(&state);
+        let check = check_own(&state, &[others_chain()], None).unwrap();
+        assert_eq!(check.chains[0].unsigned, Some(Unsigned::NotYet));
+        let why = sign_unsigned(&state, &[others_chain()]).unwrap_err();
+        assert!(!why.contains("nlock"), "{why}");
+        assert!(why.contains("There is no vault"), "{why}");
+        assert!(why.contains("Saved credentials"), "{why}");
+        crate::vault_commands::create(&state, "fixture vault passphrase").unwrap();
+        let after = check_own(&state, &[others_chain()], None).unwrap();
+        assert!(after.ok(), "{after:?}");
+    }
+
+    /// Someone holding the file takes a chain's checkpoints out, and makes
+    /// the table look as if they had never been there: it does not pass for
+    /// a chain nobody signed yet, signing it is not offered, and the next
+    /// checkpoint of another chain does not make the ledger forget it.
+    #[test]
+    fn a_chain_whose_checkpoint_was_removed_is_not_merely_unsigned() {
+        let take_out = |state: &AppState, stand_in: bool| {
+            let conn = state.db.lock().unwrap();
+            conn.execute_batch("DROP TRIGGER ledger_checkpoint_no_delete; DROP TRIGGER ledger_checkpoint_no_update;")
+                .unwrap();
+            assert!(
+                conn.execute(
+                    "DELETE FROM ledger_checkpoint WHERE chain = ?1",
+                    params![chain()]
+                )
+                .unwrap()
+                    > 0
+            );
+            if stand_in {
+                // As many rows as before, each with a signature that holds.
+                conn.execute_batch("INSERT INTO ledger_checkpoint (chain, head_seq, head_hash, at_ms, reason, public_key, fingerprint, signature) SELECT chain, head_seq, head_hash, at_ms, reason, public_key, fingerprint, signature FROM ledger_checkpoint LIMIT 1;").unwrap();
+            }
+            conn.execute_batch("CREATE TEMP TABLE renumber AS SELECT row_number() OVER (ORDER BY id) AS n, id FROM ledger_checkpoint;
+                UPDATE ledger_checkpoint SET id = -(SELECT n FROM renumber r WHERE r.id = ledger_checkpoint.id);
+                UPDATE ledger_checkpoint SET id = -id; DROP TABLE renumber;
+                UPDATE sqlite_sequence SET seq = (SELECT max(id) FROM ledger_checkpoint) WHERE name = 'ledger_checkpoint';").unwrap();
+        };
+        for stand_in in [false, true] {
+            let (state, _) = signed();
+            note_unsigned(&state);
+            take_out(&state, stand_in);
+            let all = [chain(), others_chain(), APP_CHAIN.to_string()];
+            let check = check_own(&state, &all, None).unwrap();
+            let found = chain_of(&check, &chain());
+            assert!(!found.ok);
+            assert_eq!(found.unsigned, Some(Unsigned::Missing), "{found:?}");
+            assert_eq!(
+                sign_unsigned(&state, &all)
+                    .unwrap()
+                    .chains
+                    .iter()
+                    .filter(|c| c.unsigned == Some(Unsigned::Missing))
+                    .count(),
+                1,
+                "it is not signed by asking"
+            );
+            let new = check_own(&state, &all, None).unwrap();
+            assert!(
+                chain_of(&new, &others_chain()).ok,
+                "the one that was merely new is"
+            );
+            ledger_sign::checkpoint(&state, &others_chain(), "test").unwrap();
+            let check = check_own(&state, &all, None).unwrap();
+            assert_eq!(
+                chain_of(&check, &chain()).unsigned,
+                Some(Unsigned::Missing),
+                "a checkpoint signed since does not hide the one removed"
+            );
+        }
+    }
+
+    /// Takes a chain's checkpoints out of the table, all but the oldest
+    /// `leave` of them, as someone holding the file would.
+    fn take_out(state: &AppState, chain: &str, leave: i64) {
+        let conn = state.db.lock().unwrap();
+        conn.execute_batch("DROP TRIGGER IF EXISTS ledger_checkpoint_no_delete;")
+            .unwrap();
+        let gone = conn
+            .execute(
+                "DELETE FROM ledger_checkpoint WHERE chain = ?1 AND id NOT IN (SELECT id FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id LIMIT ?2)",
+                params![chain, leave],
+            )
+            .unwrap();
+        assert!(gone > 0);
+    }
+
+    /// The vault locked and opened again with the same key, with what
+    /// opening it signs.
+    fn lock_and_unlock(state: &AppState) {
+        let key = state.vault_key.lock().unwrap().take();
+        ledger_sign::checkpoint_all(state, "close");
+        ledger_sign::checkpoint_all(state, "start");
+        *state.vault_key.lock().unwrap() = key;
+        ledger_sign::vault_opened(state);
+    }
+
+    fn signatures_of(state: &AppState, chain: &str) -> i64 {
+        state
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM ledger_checkpoint WHERE chain = ?1",
+                params![chain],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// A chain whose checkpoints were taken out is not signed again by
+    /// starting, unlocking, closing, exporting or going on being used, and
+    /// goes on being said to miss them; a chain that is merely new is
+    /// signed as before beside it.
+    #[test]
+    fn a_chain_whose_checkpoints_were_taken_out_is_never_signed_again_by_itself() {
+        let (state, fp) = signed();
+        take_out(&state, &chain(), 0);
+        for _ in 0..2 {
+            note_unsigned(&state);
+            note(&state, 6);
+            lock_and_unlock(&state);
+            exported(&state);
+            for n in 0..ledger_sign::EVERY {
+                note(&state, n);
+            }
+            let all = [chain(), others_chain(), APP_CHAIN.to_string()];
+            let check = check_own(&state, &all, None).unwrap();
+            let found = chain_of(&check, &chain());
+            assert!(!found.ok && found.found.chain.ok(), "{found:?}");
+            assert_eq!(found.unsigned, Some(Unsigned::Missing), "{found:?}");
+            assert_eq!(signatures_of(&state, &chain()), 0, "nothing signed it");
+            for whole in [others_chain(), APP_CHAIN.to_string()] {
+                let c = chain_of(&check, &whole);
+                assert!(c.ok, "{c:?}");
+                assert_eq!(c.unsigned, None);
+            }
+        }
+        // An export of it says so to whoever checks it elsewhere.
+        let elsewhere = verify_text(&exported(&state), std::slice::from_ref(&fp)).unwrap();
+        assert!(!chain_of(&elsewhere, &chain()).ok);
+        assert!(chain_of(&elsewhere, APP_CHAIN).ok);
+    }
+
+    /// Only the newest checkpoints taken out, with the records they signed:
+    /// what is left agrees with itself, and is not called intact.
+    #[test]
+    fn a_chain_cut_short_with_its_newest_checkpoints_is_not_intact() {
+        let (state, fp) = signed();
+        for n in 6..=8 {
+            note(&state, n);
+        }
+        ledger_sign::checkpoint(&state, &chain(), "test").unwrap();
+        take_out(&state, &chain(), 1);
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER ledger_delete_needs_permit; DELETE FROM ledger WHERE chain = 'project:p1' AND seq > 5;")
+            .unwrap();
+        for _ in 0..2 {
+            let check = check_own(&state, &[chain()], None).unwrap();
+            assert!(!check.chains[0].ok, "{:?}", check.chains[0]);
+            assert_eq!(check.chains[0].unsigned, Some(Unsigned::Missing));
+            assert_eq!(signatures_of(&state, &chain()), 1);
+            let elsewhere = verify_text(&exported(&state), std::slice::from_ref(&fp)).unwrap();
+            assert!(!chain_of(&elsewhere, &chain()).ok, "{elsewhere:?}");
+            lock_and_unlock(&state);
+        }
+    }
+
+    /// Updated from a version that kept nothing of the checkpoints: every
+    /// chain is signed once as before, none is said to miss anything, and
+    /// from then on one taken out is.
+    #[test]
+    fn an_installation_updated_from_a_version_that_kept_no_count_is_signed_as_before() {
+        let (state, _) = signed();
+        note(&state, 6);
+        note_unsigned(&state);
+        ledger_sign::forget_what_is_kept(&state);
+        let all = [chain(), others_chain(), APP_CHAIN.to_string()];
+        let before = check_own(&state, &all, None).unwrap();
+        assert!(chain_of(&before, &chain()).ok, "{before:?}");
+        lock_and_unlock(&state);
+        let after = check_own(&state, &all, None).unwrap();
+        assert!(after.ok(), "{after:?}");
+        assert!(after.chains.iter().all(|c| c.unsigned.is_none()));
+        take_out(&state, &chain(), 0);
+        lock_and_unlock(&state);
+        let check = check_own(&state, &all, None).unwrap();
+        assert_eq!(chain_of(&check, &chain()).unsigned, Some(Unsigned::Missing));
+        assert!(chain_of(&check, &others_chain()).ok);
+    }
+
+    /// A person has the chain signed from here on: the chain itself says
+    /// that signatures before that record were missing, here and in an
+    /// export, and it is signed as any other from then on. Taken out again,
+    /// they are missing again.
+    #[test]
+    fn a_person_can_have_a_chain_missing_signatures_signed_from_here_on() {
+        let (state, fp) = signed();
+        take_out(&state, &chain(), 0);
+        let all = [chain(), APP_CHAIN.to_string()];
+        let key = state.vault_key.lock().unwrap().take();
+        let why = sign_from_here(&state, &all).unwrap_err();
+        assert!(why.contains("The vault is locked"), "{why}");
+        assert_eq!(check_own(&state, &all, None).unwrap().chains[0].records, 5);
+        *state.vault_key.lock().unwrap() = key;
+
+        let after = sign_from_here(&state, &all).unwrap();
+        assert!(after.ok(), "{after:?}");
+        let c = chain_of(&after, &chain());
+        assert_eq!(c.signed_from.map(|f| f.seq), Some(6));
+        assert_eq!(c.records, 6);
+        assert_eq!(chain_of(&after, APP_CHAIN).signed_from, None);
+        {
+            let conn = state.db.lock().unwrap();
+            let (kind, actor, body): (String, String, String) = conn
+                .query_row(
+                    "SELECT l.kind, l.actor, b.body FROM ledger l JOIN ledger_body b ON b.chain = l.chain AND b.seq = l.seq WHERE l.chain = ?1 AND l.seq = 6",
+                    params![chain()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                (kind.as_str(), actor.as_str()),
+                (ledger_sign::MISSING_KIND, ledger::ENGINEER)
+            );
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!((&body["missing"], &body["left"]), (&json!(1), &json!(0)));
+        }
+        note(&state, 7);
+        lock_and_unlock(&state);
+        assert!(check_own(&state, &all, None).unwrap().ok());
+        let elsewhere = verify_text(&exported(&state), std::slice::from_ref(&fp)).unwrap();
+        assert!(elsewhere.ok(), "{elsewhere:?}");
+        let words = describe(&elsewhere, true);
+        assert!(
+            words.contains("Intact from record 6 on"),
+            "the export says it as well: {words}"
+        );
+        // Asked for again with nothing missing, nothing is written.
+        assert_eq!(
+            sign_from_here(&state, &all).unwrap().chains[0].records,
+            check_own(&state, &all, None).unwrap().chains[0].records
+        );
+        take_out(&state, &chain(), 0);
+        lock_and_unlock(&state);
+        let again = check_own(&state, &all, None).unwrap();
+        assert_eq!(chain_of(&again, &chain()).unsigned, Some(Unsigned::Missing));
+    }
+
+    /// A chain that contradicts a checkpoint that is left is not signed by
+    /// asking either: a new signature could not make it hold.
+    #[test]
+    fn a_chain_that_contradicts_a_checkpoint_that_is_left_is_not_signed_from_here() {
+        let (state, _) = signed();
+        note(&state, 6);
+        ledger_sign::checkpoint(&state, &chain(), "test").unwrap();
+        take_out(&state, &chain(), 1);
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER ledger_delete_needs_permit; DELETE FROM ledger WHERE chain = 'project:p1' AND seq > 3;")
+            .unwrap();
+        let after = sign_from_here(&state, &[chain()]).unwrap();
+        let c = &after.chains[0];
+        assert!(!c.ok);
+        assert_eq!((c.records, c.found.checkpoints), (3, 1));
+        assert_eq!(c.unsigned, Some(Unsigned::Missing));
+        assert!(matches!(c.found.problem, Some(Problem::Truncated { .. })));
+    }
+
+    /// The list of checkpoints made is in the same file as the checkpoints.
+    /// Changed with them, it no longer agrees with the keychain: every chain
+    /// there was then is reported, and one made since is signed as before.
+    #[test]
+    fn a_list_changed_with_the_checkpoints_is_not_believed() {
+        for forged in [
+            "DELETE FROM ledger_checkpoint_made WHERE chain = 'project:p1';",
+            "DELETE FROM ledger_checkpoint_made;",
+            "DROP TABLE ledger_checkpoint_made; CREATE TABLE ledger_checkpoint_made (n INTEGER PRIMARY KEY AUTOINCREMENT, chain TEXT NOT NULL, signature TEXT NOT NULL);",
+        ] {
+            let (state, _) = signed();
+            take_out(&state, &chain(), 0);
+            state.db.lock().unwrap().execute_batch(forged).unwrap();
+            let all = [chain(), APP_CHAIN.to_string()];
+            for _ in 0..2 {
+                let check = check_own(&state, &all, None).unwrap();
+                for c in &check.chains {
+                    assert!(!c.ok, "{c:?}");
+                    assert_eq!(c.unsigned, Some(Unsigned::Missing), "{c:?}");
+                }
+                lock_and_unlock(&state);
+            }
+            note_unsigned(&state);
+            lock_and_unlock(&state);
+            let new = check_own(&state, &[others_chain()], None).unwrap();
+            assert!(new.ok(), "{new:?}");
+            assert!(sign_from_here(&state, &all).unwrap().ok());
+            lock_and_unlock(&state);
+            assert!(check_own(&state, &all, None).unwrap().ok());
+        }
+    }
+
+    /// An entry saying a person decided, written into the file beside the
+    /// checkpoints taken out, decides nothing.
+    #[test]
+    fn a_decision_written_into_the_file_is_not_one() {
+        let (state, _) = signed();
+        take_out(&state, &chain(), 0);
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("INSERT INTO ledger_checkpoint_made (chain, signature) VALUES ('project:p1', 'accepted');")
+            .unwrap();
+        for _ in 0..3 {
+            let check = check_own(&state, &[chain()], None).unwrap();
+            assert_eq!(check.chains[0].unsigned, Some(Unsigned::Missing));
+            lock_and_unlock(&state);
+        }
+    }
+
+    /// The data put back to an earlier copy: by hand, every chain is
+    /// reported; through the application, because the person asked for it,
+    /// the chains are signed as they are and the list is taken anew.
+    #[test]
+    fn earlier_data_put_back_is_reported_unless_the_application_did_it_when_asked() {
+        for asked in [false, true] {
+            let (state, _) = signed();
+            let mut earlier = Connection::open_in_memory().unwrap();
+            {
+                let conn = state.db.lock().unwrap();
+                rusqlite::backup::Backup::new(&conn, &mut earlier)
+                    .unwrap()
+                    .step(-1)
+                    .unwrap();
+            }
+            note(&state, 6);
+            ledger_sign::checkpoint(&state, &chain(), "test").unwrap();
+            if asked {
+                state.ledger_keys.other_data();
+                assert!(check_own(&state, &[chain()], None).unwrap().ok());
+            }
+            *state.db.lock().unwrap() = earlier;
+            lock_and_unlock(&state);
+            let check = check_own(&state, &[chain()], None).unwrap();
+            assert_eq!(check.chains[0].records, 5);
+            assert_eq!(check.ok(), asked, "{check:?}");
+            // Only that once: from then on what is taken out is missed.
+            take_out(&state, &chain(), 0);
+            lock_and_unlock(&state);
+            assert!(!check_own(&state, &[chain()], None).unwrap().ok());
+        }
+    }
+
+    /// The data folder deleted and a new vault made: the keychain still
+    /// keeps what it knew of the ledger that is gone, and the new one is not
+    /// reported for it.
+    #[test]
+    fn a_new_ledger_is_not_held_against_one_that_is_gone() {
+        let (state, _) = signed();
+        let new = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&new);
+        *state.db.lock().unwrap() = new;
+        *state.vault_key.lock().unwrap() = None;
+        note(&state, 1);
+        crate::vault_commands::create(&state, "fixture vault passphrase").unwrap();
+        let check = check_own(&state, &[chain(), APP_CHAIN.to_string()], None).unwrap();
+        assert!(check.ok(), "{check:?}");
+    }
+
+    /// Nothing kept of the checkpoints, as in a data folder from a version
+    /// that kept nothing: whether one was removed is not known, and that is
+    /// not said to be "not signed yet". Opening the vault signs every chain,
+    /// and from then on it is known.
+    #[test]
+    fn what_is_not_known_of_the_checkpoints_is_not_called_unsigned() {
+        let state = state();
+        note(&state, 1);
+        note_unsigned(&state);
+        ledger_sign::checkpoint(&state, &chain(), "test").unwrap();
+        let check = check_own(&state, &[others_chain()], None).unwrap();
+        assert_eq!(check.chains[0].unsigned, Some(Unsigned::Unknown));
+        ledger_sign::checkpoint_all(&state, "unlock");
+        ledger_sign::checkpoint_all(&state, "unlock");
+        let third = ledger::project_chain("p3");
+        ledger::note(
+            &state,
+            &super::super::redact::Secrets::default(),
+            Some("p3"),
+            "note",
+            "test",
+            json!({}),
+        )
+        .unwrap();
+        let check = check_own(&state, std::slice::from_ref(&third), None).unwrap();
+        assert_eq!(check.chains[0].unsigned, Some(Unsigned::NotYet));
+    }
+
+    /// A record changed in a chain nothing has signed is a broken chain,
+    /// never an unsigned one.
+    #[test]
+    fn a_broken_chain_is_never_called_unsigned() {
+        let (state, _) = signed();
+        note_unsigned(&state);
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER ledger_no_update; UPDATE ledger SET kind = 'other' WHERE chain = 'project:p2';")
+            .unwrap();
+        let check = check_own(&state, &[others_chain()], None).unwrap();
+        assert!(!check.chains[0].found.chain.ok());
+        assert_eq!(check.chains[0].unsigned, None);
+        assert!(!sign_unsigned(&state, &[others_chain()]).unwrap().ok());
+        assert_eq!(
+            check_own(&state, &[others_chain()], None).unwrap().chains[0]
+                .found
+                .checkpoints,
+            0,
+            "a broken chain is not signed by asking"
+        );
+    }
+
     #[test]
     fn a_clean_export_verifies_offline_with_its_key() {
         let (state, fp) = signed();
@@ -1193,6 +1872,32 @@ mod tests {
         assert_eq!(code, 1);
         assert!(words.contains("Key not pinned"), "{words}");
         assert!(!words.contains("Intact"), "{words}");
+    }
+
+    #[test]
+    fn a_declared_key_change_is_told_apart_from_tampering_in_its_first_words() {
+        let fp = ledger::sha256_hex(b"an earlier key");
+        let declared = problem_head(
+            &Problem::UnpinnedKey {
+                fingerprint: fp.clone(),
+                declared: true,
+            },
+            true,
+        );
+        assert!(declared.starts_with("KEY CHANGE DECLARED"), "{declared}");
+        assert!(
+            declared.contains("NOT INTACT") && declared.contains(&fp) && declared.contains("--key"),
+            "{declared}"
+        );
+        let undeclared = problem_head(
+            &Problem::UnpinnedKey {
+                fingerprint: fp.clone(),
+                declared: false,
+            },
+            true,
+        );
+        assert!(undeclared.starts_with("NOT INTACT: "), "{undeclared}");
+        assert!(!undeclared.contains("KEY CHANGE DECLARED"), "{undeclared}");
     }
 
     #[test]
@@ -1366,7 +2071,7 @@ mod tests {
         );
         let (_, words) = run_with(&text, &["--key", &fp]);
         assert!(
-            words.contains("1 body(ies) erased, the hashes kept: 2 (held a secret)"),
+            words.contains("1 body erased, the hashes kept: 2 (held a secret)"),
             "{words}"
         );
     }
@@ -1573,7 +2278,7 @@ mod tests {
         assert_eq!(page["chains"][0]["chain"]["pruned"]["anchorSeq"], 6);
         let (code, report) = run_with(&text, &["--key", &fp]);
         assert_eq!(code, 0, "{report}");
-        assert!(report.contains("project:p1: Intact: 1 records") && report.contains("records below 6 were removed, being older than the retention, the latest of them at ") && report.contains("record 6 says so"), "{report}");
+        assert!(report.contains("project:p1: Intact: 1 record") && report.contains("records below 6 were removed, being older than the retention, the latest of them at ") && report.contains("record 6 says so"), "{report}");
         // The anchor dropped from the file: the chain no longer starts
         // where anything says.
         let cut: String = text

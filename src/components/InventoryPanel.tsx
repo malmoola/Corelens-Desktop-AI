@@ -30,6 +30,7 @@ import { ChromeIcon } from './chromeIcons';
 import { ConnectedDevices } from './ConnectedDevices';
 import { checkAdvisories } from './AdvisoryCheck';
 import { LifecyclePanel } from './LifecyclePanel';
+import { DrawnDevice } from './ShowOnDiagram';
 
 // A stable empty list, so the selector's result compares equal render to render.
 const NO_ROWS: LifecycleRow[] = [];
@@ -94,7 +95,7 @@ function NetworkInventory() {
   const save = (name: string, content: string | Uint8Array, mime: string) => {
     setProblem(null);
     void saveExport(name, content, mime, exportFolder)
-      .then((path) => { if (path) useStore.getState().setStatusMessage(t('inventory.exported', { path })); })
+      .then((path) => { if (path) useStore.getState().setStatusMessage(t('inventory.exported', { path }), path); })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
   const base = `${slug(meta?.name ?? 'project')}-inventory`;
@@ -193,10 +194,10 @@ function NetworkInventory() {
                 <tbody>
                   {shown.map((r) => (
                     <tr key={r.nodeId} data-node={r.nodeId} data-drift={r.drift ? 'yes' : undefined} data-state={r.lifecycle}>
-                      <td>{r.label}</td>
+                      <td><DrawnDevice nodeId={r.nodeId} name={r.label} /></td>
                       <td className="cv-mono">{r.address}</td>
                       <td>{r.vendor}</td>
-                      <td className="cv-mono">{r.model}</td>
+                      <td className="cv-mono cv-wrap-cell">{r.model}</td>
                       <td className="cv-mono">{r.serial}</td>
                       <td className="cv-mono" title={r.software || undefined}>
                         {r.release}

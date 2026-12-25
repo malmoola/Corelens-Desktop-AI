@@ -46,9 +46,9 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
     })
 }
 
-/// `Model: ex4300-48t`, upper-cased the way the classifier's lists are.
+/// `Model: ex4300-48t`, as the device writes it.
 pub fn model_of(version: &str) -> Option<String> {
-    labelled(version, "Model").map(|m| m.to_ascii_uppercase())
+    labelled(version, "Model").map(str::to_string)
 }
 
 /// `Hostname: core-ex1`.
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn identity_comes_off_show_version_and_show_chassis_hardware() {
-        assert_eq!(model_of(VERSION).as_deref(), Some("EX4300-48T"));
+        assert_eq!(model_of(VERSION).as_deref(), Some("ex4300-48t"));
         assert_eq!(hostname_of(VERSION).as_deref(), Some("core-ex1"));
         assert_eq!(serials_of(HARDWARE), ["PE3717190123"]);
         assert_eq!(

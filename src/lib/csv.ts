@@ -28,6 +28,8 @@ export function eventsToCsv(events: EventRow[]): string {
     'rtt_ms',
     'details',
   ];
+  // Both time columns are fixed, whatever the Times setting: ISO 8601 for
+  // whatever sorts the file, a Zulu DTG for whoever pastes it into a record.
   const rows = events.map((e) => [
     new Date(e.timestampMs).toISOString(),
     dtg(e.timestampMs, { seconds: true }),
@@ -92,6 +94,9 @@ export interface NodeCsvRow {
   model?: string;
   serial?: string;
   assetTag?: string;
+  /** The device's own ports, where it answers on others than 22 and 23. */
+  sshPort?: number;
+  telnetPort?: number;
   /** Where it is and what it does, from a mapped spreadsheet
    *  or a NetBox export. */
   role?: string;
@@ -107,6 +112,9 @@ export interface NodeCsvRow {
   /** The device this one is cabled to, by name: a sheet's "connects to" or
    *  "management device" column. */
   uplink?: string;
+  /** The page it is on, in a file that lists several pages' devices: what
+   *  tells two devices of one name apart. */
+  page?: string;
 }
 
 export interface LinkCsvRow {
@@ -116,91 +124,6 @@ export interface LinkCsvRow {
   targetPort: string;
   label: string;
   healthRule: LinkHealthRuleType;
-}
-
-function indexHeader(header: string[]): Map<string, number> {
-  const m = new Map<string, number>();
-  header.forEach((h, i) => m.set(h.trim().toLowerCase().replace(/[\s_-]/g, ''), i));
-  return m;
-}
-
-export function parseNodeCsv(text: string): { rows: NodeCsvRow[]; errors: string[] } {
-  const grid = parseCsv(text);
-  const errors: string[] = [];
-  const rows: NodeCsvRow[] = [];
-  const header = grid[0];
-  if (!header) return { rows, errors: ['The file is empty.'] };
-  const h = indexHeader(header);
-  const get = (r: string[], key: string) => {
-    const i = h.get(key);
-    return i == null ? '' : (r[i] ?? '').trim();
-  };
-  grid.slice(1).forEach((r, i) => {
-    const name = get(r, 'name');
-    if (!name) {
-      errors.push(`Row ${i + 2}: missing name; skipped.`);
-      return;
-    }
-    const kind = (get(r, 'probetype') || 'icmp').toLowerCase();
-    rows.push({
-      name,
-      type: get(r, 'type') || 'generic',
-      address: get(r, 'ip') || get(r, 'iphostname') || get(r, 'address') || get(r, 'hostname'),
-      probeType: (['icmp', 'tcp', 'dns', 'manual'].includes(kind) ? kind : 'icmp') as ProbeKind,
-      port: Number(get(r, 'port')) || undefined,
-      notes: get(r, 'notes'),
-      tags: get(r, 'tags')
-        .split(/[;|]/)
-        .map((t) => t.trim())
-        .filter(Boolean),
-      vendor: get(r, 'vendor') || undefined,
-      model: get(r, 'model') || undefined,
-      // `indexHeader` strips spaces, dashes and underscores, so "Serial
-      // number", "serial_number" and "SerialNumber" are the same column.
-      serial: get(r, 'serialnumber') || get(r, 'serial') || undefined,
-      assetTag: get(r, 'assettag') || get(r, 'asset') || undefined,
-    });
-  });
-  return { rows, errors };
-}
-
-export function parseLinkCsv(text: string): { rows: LinkCsvRow[]; errors: string[] } {
-  const grid = parseCsv(text);
-  const errors: string[] = [];
-  const rows: LinkCsvRow[] = [];
-  const header = grid[0];
-  if (!header) return { rows, errors: ['The file is empty.'] };
-  const h = indexHeader(header);
-  const get = (r: string[], key: string) => {
-    const i = h.get(key);
-    return i == null ? '' : (r[i] ?? '').trim();
-  };
-  const valid: LinkHealthRuleType[] = [
-    'manual',
-    'follow-source',
-    'follow-target',
-    'both-endpoints',
-    'dedicated-probe',
-    'named-node-probe',
-  ];
-  grid.slice(1).forEach((r, i) => {
-    const source = get(r, 'sourcename') || get(r, 'source');
-    const target = get(r, 'targetname') || get(r, 'target');
-    if (!source || !target) {
-      errors.push(`Row ${i + 2}: source and target are both required; skipped.`);
-      return;
-    }
-    const ruleRaw = (get(r, 'healthrule') || 'both-endpoints') as LinkHealthRuleType;
-    rows.push({
-      source,
-      target,
-      sourcePort: get(r, 'sourceport'),
-      targetPort: get(r, 'targetport'),
-      label: get(r, 'linklabel') || get(r, 'label'),
-      healthRule: valid.includes(ruleRaw) ? ruleRaw : 'both-endpoints',
-    });
-  });
-  return { rows, errors };
 }
 
 /**
@@ -225,8 +148,12 @@ export function nodesToCsv(
     switchPort?: string; openPorts?: string; discoveredVia?: string;
     site?: string; rack?: string; role?: string;
     stackKind?: string; stackMembers?: string;
+    sshPort?: number; telnetPort?: number;
   }[],
 ): string {
+  // Only where a device keeps one: a file of devices on the usual ports is
+  // written as it always was.
+  const ports = nodes.some((n) => n.sshPort || n.telnetPort);
   // Every column discovery can know, because this is wanted
   // for profiling and not only for re-importing a diagram. New columns go on
   // the end, so a spreadsheet built against the old ones still lines up and
@@ -236,7 +163,7 @@ export function nodesToCsv(
      'Vendor', 'Model', 'Serial number', 'Asset tag',
      'Hostname', 'MAC address', 'VLAN', 'Software', 'Connects to',
      'Open ports', 'Found by', 'Site', 'Rack', 'Role',
-     'Stack', 'Stack members'],
+     'Stack', 'Stack members', ...(ports ? ['SSH port', 'Telnet port'] : [])],
     ...nodes.map((n) => [
       n.label,
       n.type,
@@ -265,6 +192,7 @@ export function nodesToCsv(
       // One per line in the app; semicolons in a spreadsheet cell, which is
       // the only separator this format handles without quoting games.
       (n.stackMembers ?? '').split('\n').filter(Boolean).join('; '),
+      ...(ports ? [n.sshPort ?? '', n.telnetPort ?? ''] : []),
     ]),
   ]);
 }

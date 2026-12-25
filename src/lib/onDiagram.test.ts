@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findOnDiagram, samePort } from './onDiagram';
+import { edgeOnPort, findOnDiagram, pageOfNode, samePort } from './onDiagram';
 import type { ProjectPage } from '../state/store';
 
 const device = (id: string, label: string, address?: string, hostname?: string) => ({
@@ -57,5 +57,38 @@ describe('findOnDiagram', () => {
   it('gives nothing for a device nobody drew, or for nothing asked', () => {
     expect(findOnDiagram(pages, 'p1', { name: 'PRINTER-2F', address: '192.0.2.60' })).toBeNull();
     expect(findOnDiagram(pages, 'p1', { name: '', address: null })).toBeNull();
+  });
+});
+
+describe('the page a drawn device is on', () => {
+  it('is known for every device, by its id', () => {
+    const map = pageOfNode(pages);
+    expect(map.get('a')).toBe('p1');
+    expect(map.get('d')).toBe('p2');
+    expect(map.get('nobody')).toBeUndefined();
+  });
+
+  it('leaves out what is not a device', () => {
+    const withNote = [page('p1', [device('a', 'CORE-1'), { id: 'n', type: 'note', position: { x: 0, y: 0 }, data: { title: 'Note' } }])];
+    expect([...pageOfNode(withNote).keys()]).toEqual(['a']);
+  });
+
+  it('is built once for a list of pages, and again for another', () => {
+    expect(pageOfNode(pages)).toBe(pageOfNode(pages));
+    expect(pageOfNode([...pages])).not.toBe(pageOfNode(pages));
+  });
+});
+
+describe('the link on a port of a device', () => {
+  it('is the one drawn on that port, at either end', () => {
+    expect(edgeOnPort(pages[0]!, 'b', 'GigabitEthernet1/0/1')).toBe('ab');
+    expect(edgeOnPort(pages[0]!, 'a', 'Gi1/0/24')).toBe('ab');
+  });
+
+  it('is none for a port with no link, another device, or no port', () => {
+    expect(edgeOnPort(pages[0]!, 'a', 'Gi1/0/9')).toBeNull();
+    expect(edgeOnPort(pages[0]!, 'b', 'Gi1/0/24')).toBeNull();
+    expect(edgeOnPort(pages[0]!, 'a', '')).toBeNull();
+    expect(edgeOnPort(pages[0]!, 'a', null)).toBeNull();
   });
 });

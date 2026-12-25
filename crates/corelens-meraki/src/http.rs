@@ -80,21 +80,10 @@ impl Url {
     }
 }
 
-#[derive(Debug)]
-pub struct Response {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl Response {
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    }
-}
+/// Reads one answer off the connection, shared with the other clients.
+pub(crate) use corelens_wire::http1::parse;
+/// An answer as read: status, headers and body.
+pub use corelens_wire::http1::Response;
 
 pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
     // Built once: setting up a root store per request is the slow part of a
@@ -170,73 +159,6 @@ where
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out reading the answer"))??;
     Ok(out)
-}
-
-pub(crate) fn parse(raw: &[u8]) -> io::Result<Response> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no end of headers"))?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let mut lines = head.lines();
-    let status_line = lines
-        .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no status line"))?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|c| c.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no status code"))?;
-
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
-        .collect();
-    let find = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    };
-
-    let rest = &raw[split + 4..];
-    let body = if find("transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-    {
-        dechunk(rest)?
-    } else if let Some(len) = find("content-length").and_then(|v| v.trim().parse::<usize>().ok()) {
-        rest[..len.min(rest.len())].to_vec()
-    } else {
-        rest.to_vec()
-    };
-
-    Ok(Response {
-        status,
-        headers,
-        body,
-    })
-}
-
-/// Chunked transfer encoding, which is what a large page comes back as.
-fn dechunk(mut rest: &[u8]) -> io::Result<Vec<u8>> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidData, "malformed chunked body");
-    let mut out = Vec::new();
-    loop {
-        let eol = rest.windows(2).position(|w| w == b"\r\n").ok_or_else(bad)?;
-        let line = String::from_utf8_lossy(&rest[..eol]);
-        // A chunk size may carry extensions after a `;`.
-        let size_text = line.split(';').next().unwrap_or("").trim();
-        let size = usize::from_str_radix(size_text, 16).map_err(|_| bad())?;
-        rest = &rest[eol + 2..];
-        if size == 0 {
-            return Ok(out);
-        }
-        if rest.len() < size {
-            return Err(bad());
-        }
-        out.extend_from_slice(&rest[..size]);
-        rest = rest.get(size + 2..).unwrap_or(&[]);
-    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,5 @@
-
-LLDP Port 25 detected 1 neighbor
-  Neighbor: 02:a0:62:01:00:00/Ten-GigabitEthernet1/0/5, age 24 seconds
-    - Chassis ID type: MAC address (4); Chassis ID: 02:a0:62:01:00:00
-      Port ID type: Interface name (5); Port ID: "Ten-GigabitEthernet1/0/5"
-    - Time To Live: 121 seconds
-    - System Name: "CW-CORE-1"
-    - Management Address: 10.255.62.1
+Port     Neighbor Chassis ID       Neighbor Port ID         TTL     Age     Neighbor System Name
+================================================================================================
+25       02:a0:62:01:00:00         Ten-GigabitEthernet1/0/5 121     24      CW-CORE-1
+================================================================================================
+NOTE: The Chassis ID and/or Port ID might be truncated to fit the screen.

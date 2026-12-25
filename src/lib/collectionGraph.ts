@@ -10,7 +10,7 @@
  * Both are shown for what they are, apart from the cables.
  */
 import { t } from '../i18n';
-import type { EndpointSource, TopologyEndpoint, TopologyEvidence, TopologyGraph, TopologyLink, TopologyManaged, TopologyNode } from './ipc';
+import type { TopologyEvidence, TopologyGraph, TopologyLink, TopologyManaged, TopologyNode } from './ipc';
 
 /** Whether a link is a cable, as far as anything said. */
 export function isCable(l: Pick<TopologyLink, 'kind'>): boolean {
@@ -20,17 +20,6 @@ export function isCable(l: Pick<TopologyLink, 'kind'>): boolean {
 /** The graph's cables: every link but the ways out. */
 export function cables(g: Pick<TopologyGraph, 'links'>): TopologyLink[] {
   return g.links.filter(isCable);
-}
-
-const ENDPOINT_SOURCES: readonly EndpointSource[] = ['mac_table', 'arp', 'wireless', 'device_list'];
-
-/** How a host was placed, as one of the words this version knows. A graph
- *  from before the builder said reads as a forwarding table, which is all
- *  it placed hosts by then. A word from a later builder is `other`: never
- *  taken for a kind it is not. */
-export function endpointSource(e: Pick<TopologyEndpoint, 'source'>): EndpointSource | 'other' {
-  if (e.source === undefined || e.source === null) return 'mac_table';
-  return ENDPOINT_SOURCES.find((s) => s === e.source) ?? 'other';
 }
 
 const names = (g: Pick<TopologyGraph, 'nodes'>) => {

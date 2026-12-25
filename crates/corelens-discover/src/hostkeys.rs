@@ -27,12 +27,6 @@ pub enum HostKeyVerdict {
     Changed { remembered: String },
 }
 
-impl HostKeyVerdict {
-    pub fn is_acceptable(&self) -> bool {
-        matches!(self, HostKeyVerdict::New | HostKeyVerdict::Known)
-    }
-}
-
 /// Host keys, keyed by the address and port actually connected to.
 ///
 /// Port is part of the identity: two devices behind different forwarded ports
@@ -68,8 +62,8 @@ impl HostKeyStore {
         }
     }
 
-    /// The fingerprint remembered for a host, if any — what the collector
-    /// sidecar is told to expect.
+    /// The fingerprint remembered for a host, if any — what the collector's
+    /// session is told to expect.
     pub fn known(&self, host: &str, port: u16) -> Option<String> {
         self.keys.get(&host_id(host, port)).cloned()
     }
@@ -181,7 +175,6 @@ mod tests {
     fn a_device_never_seen_before_is_new() {
         let store = HostKeyStore::new();
         assert_eq!(store.check("10.1.1.1", 22, KEY_A), HostKeyVerdict::New);
-        assert!(store.check("10.1.1.1", 22, KEY_A).is_acceptable());
     }
 
     #[test]
@@ -203,7 +196,6 @@ mod tests {
                 remembered: KEY_A.into()
             }
         );
-        assert!(!verdict.is_acceptable(), "a changed key must not connect");
     }
 
     #[test]

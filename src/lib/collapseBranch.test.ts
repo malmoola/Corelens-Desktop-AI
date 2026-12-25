@@ -137,6 +137,25 @@ describe('collapsing a branch', () => {
   });
 });
 
+describe('a branch that holds shapes', () => {
+  const drawn = [...nodes, node('box', 'rectangle')];
+  const joined = [...edges, link('dist1', 'box')];
+
+  it('does not count a shape as a device, and says it is folded too', () => {
+    expect(foldedCount('dist1', drawn, joined)).toBe(2);
+    expect(collapseLabel('dist1', drawn, joined, new Set())).toBe('Collapse — 2 devices, 1 shape');
+  });
+
+  it('is offered where shapes are all it holds, in words that say so', () => {
+    const only = [node('fw', 'firewall'), node('acc', 'access-switch'), node('box', 'rectangle')];
+    const lines = [link('fw', 'acc'), link('acc', 'box')];
+    expect(foldedCount('acc', only, lines)).toBe(0);
+    expect(worthCollapsing('acc', only, lines)).toBe(true);
+    expect(collapseLabel('acc', only, lines, new Set())).toBe('Collapse — 1 shape');
+    expect(collapseLabel('acc', only, lines, new Set(['acc']))).toBe('Expand — 1 shape hidden');
+  });
+});
+
 describe('a large estate', () => {
   /** What folds below a device, said the plain way: each way out of it is
    *  walked to its end, and folds when nothing down it is as high as the

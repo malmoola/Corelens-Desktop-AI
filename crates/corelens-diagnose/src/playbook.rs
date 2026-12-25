@@ -131,6 +131,11 @@ pub struct TableMap {
     /// Per table field, values spelt the platform's way → the table's.
     #[serde(default)]
     pub values: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per table field, a pattern whose first group is what the field
+    /// keeps of its value (`trunk (member of bundle Po13)` → `Po13`). A row
+    /// whose value it does not match is not a row of this table.
+    #[serde(default)]
+    pub capture: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,6 +279,11 @@ pub enum Rule {
         /// `{count}` says how many.
         #[serde(default)]
         min_count: Option<u32>,
+        /// Two groups that name one pair of ports in whichever order the
+        /// device wrote them: the lower port is taken for the first, so the
+        /// pair is one key and one finding.
+        #[serde(default)]
+        either_way: Option<[String; 2]>,
     },
 }
 
@@ -298,6 +308,13 @@ pub struct CheckSpec {
     /// The fields that tell one finding of this check from another.
     #[serde(default)]
     pub key: Vec<String>,
+    /// Fields under the names the causes and the analyses across devices
+    /// use, whatever this platform's reader calls them: the shared name ←
+    /// words with the row's own fields in them (`port: "{interface}"`). A
+    /// row that has the shared field keeps its own; one missing any field
+    /// of the words is given nothing.
+    #[serde(default)]
+    pub names: BTreeMap<String, String>,
     /// The fields shown as evidence.
     #[serde(default)]
     pub evidence: Vec<String>,
@@ -412,6 +429,14 @@ pub struct FixSpec {
     /// finding.
     #[serde(default)]
     pub by_hand: Option<String>,
+    /// For a finding on a port-channel that names its member ports
+    /// (`{members}`): how this platform carries the fix's lines to them,
+    /// said with the impact. A playbook says it only where the device
+    /// applies the bundle's lines to its members itself; without it, a fix
+    /// on a bundle is left to the engineer, because Corelens does not know
+    /// whether the members need lines of their own.
+    #[serde(default)]
+    pub bundle: Option<String>,
 }
 
 /// The paths an API fix may be written to.
@@ -587,6 +612,18 @@ impl Playbook {
                 return Err(at(&format!("`{}` is not a read-only command", c.command)));
             }
             crate::investigate::valid_classes(&c.on).map_err(|e| at(&format!("{}: {e}", c.id)))?;
+            for t in &c.tables {
+                for (field, pattern) in &t.capture {
+                    let re = Regex::new(pattern)
+                        .map_err(|e| at(&format!("{}: table {}: {e}", c.id, t.name)))?;
+                    if !t.fields.contains_key(field) || re.captures_len() < 2 {
+                        return Err(at(&format!(
+                            "{}: table {} captures {field}, which must be one of its fields, with a pattern that has a group",
+                            c.id, t.name
+                        )));
+                    }
+                }
+            }
             match &c.parser {
                 Parser::Lines {
                     lines: LinesSpec { pattern, after },
@@ -629,8 +666,18 @@ impl Playbook {
                     k.id
                 )));
             }
-            if let Rule::Text { pattern, .. } = &k.rule {
-                Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", k.id)))?;
+            if let Rule::Text {
+                pattern,
+                either_way,
+                ..
+            } = &k.rule
+            {
+                let re = Regex::new(pattern).map_err(|e| at(&format!("{}: {e}", k.id)))?;
+                for group in either_way.iter().flatten() {
+                    if !re.capture_names().flatten().any(|n| n == group) {
+                        return Err(at(&format!("{}: its pattern has no group {group}", k.id)));
+                    }
+                }
             }
             if let Some(f) = &k.fix {
                 if self.fix(f).is_none() {

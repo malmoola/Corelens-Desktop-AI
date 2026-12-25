@@ -21,9 +21,7 @@ os: onyx
 name: Onyx / MLNX-OS
 ntc_platform: null
 phase: 1
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version

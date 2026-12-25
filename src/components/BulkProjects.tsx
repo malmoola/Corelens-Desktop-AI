@@ -4,14 +4,16 @@
  */
 import { useState } from 'react';
 
-import { BULK_FORMS, exportProjects, importProjects, type BulkForm, type ImportOutcome, type ReadFile } from '../lib/bulkProjects';
+import { BULK_FORMS, exportProjects, importProjects, loginsNotOpened, type BulkForm, type ImportOutcome, type NotOpened, type ReadFile } from '../lib/bulkProjects';
 import type { ImportTarget } from '../lib/ipc';
-import { readStamp } from '../lib/workspaces';
+import { importOrigin, readStamp } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { t } from '../i18n';
+import { useVaultState, VaultForImport } from './VaultGate';
 import { ImportWorkspaceDialog } from './Workspaces';
+import { problemText } from '../lib/problem';
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const said = (e: unknown) => (problemText(e));
 
 /** Ticks a project into or out of the export. */
 const toggled = (set: ReadonlySet<string>, id: string, on: boolean) => {
@@ -85,8 +87,37 @@ export function BulkImport({ files, onClose, folderId }: { files: ReadFile[]; on
   const [passphrase, setPassphrase] = useState('');
   const [placing, setPlacing] = useState(false);
   const [outcome, setOutcome] = useState<ImportOutcome[] | null>(null);
+  // The logins the passphrase does not open, found before anything is made.
+  const [notOpened, setNotOpened] = useState<NotOpened | null>(null);
+  const [trying, setTrying] = useState(false);
+  // This computer's own vault, which the logins go into. Shut, it refuses
+  // every passphrase, so it is asked for before one is tried.
+  const { vault, refresh } = useVaultState();
+  const [vaultFirst, setVaultFirst] = useState(false);
   const readable = files.filter((f) => f.pkg);
   const withLogins = readable.filter((f) => f.pkg?.vault).length;
+  const start = async () => {
+    if (trying || readable.length === 0) return;
+    setNotOpened(null);
+    setVaultFirst(false);
+    if (withLogins > 0 && passphrase) {
+      setTrying(true);
+      try {
+        if (!(await refresh()).unlocked) {
+          setVaultFirst(true);
+          return;
+        }
+        const left = await loginsNotOpened(readable, passphrase);
+        if (left) {
+          setNotOpened(left);
+          return;
+        }
+      } finally {
+        setTrying(false);
+      }
+    }
+    setPlacing(true);
+  };
   const bring = async (target: ImportTarget) => {
     const done = await importProjects(files, target, passphrase, folderId);
     setPlacing(false);
@@ -94,7 +125,8 @@ export function BulkImport({ files, onClose, folderId }: { files: ReadFile[]; on
     setOutcome(done);
     await useStore.getState().refreshProjects();
   };
-  const firstStamp = readable.map((f) => readStamp(f.pkg?.workspace)).find(Boolean) ?? null;
+  // Where they come from, said once for them all.
+  const origin = importOrigin(readable.map((f) => readStamp(f.pkg?.workspace)));
   return (
     <section className="cv-welcome-section" data-region="bulk-import" aria-label={t('bulk.importTitle')}>
       <h2>{t('bulk.importTitle')}</h2>
@@ -110,20 +142,30 @@ export function BulkImport({ files, onClose, folderId }: { files: ReadFile[]; on
           {withLogins > 0 && (
             <label className="cv-field">
               <span>{t('bulk.passphrase', { count: withLogins })}</span>
-              <input className="cv-input" type="password" autoComplete="off" data-field="bulk-passphrase" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />
+              <input className="cv-input" type="password" autoComplete="off" data-field="bulk-passphrase" value={passphrase} disabled={trying}
+                onChange={(e) => { setPassphrase(e.target.value); setNotOpened(null); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') void start(); }} />
               <span className="cv-help">{t('bulk.passphraseHint')}</span>
             </label>
           )}
+          {notOpened && <p className="cv-error" role="alert">{t('bulk.notOpened', { names: notOpened.names.join(', '), why: notOpened.why })}</p>}
+          {vaultFirst && <VaultForImport vault={vault} onOpened={() => void start()} onCancel={() => setVaultFirst(false)} />}
           <div className="cv-welcome-actions">
-            <button type="button" className="cv-btn cv-btn-start" data-action="bulk-import-run" disabled={readable.length === 0} onClick={() => setPlacing(true)}>
+            <button type="button" className="cv-btn cv-btn-start" data-action="bulk-import-run" disabled={readable.length === 0 || trying} onClick={() => void start()}>
               {t('bulk.importRun', { count: readable.length })}
             </button>
+            {(notOpened || vaultFirst) && (
+              <button type="button" className="cv-btn" data-action="bulk-import-without" onClick={() => { setNotOpened(null); setVaultFirst(false); setPlacing(true); }}>
+                {t('bulk.importWithout')}
+              </button>
+            )}
             <button type="button" className="cv-btn" onClick={onClose}>{t('bulk.close')}</button>
           </div>
         </>
       )}
       {placing && (
-        <ImportWorkspaceDialog projectName={t('bulk.projectsCount', { count: readable.length })} title={t('bulk.workspaceTitle', { count: readable.length })} stamp={firstStamp}
+        <ImportWorkspaceDialog projectName={t('bulk.projectsCount', { count: readable.length })} title={t('bulk.workspaceTitle', { count: readable.length })} stamp={origin.stamp}
+          count={readable.length} mixed={origin.mixed} unstamped={origin.unstamped}
           onCancel={() => setPlacing(false)} bring={bring} />
       )}
       {outcome && (
@@ -131,10 +173,10 @@ export function BulkImport({ files, onClose, folderId }: { files: ReadFile[]; on
           <ul className="cv-bulk-files" data-region="bulk-imported">
             {outcome.map((o, i) => (
               <li key={`${o.file}-${i}`} data-imported={o.name ? 'yes' : 'no'}>
-                {o.name
-                  ? t('bulk.importedOne', { name: o.name, count: o.credentials })
-                  : t('bulk.notImported', { file: o.file })}
-                {o.problem ? ` ${o.problem}` : ''}
+                {o.name === null
+                  ? t('bulk.notImported', { file: o.file, why: o.problem ?? t('problem.unexpectedWhy') })
+                  : o.credentials > 0 ? t('bulk.importedWith', { name: o.name, count: o.credentials }) : t('bulk.imported', { name: o.name })}
+                {o.name !== null && o.problem ? ` ${t('bulk.credentialsLeft', { why: o.problem })}` : ''}
               </li>
             ))}
           </ul>

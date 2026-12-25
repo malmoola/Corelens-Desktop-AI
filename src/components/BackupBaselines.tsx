@@ -121,7 +121,7 @@ export function BackupBaselines({ refresh, start, onStarted }: { refresh: number
   const key = (v: BaselineVerdict) => `${v.baselineId}|${v.source}|${v.device}|${v.address ?? ''}`;
   const taken = (v: BaselineVerdict) => {
     const ms = takenMs(v);
-    return ms ? formatTime(ms, timeFormat, false) : '';
+    return ms ? formatTime(ms, timeFormat) : '';
   };
 
   return (
@@ -273,6 +273,16 @@ export function BackupBaselines({ refresh, start, onStarted }: { refresh: number
                         <td className="cv-mono">{taken(v)}</td>
                         <td>
                           <span className={`cv-baseline-result ${matches(v) ? 'is-match' : 'is-differ'}`}>{differences(v)}</span>
+                          {v.secrets > 0 && (
+                            <span className="cv-muted cv-baseline-secrets" data-region="baseline-secrets" title={t('baselines.secretsHint')}>
+                              {t('baselines.secrets', { count: v.secrets })}
+                            </span>
+                          )}
+                          {v.cut > 0 && (
+                            <span className="cv-muted cv-baseline-secrets" data-region="baseline-cut" title={t('baselines.cutHint')}>
+                              {t('baselines.cut', { count: v.cut })}
+                            </span>
+                          )}
                           {!matches(v) && (
                             <button type="button" className="cv-btn cv-btn-small" data-action="baseline-lines" aria-expanded={isOpen}
                               onClick={() => setOpen((prev) => {

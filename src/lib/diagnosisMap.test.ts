@@ -26,7 +26,7 @@ const doc = {
 };
 const check = (what: string, ok: boolean) => ({ what, ok, detail: what });
 const report = {
-  id: 'd7',
+  id: 'd7', startedMs: Date.UTC(2026, 10, 30, 9, 0, 0),
   findings: [], causes: [], devices: [], notChecked: [], tables: {},
   path: {
     src: 'SW1', dst: 'SW2', probe: [], note: '', firstBreak: 1,
@@ -40,7 +40,9 @@ const report = {
 describe('the map page of a diagnosis', () => {
   it('is drawn from the document on the page that holds the report, whatever page is open', () => {
     const svg = diagnosisMapSvg(doc as never, meta, report, { now: new Date(0) })!;
-    expect(svg).toContain('Example project — diagnosis d7 on Core');
+    // The other pages of the file write each time as `2026-11-30 09:00 UTC`.
+    expect(svg).toContain('Example project — diagnosis of 2026-11-30 09:00 UTC on Core');
+    expect(svg).toContain('Exported 1970-01-01 00:00:00 UTC');
     expect(svg).toContain('SW1');
     expect(svg).toContain('SW2');
     expect(svg).not.toContain('UNRELATED');

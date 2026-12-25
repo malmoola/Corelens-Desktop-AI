@@ -1,23 +1,35 @@
 /**
  * The runs of a project as a timeline, newest first: when each was taken, what
  * the engineer marked it (working, kept), and how much changed against the run
- * before it. Any two runs can be ticked and compared, and "what changed since
- * it last worked" compares the chosen run with the newest earlier run marked
- * working, cited to the command on each side. It never infers a baseline: with
- * no run marked, it says so.
+ * before it. Any two runs can be ticked and compared: devices, links,
+ * neighbours, routes and overlays with a count per kind, every table fact
+ * by device, and the whole of it as Markdown or CSV. "What changed since
+ * it last worked" compares the run in focus with the newest earlier run marked
+ * working, cited to the command on each side. That button is here and nowhere
+ * else on the tab. The backend picks the run it compares with and names it in
+ * its answer; the page never does, and with no run marked the answer is that
+ * there is none. An answer is about the run that was in focus when it was
+ * asked, and goes when the focus moves.
  *
  * It is the Collect tab's one run picker: `selected` and `onSelect(runId)`
  * are the whole contract, and the intent checks and the what-if act on the
  * run in focus here. A run that planned its commands only, reached no
  * device or is still running can be chosen, for its plan and log, and says
- * why it cannot be checked. `reloadKey` makes it reload after a collection.
+ * why it cannot be checked. `listed` is the project's runs as the cheap list
+ * reads them: they are rows, and can be chosen, before the timeline has
+ * counted its changes or when it could not, and a reload that fails keeps
+ * the rows it had. `reloadKey` makes it reload after a collection.
+ * `actions` are more buttons for the run in focus, drawn beside the
+ * timeline's own, and `note` what the last of them came to: the Collect tab
+ * puts "Collect again" there.
  *
  * "Ask AI about this" holds what IntentPanel's "Write it in English" holds:
  * it is offered only with the chat on, a provider ready and the person
  * agreed, and never for a remote provider while local only is on (read when
  * a comparison is shown and again when it is pressed). It writes the facts
- * as a question in the chat for the person to send, whole, so the chat's
- * redaction reads every word of it on the way out.
+ * of whichever comparison is shown as a question in the chat for the person
+ * to send, whole, so the chat's redaction reads every word of it on the way
+ * out.
  *
  * Each row also says which of the project's assertions changed verdict
  * against the run before it that can be checked, each with a button that
@@ -27,23 +39,30 @@
  * assertion's change is remembered while the app runs, so only an
  * assertion not judged before is sent; no device is asked.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTimes } from './useTimes';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { t } from '../i18n';
+import { t, type MessageKey } from '../i18n';
+import { en } from '../i18n/en';
 import { chatReady } from '../lib/aiSettings';
 import { assertionLabel, emptySet, readSet, type AssertionSet } from '../lib/assertions';
 import { changeKey, comparisonFor, rowFromChanges, rowFromJudged, type RowChange, type RowIntents, type VerdictWord } from '../lib/intentTransitions';
-import { ipc, type RunTimeline as Timeline, type SourcedDiff, type TimelineRun } from '../lib/ipc';
-import { whyNotCheckable } from '../lib/runChoice';
-import { askContext, citeLabel, knownGoodBefore, newestComparable } from '../lib/runTimeline';
+import { ipc, type CollectionRunSummary, type RunTimeline as Timeline, type SourcedDiff, type TimelineRun, type WhatChanged } from '../lib/ipc';
+import { runForCheck, whyNotCheckable } from '../lib/runChoice';
+import { askContext, changeSummary, countedPast, runCounts, tick, timelineRows, withCounted, type TimelineRow } from '../lib/runTimeline';
+import { whatChangedQuestion } from '../lib/whatChanged';
 import { useStore } from '../state/store';
+import { RunComparison } from './RunComparison';
+import { WhatChangedAnswer } from './WhatChangedAnswer';
 
 export interface RunTimelineProps {
   projectId: string;
-  /** The run in focus; the "since it last worked" button acts on it (the newest run when none). */
+  /** The run in focus; the "since it last worked" button acts on it (the newest run that can be checked when none). */
   selected: string | null;
   /** Called with the run id when a row is chosen. */
   onSelect: (runId: string) => void;
+  /** The project's runs from the cheap list, drawn as rows until the timeline answers for them. */
+  listed?: CollectionRunSummary[];
   /** Change it to reload the timeline, for example after a collection ends. */
   reloadKey?: string | number;
   /** Opens the intent checks on a run with one assertion's change in focus. */
@@ -51,16 +70,21 @@ export interface RunTimelineProps {
   /** Two runs to compare at once, ticked and shown as the plain comparison:
    *  what "Collect again" opens when its run finishes. A new `seq` asks again. */
   compare?: { before: string; after: string; seq: number } | null;
+  /** More buttons that act on the run in focus, beside the timeline's own. */
+  actions?: ReactNode;
+  /** What those buttons last came to, under the row of buttons. */
+  note?: ReactNode;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** How the backend's refusal begins when no earlier run is marked as working. */
+const NO_BASELINE = 'No run is marked as working';
 
-function changeSummary(r: TimelineRun): string {
-  if (!r.changes) return t('timeline.noBaseline');
-  const n = r.changes.counts.reduce((s, c) => s + c.new + c.lost + c.changed, 0);
-  const facts = Object.entries(r.changes.facts).reduce((s, [, v]) => s + (v ?? 0), 0);
-  return n + facts === 0 ? t('timeline.unchanged') : t('timeline.changes', { changes: n, facts });
-}
+/** The one comparison shown: two ticked runs, or a run since it last worked,
+ *  which is kept with the focus it was asked under. */
+type Shown =
+  | { kind: 'pair'; diff: SourcedDiff }
+  | { kind: 'since'; focus: string | null; answer: WhatChanged };
 
 /**
  * What each assertion came to in each comparison judged, kept while the app
@@ -116,7 +140,13 @@ function useIntentRows(projectId: string, runs: TimelineRun[], set: AssertionSet
   return rows;
 }
 
-function IntentChanges({ run, row, set, onOpen }: { run: string; row: RowIntents | undefined; set: AssertionSet; onOpen?: (runId: string, assertionId: string) => void }) {
+/** A run's status as a word; one this version does not know, as it is kept. */
+function statusWord(status: string): string {
+  const key = `timeline.status.${status}`;
+  return key in en ? t(key as MessageKey) : status;
+}
+
+function IntentChanges({ run, row, set, onOpen, label }: { run: string; row: RowIntents | undefined; set: AssertionSet; onOpen?: (runId: string, assertionId: string) => void; label: (runId: string) => string }) {
   if (!row) return null;
   const word = (v: VerdictWord) => t(`timeline.intents.word.${v}`);
   switch (row.state) {
@@ -125,14 +155,14 @@ function IntentChanges({ run, row, set, onOpen }: { run: string; row: RowIntents
     case 'noEarlier':
       return <span className="cv-help" data-field="intent-transitions" data-state="no-earlier">{t('timeline.intents.noEarlier')}</span>;
     case 'checking':
-      return <span className="cv-help" data-field="intent-transitions" data-state="checking">{t('timeline.intents.checking', { before: row.against })}</span>;
+      return <span className="cv-help" data-field="intent-transitions" data-state="checking">{t('timeline.intents.checking', { before: label(row.against) })}</span>;
     case 'failed':
-      return <span className="cv-help is-warning" data-field="intent-transitions" data-state="failed">{t('timeline.intents.failed', { before: row.against, problem: row.problem })}</span>;
+      return <span className="cv-help is-warning" data-field="intent-transitions" data-state="failed">{t('timeline.intents.failed', { before: label(row.against), problem: row.problem })}</span>;
     case 'done':
-      if (row.changes.length === 0) return <span className="cv-help" data-field="intent-transitions" data-state="same" data-against={row.against}>{t('timeline.intents.same', { before: row.against })}</span>;
+      if (row.changes.length === 0) return <span className="cv-help" data-field="intent-transitions" data-state="same" data-against={row.against}>{t('timeline.intents.same', { before: label(row.against) })}</span>;
       return (
         <div className="cv-timeline-intents" data-field="intent-transitions" data-state="changed" data-against={row.against} data-count={row.changes.length}>
-          <span className={row.changes.some((c) => c.kind === 'nowFails') ? 'is-warning' : undefined}>{t('timeline.intents.changed', { count: row.changes.length, before: row.against })}</span>
+          <span className={row.changes.some((c) => c.kind === 'nowFails') ? 'is-warning' : undefined}>{t('timeline.intents.changed', { count: row.changes.length, before: label(row.against) })}</span>
           <ul>
             {row.changes.map((c) => (
               <li key={c.id} data-assertion={c.id} data-kind={c.kind} data-from={c.from} data-to={c.to}>
@@ -150,33 +180,81 @@ function IntentChanges({ run, row, set, onOpen }: { run: string; row: RowIntents
   }
 }
 
-export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIntent, compare: compareRequest }: RunTimelineProps) {
-  const [timeline, setTimeline] = useState<Timeline | null>(null);
+export function RunTimeline({ projectId, selected, onSelect, listed, reloadKey, onOpenIntent, compare: compareRequest, actions, note }: RunTimelineProps) {
+  const times = useTimes();
+  // The last answer, with the project it is for: a reload that fails keeps it.
+  const [answered, setAnswered] = useState<{ projectId: string; timeline: Timeline } | null>(null);
+  const timeline = answered?.projectId === projectId ? answered.timeline : null;
   const [picked, setPicked] = useState<string[]>([]);
-  const [diff, setDiff] = useState<SourcedDiff | null>(null);
+  // The run a third tick unticked, said beside the buttons until the next tick.
+  const [dropped, setDropped] = useState<string | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const [refusal, setRefusal] = useState<{ focus: string | null; text: string } | null>(null);
+  // Which comparison is being made, by the button that asked for it.
+  const [busy, setBusy] = useState<'since' | 'pair' | null>(null);
+  const asked = useRef(0);
   const [aiReady, setAiReady] = useState(false);
   const readAi = useCallback(() => ipc.aiSettings().then(chatReady).catch(() => false), []);
 
+  // A count is under way: the rows are there, and fill in from the newest.
+  const [counting, setCounting] = useState(false);
+  const loads = useRef(0);
+  // Settled once what is told while it counts is heard: the rows come first
+  // of all, and asked for before that they would be missed.
+  const heard = useRef<Promise<void>>(Promise.resolve());
   const load = useCallback(() => {
-    void ipc.runTimeline(projectId).then(setTimeline).catch((e: unknown) => { setTimeline(null); setProblem(message(e)); });
+    // The last reading asked for is the one kept: an earlier one that was
+    // still counting has the marks as they were when it began.
+    const mine = (loads.current += 1);
+    setCounting(true);
+    void heard.current.then(() => ipc.runTimeline(projectId))
+      .then((tl) => { if (mine === loads.current) setAnswered({ projectId, timeline: tl }); })
+      .catch((e: unknown) => { if (mine === loads.current) setProblem(message(e)); })
+      .finally(() => { if (mine === loads.current) setCounting(false); });
   }, [projectId]);
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    heard.current = ipc.onRunTimeline((e) => {
+      if (e.projectId !== projectId) return;
+      if (e.timeline) setAnswered({ projectId, timeline: e.timeline });
+      const { run } = e;
+      if (run) setAnswered((a) => a && { ...a, timeline: withCounted(a.timeline, run) });
+    }).then((f) => { if (gone) f(); else off = f; }).catch(() => undefined);
+    return () => { gone = true; off?.(); };
+  }, [projectId]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change
   useEffect(load, [load, reloadKey]);
   useEffect(() => {
     void readAi().then(setAiReady);
   }, [projectId, readAi]);
 
-  const runs = useMemo(() => timeline?.runs ?? [], [timeline]);
+  const runs = useMemo(() => timelineRows(timeline?.runs ?? null, listed), [timeline, listed]);
   const stored = useStore((s) => s.doc.assertions);
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
-  const intentRows = useIntentRows(projectId, runs, set);
+  // Judged by what the runs are, not by how many of them are counted yet:
+  // a row counted meanwhile starts no judging over again.
+  const judgedAs = runs.map((r) => `${r.id} ${r.status} ${r.devices} ${r.planOnly}`).join('\n');
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
+  const judged = useMemo(() => runs, [judgedAs]);
+  const intentRows = useIntentRows(projectId, judged, set);
+  const uncounted = counting ? runs.filter((r) => r.known && !r.counted && whyNotCheckable(r) === null) : [];
   const show = useCallback((before: string, after: string) => {
     setProblem(null);
     setRefusal(null);
+    setBusy('pair');
     void readAi().then(setAiReady);
-    void ipc.runDiff(before, after).then(setDiff).catch((e: unknown) => { setDiff(null); setProblem(message(e)); });
+    // Two comparisons asked for one after the other: the last is the one shown.
+    const mine = (asked.current += 1);
+    const last = () => mine === asked.current;
+    void ipc.runDiff(before, after)
+      .then((diff) => { if (last()) setShown({ kind: 'pair', diff }); })
+      .catch((e: unknown) => { if (last()) { setShown(null); setProblem(message(e)); } })
+      .finally(() => { if (last()) setBusy(null); });
   }, [readAi]);
+  const diff = shown?.kind === 'pair' ? shown.diff : null;
+  const answer = shown?.kind === 'since' && shown.focus === selected ? shown.answer : null;
   // A comparison asked for from outside: both runs ticked, the plain pairwise one shown.
   const requested = compareRequest?.seq;
   useEffect(() => {
@@ -188,27 +266,73 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIn
   }, [requested, show]);
   // Read again on the press: a setting changed since the button was drawn
   // takes it away and hands nothing over.
-  const ask = (d: SourcedDiff) => {
+  const ask = () => {
+    const question = answer ? whatChangedQuestion(answer) : diff ? askContext(diff) : null;
+    if (!question) return;
     void readAi().then((ready) => {
       setAiReady(ready);
-      if (ready) useStore.getState().askAi(null, askContext(d));
+      if (ready) useStore.getState().askAi(null, question);
     });
   };
+  // The run "since it last worked" is asked about: the one in focus where it
+  // collected something, the newest that did when none is in focus, and
+  // none where the one in focus holds nothing to compare.
+  const choice = useMemo(() => runForCheck(runs, selected), [runs, selected]);
   const sinceWorked = () => {
-    const target = runs.find((r) => r.id === selected) ?? newestComparable(runs);
+    const target = choice.run;
     if (!target) return;
-    const base = knownGoodBefore(runs, target.id);
-    if (!base) { setDiff(null); setProblem(null); setRefusal(t('timeline.noKnownGood')); return; }
-    show(base.id, target.id);
+    const focus = selected;
+    setProblem(null);
+    setRefusal(null);
+    setBusy('since');
+    void readAi().then(setAiReady);
+    const mine = (asked.current += 1);
+    const last = () => mine === asked.current;
+    void ipc
+      .whatChanged(projectId, target.id)
+      .then((a) => { if (last()) setShown(a.after.run === target.id ? { kind: 'since', focus, answer: a } : null); })
+      .catch((e: unknown) => {
+        if (!last()) return;
+        setShown(null);
+        const m = message(e);
+        if (m.startsWith(NO_BASELINE)) setRefusal({ focus, text: t('timeline.noKnownGood') });
+        else setProblem(m);
+      })
+      .finally(() => { if (last()) setBusy(null); });
+  };
+  /** Every fact and change between the two runs an answer compared, which the answer may have cut short. */
+  const inFull = (a: WhatChanged) => {
+    setPicked([a.before.run, a.after.run]);
+    show(a.before.run, a.after.run);
+  };
+  /** A run as the timeline, an answer and an export name it: by when it began. */
+  const labelOf = (id: string) => {
+    const r = runs.find((x) => x.id === id);
+    return r ? times.when(r.startedMs) : t('timeline.earlierRun');
+  };
+  /** The run a row is counted against, by its time, where it is not the run before. */
+  const pastOf = (r: TimelineRow) => {
+    const past = countedPast(runs, r);
+    return past ? times.when(past.startedMs) : null;
   };
   const compare = () => {
     const [first, second] = runs.filter((r) => picked.includes(r.id)).sort((a, b) => a.startedMs - b.startedMs);
     if (first && second) show(first.id, second.id);
   };
-  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 2 ? [p[1] ?? id, id] : [...p, id]));
+  const toggle = (id: string) => {
+    const next = tick(picked, id);
+    setPicked(next.picked);
+    setDropped(next.dropped);
+  };
   const mark = (r: TimelineRun, knownGood: boolean, pinned: boolean) => {
     setProblem(null);
-    void ipc.runMarkSet(r.id, knownGood, pinned, r.mark?.note ?? '').then(load).catch((e: unknown) => setProblem(message(e)));
+    void ipc.runMarkSet(r.id, knownGood, pinned, r.mark?.note ?? '')
+      .then((kept) => {
+        // Said at once: the reading that follows may still have runs to count.
+        setAnswered((a) => a && { ...a, timeline: { ...a.timeline, runs: a.timeline.runs.map((x) => (x.id === r.id ? { ...x, mark: kept ?? null } : x)) } });
+        load();
+      })
+      .catch((e: unknown) => setProblem(message(e)));
   };
 
   return (
@@ -218,26 +342,32 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIn
       {timeline && runs.length === 0 && <p className="cv-help">{t('collect.noRuns')}</p>}
       {timeline && runs.length > 0 && set.assertions.length > 0 && <p className="cv-help" data-hint="timeline-intents">{t('timeline.intents.help')}</p>}
       {timeline && <p className="cv-help" data-region="run-timeline-pins">{t('timeline.pins', { pinned: timeline.pinned, max: timeline.maxPinned, kept: timeline.keptRuns })}</p>}
+      {uncounted.length > 0 && (
+        <p className="cv-help" role="status" data-region="run-timeline-counting"><progress aria-label={t('timeline.countingRow')} /> {t('timeline.counting', { count: uncounted.length })}</p>
+      )}
       <ul className="cv-timeline-list">
         {runs.map((r) => {
           const why = whyNotCheckable(r);
           return (
             <li key={r.id} data-run={r.id} data-checkable={why ? 'no' : 'yes'} className={`cv-timeline-row${r.id === selected ? ' is-selected' : ''}`}>
-              <input type="checkbox" checked={picked.includes(r.id)} disabled={r.planOnly} onChange={() => toggle(r.id)} aria-label={t('timeline.pick', { run: r.id })} />
+              <input type="checkbox" checked={picked.includes(r.id)} disabled={r.planOnly} onChange={() => toggle(r.id)} aria-label={t('timeline.pick', { run: times.when(r.startedMs) })} />
               <button type="button" className="cv-timeline-run" aria-pressed={r.id === selected} onClick={() => onSelect(r.id)}>
-                <span className="cv-timeline-when">{new Date(r.startedMs).toLocaleString()}</span>
-                <span className="cv-help">{r.source} · {r.status}{r.planOnly ? ` · ${t('timeline.plan')}` : ''} · {t('timeline.devices', { count: r.devices })}</span>
+                <span className="cv-timeline-when">{times.when(r.startedMs)}</span>
+                <span className="cv-help" data-field="run-counts">{t(r.source === 'import' ? 'runChoice.source.import' : 'runChoice.source.live')} · {statusWord(r.status)}{r.planOnly ? ` · ${t('timeline.plan')}` : ''} · {runCounts(r)}</span>
               </button>
               {why && <span className="cv-help" data-field="not-checkable" data-why={why}>{t('timeline.cannotCheck', { why: t(`runChoice.why.${why}`) })}</span>}
-              <span className="cv-help" data-field="changes">{changeSummary(r)}</span>
-              <IntentChanges run={r.id} row={intentRows[r.id]} set={set} onOpen={onOpenIntent} />
+              {/* A run that cannot be checked is compared with nothing, and its line above says why. */}
+              {!why && <span className="cv-help" data-field="changes">{r.id === uncounted[0]?.id ? t('timeline.countingRow') : changeSummary(r, pastOf(r))}</span>}
+              <IntentChanges run={r.id} row={intentRows[r.id]} set={set} onOpen={onOpenIntent} label={labelOf} />
               {r.mark?.knownGood && <span className="cv-timeline-tag is-good" data-tag="known-good">{t('timeline.working')}</span>}
               {r.mark?.pinned && <span className="cv-timeline-tag" data-tag="pinned">{t('timeline.kept')}</span>}
               {r.mark?.note && <span className="cv-help">{r.mark.note}</span>}
-              <button type="button" className="cv-btn cv-btn-small" data-action="mark-good" disabled={r.planOnly} onClick={() => mark(r, !r.mark?.knownGood, !!r.mark?.pinned)}>
+              {/* Only a run that collected something can have been working;
+                  one marked so already can still be unmarked. */}
+              <button type="button" className="cv-btn cv-btn-small" data-action="mark-good" disabled={!r.known || (!!why && !r.mark?.knownGood)} title={why && !r.mark?.knownGood ? t('timeline.cannotCheck', { why: t(`runChoice.why.${why}`) }) : undefined} onClick={() => mark(r, !r.mark?.knownGood, !!r.mark?.pinned)}>
                 {r.mark?.knownGood ? t('timeline.unmarkWorking') : t('timeline.markWorking')}
               </button>
-              <button type="button" className="cv-btn cv-btn-small" data-action="pin" onClick={() => mark(r, !!r.mark?.knownGood, !r.mark?.pinned)}>
+              <button type="button" className="cv-btn cv-btn-small" data-action="pin" disabled={!r.known} onClick={() => mark(r, !!r.mark?.knownGood, !r.mark?.pinned)}>
                 {r.mark?.pinned ? t('timeline.unpin') : t('timeline.pin')}
               </button>
             </li>
@@ -245,46 +375,29 @@ export function RunTimeline({ projectId, selected, onSelect, reloadKey, onOpenIn
         })}
       </ul>
       <div className="cv-discover-form">
-        <button type="button" className="cv-btn" data-action="since-worked" disabled={runs.length === 0} onClick={sinceWorked}>{t('timeline.sinceWorked')}</button>
-        <button type="button" className="cv-btn" data-action="compare-picked" disabled={picked.length !== 2} onClick={compare}>{t('timeline.comparePicked')}</button>
-        {diff && aiReady && (
-          <button type="button" className="cv-btn" data-action="ask-ai" onClick={() => ask(diff)}>{t('timeline.askAi')}</button>
+        <button
+          type="button"
+          className="cv-btn"
+          data-action="since-worked"
+          disabled={!choice.run || busy !== null}
+          aria-busy={busy === 'since'}
+          title={choice.refused ? t('runChoice.refused', { when: times.when(choice.refused.startedMs), why: t(`runChoice.why.${choice.refused.why}`) }) : undefined}
+          onClick={sinceWorked}
+        >
+          {t(busy === 'since' ? 'timeline.comparing' : 'timeline.sinceWorked')}
+        </button>
+        <button type="button" className="cv-btn" data-action="compare-picked" disabled={picked.length !== 2 || busy !== null} aria-busy={busy === 'pair'} onClick={compare}>{t(busy === 'pair' ? 'timeline.comparing' : 'timeline.comparePicked')}</button>
+        {actions}
+        {(diff || answer) && aiReady && (
+          <button type="button" className="cv-btn" data-action="ask-ai" onClick={ask}>{t('timeline.askAi')}</button>
         )}
       </div>
-      {refusal && <p className="cv-help" data-region="run-timeline-refusal">{refusal}</p>}
+      {dropped && <p className="cv-help" data-hint="tick-dropped">{t('timeline.tickDropped', { run: labelOf(dropped) })}</p>}
+      {note}
+      {refusal && refusal.focus === selected && <p className="cv-help" data-region="run-timeline-refusal">{refusal.text}</p>}
       {problem && <p className="cv-problem">{problem}</p>}
-      {diff && <TimelineDiff diff={diff} />}
+      {answer && <WhatChangedAnswer answer={answer} label={labelOf} onInFull={() => inFull(answer)} />}
+      {diff && <RunComparison key={`${diff.before.id} ${diff.after.id}`} diff={diff} label={labelOf} />}
     </section>
-  );
-}
-
-function TimelineDiff({ diff }: { diff: SourcedDiff }) {
-  const atKind = (side: 'before' | 'after') => diff[side].atKind;
-  return (
-    <div data-region="run-timeline-diff">
-      <p className="cv-help">{t('timeline.diffHead', { before: diff.before.id, after: diff.after.id, facts: diff.facts.length })}</p>
-      <p className="cv-help">{t('timeline.citedToCommand')}</p>
-      {diff.notVisited.length > 0 && (
-        <p className="cv-help" data-region="run-timeline-notvisited">{t('timeline.notVisited', { devices: [...new Set(diff.notVisited.map((n) => n.device))].join(', ') })}</p>
-      )}
-      {diff.facts.length === 0 ? <p className="cv-help">{t('collect.diff.same')}</p> : (
-        <ul className="cv-timeline-facts">
-          {diff.facts.map((f, i) => (
-            <li key={i} data-device={f.device} data-table={f.table} data-change={f.change}>
-              <b>{f.device}</b> {f.table} <span className="cv-mono">{f.key || '—'}</span> · {t(`timeline.fact.${f.change}`)}
-              {f.columns.map((c) => <span key={c.column} className="cv-mono"> {c.column}: {c.before || '—'} → {c.after || '—'}</span>)}
-              <div>
-                {(['before', 'after'] as const).flatMap((side) =>
-                  (side === 'before' ? f.beforeCite : f.afterCite).map((c, j) => {
-                    const l = citeLabel(c, atKind(side));
-                    return <span key={`${side}${j}`} className="cv-timeline-cite" data-cite={side} title={l.title}>{t(`timeline.side.${side}`)}: {l.text}</span>;
-                  }),
-                )}
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
   );
 }

@@ -27,6 +27,9 @@ struct Console {
     enable_secret: Option<String>,
     enabled_prompt: String,
     awaiting_secret: bool,
+    /// A wrong secret is answered with the question again, as IOS and the
+    /// ASA answer one, rather than with a refusal and the prompt.
+    asks_again: bool,
     page_lines: Option<usize>,
     pages: VecDeque<String>,
     /// Asked after `logout`, answered `y` to close.
@@ -47,6 +50,8 @@ struct Console {
     /// RouterOS: the line typed drawn again after its line end, and the
     /// prompt drawn again after a carriage return.
     echo_twice: bool,
+    /// A line that is echoed and never answered: no reply, no prompt.
+    silent: Option<String>,
     typed: Arc<Mutex<Vec<String>>>,
     /// Every byte written to the console, as written.
     raw_in: Arc<Mutex<Vec<u8>>>,
@@ -64,6 +69,7 @@ impl Console {
             enable_secret: None,
             enabled_prompt: prompt.into(),
             awaiting_secret: false,
+            asks_again: false,
             page_lines: None,
             pages: VecDeque::new(),
             logout_question: None,
@@ -76,6 +82,7 @@ impl Console {
             awaiting_banner: false,
             pending_user: false,
             echo_twice: false,
+            silent: None,
             typed: Arc::default(),
             raw_in: Arc::default(),
             pending: String::new(),
@@ -164,12 +171,15 @@ impl Console {
             return;
         }
         if self.awaiting_secret {
-            self.awaiting_secret = false;
             if Some(line) == self.enable_secret.as_deref() {
+                self.awaiting_secret = false;
                 self.prompt = self.enabled_prompt.clone();
                 let p = self.prompt.clone();
                 self.emit(&format!("\r\n{p}"));
+            } else if self.asks_again {
+                self.emit("\r\nPassword: ");
             } else {
+                self.awaiting_secret = false;
                 let p = self.prompt.clone();
                 self.emit(&format!("\r\n% Access denied\r\n\r\n{p}"));
             }
@@ -201,6 +211,9 @@ impl Console {
             return;
         }
         let command = line.trim();
+        if self.silent.as_deref() == Some(command) {
+            return;
+        }
         if command == "enable" && self.prompt != self.enabled_prompt {
             if self.enable_secret.is_some() {
                 self.awaiting_secret = true;
@@ -320,6 +333,9 @@ fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
     let prompt_text = prompt_pattern(&spec);
     let line_end = line_end(&spec);
     let echo_twice = spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null());
+    let counts_commands = spec
+        .get("prompt_counts_commands")
+        .is_some_and(|v| !v.is_null());
     Live {
         host: "192.0.2.10".into(),
         os: "test".into(),
@@ -330,10 +346,12 @@ fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
         prompt,
         answers_more,
         secret: Hidden::new(SECRET),
+        enable_given: true,
         user: "sim".into(),
         password: Hidden::new(PASSWORD),
         line_end,
         echo_twice,
+        counts_commands,
         contexts: Vec::new(),
         context_kind: None,
         has_contexts: false,
@@ -347,6 +365,7 @@ fn live_on<L: Link>(spec: Value, console: L) -> Live<L> {
         seen_prompt: None,
         expect_change: false,
         prompt_changes: Vec::new(),
+        prompt_read_at_login: false,
     }
 }
 
@@ -553,6 +572,146 @@ async fn the_secret_is_not_typed_when_the_device_does_not_ask_for_it() {
     assert!(!typed(&t).iter().any(|l| l.contains(SECRET)));
 }
 
+/// A line about the password that has ended is not the question. A
+/// device that says when the password runs out, to an account its
+/// `enable` asks nothing of, sends that line in a packet of its own and
+/// its prompt after it: taken for the question, it had the secret typed at
+/// the prompt that followed, as a command. Nothing is typed, and the level
+/// is the one the prompt shows.
+#[tokio::test]
+async fn the_secret_is_not_typed_after_a_line_about_the_password_that_has_ended() {
+    let mut spec = ios();
+    spec["privilege_levels"]["privilege_exec"]["escalate_prompt"] = json!("(?i)password");
+    let link = Replay::new(&[
+        &[b"\r\nSW1>"],
+        &[b"enable"],
+        &[b"\r\nThe enable password expires in 3 days\r\n", b"SW1#"],
+        &[b"\r\nSW1#"],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(spec, link);
+    l.acquire_privilege().await.unwrap();
+    let written = written.lock().unwrap();
+    assert!(
+        !written.iter().any(|w| w
+            .windows(SECRET.len())
+            .any(|part| part == SECRET.as_bytes())),
+        "the secret was typed where nothing asked for it"
+    );
+    assert_eq!(
+        *written,
+        [&b"\n"[..], &b"enable"[..], &b"\n"[..], &b"\n"[..]],
+        "a line end, the escalation, its line end, a line end for the prompt"
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+}
+
+/// The question on the line still open is answered as before with a
+/// notice about the password above it, and one that is itself a prompt
+/// (a device named for what the question's pattern matches) is not.
+#[tokio::test]
+async fn the_secret_is_typed_at_the_open_question_and_never_at_a_prompt_that_reads_like_one() {
+    let mut spec = ios();
+    spec["privilege_levels"]["privilege_exec"]["escalate_prompt"] = json!("(?i)password");
+    let link = Replay::new(&[
+        &[b"\r\nSW1>"],
+        &[b"enable"],
+        &[
+            b"\r\nThe enable password expires in 3 days\r\n",
+            b"Password: ",
+        ],
+        &[],
+        &[b"\r\nSW1#"],
+        &[b"\r\nSW1#"],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(spec.clone(), link);
+    l.acquire_privilege().await.unwrap();
+    let secrets = written
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|w| w.as_slice() == SECRET.as_bytes())
+        .count();
+    assert_eq!(secrets, 1);
+
+    let link = Replay::new(&[
+        &[b"\r\npassword-lab>"],
+        &[b"enable"],
+        &[b"\r\npassword-lab#"],
+        &[b"\r\npassword-lab#"],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(spec, link);
+    l.acquire_privilege().await.unwrap();
+    assert!(
+        !written
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_slice() == SECRET.as_bytes()),
+        "the secret was typed at a prompt"
+    );
+}
+
+/// A notice about the password that the end of a packet cut before its
+/// line end reads as the line still open. It is not the question: the
+/// rest of it follows, and the prompt, and nothing is typed. A question
+/// ends in a colon; a line the question's pattern matches that does not
+/// is the question only once nothing has followed it for a moment, and is
+/// answered then.
+#[tokio::test(start_paused = true)]
+async fn a_line_about_the_password_still_being_drawn_is_not_given_the_secret() {
+    let mut spec = ios();
+    spec["privilege_levels"]["privilege_exec"]["escalate_prompt"] = json!("(?i)password");
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nSW1>".to_vec())],
+        vec![(0, b"enable".to_vec())],
+        vec![
+            (0, b"\r\nThe enable password expires".to_vec()),
+            (200, b" in 3 days\r\nSW1#".to_vec()),
+        ],
+        vec![(0, b"\r\nSW1#".to_vec())],
+    ]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(spec.clone(), link);
+    l.acquire_privilege().await.unwrap();
+    {
+        let writes = writes.lock().unwrap();
+        assert!(
+            !writes
+                .iter()
+                .any(|(_, w)| w.as_slice() == SECRET.as_bytes()),
+            "the secret was typed at a notice"
+        );
+        assert_eq!(writes.len(), 4);
+    }
+
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nSW1>".to_vec())],
+        vec![(0, b"enable".to_vec())],
+        vec![(0, b"\r\nEnter the enable password".to_vec())],
+        vec![],
+        vec![(0, b"\r\nSW1#".to_vec())],
+        vec![(0, b"\r\nSW1#".to_vec())],
+    ]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(spec, link);
+    l.acquire_privilege().await.unwrap();
+    let writes = writes.lock().unwrap();
+    let secrets: Vec<&Stamped> = writes
+        .iter()
+        .filter(|(_, w)| w.as_slice() == SECRET.as_bytes())
+        .collect();
+    assert_eq!(secrets.len(), 1);
+    // After the line end that followed `enable`, the third write.
+    let waited = secrets[0].0 - writes[2].0;
+    assert!(
+        waited >= PROMPT_SETTLE && waited < PROMPT_SETTLE + Duration::from_millis(100),
+        "{waited:?}"
+    );
+}
+
 /// A refused secret is `auth`, and the secret is in no message.
 #[tokio::test]
 async fn a_refused_secret_is_auth_and_never_quoted() {
@@ -563,6 +722,59 @@ async fn a_refused_secret_is_auth_and_never_quoted() {
     assert_eq!(e.status(), "auth");
     assert!(!e.message().contains(SECRET), "{}", e.message());
     assert!(!format!("{e:?}").contains(SECRET));
+}
+
+/// A device that answers a wrong secret by asking for it again (IOS and
+/// the ASA ask three times before they say it was wrong) has refused it:
+/// the answer is `auth`, and the secret was typed once. Waited out, the
+/// second question was a timeout, which a run tries again, and every try
+/// typed the same wrong secret at the device.
+#[tokio::test]
+async fn a_secret_asked_for_again_is_refused_and_is_not_typed_a_second_time() {
+    let mut console = ios_console();
+    console.enable_secret = Some("FIXTURE-another-secret".into());
+    console.asks_again = true;
+    let t = console.typed();
+    let mut l = live(ios(), console);
+    let e = l.acquire_privilege().await.unwrap_err();
+    assert_eq!(e.status(), "auth", "{}", e.message());
+    assert!(
+        e.message().contains("did not accept the secret"),
+        "{}",
+        e.message()
+    );
+    assert_eq!(said(&t), ["enable", SECRET]);
+    assert!(!e.message().contains(SECRET) && !format!("{e:?}").contains(SECRET));
+}
+
+/// A question still on the screen when the secret is typed (a device that
+/// draws it again) is not a refusal: the prompt that follows it is the
+/// answer, and the secret was typed once.
+#[tokio::test]
+async fn a_question_drawn_again_before_the_prompt_is_not_a_refusal() {
+    let mut spec = ios();
+    spec["privilege_levels"]["privilege_exec"]
+        .as_object_mut()
+        .unwrap()
+        .remove("escalate_prompt");
+    let link = Replay::new(&[
+        &[b"\r\nSW1>"],
+        &[b"enable"],
+        &[b"\r\nPassword: "],
+        &[b"\rPassword: "],
+        &[b"\r\nSW1#"],
+        &[b"\r\nSW1#"],
+    ]);
+    let written = Arc::clone(&link.written);
+    let mut l = live_on(spec, link);
+    l.acquire_privilege().await.unwrap();
+    let secrets = written
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|w| w.as_slice() == SECRET.as_bytes())
+        .count();
+    assert_eq!(secrets, 1);
 }
 
 /// No `default_privilege`: the session stays where it logged in.
@@ -1384,6 +1596,58 @@ async fn contexts_are_detected_and_listed_once_logged_in() {
     assert_eq!(l.context_kind.as_deref(), Some("context"));
 }
 
+/// A session that did not open is said by what stopped it. With no prompt
+/// ever drawn after the login, that is the missing prompt. Once the prompt
+/// has been seen, what runs out of time is a command the preparation sent
+/// (the question that finds the contexts, the step into a privilege
+/// level, a paging step), and it is said as a command that timed out.
+#[tokio::test]
+async fn a_preparation_that_stalls_says_whether_a_prompt_or_a_command_did() {
+    // Nothing is ever drawn.
+    let mut l = live(ios(), Console::new(""));
+    let stalled = l.prepare().await.unwrap_err();
+    assert_eq!(stalled.status(), "timeout");
+    assert_eq!(l.stopped_by(&stalled), Some(crate::failure::NO_PROMPT));
+
+    // The prompt is drawn, and the question that finds the contexts is
+    // echoed and never answered.
+    let mut console = asa_console();
+    console.silent = Some("show mode".into());
+    let t = console.typed();
+    let mut l = live(asa(), console);
+    let stalled = l.prepare().await.unwrap_err();
+    assert_eq!(stalled.status(), "timeout");
+    assert_eq!(said(&t), ["terminal pager 0", "show mode"]);
+    assert_eq!(
+        l.stopped_by(&stalled),
+        Some(crate::failure::COMMAND_TIMEOUT)
+    );
+
+    // The step into the privileged level never draws its question.
+    let mut console = ios_console();
+    console.silent = Some("enable".into());
+    let mut l = live(ios(), console);
+    let stalled = l.prepare().await.unwrap_err();
+    assert_eq!(stalled.status(), "timeout");
+    assert_eq!(
+        l.stopped_by(&stalled),
+        Some(crate::failure::COMMAND_TIMEOUT)
+    );
+
+    // A paging step is echoed and never answered.
+    let mut console = Console::new("SW1#");
+    console.silent = Some("terminal length 0".into());
+    let mut l = live(ios(), console);
+    let stalled = l.prepare().await.unwrap_err();
+    assert_eq!(
+        l.stopped_by(&stalled),
+        Some(crate::failure::COMMAND_TIMEOUT)
+    );
+
+    // What is no timeout is said by its status alone.
+    assert_eq!(l.stopped_by(&Trouble::Auth("refused".into())), None);
+}
+
 /// `contexts.enter` (with its name filled), `leave` and `reprompt`; a name
 /// the device did not list is refused with nothing typed.
 #[tokio::test]
@@ -1878,29 +2142,61 @@ async fn what_the_rust_engine_does_not_carry_is_refused_before_anything_is_conta
 /// and only for the next device and the login's own user.
 #[test]
 fn a_hop_command_is_one_of_the_four_spellings() {
-    for d in [
-        HopDialect::OpenSsh,
-        HopDialect::UserAtHost,
-        HopDialect::CiscoDashL,
-        HopDialect::FortiOs,
+    for d in HopDialect::ALL {
+        let plain = d.ssh_command("sim", "127.31.1.2");
+        for port in [22, 2222] {
+            assert!(is_a_hop(&plain, "sim", "127.31.1.2", port), "{plain}");
+        }
+        assert!(!is_a_hop(&plain, "sim", "127.31.1.3", 22), "{plain}");
+    }
+    assert!(!is_a_hop(
+        "ssh -l sim -p 22 127.31.1.2",
+        "sim",
+        "127.31.1.2",
+        22
+    ));
+    assert!(
+        !is_a_hop(
+            "ssh -l sim 127.31.1.2;reload",
+            "sim",
+            "127.31.1.2;reload",
+            22
+        ),
+        "an address that is not one is refused"
+    );
+}
+
+/// A hop command may name the port the run logs in on, as the client of the
+/// device it is typed on takes it, and no other.
+#[test]
+fn a_hop_command_names_the_runs_own_port_and_no_other() {
+    for os in [
+        "cisco_ios",
+        "cisco_iosxr",
+        "arista_eos",
+        "juniper_junos",
+        "fortios",
+        "cumulus",
     ] {
+        let named = crate::run::hop_command_on(os, "sim", "127.31.1.2", 2222).unwrap();
+        assert!(named.contains("2222"), "{os}: {named}");
+        assert!(is_a_hop(&named, "sim", "127.31.1.2", 2222), "{os}: {named}");
+        for port in [22, 2223] {
+            assert!(
+                !is_a_hop(&named, "sim", "127.31.1.2", port),
+                "{os}: {named}"
+            );
+        }
         assert_eq!(
-            dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.2"),
-            Some(d)
-        );
-        assert_eq!(
-            dialect_of(&d.ssh_command("sim", "127.31.1.2"), "sim", "127.31.1.3"),
-            None
+            crate::run::hop_command_on(os, "sim", "127.31.1.2", 22),
+            crate::run::hop_command(os, "sim", "127.31.1.2"),
+            "{os}: on 22 nothing is said of a port"
         );
     }
+    // Not documented to take one: the command names none, as before.
     assert_eq!(
-        dialect_of("ssh -l sim -p 22 127.31.1.2", "sim", "127.31.1.2"),
-        None
-    );
-    assert_eq!(
-        dialect_of("ssh -l sim 127.31.1.2;reload", "sim", "127.31.1.2;reload"),
-        None,
-        "an address that is not one is refused"
+        crate::run::hop_command_on("cisco_nxos", "sim", "127.31.1.2", 2222).as_deref(),
+        Some("ssh -l sim 127.31.1.2")
     );
 }
 
@@ -2030,6 +2326,15 @@ impl Timed {
             due: VecDeque::new(),
             writes: Arc::default(),
         }
+    }
+
+    /// The same device sending `bytes` unasked, `ms` after now: what it
+    /// draws once logged in, before anything is typed. In the order of
+    /// their times.
+    fn first(mut self, ms: u64, bytes: &[u8]) -> Timed {
+        let at = Instant::now() + Duration::from_millis(ms);
+        self.due.push_back((at, bytes.to_vec()));
+        self
     }
 }
 
@@ -2247,8 +2552,8 @@ async fn a_prompt_shaped_line_inside_a_reply_does_not_end_it() {
 
 /// A message the device printed just after its own prompt, read in the
 /// same chunk (a log line on a session that shows them): the prompt was
-/// drawn, so the reply ends once nothing more comes, read as the sidecar
-/// reads it, rather than waiting out the command's whole wait. The
+/// drawn, so the reply ends once nothing more comes, rather than waiting
+/// out the command's whole wait. The
 /// session's prompt stays what it was.
 #[tokio::test]
 async fn a_message_just_after_the_session_s_own_prompt_still_ends_the_reply() {
@@ -2356,6 +2661,86 @@ async fn only_a_prompt_that_is_not_the_session_s_own_waits_for_more() {
         took >= PROMPT_SETTLE && took < PROMPT_SETTLE + Duration::from_millis(100),
         "{took:?}"
     );
+}
+
+/// A prompt that counts the commands typed in its session is the session's
+/// own after each of them: the reply is taken at once, and no change of the
+/// prompt is said. Another switch's prompt is still waited on.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_that_counts_commands_is_the_session_s_own_after_each() {
+    let spec = json!({
+        "prompt_pattern": r"^(\*\s?)?[\w.\-]+(\.\d+)?\s?[>#]\s?$",
+        "prompt_counts_commands": {"source": "a test"},
+    });
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nACC-1.3 # ".to_vec())],
+        vec![(0, b"show version".to_vec())],
+        vec![(0, b"\r\nVersion 1.0\r\nACC-1.4 # ".to_vec())],
+        vec![(0, b"show clock".to_vec())],
+        vec![(0, b"\r\n12:00\r\n* ACC-1.5 # ".to_vec())],
+    ]);
+    let mut l = live_on(spec, link);
+    l.get_prompt().await.unwrap();
+    let started = Instant::now();
+    for (command, reply) in [("show version", "Version 1.0"), ("show clock", "12:00")] {
+        let (out, _) = l
+            .send(&allowed(command), Duration::from_secs(30), &[])
+            .await
+            .unwrap();
+        assert_eq!(out, reply);
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("* ACC-1.5 #"));
+    assert_eq!(l.changes_said(), None);
+}
+
+/// The same where paging stayed on and one long reply follows another: each
+/// ends at once on the prompt with its command counted.
+#[tokio::test(start_paused = true)]
+async fn paged_replies_end_on_a_prompt_that_counts_commands_one_after_another() {
+    let spec = json!({
+        "prompt_pattern": r"^(\*\s?)?[\w.\-]+(\.\d+)?\s?[>#]\s?$",
+        "prompt_counts_commands": {"source": "a test"},
+    });
+    let page = |text: &str| vec![(0, format!("\r\n{text}\r\n --More-- ").into_bytes())];
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nACC-1.6 # ".to_vec())],
+        vec![(0, b"show ports information".to_vec())],
+        page("port 1"),
+        vec![(0, b"\r          \rport 2\r\nACC-1.7 # ".to_vec())],
+        vec![(0, b"show fdb".to_vec())],
+        page("mac 1"),
+        vec![(0, b"\r          \rmac 2\r\nACC-1.8 # ".to_vec())],
+        vec![(0, b"show version".to_vec())],
+        // The count goes on by itself where the device counts a page.
+        page("one"),
+        vec![(0, b"\r          \rtwo\r\n* ACC-1.11 # ".to_vec())],
+    ]);
+    let mut l = live_on(spec, link);
+    l.get_prompt().await.unwrap();
+    let started = Instant::now();
+    for (command, reply) in [
+        ("show ports information", "port 1\nport 2"),
+        ("show fdb", "mac 1\nmac 2"),
+        ("show version", "one\ntwo"),
+    ] {
+        let (out, _) = l
+            .send(&allowed(command), Duration::from_secs(30), &[])
+            .await
+            .unwrap();
+        assert_eq!(out, reply);
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(l.seen_prompt.as_deref(), Some("* ACC-1.11 #"));
+    assert_eq!(l.changes_said(), None);
 }
 
 /// A context step that changes the prompt, where the catalog asks for no
@@ -2512,4 +2897,717 @@ async fn a_session_that_never_answers_after_a_timeout_is_given_up_within_ten_sec
         "{:?}",
         started.elapsed()
     );
+}
+
+// ------------------------------------------- a secret asked for again, timed
+
+/// The refusal is said once nothing has followed the second question for
+/// a moment, not when the step's fifteen seconds have run out, and
+/// nothing is written after the secret's line end.
+#[tokio::test(start_paused = true)]
+async fn a_secret_asked_for_again_is_refused_within_a_moment() {
+    let link = Timed::new(vec![
+        vec![(0, b"\r\nSW1>".to_vec())],
+        vec![(0, b"enable".to_vec())],
+        vec![(0, b"\r\nPassword: ".to_vec())],
+        vec![],
+        vec![(200, b"\r\nPassword: ".to_vec())],
+    ]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(ios(), link);
+    let started = Instant::now();
+    let e = l.acquire_privilege().await.unwrap_err();
+    assert_eq!(e.status(), "auth", "{}", e.message());
+    let took = started.elapsed();
+    let most = PROMPT_SETTLE + Duration::from_millis(300);
+    assert!(took >= PROMPT_SETTLE && took < most, "{took:?}");
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 5, "something was typed after the secret");
+    let secrets = writes
+        .iter()
+        .filter(|(_, w)| w.as_slice() == SECRET.as_bytes())
+        .count();
+    assert_eq!(secrets, 1);
+}
+
+// ------------------------------- the prompt a device draws at a line end
+
+/// The prompt a device draws is the last one in what arrives, on the line
+/// it leaves open. A line of the message of the day shaped like a prompt
+/// (another device's, quoted in a notice) is not it, whether it comes in
+/// the same read as the prompt or ends a read of its own.
+#[tokio::test]
+async fn a_prompt_shaped_line_of_the_message_of_the_day_is_not_the_prompt() {
+    let together: &[&[u8]] = &[b"\r\nlab-core-1#\r\nAuthorised users only\r\n\r\nedge-9>"];
+    let apart: &[&[u8]] = &[
+        b"\r\nlab-core-1#\r\n",
+        b"Authorised users only\r\n",
+        b"\r\nedge-9>",
+    ];
+    for chunks in [together, apart] {
+        let mut l = live_on(ios(), Replay::new(&[chunks]));
+        assert_eq!(
+            l.get_prompt().await.unwrap(),
+            "edge-9>",
+            "{} chunks",
+            chunks.len()
+        );
+        assert_eq!(l.seen_prompt.as_deref(), Some("edge-9>"));
+    }
+}
+
+/// Taken for the prompt, such a line showed a privilege the session did
+/// not have: a session at `>` was thought to be at `#`, and no `enable`
+/// was typed.
+#[tokio::test]
+async fn a_message_of_the_day_does_not_hide_the_privilege_to_raise() {
+    let console = ios_console().greeting("\r\nlab-core-1#\r\nAuthorised users only\r\n");
+    let t = console.typed();
+    let mut l = live(ios(), console);
+    l.acquire_privilege().await.unwrap();
+    assert_eq!(said(&t), ["enable", SECRET]);
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+}
+
+/// A prompt the device printed a message after (a log line, on a session
+/// that shows them) is still found, once nothing more has come for a
+/// moment; a prompt alone is taken at once.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_with_a_message_after_it_is_taken_after_a_moment() {
+    let link = Timed::new(vec![vec![(
+        0,
+        b"\r\nSW1#\r\n%SYS-5-CONFIG_I: Configured from console by vty0\r\n".to_vec(),
+    )]]);
+    let mut l = live_on(ios(), link);
+    let started = Instant::now();
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+    let took = started.elapsed();
+    assert!(
+        took >= PROMPT_SETTLE && took < PROMPT_SETTLE + Duration::from_millis(100),
+        "{took:?}"
+    );
+
+    let link = Timed::new(vec![vec![(0, b"\r\nSW1#".to_vec())]]);
+    let mut l = live_on(ios(), link);
+    let started = Instant::now();
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// A prompt the device printed more than a search window of text after
+/// (log lines, on a session that shows them) is still the prompt, whether
+/// that text came in the same read or in reads after it. Looked for in the
+/// last thousand bytes alone, it was never found: the wait ran its thirty
+/// seconds and the open was a timeout.
+#[tokio::test(start_paused = true)]
+async fn a_prompt_with_a_long_message_after_it_is_still_found() {
+    let line = "%LINK-3-UPDOWN: Interface GigabitEthernet1/0/1, changed state to up\r\n";
+    let most = PROMPT_SETTLE + Duration::from_millis(100);
+
+    let mut together = b"\r\nSW1#\r\n".to_vec();
+    together.extend(line.repeat(30).as_bytes());
+    assert!(together.len() > 2000);
+    let mut l = live_on(ios(), Timed::new(vec![vec![(0, together)]]));
+    let started = Instant::now();
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+    let took = started.elapsed();
+    assert!(took >= PROMPT_SETTLE && took < most, "{took:?}");
+    assert_eq!(l.seen_prompt.as_deref(), Some("SW1#"));
+
+    // The prompt in one read, the lines after it in six more.
+    let mut apart = vec![(0, b"\r\nSW1#\r\n".to_vec())];
+    apart.extend((0..6).map(|_| (100, line.repeat(5).into_bytes())));
+    let mut l = live_on(ios(), Timed::new(vec![apart]));
+    let started = Instant::now();
+    assert_eq!(l.get_prompt().await.unwrap(), "SW1#");
+    let took = started.elapsed();
+    let lines = Duration::from_millis(600);
+    assert!(
+        took >= lines + PROMPT_SETTLE && took < lines + most,
+        "{took:?}"
+    );
+}
+
+// ----------------------------------------------- a banner and its question
+
+/// A banner with no answer gets its line end once the notice is drawn,
+/// not at the login: a switch that throws away what was typed before it
+/// asked would wait for a key that never came.
+#[tokio::test(start_paused = true)]
+async fn a_banner_without_an_answer_gets_its_line_end_once_the_notice_is_drawn() {
+    let link = Timed::new(vec![])
+        .first(
+            500,
+            b"\r\nSimulated switch\r\nSoftware revision SIM.16.02\r\n\r\n",
+        )
+        .first(2500, b"Press any key to continue");
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("aoss"), link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1, b"\n");
+    let at = writes[0].0 - started;
+    assert!(
+        at >= Duration::from_millis(2500) && at < Duration::from_millis(2600),
+        "{at:?}"
+    );
+}
+
+/// A switch that is already at its prompt asked for no key, and gets none.
+#[tokio::test]
+async fn a_switch_already_at_its_prompt_gets_no_key_for_a_banner() {
+    let console = Console::new("SW1# ").greeting("\r\nSW1# ");
+    let t = console.typed();
+    let mut l = live(catalog_session("aoss"), console);
+    l.answer_banner().await.unwrap();
+    assert!(typed(&t).is_empty(), "{:?}", typed(&t));
+}
+
+/// A line of the banner shaped like a prompt, in a read of its own before
+/// the question, does not end the wait for the question: the notice is
+/// still answered. Taken for the prompt, it left the question unanswered,
+/// and a FortiGate ends the session on any key but `a`: the line end that
+/// asked for its prompt.
+#[tokio::test]
+async fn a_prompt_shaped_line_of_a_banner_does_not_leave_its_question_unanswered() {
+    let mut console = Console::new("FGT-1 # ")
+        .greeting("\r\nLab equipment. Asset tag #\r\n")
+        .greeting("Use of this system is recorded.\r\n(Press 'a' to accept):");
+    console.awaiting_banner = true;
+    let t = console.typed();
+    let mut l = live(catalog_session("fortios"), console);
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["key:a", "get system status"]);
+}
+
+/// A banner still being drawn is waited for: a question that comes three
+/// seconds after the login is answered. Given up on after one second, it
+/// was left unanswered.
+#[tokio::test(start_paused = true)]
+async fn a_banner_question_that_comes_late_is_still_answered() {
+    let link = Timed::new(vec![vec![(0, b"a\r\nFGT-1 # ".to_vec())]])
+        .first(200, b"\r\nThis is a simulated FortiGate.\r\n")
+        .first(3000, b"(Press 'a' to accept):");
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("fortios"), link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 1, "the question was not answered");
+    assert_eq!(writes[0].1, b"a");
+    let at = writes[0].0 - started;
+    assert!(
+        at >= Duration::from_secs(3) && at < Duration::from_millis(3100),
+        "{at:?}"
+    );
+}
+
+/// A device that sends nothing at all once logged in (its prompt was read
+/// by the login) is waited on for a second, not five: then nothing is
+/// typed where the catalog has an answer, and the line end where it has
+/// none.
+#[tokio::test(start_paused = true)]
+async fn a_silent_device_is_waited_on_for_a_banner_for_a_second() {
+    for (os, written) in [("fortios", 0), ("aoss", 1)] {
+        let link = Timed::new(vec![]);
+        let writes = Arc::clone(&link.writes);
+        let mut l = live_on(catalog_session(os), link);
+        l.prompt_read_at_login = true;
+        let started = Instant::now();
+        l.answer_banner().await.unwrap();
+        let took = started.elapsed();
+        assert!(
+            took >= BANNER_QUIET && took < BANNER_QUIET + Duration::from_millis(100),
+            "{os}: {took:?}"
+        );
+        assert_eq!(writes.lock().unwrap().len(), written, "{os}");
+    }
+}
+
+/// A shell opened over SSH from here has drawn nothing when the session
+/// gets it, and one slow to start is silent for more than a second: its
+/// banner's question is waited for all the same and answered when it
+/// comes, and a banner with no answer gets its line end once the notice
+/// is drawn. Given up on after a second, as a device whose prompt the
+/// login had read, the first was never answered and the second was typed
+/// its line end before it asked.
+#[tokio::test(start_paused = true)]
+async fn a_shell_slow_to_draw_anything_is_still_asked_its_banner() {
+    let link = Timed::new(vec![vec![(0, b"a\r\nFGT-1 # ".to_vec())]]).first(
+        2000,
+        b"\r\nThis is a simulated FortiGate.\r\n(Press 'a' to accept):",
+    );
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("fortios"), link);
+    assert!(!l.prompt_read_at_login);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    {
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1, "the question was not answered");
+        assert_eq!(writes[0].1, b"a");
+        let at = writes[0].0 - started;
+        assert!(
+            at >= Duration::from_secs(2) && at < Duration::from_millis(2100),
+            "{at:?}"
+        );
+    }
+
+    let link = Timed::new(vec![]).first(2500, b"\r\nSimulated switch\r\nPress any key to continue");
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("aoss"), link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    {
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].1, b"\n");
+        let at = writes[0].0 - started;
+        assert!(
+            at >= Duration::from_millis(2500) && at < Duration::from_millis(2600),
+            "{at:?}"
+        );
+    }
+
+    // Silent to the end of the banner's wait, it is asking nothing: then
+    // nothing is typed where the catalog has an answer.
+    let link = Timed::new(vec![]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("fortios"), link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    let took = started.elapsed();
+    assert!(
+        took >= BANNER_WAIT && took < BANNER_WAIT + Duration::from_millis(100),
+        "{took:?}"
+    );
+    assert!(writes.lock().unwrap().is_empty());
+}
+
+/// A device that goes on drawing and never asks is given up on when the
+/// banner's wait has passed, and nothing is typed at it.
+#[tokio::test(start_paused = true)]
+async fn a_banner_that_never_asks_is_given_up_on_in_time() {
+    let link = Timed::new(vec![]).first(200, b"\r\nThis is a simulated FortiGate.\r\n");
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("fortios"), link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    let took = started.elapsed();
+    assert!(
+        took >= BANNER_WAIT && took < BANNER_WAIT + Duration::from_millis(100),
+        "{took:?}"
+    );
+    assert!(writes.lock().unwrap().is_empty());
+}
+
+/// `banner` at the SSH login (PAN-OS, from documentation): a notice the
+/// firewall has accepted before any shell takes the catalog's answer with
+/// the login. A key pressed in the shell is not such an answer, and
+/// nothing of more than one line is carried.
+#[test]
+fn a_notice_accepted_at_the_ssh_login_takes_the_catalog_s_answer_built_from_documentation() {
+    let at_login = login_banner(&catalog_session("panos")).expect("PAN-OS's notice has an answer");
+    assert_eq!(
+        (at_login.prompt.as_str(), at_login.answer.as_str()),
+        ("Do you accept", "yes")
+    );
+    assert_eq!(login_banner(&catalog_session("aoss")), None);
+    assert_eq!(login_banner(&catalog_session("cisco_ios")), None);
+    for (prompt, answer) in [("Do you accept", "yes\nreload"), ("Do you\naccept", "yes")] {
+        let spec = json!({"banner": {"prompt": prompt, "answer": answer}});
+        assert_eq!(login_banner(&spec), None, "{prompt:?} {answer:?}");
+    }
+}
+
+// ------------------------------- the banner of a device not yet known
+
+/// What a run hands the session that is opened to find out what a device
+/// is: the banner of every catalog.
+fn recognising_spec() -> Value {
+    let dir = format!("{}/../../resources/catalog", env!("CARGO_MANIFEST_DIR"));
+    let catalogs = corelens_catalog::load_dir(std::path::Path::new(&dir)).unwrap();
+    crate::run::fingerprint_spec(&catalogs)
+}
+
+/// The session that finds out what a device is carries to the SSH login
+/// the notice of every catalog that has one answered there, and a
+/// catalog's own session carries its own alone. A banner with no answer
+/// (a key pressed in the shell) is none of them.
+#[test]
+fn the_session_that_recognises_a_device_carries_every_login_notice() {
+    let panos = BannerAnswer {
+        prompt: "Do you accept".into(),
+        answer: "yes".into(),
+    };
+    let fortios = BannerAnswer {
+        prompt: "(Press 'a' to accept):".into(),
+        answer: "a".into(),
+    };
+    let carried = login_banners(&recognising_spec());
+    assert!(carried.contains(&panos), "{carried:?}");
+    assert!(carried.contains(&fortios), "{carried:?}");
+    assert!(
+        !carried.iter().any(|b| b.prompt.contains("any key")),
+        "{carried:?}"
+    );
+    assert_eq!(login_banners(&catalog_session("panos")), [panos]);
+    assert!(login_banners(&catalog_session("cisco_ios")).is_empty());
+    assert!(login_banners(&json!({})).is_empty());
+    // One of more than a line is not carried from there either.
+    let spec = json!({"banners": [{"prompt": "Do you accept", "answer": "yes\nreload"}]});
+    assert!(login_banners(&spec).is_empty());
+}
+
+/// A FortiGate with a banner to accept, not yet known to be one: the
+/// session that recognises a device presses the catalog's key at the
+/// catalog's question before it ends its first line. Handed no banner, it
+/// ended that line at the question, the FortiGate ended the session, and
+/// the device was never identified.
+#[tokio::test]
+async fn the_generic_pass_answers_the_banner_of_a_device_it_does_not_know() {
+    let mut console = Console::new("FGT-1 # ")
+        .greeting("\r\nUse of this system is recorded.\r\n(Press 'a' to accept):");
+    console.awaiting_banner = true;
+    let t = console.typed();
+    let mut l = live(recognising_spec(), console);
+    l.os = "generic".into();
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["key:a", "terminal length 0"]);
+}
+
+/// A controller that asks for the user name and the password again in its
+/// shell, not yet known to be one (AireOS, from documentation): the
+/// session that recognises a device answers the login its catalog's own
+/// session would answer, each question only once it is shown, and goes on
+/// to its prompt. Handed no login, it ended a line at `User:`, no prompt
+/// came, and the controller was never identified.
+#[tokio::test]
+async fn the_generic_pass_logs_in_again_in_the_shell_of_a_device_it_does_not_know() {
+    let console = aireos_console(PASSWORD);
+    let t = console.typed();
+    let mut l = live(recognising_spec(), console);
+    l.os = "generic".into();
+    l.prepare().await.unwrap();
+    assert_eq!(said(&t), ["user:sim", PASSWORD, "terminal length 0"]);
+    assert_eq!(l.get_prompt().await.unwrap(), "(Cisco Controller) >");
+}
+
+/// The same session, refused by the controller's shell: the user name
+/// asked for again after the password is `auth`, and nothing is typed a
+/// second time.
+#[tokio::test]
+async fn the_generic_pass_refused_by_a_shell_login_is_auth_and_types_nothing_more() {
+    let console = aireos_console("FIXTURE-another-password");
+    let t = console.typed();
+    let mut l = live(recognising_spec(), console);
+    l.os = "generic".into();
+    let e = l.prepare().await.unwrap_err();
+    assert_eq!(e.status(), "auth");
+    assert_eq!(said(&t), ["user:sim", PASSWORD]);
+    assert!(!e.message().contains(PASSWORD) && !format!("{e:?}").contains(PASSWORD));
+}
+
+/// The user name is typed only at a known login's question standing alone
+/// on the line the device waits on. A notice that names a user, a line
+/// that holds the question among other words, and a device at its prompt
+/// are typed nothing of a login; and a session handed no login types none
+/// at the question itself.
+#[tokio::test]
+async fn the_generic_pass_types_a_login_only_at_a_known_login_s_own_question() {
+    for greeting in [
+        "\r\nLast User: sim from 192.0.2.9\r\nSW1#",
+        "\r\nSW1#",
+        "\r\nAuthorised User: ",
+    ] {
+        let console = Console::new("SW1#").greeting(greeting);
+        let t = console.typed();
+        let mut l = live(recognising_spec(), console);
+        l.os = "generic".into();
+        l.answer_banner().await.unwrap();
+        assert!(said(&t).is_empty(), "{greeting:?}: {:?}", typed(&t));
+    }
+    let console = aireos_console(PASSWORD);
+    let t = console.typed();
+    let mut l = live(json!({"banners": []}), console);
+    l.os = "generic".into();
+    l.answer_banner().await.unwrap();
+    assert!(said(&t).is_empty(), "{:?}", typed(&t));
+}
+
+/// The same session waits for a known banner's question as a catalog's
+/// own session does, and types only what that banner is answered with: a
+/// line end for the one with no answer, once it is drawn; nothing at a
+/// device at its prompt; nothing at a question whose answer belongs to
+/// the SSH login; and it does not wait on a device whose prompt the login
+/// has read.
+#[tokio::test(start_paused = true)]
+async fn the_generic_pass_types_at_a_known_banner_only_what_answers_it() {
+    let generic = |link: Timed| {
+        let mut l = live_on(recognising_spec(), link);
+        l.os = "generic".into();
+        l
+    };
+
+    let link = Timed::new(vec![]).first(2500, b"\r\nSimulated switch\r\nPress any key to continue");
+    let writes = Arc::clone(&link.writes);
+    let mut l = generic(link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    {
+        let writes = writes.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].1, b"\n");
+        let at = writes[0].0 - started;
+        assert!(
+            at >= Duration::from_millis(2500) && at < Duration::from_millis(2600),
+            "{at:?}"
+        );
+    }
+
+    let link = Timed::new(vec![]).first(100, b"\r\nSW1# ");
+    let writes = Arc::clone(&link.writes);
+    let mut l = generic(link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    assert!(writes.lock().unwrap().is_empty());
+    assert!(started.elapsed() < Duration::from_millis(200));
+
+    let link = Timed::new(vec![]).first(
+        100,
+        b"\r\nDo you accept and acknowledge the statement above ? (yes/no) : ",
+    );
+    let writes = Arc::clone(&link.writes);
+    let mut l = generic(link);
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    assert!(writes.lock().unwrap().is_empty());
+    let took = started.elapsed();
+    assert!(
+        took >= BANNER_WAIT && took < BANNER_WAIT + Duration::from_millis(100),
+        "{took:?}"
+    );
+
+    let link = Timed::new(vec![]);
+    let writes = Arc::clone(&link.writes);
+    let mut l = generic(link);
+    l.prompt_read_at_login = true;
+    let started = Instant::now();
+    l.answer_banner().await.unwrap();
+    assert!(writes.lock().unwrap().is_empty());
+    assert_eq!(started.elapsed(), Duration::ZERO);
+}
+
+// ------------------------------------------ a key exchange that did not complete
+
+/// An SSH session that did not open because the key exchange started and
+/// did not complete says so in a mark of its own, beside the one that says
+/// the device's SSH server answered: the caller connects once more with
+/// the older algorithms on the first and sends nothing to telnet on the
+/// second. Where only the newer algorithms were offered the words name the
+/// setting that offers the older ones.
+#[test]
+fn a_key_exchange_that_did_not_complete_is_marked_for_the_caller() {
+    let refused = |legacy: bool, again: bool| {
+        ssh_refused(
+            "s",
+            "192.0.2.10",
+            legacy,
+            NotOpened {
+                error: SshError::KeyExchange {
+                    host: "192.0.2.10".into(),
+                    again,
+                },
+                ssh_answered: true,
+            },
+        )
+    };
+    let newer = refused(false, false);
+    assert_eq!(newer.status, "error");
+    assert_eq!(
+        newer.extra.get("ssh_key_exchange_refused"),
+        Some(&json!(true))
+    );
+    assert_eq!(newer.extra.get("ssh_answered"), Some(&json!(true)));
+    assert_eq!(newer.extra.get("ssh_no_common_algorithm"), None);
+    let said = newer.error.unwrap_or_default();
+    assert!(
+        said.contains("the key exchange did not complete") && said.contains(OLDER_SSH_SETTING),
+        "{said}"
+    );
+
+    // With the older algorithms offered, and the connection made once
+    // more without group exchange, there is no setting left to name.
+    let older = refused(true, true);
+    assert_eq!(
+        older.extra.get("ssh_key_exchange_refused"),
+        Some(&json!(true))
+    );
+    let said = older.error.unwrap_or_default();
+    assert!(
+        said.contains("did not open a session either") && !said.contains(OLDER_SSH_SETTING),
+        "{said}"
+    );
+
+    // Any other failure after the device answered carries no such mark.
+    let other = ssh_refused(
+        "s",
+        "192.0.2.10",
+        false,
+        NotOpened {
+            error: SshError::AuthFailed {
+                host: "192.0.2.10".into(),
+            },
+            ssh_answered: true,
+        },
+    );
+    assert_eq!(other.status, "auth");
+    assert_eq!(other.extra.get("ssh_key_exchange_refused"), None);
+}
+
+// ------------------------------------------------- a shell login's questions
+
+/// A shell login's questions are the line the device waits on. A notice
+/// that names a user or a password before the question is drawn is not
+/// the question: neither the name nor the password is typed until the
+/// device asks for it.
+#[tokio::test(start_paused = true)]
+async fn a_notice_that_names_the_user_or_the_password_is_not_the_question() {
+    let link = Timed::new(vec![
+        vec![(0, b"sim".to_vec())],
+        vec![
+            (0, b"\r\nA password is asked for next.\r\n".to_vec()),
+            (2000, b"Password:".to_vec()),
+        ],
+        vec![],
+        vec![(0, b"\r\n(Cisco Controller) >".to_vec())],
+    ])
+    .first(0, b"\r\n(Cisco Controller)\r\nEvery User: is recorded.\r\n")
+    .first(2000, b"User: ");
+    let writes = Arc::clone(&link.writes);
+    let mut l = live_on(catalog_session("cisco_wlc_aireos"), link);
+    let started = Instant::now();
+    l.shell_login().await.unwrap();
+    let writes = writes.lock().unwrap();
+    assert_eq!(writes.len(), 4);
+    assert_eq!(writes[0].1, b"sim");
+    assert_eq!(writes[2].1, PASSWORD.as_bytes());
+    let name_at = writes[0].0 - started;
+    assert!(
+        name_at >= Duration::from_secs(2),
+        "the name was typed at a notice, {name_at:?} in"
+    );
+    let password_at = writes[2].0 - started;
+    assert!(
+        password_at >= Duration::from_secs(4),
+        "the password was typed at a notice, {password_at:?} in"
+    );
+}
+
+// ------------------------------------------------ a reply that is given up on
+
+/// A device that echoes a command and then prints without end: lines of
+/// text and never a prompt. What was written to it and whether the
+/// connection was closed are kept.
+struct Flood {
+    echo: VecDeque<Vec<u8>>,
+    flooding: bool,
+    written: Arc<Mutex<Vec<Vec<u8>>>>,
+    closed: Arc<Mutex<bool>>,
+}
+
+impl Link for Flood {
+    async fn send_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.written.lock().unwrap().push(bytes.to_vec());
+        if bytes == b"\n" {
+            self.flooding = true;
+            self.echo.push_back(b"\r\n".to_vec());
+        } else if !self.flooding {
+            self.echo.push_back(bytes.to_vec());
+        }
+        Ok(())
+    }
+
+    async fn next_bytes(&mut self, _wait: Duration) -> Received {
+        match self.echo.pop_front() {
+            Some(d) => Received::Data(d),
+            None if self.flooding => {
+                // 64 KB of whole lines, none shaped like a prompt.
+                let line = format!("set comment \"{}\"\r\n", "x".repeat(48));
+                Received::Data(line.repeat(1024).into_bytes())
+            }
+            None => Received::Quiet,
+        }
+    }
+
+    async fn close(self) {
+        *self.closed.lock().unwrap() = true;
+    }
+}
+
+/// A reply given up on because it passed the size cap with no prompt
+/// takes the session with it: the device is still printing, and the next
+/// command would read the rest of this reply as its own. The session is
+/// closed, with nothing more typed into the reply, and the reply says so
+/// in words the run reads as a session gone; it does not say the
+/// connection was lost, which it was not.
+#[tokio::test]
+async fn a_reply_past_the_size_cap_closes_the_session_and_says_so() {
+    for answer_more in [false, true] {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let closed = Arc::new(Mutex::new(false));
+        let link = Flood {
+            echo: VecDeque::new(),
+            flooding: false,
+            written: Arc::clone(&written),
+            closed: Arc::clone(&closed),
+        };
+        let mut spec = ios();
+        spec["paging"] = json!({"answer_more": answer_more});
+        let mut sessions = HashMap::from([("s".to_string(), live_on(spec, link))]);
+        let (reply, answered) =
+            command_on(&mut sessions, "s", &allowed("show running-config"), 30_000).await;
+        assert!(answered.is_none(), "paged {answer_more}");
+        assert_eq!(reply.status, "error", "paged {answer_more}");
+        let said = reply.error.clone().unwrap_or_default();
+        assert!(
+            said.contains("32 MB") && said.ends_with("the session is closed"),
+            "paged {answer_more}: {said}"
+        );
+        assert!(!said.contains("connection lost"), "{said}");
+        assert_eq!(reply.extra.get("session_closed"), Some(&json!(true)));
+        assert!(crate::run::session_went(&reply));
+        assert!(sessions.is_empty(), "the session was kept");
+        assert!(*closed.lock().unwrap(), "the connection was left open");
+        assert_eq!(
+            *written.lock().unwrap(),
+            [b"show running-config".to_vec(), b"\n".to_vec()],
+            "something was typed into a reply still arriving"
+        );
+    }
+}
+
+// ------------------------------------------- the first device of a hop, wedged
+
+/// The line end that asks the first device of a hop for its prompt is
+/// given up on in time where the device takes nothing written: over
+/// telnet a write has no limit of its own.
+#[tokio::test(start_paused = true)]
+async fn the_first_device_of_a_hop_that_takes_nothing_written_is_a_timeout() {
+    let started = Instant::now();
+    let asked = tokio::time::timeout(
+        Duration::from_secs(600),
+        first_prompt(&mut Wedged, &Patterns::default(), Duration::from_secs(30)),
+    )
+    .await
+    .expect("the write waited past ten minutes");
+    let stall = stall_of(asked.unwrap_err());
+    assert_eq!(stall.phase, "write", "{stall:?}");
+    assert!(started.elapsed() <= WRITE_WAIT, "{:?}", started.elapsed());
 }

@@ -16,10 +16,7 @@ os: hpe_comware
 name: Comware
 ntc_platform: hp_comware
 phase: 2
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: display version
@@ -32,6 +29,10 @@ session:
   default_privilege: privilege_exec
   failed_when_contains:
     - "% Unrecognized command found at '^' position."
+    - "% Incomplete command found at '^' position."
+    - "% Ambiguous command found at '^' position."
+    - "% Too many parameters found at '^' position."
+    - "% Wrong parameter found at '^' position."
   on_open:
     - screen-length disable
   on_close:
@@ -41,20 +42,37 @@ session:
     off:
       - screen-length disable
     source: scrapli_community hp_comware on_open; Corelens comware dialect
-role_hint: []
+role_hint:
+  # A switch and a router run the same system; the line of the uptime says
+  # which this is.
+  - match: (?i)\bSwitch uptime is
+    role: switch
+  - match: (?i)\bMSR|\bRouter uptime is
+    role: router
 role_defaults: {}
 caps_probe: []
 commands:
   - id: display_version
     cmd: display version
     gate: always
-    parser: none
+    parser: reader:comware_version
     feeds:
       - device
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references
+    corelens_reader: true
+  - id: display_device_manuinfo
+    cmd: display device manuinfo
+    gate: always
+    parser: reader:comware_manuinfo
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references and ntc-templates' template
     corelens_reader: true
   - id: display_interface_brief
     cmd: display interface brief
@@ -69,25 +87,26 @@ commands:
   - id: display_ip_interface_brief
     cmd: display ip interface brief
     gate: always
-    parser: textfsm:hp_comware_display_ip_interface
+    parser: reader:vrp_ip_interface_brief
     feeds:
       - interface
       - ip_address
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (6 captures)
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references; ntc-templates' template is for `display ip interface`
     corelens_reader: true
   - id: display_lldp_neighbor_information_verbose
     cmd: display lldp neighbor-information verbose
     gate: always
-    parser: textfsm:hp_comware_display_lldp_neighbor-information_verbose
+    parser: reader:comware_lldp_neighbor
     feeds:
       - neighbor
     weight: light
     timeout: 30
     verified: lab
-    evidence: ntc-templates tests (1 captures)
+    evidence: Corelens comware reader, read against ntc-templates' capture; its template passes over the system description
+    corelens_reader: true
   - id: display_arp
     cmd: display arp
     gate: always
@@ -102,33 +121,33 @@ commands:
   - id: display_ospf_peer
     cmd: display ospf peer
     gate: always
-    parser: none
+    parser: reader:vrp_ospf_peer
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
-  - id: display_bgp_peer
-    cmd: display bgp peer
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references
+  - id: display_bgp_peer_ipv4
+    cmd: display bgp peer ipv4
     gate: always
-    parser: none
+    parser: textfsm:hp_comware_display_bgp_peer_ipv4
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
-  - id: display_vlan
-    cmd: display vlan
+    verified: docs
+    evidence: ntc-templates template, no capture; the address family is part of the command
+  - id: display_vlan_brief
+    cmd: display vlan brief
     gate: always
-    parser: none
+    parser: reader:comware_vlan_brief
     feeds:
       - vlan
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references
   - id: display_stp_brief
     cmd: display stp brief
     gate: always
@@ -152,27 +171,26 @@ commands:
     verified: docs
     evidence: Corelens reader; layout from H3C's Comware 7 spanning-tree command reference, a published HP 1910 (Comware 5) capture and the Huawei VRP field list of NOC's spanning-tree script
     corelens_reader: true
-  - id: display_link_aggregation_summary_display_eth_trunk
-    cmd: display link-aggregation summary | display eth-trunk
+  - id: display_link_aggregation_verbose
+    cmd: display link-aggregation verbose
     gate: always
-    parser: none
+    parser: reader:comware_link_aggregation
     feeds:
-      - vlan
       - lag
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
-  - id: display_vrrp_brief
-    cmd: display vrrp brief
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references
+  - id: display_vrrp
+    cmd: display vrrp
     gate: always
-    parser: none
+    parser: reader:vrp_vrrp
     feeds:
       - fhrp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from H3C's Comware 7 command references
   - id: display_mac_address
     cmd: display mac-address
     gate: always
@@ -206,4 +224,4 @@ commands:
     verified: docs
     evidence: a configuration; no parser to verify
 live_path: []
-note: "Phase-2 stub: the commands are catalogued, the session block is taken from scrapli; parsers come with Phase 2."
+note: "The session block is taken from scrapli. `display stp brief` is read by no parser: `display stp` gives the same ports with more of each."

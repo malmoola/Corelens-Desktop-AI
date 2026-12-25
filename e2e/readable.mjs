@@ -47,6 +47,13 @@ await page.addInitScript(({ p }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      // The project's workspace, for the sign the top bar has of it.
+      if (cmd === "list_workspaces") return Promise.resolve({ workspaces: [], placement: {} });
+      if (cmd === "get_workspace_settings") return Promise.resolve({});
+      if (cmd === "ai_settings") return Promise.resolve(null);
+      // A copy on trial: the top bar says how many days are left, as it
+      // does on a new install.
+      if (cmd === "licence_status") return Promise.resolve({ readOnly: false, daysLeft: 14, trialEnds: "2026-12-31", state: "trial", customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: "EXAMPLE-REQUEST", machineProblem: null, clockBack: false });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "save_project") return Promise.resolve(null);
       return Promise.resolve([]);
@@ -169,6 +176,87 @@ const field = (sel) => st((sel) => {
 {
   const cut = await st(() => [...document.querySelectorAll(".cv-nav-item span")].filter((s) => s.textContent.trim() && s.scrollWidth > s.clientWidth + 1).map((s) => `${s.textContent}: ${s.clientWidth} of ${s.scrollWidth}`));
   check("every label on the rail is shown whole", cut.length === 0, cut.join("; "));
+}
+
+// ------------------------------------------------------------- the top bar
+// The bar as a new install has it: the workspace's sign beside the name,
+// the trial's days on the right. The save state is read in full at every
+// size, and the name has the room the bar has: whole where it fits, a good
+// start of it where it cannot, and all of it when pointed at.
+{
+  const bar = () => st(() => {
+    const cut = (el) => (el ? el.scrollWidth > el.clientWidth + 1 : false);
+    const q = (sel) => document.querySelector(`.cv-topbar ${sel}`);
+    const name = q(".cv-project-name");
+    const left = q(".cv-topbar-left");
+    const edge = left.getBoundingClientRect().right;
+    // What of the left group lies past the group's own edge is cut off there.
+    const clipped = [...left.children].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.right > edge + 0.5; }).map((el) => String(el.className).split(" ")[0]);
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return {
+      name: name.textContent.trim(), nameCut: cut(name), nameRem: Math.round((name.getBoundingClientRect().width / rem) * 10) / 10, says: name.getAttribute("title") ?? "",
+      save: q(".cv-save-text").textContent, saveCut: cut(q(".cv-save-state")) || cut(q(".cv-save-text")),
+      clipped, sign: q(".cv-privacy-sign")?.textContent ?? "", trial: q(".cv-licence-notice")?.textContent ?? "",
+    };
+  });
+  let edits = 0;
+  for (const [name, customer, site] of [["Evidence", "", ""], ["Harbour Office", "Example Shipping", "Example site"]]) {
+    for (const [w, h] of [[1600, 1000], [1440, 900], [1280, 800]]) {
+      await page.setViewportSize({ width: w, height: h });
+      // An edit, looked at before the autosave has written it; then after.
+      await st((m) => window.__cvStore.getState().updateMeta(m), { name, customer, site, description: `The office by the harbour, edit ${++edits}.` });
+      await page.waitForTimeout(200);
+      const unsaved = await bar();
+      await settle();
+      const saved = await bar();
+      if (edits === 1) check("(the bar is as full as a new install has it: the workspace's sign and the trial's days)", unsaved.sign !== "" && /Trial/.test(unsaved.trial), JSON.stringify(unsaved));
+      check(`${w} px, ${name}: Unsaved changes is read in full`, unsaved.save === "Unsaved changes" && !unsaved.saveCut && unsaved.clipped.length === 0, JSON.stringify(unsaved));
+      check(`${w} px, ${name}: and so is Saved with its time`, /^Saved \S/.test(saved.save) && !saved.saveCut && saved.clipped.length === 0, JSON.stringify(saved));
+      if (name.length <= 8 || w >= 1600) check(`${w} px, ${name}: the name is whole`, !unsaved.nameCut && !saved.nameCut, JSON.stringify({ unsaved, saved }));
+      else check(`${w} px, ${name}: the name is whole, or shows a good start of itself`, (!unsaved.nameCut || unsaved.nameRem >= 6) && (!saved.nameCut || saved.nameRem >= 6), JSON.stringify({ unsaved, saved }));
+      check(`${w} px, ${name}: pointed at, the name says all of itself`, saved.says.split("\n")[0] === name, JSON.stringify(saved.says));
+    }
+  }
+  // A run going while a screen covers the dock: its line is not what the
+  // bar gives the name's and the save state's room to.
+  {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await st(() => window.__cvStore.getState().setJobs([{ id: 7, kind: "backup", state: "running", phase: "saving", done: 2, total: 5, startedMs: Date.now() - 5000 }]));
+    await page.locator(".cv-nav-item", { hasText: /^Inventory$/ }).click();
+    await settle();
+    const got = await bar();
+    const job = await st(() => {
+      const line = document.querySelector(".cv-job");
+      const cancel = line?.querySelector("button");
+      if (!line || !cancel) return null;
+      const r = cancel.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { text: line.textContent, cancel: !!top && cancel.contains(top) };
+    });
+    check("with a run going and a screen over the dock, the save state is still read in full", !got.saveCut && got.clipped.length === 0 && /^(Saved \S|Unsaved changes)/.test(got.save), JSON.stringify(got));
+    check("and the name is whole", !got.nameCut, JSON.stringify(got));
+    check("the run's line is in sight, with a Cancel that can be pressed", job !== null && /Backup/.test(job.text) && job.cancel, JSON.stringify(job));
+    await st(() => window.__cvStore.getState().setJobs([]));
+    await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
+    await settle();
+  }
+
+  // A window narrower than the bar was made for: the name and the save
+  // state give way then, and Save, Undo and Redo are still on the bar.
+  for (const w of [1100, 1000, 900]) {
+    await page.setViewportSize({ width: w, height: 700 });
+    await settle();
+    const got = await bar();
+    const verbs = await st(() => [...document.querySelectorAll(".cv-topbar .cv-doc-verbs button")].filter((b) => {
+      const r = b.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return !top || !b.contains(top);
+    }).map((b) => b.getAttribute("aria-label")));
+    check(`${w} px: nothing of the bar's left group is cut off at its edge`, got.clipped.length === 0, JSON.stringify(got));
+    check(`${w} px: Save, Undo and Redo can be pressed`, verbs.length === 0, JSON.stringify(verbs));
+  }
+  await page.setViewportSize({ width: 1560, height: 880 });
+  await settle();
 }
 
 await browser.close();

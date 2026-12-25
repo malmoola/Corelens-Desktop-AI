@@ -30,6 +30,13 @@
  *     middle runs would lie along the same line between two tiers are given
  *     parallel tracks, ordered so a link does not cross a neighbour it has no
  *     need to cross.
+ *   - **A link along a row goes over what stands in it.** Two devices level
+ *     with each other are met at their sides, and with a third between them
+ *     (the other one of a pair, most often) the link ran behind it and read
+ *     as two cables to it. It leaves by the top of both instead and runs
+ *     clear over whatever is between, or under it and its name where
+ *     something is in the way above, whatever style it is drawn in. What is
+ *     in the way is what the line it would be drawn along runs through.
  *   - **Every corner is a right angle.** A routed link is a list of corner
  *     points, horizontal and vertical runs only; a route bent by hand keeps
  *     its end runs square when its devices move.
@@ -38,8 +45,11 @@
  * so a link is in the same place in both.
  */
 import { type Rect, routeAround, simplify } from './avoidRoute';
+import { bezierPoints, curveBetween } from './bezierPath';
 import { type Anchor, type Box, anchorPoint, bearingAnchor } from './floatingAnchor';
+import { segmentHits } from './layoutPieces';
 import { anchorSide, portAnchor, portCountOf, portFromLabel, portedOf, sideToward } from './portPoints';
+import { nameBlockHeight } from './portLabels';
 import type { Side } from './routeLinks';
 import { sameLinks } from './sameLinks';
 import { type DeviceNodeData, type LinkData, SHAPE_DEVICE_TYPES } from '../types/domain';
@@ -95,8 +105,12 @@ export interface LinkLayout {
   s: LinkEnd;
   t: LinkEnd;
   /** The corner points of an orthogonal link, ends included; null for a
-   *  straight or curved link, which needs only its ends. */
+   *  straight or curved link, which needs only its ends, unless it goes over
+   *  or under what stands between them (`past`). */
   points: Pt[] | null;
+  /** It leaves both of its devices by the same side, to run clear of what
+   *  stands in the row between them. */
+  past?: true;
   /** The bottom of each end's device, where its name hangs — so a link's
    *  labels can keep clear of it without the link watching the device. */
   sBottom: number;
@@ -120,6 +134,22 @@ export const SLOT_GAP = 12;
 export const TRACK_GAP = 10;
 /** How far a routed link runs straight out of a device before it may turn. */
 export const STUB = 18;
+
+/** How far over the ring of the highest thing between two devices of a row a
+ *  link from the one to the other runs, and how far under the lowest name;
+ *  and the least two such devices are apart for a third to stand between
+ *  them. */
+const PAST_OVER = 18;
+const PAST_UNDER = 14;
+const PAST_LEAST = 40;
+/** How near its symbol a line comes to run into a device. */
+const PAST_NEAR = 2;
+/** How far along a straight or a curved one is up to that height, at most,
+ *  and how many lines one over another such links are given. */
+const PAST_RAMP = 60;
+const PAST_LANES = 5;
+/** How far from a row a device is that a link along it takes no notice of. */
+const ROW_REACH = 200;
 
 const DIR: Record<Side, Pt> = { l: { x: -1, y: 0 }, r: { x: 1, y: 0 }, t: { x: 0, y: -1 }, b: { x: 0, y: 1 } };
 const OPPOSITE: Record<Side, Side> = { t: 'b', b: 't', l: 'r', r: 'l' };
@@ -150,6 +180,21 @@ const CLOUD_POLYGON: readonly Pt[] = (() => {
   }
   return pts;
 })();
+
+/** The cloud's outline drawn in a box, `inset` inside it all the way round,
+ *  on the page: a stroke on it is as wide as it says, where one on the path
+ *  stretched to the box is stretched with it. */
+export function cloudOutline(s: Box, inset = 0): Pt[] {
+  const pts = CLOUD_POLYGON.map((p) => ({ x: s.x + (p.x * s.w) / 200, y: s.y + (p.y * s.h) / 100 }));
+  if (inset === 0) return pts;
+  return pts.map((p, i) => {
+    const a = pts[(i + pts.length - 1) % pts.length]!;
+    const b = pts[(i + 1) % pts.length]!;
+    // The outline runs clockwise on the screen: inside is to the right.
+    const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    return { x: p.x - ((b.y - a.y) / l) * inset, y: p.y + ((b.x - a.x) / l) * inset };
+  });
+}
 
 const isCurved = (s: Shape) => s.round || (s.outline ?? 'box') !== 'box';
 
@@ -591,7 +636,7 @@ export function laneOffsetSquare(points: readonly Pt[], d: number): Pt[] {
 
 // ---------------------------------------------------------------------------
 
-type LayoutNode = {
+export type LayoutNode = {
   id: string;
   type?: string;
   position: Pt;
@@ -600,7 +645,7 @@ type LayoutNode = {
   measured?: { width?: number; height?: number };
   data?: unknown;
 };
-type LayoutEdge = {
+export type LayoutEdge = {
   id: string;
   source: string;
   target: string;
@@ -615,6 +660,9 @@ export interface LayoutOptions {
   /** The box a hand-placed anchor is normalised to; the shape's own box when
    *  not given. (The export draws a glyph smaller than the node's box.) */
   anchorBoxOf?: (n: LayoutNode) => Box;
+  /** The nodes that are drawn, where not all are: what a filter hides or a
+   *  fold holds is in no link's way. */
+  drawn?: ReadonlySet<string>;
   /** The boxes a routed (`auto`) link goes round. Read only when a page has
    *  such links. */
   obstacles?: () => Rect[];
@@ -707,6 +755,121 @@ class ObstacleGrid {
   }
 }
 
+/** How a link gets past what stands between its two devices in a row. */
+interface Past {
+  /** The side it leaves both by. */
+  side: 't' | 'b';
+  /** The height it runs at. */
+  at: number;
+  /** From where to where across things stand in its way. */
+  from: number;
+  to: number;
+}
+
+/** The devices of a page by where they stand, to be asked what is in a row
+ *  between two of them. Sections, titles and shapes drawn on the page are
+ *  not in the way of a cable: they are drawn round things or behind them. */
+class RowGrid {
+  private readonly cells = new Map<number, { n: LayoutNode; s: Shape; foot: number }[]>();
+  private static readonly CELL = 256;
+  private static readonly SPAN = 1 << 20;
+  constructor(nodes: readonly LayoutNode[], shapeOf: (n: LayoutNode) => Shape, drawn?: ReadonlySet<string>) {
+    const { CELL, SPAN } = RowGrid;
+    for (const n of nodes) {
+      if (n.type !== 'device' || (drawn && !drawn.has(n.id))) continue;
+      const d = n.data as DeviceNodeData | undefined;
+      if (SHAPE_DEVICE_TYPES.has(d?.deviceType as string)) continue;
+      const s = shapeOf(n);
+      const at = { n, s, foot: footOf(n, s) };
+      for (let i = Math.floor(s.x / CELL); i <= Math.floor((s.x + s.w) / CELL); i++) {
+        for (let j = Math.floor(s.y / CELL); j <= Math.floor(at.foot / CELL); j++) {
+          const list = this.cells.get(i * SPAN + j);
+          if (list) list.push(at);
+          else this.cells.set(i * SPAN + j, [at]);
+        }
+      }
+    }
+  }
+
+  private in(x1: number, y1: number, x2: number, y2: number, not: readonly LayoutNode[]) {
+    const { CELL, SPAN } = RowGrid;
+    const out = new Set<{ n: LayoutNode; s: Shape; foot: number }>();
+    for (let i = Math.floor(x1 / CELL); i <= Math.floor(x2 / CELL); i++) {
+      for (let j = Math.floor(y1 / CELL); j <= Math.floor(y2 / CELL); j++) {
+        for (const o of this.cells.get(i * SPAN + j) ?? []) {
+          if (o.s.x < x2 && o.s.x + o.s.w > x1 && o.s.y < y2 && o.foot > y1 && !not.includes(o.n)) out.add(o);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The way past what is between two level devices, on the line a link from
+   *  one to the other would be drawn along; null where nothing is on it.
+   *  The line is asked for only where something stands between them. */
+  past(an: LayoutNode, a: Shape, bn: LayoutNode, b: Shape, drawnAlong: () => readonly Pt[]): Past | null {
+    const [l, r] = a.x <= b.x ? [a, b] : [b, a];
+    const ends = [an, bn];
+    const lc = centre(l);
+    const rc = centre(r);
+    let top = Math.min(l.y, r.y);
+    let foot = Math.max(footOf(an, a), footOf(bn, b));
+    let from = Infinity;
+    let to = -Infinity;
+    // No line from side to side leaves the height of the two.
+    const between = this.in(l.x + l.w, top - RING_GAP, r.x, Math.max(l.y + l.h, r.y + r.h) + RING_GAP, ends);
+    if (between.size === 0) return null;
+    const line = drawnAlong();
+    for (const o of between) {
+      const box = { x: o.s.x - PAST_NEAR, y: o.s.y - PAST_NEAR, w: o.s.w + 2 * PAST_NEAR, h: o.s.h + 2 * PAST_NEAR };
+      if (!line.some((p, i) => i > 0 && segmentHits(line[i - 1]!.x, line[i - 1]!.y, p.x, p.y, box))) continue;
+      // One laid over an end cannot be gone round.
+      if (o.s.x < l.x + l.w || o.s.x + o.s.w > r.x) continue;
+      from = Math.min(from, o.s.x);
+      to = Math.max(to, o.s.x + o.s.w);
+      top = Math.min(top, o.s.y);
+      foot = Math.max(foot, o.foot);
+    }
+    if (to < from) return null;
+    // Whatever else stands in the row there as well, a little higher or lower.
+    for (const o of this.in(l.x + l.w, top, r.x, foot, ends)) {
+      if (o.s.y >= foot || o.s.y + o.s.h <= top) continue;
+      top = Math.min(top, o.s.y);
+      foot = Math.max(foot, o.foot);
+    }
+    const over = top - RING_GAP - PAST_OVER;
+    const under = foot + PAST_UNDER;
+    // The run itself, and the way up to it (or down) from each of the two,
+    // which is longer from the lower one (or the higher).
+    const any = (x1: number, y1: number, x2: number, y2: number) => this.in(x1, y1, x2, y2, ends).size > 0;
+    const taken = any(lc.x, over - 4, rc.x, top - RING_GAP) || any(lc.x - 1, over, lc.x + 1, l.y) || any(rc.x - 1, over, rc.x + 1, r.y);
+    const free = !any(lc.x, foot, rc.x, under + 4) && !any(lc.x - 1, l.y + l.h, lc.x + 1, under) && !any(rc.x - 1, r.y + r.h, rc.x + 1, under);
+    const side = taken && free ? 'b' : 't';
+    return { side, at: side === 't' ? over : under, from: from - RING_GAP, to: to + RING_GAP };
+  }
+}
+
+/** How far down a device reaches with its name under it. */
+function footOf(n: LayoutNode, s: Shape): number {
+  return s.y + s.h + (s.round && n.type === 'device' && n.data ? nameBlockHeight(n.data as DeviceNodeData) : 0);
+}
+
+/**
+ * The side of both its devices a link bent by hand leaves by, where its bends
+ * take it over the two or under them; null for any other. The end runs of
+ * such a link stand upright: its bends begin and end with a level run, or
+ * right over (under) the device, clear of it.
+ */
+function bentOver(bends: readonly Pt[], a: Shape, b: Shape): 't' | 'b' | null {
+  if (bends.length < 2) return null;
+  const side = (p: Pt, next: Pt, s: Shape) => {
+    if (p.y !== next.y && !(p.x >= s.x && p.x <= s.x + s.w)) return null;
+    return p.y < s.y ? 't' : p.y > s.y + s.h ? 'b' : null;
+  };
+  const from = side(bends[0]!, bends[1]!, a);
+  return from !== null && from === side(bends[bends.length - 1]!, bends[bends.length - 2]!, b) ? from : null;
+}
+
 const ROUTE_SIDE = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const;
 
 /**
@@ -738,9 +901,10 @@ export function sameButSelection(a: readonly object[], b: readonly object[], sam
 
 /**
  * Whether two versions of a device's own details are the same to the layout:
- * all it reads of them is what the device is, its ports (`portedOf`), and
- * whether it is drawn with a picture. A name typed, a note, an address or a
- * tag changes none of those and moves no link. Anything new that the layout
+ * all it reads of them is what the device is, its ports (`portedOf`), whether
+ * it is drawn with a picture, and how far down the lines under it reach. A
+ * name typed, a note or a tag changes none of those and moves no link, and
+ * neither does an address that is not shown. Anything new that the layout
  * comes to read of a device's details belongs here as well.
  */
 export function sameDetailsForLayout(x: unknown, y: unknown): boolean {
@@ -752,7 +916,8 @@ export function sameDetailsForLayout(x: unknown, y: unknown): boolean {
     a.portCount === b.portCount &&
     a.portNaming === b.portNaming &&
     a.inventory === b.inventory &&
-    Boolean(a.imageDataUrl) === Boolean(b.imageDataUrl)
+    Boolean(a.imageDataUrl) === Boolean(b.imageDataUrl) &&
+    nameBlockHeight(a) === nameBlockHeight(b)
   );
 }
 
@@ -787,10 +952,75 @@ export function layoutLinks(
     /** Which ends were placed by hand somewhere other than a port. */
     sHand: boolean;
     tHand: boolean;
+    /** Set on a link along a row with something in it between the two. */
+    past: Past | null;
+    /** The side it leaves both of its devices by: such a link, or one that
+     *  bends made by hand take over the two or under them. */
+    leaves: 't' | 'b' | null;
   }
   const pending: Pending[] = [];
   /** The automatic ends waiting for a slot, by device and side. */
   const groups = new Map<string, { p: Pending; end: 's' | 't'; key: number }[]>();
+
+  /** The end at the port a link's label names, where its device has that
+   *  port, and it was not put elsewhere by hand; null for any other.
+   *  Ports are laid along the drawing, which is the shape's own box
+   *  (the glyph's extent inside it, or all of it for an imported icon),
+   *  and the link leaves by the edge of the drawing that port is on: the last
+   *  port of a row along the top is round at the ring's shoulder, and still
+   *  a port on the top. An end dropped on a port saves the port's own point,
+   *  which is inside the node's box; that coordinate says only which edge,
+   *  and where the port is comes from the label, so one gone stale (the port
+   *  count changed, the drawing changed) is not followed. An end let go
+   *  anywhere else on the ring saves a point of the box's edge, and stays
+   *  where it was put, label or not. */
+  const portEnd = (p: Pending, which: 's' | 't', leaves: Side | null): LinkEnd | null => {
+    const self = which === 's' ? p.sNode : p.tNode;
+    const shape = shapeOf(self);
+    const anchor = which === 's' ? p.data.sourceAnchor : p.data.targetAnchor;
+    const d = self.data as DeviceNodeData | undefined;
+    const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
+    // An imported icon's ports lie on the edge of its square, but the point
+    // a drop on one saves is a hair inside it, so the same test holds there.
+    const atPortPoint = anchor ? insideBox(anchor) : !pinnedOnly;
+    if (!shape.round || !d || self.type !== 'device' || !atPortPoint) return null;
+    const ported = portedOf(d);
+    const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);
+    if (k === null) return null;
+    const edge = anchor ? anchorSide(opts.anchorBoxOf?.(self) ?? shape, ported, anchor) : (leaves ?? sideToward(shape, ported, centre(shapeOf(which === 's' ? p.tNode : p.sNode))));
+    const atPort = portAnchor(shape, ported, edge, k, portCountOf(ported));
+    return endAt(shape, projectToOutline(shape, anchorPoint(shape, atPort)), leaves ?? anchorSide(shape, ported, atPort));
+  };
+
+  let row: RowGrid | null = null;
+  /** How a link gets by what is on its way between two level devices. */
+  const pastOf = (p: Pending): void => {
+    const kind = p.data.pathType ?? 'smoothstep';
+    // One that is routed finds its own way.
+    if (p.sNode === p.tNode || kind === 'auto' || kind === 'avoid') return;
+    // An end put by hand, or held to a side, stays.
+    if (p.data.pinnedSides || p.data.sourceAnchor || p.data.targetAnchor) return;
+    const a = shapeOf(p.sNode);
+    const b = shapeOf(p.tNode);
+    const bends = p.data.waypoints ?? [];
+    if (bends.length > 0) {
+      // One bent by hand goes where its bends take it, whatever has come or
+      // gone between the two since.
+      if (ORTHO.has(kind)) p.leaves = bentOver(bends, a, b);
+      return;
+    }
+    if (Math.abs(a.x + a.w / 2 - b.x - b.w / 2) - (a.w + b.w) / 2 < PAST_LEAST) return;
+    const side = facingSide(a, b);
+    if (side !== 'l' && side !== 'r') return;
+    row ??= new RowGrid(nodes, shapeOf, opts.drawn);
+    p.past = row.past(p.sNode, a, p.tNode, b, () => {
+      // Where it would run alone at both of its devices.
+      const s = portEnd(p, 's', null) ?? endAt(a, slotPoint(a, side, 0, 1), side);
+      const t = portEnd(p, 't', null) ?? endAt(b, slotPoint(b, OPPOSITE[side], 0, 1), OPPOSITE[side]);
+      return kind === 'straight' ? [s, t] : kind === 'bezier' ? bezierPoints(curveBetween(s, t, p.data.curvature)) : orthoPoints(s, t);
+    });
+    p.leaves = p.past?.side ?? null;
+  };
 
   const resolve = (p: Pending, which: 's' | 't'): LinkEnd | null => {
     const self = which === 's' ? p.sNode : p.tNode;
@@ -804,31 +1034,10 @@ export function layoutLinks(
     const otherShape = shapeOf(other);
     const anchorBox = opts.anchorBoxOf?.(self) ?? shape;
 
-    // A link whose port label names a port the device has lands on that
-    // port. Ports are laid along the drawing, which is the shape's own box
-    // (the glyph's extent inside it, or all of it for an imported icon),
-    // and the link leaves by the edge of the drawing that port is on: the last
-    // port of a row along the top is round at the ring's shoulder, and still
-    // a port on the top. An end dropped on a port saves the port's own point,
-    // which is inside the node's box; that coordinate says only which edge,
-    // and where the port is comes from the label, so one gone stale (the port
-    // count changed, the drawing changed) is not followed. An end let go
-    // anywhere else on the ring saves a point of the box's edge, and stays
-    // where it was put, label or not.
-    const d = self.data as DeviceNodeData | undefined;
+    // A link whose port label names a port the device has lands on that port.
+    const atPort = portEnd(p, which, p.leaves);
+    if (atPort) return atPort;
     const pinnedOnly = p.data.pinnedSides && !p.data.sourceAnchor && !p.data.targetAnchor;
-    // An imported icon's ports lie on the edge of its square, but the point
-    // a drop on one saves is a hair inside it, so the same test holds there.
-    const atPortPoint = anchor ? insideBox(anchor) : !pinnedOnly;
-    if (shape.round && d && self.type === 'device' && atPortPoint) {
-      const ported = portedOf(d);
-      const k = portFromLabel(ported, which === 's' ? p.data.sourcePortLabel : p.data.targetPortLabel);
-      if (k !== null) {
-        const edge = anchor ? anchorSide(anchorBox, ported, anchor) : sideToward(shape, ported, centre(otherShape));
-        const atPort = portAnchor(shape, ported, edge, k, portCountOf(ported));
-        return fixed(anchorPoint(shape, atPort), anchorSide(shape, ported, atPort));
-      }
-    }
     if (anchor) {
       const at = anchorOnOutline(shape, anchorBox, anchor);
       // An end wired from the middle of a shape is meant to share it: it is
@@ -849,7 +1058,7 @@ export function layoutLinks(
       const handle = which === 's' ? p.edge.sourceHandle : p.edge.targetHandle;
       side = isSide(handle) ? handle : which === 's' ? 'r' : 'l';
     } else {
-      side = which === 's' ? facingSide(shape, otherShape) : OPPOSITE[facingSide(otherShape, shape)];
+      side = p.leaves ? p.leaves : which === 's' ? facingSide(shape, otherShape) : OPPOSITE[facingSide(otherShape, shape)];
     }
     const oc = centre(otherShape);
     const key = side === 't' || side === 'b' ? oc.x : oc.y;
@@ -872,7 +1081,8 @@ export function layoutLinks(
     const sNode = byId.get(edge.source);
     const tNode = byId.get(edge.target);
     if (!sNode || !tNode) continue;
-    const p: Pending = { edge, data: (edge.data ?? {}) as LinkData, sNode, tNode, s: null, t: null, sHand: false, tHand: false };
+    const p: Pending = { edge, data: (edge.data ?? {}) as LinkData, sNode, tNode, s: null, t: null, sHand: false, tHand: false, past: null, leaves: null };
+    pastOf(p);
     p.s = resolve(p, 's');
     p.t = resolve(p, 't');
     pending.push(p);
@@ -880,10 +1090,22 @@ export function layoutLinks(
 
   // Each side's ends, in the order of where they go — and by id among links
   // to the same place, which is the same order at both ends of a parallel
-  // pair, so the pair runs side by side instead of crossing.
+  // pair, so the pair runs side by side instead of crossing. Those that turn
+  // to run over the row, or under it, are the outermost on the side they
+  // turn to, one within the other: the one that goes farthest has the
+  // outermost slot, and of two to the same place the same one at both ends.
+  const turns = (p: Pending, end: 's' | 't') => {
+    if (!p.leaves) return 0;
+    return centre(shapeOf(end === 's' ? p.tNode : p.sNode)).x < centre(shapeOf(end === 's' ? p.sNode : p.tNode)).x ? -1 : 1;
+  };
   for (const [groupKey, list] of groups) {
     const side = groupKey.slice(groupKey.lastIndexOf('\u0000') + 1) as Side;
-    list.sort((a, b) => a.key - b.key || (a.p.edge.id < b.p.edge.id ? -1 : a.p.edge.id > b.p.edge.id ? 1 : 0));
+    list.sort((a, b) => {
+      const [x, y] = [turns(a.p, a.end), turns(b.p, b.end)];
+      if (x !== y) return x - y;
+      const byId = a.p.edge.id < b.p.edge.id ? -1 : a.p.edge.id > b.p.edge.id ? 1 : 0;
+      return x === 0 ? a.key - b.key || byId : b.key - a.key || x * byId;
+    });
     list.forEach(({ p, end }, i) => {
       const shape = shapeOf(end === 's' ? p.sNode : p.tNode);
       const value = endAt(shape, slotPoint(shape, side, i, list.length), side);
@@ -923,6 +1145,8 @@ export function layoutLinks(
         }
         if (cluster.length < 2) continue;
         const along = first.side === 't' || first.side === 'b' ? { x: 1, y: 0 } : { x: 0, y: 1 };
+        // Over a row they run one within the other, not side by side.
+        if (cluster.every((k) => turns(ends[k]!.p, ends[k]!.which) < 0)) cluster.reverse();
         cluster.forEach((index, n) => {
           done.add(index);
           const d = (n - (cluster.length - 1) / 2) * SLOT_GAP;
@@ -1049,6 +1273,41 @@ export function layoutLinks(
     }
   }
 
+  // --- links over or under what stands between two devices of a row ---
+  // Each over the highest of what is between, the longer ones over the
+  // shorter where they would lie on one another.
+  const pasts = pending.flatMap((p) => (p.past && !p.data.waypoints?.length ? [{ p, past: p.past, lo: Math.min(p.s!.x, p.t!.x), hi: Math.max(p.s!.x, p.t!.x), at: 0 }] : []));
+  if (pasts.length > 0) {
+    pasts.sort((a, b) => a.hi - a.lo - (b.hi - b.lo) || (a.p.edge.id < b.p.edge.id ? -1 : 1));
+    // By how far along it reaches, each line of each height.
+    const lines = new Map<number, [number, number][]>();
+    for (const l of pasts) {
+      const out = l.past.side === 't' ? -1 : 1;
+      let lane = 0;
+      let taken: [number, number][] = [];
+      for (; lane < PAST_LANES; lane += 1) {
+        const key = Math.round(l.past.at) + out * lane * TRACK_GAP;
+        taken = lines.get(key) ?? [];
+        lines.set(key, taken);
+        if (taken.length < 64 && taken.every(([lo, hi]) => hi <= l.lo || lo >= l.hi)) break;
+      }
+      if (lane === PAST_LANES) lane = 0;
+      else taken.push([l.lo, l.hi]);
+      l.at = l.past.at + out * lane * TRACK_GAP;
+    }
+  }
+  const pastPoints = new Map(pasts.map(({ p, past, at }) => {
+    const s = p.s!;
+    const t = p.t!;
+    if (ORTHO.has(p.data.pathType ?? 'smoothstep')) return [p, [{ x: s.x, y: s.y }, { x: s.x, y: at }, { x: t.x, y: at }, { x: t.x, y: t.y }]] as const;
+    // On a slant or a bend it is up to that height before it is at the first
+    // thing it passes.
+    const to = Math.sign(t.x - s.x);
+    const [first, last] = to > 0 ? [past.from - s.x, t.x - past.to] : [s.x - past.to, past.from - t.x];
+    const ramp = (room: number) => Math.min(PAST_RAMP, Math.max(4, room - 2), Math.abs(t.x - s.x) / 2);
+    return [p, [{ x: s.x, y: s.y }, { x: s.x + to * ramp(first), y: at }, { x: t.x - to * ramp(last), y: at }, { x: t.x, y: t.y }]] as const;
+  }));
+
   // --- the result ---
   const out = new Map<string, LinkLayout>();
   let grid: ObstacleGrid | null = null;
@@ -1069,6 +1328,13 @@ export function layoutLinks(
     const t = p.t!;
     const kind = p.data.pathType ?? 'smoothstep';
     let points: Pt[] | null = null;
+    const over = pastPoints.get(p);
+    if (over) {
+      const sShape = shapeOf(p.sNode);
+      const tShape = shapeOf(p.tNode);
+      out.set(p.edge.id, { s, t, points: over.map((q) => ({ x: round2(q.x), y: round2(q.y) })), past: true, sBottom: sShape.y + sShape.h, tBottom: tShape.y + tShape.h });
+      continue;
+    }
     if (ORTHO.has(kind) && !(p.data.waypoints?.length)) {
       points = orthoPoints(s, t, { mid: midOf.get(p) ?? null });
       if ((kind === 'auto' || kind === 'avoid') && opts.obstacles) {
@@ -1158,8 +1424,8 @@ export function layoutLinks(
       out.set(
         edge.id,
         as.flipped
-          ? { s: lead.t, t: lead.s, points: lead.points ? [...lead.points].reverse() : null, sBottom: lead.tBottom, tBottom: lead.sBottom, under: as.lead }
-          : { s: lead.s, t: lead.t, points: lead.points, sBottom: lead.sBottom, tBottom: lead.tBottom, under: as.lead },
+          ? { s: lead.t, t: lead.s, points: lead.points ? [...lead.points].reverse() : null, ...(lead.past ? { past: true as const } : {}), sBottom: lead.tBottom, tBottom: lead.sBottom, under: as.lead }
+          : { s: lead.s, t: lead.t, points: lead.points, ...(lead.past ? { past: true as const } : {}), sBottom: lead.sBottom, tBottom: lead.tBottom, under: as.lead },
       );
       const list = drawnWith.get(as.lead);
       if (list) list.push(edge.id);
@@ -1287,7 +1553,7 @@ export function sameLayout(a: LinkLayout | undefined, b: LinkLayout | undefined)
   if (a.t.x !== b.t.x || a.t.y !== b.t.y || a.t.side !== b.t.side) return false;
   if (a.s.n?.x !== b.s.n?.x || a.s.n?.y !== b.s.n?.y || a.t.n?.x !== b.t.n?.x || a.t.n?.y !== b.t.n?.y) return false;
   if (a.sBottom !== b.sBottom || a.tBottom !== b.tBottom) return false;
-  if (a.under !== b.under) return false;
+  if (a.under !== b.under || a.past !== b.past) return false;
   if (a.same !== b.same && (a.same?.length !== b.same?.length || a.same!.some((id, i) => id !== b.same![i]))) return false;
   if (a.points === null || b.points === null) return a.points === b.points;
   if (a.points.length !== b.points.length) return false;
@@ -1376,10 +1642,11 @@ export function layoutLinksAfterMove(
  * a page of thousands a full pass after every drop was most of what the
  * drop cost.
  *
- * Two things reach further, and send the page to the full pass: a square
- * link near the move, whose track is its whole channel's, and a routed link
- * anywhere, which a moved device may now stand in the way of. So does a
- * device that changed in more than its place.
+ * One thing reaches further and is taken in: a link along a row that a moved
+ * device came into or left, which goes past what stands there. Two more send
+ * the page to the full pass: a square link near the move, whose track is its
+ * whole channel's, and a routed link anywhere, which a moved device may now
+ * stand in the way of. So does a device that changed in more than its place.
  *
  * `base` is a full pass over the page before the move, with the same links.
  */
@@ -1421,6 +1688,19 @@ export function layoutLinksAfterDrop(
       touched.add(e.target);
     }
   }
+  // And a link along a row that one of the moved devices stood in or stands
+  // in now, whoever's the link is, with every other that goes past something:
+  // those that would lie on one another are set one over the other.
+  const stood = nodes.flatMap((n) => (moved.has(n.id) ? [opts.shapeOf(before.get(n.id)!), opts.shapeOf(n)] : []));
+  const inRow = edges.filter((e) => {
+    const lay = base.layout.get(e.id);
+    return lay && !lay.past && isLevel(lay) && stood.some((m) => overRow(lay, m));
+  });
+  const passing = edges.filter((e) => base.layout.get(e.id)?.past);
+  for (const e of [...inRow, ...passing]) {
+    touched.add(e.source);
+    touched.add(e.target);
+  }
   const around: LayoutEdge[] = [];
   // Every device those links reach: a link's end is placed among all the
   // links of its device, so all of them are in the pass.
@@ -1443,11 +1723,23 @@ export function layoutLinksAfterDrop(
   return out;
 }
 
+const isLevel = (lay: LinkLayout) => (lay.s.side === 'l' && lay.t.side === 'r') || (lay.s.side === 'r' && lay.t.side === 'l');
+
+/** Whether a device stands, or stood, near enough the row a link runs along
+ *  to say how it goes past what is in it. */
+function overRow(lay: LinkLayout, m: Shape): boolean {
+  const ys = [lay.s.y, lay.t.y, ...(lay.points ?? []).map((p) => p.y)];
+  return m.x < Math.max(lay.s.x, lay.t.x) && m.x + m.w > Math.min(lay.s.x, lay.t.x)
+    && m.y < Math.max(...ys) + ROW_REACH && m.y + m.h > Math.min(...ys) - ROW_REACH;
+}
+
 /** One pass of the canvas's link layout, and what the next pass needs of it. */
 export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutEdge = LayoutEdge> {
   nodes: readonly N[];
   edges: readonly E[];
   nodeStyle: string;
+  /** The nodes that were drawn (`LayoutOptions.drawn`). */
+  drawn?: ReadonlySet<string>;
   layout: Map<string, LinkLayout>;
   /** The last full pass, which a drag's frames are laid out against. */
   full: { nodes: readonly N[]; layout: Map<string, LinkLayout> };
@@ -1469,7 +1761,8 @@ export interface LayoutPass<N extends LayoutNode = LayoutNode, E extends LayoutE
  *   one that lays out every link; the pass after it, asked for once the drop
  *   is on screen, is a full one, made from the links near the drop where
  *   that gives the same answer (`layoutLinksAfterDrop`).
- * - Anything else is a full pass.
+ * - Anything else is a full pass: a filter set or a branch folded as well,
+ *   since a link goes past only what is drawn.
  */
 export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
   was: LayoutPass<N, E> | null,
@@ -1479,17 +1772,18 @@ export function nextLayoutPass<N extends LayoutNode, E extends LayoutEdge>(
   dragging: boolean,
   opts: LayoutOptions,
 ): LayoutPass<N, E> {
-  if (was && !(was.frozen && !dragging) && was.nodeStyle === nodeStyle && sameButSelection(was.nodes, nodes, sameDetailsForLayout) && sameButSelection(was.edges, edges)) {
+  const alike = was !== null && was.nodeStyle === nodeStyle && was.drawn === opts.drawn;
+  if (alike && !(was.frozen && !dragging) && sameButSelection(was.nodes, nodes, sameDetailsForLayout) && sameButSelection(was.edges, edges)) {
     return { ...was, nodes, edges };
   }
-  const against = was && was.nodeStyle === nodeStyle && was.edges === edges ? was : null;
+  const against = alike && was.edges === edges ? was : null;
   if (against && (dragging || (against.frozen && !against.dropped))) {
     return { ...against, nodes, layout: layoutLinksAfterMove(against.full, nodes, edges, opts), frozen: true, dropped: !dragging };
   }
   // The pass after a drop: from the links near what moved where that is
   // the whole answer, and in full where it is not.
   const layout = (against?.dropped ? layoutLinksAfterDrop(against.full, nodes, edges, opts) : null) ?? layoutLinks(nodes, edges, opts);
-  return { nodes, edges, nodeStyle, layout, full: { nodes, layout }, frozen: false, dropped: false };
+  return { nodes, edges, nodeStyle, drawn: opts.drawn, layout, full: { nodes, layout }, frozen: false, dropped: false };
 }
 
 /**

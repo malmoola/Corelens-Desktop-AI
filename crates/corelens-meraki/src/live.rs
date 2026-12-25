@@ -154,8 +154,14 @@ impl LiveTool {
             LiveTool::MacTable { mac: Some(m) } => format!("look up {m} in the MAC table"),
             LiveTool::MacTable { mac: None } => "read the MAC table".into(),
             LiveTool::CableTest { ports } => format!(
-                "cable test of port(s) {} (their links drop while it runs)",
-                ports.join(", ")
+                "cable test of {} {} ({} while it runs)",
+                if ports.len() == 1 { "port" } else { "ports" },
+                ports.join(", "),
+                if ports.len() == 1 {
+                    "its link drops"
+                } else {
+                    "their links drop"
+                }
             ),
         }
     }

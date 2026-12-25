@@ -1,4 +1,4 @@
-//! AOS-S's prompt as both session engines find it: the catalog's
+//! AOS-S's prompt as the session engine finds it: the catalog's
 //! `prompt_pattern` searched case-blind per line, and its privilege levels
 //! read off the text that matched. ProCurve allows a quoted system name
 //! with spaces (`hostname "Core Switch 1"` draws `Core Switch 1#`), and

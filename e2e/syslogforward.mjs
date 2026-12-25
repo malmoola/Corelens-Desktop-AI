@@ -190,6 +190,17 @@ await part.locator('[data-action="forward-on"]').click();
 await settle(page);
 check("a server Rust refuses is said, and forwarding stays off",
   /a host name or an address alone/.test(await part.locator('[role="alert"]').innerText().catch(() => "")) && (await part.getAttribute("data-on")) === "false");
+{
+  const near = await part.evaluate((el) => {
+    const said = el.querySelector('[role="alert"]')?.getBoundingClientRect();
+    const button = el.querySelector('[data-action="forward-on"]').getBoundingClientRect();
+    const help = getComputedStyle(el.querySelector('[data-hint="forward-state"]')).color;
+    return said ? { below: Math.round(said.top - button.bottom), colour: getComputedStyle(el.querySelector('[role="alert"]')).color !== help } : null;
+  });
+  check("right under the button pressed, in the colour of a refusal", !!near && near.below >= 0 && near.below < 30 && near.colour, JSON.stringify(near));
+  await part.locator('[data-field="forward-host"]').fill("syslog.example.net");
+  check("and goes when the server is typed again", (await part.locator('[role="alert"]').count()) === 0);
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

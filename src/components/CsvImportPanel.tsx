@@ -1,17 +1,18 @@
 import { useMemo, useState } from 'react';
 
-import { useStore, type TopoEdge } from '../state/store';
+import { useStore } from '../state/store';
 import { ipc, isDesktop } from '../lib/ipc';
 import { parseCsv, type LinkCsvRow, type NodeCsvRow } from '../lib/csv';
 import { fieldsFor, guessKind, guessMapping, headerRowOf, lowestUnit, mapRows, type ColumnMapping, type ImportKind } from '../lib/columnMap';
 import { placeBySite } from '../lib/importLayout';
+import { linkEndsByName, linkFromRow, linksImportedSaid, matchLinkRows, uplinkRows } from '../lib/linkImport';
 import { frameAround, withBoxAtBack } from '../lib/groupBox';
 import { readNetbox, type NetboxImport } from '../lib/netbox';
 import { makeDeviceNode } from './Canvas';
 import { newProbe } from '../lib/probes';
 import { uid } from '../lib/id';
 import { DEVICE_LABEL } from './icons';
-import type { DeviceNodeData, DeviceType, LinkData } from '../types/domain';
+import type { DeviceNodeData, DeviceType } from '../types/domain';
 import { activePage, withPage } from '../lib/pages';
 import { t } from '../i18n';
 
@@ -66,7 +67,7 @@ export function CsvImportPanel() {
         if (!sheets.length) throw new Error(`${fileName(path)} has no rows on any sheet.`);
         setLoaded(withSheet(path, sheets));
       } else if (ext === 'json' || ext === 'yaml' || ext === 'yml') {
-        setLoaded({ kind: 'netbox', source: path, found: readNetbox(await ipc.readImport(path)) });
+        setLoaded({ kind: 'netbox', source: path, found: await readNetbox(await ipc.readImport(path)) });
       } else {
         setLoaded(withSheet(path, [{ name: fileName(path), rows: parseCsv(await ipc.readImport(path)) }]));
       }
@@ -79,6 +80,13 @@ export function CsvImportPanel() {
     if (loaded?.kind !== 'grid') return null;
     return mapRows(loaded.sheets[loaded.sheet]?.rows ?? [], loaded.mapping, loaded.as, loaded.headerRow);
   }, [loaded]);
+
+  // What its "Connects to" column will come to, by the devices there are:
+  // what is promised here is what is added.
+  const uplinks = useMemo(
+    () => (mapped?.kind === 'devices' && mapped.rows.some((r) => r.uplink) ? uplinkRows(mapped.rows, linkEndsByName(activePage(useStore.getState().doc).nodes).keys()) : null),
+    [mapped],
+  );
 
   const addNodes = (rows: NodeCsvRow[]) => {
     const store = useStore.getState();
@@ -97,6 +105,8 @@ export function CsvImportPanel() {
       if (r.model) d.model = r.model;
       if (r.serial) d.serial = r.serial;
       if (r.assetTag) d.assetTag = r.assetTag;
+      if (r.sshPort) d.sshPort = r.sshPort;
+      if (r.telnetPort) d.telnetPort = r.telnetPort;
       if (r.role) d.role = r.role;
       if (r.site) d.site = r.site;
       if (r.rack) d.rack = r.rack;
@@ -132,64 +142,40 @@ export function CsvImportPanel() {
     }
     // A "connects to" column is a link from each row to the device it
     // names — one already on the page, or one this sheet has just added.
-    const uplinks = rows
-      .filter((r) => r.uplink && r.uplink.trim().toLowerCase() !== r.name.trim().toLowerCase())
-      .map((r): LinkCsvRow => ({ source: r.name, target: r.uplink!, sourcePort: '', targetPort: '', label: '', healthRule: 'both-endpoints' }));
+    const cabled = uplinkRows(rows, linkEndsByName(activePage(useStore.getState().doc).nodes).keys()).links;
     return [
       `Added ${t('plural.device', { count: rows.length })}${blocks.length > 1 ? ` ${t('csvImportPanel.inSites', { count: blocks.length })}` : ''}.`,
-      uplinks.length ? addLinks(uplinks) : '',
+      cabled.length ? addLinks(cabled, ids) : '',
     ].filter(Boolean).join(' ');
   };
 
-  const addLinks = (rows: LinkCsvRow[]) => {
+  /** `ids`: what the devices of the same file were drawn under, by row. */
+  const addLinks = (rows: LinkCsvRow[], ids: string[] = []) => {
     const store = useStore.getState();
     // Names, because a spreadsheet has no way to know the ids this app
     // generates. Matched case-insensitively: a sheet and a diagram rarely
     // agree on capitalisation. Read fresh, so devices added a moment ago by
     // the same import are there.
-    const byName = new Map(
-      activePage(store.doc)
-        .nodes.filter((n) => n.type === 'device')
-        .map((n) => [String((n.data as DeviceNodeData).label).trim().toLowerCase(), n.id]),
-    );
-    let added = 0;
-    const missing: string[] = [];
-    for (const r of rows) {
-      const s = byName.get(r.source.trim().toLowerCase());
-      const t = byName.get(r.target.trim().toLowerCase());
-      if (!s || !t) {
-        missing.push(!s ? r.source : r.target);
-        continue;
-      }
-      // Style is left to the document's default — an imported link
-      // should look like a link drawn here, not like whatever this importer
-      // happened to hardcode.
-      const data: Partial<LinkData> = {
-        sourcePortLabel: r.sourcePort,
-        targetPortLabel: r.targetPort,
-        label: r.label,
-        enabled: true,
-        maintenance: false,
-        healthRule: { type: r.healthRule },
-      };
-      store.addEdge({ id: uid(), source: s, target: t, sourceHandle: 'b', targetHandle: 't', type: 'live', data } as TopoEdge);
-      added += 1;
-    }
-    const unmatched = [...new Set(missing)];
-    return (
-      `Added ${t('plural.link', { count: added })}.` +
-      (unmatched.length
-        ? ` ${unmatched.length} skipped — no device on the diagram called ${unmatched.slice(0, 3).map((n) => `"${n}"`).join(', ')}${unmatched.length > 3 ? '…' : ''}.`
-        : '')
-    );
+    // A link may end on a shape as well as on a device, as the export of a
+    // page writes them; of two things of one name, the device is meant.
+    const found = matchLinkRows(rows, linkEndsByName(activePage(store.doc).nodes), ids);
+    const byId = new Map(activePage(store.doc).nodes.map((n) => [n.id, n]));
+    for (const { row, source, target } of found.matched) store.addEdge(linkFromRow(row, byId.get(source)!, byId.get(target)!, uid()));
+    // Every row is either added or left out, and both are counted in rows.
+    return linksImportedSaid(found.matched.length, found);
   };
 
   const apply = () => {
     if (!loaded) return;
+    // One import is one step to undo, whatever it brings. A step a row left
+    // Undo to be pressed once for each, and a long sheet used up every step
+    // there is, with everything done before it.
+    const { asOneStep } = useStore.getState();
     if (loaded.kind === 'netbox') {
-      setDone([addNodes(loaded.found.devices), loaded.found.links.length ? addLinks(loaded.found.links) : ''].filter(Boolean).join(' '));
+      const { devices, links } = loaded.found;
+      setDone(asOneStep(() => [addNodes(devices), links.length ? addLinks(links) : ''].filter(Boolean).join(' ')));
     } else if (mapped) {
-      setDone(mapped.kind === 'devices' ? addNodes(mapped.rows) : addLinks(mapped.rows));
+      setDone(asOneStep(() => (mapped.kind === 'devices' ? addNodes(mapped.rows) : addLinks(mapped.rows))));
     }
     setLoaded(null);
   };
@@ -289,7 +275,8 @@ export function CsvImportPanel() {
             <p className="cv-help" role="note">
               {[
                 mapped.headings.length > 0 ? t('csvImportPanel.headingsRead', { count: mapped.headings.length, first: mapped.headings[0]! }) : '',
-                mapped.rows.some((r) => r.uplink) ? t('csvImportPanel.uplinksRead', { count: mapped.rows.filter((r) => r.uplink).length }) : '',
+                uplinks && uplinks.named > 0 ? t('csvImportPanel.uplinksRead', { count: uplinks.named }) : '',
+                uplinks && uplinks.unnamed > 0 ? t('csvImportPanel.uplinksUnread', { count: uplinks.unnamed }) : '',
               ].filter(Boolean).join(' ')}
             </p>
           )}
@@ -302,14 +289,14 @@ export function CsvImportPanel() {
           </div>
 
           {loaded.kind === 'netbox' || mapped?.kind === 'devices' ? (
-            <table className="cv-table cv-discover-table">
+            <table className="cv-table cv-import-preview">
               <thead>
                 <tr><th>{t('csvImportPanel.name')}</th><th>{t('csvImportPanel.type')}</th><th>{t('csvImportPanel.address')}</th><th>{t('csvImportPanel.model')}</th><th>{t('csvImportPanel.siteRack')}</th><th>{t('csvImportPanel.tags')}</th></tr>
               </thead>
               <tbody>
                 {(loaded.kind === 'netbox' ? loaded.found.devices : (mapped?.rows as NodeCsvRow[])).slice(0, 200).map((r, i) => (
                   <tr key={`${r.name}-${i}`}>
-                    <td>{r.name}</td>
+                    <td className="cv-preview-name">{r.name}</td>
                     <td>{DEVICE_LABEL[deviceType(r.type)]}</td>
                     <td className="cv-mono">{r.address || '—'}</td>
                     <td>{[r.vendor, r.model].filter(Boolean).join(' ') || '—'}</td>
@@ -321,18 +308,18 @@ export function CsvImportPanel() {
             </table>
           ) : null}
           {(loaded.kind === 'netbox' ? loaded.found.links : mapped?.kind === 'links' ? mapped.rows : []).length > 0 && (
-            <table className="cv-table cv-discover-table">
+            <table className="cv-table cv-import-preview">
               <thead>
                 <tr><th>{t('csvImportPanel.source')}</th><th>{t('csvImportPanel.target')}</th><th>{t('csvImportPanel.ports')}</th><th>{t('csvImportPanel.label')}</th><th>{t('csvImportPanel.healthRule')}</th></tr>
               </thead>
               <tbody>
                 {(loaded.kind === 'netbox' ? loaded.found.links : (mapped?.rows as LinkCsvRow[])).slice(0, 200).map((r, i) => (
                   <tr key={`${r.source}-${r.target}-${i}`}>
-                    <td>{r.source}</td>
-                    <td>{r.target}</td>
+                    <td className="cv-preview-name">{r.source}</td>
+                    <td className="cv-preview-name">{r.target}</td>
                     <td className="cv-mono">{r.sourcePort || '—'} / {r.targetPort || '—'}</td>
                     <td>{r.label || '—'}</td>
-                    <td>{r.healthRule}</td>
+                    <td>{t(`dock.rule.${r.healthRule}`)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,0 +1,26 @@
+
+SysName:          EXOS-ACC-1
+SysLocation:      
+SysContact:       netops@example.net
+System MAC:       02:04:96:62:05:00
+System Type:      X440G2-24p-10G4
+
+SysHealth check:  Enabled (Normal)
+Recovery Mode:    All
+System Watchdog:  Enabled
+
+Current Time:     Thu Dec  4 10:15:22 2025
+Timezone:         [Auto DST Disabled] GMT Offset: 0 minutes, name is UTC.
+Boot Time:        Mon Dec  1 05:54:15 2025
+Boot Count:       12
+Next Reboot:      None scheduled
+System UpTime:    3 days 4 hours 21 minutes 7 seconds
+
+Current State:    OPERATIONAL
+Image Selected:   primary
+Image Booted:     primary
+Primary ver:      31.7.1.4
+Secondary ver:    31.7.1.4
+
+Config Selected:  primary.cfg
+Config Booted:    primary.cfg

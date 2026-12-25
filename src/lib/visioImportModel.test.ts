@@ -22,11 +22,11 @@ describe('importedLinkData', () => {
     expect(orthogonal.pathType).toBe('bezier');
   });
 
-  it('writes the port pair along the line as well as at the two ends', () => {
+  it('writes each port once, at its own end, and not the pair at the middle as well', () => {
     const l = link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4' });
     expect(l.sourcePortLabel).toBe('Gi0/1');
     expect(l.targetPortLabel).toBe('Eth1/4');
-    expect(l.label).toBe('Gi0/1 <> Eth1/4');
+    expect(l.label).toBe('');
   });
 
   // What a drawing writes on a connector is the link's label: a circuit,
@@ -38,13 +38,12 @@ describe('importedLinkData', () => {
     const both = link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4', label: 'Trunk VLAN 10,20' });
     expect(both.label).toBe('Trunk VLAN 10,20');
     expect([both.sourcePortLabel, both.targetPortLabel]).toEqual(['Gi0/1', 'Eth1/4']);
-    // A label that is only the two ports again says nothing more than they do.
-    expect(link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4', label: '  ' }).label).toBe('Gi0/1 <> Eth1/4');
+    expect(link({ sourcePort: 'Gi0/1', targetPort: 'Eth1/4', label: '  ' }).label).toBe('');
   });
 
-  it('writes the one port it knows, rather than half a pair', () => {
-    expect(link({ sourcePort: 'Gi0/1' }).label).toBe('Gi0/1');
-    expect(link({ targetPort: 'Eth1/4' }).label).toBe('Eth1/4');
+  it('writes the one port it knows at its end alone', () => {
+    const one = link({ targetPort: 'Eth1/4' });
+    expect([one.sourcePortLabel, one.targetPortLabel, one.label]).toEqual(['', 'Eth1/4', '']);
     expect(link().label).toBe('');
   });
 

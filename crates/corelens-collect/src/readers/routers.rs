@@ -171,6 +171,159 @@ pub fn lldpd_detail(raw: &str) -> Vec<Value> {
     out
 }
 
+/// RouterOS's `/ip route print`, v7 and v6, as the classic crawler reads
+/// it: the routes in use (flag `A`), each with its protocol, distance, next
+/// hop and interface.
+pub fn routeros_routes(raw: &str) -> Vec<Value> {
+    corelens_discover::routeros::parse_routes(raw)
+        .into_iter()
+        .filter(|r| r.code.contains('A'))
+        .map(|r| {
+            let mut m = serde_json::Map::new();
+            m.insert("prefix".into(), json!(r.prefix));
+            m.insert("protocol".into(), json!(r.protocol));
+            if let Some(ad) = r.distance {
+                m.insert("ad".into(), json!(ad.to_string()));
+            }
+            if !r.next_hops.is_empty() {
+                m.insert("next_hop".into(), json!(r.next_hops.join(", ")));
+            }
+            if let Some(out) = r.interface {
+                m.insert("interface".into(), json!(out));
+            }
+            Value::Object(m)
+        })
+        .collect()
+}
+
+/// RouterOS 7's `/routing bgp session print`: a numbered entry for each
+/// session, `E` in front of an established one, its facts as `name=value`
+/// over several lines. A name that starts with a dot belongs to the group
+/// before it: `remote.address=192.0.2.1 .as=65001`.
+pub fn routeros_bgp_sessions(raw: &str) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut group = String::new();
+    for line in raw.lines() {
+        let mut words = line.split_whitespace().peekable();
+        let numbered = words
+            .peek()
+            .is_some_and(|w| w.chars().all(|c| c.is_ascii_digit()));
+        if numbered {
+            words.next();
+            let mut up = false;
+            while let Some(flag) = words.next_if(|w| w.chars().all(|c| c.is_ascii_uppercase())) {
+                up |= flag.contains('E');
+            }
+            out.push(json!({"proto": "bgp", "state": if up { "Established" } else { "Not established" }}));
+            group.clear();
+        }
+        let Some(Value::Object(m)) = out.last_mut() else {
+            continue;
+        };
+        for word in words {
+            let Some((name, value)) = word.split_once('=') else {
+                continue;
+            };
+            let name = match name.strip_prefix('.') {
+                Some(rest) => format!("{group}.{rest}"),
+                None => {
+                    group = name.split('.').next().unwrap_or("").to_string();
+                    name.to_string()
+                }
+            };
+            let field = match name.as_str() {
+                "remote.address" => "neighbor_ip",
+                "remote.as" => "remote_as",
+                "remote.id" => "router_id",
+                "uptime" => "uptime",
+                "vrf" => "vrf",
+                _ => continue,
+            };
+            // An address may carry its port after a slash or a hash.
+            let value = value
+                .trim_matches('"')
+                .split(['/', '#'])
+                .next()
+                .unwrap_or("");
+            m.insert(field.into(), json!(value));
+        }
+    }
+    out.retain(|r| r.get("neighbor_ip").is_some());
+    out
+}
+
+/// VyOS's `show version`: the release beside `Version:`, and the machine
+/// it runs on, its model and serial number, beside `Hardware model:` and
+/// `Hardware S/N:`.
+pub fn vyos_version(raw: &str) -> Vec<Value> {
+    let Some(release) = corelens_discover::release::release_in(raw) else {
+        return Vec::new();
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("os_version".into(), json!(release));
+    for line in raw.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let field = match key.trim() {
+            "Hardware model" => "model",
+            "Hardware S/N" => "serial",
+            _ => continue,
+        };
+        // A virtual machine's board is the hypervisor's, not a model.
+        let value = value.trim();
+        if field == "model" && corelens_discover::vyatta::model_of(raw).is_none() {
+            continue;
+        }
+        if !value.is_empty() {
+            m.insert(field.into(), json!(value));
+        }
+    }
+    vec![Value::Object(m)]
+}
+
+/// RouterOS's `/system routerboard print`: the board's serial number. Its
+/// `model` is the maker's order code (`RBD52G-5HacD2HnD`) where the board's
+/// name, which `/system resource print` and the router's own neighbours
+/// say, is the one a person knows it by (`hAP ac^2`), so the code is kept
+/// beside it. A virtual router says `routerboard: no` and has neither.
+/// From MikroTik's manual; not met on a device here.
+pub fn routeros_routerboard(raw: &str) -> Vec<Value> {
+    let mut m = serde_json::Map::new();
+    if let Some(serial) = corelens_discover::routeros::serials_of(raw).first() {
+        m.insert("serial".into(), json!(serial));
+    }
+    if let Some(code) = corelens_discover::routeros::order_code_of(raw) {
+        m.insert("order_code".into(), json!(code));
+    }
+    if m.is_empty() {
+        return Vec::new();
+    }
+    vec![Value::Object(m)]
+}
+
+/// Dell OS10's `show version`: `OS Version:`, `System Type:` (the model)
+/// and `Up Time:`, read as the classic crawler reads them.
+pub fn dell_os10_version(raw: &str) -> Vec<Value> {
+    let Some(release) = corelens_discover::release::release_in(raw) else {
+        return Vec::new();
+    };
+    let mut m = serde_json::Map::new();
+    m.insert("os_version".into(), json!(release));
+    if let Some(model) = corelens_discover::dell::model_of(raw) {
+        m.insert("model".into(), json!(model));
+    }
+    let uptime = raw.lines().find_map(|l| {
+        l.split_once(':')
+            .filter(|(k, _)| k.trim() == "Up Time")
+            .map(|(_, v)| v.trim())
+    });
+    if let Some(u) = uptime {
+        m.insert("uptime".into(), json!(u));
+    }
+    vec![Value::Object(m)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,6 +346,41 @@ mod tests {
         assert_eq!(rows[1]["local_interface"], "ether3");
         assert_eq!(rows[1]["neighbor_name"], "sw-nine");
         assert!(routeros_neighbors("bad command name neighbor (line 1 column 5)\n").is_empty());
+    }
+
+    /// RouterOS 7's manual: a session's facts over several lines, a name
+    /// that starts with a dot in the group before it.
+    #[test]
+    fn a_routeros_session_and_route_are_read() {
+        let sessions = routeros_bgp_sessions("Flags: E - established \n 0 E name=\"to-two-1\" \n     remote.address=192.0.2.2 .as=65002 .id=198.51.100.2 .capabilities=mp,rr \n     local.address=192.0.2.1 .as=65001 .id=198.51.100.1 \n     hold-time=3m keepalive-time=1m uptime=4h11m \n\n 1   name=\"to-three-1\" \n     remote.address=192.0.2.6 .as=65003 \n     local.address=192.0.2.5 .as=65001 \n");
+        assert_eq!(
+            sessions,
+            vec![
+                json!({"proto": "bgp", "state": "Established", "neighbor_ip": "192.0.2.2", "remote_as": "65002", "router_id": "198.51.100.2", "uptime": "4h11m"}),
+                json!({"proto": "bgp", "state": "Not established", "neighbor_ip": "192.0.2.6", "remote_as": "65003"}),
+            ]
+        );
+        assert!(routeros_bgp_sessions("Flags: E - established\n").is_empty());
+        let routes = routeros_routes("Flags: D - DYNAMIC; A - ACTIVE; c - CONNECT, s - STATIC, o - OSPF\nColumns: DST-ADDRESS, GATEWAY, DISTANCE\n#     DST-ADDRESS      GATEWAY           DISTANCE\n0  As 0.0.0.0/0        192.0.2.1                1\n1   s 0.0.0.0/0        192.0.2.9               20\n  DAo 198.51.100.0/24  192.0.2.2%ether2       110\n");
+        assert_eq!(
+            routes,
+            vec![
+                json!({"prefix": "0.0.0.0/0", "protocol": "static", "ad": "1", "next_hop": "192.0.2.1"}),
+                json!({"prefix": "198.51.100.0/24", "protocol": "ospf", "ad": "110", "next_hop": "192.0.2.2", "interface": "ether2"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn vyos_and_os10_name_their_release_and_their_model() {
+        assert_eq!(
+            vyos_version("Version:          VyOS 1.4.0\nRelease train:    sagitta\n\nArchitecture:     x86_64\nSystem:           KVM guest\n\nHardware vendor:  Example\nHardware model:   Example Router 9\nHardware S/N:     FAKE0001\n"),
+            vec![json!({"os_version": "1.4.0", "model": "Example Router 9", "serial": "FAKE0001"})]
+        );
+        assert_eq!(
+            dell_os10_version("Dell EMC Networking OS10 Enterprise\nOS Version: 10.5.5.0\nBuild Version: 10.5.5.0.98\nSystem Type: S5248F-ON\nUp Time: 3 weeks 1 day 04:02:11\n"),
+            vec![json!({"os_version": "10.5.5.0", "model": "S5248F-ON", "uptime": "3 weeks 1 day 04:02:11"})]
+        );
     }
 
     /// RouterOS 7's layout, the flags between the number and the name.

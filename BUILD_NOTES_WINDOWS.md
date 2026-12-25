@@ -31,18 +31,7 @@ Install these once (an elevated terminal for `winget`):
    `winget install OpenJS.NodeJS` and check `node --version` says v22. CI
    builds with 20; anything from 20 up works.
 
-4. **Python 3.12**, with pip and the `py` launcher.
-
-   ```powershell
-   winget install Python.Python.3.12
-   ```
-
-   It only fetches and unpacks the sidecar's hashed wheels; the installer
-   ships python.org's embeddable 3.12 (pinned in `sidecar/build/windows.ps1`),
-   not this one. `py -3.12` is found even when another Python is first on
-   `PATH`.
-
-5. **PowerShell 7** (`pwsh`), which the build scripts are written for, and
+4. **PowerShell 7** (`pwsh`), which the build scripts are written for, and
    **Git**:
 
    ```powershell
@@ -92,8 +81,8 @@ it once without changing the machine's policy.
 - `-NoSbom` — no cargo-auditable and no SBOM or audit afterwards. Quicker
   for trying something; not the build CI ships.
 - `-NoNpmCi` — keep `node_modules` as it is instead of a clean `npm ci`.
-- `-Thumbprint <thumbprint>` — Authenticode-sign the exe, the sidecar's
-  unsigned PE files and the installer with a certificate already in
+- `-Thumbprint <thumbprint>` — Authenticode-sign the exe, the Visio
+  converter's unsigned PE files and the installer with a certificate already in
   `Cert:\CurrentUser\My` (or set `CORELENS_SIGN_THUMBPRINT`). The settings go
   in through an extra `--config`, so `tauri.conf.json` is not changed.
   Without it the installer is unsigned and SmartScreen will say so.

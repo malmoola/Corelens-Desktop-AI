@@ -28,9 +28,9 @@ const project = {
 };
 
 const RUNS = [
-  { stamp: "20260828-110000", devices: 3, kinds: ["running", "show-commands"] },
-  { stamp: "20260828-090000", devices: 3, kinds: ["running", "show-commands"] },
-  { stamp: "20260827-090000", devices: 1, kinds: ["running"] },
+  { stamp: "20260828-110000", devices: 3, kinds: ["running", "show-commands"], previous: "20260828-090000", shared: 3 },
+  { stamp: "20260828-090000", devices: 3, kinds: ["running", "show-commands"], previous: "20260827-090000", shared: 1 },
+  { stamp: "20260827-090000", devices: 1, kinds: ["running"], previous: null, shared: 0 },
 ];
 
 const part = (name, status, extra = {}) => ({
@@ -93,10 +93,21 @@ await page.addInitScript(({ p, runs, comparison }) => {
   if (!localStorage.getItem("corelens.projects.v1")) {
     localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   }
+  // Times on the 24-hour clock of this computer, so what is read below does
+  // not depend on the zone of whoever runs this.
+  if (!localStorage.getItem("cv.e2e.dtg")) localStorage.setItem("corelens.view.timeFormat", "local-24");
   let next = 1;
   window.__cvCalls = [];
   // Survives a reload, because this script runs again on every navigation.
   window.__cvRuns = localStorage.getItem("cv.e2e.ba.oneRun") ? [runs[0]] : runs;
+  // Two later backups: of a device no other run holds, then of the three.
+  if (localStorage.getItem("cv.e2e.ba.others")) {
+    window.__cvRuns = [
+      { stamp: "20260829-120000", devices: 3, kinds: ["running"], previous: "20260828-110000", shared: 3 },
+      { stamp: "20260829-110000", devices: 1, kinds: ["running"], previous: null, shared: 0 },
+      ...runs,
+    ];
+  }
   window.__cvCompareFails = false;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
@@ -116,6 +127,11 @@ await page.addInitScript(({ p, runs, comparison }) => {
         if (window.__cvCompareFails) return Promise.reject("`../x` is not a backup run");
         // Asked for masked, as Rust answers: every line through the scrub.
         if (args.masked) return Promise.resolve(JSON.parse(JSON.stringify(comparison).replace(/fixture-pw-000\d/g, "<removed>")));
+        if (args.after === "20260829-110000") {
+          const only = (device, before) => ({ device, kind: "running", before: before ? "b.txt" : null, after: before ? null : "a.txt", changed: 1,
+            parts: [{ ...comparison[0].parts[0], name: "running-config", status: before ? "onlyBefore" : "onlyAfter", lines: [], hunks: [] }] });
+          return Promise.resolve([only("LAB-SW-A", true), only("LAB-RTR-B", true), only("LAB-CORE-1", false)]);
+        }
         return Promise.resolve(comparison);
       }
       if (cmd === "pick_export_target") {
@@ -177,8 +193,11 @@ await after.selectOption("20260828-090000");
 await settle(page);
 check("the same run on both sides cannot be compared", await compare.isDisabled());
 check("and says why", (await section.innerText()).includes("Pick two different runs"));
+check("a run before that holds only some of the devices says how many",
+  (await section.locator('[data-region="run-before-some"]').innerText().catch(() => "")).includes("holds 1 of the 3 devices"));
 await after.selectOption("20260828-110000");
 await settle(page);
+check("and one that holds them all does not", (await section.locator('[data-region="run-before-some"]').count()) === 0);
 
 await compare.click();
 await settle(page);
@@ -187,7 +206,12 @@ check("the chosen pair is what is asked for",
   call?.args?.before === "20260828-090000" && call?.args?.after === "20260828-110000", JSON.stringify(call));
 
 const text = await section.innerText();
-check("a summary counts what changed", text.includes("3 of 4 captures changed"), text.slice(0, 300));
+// Counted by device, as the saved document counts them: the page said
+// "3 of 4 captures changed" over a file that said one device changed.
+const pageSummary = await section.locator('[data-region="before-after-summary"]').innerText().catch(() => "");
+check("a summary counts each device once, by what happened to it",
+  pageSummary.includes("3 devices compared between 2026-08-28 09:00:00 and 2026-08-28 11:00:00: 1 changed, 1 unchanged, 0 with a capture in one run only, 1 only in the before run, 0 only in the after run."),
+  pageSummary || text.slice(0, 300));
 
 const devices = section.locator(".cv-compared-device");
 // Checked on the device headings: a changed line elsewhere may mention the
@@ -254,7 +278,16 @@ check("a device missing from the after run is listed, not dropped",
   check("the Markdown file is named for the project and the pair",
     md.picked?.args?.filename === "ba-before-after-20260828-090000-20260828-110000.md", JSON.stringify(md.picked?.args));
   check("the Markdown names both runs", md.text.includes("- Before: 2026-08-28 09:00:00 (run 20260828-090000)") && md.text.includes("- After: 2026-08-28 11:00:00 (run 20260828-110000)"), md.text.slice(0, 400));
-  check("and counts devices compared, changed, unchanged and in one run only", md.text.includes("| 3 | 1 | 1 | 1 | 0 |"), md.text.slice(0, 800));
+  check("and counts devices compared, changed, unchanged and in one run only", md.text.includes("| 3 | 1 | 1 | 0 | 1 | 0 |"), md.text.slice(0, 800));
+  {
+    // The page and the file say the same numbers.
+    const row = md.text.split("\n").find((l) => /^\| \d+ \|/.test(l)) ?? "";
+    const fromFile = row.split("|").map((x) => x.trim()).filter(Boolean).map(Number);
+    const fromPage = (pageSummary.match(/\d+(?= (devices? compared|changed|unchanged|with a capture|only in))/g) ?? []).map(Number);
+    check("the page's counts are the saved file's, and they add up",
+      fromFile.length === 6 && JSON.stringify(fromFile) === JSON.stringify(fromPage) && fromFile.slice(1).reduce((a, b) => a + b, 0) === fromFile[0],
+      `${JSON.stringify(fromFile)} ${JSON.stringify(fromPage)}`);
+  }
   check("and gives each change under its section with both line numbers",
     md.text.includes("interface GigabitEthernet1/0/3 `-11,4 +11,5`") && md.text.includes("   13 +  description uplink to LAB-RTR-B") && md.text.includes("_10 unchanged lines_"));
   check("and each show command that changed", md.text.includes("**show clock**: +1 −1") && !md.text.includes("show cdp neighbors"));
@@ -273,6 +306,18 @@ await settle(page);
 check("unticking the filter shows the unchanged device too", (await devices.count()) === 4);
 check("and the unchanged command", (await showA.innerText()).includes("show cdp neighbors"));
 
+// A comparison of two runs is not left standing under two others.
+{
+  await before.selectOption("20260827-090000");
+  await settle(page);
+  check("choosing another run puts the comparison away", (await section.locator(".cv-before-after-result").count()) === 0);
+  const other = await section.locator('[data-region="before-after-other-runs"]').innerText().catch(() => "");
+  check("and says which two it was of", other.includes("2026-08-28 09:00:00 and 2026-08-28 11:00:00"), other);
+  await before.selectOption("20260828-090000");
+  await settle(page);
+  check("choosing the two again brings it back", (await devices.count()) === 4 && (await section.locator('[data-region="before-after-other-runs"]').count()) === 0);
+}
+
 await page.evaluate(() => { window.__cvCompareFails = true; });
 await compare.click();
 await settle(page);
@@ -289,6 +334,31 @@ check("and the section says how to get a pair",
   (await lonely.innerText()).includes("one backup before a change and one after"), await lonely.innerText());
 await page.evaluate(() => localStorage.removeItem("cv.e2e.ba.oneRun"));
 
+// The run just before can be of other devices: the one to compare with is
+// the last that holds one of these, and where there is none it is said.
+await page.evaluate(() => { localStorage.setItem("cv.e2e.ba.others", "1"); localStorage.setItem("cv.e2e.dtg", "1"); localStorage.removeItem("corelens.view.timeFormat"); });
+await openBackups();
+{
+  const runBefore = section.locator('[data-action="compare-run-before"]');
+  check("times here are written as the rest of the application writes them",
+    /^\d{6}:\d{2}Z [A-Z]{3} \d{2} · 3 devices$/.test((await after.locator("option").first().innerText()).trim()), await after.locator("option").first().innerText());
+  check("Before starts at the run that holds the same devices, not at the one just before", (await before.inputValue()) === "20260828-110000", await before.inputValue());
+  await runBefore.click();
+  await settle(page);
+  const asked = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "compare_backup_runs").at(-1)?.args);
+  check("and so does Compare with the run before", asked?.before === "20260828-110000" && asked?.after === "20260829-120000", JSON.stringify(asked));
+  await after.selectOption("20260829-110000");
+  await settle(page);
+  check("a run whose devices no earlier one holds has none to compare with", await runBefore.isDisabled());
+  check("and that is said", (await section.locator('[data-region="no-run-before"]').innerText().catch(() => "")).includes("No earlier run took the same"));
+  await compare.click();
+  await settle(page);
+  const said = await section.locator('[data-region="before-after-summary"]').innerText().catch(() => "");
+  check("two runs with no device in common are said to have compared nothing", /^Nothing was compared/.test(said) && /of 2 devices/.test(said) && /of 1 device\./.test(said), said);
+  check("with no list of everything under it, and nothing to save", (await section.locator(".cv-compared-device").count()) === 0 && (await section.locator('[data-region="before-after-save"]').count()) === 0);
+}
+await page.evaluate(() => localStorage.removeItem("cv.e2e.ba.others"));
+
 // ------------------------------------------ a long diff says it is cut short
 // "250 lines differ." stood over the first two hundred of them, and nothing
 // said the other fifty were not there.
@@ -296,14 +366,14 @@ await openBackups();
 {
   await page.locator(".cv-backup-list button", { hasText: "EXAMPLE-SW" }).click();
   await settle(page);
-  await page.locator(".cv-backup-captures button", { hasText: "Diff to previous" }).first().click();
+  await page.locator(".cv-backup-captures button", { hasText: "Compare with the previous" }).first().click();
   await settle(page);
   const lines = () => page.locator(".cv-diff-body > span:is(.is-added, .is-removed)").count();
   check("a diff longer than is drawn says how many lines differ", /250 lines differ/.test(await page.locator(".cv-diff").innerText()));
   const more = page.locator('[data-region="diff-more"]');
   check("and how many of them are not shown", (await lines()) === 200 && /50 more are not/.test(await more.innerText().catch(() => "")), `${await lines()} line(s); ${await more.innerText().catch(() => "nothing said")}`);
   const heads = await page.locator(".cv-diff [data-region='hunk-head']").allInnerTexts();
-  check("Diff to previous heads each change with its section and line numbers",
+  check("Compare with the previous heads each change with its section and line numbers",
     heads[0]?.includes("interface Vlan20") && heads[0]?.includes("-5,3 +5,2") && /top level/i.test(heads[1] ?? ""), JSON.stringify(heads));
   check("and keeps the unchanged lines around it",
     (await page.locator(".cv-diff .is-same", { hasText: "interface Vlan20" }).count()) === 1);

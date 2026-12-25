@@ -19,6 +19,7 @@ mod change_record;
 mod checkpoint;
 mod countdown;
 mod delete_open;
+mod device_port;
 mod eos;
 mod fake_state;
 mod fortios;
@@ -1121,10 +1122,12 @@ async fn push_planned(lab: &Lab, edit: impl FnOnce(&mut Target)) -> (bool, Chang
         parent: None,
         request: Default::default(),
     };
-    let mut s = open_session(
+    let login = super::super::login_for(host.state, "p1", "SW1", host.ssh_port).unwrap();
+    let mut s = open_login(
         &host,
         "p1",
-        "SW1",
+        login,
+        CHANGE_USE,
         For {
             change: "vetagain",
             step: "push",

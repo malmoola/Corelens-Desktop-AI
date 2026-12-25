@@ -86,7 +86,7 @@ async fn every_platforms_row_reaches_its_target_and_the_push_types_the_frozen_ti
         );
         assert!(
             t.rollback_plan
-                .contains(&format!("{} minute(s)", timer.minutes)),
+                .contains(&format!("{} minutes", timer.minutes)),
             "{kind:?}: {}",
             t.rollback_plan
         );

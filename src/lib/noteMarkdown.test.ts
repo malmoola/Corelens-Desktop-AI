@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { inlinePieces, noteBlocks, plainLine } from './noteMarkdown';
+import { inlinePieces, noteBlocks, plainLine, withCheck } from './noteMarkdown';
 
 describe('note Markdown', () => {
   it('reads the blocks a note understands', () => {
@@ -22,6 +22,16 @@ describe('note Markdown', () => {
       { kind: 'link', text: 'runbook', url: 'https://wiki.example/r' },
     ]);
     expect(inlinePieces('2 * 3 and a_b_c [brackets] no url')).toEqual([{ kind: 'text', text: '2 * 3 and a_b_c [brackets] no url' }]);
+  });
+
+  it('ticks and clears the box on one line, and touches nothing else', () => {
+    const body = '## Pre-check\n- [ ] Baseline captured\n* [X] Step 1\n- [ ] Baseline captured\nsee [ ] here';
+    const ticked = withCheck(body, 1, true);
+    expect(ticked).toBe('## Pre-check\n- [x] Baseline captured\n* [X] Step 1\n- [ ] Baseline captured\nsee [ ] here');
+    expect(withCheck(ticked, 1, false)).toBe(body);
+    expect(withCheck(body, 2, false)).toContain('* [ ] Step 1');
+    // A line with no box of its own is left as it is.
+    for (const line of [0, 4, 99]) expect(withCheck(body, line, true)).toBe(body);
   });
 
   it('writes a block as plain text for the export', () => {

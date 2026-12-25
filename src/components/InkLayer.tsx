@@ -42,6 +42,9 @@ export const InkTools = memo(function InkTools() {
   const setTool = useStore((s) => s.setInkTool);
   const hidden = useStore((s) => activePage(s.doc).canvas.inkHidden ?? false);
   const draft = useRef<InkStroke | null>(null);
+  /** Whether the eraser has rubbed out a stroke since it was pressed: what
+   *  one drag of it takes away comes back with one Undo. */
+  const erased = useRef(false);
 
   useEffect(() => {
     if (!tool) return;
@@ -57,7 +60,9 @@ export const InkTools = memo(function InkTools() {
     const p = at(e);
     const zoom = rf.getZoom();
     const hit = [...(activePage(useStore.getState().doc).canvas.ink ?? [])].reverse().find((s) => hitsStroke(s, p.x, p.y, 6 / zoom));
-    if (hit) useStore.getState().removeInkStroke(hit.id);
+    if (!hit) return;
+    useStore.getState().removeInkStroke(hit.id, erased.current);
+    erased.current = true;
   };
 
   // The pen, the eraser, the inks and the width are chosen on the canvas
@@ -71,6 +76,7 @@ export const InkTools = memo(function InkTools() {
             if (e.button !== 0) return;
             (e.target as HTMLElement).setPointerCapture(e.pointerId);
             if (tool.mode === 'eraser') {
+              erased.current = false;
               eraseAt(e);
               return;
             }

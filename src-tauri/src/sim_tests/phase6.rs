@@ -3,7 +3,7 @@
 //! PAN-OS object reader and the run timeline, read over real simulator
 //! runs: the simulated campus, the ASA site, the Palo Alto edge and the
 //! branch FortiGate, read from their replies the way a collection reads a
-//! device and written with `write_offline_run`, with no sidecar and no
+//! device and written with `write_offline_run`, with no session and no
 //! device.
 //!
 //! The beds:
@@ -2457,6 +2457,7 @@ fn the_timeline_counts_each_run_against_the_run_before_it() {
         "p1",
         catalogs(),
         &crate::timetravel::CountsMemo::default(),
+        |_| (),
     )
     .unwrap();
     let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();

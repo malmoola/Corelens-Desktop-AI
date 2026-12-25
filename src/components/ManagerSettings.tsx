@@ -1,10 +1,13 @@
+import { useTimes } from './useTimes';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, isDesktop, type ManagerConnection, type ManagerConnectionTest } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
-import { useSettingsSection } from './settingsSection';
+import { useSectionShown, useSettingsSection } from './settingsSection';
+import { confirmInApp } from '../lib/ask';
+import { problemText } from '../lib/problem';
 
 type Kind = ManagerConnection['kind'];
 
@@ -42,10 +45,11 @@ function HowTo({ id, text }: { id: string; text: string }) {
  * with the login until it is.
  */
 function TestResult({ r, busy, onTrust }: { r: ManagerConnectionTest; busy: boolean; onTrust: (fingerprint: string) => void }) {
+  const times = useTimes();
   const cert = r.certificate;
   return (
     <div className="cv-help" data-hint="managers-test">
-      <div data-hint="managers-test-when">{t('managers.testedAt', { when: new Date(r.testedMs).toLocaleString() })}</div>
+      <div data-hint="managers-test-when">{t('managers.testedAt', { when: times.when(r.testedMs) })}</div>
       {r.reachable ? (
         <div data-hint="managers-test-reach">{t('managers.reachable')}</div>
       ) : (
@@ -90,20 +94,6 @@ function TestResult({ r, busy, onTrust }: { r: ManagerConnectionTest; busy: bool
 }
 
 /**
- * The application's Settings once held the FMC and ISE connections; they
- * are a project's now, and this says where they went.
- */
-export function ManagerSettingsMoved() {
-  const section = useSettingsSection();
-  return (
-    <section {...section('managers')} className="cv-settings-block" data-region="managers-moved">
-      <h2>{t('managers.title')}</h2>
-      <p className="cv-help">{t('managers.movedToProjects')}</p>
-    </section>
-  );
-}
-
-/**
  * The FMCs, cloud-delivered FMCs and ISE nodes the open project reads
  * from, in that project's Settings: each customer's own, and no other
  * project's. The password or token goes to Rust, sealed under the vault's
@@ -129,12 +119,13 @@ export function ManagerSettings() {
   const [testing, setTesting] = useState<string | null>(null);
 
   const reload = useCallback(() => {
-    ipc.managerConnections().then(setList).catch((e: unknown) => setProblem(String(e)));
-    ipc.managerConnectionsBefore().then(setEarlier).catch((e: unknown) => setProblem(String(e)));
+    ipc.managerConnections().then(setList).catch((e: unknown) => setProblem(problemText(e)));
+    ipc.managerConnectionsBefore().then(setEarlier).catch((e: unknown) => setProblem(problemText(e)));
   }, []);
+  const shown = useSectionShown('managers');
   useEffect(() => {
-    reload();
-  }, [reload, vaultRevision]);
+    if (shown) reload();
+  }, [reload, vaultRevision, shown]);
 
   const reset = () => {
     setAdding(false);
@@ -175,24 +166,27 @@ export function ManagerSettings() {
         reset();
         reload();
       })
-      .catch((e: unknown) => setProblem(String(e)));
+      .catch((e: unknown) => setProblem(problemText(e)));
   };
 
-  const remove = (c: ManagerConnection) => {
-    ipc.managerConnectionDelete(c.id).then(reload).catch((e: unknown) => setProblem(String(e)));
+  const remove = async (c: ManagerConnection) => {
+    if (!(await confirmInApp(t('managers.deleteAsk', { name: c.label }), { yes: t('managers.delete'), no: t('ask.keep'), danger: true }))) return;
+    ipc.managerConnectionDelete(c.id).then(reload).catch((e: unknown) => setProblem(problemText(e)));
   };
   const copyHere = (c: ManagerConnection) => {
     setProblem('');
     setNote('');
-    ipc.managerConnectionAdopt(c.id).then(() => { setNote(t('managers.adopted', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(String(e)));
+    ipc.managerConnectionAdopt(c.id).then(() => { setNote(t('managers.adopted', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(problemText(e)));
   };
-  const removeEarlier = (c: ManagerConnection) => {
+  const removeEarlier = async (c: ManagerConnection) => {
+    if (!(await confirmInApp(t('managers.deleteBeforeAsk', { name: c.label }), { yes: t('managers.deleteBefore'), no: t('ask.keep'), danger: true }))) return;
     setProblem('');
     setNote('');
-    ipc.managerConnectionDeleteBefore(c.id).then(reload).catch((e: unknown) => setProblem(String(e)));
+    ipc.managerConnectionDeleteBefore(c.id).then(reload).catch((e: unknown) => setProblem(problemText(e)));
   };
-  const forgetPin = (c: ManagerConnection) => {
-    ipc.managerConnectionForgetPin(c.id).then(() => { setNote(t('managers.pinForgotten', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(String(e)));
+  const forgetPin = async (c: ManagerConnection) => {
+    if (!(await confirmInApp(t('managers.forgetPinAsk', { name: c.label }), { yes: t('managers.forgetPin'), no: t('ask.keep'), danger: true }))) return;
+    ipc.managerConnectionForgetPin(c.id).then(() => { setNote(t('managers.pinForgotten', { name: c.label })); reload(); }).catch((e: unknown) => setProblem(problemText(e)));
   };
   const test = (c: ManagerConnection, trust?: string) => {
     setProblem('');
@@ -201,7 +195,7 @@ export function ManagerSettings() {
     ipc
       .managerConnectionTest(c.id, trust)
       .then((r) => { setTests((all) => ({ ...all, [c.id]: r })); reload(); })
-      .catch((e: unknown) => setProblem(String(e)))
+      .catch((e: unknown) => setProblem(problemText(e)))
       .finally(() => setTesting(null));
   };
 
@@ -236,8 +230,8 @@ export function ManagerSettings() {
                     <button type="button" className="cv-btn cv-btn-small" data-action="managers-test" title={t('managers.testHint')}
                       disabled={testing !== null} onClick={() => test(c)}>{testing === c.id ? t('managers.testing') : t('managers.test')}</button>
                     <button type="button" className="cv-btn cv-btn-small" onClick={() => edit(c)}>{t('managers.edit')}</button>
-                    {c.pinned && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => forgetPin(c)}>{t('managers.forgetPin')}</button>}
-                    <button type="button" className="cv-btn cv-btn-small" onClick={() => remove(c)}>{t('managers.delete')}</button>
+                    {c.pinned && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => void forgetPin(c)}>{t('managers.forgetPin')}</button>}
+                    <button type="button" className="cv-btn cv-btn-small" onClick={() => void remove(c)}>{t('managers.delete')}</button>
                   </td>
                 </tr>
                 {tests[c.id] && (
@@ -272,7 +266,7 @@ export function ManagerSettings() {
                     <button type="button" className="cv-btn cv-btn-small" data-action="managers-use-here" title={t('managers.useHereHint')}
                       onClick={() => copyHere(c)}>{t('managers.useHere')}</button>
                     <button type="button" className="cv-btn cv-btn-small" data-action="managers-delete-before" title={t('managers.deleteBeforeHint')}
-                      onClick={() => removeEarlier(c)}>{t('managers.deleteBefore')}</button>
+                      onClick={() => void removeEarlier(c)}>{t('managers.deleteBefore')}</button>
                   </td>
                 </tr>
               ))}
@@ -321,8 +315,10 @@ export function ManagerSettings() {
             <input className="cv-input" type="password" value={secret} autoComplete="off"
               placeholder={editing ? t('managers.keepSecret') : ''} onChange={(e) => setSecret(e.target.value)} />
           </label>
-          <button type="button" className="cv-btn cv-btn-start" data-action="managers-save" disabled={!canSave} onClick={save}>{t('managers.save')}</button>
-          <button type="button" className="cv-btn" onClick={reset}>{t('managers.cancel')}</button>
+          <div className="cv-settings-form-actions">
+            <button type="button" className="cv-btn cv-btn-start" data-action="managers-save" disabled={!canSave} onClick={save}>{t('managers.save')}</button>
+            <button type="button" className="cv-btn" onClick={reset}>{t('managers.cancel')}</button>
+          </div>
         </div>
       )}
     </section>

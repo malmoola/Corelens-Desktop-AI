@@ -72,9 +72,36 @@ afterEach(() => {
 });
 
 describe('what they answer', () => {
-  it('counts health over the devices, and apart from what is drawn and not a device', () => {
-    expect(healthCounts(s())).toEqual({ unknown: 1, healthy: 2, warning: 0, down: 1, disabled: 0, maintenance: 0 });
+  it('counts health over the devices, and a section drawn round them is not one that was not checked', () => {
+    expect(healthCounts(s())).toEqual({ unknown: 0, healthy: 2, warning: 0, down: 1, disabled: 0, maintenance: 0 });
     expect(deviceHealthCounts(s())).toEqual({ unknown: 0, healthy: 2, warning: 0, down: 1, disabled: 0, maintenance: 0 });
+    expect(deviceCount(s())).toBe(3);
+  });
+
+  it('counts no boundary and no plain shape either, in the top bar or as a device', () => {
+    useStore.setState((st) => ({
+      doc: {
+        ...st.doc,
+        pages: st.doc.pages.map((p, n) => (n === 0
+          ? { ...p, nodes: [...p.nodes, dev('vlan', 840, { deviceType: 'zone', boundaryKind: 'vlan' }), dev('box', 1040, { deviceType: 'rectangle' }), dev('words', 1240, { deviceType: 'text' })] }
+          : p)),
+      },
+    }));
+    expect(healthCounts(s())).toEqual({ unknown: 0, healthy: 2, warning: 0, down: 1, disabled: 0, maintenance: 0 });
+    expect(deviceCount(s())).toBe(3);
+  });
+
+  it('counts a shape a check was put on by that check, in the top bar, and still not as a device', () => {
+    useStore.setState((st) => ({
+      doc: {
+        ...st.doc,
+        probes: [...st.doc.probes, probe('p-cloud', 'cloud')],
+        pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [...p.nodes, dev('cloud', 840, { deviceType: 'cloud' })] } : p)),
+      },
+      runtime: new Map([...st.runtime, ['p-cloud', result('p-cloud', 'down')]]),
+    }));
+    expect(healthCounts(s()).down).toBe(2);
+    expect(deviceHealthCounts(s()).down).toBe(1);
     expect(deviceCount(s())).toBe(3);
   });
 

@@ -138,6 +138,42 @@ pub trait Place {
     fn write(&self, text: &str) -> Result<(), String>;
 }
 
+/// The marker a database is to hold after an earlier copy of it has taken
+/// its place: `before` is the marker the database held until then,
+/// `restored` the one the copy brought. Neither time goes back: the first
+/// start is the earlier of the two and the latest time seen the later, as
+/// [`reconcile`] reads several places. A marker that was damaged stays as
+/// it was, so putting a copy back is no way to clear it. `None` when
+/// neither held one.
+pub fn never_back(before: Option<&str>, restored: Option<&str>) -> Option<String> {
+    let place = "database";
+    let Some(before) = before else {
+        return restored.map(str::to_string);
+    };
+    let Some((install, was)) = open(place, before) else {
+        // Damaged: what the next check finds is what it would have found.
+        return Some(before.to_string());
+    };
+    let Some((old_install, old)) = restored.and_then(|text| open(place, text)) else {
+        return Some(before.to_string());
+    };
+    // The install is the one whose first start is the earlier, as in
+    // `reconcile`; the marker before wins a tie.
+    let install = if old.first < was.first {
+        old_install
+    } else {
+        install
+    };
+    Some(seal(
+        place,
+        &install,
+        Marker {
+            first: was.first.min(old.first),
+            latest: was.latest.max(old.latest),
+        },
+    ))
+}
+
 /// The database's marker: one row of `licence_marker`.
 pub struct DbPlace<'a>(pub &'a Connection);
 

@@ -14,10 +14,16 @@ import {
 } from './topology';
 import type { CrawledDevice, DeviceClassName, Neighbor } from './ipc';
 import { inferredSwitches, selectAttached } from './attached';
-import type { DeviceNodeData, LinkData } from '../types/domain';
+import { pagesAsRead } from './migrate';
+import type { DeviceNodeData, LinkData, VirtualAddress } from '../types/domain';
 import { drawsStacked } from './stacked';
 import { kindOf, strokeFor } from './linkStyle';
 import { ROLE_TYPE } from './roles';
+import { inventoryRows } from './inventoryTable';
+import { anyOverlap } from './layoutPieces';
+import { footprintsOf } from './layoutScope';
+import { reconcile } from './reconcile';
+import type { TopoEdge } from '../state/store';
 
 const neighbor = (
   name: string,
@@ -148,33 +154,62 @@ describe('buildTopology', () => {
    * carries three lines under a 176x96 glyph, so the gap that matters is the
    * one a label needs, not the one the box needs.
    */
-  it('leaves room for the label, not just the glyph', () => {
+  it.each([
+    { nodeStyle: 'card', width: 176, height: 96, clear: 96 },
+    { nodeStyle: 'glyph', width: 76, height: 76, clear: 30 },
+  ] as const)('leaves room for the label, not just the glyph: $nodeStyle', ({ nodeStyle, width, height, clear }) => {
     const src = {
       devices: [
         device('CORE', '10.0.0.1', [
-          neighbor('S224ENTF19001615', 'Gi1/0/1', 'port24'),
-          neighbor('LRM-PU431F-2642', 'Gi1/0/2', 'eth1'),
-          neighbor('WORKSTATION-01', 'Gi1/0/3', 'eth0'),
+          neighbor('EXAMPLE-FSW-1', 'Gi1/0/1', 'port24'),
+          neighbor('EXAMPLE-AP-1', 'Gi1/0/2', 'eth1'),
+          neighbor('EXAMPLE-PC-1', 'Gi1/0/3', 'eth0'),
         ], { hops: 0 }),
-        device('S224ENTF19001615', '10.0.0.2', [], { hops: 1 }),
-        device('LRM-PU431F-2642', '10.0.0.3', [], { hops: 1 }),
-        device('WORKSTATION-01', '10.0.0.4', [], { hops: 1 }),
+        device('EXAMPLE-FSW-1', '10.0.0.2', [], { hops: 1 }),
+        device('EXAMPLE-AP-1', '10.0.0.3', [], { hops: 1 }),
+        device('EXAMPLE-PC-1', '10.0.0.4', [], { hops: 1 }),
       ],
       notVisited: [],
     };
-    const t = buildTopology(src, 'p');
+    const t = buildTopology(src, 'p', { nodeStyle });
     const at = (label: string) =>
       t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.position;
+    for (const n of t.nodes) expect([n.width, n.height]).toEqual([width, height]);
 
-    // Three devices share a row; none may sit within a glyph-width of another.
-    const row = ['S224ENTF19001615', 'LRM-PU431F-2642', 'WORKSTATION-01']
-      .map((l) => at(l).x)
-      .sort((a, b) => a - b);
-    for (let i = 1; i < row.length; i += 1) {
-      expect(row[i]! - row[i - 1]!).toBeGreaterThan(176 + 100);
+    // Each of the three has room for its own name: no name on another
+    // name or on another device, and two in one row a symbol and its
+    // clear space apart.
+    const leaves = ['EXAMPLE-FSW-1', 'EXAMPLE-AP-1', 'EXAMPLE-PC-1'];
+    const feet = footprintsOf(t.nodes, t.edges, nodeStyle);
+    expect(anyOverlap(t.nodes.map((n) => ({ at: n.position, foot: feet.get(n.id)! })))).toBe(false);
+    for (const a of leaves) {
+      for (const b of leaves) {
+        if (a !== b && at(a).y === at(b).y) expect(Math.abs(at(a).x - at(b).x)).toBeGreaterThanOrEqual(width + clear);
+      }
     }
-    // And the row below the seed clears the seed's own three lines of label.
-    expect(at('S224ENTF19001615').y - at('CORE').y).toBeGreaterThan(96 + 150);
+    // And the row below the seed clears the seed's own lines of label.
+    const seed = t.nodes.find((n) => (n.data as DeviceNodeData).label === 'CORE')!;
+    expect(at('EXAMPLE-FSW-1').y).toBeGreaterThan(seed.position.y + height + feet.get(seed.id)!.labelH + 12);
+  });
+
+  it('stores every device it draws at the size the page draws one: a symbol, unless the page draws cards', () => {
+    // One logged in to, one only a neighbour names, a switch inferred from a
+    // crowd on a port, and the silent devices behind it.
+    const crowd = ['02:5e:00:00:71:01', '02:5e:00:00:71:02', '02:5e:00:00:71:03'].map((mac) => attached(mac, 'Gi0/5', { portPopulation: 3 }));
+    const src = { devices: [device('SW1', '192.0.2.7', [neighbor('SW2', 'Gi0/1', 'Gi0/24')], { attached: crowd })], notVisited: [] };
+    const chosen = crowd.map((d) => ({ device: d, host: 'SW1' }));
+    const built = (nodeStyle?: 'glyph' | 'card') => buildTopology(src, 'p', { attached: chosen, inferred: inferredSwitches(chosen), nodeStyle });
+    const sizes = (t: ReturnType<typeof buildTopology>) => [...new Set(t.nodes.map((n) => `${n.width}x${n.height}`))];
+    expect(built().nodes.length).toBe(6);
+    expect(sizes(built())).toEqual(['76x76']);
+    expect(sizes(built('glyph'))).toEqual(['76x76']);
+    expect(sizes(built('card'))).toEqual(['176x96']);
+    // Read again as a project is opened, nothing of it is changed.
+    for (const style of ['glyph', 'card'] as const) {
+      const nodes = built(style).nodes;
+      const page = { id: 'p1', name: 'Page 1', nodes, edges: [], canvas: { nodeStyle: style } } as never;
+      expect(pagesAsRead([page]).squared).toBe(0);
+    }
   });
 
   it('a link read from a description or entered by hand is marked on the diagram', () => {
@@ -297,6 +332,35 @@ describe('buildTopology', () => {
     // Drawn again onto the same diagram: nothing doubled.
     const again = buildTopology(src, 'p', { views: { physical: 'phys', logical: 'logi' }, existingNodes: t.nodes, existingEdges: t.edges });
     expect(again.edges.filter((e) => (e.data as LinkData).overlay)).toHaveLength(0);
+  });
+
+  it('says on a layer-3 hop drawn already that a default route goes by it, where the run found one', () => {
+    const route = (prefix: string, hop: string) => ({ family: 4 as const, prefix, code: 'S', protocol: 'static', nextHops: [hop], interface: null, distance: 1, metric: 0 });
+    const run = (...prefixes: string[]) => ({ devices: [device('BRANCH', '192.0.2.2', [], { routes: prefixes.map((p) => route(p, '192.0.2.1')) }), device('PROVIDER', '192.0.2.1', [], { hops: 1 })], notVisited: [] });
+    const opts = { views: { physical: 'phys', logical: 'logi' } };
+    const src = run('198.51.100.0/26', '198.51.100.64/26', '198.51.100.128/26', '0.0.0.0/0');
+    const t = buildTopology(src, 'p', opts);
+    const l3 = t.edges.find((e) => (e.data as LinkData).layer3)!;
+    const again = (e: TopoEdge, now = src) => buildTopology(now, 'p', { ...opts, existingNodes: t.nodes, existingEdges: [e] }).linkUpdates;
+    expect(l3.data).toMatchObject({ direction: 'forward', defaultRoute: true });
+    expect(again(l3)).toEqual([]);
+    // As an earlier version drew it, its note too short to name the route.
+    const old = { ...l3, data: { ...l3.data, defaultRoute: undefined } } as TopoEdge;
+    const [said] = again(old);
+    expect(said!.edge.id).toBe(l3.id);
+    expect(said!.edge.data).toMatchObject({ direction: 'forward', defaultRoute: true });
+    // Drawn from the other end, by a route to some networks: the arrow turns.
+    const turned = { ...old, source: old.target, target: old.source, data: { ...old.data, notes: 'Mine' } } as TopoEdge;
+    expect(again(turned)[0]!.edge.data).toMatchObject({ direction: 'reverse', defaultRoute: true, notes: 'Mine' });
+    // Nothing to say where the run found no default route, or each routes by the other.
+    expect(again(old, run('198.51.100.0/26'))).toEqual([]);
+    expect(again({ ...old, data: { ...old.data, direction: 'both' } } as TopoEdge)).toEqual([]);
+    // And the review says what is new of the link.
+    const page = { nodes: t.nodes, edges: [old] };
+    const review = reconcile({ page, topo: buildTopology(src, 'p', { ...opts, existingNodes: t.nodes, existingEdges: [old] }), devices: src.devices, inScope: () => true });
+    const change = review.find((c) => c.id === `change-link:${l3.id}`)!;
+    expect(change.accept).toBe(true);
+    expect(change.details).toEqual(['The default route of BRANCH goes by it: its other end is the way out, and stands above BRANCH when the page is arranged']);
   });
 
   it('draws cables on the physical view and layer-3 hops on the logical one', () => {
@@ -995,7 +1059,15 @@ describe('port-channels fold into one link', () => {
       'p1',
     );
     expect(built.edges).toHaveLength(1);
-    expect(built.edges[0]!.data!.sourcePortLabel).toBe('Po1');
+    const edge = built.edges[0]!;
+    const near = built.nodes.find((n) => (n.data as DeviceNodeData).label === '9300-LAB')!.id;
+    const [mine, other] = edge.source === near ? (['source', 'target'] as const) : (['target', 'source'] as const);
+    expect(edge.data![`${mine}PortLabel`]).toBe('Po1');
+    // The other switch numbers its own port-channels, and nothing said how:
+    // it is not given this one's name. Its ports are known and kept.
+    expect(edge.data![`${other}PortLabel`]).toBe('');
+    expect((edge.data as LinkData).bundle).toEqual({ source: ['Gi1/0/11', 'Gi1/0/12'], target: ['Gi1/0/11', 'Gi1/0/12'] });
+    expect(edge.data!.notes).toMatch(/2 bundled ports: Gi1\/0\/11, Gi1\/0\/12$/);
   });
 
   it('unbundled parallel cables still draw as two links', () => {
@@ -1407,15 +1479,113 @@ describe('a device a run read in part', () => {
   });
 
   it('does not put a cut reading over a fuller one an earlier run made, and takes one that lost nothing', () => {
-    const first = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1')], vlans: [{ id: 10, name: 'users' }] as never })], notVisited: [] }, 'p');
+    const first = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1')], vlans: [{ id: 10, name: 'users' }] as never })], notVisited: [] }, 'p', { collectedAt: 1 });
     // Cut before the VLANs: the earlier reading stays whole.
-    const less = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')], incomplete: cut })], notVisited: [] }, 'p', { existingNodes: first.nodes });
-    expect(less.updated[0]!.data.inventory).toBeUndefined();
+    const less = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')], incomplete: cut })], notVisited: [] }, 'p', { existingNodes: first.nodes, collectedAt: 2 });
+    // The earlier tables stay as they were, with their own time; the run's
+    // time is kept beside them.
+    expect(less.updated[0]!.data.inventory).toEqual({ ...(first.nodes[0]!.data as DeviceNodeData).inventory, readAt: 2 });
     expect(less.updated[0]!.data.readInPart).toEqual({ ...cut, keptEarlier: true });
     // Cut after everything the earlier run had: this reading is the newer one.
     const same = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')], vlans: [{ id: 10, name: 'users' }] as never, incomplete: cut })], notVisited: [] }, 'p', { existingNodes: first.nodes });
     expect(same.updated[0]!.data.inventory?.ports).toHaveLength(2);
     expect(same.updated[0]!.data.readInPart).toEqual(cut);
+  });
+
+  it('takes the tables a whole reading brought and keeps the ones it came back without, each under its own time', () => {
+    const vlans = [{ id: 10, name: 'users' }] as never;
+    const route = (prefix: string, hop: string) => ({ family: 4 as const, prefix, code: 'S', protocol: 'static', nextHops: [hop], interface: null, distance: 1, metric: 0 });
+    const first = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1')], vlans })], notVisited: [] }, 'p', { collectedAt: 1 });
+    const had = (first.nodes[0]!.data as DeviceNodeData).inventory!;
+    // A reading that was not cut short and holds only routes: an engine
+    // whose view of a device carries no ports is no word that it has none.
+    const routesOnly = { devices: [device('SW1', '192.0.2.7', [], { routes: [route('198.51.100.0/24', '192.0.2.254')] })], notVisited: [] };
+    const second = buildTopology(routesOnly, 'p', { existingNodes: first.nodes, collectedAt: 2 });
+    const merged = second.updated[0]!.data.inventory!;
+    expect(merged.collectedAt).toBe(2);
+    expect(merged.routes.map((r) => r.prefix)).toEqual(['198.51.100.0/24']);
+    expect(merged.ports).toEqual(had.ports);
+    expect(merged.vlans).toEqual(had.vlans);
+    expect(merged.tableAt).toEqual({ ports: 1, vlans: 1 });
+    expect(second.updated[0]!.data.readInPart).toBeUndefined();
+    // Held, the same reading compared again is the reading the device holds.
+    const held = first.nodes.map((n) => ({ ...n, data: { ...(n.data as DeviceNodeData), ...second.updated[0]!.data } })) as typeof first.nodes;
+    const again = buildTopology(routesOnly, 'p', { existingNodes: held, collectedAt: 2 });
+    expect(JSON.stringify(again.updated[0]?.data.inventory ?? merged)).toBe(JSON.stringify(merged));
+    // A later reading that brings the ports replaces them; the VLANs it
+    // came back without keep the time they were read, not the routes'.
+    const third = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1'), port('Gi0/2')] })], notVisited: [] }, 'p', { existingNodes: held, collectedAt: 3 });
+    const last = third.updated[0]!.data.inventory!;
+    expect(last.ports).toHaveLength(2);
+    expect(last.collectedAt).toBe(3);
+    expect(last.tableAt).toEqual({ vlans: 1, routes: 2 });
+    // One that brings every table the device holds carries no time but its own.
+    const whole = buildTopology({ devices: [device('SW1', '192.0.2.7', [], { ports: [port('Gi0/1')], vlans, routes: [route('198.51.100.0/24', '192.0.2.254')] })], notVisited: [] }, 'p', { existingNodes: held, collectedAt: 4 });
+    expect(whole.updated[0]!.data.inventory?.tableAt).toBeUndefined();
+  });
+
+  describe('and the addresses it answers for and does not own', () => {
+    const nat = { address: '203.0.113.12', kind: 'nat', name: 'WEB', own: true };
+    const pool = { address: '203.0.113.20', to: '203.0.113.29', kind: 'nat', own: true };
+    const group = { address: '192.0.2.1', kind: 'hsrp', group: '10', interface: 'Vlan10', own: true };
+    const heard = { address: '192.0.2.129', kind: 'vrrp', group: '7', own: false };
+    const routes = [{ family: 4 as const, prefix: '192.0.2.0/25', code: 'C', protocol: 'connected', nextHops: [], interface: 'Vlan10', distance: 0, metric: 0 }];
+    type Said = Partial<CrawledDevice>;
+    const all = ['arp', 'fhrp', 'nat_rule', 'tunnel'];
+    const whole: Said = { routes, virtualAddresses: [group, nat, pool, heard], virtualTablesRead: all };
+    /** What the first device holds after each run in turn. */
+    const after = (...runs: (Said | Said[])[]) => {
+      let nodes: ReturnType<typeof buildTopology>['nodes'] | undefined;
+      runs.forEach((run, i) => {
+        const devices = [run].flat().map((over, n) => device(`SW${n + 1}`, `192.0.2.${n + 7}`, [], over));
+        const built = buildTopology({ devices, notVisited: [] }, 'p', { ...(nodes ? { existingNodes: nodes } : {}), collectedAt: i + 1 });
+        nodes = nodes
+          ? nodes.map((n) => ({ ...n, data: { ...(n.data as DeviceNodeData), ...built.updated.find((u) => u.id === n.id)?.data } })) as typeof built.nodes
+          : built.nodes;
+      });
+      const found = nodes!.find((n) => (n.data as DeviceNodeData).label === 'SW1')!;
+      return ((found.data as DeviceNodeData).inventory?.virtualAddresses ?? []).map((v) => `${v.address} ${v.kind} ${v.own ? 'own' : 'heard'}`).sort();
+    };
+    const sorted = (...v: VirtualAddress[]) => v.map((x) => `${x.address} ${x.kind} ${x.own ? 'own' : 'heard'}`).sort();
+
+    it('keeps those of the tables a later run did not read', () => {
+      expect(after(whole)).toEqual(sorted(group, nat, pool, heard));
+      // The classic crawler: the routes, and what its ARP table names.
+      const other = { ...heard, address: '192.0.2.130' };
+      const crawl: Said = { routes, virtualAddresses: [{ ...group, own: false }, other], virtualTablesRead: ['arp'] };
+      expect(after(whole, crawl)).toEqual(sorted(group, nat, pool, other));
+      expect(after(whole, crawl, crawl)).toEqual(sorted(group, nat, pool, other));
+      // One that heard nothing, and one that does not say what it read.
+      expect(after(whole, { routes, virtualTablesRead: ['arp'] })).toEqual(sorted(group, nat, pool));
+      expect(after(whole, { routes })).toEqual(sorted(group, nat, pool, heard));
+    });
+
+    it('keeps those of a reading that was cut short before their tables, and takes what it did read', () => {
+      expect(after(whole, { routes, incomplete: cut, virtualTablesRead: ['arp'] })).toEqual(sorted(group, nat, pool));
+      // Cut before the routes too: the earlier tables stay, and the groups
+      // it had read by then are the newer ones.
+      const moved = { ...group, address: '192.0.2.126' };
+      expect(after(whole, { incomplete: cut, virtualAddresses: [moved], virtualTablesRead: ['fhrp'] })).toEqual(sorted(moved, nat, pool, heard));
+    });
+
+    it('drops one that is gone from a table that was read, whatever else was not', () => {
+      expect(after(whole, { routes, virtualAddresses: [pool], virtualTablesRead: all })).toEqual(sorted(pool));
+      expect(after(whole, { virtualTablesRead: all })).toEqual([]);
+    });
+
+    it('keeps an anycast address the device still has, unless a run had both devices and did not call it one', () => {
+      const anycast = { address: '198.51.100.1', kind: 'anycast-gateway', interface: 'Vlan100', own: true };
+      const at = (ip: string) => ({ ip, interface: 'Vlan100', isManagement: false });
+      const leaf = (n: number, over: Said = {}): Said => ({ routes, addresses: [{ ip: `192.0.2.${n + 6}`, interface: 'mgmt0', isManagement: true }, at('198.51.100.1')], virtualTablesRead: all, ...over });
+      const both = [leaf(1, { virtualAddresses: [anycast] }), leaf(2, { virtualAddresses: [anycast] })];
+      expect(after(both)).toEqual(sorted(anycast));
+      // One leaf read again alone: with one, no address is shared.
+      expect(after(both, [leaf(1)])).toEqual(sorted(anycast));
+      // Both, by a crawl that reads no tunnels.
+      expect(after(both, [leaf(1, { virtualTablesRead: ['arp'] }), leaf(2, { virtualTablesRead: ['arp'] })])).toEqual(sorted(anycast));
+      // Both, with their tunnels: the VLAN is in no segment any more.
+      expect(after(both, [leaf(1), leaf(2)])).toEqual([]);
+    });
   });
 
   it('loses the note when a later run reads it in full, and not because a neighbour merely names it', () => {
@@ -1965,7 +2135,7 @@ describe('the seed survives the review', () => {
 });
 
 describe('a wide tier wraps', () => {
-  it('puts no more than ten devices in one row and starts the next tier under the last sub-row', () => {
+  it('stands on two rows at the most past two dozen, each device with what hangs off it under it', () => {
     const names = Array.from({ length: 25 }, (_, i) => `ACC-${String(i + 1).padStart(2, '0')}`);
     const src = {
       devices: [
@@ -1979,13 +2149,21 @@ describe('a wide tier wraps', () => {
     const at = (label: string) => t.nodes.find((n) => (n.data as DeviceNodeData).label === label)!.position;
     const ys = new Map<number, number>();
     for (const n of names) ys.set(at(n).y, (ys.get(at(n).y) ?? 0) + 1);
-    expect(Math.max(...ys.values())).toBeLessThanOrEqual(10);
-    expect(ys.size).toBe(3);
-    // No two access switches share a spot, and the hosts' tier sits below every access switch.
+    // Twenty-five: one row where the page has the width, or two, and never
+    // columns of them one behind the other.
+    expect(ys.size).toBeLessThanOrEqual(2);
+    // No two access switches share a spot, and nothing stands on anything.
     const spots = new Set(names.map((n) => `${at(n).x},${at(n).y}`));
     expect(spots.size).toBe(25);
-    const lowestAccess = Math.max(...names.map((n) => at(n).y));
-    expect(at('HOST-1').y).toBeGreaterThan(lowestAccess);
+    const feet = footprintsOf(t.nodes, t.edges);
+    expect(anyOverlap(t.nodes.map((n) => ({ at: n.position, foot: feet.get(n.id)! })))).toBe(false);
+    // Each host is under the switch it hangs off, and nearer to it than to
+    // any other; the core is above every access switch.
+    names.forEach((n, i) => {
+      const host = at(`HOST-${i + 1}`);
+      expect(host.y).toBeGreaterThan(at(n).y);
+      expect(Math.abs(host.x - at(n).x)).toBeLessThan(176);
+    });
     expect(at('CORE').y).toBeLessThan(Math.min(...names.map((n) => at(n).y)));
   });
 });
@@ -2483,4 +2661,86 @@ describe('a reported estate drawn: each port at its own device', () => {
       expect(ports.get('ACC-1:Port 49')).toBe('CORE-1');
     });
   }
+});
+
+describe('what Inventory shows of a device a run read', () => {
+  const port = (p: string) => ({ port: p, description: '', status: 'connected', vlan: '1', duplex: '', speed: '', media: '' });
+  const rowOf = (nodes: { id: string; type: string; position: { x: number; y: number }; data: unknown }[], label: string) =>
+    inventoryRows({ pages: [{ id: 'pg', name: 'Page 1', nodes, edges: [] } as never] }, [], '2026-01-01').find((r) => r.label === label)!;
+
+  it('carries the run time, the vendor of its platform and the address it was dialled on, though no table came back', () => {
+    // Reached through a port forwarded on this machine, as a jump host's
+    // tunnel is: the address dialled is a loopback one, and it is still
+    // where the device answers.
+    const acc = device('ACC-1', '127.0.0.1', [], { platform: 'C9200-48P', serial: 'FAKE0000A01', vendor: 'Cisco' });
+    const t = buildTopology({ devices: [acc], notVisited: [] }, 'p', { collectedAt: 7 });
+    const row = rowOf(t.nodes, 'ACC-1');
+    expect(row.lastRead).toBe(7);
+    expect(row.vendor).toBe('Cisco');
+    expect(row.address).toBe('127.0.0.1');
+  });
+
+  it('fills them on a device an earlier run drew without them, and keeps the tables a reading with none leaves', () => {
+    const first = buildTopology({ devices: [device('ACC-1', '192.0.2.21', [], { platform: 'C9200-48P', ports: [port('Gi1/0/1')] })], notVisited: [] }, 'p', { collectedAt: 5 });
+    const drawn = first.nodes.map((n) => ({ ...n, data: { ...(n.data as DeviceNodeData), addresses: [] } })) as typeof first.nodes;
+    const again = buildTopology({ devices: [device('ACC-1', '192.0.2.21', [], { platform: 'C9200-48P', vendor: 'Cisco' })], notVisited: [] }, 'p', { existingNodes: drawn, collectedAt: 9 });
+    const patch = again.updated.find((u) => u.id === drawn[0]!.id)!.data;
+    const after = drawn.map((n) => ({ ...n, data: { ...n.data, ...patch } }));
+    const row = rowOf(after, 'ACC-1');
+    expect(row.lastRead).toBe(9);
+    expect(row.vendor).toBe('Cisco');
+    expect(row.address).toBe('192.0.2.21');
+    // The ports an earlier run read stay, with the time they were read.
+    expect(patch.inventory?.ports).toHaveLength(1);
+    expect(patch.inventory?.collectedAt).toBe(5);
+  });
+
+  it('writes no maker as the model of a device whose model nothing named', () => {
+    const src = { devices: [device('SW-1', '192.0.2.21', [neighbor('7456.3c00.0001', 'Gi1/0/7', 'eth0', { shortName: '7456.3c00.0001', vendor: 'Example Maker', class: 'unknown' })], { platform: null, vendor: 'Example Networks' })], notVisited: [] };
+    const t = buildTopology(src, 'p', { collectedAt: 7 });
+    for (const n of t.nodes) expect((n.data as DeviceNodeData).model, String((n.data as DeviceNodeData).label)).toBeUndefined();
+    const drawn = t.nodes.find((n) => (n.data as DeviceNodeData).hostname === 'SW-1')!;
+    expect((drawn.data as DeviceNodeData).vendor).toBe('Example Networks');
+    // One drawn with its maker as the model by an earlier version loses it
+    // when it is read again; a model somebody typed stays.
+    const again = (model: string) => buildTopology(src, 'p', { existingNodes: [{ ...drawn, data: { ...drawn.data, model } }] as never, collectedAt: 9 }).updated.find((u) => u.id === drawn.id)?.data ?? {};
+    expect(again('Example Networks')).toHaveProperty('model', undefined);
+    expect(again('Model 9')).not.toHaveProperty('model');
+  });
+
+  it("takes away a neighbour's whole description that an earlier version wrote as the model", () => {
+    const src = { devices: [device('SW-1', '192.0.2.21', [neighbor('srv-1', 'Gi1/0/7', 'eth0', { class: 'server', platform: null })])], notVisited: [] };
+    const drawn = buildTopology(src, 'p', { collectedAt: 7 }).nodes.find((n) => (n.data as DeviceNodeData).label === 'srv-1')!;
+    // An earlier version kept the words of the report beside the model.
+    const again = (model: string, detail = '') => buildTopology(src, 'p', {
+      existingNodes: [{ ...drawn, data: { ...drawn.data, model, evidence: { platform: { source: 'neighbour-report', detail } } } }] as never, collectedAt: 9,
+    }).updated.find((u) => u.id === drawn.id)?.data ?? {};
+    for (const said of [
+      'Debian GNU/Linux 12 (bookworm) Linux 6.1.0-18-amd64 #1 SMP PREEMPT_DYNAMIC',
+      'HPE Comware Platform Software, Software Version 7.1.070, Release 6710',
+      'Smart managed switch, LLDP only',
+      'IP camera',
+    ]) expect(again(said, said), said).toHaveProperty('model', undefined);
+    // A model a neighbour named stays, and so does one somebody typed.
+    expect(again('C9300-48P', 'C9300-48P')).not.toHaveProperty('model');
+    expect(again('Lobby camera', 'IP camera')).not.toHaveProperty('model');
+  });
+
+  it('names the maker a neighbour itself names, and gives what is said to be wireless its role', () => {
+    const t = buildTopology({ devices: [device('SW-1', '192.0.2.1', [
+      neighbor('AP-1', 'Gi1/0/1', 'Gi0', { platform: 'C9120AXI-B', class: 'access-point' }),
+      neighbor('ACC-9', 'Gi1/0/2', 'ge-0/0/0', { platform: 'ex2300-48p', class: 'switch' }),
+    ])], notVisited: [] }, 'p', { collectedAt: 7 });
+    expect(rowOf(t.nodes, 'AP-1').vendor).toBe('Cisco');
+    expect(rowOf(t.nodes, 'ACC-9').vendor).toBe('Juniper');
+    const role = (name: string) => (t.nodes.find((n) => n.data.label === name)!.data as DeviceNodeData).role;
+    expect(role('AP-1')).toBe('Wireless');
+  });
+
+  it('names no vendor for a device only a neighbour reported', () => {
+    const t = buildTopology({ devices: [device('CORE-1', '192.0.2.1', [neighbor('ACC-9', 'Gi1/0/1', 'Gi0/1', { vendor: 'Example Maker' })])], notVisited: [] }, 'p', { collectedAt: 7 });
+    const row = rowOf(t.nodes, 'ACC-9');
+    expect(row.vendor).toBe('');
+    expect(row.lastRead).toBeNull();
+  });
 });

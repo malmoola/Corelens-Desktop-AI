@@ -10,6 +10,7 @@
  */
 
 export type CheckExpect = 'contains' | 'notContains' | 'matches' | 'notMatches';
+import { t } from '../i18n';
 
 export type CheckSeverity = 'info' | 'warning' | 'critical';
 
@@ -183,7 +184,7 @@ export function matrixMarkdown(m: CheckMatrix, stamp: string): string {
   return [
     `# Checks against run ${stamp}`,
     '',
-    `${m.rows.length} devices, ${failing} with at least one failure.`,
+    `${t('plural.device', { count: m.rows.length })}, ${failing} with at least one failure.`,
     '',
     head,
     rule,

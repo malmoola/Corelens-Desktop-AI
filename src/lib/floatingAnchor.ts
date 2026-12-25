@@ -108,30 +108,6 @@ export function bearingAnchor(box: Box, toward: { x: number; y: number }, round:
 }
 
 /**
- * The point on a box's own perimeter nearest an arbitrary point — how a
- * dragged link end is kept on the shape it left rather than floating free
- * of it. The point is clamped into the box first, then pulled to whichever
- * edge is closest, so a cursor dragged past a corner still lands cleanly on
- * one side or the other rather than at an arbitrary interior point.
- */
-export function nearestAnchorOnBox(box: Box, point: { x: number; y: number }): Anchor {
-  const cx = Math.min(1, Math.max(0, (point.x - box.x) / box.w));
-  const cy = Math.min(1, Math.max(0, (point.y - box.y) / box.h));
-  const d = { t: cy, b: 1 - cy, l: cx, r: 1 - cx };
-  const side = (Object.keys(d) as Side[]).reduce((best, s) => (d[s] < d[best] ? s : best));
-  switch (side) {
-    case 't':
-      return { x: cx, y: 0 };
-    case 'b':
-      return { x: cx, y: 1 };
-    case 'l':
-      return { x: 0, y: cy };
-    default:
-      return { x: 1, y: cy };
-  }
-}
-
-/**
  * The connection points every shape offers: a quarter, halfway and
  * three quarters along each side, and the centre. Each is a bearing from the
  * centre, met on the shape's drawn outline like any hand-placed end. A link end dragged near one

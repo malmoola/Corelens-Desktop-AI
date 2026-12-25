@@ -86,7 +86,7 @@ await page.addInitScript(({ now, key }) => {
       if (cmd === "load_project") { const m = projects.find((p) => p.id === args.id); return Promise.resolve({ meta: m, document_version: 1, document: { nodes: [], edges: [], probes: [], canvas: {} } }); }
       if (cmd === "set_open_project") { window.__open = args.projectId ?? null; return Promise.resolve(); }
       if (cmd === "save_project") return Promise.resolve();
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(args?.projectId ? { exportFolder: "/nowhere/exports" } : {}) });
       if (cmd === "get_workspace_settings") return Promise.resolve({});
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, localOnly: false, listening: false, error: null, executable: "corelens-desktop-ai", setups: [] });
@@ -180,8 +180,23 @@ asked = await last("audit_records");
 check("typing a device asks Rust for it", asked?.device === "sw-example-2" && (await rows.count()) === 1 && (await rows.first().getAttribute("data-kind")) === "change.proposed", JSON.stringify(asked));
 check("the devices the scope names are offered", JSON.stringify(await audit.locator("#audit-devices option").evaluateAll((o) => o.map((x) => x.value))) === '["SW-EXAMPLE-1","SW-EXAMPLE-2"]');
 await audit.locator('[data-field="audit-device"]').fill("");
+{
+  // Empty, neither says a time; filled in only in part, it says so.
+  const any = audit.locator(".cv-any-time-said");
+  // What the engine writes into an empty one is behind it, not seen.
+  check("empty, From and To say any time, and nothing that looks like one", JSON.stringify(await any.allInnerTexts()) === '["Any time","Any time"]' && (await audit.locator('input.is-any[type="datetime-local"]').count()) === 2, JSON.stringify(await any.allInnerTexts()));
+  if (process.env.SHOTS) await audit.locator('[data-region="audit-filters"]').screenshot({ path: `${process.env.SHOTS}/audit-any-time.png` });
+  const from = audit.locator('[data-field="audit-from"]');
+  await from.click();
+  await page.keyboard.press("ArrowUp");
+  const half = audit.locator('[data-hint="audit-from-part"]');
+  check("while it is filled in it says that it limits nothing yet", /Any time, until both/.test(await half.innerText().catch(() => "")));
+  await audit.locator('[data-field="audit-device"]').focus();
+  check("and left with one part changed it still says so", (await from.inputValue()) === "" && (await half.count()) === 1 && (await any.count()) === 1);
+}
 await audit.locator('[data-field="audit-from"]').fill("2025-01-01T00:00");
 await audit.locator('[data-field="audit-to"]').fill("2030-12-31T23:59");
+check("filled in, both say their time alone", (await audit.locator('.cv-any-time-said, [data-hint="audit-from-part"], [data-hint="audit-to-part"]').count()) === 0);
 await settle(page);
 asked = await last("audit_records");
 check("a time range reaches Rust as milliseconds", asked?.fromMs === new Date("2025-01-01T00:00").getTime() && asked.toMs === new Date("2030-12-31T23:59").getTime(), JSON.stringify(asked));
@@ -191,12 +206,12 @@ await audit.locator('[data-action="audit-export-csv"]').click();
 await settle(page);
 const csv = await last("audit_records_csv");
 check("the CSV is asked for with the same scope and filter", csv?.scope === "workspace" && csv.id === "wa" && csv.fromMs === asked.fromMs && csv.toMs === asked.toMs, JSON.stringify(csv));
-check("and saved under the workspace's name", (await last("pick_export_target"))?.filename === "example-corp-a-workspace-ledger-records.csv", JSON.stringify(await last("pick_export_target")));
+check("and saved under the workspace's name", (await last("pick_export_target"))?.filename .replace(/-\d{4}-\d\d-\d\d-\d{6}/, "-<when>") === "example-corp-a-workspace-ledger-records-<when>.csv", JSON.stringify(await last("pick_export_target")));
 await audit.locator('[data-action="ledger-export"]').click();
 await settle(page);
 check("Export ledger saves the workspace's own file", (await last("audit_export_workspace"))?.workspaceId === "wa" && (await sent("audit_export")).length === 0
-  && (await last("pick_export_target"))?.filename === "example-corp-a-workspace-ledger.jsonl", JSON.stringify(await last("pick_export_target")));
-check("which is said", /Saved/.test(await audit.locator('[data-hint="audit-saved"]').innerText()));
+  && /^example-corp-a-workspace-ledger-[\d-]{17}\.jsonl$/.test((await last("pick_export_target"))?.filename ?? ""), JSON.stringify(await last("pick_export_target")));
+check("where it went is said", /Saved to \/nowhere\/example-corp-a-workspace-ledger-[\d-]{17}\.jsonl/.test(await audit.locator('[data-hint="saved-to"]').innerText()));
 check("the export says it holds device output and replaces other workspaces' names",
   /holds output read from devices; another workspace’s names are replaced/.test(await audit.locator('[data-region="audit-exports"]').innerText()));
 check("no change record at a workspace: it is said where it is", (await audit.locator('[data-action="audit-export-changes"]').count()) === 0 && (await audit.locator('[data-hint="audit-changes-where"]').count()) === 1);
@@ -224,9 +239,11 @@ check("the project's records are asked for", asked?.scope === "project" && asked
 check("the AI activity list stays in AI", (await page.locator('[data-region="ai-project"] [data-region="ai-mcp-activity"]').count()) === 1 && (await page.locator('[data-region="ai-project"] [data-region="ai-ledger"]').count()) === 0);
 await inner.locator('[data-action="audit-export-changes"]').click();
 await settle(page);
-check("the change record is saved from the project's scope", (await last("change_export"))?.format === "md" && /config-changes\.md$/.test((await last("pick_export_target"))?.filename ?? ""));
+check("the change record is saved from the project's scope", (await last("change_export"))?.format === "md" && /config-changes-[\d-]{17}\.md$/.test((await last("pick_export_target"))?.filename ?? ""));
+check("and goes to the project's export folder", (await last("pick_export_target"))?.folder === "/nowhere/exports", JSON.stringify(await last("pick_export_target")));
 await inner.locator('[data-action="ledger-export"]').click();
 await settle(page);
+check("so does the project's ledger", (await last("pick_export_target"))?.folder === "/nowhere/exports", JSON.stringify(await last("pick_export_target")));
 const exp = await last("audit_export");
 check("Export ledger saves the project's chain and the application's", exp && exp.projectId === null && exp.scope === null, JSON.stringify(exp));
 await inner.locator('[data-field="audit-scope"] button[data-scope="workspace"]').click();
@@ -241,7 +258,8 @@ await settle(page);
 await inner.locator('[data-action="ledger-export"]').click();
 await settle(page);
 const appExport = await last("audit_export");
-check("the application's ledger exports alone, under the application's name", appExport?.scope === "app" && (await last("pick_export_target"))?.filename === "corelens-ledger.jsonl", JSON.stringify(appExport));
+check("what is of more than this project is asked for, never put in its folder", !(await last("pick_export_target"))?.folder, JSON.stringify(await last("pick_export_target")));
+check("the application's ledger exports alone, under the application's name", appExport?.scope === "app" && /^corelens-ledger-[\d-]{17}\.jsonl$/.test((await last("pick_export_target"))?.filename ?? ""), JSON.stringify(appExport));
 
 check("no error on the page throughout", errors.length === 0, errors.join(" | "));
 await browser.close();

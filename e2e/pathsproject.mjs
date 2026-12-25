@@ -69,8 +69,8 @@ const cards = page.locator('[data-region="projects"] .cv-project-card');
 check("projects are cards", (await cards.count()) === 2);
 const branch = cards.filter({ hasText: "Branch 12 refresh" });
 const health = branch.locator('[data-region="project-health"]');
-check("a card carries its health line from the last save here", (await health.count()) === 1 && /1 healthy.*0 warning.*1 down.*2 devices.*2 pages/.test(await health.innerText()), await health.innerText().catch(() => "none"));
-check("a project never saved on this machine has no line", (await cards.filter({ hasText: "Data centre move" }).locator('[data-region="project-health"]').count()) === 0);
+check("a card carries what the project holds and, under it, how its checks last stood and when", (await health.count()) === 1 && /2 devices.*2 pages\n.*1 healthy.*0 warning.*1 down.*as of \d/.test(await health.innerText()), await health.innerText().catch(() => "none"));
+check("a project never opened on this machine has no line", (await cards.filter({ hasText: "Data centre move" }).locator('[data-region="project-health"]').count()) === 0);
 check("the samples are on the right", (await page.locator(".cv-proj-samples .cv-sample").count()) > 0 &&
   (await page.locator(".cv-proj-samples").boundingBox()).x > (await page.locator('[data-region="projects"]').boundingBox()).x);
 check("beside the folders on the left", (await page.locator('[data-region="project-folders"]').boundingBox()).x < (await page.locator('[data-region="projects"]').boundingBox()).x);

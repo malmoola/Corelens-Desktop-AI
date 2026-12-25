@@ -31,6 +31,11 @@ pub struct PortVlans {
     pub vlan: Option<u16>,
     /// A trunk's allowed-and-active VLANs, expanded.
     pub trunk_vlans: Vec<u16>,
+    /// Its list was read and names no VLAN the device has: the trunk
+    /// carries nothing. Without it an empty `trunk_vlans` is a list that
+    /// was not read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub carries_none: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -199,6 +204,7 @@ pub fn parse_trunks(output: &str) -> Vec<PortVlans> {
     native
         .into_iter()
         .map(|(port, vlan)| {
+            let listed = allowed.contains_key(&port);
             let trunk_vlans = active
                 .remove(&port)
                 .or_else(|| allowed.remove(&port))
@@ -207,6 +213,7 @@ pub fn parse_trunks(output: &str) -> Vec<PortVlans> {
                 port,
                 mode: "trunk".into(),
                 vlan,
+                carries_none: listed && trunk_vlans.is_empty(),
                 trunk_vlans,
             }
         })
@@ -282,6 +289,7 @@ pub fn port_vlans(status: &[PortStatus], trunks: &[PortVlans]) -> Vec<PortVlans>
                 mode: "trunk".into(),
                 vlan: None,
                 trunk_vlans: Vec::new(),
+                carries_none: false,
             });
         } else if let Ok(v) = s.vlan.parse::<u16>() {
             out.push(PortVlans {
@@ -289,6 +297,7 @@ pub fn port_vlans(status: &[PortStatus], trunks: &[PortVlans]) -> Vec<PortVlans>
                 mode: "access".into(),
                 vlan: Some(v),
                 trunk_vlans: Vec::new(),
+                carries_none: false,
             });
         } else {
             out.push(PortVlans {
@@ -296,6 +305,7 @@ pub fn port_vlans(status: &[PortStatus], trunks: &[PortVlans]) -> Vec<PortVlans>
                 mode: "routed".into(),
                 vlan: None,
                 trunk_vlans: Vec::new(),
+                carries_none: false,
             });
         }
     }
@@ -377,6 +387,21 @@ Gi0/11                       notconnect   1            auto   auto Not Present
         assert_eq!(t[0].port, "Gi0/1");
         assert_eq!(t[0].vlan, Some(1));
         assert_eq!(t[0].trunk_vlans, vec![1, 8, 10, 14, 15, 16, 20]);
+    }
+
+    /// A trunk every VLAN was taken off carries nothing; one listed as
+    /// carrying nothing while it is allowed some keeps what it is allowed.
+    #[test]
+    fn a_trunk_allowed_nothing_carries_nothing() {
+        let t = parse_trunks(
+            &TRUNKS
+                .replace("Gi0/8       1-4094", "Gi0/8       none")
+                .replace("Gi0/8       1,8,10", "Gi0/8       none"),
+        );
+        assert_eq!((t[0].trunk_vlans.len(), t[0].carries_none), (7, false));
+        assert_eq!((t[1].trunk_vlans.len(), t[1].carries_none), (0, true));
+        let member = parse_trunks(&TRUNKS.replace("Gi0/8       1,8,10", "Gi0/8       none"));
+        assert!(!member[1].carries_none && !member[1].trunk_vlans.is_empty());
     }
 
     #[test]

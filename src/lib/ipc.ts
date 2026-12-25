@@ -12,16 +12,18 @@ import type { PagingMode } from './showCommands';
 import { readAiSettings } from './aiSettings';
 import { attachmentPayload, type Suggestion, type TerminalAttachment } from './copilot';
 import type { AssertionSet, IntentDraft, Judged as IntentJudged } from './assertions';
+import { orderedWrites } from './orderedWrites';
 import { refusedBy } from './sharedProjects';
 import type { BackupCheck, CheckResult } from './checks';
 import type { VisioDrawing } from './visioExport';
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, crawlInput, credentialInput, eventRow, probeConfig, saveCredential, saveProjectArgs, sweepOptions, visioDrawing, collectionInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput, terminalLogin } from './ipcPayloads';
+import type { PageNote } from './pageNote';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, pageNote, crawlInput, credentialInput, eventRow, probeConfig, saveCredential, saveProjectArgs, sweepOptions, visioDrawing, collectionInput, compareLiveInput, topologyViewOptions, pathRequest, pathLiveInput, neighboursInput, terminalLogin } from './ipcPayloads';
 import type {
   EventRow,
   Probe,
-  ProbeRuntime,
   ProjectMeta,
   SessionState,
+  VirtualAddress,
 } from '../types/domain';
 
 export const isDesktop =
@@ -41,6 +43,17 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
   return api.invoke<T>(cmd, args);
 }
 
+/** Whether the window has the whole screen, as the system has it. */
+export async function windowIsFullScreen(): Promise<boolean> {
+  return (await invoke<unknown>('window_full_screen')) === true;
+}
+
+/** Gives the window the whole screen, or takes it back: the main window,
+ *  named by the call, and nothing else about it. */
+export async function setWindowFullScreen(on: boolean): Promise<void> {
+  await invoke('plugin:window|set_fullscreen', { label: 'main', value: on });
+}
+
 export interface ProjectPackage {
   meta: ProjectMeta;
   documentVersion: number;
@@ -55,6 +68,14 @@ export interface LockView {
   seenMs: number;
   mine: boolean;
   stale: boolean;
+  /** Who else has the project open, this machine left out. */
+  others?: (SharedPerson & { sinceMs: number })[];
+}
+
+/** Somebody, on some machine. */
+export interface SharedPerson {
+  engineer: string;
+  machine: string;
 }
 
 /** One project found in the shared folder. */
@@ -71,6 +92,12 @@ export interface SharedEntry {
   /** What the copy says of the workspace it was kept from; null for a
    *  copy written before workspaces. */
   workspace?: WorkspaceStamp | null;
+}
+
+/** The backend's question whether the window may go. */
+export interface LeavingAsk {
+  turn: number;
+  why: 'close' | 'quit' | 'update' | 'goBack';
 }
 
 /** Where a project brought in goes: a workspace that exists, or one to make. */
@@ -100,14 +127,27 @@ export interface KeptStatus {
   /** The stamp of the shared copy this machine last read or wrote, when
    *  that is on record. */
   seenAt?: number | null;
+  /** Why there is no copy to speak of: the folder is away, or what is in it
+   *  cannot be read. */
+  problem?: string | null;
+  /** The project's name in that copy, and who saved it, where it says. */
+  name?: string | null;
+  savedBy?: SharedPerson | null;
+  /** The stamps of the copies that were set aside for this one. */
+  setAside?: number[];
   lock: LockView | null;
 }
 
 /** What writing the shared copy did. */
 export interface KeptWritten {
   folder: string;
-  /** The `updatedAt` of a newer shared copy this write replaced. */
-  overwrote: number | null;
+  /** The `updatedAt` of the shared copy that is there, when it is not the
+   *  one this machine last saw: nothing was written then. */
+  refused?: number | null;
+  /** Who saved that copy, where it says. */
+  refusedBy?: SharedPerson | null;
+  /** The file a copy that could not be read was kept in first. */
+  unreadableKept?: string | null;
   lock: LockView | null;
 }
 
@@ -121,6 +161,7 @@ export interface ProbeResultDto {
     | 'refused'
     | 'dns_failure'
     | 'no_answer'
+    | 'name_unknown'
     | 'os_error'
     | 'invalid_target'
     | 'not_run'
@@ -152,6 +193,10 @@ export interface TracerouteResultDto {
   /** False when the run was cut short by its wall clock. The hops
    *  present are real; what lies past the last one is simply unknown. */
   complete: boolean;
+  /** Cut short by a Stop, wherever it was pressed, not by its clock. */
+  stopped?: boolean;
+  /** The address it was sent to; null where the tool did not say. */
+  address?: string | null;
 }
 
 export interface SessionInfo {
@@ -162,19 +207,11 @@ export interface SessionInfo {
 }
 
 const LS_KEY = 'corelens.projects.v1';
-/** Browser-mode storage was under this name until the 0.2.0 rename. */
-const LS_KEY_LEGACY = 'livetopo.projects.v1';
 
 function lsAll(): Record<string, ProjectPackage> {
   try {
     const current = localStorage.getItem(LS_KEY);
-    if (current !== null) return JSON.parse(current);
-    // Nothing under the new name: adopt anything left under the old one, so a
-    // rename does not read as every project having disappeared.
-    const legacy = localStorage.getItem(LS_KEY_LEGACY);
-    if (legacy === null) return {};
-    localStorage.setItem(LS_KEY, legacy);
-    return JSON.parse(legacy);
+    return current === null ? {} : JSON.parse(current);
   } catch {
     return {};
   }
@@ -233,7 +270,7 @@ export type ImportedLink = {
 export type ImportedPage = { name: string; devices: ImportedDevice[]; links: ImportedLink[] };
 /** What the licence check found (src-tauri/src/licence). */
 export interface LicenceView {
-  state: 'notRequired' | 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
+  state: 'trial' | 'licensed' | 'expiring' | 'expired' | 'trialOver';
   readOnly: boolean;
   daysLeft: number | null;
   trialEnds: string | null;
@@ -253,7 +290,6 @@ export interface LicenceView {
   /** Why this computer has no request code. */
   machineProblem?: string | null;
   clockBack: boolean;
-  edition: 'direct' | 'store';
 }
 /** Why a licence was not used or not loaded. `file` is a file that could not
  *  be read at all. */
@@ -332,6 +368,13 @@ export interface LedgerChainCheck {
   pinnedCheckpoints: number;
   unsignedAfter: number;
   owed: number[];
+  /** Why nothing vouches for a whole chain of this computer: no checkpoint
+   *  has signed it yet; ones this computer signed of it are gone from the
+   *  ledger, whatever is left of them; or it is not known. */
+  unsigned?: 'notYet' | 'missing' | 'unknown';
+  /** The record from which a person had it signed again although signatures
+   *  before it were missing. */
+  signedFrom?: { seq: number; atMs: number };
   /** Read from a workspace's export: records there without their content. */
   withheld?: number;
   /** Read from a workspace's export: records shown with a name replaced. */
@@ -477,6 +520,10 @@ export interface ChangeTarget {
   seq: number;
   device: string;
   address: string;
+  /** The SSH port it was read on for the proposal, and the only one the
+   *  change is sent to; absent in a record from before it was kept, whose
+   *  device was dialled on 22. */
+  port?: number;
   platform: string;
   platformName: string;
   /** The lines as approved, through the gate: a secret in one shows as the mark. */
@@ -625,6 +672,8 @@ export interface ChangeNeighbourSeen {
   device: string;
   runName: string;
   address: string | null;
+  /** The port it is dialled on, where that is not 22. */
+  port?: number;
   read: boolean;
   why: string | null;
   steps: ChangePlannedCheck[];
@@ -679,7 +728,7 @@ export interface ChangeCheckPlan {
   /** What the dialog says about the plan, where it has something to say. */
   note: string;
   /** The devices the change reaches, each read before and after it in a login of its own at this address. */
-  neighbours?: { device: string; address: string; steps: ChangePlannedCheck[] }[];
+  neighbours?: { device: string; address: string; /** Where it is not 22. */ port?: number; steps: ChangePlannedCheck[] }[];
 }
 /** One reading of one planned command. `ranMs` is when the reply arrived by
  *  Corelens's own clock, which `clock: 'computed'` says. */
@@ -708,6 +757,8 @@ export interface ChangeMoved {
 export type ChangeCompared = 'facts' | 'text' | 'notCaptured';
 /** One planned command, its two readings and what moved. */
 export interface ChangeCheckRow {
+  /** The port it was read on; absent in a record from before it was kept, which is 22. */
+  port?: number;
   device: string;
   address: string;
   command: string;
@@ -829,9 +880,10 @@ export interface AdvisorySettings {
   nvd: boolean;
   kev: boolean;
   paloAlto: boolean;
-  ciscoClientId: boolean;
-  ciscoClientSecret: boolean;
-  nvdKey: boolean;
+  /** Whether each is kept; null where the keychain could not be read. */
+  ciscoClientId: boolean | null;
+  ciscoClientSecret: boolean | null;
+  nvdKey: boolean | null;
   localOnly: boolean;
 }
 export type AdvisoryKey = 'ciscoClientId' | 'ciscoClientSecret' | 'nvdKey';
@@ -896,6 +948,8 @@ export interface DiagnoseCite {
   atMs: number;
   /** The run it was answered in, when not this one. */
   run?: string;
+  /** That run is a collection run, not a diagnosis. */
+  collected?: boolean;
 }
 export interface DiagnoseCause {
   id: string;
@@ -906,6 +960,8 @@ export interface DiagnoseCause {
   findings: string[];
   supporting: string[];
   rulingOut: string[];
+  /** What could be lost (changes that are not saved), not what is broken. */
+  risk?: boolean;
 }
 /** The application's Meraki key, without the key. */
 export interface MerakiAppKey {
@@ -919,6 +975,9 @@ export const MERAKI_APP_KEY_ID = 'meraki-application-key';
 export interface DiagnosePlanStep {
   seq: number;
   cause: string;
+  /** What was found on this device, where the cause is named for the device
+   *  at the other end of the link. */
+  atThisEnd?: string;
   device: string;
   kind: 'change' | 'save' | 'api';
   title: string;
@@ -964,6 +1023,8 @@ export interface DiagnoseHopCheck {
   command?: string;
   /** When that command was answered, ms since the epoch; 0 when not known. */
   askedMs?: number;
+  /** Answered in the collection run the path was modeled over. */
+  collected?: boolean;
 }
 export interface DiagnoseHop {
   device: string;
@@ -978,9 +1039,22 @@ export interface DiagnoseHop {
 export interface DiagnosePathLeg {
   hops: DiagnoseHop[];
   firstBreak: number | null;
+  /** The device a modeled path stops at before the far end. */
+  endsAt?: string;
 }
+/** Where a plan step still ready stands in the plan the app is proposing:
+ *  waiting for the step before it on the same device, or having its
+ *  device read for the proposal. */
+export type DiagnoseQueued = { state: 'waits'; after: number } | { state: 'proposing' };
+
 export interface DiagnoseReport {
   id: string;
+  /** By step number, for the steps still ready that the app is proposing
+   *  now. A ready step it does not name is one nothing is proposing. */
+  queue?: Record<number, DiagnoseQueued>;
+  /** By step number, for the steps proposed through a vendor's API: what
+   *  became of the change, as its record says now. */
+  api?: Record<number, ApiChangeStatus>;
   scope: { kind: DiagnoseScopeKind; site?: string; devices?: string[]; src?: string; dst?: string };
   depth: 'quick' | 'full';
   symptom: string | null;
@@ -992,9 +1066,12 @@ export interface DiagnoseReport {
   causes: DiagnoseCause[];
   findings: DiagnoseFinding[];
   passed: { check: string; title: string; layer: DiagnoseLayer; devices: string[]; says: string }[];
-  notChecked: { device: string; check: string; why: string }[];
+  /** `title`: what the check is called; `absent`: the device does not have
+   *  what it is about, so nothing was missed. Neither is in a report stored
+   *  by an older build. */
+  notChecked: { device: string; check: string; title?: string; why: string; absent?: boolean }[];
   plan: DiagnosePlanStep[];
-  diff: { previousId: string; previousMs: number; new: string[]; resolved: string[]; unchanged: number } | null;
+  diff: { previousId: string; previousMs: number; new: string[]; resolved: string[]; unchanged: number; /** Not looked at again this time. */ notChecked?: string[] } | null;
   path: {
     src: string;
     dst: string;
@@ -1005,6 +1082,10 @@ export interface DiagnoseReport {
     /** Every path the packet may take, the first being `hops`; absent from
      *  reports of older builds. */
     legs?: DiagnosePathLeg[];
+    /** What is not known of how an end is plugged in, as sentences. */
+    openEnds?: string[];
+    /** Modeled over a collection run, not taken from the drawn links. */
+    modeled?: boolean;
   } | null;
   playbooks: string[];
   /** Per device, per table, the rows the run parsed, values redacted;
@@ -1105,7 +1186,8 @@ export interface DiagnosePattern {
 export interface DiagnoseHypothesis {
   cause: string;
   title: string;
-  status: 'found' | 'ruled_out' | 'not_checked';
+  /** `explained`: its check found something, which a likelier cause explains. */
+  status: 'found' | 'explained' | 'ruled_out' | 'not_checked';
   why: string;
   found: string | null;
   /** The devices it was not settled on, and why. */
@@ -1507,13 +1589,13 @@ export interface AiSettingsDto {
   /** The Anthropic workspace a key scoped to the organization names,
    *  wrkspc_…; empty for a key scoped to one workspace. */
   anthropicWorkspace?: string;
-  /** The Cortex Search service holding the engineer's plans, DB.SCHEMA.SERVICE; empty when none. */
-  snowflakeLibrary?: string;
   maxToolCalls: number;
   toolOutputChars: number;
   chatRetentionDays: number;
   auditRetentionDays: number;
   proposalTimeoutMinutes: number;
+  /** Whether a key is kept; a provider left out is one the keychain could
+   *  not be read for. */
   keys: Partial<Record<AiProviderId, boolean>>;
   /** Whether the person agreed to questions going to the provider and the
    *  address chosen now. A reply without it is not an agreement. */
@@ -1524,6 +1606,9 @@ export interface AiSettingsDto {
   /** The context length, in tokens, for each local provider (`ollama`,
    *  `local`). Absent from a backend older than it. */
   contextTokens?: Partial<Record<AiProviderId, number>>;
+  /** While local only runs the chat on another provider: the one chosen,
+   *  used again when local only is off. */
+  providerAfter?: AiProviderId | null;
 }
 /** A local provider's context as Settings → AI shows it. */
 export interface AiContextCheck {
@@ -1641,6 +1726,8 @@ export interface DiagnosticBundleFile {
   removed: number;
   masked: number;
   withheldLines: number;
+  /** Home folders replaced: this account's with ~, another's with ~<account>. */
+  homes: number;
 }
 
 /** A diagnostic bundle prepared on this computer and not yet saved. */
@@ -1681,7 +1768,9 @@ export type SubnetInfo = { network: string; broadcast: string; prefix: number; h
 export type SweepOptions = {
   timeoutMs: number;
   concurrency: number;
-  /** Ask each host that answers what it is — name, MAC, manufacturer. */
+  /** Find out what each host that answers is: name, MAC, manufacturer. Off,
+   *  the sweep pings and nothing else: no name is looked up, in DNS or of
+   *  the host, and no port is tried whatever `scanPorts` says. */
   identify: boolean;
   /** Try the common TCP ports on each host that answers. */
   scanPorts: boolean;
@@ -1902,11 +1991,16 @@ export type DeviceInfo = {
  * Why a device's reading was cut short, and what was not read.
  *
  * `stopped`: the run was stopped while the device was being read.
- * `time-limit`: the time allowed for one device ran out. `notRead` names
+ * `time-limit`: the time allowed for one device ran out. `failed`: its
+ * session failed part-way. `notRead` names
  * what was not read in the crawler's own words for its tables (ports,
  * VLANs, routes, MAC table, neighbours and so on).
  */
-export type Incomplete = { reason: 'stopped' | 'time-limit'; notRead: string[] };
+export type Incomplete = { reason: 'stopped' | 'time-limit' | 'failed' | 'enable-refused' | 'enable-missing'; notRead: string[] };
+
+/** What a device refused of what it was given to log in with, or asked for
+ *  and was not given. */
+export type RefusedAtLogin = 'login' | 'enable' | 'enable-missing';
 
 export type CrawledDevice = {
   hostname: string;
@@ -1915,6 +2009,9 @@ export type CrawledDevice = {
   probeTarget: string;
   class: DeviceClassName;
   platform: string | null;
+  /** The maker of the platform the run recognised it as, where it
+   *  recognised one. Absent in a result kept from before a run named it. */
+  vendor?: string | null;
   /** Every chassis serial the device reported, comma-separated. A list rather
    *  than a value because a stack is one device with several boxes in it. */
   serial: string | null;
@@ -1928,15 +2025,29 @@ export type CrawledDevice = {
    *  and one that is empty may only not have been read. Absent for a device
    *  read in full. */
   incomplete?: Incomplete | null;
+  /** Set where the device refused the run's login, or its enable password:
+   *  it is there, and nothing here is its own word. Such a device is
+   *  `reported`. */
+  refused?: RefusedAtLogin | null;
   /** The device's own interface MACs where it lists them (a FortiGate's
    *  NICs): a sighting of one of them is this device, never a host. */
   ownMacs?: { port: string; mac: string }[];
+  /** The port of its own the run logged in to it on, over SSH or telnet.
+   *  Absent for a device reached through another, and in a result kept from
+   *  before a run said it. */
+  sshPort?: number | null;
+  telnetPort?: number | null;
   attached: AttachedDevice[];
   /** Devices this one administers over the network (a firewall's managed
    *  switches, a controller's access points) where nothing names a port at
    *  either end. A relation, not a cable: one whose ports are known is among
    *  `neighbors` instead. */
   managed?: Neighbor[];
+  /** Which neighbour tables were read from it, whether or not they listed
+   *  anything: none for a platform that has no such table here, or that
+   *  refused the commands. Absent where the run did not say: a collection's,
+   *  a reading over SNMP, and a result kept from before runs said. */
+  neighborTables?: ('cdp' | 'lldp')[];
   /** Where this device sends traffic it has no other route for —
    *  its default route's next hop. Resolved to a device by the topology
    *  builder, which is what turns it into a direction on a link. Null where
@@ -1947,6 +2058,9 @@ export type CrawledDevice = {
    *  out. The first is `defaultNextHop`. Absent where the device has no
    *  default route, and in a result kept from before a run listed them. */
   defaultNextHops?: { address: string; interface: string | null }[];
+  /** The device itself named nothing over CDP or LLDP; what `neighbors`
+   *  lists of it, other devices said. */
+  namesNoNeighbour?: boolean;
   /** Whether this is one switch or several. Null means nothing
    *  reported a stack, which for most devices is the truth. */
   stack?: StackInfo | null;
@@ -1985,10 +2099,23 @@ export type CrawledDevice = {
   } | null;
   /** Address translation it performs. */
   nat?: { kind: 'destination' | 'source'; matches: string; becomes: string; port?: number | null; description?: string }[];
+  /** Addresses in use that no one device owns, as this one's tables have
+   *  them: gateway groups, anycast gateways, virtual IPs, translations. */
+  virtualAddresses?: VirtualAddress[];
+  /** Which of the tables those come from the run read to their end: `arp`,
+   *  `fhrp`, `nat_rule`, `tunnel`. Absent where the run does not say. */
+  virtualTablesRead?: string[];
   /** Virtual addresses it answers for, and what is behind them. */
   vips?: { address: string; port?: number | null; members: string[]; description?: string }[];
   /** One entry per spanning-tree instance. */
   spanningTree?: StpInstance[];
+  /** The device was asked and says it runs no spanning tree: nothing on it
+   *  blocks a port. Absent where it was not asked or did not answer. */
+  spanningTreeOff?: boolean;
+  /** The tables the device was asked for, every command of them, and holds
+   *  nothing in. One that is empty and not named here may only not have
+   *  been read. A collection's; absent in a crawl's. */
+  emptyTables?: ('vlans' | 'routes')[];
   /** VLANs, and each port's mode. */
   vlans?: VlanRow[];
   portVlans?: PortVlansRow[];
@@ -2036,7 +2163,9 @@ export type StpInstance = {
 };
 
 export type VlanRow = { id: number; name: string; status: string; ports: string[] };
-export type PortVlansRow = { port: string; mode: 'trunk' | 'access' | 'routed'; vlan: number | null; trunkVlans: number[] };
+/** `carriesNone`: the trunk's list was read and names no VLAN the device
+ *  has. Without it an empty `trunkVlans` is a list that was not read. */
+export type PortVlansRow = { port: string; mode: 'trunk' | 'access' | 'routed'; vlan: number | null; trunkVlans: number[]; carriesNone?: boolean };
 export type PortStatusRow = {
   port: string;
   description: string;
@@ -2095,7 +2224,7 @@ export type CollectionInput = {
   /** Subnets whose scan box is ticked. */
   scanSubnets?: string[];
   /** The devices, by address, offered the older SSH algorithms, after the
-   *  newer ones, at the first connection. Both session engines read it. */
+   *  newer ones, at the first connection. */
   legacySshHosts?: string[];
   /** Never connect a second time, with the older SSH algorithms, to a
    *  device that agreed on none of the newer ones; absent or false, such a
@@ -2104,18 +2233,10 @@ export type CollectionInput = {
   /** The saved-login rules, and each device's own login as a rule for
    *  that device: which saved login to offer where, first. Ids only. */
   bindings?: { scope: 'device' | 'subnet' | 'vendor'; value: string; credentialId: string }[];
-  /** Compare the two session engines on this run: every device is logged
-   *  in to once more, through the other engine, after its first session. */
-  sessionShadow?: boolean;
-  /** One session engine for every device on this run alone, whatever
-   *  Settings chose per OS; absent, as in Settings. Needs the switch. */
-  sessionEngineOverride?: 'rust' | 'sidecar';
   /** Behind Duo or another push factor: one login at a time across the
    *  run, each waiting at least 90 seconds for the approval. */
   secondFactor?: boolean;
-  /** Devices collected at once; absent, four. At most 8 while any OS
-   *  goes through the Python sidecar or the engines are compared, 32 with
-   *  every OS on the Rust engine. */
+  /** Devices collected at once, at most 32; absent, four. */
   atOnce?: number;
   /** How long one device may take, in seconds (30 to 1800); absent, no limit. */
   perHostTimeoutSecs?: number;
@@ -2133,7 +2254,7 @@ export type CollectionInput = {
   commandPauseMs?: number;
   /** A jump server the devices (or those `reach` names) are reached
    *  through, by an SSH tunnel it opens. Its login is a saved one of its
-   *  own, by vault id. Needs the Rust session engine's switch. */
+   *  own, by vault id. */
   jumpServer?: JumpServerInput;
 };
 
@@ -2150,10 +2271,18 @@ export type JumpServerInput = {
 
 /** What a live run was pointed at, as `RunScope` in src-tauri/src/collection.rs:
  *  the input without what belongs to one press. Logins by vault id only. */
-export type CollectionScope = Omit<CollectionInput, 'projectId' | 'planOnly' | 'keepDiagnostic' | 'askAgain' | 'sessionShadow' | 'sessionEngineOverride'>;
+export type CollectionScope = Omit<CollectionInput, 'projectId' | 'planOnly' | 'keepDiagnostic' | 'askAgain'>;
 
 export type CollectionRunSummary = {
+  /** `devices`: the devices the run read anything from, which its tables
+   *  and its topology are built from. */
   id: string; projectId: string; seed: string; startedMs: number; finishedMs: number | null; status: string; planOnly: boolean; diagnosticDir: string | null; source: string; devices: number;
+  /** What is said of the run wherever it is named, every device of it
+   *  once: read to its end, failed (whatever it had answered by then), or
+   *  the run was stopped on it. */
+  read?: number;
+  failed?: number;
+  stopped?: number;
   /** What a live run was pointed at; null for an import or a run from before it was kept. */
   scope?: CollectionScope | null;
 };
@@ -2165,11 +2294,17 @@ export type CollectionPlan = { steps: CollectionPlanStep[]; skipped: { id: strin
 
 export type CollectionDevice = {
   deviceId: string; host: string; os: string | null; role: string | null; caps: string[]; versionText: string; prompt: string; contextKind: string | null; contexts: string[]; failure: string | null; log: string[]; plan: CollectionPlan | null; collectedAt: number;
+  /** The commands it answered and nothing was read from, each once. */
+  unread?: string[];
 };
 
 export type CollectionLogEntry = {
   deviceId: string; seq: number; stepId: string; cmd: string; kind: 'probe' | 'command'; contextKind: string | null; contextName: string | null; gate: string; parser: string; feeds: string[]; status: string; durationMs: number; rows: number; rawRef: string | null; error: string | null; verified: string | null;
-  /** `match`, `mismatch` or `error` when shadow mode compared both parsers. */
+  /** What carried the command: `rust`, `snmp` or `api`; `sidecar` in a run
+   *  kept by an earlier version, whose second session engine that was.
+   *  `shadow` and `shadowDetail` are such a run's too: `match`, `mismatch`
+   *  or `error` where two parsers read the reply, and the first difference.
+   *  This version writes neither; see `collectionLog.ts`. */
   shadow?: string | null; shadowDetail?: string | null; engine?: string | null;
 };
 
@@ -2203,8 +2338,7 @@ export type EndpointSource = 'mac_table' | 'arp' | 'wireless' | 'device_list';
  *  a wireless client the interface or the wireless network's name; empty
  *  where the host is behind a neighbour nobody collected. `source` is
  *  absent in a graph kept from before it was said, which reads as a
- *  forwarding table; a word this version does not know is kept as it came
- *  and read through `endpointSource`. */
+ *  forwarding table; a word this version does not know is kept as it came. */
 export type TopologyEndpoint = {
   switch: string; port: string; mac: string; ip: string | null; vlan: string | null; randomized?: boolean;
   source?: EndpointSource | (string & {});
@@ -2241,7 +2375,7 @@ export type TopologyViewOptions = { collapseBundles: boolean; collapseStacks: bo
  *  network no subnet of the run covers. As `Unreached` in corelens-topology. */
 export type UnreachedKind = 'routingNeighbor' | 'networkVendor' | 'uncoveredPrefix';
 export type Unreached = { address: string; kind: UnreachedKind; detail: string; seenOn: string };
-export type LeftOut = { deviceLimit: number | null; notFollowed: { address: string; reason: string }[]; unreached?: Unreached[] };
+export type LeftOut = { deviceLimit: number | null; notFollowed: { address: string; reason: string; /** A host's address, not a network device's. */ host?: boolean }[]; unreached?: Unreached[] };
 export type TopologyBuilt = { crawlRunId: string; devices: CrawledDevice[]; notVisited: Neighbor[]; graph: TopologyGraph; leftOut?: LeftOut };
 
 // The path builder over a collection run (crates/corelens-path).
@@ -2252,13 +2386,19 @@ export type PathRequest = {
   traceroute?: (string | null)[] | null;
   noReverse?: boolean;
 };
-export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; table: 'forwarding' | 'routing' | 'policy' };
+/** `table`: which of the device's tables answered; `addresses` is a subnet read from its own interface addresses, where no routing table was collected. */
+/** `command`: the collection step it was read from; `sent`: that step's command as it was typed. */
+export type PathMatched = { prefix: string; protocol: string; kind: string; distance: number | null; metric: number | null; nextHop: string | null; command: string; sent?: string; table: 'forwarding' | 'routing' | 'policy' | 'addresses' };
 export type PathL2Step = { device: string; inPort: string | null; outPort: string | null; vlan: string | null; blocked: boolean };
 /** `commands`: the collection steps the decision rests on (the rule's, then its objects'); absent for a default. */
 export type PathFirewall = { zoneIn: string | null; zoneOut: string | null; policy: string | null; action: string | null; verdict: 'allow' | 'deny' | 'undetermined'; reason: string; commands?: string[] };
 export type PathRewrite = { rule: string; kind: string; field: 'source' | 'destination'; was: string; now: string };
 export type PathOverlay = { tunnel: string; kind: string | null; local: string | null; remote: string; underlay: string[] };
-export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr';
+/** `sdwan`: a FortiGate's SD-WAN rule chose among the members its routes leave by;
+ *  each member it may take is a path of its own.
+ *  `gateway`: no routing table was collected and the packet is the device's own, handed to its subnet's gateway.
+ *  `stopped`: no decision was read here; the walk ends at this device and the path's ending says why. */
+export type PathDecision = 'local' | 'connected' | 'lpm' | 'default' | 'pbr' | 'sdwan' | 'gateway' | 'stopped';
 export type PathHop = {
   device: string; inInterface: string | null; vrf: string; src: string; dst: string; decision: PathDecision;
   matched: PathMatched | null; via: PathMatched[]; outInterface: string | null; nextHop: string | null; nextHopMac: string | null;
@@ -2274,7 +2414,7 @@ export type PathEnding =
   | { kind: 'loop'; at: string };
 export type CollectedPath = { hops: PathHop[]; ending: PathEnding };
 export type PathTrace = {
-  from: string; to: string; source: { starts: string[]; endpoint: PathPlace | null; how: string } | null;
+  from: string; to: string; source: { starts: string[]; endpoint: PathPlace | null; how: string; /** The switches from the first device out to the source's own port. */ leg?: PathL2Step[] } | null;
   paths: CollectedPath[]; warnings: string[]; truncated: boolean;
 };
 export type PathAsymmetry = { symmetric: boolean; onlyForward: string[]; onlyReverse: string[]; notes: string[] };
@@ -2292,7 +2432,7 @@ export type RunChange = { kind: 'device' | 'link' | 'neighbor' | 'routing_neighb
 /** One fact of one device's table that appeared, went, or changed between two runs. */
 export type FactChange = { device: string; table: string; key: string; change: 'new' | 'lost' | 'changed'; columns: { column: string; before: string; after: string }[] };
 export type CollectionDiff = { changes: RunChange[]; counts: { kind: RunChange['kind']; new: number; lost: number; changed: number }[]; facts: FactChange[] };
-export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; port: number; path?: number };
+export type PathLiveInput = { runId: string; request: PathRequest; credentialId?: string; /** For the devices on the path that keep no port of their own; absent, the one the run logged in to each on. */ port?: number; path?: number };
 /** The command one side of a fact was read from, and when its reply arrived (or, for an import, when it was imported). */
 export type CommandCite = { run: string; deviceId: string; command: string; seq: number; at: number | null };
 /** A fact change with its sources; `noneFound` and `notCollected` say why the side without it is empty. */
@@ -2317,7 +2457,9 @@ export type SourcedDiff = {
 /** What the engineer marked a run: working when it was taken, its replies kept, and a note. */
 export type RunMark = { knownGood: boolean; pinned: boolean; note: string; markedAt: number };
 /** A run's changes against the newest older run that collected something. */
-export type RunChangeCounts = { previous: string; counts: CollectionDiff['counts']; facts: Partial<Record<SourcedFact['change'], number>> };
+/** `scope`: whether the run compared with was pointed at the same devices;
+ *  absent where one of the two kept no scope. */
+export type RunChangeCounts = { previous: string; scope?: 'same' | 'other'; counts: CollectionDiff['counts']; facts: Partial<Record<SourcedFact['change'], number>> };
 /** One run on the timeline. */
 export type TimelineRun = {
   id: string;
@@ -2326,10 +2468,19 @@ export type TimelineRun = {
   status: string;
   source: string;
   planOnly: boolean;
+  /** The devices it read anything from. */
   devices: number;
+  /** Every device of the run once: read to its end, failed, or stopped on. */
+  read?: number;
+  failed?: number;
+  stopped?: number;
   mark: RunMark | null;
   changes: RunChangeCounts | null;
+  /** Its changes are still to be counted. */
+  pending?: boolean;
 };
+/** The timeline while it is counted: as far as it is known, or one more run counted. */
+export type RunTimelineTold = { projectId: string; timeline?: RunTimeline; run?: TimelineRun };
 /** A project's runs, newest first; `pinned` of at most `maxPinned` keep their replies beside the newest `keptRuns`. */
 export type RunTimeline = { runs: TimelineRun[]; pinned: number; maxPinned: number; keptRuns: number };
 
@@ -2492,39 +2643,6 @@ export type WhatIfAnswer = {
   prefixes: WhatIfPrefix[]; flows: WhatIfFlow[]; withheld: string[];
 };
 
-/** Per (os, command), how often both parsers read a reply and how often they disagreed. */
-/** One OS in Settings → Session engines, as `OsEngine` in src-tauri/src/session_shadow.rs. */
-export type OsEngine = {
-  os: string;
-  vendor: string;
-  name: string;
-  /** What the OS's catalog says. */
-  catalog: 'sidecar' | 'rust';
-  /** What a person chose here, if anything. */
-  chosen?: 'sidecar' | 'rust' | null;
-  /** The engine its sessions go through. */
-  engine: 'sidecar' | 'rust';
-  /** Whether the Rust engine's session for it has met a real device. */
-  rustSession: 'unverified' | 'lab';
-  /** The environment puts every OS on the Rust engine. */
-  environment: boolean;
-};
-
-/** The switch that lets the Rust session engine be used, as `SwitchState` in src-tauri/src/session_shadow.rs. */
-export type SessionEngineSwitch = {
-  /** In force: the Settings switch or the start-up variable. */
-  on: boolean;
-  /** What the Settings switch itself is set to. */
-  setting: boolean;
-  /** Where the start-up variable turns it on. */
-  variable: 'choose' | 'rust' | null;
-};
-
-/** The compare period for one OS, as `PeriodLine` in src-tauri/src/session_shadow.rs. */
-export type ShadowPeriodLine = { os: string; runs: number; cleanRuns: number; mismatchedRuns: number; failedRuns: number; devices: number; commands: number; mismatches: number; firstMs: number; lastMs: number };
-
-export type ShadowLine = { os: string; cmd: string; parser: string; compared: number; mismatches: number; errors: number; lastDetail: string | null };
-
 /** Where a fact came from: what `cite_resolve` answers for an evidence handle. */
 export type CiteAtKind = 'reply' | 'import';
 export type Cite = {
@@ -2664,6 +2782,8 @@ export type EndpointTrack = {
 export type HistoryRunRef = { id: string; startedMs: number };
 export type EndpointPage = {
   runs: HistoryRunRef[];
+  /** Runs as new as those that were stopped or broke off, and were passed over. */
+  passedOver?: number;
   counts: Record<EndpointFilter, number>;
   knownList: number;
   total: number;
@@ -2675,7 +2795,7 @@ export type PortUse = {
   device: string; port: string; status: string; description: string;
   unusedRuns: number; unusedSinceMs: number | null; lastUsedMs: number | null;
 };
-export type PortPage = { runs: HistoryRunRef[]; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
+export type PortPage = { runs: HistoryRunRef[]; passedOver?: number; atLeast: number; portsRead: number; total: number; offset: number; ports: PortUse[] };
 
 /**
  * One device's CDP and LLDP neighbours (`device_neighbours`,
@@ -2780,18 +2900,30 @@ export type AsBuiltSummary = {
 export type CollectionRunDetail = { run: CollectionRunSummary | null; devices: CollectionDevice[]; log: CollectionLogEntry[]; tables: [string, number][] };
 
 export type CollectionEvent =
-  | { kind: 'started'; runId: string; targets: number }
+  /** `planOnly`: the run only plans; it reads nothing from its devices.
+   *  `startedMs`: when the run began, as it is kept: what it is named by. */
+  | { kind: 'started'; runId: string; targets: number; planOnly?: boolean; startedMs?: number }
   /** `name`: what a neighbour called the device, where one named it. */
   | { kind: 'device'; runId: string; deviceId: string; host: string; phase: string; name?: string | null }
   | { kind: 'identified'; runId: string; deviceId: string; os: string; probe: string }
   | { kind: 'probe'; runId: string; deviceId: string; id: string; cmd: string; status: string; flags: string[] }
   | { kind: 'planned'; runId: string; deviceId: string; steps: number; skipped: number }
   | { kind: 'step'; runId: string; deviceId: string; stepId: string; cmd: string; status: string; rows: number; durationMs: number; context: string | null }
-  /** `name`: what the device is called, as far as its session showed. */
-  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number; name?: string | null }
-  /** `notVisited`: addresses devices named that the run did not go to;
-   *  `deviceLimit`: the limit, when it ended the run with addresses left. */
-  | { kind: 'finished'; runId: string; devices: number; failed: number; cancelled: boolean; notVisited?: number; deviceLimit?: number | null }
+  /** `name`: what the device is called, as far as its session showed;
+   *  `answered`: whether it answered anything before it ended;
+   *  `unread`: the commands it answered and nothing was read from;
+   *  `refused`: what nothing was read of because it refused every command
+   *  for it, in words. */
+  | { kind: 'deviceDone'; runId: string; deviceId: string; host: string; os: string | null; failure: string | null; commands: number; name?: string | null; answered?: boolean; unread?: string[]; refused?: string[] }
+  /** `devices`: every address the run went to, the ones that failed and
+   *  the ones it was stopped on among them; `stopped`: devices the run was
+   *  stopped on, kept with what they had answered (their `deviceDone` says
+   *  `stopped`); `notVisited`: addresses devices named that the run did not
+   *  go to; `deviceLimit`: the limit, when it ended the run with addresses left;
+   *  `finishedMs`: when the run ended, as it is kept: how old its tables are;
+   *  `others`: addresses that did not answer and are another address of a
+   *  device the run read (`of`), counted in none of the above. */
+  | { kind: 'finished'; runId: string; devices: number; failed: number; stopped?: number; cancelled: boolean; notVisited?: number; deviceLimit?: number | null; finishedMs?: number; others?: { deviceId: string; host: string; of: string }[] }
   | { kind: 'failed'; runId: string; error: string }
   /** One ticked subnet has been swept for the login port. */
   | { kind: 'scanned'; runId: string; subnet: string; tried: number; answered: number };
@@ -2880,12 +3012,6 @@ export interface CredentialTestResult {
   millis: number;
 }
 
-/** A live SSH session, as the backend lists it. */
-export interface SshSession {
-  id: string;
-  address: string;
-}
-
 /** Part of a session's output, cleaned of secrets, with where it came from. */
 export interface TerminalExcerpt {
   sessionId: string;
@@ -2951,6 +3077,10 @@ export type FailureKind =
   | 'unreachable'
   | 'refused'
   | 'auth-rejected'
+  /** The login was taken and the enable password was not. */
+  | 'enable-refused'
+  /** The login was taken, and it asks for an enable password none gave. */
+  | 'enable-missing'
   | 'auth-timed-out'
   | 'no-prompt'
   | 'host-key-changed'
@@ -2998,7 +3128,7 @@ export type Evidence = {
 };
 
 /** One running job as `jobs.rs` reports it. */
-export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect' | 'sweep-identify';
+export type JobKind = 'crawl' | 'backup' | 'sweep' | 'meraki' | 'icon-scan' | 'collect' | 'sweep-identify' | 'traceroute' | 'trace-here' | 'compare-live';
 export type JobState = 'running' | 'stopping' | 'complete' | 'cancelled';
 export type JobSnapshot = {
   id: number;
@@ -3031,16 +3161,27 @@ export type CrawlResult = {
 
 /** `commands` are this device's own show commands, run after the
  *  global list. Absent or empty when none were asked for. */
-export type BackupTarget = { address: string; name: string; commands?: string[]; site?: string };
+/** `sshPort` and `telnetPort` are the device's own, where it has any; without, the run's are dialled. */
+export type BackupTarget = { address: string; name: string; commands?: string[]; site?: string; sshPort?: number; telnetPort?: number };
+
+/** A login as it is called to a person: the name it is saved under, or null
+ *  for one typed, and the user it logs in as. */
+export type LoginName = { label: string | null; user: string };
+/** A device that refused the login chosen or typed, and took another one the
+ *  project keeps. */
+export type LoginRefused = { address: string; name: string; refused: LoginName; used: LoginName };
 
 export type BackupEvent =
   | { kind: 'started'; devices: number }
   | ({ kind: 'ssh' } & { [k: string]: unknown })
   // `endsEarly`: a configuration whose kind closes with one fixed line,
   // filed without it — possibly cut short.
-  | { kind: 'saved'; name: string; address: string; path: string; bytes: number; unchanged: boolean; endsEarly?: boolean }
+  // `refused`: the show commands the device did not accept.
+  // `port`: where another device of the run shares its address.
+  | { kind: 'saved'; name: string; address: string; port?: number; path: string; bytes: number; unchanged: boolean; endsEarly?: boolean; refused?: string[] }
   | { kind: 'note'; address: string; text: string }
-  | { kind: 'failed'; name: string; address: string; reason: string }
+  | ({ kind: 'loginRefused' } & LoginRefused)
+  | { kind: 'failed'; name: string; address: string; port?: number; reason: string }
   | { kind: 'finished'; saved: number; failed: number; cancelled: boolean };
 
 export type HostKeyRow = { host: string; fingerprint: string };
@@ -3058,9 +3199,15 @@ export type VaultStatus = {
   allCredentials?: number;
   /** Logins left belonging to no project; nothing can list or use them. */
   unownedCredentials?: number;
+  /** Every project's FMC and ISE connections: discarded with the vault. */
+  managerConnections?: number;
+  /** The application's Meraki API key is one of `allCredentials`. */
+  merakiKey?: boolean;
   minimumPassphrase: number;
   /** This machine keeps the vault key in its system keychain. */
   keptInKeychain?: boolean;
+  /** Keeping it there was turned off, and has not been turned on since. */
+  keychainDeclined?: boolean;
 };
 
 /** One entry of a gateway's ARP table. */
@@ -3089,8 +3236,11 @@ export type MeasuredTrace = {
   hops: { ttl: number; address: string | null; rttsMs: number[] }[];
   command: string;
   platform: string;
-  /** False when the device was still tracing at the time limit. */
+  /** False when the device was still tracing at the time limit, or when
+   *  it was stopped. */
   complete: boolean;
+  /** Ended by a Stop, wherever it was pressed, not by the time limit. */
+  stopped?: boolean;
   elapsedMs: number;
 };
 
@@ -3288,7 +3438,51 @@ export type CaptureHistoryRow = {
   bytes: number;
   previous: string | null;
   changed: boolean | null;
+  /** The newest capture of its kind and device, where that is another capture than this one. */
+  newest?: string | null;
+  /** Why the device cannot be asked for this capture again; absent where it can. */
+  notAgain?: 'session' | 'unnamed' | 'noCommands' | 'tooManyCommands' | null;
+  /** The address the capture's own record names for its device, where it names one. */
+  address?: string | null;
 };
+/** One capture and how its device is reached, for comparing the two now. */
+export type CompareLiveInput = {
+  device: string;
+  filename: string;
+  address: string;
+  site?: string;
+  credentialId?: string;
+  port: number;
+  /** The device's own telnet port, where it has one. */
+  telnetPort?: number;
+  transport?: 'ssh' | 'telnet' | 'sshThenTelnet';
+  paging?: PagingMode;
+  filePattern?: string;
+};
+/** A capture against what its device answered now. The answer itself is
+ *  held by the backend, in memory, under `id`, until kept or let go. */
+export type LiveComparison = {
+  id: string;
+  device: string;
+  filename: string;
+  /** What the device calls itself now. */
+  name: string;
+  address: string;
+  kind: string;
+  /** What the device was sent, in order. */
+  commands: string[];
+  stamp: string;
+  endsEarly: boolean;
+  /** How the device was reached. Over Telnet the login and the answer crossed in clear text. */
+  over: 'ssh' | 'telnet';
+  /** What the login said of itself on the way, as a backup's notes say it. */
+  notes: string[];
+  /** The login chosen or typed was refused, and the one used instead. */
+  loginRefused?: LoginRefused | null;
+  diff: ConfigDiff;
+};
+/** The capture a kept answer was written as. */
+export type KeptCapture = { device: string; file: string; path: string; bytes: number; unchanged: boolean; endsEarly: boolean };
 /** One line of a configuration search, with the stanzas it sits in. */
 export type ConfigSearchHit = { device: string; folder: string; file: string; line: number; text: string; section: string[] };
 /** One device searched: its newest capture of the kind and how many lines matched. */
@@ -3330,6 +3524,12 @@ export type BaselineVerdict = {
   extraCount: number;
   ignored: number;
   truncated: boolean;
+  /** Lines that match with a secret taken out of them: the secret itself
+   *  was not compared. */
+  secrets: number;
+  /** Lines the run kept only the first word of, which hold no secret: what
+   *  the device has there is not known. */
+  cut: number;
 };
 /** Mirrors the Rust DiffLine, which is tagged with `kind`. */
 export type DiffLine =
@@ -3367,7 +3567,16 @@ export type ConfigDiff = {
 };
 
 /** One backup run — every device backed up with one stamp. */
-export type BackupRunSummary = { stamp: string; devices: number; kinds: CaptureKindSlug[] };
+export type BackupRunSummary = {
+  stamp: string;
+  devices: number;
+  kinds: CaptureKindSlug[];
+  /** The run before it that it is compared with: the newest that took a
+   *  capture of the same kind of all its devices, or of the most of them. */
+  previous: string | null;
+  /** How many of its devices `previous` has a like capture of. */
+  shared: number;
+};
 export type CaptureKindSlug = 'running' | 'startup' | 'show-commands';
 export type ComparedPart = {
   /** The command, or the kind's slug for a configuration. */
@@ -3420,8 +3629,7 @@ export type IconScanAdvice =
   | 'installLibreoffice'
   | 'installLibvisioTools'
   | 'brewLibvisio'
-  | 'reinstallCorelens'
-  | 'storeEdition';
+  | 'reinstallCorelens';
 /** What a scan of an icon folder says about the folder as a whole. */
 export type IconScanNote =
   | { kind: 'visioConverted'; files: number; icons: number }
@@ -3460,15 +3668,12 @@ export type IconLibrary = {
 
 /** Preferences that outlive a restart. Paths only — nothing secret. */
 export type StoredSettings = Partial<{
-  /** "true" runs the Rust parser beside the sidecar on every collection. */
-  collectorShadow: string;
   backupFolder: string;
   exportFolder: string;
   iconLibraryDir: string;
   /** What each imported icon stands for: a device class per icon id, as
    *  one JSON object. */
   iconClasses: string;
-  addressPreference: string;
   // How the last discovery run was set up, so it can be repeated
   // without retyping. None of these is a secret — the passwords behind
   // `scanCredentialId` and `scanSnmpCredentialId` stay in the vault.
@@ -3485,6 +3690,8 @@ export type StoredSettings = Partial<{
   scanFollowAnywhere: string;
   scanPort: string;
   scanMaxHops: string;
+  /** The most devices one run may visit; absent for the default, 500. */
+  scanMaxDevices: string;
   scanCredentialId: string;
   /** What the run may log in to and how, kept with the project like the
    *  rest of the scan: the kinds of device (a JSON list), the engine, the
@@ -3497,6 +3704,31 @@ export type StoredSettings = Partial<{
   /** "true" when a device that agrees on none of the newer SSH algorithms
    *  is not to be connected to a second time with the older ones. */
   scanForbidOlderSsh: string;
+  /** The addresses offered the older SSH algorithms at the first
+   *  connection, as typed. */
+  scanLegacySsh: string;
+  /** The jump server as JSON (`scanMemory.ts`): ticked or not, its address
+   *  and port, its saved login by vault id and the addresses reached
+   *  through it. Never a user name or a password. */
+  scanJumpServer: string;
+  /** The API login the collector uses, by vault id. */
+  scanApiCredentialId: string;
+  /** The collector's options under Advanced: the platform and role a
+   *  run's devices are given, "true" for light commands only, and the
+   *  address of the FMC that manages the FTDs. */
+  scanOsHint: string;
+  scanRole: string;
+  scanLightOnly: string;
+  scanFmcHost: string;
+  /** The ping sweep's subnets, comma-separated, and its options as JSON
+   *  (`sweepForm.ts`): timeout, at once, Identify, Ports and the port list.
+   *  The sweep takes no login, so neither holds one. */
+  sweepSubnets: string;
+  sweepOptions: string;
+  /** The addresses the terminal's Connect form opened a session to, as a
+   *  JSON list, newest first, at most twenty (`connectAddresses.ts`).
+   *  Addresses only: never a user name, a password or a port. */
+  sshRecentAddresses: string;
   /** How hard a run pushes, as JSON (`runPace.ts`): devices at once, each
    *  device's time, the retries, the gaps and the pause. Numbers only. */
   scanPace: string;
@@ -3510,6 +3742,10 @@ export type StoredSettings = Partial<{
   backupPaging: string;
   /** 'off' when the device tables are left out of a backup; on otherwise. */
   backupTables: string;
+  /** The configurations a backup takes, `running,startup`, or `none`. */
+  backupKinds: string;
+  /** 'on' when a backup runs the show commands. */
+  backupShowOn: string;
   /** Named command sets applied by role or tag, as JSON. */
   backupCommandSets: string;
   /** How capture files are named, e.g. `{site}_{device}_{stamp}_{kind}`. */
@@ -3601,6 +3837,99 @@ export interface UpdateProgress {
   total: number | null;
 }
 
+/** The copy of the data kept before a version first opened it. */
+export interface KeptCopy {
+  file: string;
+  /** The version that was about to open the data when the copy was made. */
+  openedBy: string;
+  /** The version that had the data before, where the data said. */
+  leftBy: string | null;
+  atMs: number;
+  bytes: number;
+  schema: number;
+  /** Its full path, for showing the folder it is in. */
+  path: string;
+  /** Whether it was taken as the running version first opened the data. */
+  restorable: boolean;
+  /** Why it is not put back, when it is not. */
+  whyNot: string | null;
+}
+
+/** What a start did about a going-back that had not finished, or about
+ *  data set aside that was asked to be put back. */
+export interface KeptNote {
+  atMs: number;
+  what: 'dataPutBack' | 'dataAsItWas' | 'notPutBack' | 'putBackAsAsked' | 'notPutBackAsAsked';
+  /** The version that was going back, and the one it was going back to. */
+  from: string | null;
+  to: string | null;
+  /** The file of data set aside that was put back, or was to be. */
+  file: string | null;
+  /** The file the data as it was until that start is set aside in. */
+  setAside: string | null;
+  /** Why it could not be done, when it could not. */
+  why: string | null;
+}
+
+/** Data set aside when a copy was put back in its place. */
+export interface SetAsideData {
+  file: string;
+  path: string;
+  atMs: number;
+  bytes: number;
+}
+
+/** What is kept on this computer for going back to the version before. */
+export interface KeptData {
+  /** The version running now. */
+  current: string;
+  folder: string;
+  copy: KeptCopy | null;
+  /** A copy that could not be made, and why. */
+  missed: { openedBy: string; atMs: number; why: string } | null;
+  setAside: SetAsideData[];
+  /** The name the data would be set aside under by a restore now. */
+  setAsideAs: string;
+  /** The file of data set aside that becomes the data at the next start,
+   *  when one was asked for. */
+  putBack: string | null;
+  /** What the last start had to say, until it is read. */
+  note: KeptNote | null;
+  /** Why the copy cannot be put back now, when it cannot. */
+  restoreRefused: string | null;
+}
+
+/** The version before this one, as the update address offers it. */
+export interface PreviousVersion {
+  version: string;
+  notes: string | null;
+  date: string | null;
+  /** Why it cannot be given the data as it is now, when it cannot. */
+  keepRefused: string | null;
+  /** Why it cannot be given the copy from before, when it cannot. */
+  restoreRefused: string | null;
+  /** Whether that version shows and deletes what is kept here. */
+  listsWhatIsKept: boolean;
+}
+
+export interface PreviousCheck {
+  current: string;
+  /** Null when the address offers no version older than this one. */
+  previous: PreviousVersion | null;
+  /** What is kept of the data, read at the same moment. */
+  kept: KeptData;
+}
+
+/** What is done with the data when going back. */
+export type GoBackData = 'keep' | 'restore';
+
+/** A step of a going-back: the download, then what follows it. */
+export interface GoBackStep {
+  phase: 'download' | 'stop' | 'data' | 'install';
+  downloaded: number;
+  total: number | null;
+}
+
 /**
  * Which project is open, for the calls that belong to one.
  *
@@ -3646,17 +3975,27 @@ export async function projectOpenInBackend(): Promise<string | null> {
  *  proper refusal rather than this throwing somewhere less explicable. */
 const forProject = () => currentProjectId ?? '';
 
+/** Every stored preference is written through this, so a form kept at every
+ *  key ends as it was typed last, whichever write is answered first. */
+const settingWrites = orderedWrites<string, string | null>((key, value, projectId) => invoke('set_setting', { key, value, projectId }));
+
 export const ipc = {
-  /** Every stored preference. Browser mode has no backend, so none. */
+  /** Every stored preference. Browser mode has no backend, so none. Read
+   *  after the writes already on their way, so a form left and opened again
+   *  at once reads what was typed in it. */
   async getSettings(): Promise<StoredSettings> {
     if (!isDesktop) return {};
+    if (settingWrites.busy()) await settingWrites.settled();
     return invoke<StoredSettings>('get_settings', { projectId: forProject() });
   },
 
-  /** Stores a preference, or clears it when value is null. */
-  async setSetting(key: keyof StoredSettings, value: string | null): Promise<void> {
+  /** Stores a preference, or clears it when value is null. A write that
+   *  finishes work started in one project names that project, so the
+   *  backend refuses it once another is open instead of writing it there.
+   *  One preference's writes go one at a time, in order. */
+  async setSetting(key: keyof StoredSettings, value: string | null, projectId?: string): Promise<void> {
     if (!isDesktop) return;
-    await invoke('set_setting', { key, value, projectId: forProject() });
+    await settingWrites.write(key, value, projectId ?? forProject());
   },
 
   /** Picking a folder is not the same as being able to write into it: a
@@ -3677,6 +4016,12 @@ export const ipc = {
   async pickExportFolder(folder?: string | null): Promise<{ token: string; path: string } | null> {
     if (!isDesktop) throw new BackendUnavailable('Choosing a folder');
     return invoke('pick_export_folder', { folder: folder ?? null });
+  },
+  /** A folder chosen for several files, each then written through its own
+   *  target: no token is kept behind it. Null when the dialog was cancelled. */
+  async pickExportFolderPath(): Promise<string | null> {
+    if (!isDesktop) throw new BackendUnavailable('Choosing a folder');
+    return (await invoke<{ token: string; path: string } | null>('pick_export_folder', { folder: null, onlyPath: true }))?.path ?? null;
   },
   /** Writes several projects into the folder behind `token` (from
    *  `pickExportFolder`), none over another; returns where each went. */
@@ -3745,9 +4090,11 @@ export const ipc = {
     if (out.placed.madeLocalOnly || out.placed.keptAssistantsOut) privacyChanged();
     return out;
   },
-  async keepProject(projectId: string, json: string, yaml: string, knownUpdatedAt: number | null): Promise<KeptWritten> {
-    if (!isDesktop) return { folder: '', overwrote: null, lock: null };
-    return camel<KeptWritten>(await invoke('keep_project', { projectId, json, yaml, knownUpdatedAt }));
+  /** Writes the shared copy over the one with the stamp named, and over no
+   *  other. `chosen`: that one is a colleague's, set aside for this. */
+  async keepProject(projectId: string, json: string, yaml: string, knownUpdatedAt: number | null, chosen: boolean): Promise<KeptWritten> {
+    if (!isDesktop) return { folder: '', lock: null };
+    return camel<KeptWritten>(await invoke('keep_project', { projectId, json, yaml, knownUpdatedAt, chosen }));
   },
   async keepProjectLock(projectId: string): Promise<LockView | null> {
     if (!isDesktop) return null;
@@ -3763,12 +4110,7 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('Choosing a folder');
     const { open } = await import('@tauri-apps/plugin-dialog');
     const picked = await open({ directory: true, multiple: false, title, defaultPath });
-    if (typeof picked !== 'string') return null;
-    // The Mac App Store's build keeps the folder for the next start (its
-    // sandbox forgets a folder when the app quits); every other build keeps
-    // nothing. A folder that cannot be kept still works until then.
-    await invoke('keep_folder_access', { path: picked }).catch(() => undefined);
-    return picked;
+    return typeof picked === 'string' ? picked : null;
   },
 
   /** Index a user-chosen folder of icons. Desktop only. */
@@ -3958,19 +4300,28 @@ export const ipc = {
     return typeof picked === 'string' ? picked : null;
   },
 
-  /** `device`'s own traceroute to `target`. Measured, not calculated. */
-  async tracerouteFromDevice(device: string, credentialId: string, target: string): Promise<MeasuredTrace> {
-    return invoke('traceroute_from_device', { device, credentialId, target });
+  /** The port a run last logged in to the drawn device `nodeId` on at
+   *  `address`, whether or not the device keeps one itself: what one that
+   *  keeps none is dialled on. Null where no run logged in to it. */
+  async deviceRunPort(projectId: string, address: string, telnet: boolean, nodeId: string): Promise<number | null> {
+    if (!isDesktop) return null;
+    return invoke('device_run_port', { projectId, address, telnet, nodeId });
   },
-  /** Which equal-cost leg `device` hashes this flow onto, from its own answer. */
-  async ecmpLegFromDevice(device: string, credentialId: string, source: string, destination: string, protocol?: number | null, sourcePort?: number | null, destinationPort?: number | null): Promise<MeasuredLeg> {
-    return invoke('ecmp_leg_from_device', { device, credentialId, source, destination, protocol: protocol ?? null, sourcePort: sourcePort ?? null, destinationPort: destinationPort ?? null });
+  /** `device`'s own traceroute to `target`. Measured, not calculated. */
+  /** `port` is the one typed or the device's own; without it, its run's, else 22. */
+  async tracerouteFromDevice(device: string, credentialId: string, target: string, port?: number): Promise<MeasuredTrace> {
+    return invoke('traceroute_from_device', { device, credentialId, target, port: port ?? null });
+  },
+  /** Which equal-cost leg `device` hashes this flow onto, from its own answer.
+   *  `port` is the one typed or the device's own; without it, its run's, else 22. */
+  async ecmpLegFromDevice(device: string, credentialId: string, source: string, destination: string, protocol?: number | null, sourcePort?: number | null, destinationPort?: number | null, port?: number | null): Promise<MeasuredLeg> {
+    return invoke('ecmp_leg_from_device', { device, credentialId, source, destination, protocol: protocol ?? null, sourcePort: sourcePort ?? null, destinationPort: destinationPort ?? null, port: port ?? null });
   },
   /** `device`'s own ping to `target`, over SSH with a saved
-   *  credential by id. */
-  async pingFromDevice(device: string, credentialId: string, target: string, count = 3): Promise<{ sent: number; received: number; minMs: number | null; avgMs: number | null; maxMs: number | null; output: string }> {
+   *  credential by id. `port` is the one typed or the device's own; without it, its run's, else 22. */
+  async pingFromDevice(device: string, credentialId: string, target: string, count = 3, port?: number | null): Promise<{ sent: number; received: number; minMs: number | null; avgMs: number | null; maxMs: number | null; output: string }> {
     if (!isDesktop) throw new BackendUnavailable('Pinging from a device');
-    return invoke('ping_from_device', { device, credentialId, target, count });
+    return invoke('ping_from_device', { device, credentialId, target, count, port: port ?? null });
   },
 
   /** One device asked what it is, over SSH with a saved login by id. Not a
@@ -4052,11 +4403,6 @@ export const ipc = {
     return camel<ProbeResultDto>(await invoke('test_probe_now', { config: probeConfig(probe) }));
   },
 
-  async validateTarget(target: string): Promise<string> {
-    if (!isDesktop) throw new BackendUnavailable('Target validation');
-    return invoke<string>('validate_target', { target });
-  },
-
   /** An on-demand path snapshot, not a scheduled probe. */
   async traceroute(target: string): Promise<TracerouteResultDto> {
     if (!isDesktop) throw new BackendUnavailable('Traceroute');
@@ -4097,11 +4443,6 @@ export const ipc = {
     return camel<SessionInfo>(await invoke('session_status'));
   },
 
-  async probeSnapshot(): Promise<ProbeRuntime[]> {
-    if (!isDesktop) return [];
-    return camel<ProbeRuntime[]>(await invoke('probe_snapshot'));
-  },
-
   async listEvents(projectId: string, limit = 2000): Promise<EventRow[]> {
     if (!isDesktop) return [];
     return camel<EventRow[]>(await invoke('list_events', { projectId, limit }));
@@ -4112,16 +4453,11 @@ export const ipc = {
     await invoke('record_event', { event: eventRow(event) });
   },
 
-  /** `sessionEngine`: `rust` only where the start-up variable puts every
-   *  OS on the Rust session engine; the engine each OS's sessions go
-   *  through is what `sessionEngines()` lists.
-   *  `sessionEngines`: whether the start-up variable turns on the switch
-   *  that lets the session engine be chosen or compared.
-   *  `os`: the operating system the backend runs on, as Rust names it
+  /** `os`: the operating system the backend runs on, as Rust names it
    *  (`macos`, `windows`, `linux`). */
-  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; edition?: 'direct' | 'store'; sessionEngine?: 'rust' | 'sidecar'; sessionEngines?: boolean; os?: string }> {
+  async appInfo(): Promise<{ version: string; dataDir: string; documentVersion: number; os?: string }> {
     if (!isDesktop) {
-      return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1, edition: 'direct' };
+      return { version: 'dev (browser)', dataDir: 'browser localStorage', documentVersion: 1 };
     }
     return camel(await invoke('app_info'));
   },
@@ -4144,6 +4480,22 @@ export const ipc = {
   async licenceSaveRequest(label: string | null): Promise<string | null> {
     if (!isDesktop) return null;
     return invoke<string | null>('licence_save_request', { label });
+  },
+  /** The window is about to go, and asks whether it may: see
+   *  `state/leaving.ts`. */
+  async onLeaving(handler: (ask: LeavingAsk) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://leaving', (e) => handler(e.payload as LeavingAsk));
+  },
+  /** This page answers that question, and has unsaved work or none. */
+  async leavingNote(unsaved: boolean): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('leaving_note', { unsaved });
+  },
+  async leavingAnswer(turn: number, said: 'go' | 'stay' | 'asking'): Promise<void> {
+    if (!isDesktop) return;
+    await invoke('leaving_answer', { turn, said });
   },
   async onLicence(handler: (v: LicenceView) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
@@ -4173,6 +4525,68 @@ export const ipc = {
     if (!isDesktop) throw new Error('There is no installer to update in the browser.');
     await invoke('install_update');
   },
+  /** Asks the update address which version came before this one. One
+   *  request, sent only when the person asks. */
+  async previousVersionCheck(): Promise<PreviousCheck> {
+    if (!isDesktop) throw new Error('There is no earlier version to go back to in the browser.');
+    return invoke<PreviousCheck>('previous_version_check');
+  },
+
+  /** Goes back to `version`, the one the person was shown, with the data
+   *  kept as it is or the copy from before this version put back.
+   *  Resolves only on failure: success ends this process. */
+  async goBack(version: string, data: GoBackData): Promise<void> {
+    if (!isDesktop) throw new Error('There is no installer to go back to in the browser.');
+    await invoke('go_back', { version, data });
+  },
+
+  /** Calls off a going-back while it is still asking or downloading:
+   *  nothing has been changed by then. Refused once it is past that. */
+  goBackCancel() {
+    return invoke<void>('go_back_cancel');
+  },
+
+  /** What is kept on this computer for going back; nothing is asked of
+   *  anyone. Null in the browser, which keeps nothing. */
+  async keptData(): Promise<KeptData | null> {
+    if (!isDesktop) return null;
+    const r = await invoke<Partial<KeptData> | null>('kept_data');
+    // An answer that is not the list is no list: nothing is shown as kept.
+    return r && Array.isArray(r.setAside) ? (r as KeptData) : null;
+  },
+
+  /** Deletes the copy kept before an update, and says what is kept then. */
+  keptCopyDelete() {
+    return invoke<KeptData>('kept_copy_delete');
+  },
+
+  /** Deletes one file of data set aside, and says what is kept then. */
+  setAsideDelete(file: string) {
+    return invoke<KeptData>('set_aside_delete', { file });
+  },
+
+  /** Asks for one file of data set aside to be made the data again when
+   *  the application next starts. Nothing is changed until then. */
+  setAsidePutBack(file: string) {
+    return invoke<KeptData>('set_aside_put_back', { file });
+  },
+
+  /** Calls off what `setAsidePutBack` asked for. */
+  setAsidePutBackCancel() {
+    return invoke<KeptData>('set_aside_put_back_cancel');
+  },
+
+  /** What the last start had to say has been read. */
+  keptNoteRead() {
+    return invoke<KeptData>('kept_note_read');
+  },
+
+  async onGoBackStep(handler: (e: GoBackStep) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://go-back', (e) => handler(e.payload as GoBackStep));
+  },
+
   /** Closes the dock's own window from the application's side, for the
    *  engines that do not let a page close a window it opened. */
   async closeDockWindows(): Promise<void> {
@@ -4212,6 +4626,16 @@ export const ipc = {
   // project's chain and the application's.
   auditVerify(key: string | null = null, scope: AuditScope | null = null) {
     return invoke<AuditCheck>('audit_verify', { key, scope: scope?.kind ?? null, id: scope?.id ?? null });
+  },
+  /** Signs the scope's chains that are whole and not signed yet, and
+   *  verifies the scope again. */
+  auditSign(scope: AuditScope) {
+    return invoke<AuditCheck>('audit_sign', { scope: scope.kind, id: scope.id ?? null });
+  },
+  /** Signs the scope's chains that are missing signatures from here on, each
+   *  with a record in it that says so, and verifies the scope again. */
+  auditSignFromHere(scope: AuditScope) {
+    return invoke<AuditCheck>('audit_sign_from_here', { scope: scope.kind, id: scope.id ?? null });
   },
   /** The open project's chain and the application's; or, named, another
    * project's, which deleting it offers to save first; or, with `app`,
@@ -4377,10 +4801,6 @@ export const ipc = {
   /** Diagnoses the chosen Meraki networks with a saved Meraki key; progress arrives as Diagnose's events. */
   diagnoseMerakiStart(credentialId: string, networkIds: string[], depth: 'quick' | 'full', symptom: string | null) {
     return invoke<string>('diagnose_meraki_start', { credentialId, networkIds, depth, symptom });
-  },
-  /** One Meraki step of a kept diagnosis as a proposal for the change path. */
-  diagnoseMerakiProposal(runId: string, seq: number, credentialId: string) {
-    return invoke<Record<string, unknown>>('diagnose_meraki_proposal', { runId, seq, credentialId });
   },
   diagnoseStart(a: DiagnoseArgs) {
     return invoke<string>('diagnose_start', {
@@ -4612,6 +5032,16 @@ export const ipc = {
       // Refused past the limit, or the backend is gone: nothing to do.
     }
   },
+  /** What the page before had noted about itself when its process ended,
+   *  written to the app's log as one line of numbers. Never rejects. */
+  async logPageNote(note: PageNote): Promise<void> {
+    if (!isDesktop) return;
+    try {
+      await invoke<void>('log_page_note', { note: pageNote(note) });
+    } catch {
+      // Refused past the limit, or the backend is gone: nothing to do.
+    }
+  },
   appLogVerbose(on: boolean) {
     return invoke<AppLogInfo>('app_log_verbose', { on });
   },
@@ -4750,9 +5180,6 @@ export const ipc = {
   collectionTopology(runId: string, options: TopologyViewOptions) {
     return invoke<TopologyBuilt>('collection_topology', { runId, options: topologyViewOptions(options) });
   },
-  collectionDiff(before: string, after: string) {
-    return invoke<CollectionDiff>('collection_diff', { before, after });
-  },
   /** A device's CDP and LLDP neighbours as the project's newest collection
    *  run holds them, by its address or its name. No device is asked. */
   async deviceNeighbours(projectId: string, address: string, name: string): Promise<DeviceNeighbours> {
@@ -4828,41 +5255,6 @@ export const ipc = {
   collectionLive(input: PathLiveInput, credentials?: CredentialInput) {
     return invoke<LiveReport>('collection_live', { input: pathLiveInput(input), credentials: credentials ? credentialInput(credentials) : undefined });
   },
-  shadowReport(projectId: string) {
-    return invoke<ShadowLine[]>('shadow_report', { projectId });
-  },
-  /** Every OS with a session, and the engine it goes through. */
-  sessionEngines() {
-    return invoke<OsEngine[]>('session_engines');
-  },
-  /** The switch that lets the Rust session engine be chosen and compared. */
-  sessionEngineSwitch() {
-    return invoke<SessionEngineSwitch>('session_engine_switch');
-  },
-  /** Turn the Settings switch on or off: a person's click, nothing else. */
-  sessionEngineSwitchSet(on: boolean) {
-    return invoke<SessionEngineSwitch>('session_engine_switch_set', { on });
-  },
-  /** Choose an OS's engine; null for its catalog's own. */
-  sessionEngineSet(os: string, engine: 'sidecar' | 'rust' | null) {
-    return invoke<OsEngine[]>('session_engine_set', { os, engine });
-  },
-  /** Several OSes to one engine, or each back to its catalog's own (null),
-   *  in one change: all of them or, on a refusal, none. */
-  sessionEngineSetMany(oses: string[], engine: 'sidecar' | 'rust' | null) {
-    return invoke<OsEngine[]>('session_engine_set_many', { oses, engine });
-  },
-  /** The compare period: per OS, the runs that compared the two engines. */
-  sessionShadowReport(projectId?: string) {
-    return invoke<ShadowPeriodLine[]>('session_shadow_report', { projectId });
-  },
-  /** Every shadow kept, as JSON: locators and counts, no reply text. */
-  sessionShadowExport() {
-    return invoke<string>('session_shadow_export');
-  },
-  sessionShadowClear() {
-    return invoke<number>('session_shadow_clear');
-  },
   collectionTable(runId: string, table: string, deviceId?: string) {
     return invoke<Record<string, unknown>[]>('collection_table', { runId, table, deviceId });
   },
@@ -4872,10 +5264,6 @@ export const ipc = {
   /** What an evidence handle names in the open project. */
   citeResolve(projectId: string, handle: string) {
     return invoke<CiteResolved>('cite_resolve', { projectId, handle });
-  },
-  /** Why a run's table holds what it does for one device. */
-  citeCoverage(runId: string, deviceId: string, table: string) {
-    return invoke<Coverage>('cite_coverage', { runId, deviceId, table });
   },
   /** A question asked of one of the open project's collection runs (its newest when none is named). */
   queryRun(projectId: string, query: QueryName, args: Record<string, string | number>, runId?: string) {
@@ -4930,6 +5318,12 @@ export const ipc = {
     const { listen } = await import('@tauri-apps/api/event');
     return listen('corelens://tracert', (e) => handler(e.payload as TracertProgress));
   },
+  /** The run timeline while its changes are counted. */
+  async onRunTimeline(handler: (e: RunTimelineTold) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://run-timeline', (e) => handler(e.payload as RunTimelineTold));
+  },
   async onCollectionEvent(handler: (e: CollectionEvent) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -4971,6 +5365,9 @@ export const ipc = {
     /** A user name and password typed for this session, in place of a
      *  saved login. */
     login?: { username: string; password: string },
+    /** The neighbour's own SSH port, for a session through it; `port` is
+     *  the device's. */
+    viaPort?: number,
   ) {
     if (!isDesktop) throw new BackendUnavailable('An SSH session');
     return invoke<string>('ssh_open', {
@@ -4980,7 +5377,7 @@ export const ipc = {
       ...(login ? { login: terminalLogin(login) } : { credentialId }),
       port, cols: size.cols, rows: size.rows, keepaliveSeconds, keepAwake,
       // Left out, not null, when the session is direct.
-      ...(via ? { via } : {}),
+      ...(via ? { via, ...(viaPort ? { viaPort } : {}) } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   },
@@ -5013,7 +5410,7 @@ export const ipc = {
   /** Append this session's transcript beside the device's backups.
    *  Returns the path it is writing to. */
   sshLogStart(id: string, where: {
-    folder: string; device: string; address: string; site?: string; pattern?: string;
+    folder: string; device: string; address: string; site?: string; pattern?: string; began?: string;
   }) {
     return invoke<string>('ssh_log_start', { id, ...where });
   },
@@ -5074,12 +5471,6 @@ export const ipc = {
   sshCloseAll() {
     if (!isDesktop) return Promise.resolve(0);
     return invoke<number>('ssh_close_all');
-  },
-  /** The sessions this process still holds. They outlive a page reload, which
-   *  is how the tab strip finds them again. */
-  sshSessions() {
-    if (!isDesktop) return Promise.resolve([] as SshSession[]);
-    return invoke<SshSession[]>('ssh_sessions');
   },
   /** Lines of a session's output by their numbers, cleaned of secrets and
    *  stamped with the device and when they arrived. Only line numbers go
@@ -5239,9 +5630,6 @@ export const ipc = {
   merakiScopeAllow(organizationId: string) {
     return invoke<MerakiScope>('meraki_scope_allow', { projectId: forProject(), organizationId });
   },
-  merakiScopeClear() {
-    return invoke<void>('meraki_scope_clear', { projectId: forProject() });
-  },
   /** The networks in the open project's scope, as the Dashboard lists them now. */
   merakiScopeNetworks() {
     return invoke<MerakiNetwork[]>('meraki_scope_networks', { projectId: forProject() });
@@ -5262,6 +5650,11 @@ export const ipc = {
   importVault(vault: unknown, passphrase: string, checkOnly = false) {
     return invoke<{ count: number; ids: Record<string, string> }>('import_vault', checkOnly ? { vault, passphrase, checkOnly } : { vault, passphrase });
   },
+  /** Whether this is the vault's passphrase: asked before a file is chosen
+   *  for an export, which checks it again. Rejects with why when not. */
+  checkVaultPassphrase(passphrase: string) {
+    return invoke<void>('check_vault_passphrase', { passphrase });
+  },
   /** Writes the logins kept for every project of the open project's
    *  workspace, sealed under `passphrase`, which is not the vault's, where
    *  the save dialog behind `token` (from `pickExportTarget`) pointed.
@@ -5274,9 +5667,12 @@ export const ipc = {
   },
   /** Brings a file `exportWorkspaceVault` wrote into the open project's
    *  workspace, with the passphrase it was exported under. A wrong
-   *  passphrase or a changed file imports nothing. */
+   *  passphrase or a changed file imports nothing; `already` counts the
+   *  logins that were there and `differ` names the ones there with another
+   *  secret, neither of which is added. `beside` names those added under
+   *  the file's id although the same login was there under another. */
   importWorkspaceVault(contents: string, passphrase: string) {
-    return invoke<{ count: number; ids: Record<string, string> }>('import_workspace_vault', { contents, passphrase });
+    return invoke<{ count: number; ids: Record<string, string>; already?: number; differ?: string[]; beside?: string[] }>('import_workspace_vault', { contents, passphrase });
   },
   /** Native open dialog for a file of a workspace's logins. Null if
    *  cancelled. */
@@ -5387,15 +5783,28 @@ export const ipc = {
   listBackupDevices() {
     return isDesktop ? invoke<BackupDevice[]>('list_backup_devices', { projectId: forProject() }) : Promise.resolve([]);
   },
-  listDeviceCaptures(device: string) {
-    return invoke<string[]>('list_device_captures', { device, projectId: forProject() });
-  },
   /** Every capture of one device, newest first, with what changed. */
   deviceCaptureHistory(device: string) {
     return invoke<CaptureHistoryRow[]>('device_capture_history', { device, projectId: forProject() });
   },
   readCapture(device: string, filename: string) {
     return invoke<string>('read_capture', { device, filename, projectId: forProject() });
+  },
+  /** One capture compared with what its device answers now: the device is
+   *  logged in to as a backup logs in and asked the command the capture
+   *  was taken with. Nothing is written; the answer is held in memory. */
+  compareCaptureLive(input: CompareLiveInput, credentials: CredentialInput, stamp: string) {
+    return invoke<LiveComparison>('compare_capture_live', {
+      input: compareLiveInput(input), credentials: credentialInput(credentials), stamp, projectId: forProject(),
+    });
+  },
+  /** Writes the answer a comparison holds as an ordinary capture. */
+  keepLiveCapture(id: string) {
+    return invoke<KeptCapture>('keep_live_capture', { id, projectId: forProject() });
+  },
+  /** Lets go of the answer a comparison holds; nothing was written. */
+  discardLiveCapture(id: string) {
+    return invoke<void>('discard_live_capture', { id });
   },
   /** Every device's newest running or startup configuration searched for
    *  a line. Reads the backup folder only. */

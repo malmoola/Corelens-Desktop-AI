@@ -1,9 +1,10 @@
 /**
  * The local macOS build reproduces the CI macOS bundle job: the same Rust
- * targets, the same tauri target and configs, the same sidecar layout and
- * the same release-file renaming. This reads both and fails when one moves
- * without the other. It also holds the script to what macOS's own bash 3.2
- * can run and to never printing a key, a password or a token.
+ * targets, the same tauri target and configs and the same release-file
+ * renaming, with no second program laid into the app by either. This reads
+ * both and fails when one moves without the other. It also holds the script
+ * to what macOS's own bash 3.2 can run and to never printing a key, a
+ * password or a token.
  */
 import { readFileSync } from 'node:fs';
 
@@ -37,16 +38,15 @@ describe('scripts/build-macos-local.sh', () => {
     const ci = [...job.matchAll(/tauri (?:build|bundle) -- --target ([\w-]+)/g)].map((m) => m[1]);
     expect(new Set(ci)).toEqual(new Set(['universal-apple-darwin']));
     expect(value('tauri_target')).toBe('universal-apple-darwin');
-    expect(script).toContain('npm run tauri build -- --target "$tauri_target" "${configs[@]}"');
+    expect(script).toContain('npm run tauri build -- --target "$tauri_target" ${configs[@]+"${configs[@]}"}');
   });
 
   it('merges the same tauri configs as the CI macOS job', () => {
-    expect(configs(job)).toEqual(['src-tauri/tauri.sidecar.conf.json', 'src-tauri/tauri.updater.conf.json']);
+    expect(configs(job)).toEqual(['src-tauri/tauri.updater.conf.json']);
     expect(configs(script)).toEqual(configs(job));
     // The Mac build carries no Visio converter and no offline WebView2.
     expect(script).not.toContain('tauri.visio.conf.json');
     expect(script).not.toContain('tauri.offline.conf.json');
-    expect(script).not.toContain('tauri.store.conf.json');
   });
 
   it('signs ad hoc without an identity, with the same config as CI', () => {
@@ -55,15 +55,21 @@ describe('scripts/build-macos-local.sh', () => {
     expect(job).toContain(`'${adhoc}'`);
   });
 
-  it('lays the sidecar and renames the release files as CI does', () => {
-    expect(job).toContain('bash sidecar/build/macos.sh python');
-    expect(script).toContain('run bash sidecar/build/macos.sh "$python"');
-    expect(job).toContain('python-version-file: sidecar/.python-version');
-    expect(script).toContain('sidecar/.python-version');
+  it('renames the release files as CI does', () => {
     const dirs = 'target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos';
     expect(job).toContain(`node scripts/asset-names.mjs ${dirs}`);
     expect(value('bundle')).toBe('target/$tauri_target/release/bundle');
     expect(script).toContain('run node scripts/asset-names.mjs "$bundle/dmg" "$bundle/macos"');
+  });
+
+  // The app holds one program, its own: nothing is installed or laid
+  // beside it before the build, by the job or by the script.
+  it('lays no second program into the app, as CI lays none', () => {
+    expect(job).not.toMatch(/setup-python|sidecar/i);
+    expect(script).not.toMatch(/sidecar|python/i);
+    // What is checked of the built app is its own signature.
+    expect(job).toContain('codesign --verify --deep --strict --verbose=1 "$app"');
+    expect(script).toContain('run codesign --verify --deep --strict --verbose=1 "$app"');
   });
 
   it('runs the Mac-only tests the CI job runs', () => {
@@ -75,8 +81,10 @@ describe('scripts/build-macos-local.sh', () => {
   it('runs on the bash 3.2 macOS ships', () => {
     expect(script).not.toMatch(/\b(mapfile|readarray|declare -A|local -n)\b/);
     expect(script).not.toMatch(/\$\{\w+(,,|\^\^)\}/);
-    // An array that may be empty is expanded only through ${a[@]+...}.
-    expect(script).toContain('${ignore[@]+"${ignore[@]}"}');
+    // An array that may be empty is expanded only through ${a[@]+...}: the
+    // list of configs is empty with an identity, no updater key and no SBOM.
+    expect(script).toContain('${configs[@]+"${configs[@]}"}');
+    expect(script).not.toMatch(/(?<!\+)"\$\{\w+\[@\]\}"/);
   });
 
   it('never traces or prints a secret', () => {

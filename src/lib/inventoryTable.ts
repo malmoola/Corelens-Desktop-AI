@@ -19,6 +19,7 @@ import { toCsv } from './csv';
 import type { BaselineVerdict } from './ipc';
 import { LIFECYCLE_RANK, lifecycleState, type LifecycleRow, type LifecycleState } from './lifecycle';
 import { matchesQuery, splitQuery, type QueryTerm } from './queryGrammar';
+import { lastReadOf } from './inventory';
 import { releaseOf } from './release';
 import { drawnDevices, primaryAddressOf } from './tableCsv';
 import { writeXlsx } from './xlsx';
@@ -126,7 +127,7 @@ export function inventoryRows(doc: Pick<ProjectDocument, 'pages'>, lifecycle: re
       release: releaseOf(software),
       site: d.site?.trim() ?? '',
       rack: [d.rack?.trim(), d.rackU !== undefined ? `U${d.rackU}` : ''].filter(Boolean).join(' '),
-      lastRead: d.inventory?.collectedAt || null,
+      lastRead: lastReadOf(d.inventory),
       lifecycle: lifecycleState(model, lifecycle, today).state,
       drift: false,
       usual: null,
@@ -252,6 +253,8 @@ export function inventoryTableRows(rows: readonly InventoryRow[]): unknown[][] {
       t('inventory.col.serial'), t('inventory.col.software'), t('inventory.col.release'), t('inventory.col.usual'),
       t('inventory.col.site'), t('inventory.col.rack'), t('inventory.col.lastRead'), t('inventory.col.lifecycle'), t('inventory.col.baseline'), t('inventory.col.page'),
     ],
+    // The time read is ISO 8601 whatever the Times setting: a CSV is sorted
+    // and compared by other tools.
     ...rows.map((r) => [
       r.label, r.address, r.vendor, r.model, r.serial, r.software, r.release, r.drift ? (r.usual ?? '') : '',
       r.site, r.rack, r.lastRead ? new Date(r.lastRead).toISOString() : '', t(STATE_KEY(r.lifecycle)), r.baseline, r.page,

@@ -78,7 +78,7 @@ describe('an edit the assistant asked for', () => {
     expect(saves).toHaveBeenCalledTimes(1);
     const written = saves.mock.calls[0]![0] as { document: { pages: { name: string }[] } };
     expect(written.document.pages.map((p) => p.name)).toEqual(['Core', 'Servers']);
-    expect(s().statusMessage).toBe(t('assistantDiagram.edited', { page: 'Servers', placed: 1, added: 1, links: 1, removed: 0 }));
+    expect(s().statusMessage).toBe(t('assistantDiagram.edited', { page: 'Servers', placed: 1, added: 1, links: '1 link', removed: 0 }));
 
     s().undo();
     expect(s().doc.pages.map((p) => p.name)).toEqual(['Core']);
@@ -164,6 +164,7 @@ describe('a discovery run the assistant asked to draw', () => {
 
   beforeEach(() => {
     vi.spyOn(ipc, 'crawlRunResult').mockResolvedValue(RUN);
+    vi.spyOn(ipc, 'listCrawlRuns').mockResolvedValue([{ id: 'c1', takenAt: 1_700_000_000_000, seed: '192.0.2.11', devices: 4, status: 'complete' }]);
   });
 
   it('draws a device and its neighbours on a new page, the project\'s own device among them', async () => {
@@ -195,6 +196,8 @@ describe('a discovery run the assistant asked to draw', () => {
     expect(again.ok).toBe(true);
     expect(again.text).toContain('already shows all of it; nothing was changed.');
     expect(s().past).toHaveLength(1);
+    // What the run read carries the run's own time, not the time it was drawn.
+    expect(page('Core').nodes.map((n) => data(n).inventory?.collectedAt)).toEqual([1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_000, 1_700_000_000_000]);
   });
 
   it('draws only what was named, and refuses a name the run does not hold', async () => {

@@ -37,12 +37,17 @@ await page.addInitScript(({ p }) => {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback() { return next++; },
-    invoke(cmd) {
+    invoke(cmd, args = {}) {
+      // The window's own full screen, which a presentation is shown on.
+      if (cmd === "window_full_screen") return Promise.resolve(window.__full === true);
+      if (cmd === "plugin:window|set_fullscreen") { window.__full = args.value; return Promise.resolve(null); }
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      // The project keeps a subnet for the ping sweep, so the sweep's tab
+      // asks about it as soon as it is drawn (see below).
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", sweepSubnets: "192.0.2.0/24" });
       return Promise.resolve([]);
     },
   };
@@ -126,10 +131,15 @@ check("the top bar does not repeat it while the dock is in sight", (await page.l
 
 await page.locator(".cv-nav-item", { hasText: /^Inventory$/ }).click();
 await settle(page);
-check("a screen over the dock puts the job line in the top bar instead", (await page.locator(".cv-topbar .cv-jobs .cv-job").count()) === 1);
+// Along the window's foot, which stands in for the dock's strip there. Not
+// in the top bar, where it took the room of the project's name and of the
+// save state.
+check("a screen over the dock puts the job line along the window's foot instead", (await page.locator(".cv-foot .cv-jobs .cv-job").count()) === 1 && (await page.locator(".cv-foot .cv-job").isVisible()));
+check("with its Cancel", (await page.locator(".cv-foot .cv-job button", { hasText: "Cancel" }).count()) === 1);
+check("and not in the top bar", (await page.locator(".cv-topbar .cv-jobs").count()) === 0);
 await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
 await settle(page);
-check("and back", (await page.locator(".cv-topbar .cv-jobs").count()) === 0 && (await line.count()) === 1);
+check("and back", (await page.locator(".cv-foot .cv-jobs").count()) === 0 && (await line.count()) === 1);
 // Diagram on the rail is the diagram alone: the dock is folded to its strip.
 check("Diagram on the rail folds the dock, the job line still in its strip", (await page.locator(".cv-panel.is-collapsed .cv-dock-strip .cv-job").count()) === 1);
 await page.locator(".cv-panel.is-collapsed button", { hasText: "Show status and events" }).click();
@@ -142,6 +152,43 @@ await page.locator(".cv-panel.is-collapsed button", { hasText: "Show status and 
 await settle(page);
 await st(() => window.__cvStore.getState().setJobs([]));
 
+// ------------------------------ maximised only while open along the bottom
+// Maximise gives the dock the diagram's room. That is for a dock open along
+// the bottom: left over from a bottom tab, it must not take the diagram away
+// once the dock is folded, with nothing drawn in its place.
+{
+  const diagram = () => page.locator(".cv-main").isVisible();
+  await page.locator('.cv-panel button[role="tab"]', { hasText: "Monitored objects" }).click();
+  await settle(page);
+  await page.locator('.cv-panel [data-region="dock-max"]').click();
+  await settle(page);
+  check("Maximise gives the dock the diagram's room", !(await diagram()));
+  await page.locator(".cv-nav-item", { hasText: /^Discover$/ }).click();
+  await settle(page);
+  check("a tab that opens down the right leaves the diagram in sight", await diagram());
+  await page.locator(".cv-nav-item", { hasText: /^Diagram$/ }).click();
+  await settle(page);
+  check("and folding the dock from there keeps the diagram", (await page.locator(".cv-panel.is-collapsed").count()) === 1 && await diagram());
+  await page.locator(".cv-panel.is-collapsed button", { hasText: "Show status and events" }).click();
+  await settle(page);
+  await page.locator('.cv-panel button[role="tab"]', { hasText: "Monitored objects" }).click();
+  await settle(page);
+  check("back on the bottom tab the dock is maximised as it was left", !(await diagram()));
+  await page.locator(".cv-panel button", { hasText: /^Hide$/ }).click();
+  await settle(page);
+  check("a maximised dock folded away gives the diagram back", (await page.locator(".cv-panel.is-collapsed").count()) === 1 && await diagram());
+  await page.locator(".cv-panel.is-collapsed button", { hasText: "Show status and events" }).click();
+  await settle(page);
+  await st(() => window.__cvStore.getState().setPresenting(true));
+  await settle(page);
+  check("and presenting shows the diagram, not an empty window", await diagram());
+  await st(() => window.__cvStore.getState().setPresenting(false));
+  await settle(page);
+  await page.locator('.cv-panel [data-region="dock-max"]').click();
+  await settle(page);
+  check("Restore brings the diagram back beside the dock", await diagram());
+}
+
 // --------------------------------------------- not checked, and the counts
 {
   await page.locator('.cv-panel button[role="tab"]', { hasText: "Monitored objects" }).click();
@@ -153,6 +200,9 @@ await st(() => window.__cvStore.getState().setJobs([]));
   // Not checked reads as the word, not "Unknown".
   check("the rows read Not checked, not Unknown",
     (await page.locator(".cv-targets .cv-status-chip.is-unknown").first().innerText()).includes("Not checked"));
+  // What a device is, in the words the palette has for it.
+  const types = await page.locator(".cv-targets tbody tr[data-id] td:nth-child(4)").allInnerTexts();
+  check("the Type column says what a device is in words", types.length > 0 && types.every((x) => x === "Access switch"), JSON.stringify(types));
   // The top bar's health counts are buttons into the list.
   const notChecked = page.locator('.cv-topbar [data-region="count-unknown"]');
   check("the top bar counts the two as not checked", /2/.test(await notChecked.innerText()) && (await notChecked.getAttribute("title")) === "Show the Not checked list");
@@ -165,6 +215,75 @@ await st(() => window.__cvStore.getState().setJobs([]));
   // Up relabelled from Healthy.
   check("the Up count carries the new word", (await page.locator('.cv-topbar [data-region="count-healthy"]').getAttribute("title")) === "Show the Up list");
   await page.locator('.cv-panel-seg button', { hasText: "All" }).click();
+  await settle(page);
+}
+
+// --------------------------------------------- an empty list says which empty
+// What the list's last row says, and whether it reaches the table's right
+// edge as the heading above it does.
+const lastRow = () => page.evaluate(() => {
+  const table = document.querySelector(".cv-panel table.cv-targets");
+  const cell = table?.querySelector("tbody tr:last-child td");
+  if (!table || !cell) return null;
+  const t = table.getBoundingClientRect();
+  const c = cell.getBoundingClientRect();
+  return { text: cell.innerText.trim(), tableRight: Math.round(t.right), cellRight: Math.round(c.right), columns: table.querySelectorAll("thead th").length, span: cell.colSpan };
+});
+{
+  await page.locator(".cv-panel-search").fill("no-such-device");
+  await settle(page);
+  const none = await lastRow();
+  check("a filter that matches nothing says so", /Nothing matches this filter/.test(none?.text ?? ""), JSON.stringify(none));
+  check("in a row as wide as the table", none !== null && none.span === none.columns && none.cellRight >= none.tableRight - 1, JSON.stringify(none));
+  await page.locator(".cv-panel-search").fill("");
+  await settle(page);
+}
+
+// --------------------------------------------- what was said does not stay
+// The line at the top of the dock says what was last done. It goes when it
+// is put away, when a run starts after it has been read, and by itself.
+{
+  const line = page.locator(".cv-panel .cv-panel-message");
+  // What it says now, without waiting for it to be there: it may be gone.
+  const said = async () => (await line.allInnerTexts()).join(" ");
+  const say = async (text) => {
+    await st((text) => window.__cvStore.getState().setStatusMessage(text), text);
+    // Somebody is at the window to read it.
+    await page.mouse.move(400, 300);
+    await page.mouse.move(410, 310);
+    await settle(page);
+  };
+  await say("Arranged 2 devices into 2 layers.");
+  check("what was done is said at the top of the dock", /Arranged 2 devices/.test(await said()));
+  const away = line.getByRole("button", { name: "Put this message away" });
+  check("with a button that puts it away", (await away.count()) === 1);
+  if (await away.count()) await away.click();
+  await settle(page);
+  check("which does", (await line.count()) === 0, await said());
+
+  await say("Applied 2 of 2 changes.");
+  await page.waitForTimeout(3300);
+  await st(() => window.__cvStore.getState().applyJobEvent({ id: 21, kind: "backup", state: "running", phase: "saving", done: 0, total: 2, startedMs: Date.now() }));
+  await settle(page);
+  check("a run that starts takes what was said before it off the dock", (await line.count()) === 0, await said());
+  await st(() => window.__cvStore.getState().setJobs([]));
+
+  await say("Loaded the Example profile. Passwords are not part of a profile.");
+  check("the next thing said is shown", /Loaded the Example profile/.test(await said()));
+  await page.waitForTimeout(4000);
+  check("and is still there a few seconds on", (await line.count()) === 1);
+  await page.waitForTimeout(8000);
+  await settle(page);
+  check("left alone, it goes by itself", (await line.count()) === 0, await said());
+
+  // The same thing said again is a new line with its own time: a refusal
+  // repeated nine seconds after the first must not go a second later.
+  await say("Give a login first.");
+  await page.waitForTimeout(8000);
+  await say("Give a login first.");
+  await page.waitForTimeout(4000);
+  check("said again in the same words, it stays its own time", (await line.count()) === 1, await said());
+  await away.click().catch(() => undefined);
   await settle(page);
 }
 
@@ -188,9 +307,9 @@ check("the tabs still answer", (await page.locator('.cv-panel button[role="tab"]
 // F5 hides the dock wherever it is.
 await page.locator(".react-flow__pane").click({ position: { x: 60, y: 60 } });
 await page.keyboard.press("F5");
-// Full screen is entered asynchronously, outside what the page schedules;
+// The window is asked for full screen, which answers in its own time;
 // leaving presentation before it has been entered leaves the window full screen.
-await page.waitForFunction(() => document.fullscreenElement !== null);
+await page.waitForFunction(() => window.__full === true);
 await settle(page);
 check("presenting hides the popped-out dock", (await page.locator(".cv-panel").isVisible()) === false);
 await page.keyboard.press("Escape");
@@ -228,6 +347,12 @@ check("and that is remembered too, keyed by the tab",
   await settle(page);
   check("the dock opens in a window of its own", (await dock.locator(".cv-panel.is-detached").count()) === 1);
   check("and leaves the main window", (await page.locator(".cv-panel").count()) === 0);
+  // A maximise left on does not empty the main window while the dock is away.
+  await st(() => window.__cvStore.getState().setDockMax(true));
+  await settle(page);
+  check("a dock maximised before it left takes nothing from the main window", await page.locator(".cv-main").isVisible());
+  await st(() => window.__cvStore.getState().setDockMax(false));
+  await settle(page);
   const canvasAfter = await box(".cv-canvas");
   check("whose diagram takes the room it had", canvasAfter.height > canvasBefore.height + 100 || canvasAfter.width > canvasBefore.width + 100,
     JSON.stringify({ before: canvasBefore, after: canvasAfter }));
@@ -282,9 +407,10 @@ check("and that is remembered too, keyed by the tab",
   check("and nothing was thrown on the way", pageErrors.length === 0, pageErrors.join(" | ").slice(0, 300));
 }
 
-// One tab that fails does not take the others with it. The stub answers the
-// sweep's subnet question with nothing it can use, which is enough to break
-// that one tab.
+// One tab that fails does not take the others with it. The sweep's tab
+// opens on the subnet the project keeps and asks the backend what it holds;
+// the stub answers that question with nothing it can use, which is enough
+// to break that one tab.
 {
   await st(() => { const s = window.__cvStore.getState(); s.setPanelOpen(true); s.requestPanelTab("discover"); });
   await settle(page);
@@ -414,6 +540,21 @@ check("and that is remembered too, keyed by the tab",
   await dock.locator('[data-action="dock-window"]').click();
   await settle(page);
   check("and nothing was thrown in the long branch", pageErrors.length === errorsBefore, pageErrors.slice(errorsBefore).join(" | ").slice(0, 300));
+}
+
+// A project with nothing drawn: the list says that, not that a filter hides
+// what there is.
+{
+  await st(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+  await st(() => window.__cvStore.getState().createProject({ name: "Nothing drawn" }));
+  await settle(page);
+  await st(() => { const s = window.__cvStore.getState(); s.setPanelOpen(true); s.requestPanelTab("objects"); });
+  await settle(page);
+  const empty = await lastRow();
+  check("with nothing drawn and no filter set, the list does not speak of a filter", empty !== null && !/filter/i.test(empty.text), JSON.stringify(empty));
+  check("it says nothing is drawn yet", /Nothing drawn yet/.test(empty?.text ?? ""), JSON.stringify(empty));
+  check("in a row as wide as the table", empty !== null && empty.span === empty.columns && empty.cellRight >= empty.tableRight - 1, JSON.stringify(empty));
 }
 
 await browser.close();

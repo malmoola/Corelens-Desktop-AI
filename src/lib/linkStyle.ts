@@ -41,7 +41,7 @@ export function dashFor(style: LinkLineStyle | undefined, status: HealthStatus):
 }
 
 /** A crawl writes a bundle's members into the link's note. */
-const BUNDLE_NOTE = /(\d+) bundled ports: /;
+const BUNDLE_NOTE = /(\d+) bundled ports?: /;
 
 /**
  * What a link is. A choice on the link wins; otherwise what is known about
@@ -98,34 +98,14 @@ export function strokeFor(
   };
 }
 
-/** The two widths a double line is made of: the outer stroke, and the gap
- *  cut out of its middle. Two strokes of 0.6 of the width each, 1.5 widths
- *  apart centre to centre. */
-export function doubleWidths(width: number): { outer: number; gap: number } {
-  return { outer: width * 2.1, gap: width * 0.9 };
-}
-
-/**
- * The area the mask of a double line covers: the box the line's points lie
- * in (`bounds`), with room all round for the widest the line is drawn (a
- * selected one is a unit wider), the mask's own margin and a hop over a
- * crossing. Null for a line with no points. A mask is an area the engine
- * paints and keeps for its link: one over the whole plane, for every
- * bundle, was most of what a drag of bundled links cost.
- */
-export function doubleMaskBox(
-  bounds: { minX: number; minY: number; maxX: number; maxY: number },
-  width: number,
-  hopRadius: number,
-): { x: number; y: number; w: number; h: number } | null {
-  if (!(bounds.maxX >= bounds.minX) || !(bounds.maxY >= bounds.minY)) return null;
-  const pad = Math.ceil(doubleWidths(width + 1).outer / 2 + 4 + hopRadius + 2);
-  return {
-    x: Math.floor(bounds.minX) - pad,
-    y: Math.floor(bounds.minY) - pad,
-    w: Math.ceil(bounds.maxX - bounds.minX) + 2 * pad,
-    h: Math.ceil(bounds.maxY - bounds.minY) + 2 * pad,
-  };
+/** How a double line is drawn: two strokes of 0.6 of the width each, 1.5
+ *  widths apart middle to middle, `off` to each side of the link's own line
+ *  (`doublePath`). Selected, each is heavier outwards and the gap between
+ *  them stays. */
+export function doubleStroke(width: number, selected = false): { width: number; off: number } {
+  const gap = width * 0.9;
+  const outer = (selected ? width + 1 : width) * 2.1;
+  return { width: (outer - gap) / 2, off: (outer + gap) / 4 };
 }
 
 /**
@@ -154,15 +134,16 @@ export function capsFor(data: {
   };
 }
 
-/** Which way a traced path runs along a link: 1 source to target, -1 back,
- *  0 when the link is not a step of it. Only devices next to each other on
- *  the path make a step. */
-export function stepAlong(path: readonly string[] | null, source: string, target: string): -1 | 0 | 1 {
+/** Which way a traced path runs along a link, or along any of the links
+ *  folded into its one line: 1 source to target, -1 back, 0 when it is no
+ *  step of the path. */
+export function stepAlong(path: ReadonlyMap<string, 1 | -1> | null, id: string, members: readonly string[] = []): -1 | 0 | 1 {
   if (!path) return 0;
-  const a = path.indexOf(source);
-  const b = path.indexOf(target);
-  if (a < 0 || b < 0) return 0;
-  return b === a + 1 ? 1 : a === b + 1 ? -1 : 0;
+  for (const link of [id, ...members]) {
+    const way = path.get(link);
+    if (way) return way;
+  }
+  return 0;
 }
 
 /** The marker geometry for a cap, in a 12x12 box with the tip at the right. */

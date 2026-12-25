@@ -34,16 +34,18 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use corelens_discover::backup::{backup_path_named, BackupKind};
+use corelens_discover::outbox::Waiting;
 use corelens_discover::sessionlog::SessionLog;
-use corelens_discover::ssh::{Credentials, Secret, Shell, SshError, SshOptions};
+use corelens_discover::ssh::{without_os_codes, Credentials, Secret, Shell, SshError, SshOptions};
 use corelens_discover::telnet::{ShellLogin, TelnetShell};
 
 use crate::commands::AppState;
@@ -64,12 +66,69 @@ enum Instruction {
     Keepalive(Option<Duration>, Option<bool>),
     /// A break on a serial console. An SSH session has no such thing.
     Break,
-    Close,
+}
+
+/// The most that may wait to be taken by a device before more is refused:
+/// far more than any configuration that is pasted. What is typed while
+/// nothing waits is taken whatever its size, since it is one paste.
+const TYPED_MAX: usize = 1024 * 1024;
+
+/// How long an instruction may wait for a session to take it. A session's
+/// task takes one at once unless its connection has stopped.
+const TELL_WAIT: Duration = Duration::from_secs(5);
+
+/// What was typed into a session and has not gone to its device: on its way
+/// to the session's task, and held there until the device takes it.
+struct Typed {
+    queued: Arc<AtomicUsize>,
+    held: Waiting,
+    /// The person has been told that the device takes nothing more; said
+    /// again only after something was taken.
+    said: AtomicBool,
+}
+
+impl Typed {
+    fn new(held: Waiting) -> Self {
+        Typed {
+            queued: Arc::default(),
+            held,
+            said: AtomicBool::new(false),
+        }
+    }
+
+    /// Counts `bytes` in, or refuses them all where too much is waiting: a
+    /// device is never sent a part of what was pasted.
+    fn take(&self, bytes: usize) -> bool {
+        let waiting = self.queued.load(Ordering::SeqCst) + self.held.bytes();
+        if waiting > 0 && waiting + bytes > TYPED_MAX {
+            return false;
+        }
+        self.said.store(false, Ordering::SeqCst);
+        self.queued.fetch_add(bytes, Ordering::SeqCst);
+        true
+    }
+
+    /// Whether a refusal is the first since something was taken.
+    fn to_be_said(&self) -> bool {
+        !self.said.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// Why something typed was not sent, and whether the person is still to be
+/// told: a key held down is refused many times and told of once.
+#[derive(Debug)]
+struct NotSent {
+    why: String,
+    tell: bool,
 }
 
 /// A session the window can still reach.
 pub struct Session {
     to_device: mpsc::Sender<Instruction>,
+    /// Set to end the session. Apart from the instructions, so that ending
+    /// it never waits behind them.
+    close: watch::Sender<bool>,
+    typed: Arc<Typed>,
     /// What the tab is titled with, so the registry can describe itself.
     pub address: String,
     /// The project device the engineer opened it from, when there is one.
@@ -99,6 +158,56 @@ impl Sessions {
         map.get(id)
             .map(|s| s.to_device.clone())
             .ok_or_else(|| "That session is no longer open.".to_string())
+    }
+
+    /// Gives a session an instruction, waiting no longer than
+    /// [`TELL_WAIT`] for it to be taken.
+    async fn tell(&self, id: &str, what: Instruction) -> CmdResult<()> {
+        use mpsc::error::SendTimeoutError;
+        let to_device = self.sender(id)?;
+        to_device
+            .send_timeout(what, TELL_WAIT)
+            .await
+            .map_err(|e| match e {
+                SendTimeoutError::Closed(_) => "That session is no longer open.".into(),
+                SendTimeoutError::Timeout(_) => NOT_TAKING.into(),
+            })
+    }
+
+    /// Types into a session. Refused whole where the device has stopped
+    /// taking what is typed and too much of it is waiting.
+    async fn send(&self, id: &str, bytes: Vec<u8>) -> Result<(), NotSent> {
+        let quietly = |why: String| NotSent { why, tell: false };
+        let typed = {
+            let map = self.0.lock().map_err(|e| quietly(lock_err(e)))?;
+            map.get(id).map(|s| Arc::clone(&s.typed))
+        }
+        .ok_or_else(|| quietly("That session is no longer open.".into()))?;
+        let n = bytes.len();
+        if !typed.take(n) {
+            return Err(NotSent {
+                why: NOT_TAKING.into(),
+                tell: typed.to_be_said(),
+            });
+        }
+        self.tell(id, Instruction::Send(bytes))
+            .await
+            .map_err(|why| {
+                typed.queued.fetch_sub(n, Ordering::SeqCst);
+                NotSent {
+                    tell: why == NOT_TAKING && typed.to_be_said(),
+                    why,
+                }
+            })
+    }
+
+    /// Tells a session to end, without waiting for it.
+    fn close(&self, id: &str) {
+        if let Ok(map) = self.0.lock() {
+            if let Some(s) = map.get(id) {
+                s.close.send_replace(true);
+            }
+        }
     }
 
     /// Who a session is with and a copy of the lines it holds between two
@@ -138,40 +247,31 @@ impl Sessions {
         self.0.lock().ok()?.remove(id)
     }
 
-    /// The ids of every open session. Used to shut them all when the project
-    /// is closed.
-    fn ids(&self) -> Vec<String> {
+    /// How many sessions are open, without waiting: none is counted where
+    /// the registry is in use at that moment.
+    pub fn count(&self) -> usize {
+        self.0.try_lock().map(|m| m.len()).unwrap_or(0)
+    }
+
+    /// Tells every session to end, and says how many there were.
+    fn close_all(&self) -> usize {
         self.0
             .lock()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn open(&self) -> Vec<OpenSession> {
-        let mut out: Vec<OpenSession> = self
-            .0
-            .lock()
-            .map(|m| {
-                m.iter()
-                    .map(|(id, s)| OpenSession {
-                        id: id.clone(),
-                        address: s.address.clone(),
-                    })
-                    .collect()
+            .map(|map| {
+                for s in map.values() {
+                    s.close.send_replace(true);
+                }
+                map.len()
             })
-            .unwrap_or_default();
-        out.sort_by(|a, b| a.id.cmp(&b.id));
-        out
+            .unwrap_or(0)
     }
 }
 
-/// One live session, as the window lists it.
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenSession {
-    pub id: String,
-    pub address: String,
-}
+/// Why a session that was closed here ended.
+const CLOSED: &str = "Closed.";
+
+/// Said when a device has stopped taking what is typed.
+const NOT_TAKING: &str = "The device is not taking what is typed. Too much of it is still waiting to go, so the last of it was not sent. Wait until the device answers again, or close the session.";
 
 fn lock_err(e: impl std::fmt::Display) -> String {
     format!("Session registry error: {e}")
@@ -346,6 +446,7 @@ pub async fn ssh_open(
     rows: Option<u32>,
     keepalive_seconds: Option<u64>,
     via: Option<String>,
+    via_port: Option<u16>,
     keep_awake: Option<bool>,
     device_id: Option<String>,
 ) -> CmdResult<String> {
@@ -373,6 +474,15 @@ pub async fn ssh_open(
     // A typed login is offered alone: another tried after it would be a
     // password the person did not choose for this device.
     let offered_to = via.as_deref().unwrap_or(address.as_str());
+    // The device's own port, and, through a neighbour, the neighbour's: this
+    // machine dials the neighbour, and the neighbour is told the device's.
+    let ssh = crate::device_port::Over::Ssh;
+    let target_port =
+        crate::device_port::for_page(&state, device_id.as_deref(), &address, port, ssh);
+    let dialled = match &via {
+        Some(via) => crate::device_port::for_page(&state, None, via, via_port, ssh),
+        None => target_port,
+    };
     let (offer, logins) =
         match offered(credential_id, login, false, via.is_some())? {
             Offered::Saved(id) => {
@@ -381,7 +491,7 @@ pub async fn ssh_open(
                     project.as_deref(),
                     &id,
                     true,
-                    offered_to,
+                    (offered_to, dialled),
                 )?;
                 let logins = offer.credentials();
                 (Some(offer), logins)
@@ -397,10 +507,7 @@ pub async fn ssh_open(
         };
     let store = crate::discovery::load_host_keys(&state)?;
 
-    let options = SshOptions {
-        port: port.unwrap_or(22),
-        ..SshOptions::default()
-    };
+    let options = crate::device_port::ssh_options(dialled);
 
     // Forward each login stage to the panel so the wait is legible
     // instead of a frozen "Connecting…". Keyed by address: the session id
@@ -435,6 +542,7 @@ pub async fn ssh_open(
             via,
             &logins,
             &address,
+            target_port,
             options,
             Arc::clone(&store),
             cols.unwrap_or(120),
@@ -485,11 +593,13 @@ pub async fn ssh_open(
                 (None, 0) => "SSH session".to_string(),
                 (None, _) => "SSH session (fallback login)".to_string(),
             };
-            crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &address);
+            let place = crate::device_port::place(&address, target_port);
+            crate::vault_commands::note_use(&state, project.as_deref(), id, &what, &place);
         }
     }
     drop(offer);
-    let (shell, _) = opened.map_err(describe)?;
+    let (shell, _) =
+        opened.map_err(|e| describe_open(Over::Ssh, &address, via.as_deref(), dialled, e))?;
     // A login can wait as long as a push takes to be approved, and closing
     // a project closes the sessions there are, not the one still on its
     // way: it used to land afterwards and stay logged in.
@@ -573,6 +683,13 @@ pub async fn telnet_open(
         },
     );
     let defaults = SshOptions::default();
+    let port = crate::device_port::for_page(
+        &state,
+        device_id.as_deref(),
+        &address,
+        port,
+        crate::device_port::Over::Telnet,
+    );
     let how = match &credentials {
         Some(c) if typed => ShellLogin::Typed(c),
         Some(c) => ShellLogin::Saved(c),
@@ -580,7 +697,7 @@ pub async fn telnet_open(
     };
     let opened = TelnetShell::open(
         &address,
-        port.unwrap_or(23),
+        port,
         how,
         defaults.connect_timeout,
         // A login over telnet answers in seconds or not at all.
@@ -592,10 +709,14 @@ pub async fn telnet_open(
     // The device has answered: the login is not needed again, and a typed
     // one is overwritten here.
     drop(credentials);
+    let place = match port {
+        23 => address.clone(),
+        port => crate::device_port::place(&address, port),
+    };
     if let Some(id) = &saved {
-        crate::vault_commands::note_use(&state, project.as_deref(), id, "Telnet session", &address);
+        crate::vault_commands::note_use(&state, project.as_deref(), id, "Telnet session", &place);
     }
-    let shell = opened.map_err(describe)?;
+    let shell = opened.map_err(|e| describe_open(Over::Telnet, &address, None, port, e))?;
     if left_meanwhile(epoch, crate::commands::project_epoch()) {
         shell.close().await;
         return Err(
@@ -636,6 +757,14 @@ impl Line {
         }
     }
 
+    /// How much of what was typed the device has not taken yet.
+    fn waiting(&self) -> Waiting {
+        match self {
+            Line::Ssh(s) => s.waiting(),
+            Line::Telnet(t) => t.waiting(),
+        }
+    }
+
     async fn resize(&mut self, cols: u32, rows: u32) -> Result<(), SshError> {
         match self {
             Line::Ssh(s) => s.resize(cols, rows).await,
@@ -668,95 +797,76 @@ struct Who {
     device: Option<SessionDevice>,
 }
 
-/// Registers an open line as a session of the terminal and runs it: bytes
-/// from the device to the window, the window's instructions to the device,
-/// the keepalive, the transcript and the tail between.
-fn start_session(
-    app: &AppHandle,
-    state: &State<'_, AppState>,
-    kind: &str,
-    mut shell: Line,
-    who: Who,
-    keepalive_seconds: Option<u64>,
-    keep_awake: Option<bool>,
-) -> CmdResult<String> {
-    let id = format!("{kind}-{}", uuid::Uuid::new_v4());
-    let (to_device, mut instructions) = mpsc::channel::<Instruction>(64);
+/// What a session's task runs with.
+struct Running {
+    id: String,
+    instructions: mpsc::Receiver<Instruction>,
+    closing: watch::Receiver<bool>,
+    /// [`Typed`]'s count of what is on its way here.
+    queued: Arc<AtomicUsize>,
+    tail: Arc<Mutex<Tail>>,
+    every: Option<Duration>,
+    awake: corelens_discover::awake::KeepAwake,
+    over: Over,
+    /// What a line that is lost is called when its end is said.
+    ended_at: String,
+}
 
-    let emitter = app.clone();
-    let session_id = id.clone();
-    // The task holds the registry itself rather than reaching back through the
-    // app handle: a session whose task has ended must come out of the map, or
-    // the next send to it waits forever on a channel nobody is reading.
-    let registry = Arc::clone(&state.sessions);
-    let tail = Arc::new(Mutex::new(Tail::new()));
-    let tail_fed = Arc::clone(&tail);
-    let mut every = keepalive_seconds
-        .filter(|s| *s > 0)
-        .map(Duration::from_secs);
-    // On unless switched off: the device's own idle timer counts only what
-    // arrives in the session, which the SSH keepalive is not.
-    let mut awake = corelens_discover::awake::KeepAwake::new(keep_awake.unwrap_or(true));
-    // In the registry before its task runs: the task takes the session out
-    // when the line ends, and a line that ended at once, taken out before
-    // it was put in, was put in afterwards and listed for ever.
-    let project = crate::commands::open_project(state);
-    let closer = to_device.clone();
-    if let Err(why) = state.sessions.insert(
-        id.clone(),
-        Session {
-            to_device,
-            address: who.address,
-            device: who.device,
-            tail,
-            project,
-        },
-    ) {
-        // Nothing can reach the session, so it is not left logged in.
-        tauri::async_runtime::spawn(shell.close());
-        return Err(why);
-    }
-    tauri::async_runtime::spawn(async move {
-        // The transcript, when one is asked for: the file it is appended to
-        // and the state machine that makes it readable.
-        let mut log: Option<(PathBuf, std::fs::File)> = None;
-        let mut shaper = SessionLog::new();
-        // Never zero: `tokio::time::interval` panics on a zero period, and a
-        // keepalive that is switched off is a timer that never fires rather
-        // than a branch that is missing.
-        let mut ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
-        // The first tick of an interval is immediate, which would send a
-        // keepalive to a device we have only just finished logging into.
-        ticker.tick().await;
+/// Runs an open line until it ends or is told to, and closes it: `say` is
+/// given what the window is to know. Answers with why it ended.
+async fn run_line(mut shell: Line, with: Running, say: impl Fn(SessionEvent)) -> String {
+    let Running {
+        id: session_id,
+        mut instructions,
+        mut closing,
+        queued,
+        tail,
+        mut every,
+        mut awake,
+        over,
+        ended_at,
+    } = with;
+    // The transcript, when one is asked for: the file it is appended to
+    // and the state machine that makes it readable.
+    let mut log: Option<(PathBuf, std::fs::File)> = None;
+    let mut shaper = SessionLog::new();
+    // Never zero: `tokio::time::interval` panics on a zero period, and a
+    // keepalive that is switched off is a timer that never fires rather
+    // than a branch that is missing.
+    let mut ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
+    // The first tick of an interval is immediate, which would send a
+    // keepalive to a device we have only just finished logging into.
+    ticker.tick().await;
 
-        let reason = loop {
+    let running = async {
+        loop {
             tokio::select! {
                 // Bytes from the device go straight to the window.
                 chunk = shell.read() => match chunk {
                     Some(bytes) => {
                         awake.saw(&bytes);
-                        if let Ok(mut t) = tail_fed.lock() {
+                        if let Ok(mut t) = tail.lock() {
                             t.feed(&bytes, now_ms());
                         }
                         if let Some((path, file)) = log.as_mut() {
                             let readable = shaper.feed(&bytes);
                             if !readable.is_empty() {
                                 if let Err(e) = file.write_all(&readable) {
-                                    let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
+                                    say(SessionEvent::Warning {
                                         id: session_id.clone(),
-                                        message: format!("The session log at {} could not be written: {e}", path.display()),
+                                        message: plain("a session log could not be written", format!("The session log at {} could not be written: {e}", path.display())),
                                     });
                                     // Stop rather than warn on every chunk. The
                                     // session itself is not in trouble.
                                     log = None;
-                                    let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
+                                    say(SessionEvent::Logging {
                                         id: session_id.clone(),
                                         path: None,
                                     });
                                 }
                             }
                         }
-                        let _ = emitter.emit("corelens://ssh", SessionEvent::Data {
+                        say(SessionEvent::Data {
                             id: session_id.clone(),
                             bytes: base64::engine::general_purpose::STANDARD.encode(&bytes),
                         });
@@ -766,25 +876,27 @@ fn start_session(
                 // Still here.
                 _ = ticker.tick(), if every.is_some() => {
                     if let Err(e) = shell.stay_awake(&mut awake).await {
-                        break describe(e);
+                        break describe_end(over, &ended_at, e);
                     }
-                    let _ = emitter.emit("corelens://ssh", SessionEvent::Alive {
+                    say(SessionEvent::Alive {
                         id: session_id.clone(),
                         at: now_ms(),
                     });
                 }
                 // Instructions from the window go straight to the device.
                 instruction = instructions.recv() => match instruction {
-                    None | Some(Instruction::Close) => break "Closed.".to_string(),
+                    None => break CLOSED.to_string(),
                     Some(Instruction::Send(bytes)) => {
                         awake.typed();
+                        // Counted by the line from here on.
+                        queued.fetch_sub(bytes.len(), Ordering::SeqCst);
                         if let Err(e) = shell.send(&bytes).await {
-                            break describe(e);
+                            break describe_end(over, &ended_at, e);
                         }
                     }
                     Some(Instruction::Resize(cols, rows)) => {
                         if let Err(e) = shell.resize(cols, rows).await {
-                            break describe(e);
+                            break describe_end(over, &ended_at, e);
                         }
                     }
                     Some(Instruction::LogTo(path)) => {
@@ -794,22 +906,22 @@ fn start_session(
                                 shaper = SessionLog::new();
                                 let said = path.display().to_string();
                                 log = Some((path, file));
-                                let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
+                                say(SessionEvent::Logging {
                                     id: session_id.clone(),
                                     path: Some(said),
                                 });
                             }
                             Err(e) => {
-                                let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
+                                say(SessionEvent::Warning {
                                     id: session_id.clone(),
-                                    message: format!("The session log at {} could not be opened: {e}", path.display()),
+                                    message: plain("a session log could not be opened", format!("The session log at {} could not be opened: {e}", path.display())),
                                 });
                             }
                         }
                     }
                     Some(Instruction::LogStop) => {
                         end_transcript(&mut log, &mut shaper);
-                        let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
+                        say(SessionEvent::Logging {
                             id: session_id.clone(),
                             path: None,
                         });
@@ -826,9 +938,86 @@ fn start_session(
                     }
                 },
             }
-        };
-        end_transcript(&mut log, &mut shaper);
-        shell.close().await;
+        }
+    };
+    // Ending it does not wait for what the line is doing: a device that
+    // takes nothing more would hold a write, a keepalive or a break
+    // until the system gave the connection up.
+    let reason = tokio::select! {
+        biased;
+        _ = closing.wait_for(|c| *c) => CLOSED.to_string(),
+        reason = running => reason,
+    };
+    end_transcript(&mut log, &mut shaper);
+    shell.close().await;
+    reason
+}
+
+/// Registers an open line as a session of the terminal and runs it: bytes
+/// from the device to the window, the window's instructions to the device,
+/// the keepalive, the transcript and the tail between.
+fn start_session(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    kind: &str,
+    shell: Line,
+    who: Who,
+    keepalive_seconds: Option<u64>,
+    keep_awake: Option<bool>,
+) -> CmdResult<String> {
+    let id = format!("{kind}-{}", uuid::Uuid::new_v4());
+    let (to_device, instructions) = mpsc::channel::<Instruction>(64);
+    let emitter = app.clone();
+    let session_id = id.clone();
+    // The task holds the registry itself rather than reaching back through the
+    // app handle: a session whose task has ended must come out of the map, or
+    // the next send to it waits forever on a channel nobody is reading.
+    let registry = Arc::clone(&state.sessions);
+    let tail = Arc::new(Mutex::new(Tail::new()));
+    // In the registry before its task runs: the task takes the session out
+    // when the line ends, and a line that ended at once, taken out before
+    // it was put in, was put in afterwards and listed for ever.
+    let project = crate::commands::open_project(state);
+    let (close, closing) = watch::channel(false);
+    let closer = close.clone();
+    let typed = Arc::new(Typed::new(shell.waiting()));
+    let said = app.clone();
+    let running = Running {
+        id: id.clone(),
+        instructions,
+        closing,
+        queued: Arc::clone(&typed.queued),
+        tail: Arc::clone(&tail),
+        every: keepalive_seconds
+            .filter(|s| *s > 0)
+            .map(Duration::from_secs),
+        // On unless switched off: the device's own idle timer counts only
+        // what arrives in the session, which the SSH keepalive is not.
+        awake: corelens_discover::awake::KeepAwake::new(keep_awake.unwrap_or(true)),
+        over: Over::of(kind),
+        ended_at: who.address.clone(),
+    };
+    if let Err(why) = state.sessions.insert(
+        id.clone(),
+        Session {
+            to_device,
+            close,
+            typed,
+            address: who.address,
+            device: who.device,
+            tail,
+            project,
+        },
+    ) {
+        // Nothing can reach the session, so it is not left logged in.
+        tauri::async_runtime::spawn(shell.close());
+        return Err(why);
+    }
+    tauri::async_runtime::spawn(async move {
+        let reason = run_line(shell, running, move |event| {
+            let _ = said.emit("corelens://ssh", event);
+        })
+        .await;
         let _ = emitter.emit(
             "corelens://ssh",
             SessionEvent::Closed {
@@ -842,7 +1031,7 @@ fn start_session(
     // The licence may have ended while it was being opened, after the open
     // sessions were ended.
     if let Err(why) = crate::licence::permit(state, crate::licence::Action::Connect) {
-        let _ = closer.try_send(Instruction::Close);
+        let _ = closer.send(true);
         return Err(why);
     }
     Ok(id)
@@ -860,7 +1049,8 @@ pub struct ConsolePorts {
 
 #[tauri::command(async)]
 pub fn console_ports() -> CmdResult<ConsolePorts> {
-    let ports = corelens_discover::console::ports().map_err(|e| e.to_string())?;
+    let ports = corelens_discover::console::ports()
+        .map_err(|e| plain("the serial ports could not be listed", e.to_string()))?;
     let chosen = corelens_discover::console::chosen(&ports).map(|p| p.name.clone());
     Ok(ConsolePorts { ports, chosen })
 }
@@ -898,7 +1088,8 @@ pub async fn console_open(
     }
     // Only a port the machine lists: the name comes from the page, and a
     // path that is not a serial port is not opened on its say-so.
-    let known = corelens_discover::console::ports().map_err(|e| e.to_string())?;
+    let known = corelens_discover::console::ports()
+        .map_err(|e| plain("the serial ports could not be listed", e.to_string()))?;
     if !known.iter().any(|p| p.name == port) {
         return Err(format!(
             "{port} is not one of this computer's serial ports. Was the cable unplugged?"
@@ -917,8 +1108,13 @@ pub async fn console_open(
     let mut console =
         tauri::async_runtime::spawn_blocking(move || Console::open(&opening, &settings))
             .await
-            .map_err(|e| format!("{port} could not be opened: {e}"))?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                plain(
+                    "a serial port could not be opened",
+                    format!("{port} could not be opened: {e}"),
+                )
+            })?
+            .map_err(|e| plain("a serial port could not be opened", e.to_string()))?;
 
     let id = format!("console-{}", uuid::Uuid::new_v4());
     let (to_device, mut instructions) = mpsc::channel::<Instruction>(64);
@@ -937,13 +1133,18 @@ pub async fn console_open(
     // one the engineer opened it from, which an excerpt says.
     let device = project_device(&state, device_id.as_deref());
     let project = crate::commands::open_project(&state);
-    let closer = to_device.clone();
+    let (close, mut closing) = watch::channel(false);
+    let closer = close.clone();
+    let typed = Arc::new(Typed::new(console.waiting()));
+    let queued = Arc::clone(&typed.queued);
     // In the registry before its task runs, as a shell is: a port that
     // fails its first read is taken out by the task, not put in after it.
     if let Err(why) = state.sessions.insert(
         id.clone(),
         Session {
             to_device,
+            close,
+            typed,
             address: port,
             device,
             tail,
@@ -959,102 +1160,114 @@ pub async fn console_open(
         // As on a shell: never a zero period, and no tick at once.
         let mut ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
         ticker.tick().await;
-        let reason = loop {
-            tokio::select! {
-                chunk = console.read() => match chunk {
-                    Some(Ok(bytes)) => {
-                        awake.saw(&bytes);
-                        if let Ok(mut t) = tail_fed.lock() {
-                            t.feed(&bytes, now_ms());
+        let running = async {
+            loop {
+                tokio::select! {
+                    chunk = console.read() => match chunk {
+                        Some(Ok(bytes)) => {
+                            awake.saw(&bytes);
+                            if let Ok(mut t) = tail_fed.lock() {
+                                t.feed(&bytes, now_ms());
+                            }
+                            if let Some((path, file)) = log.as_mut() {
+                                let readable = shaper.feed(&bytes);
+                                if !readable.is_empty() {
+                                    if let Err(e) = file.write_all(&readable) {
+                                        let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
+                                            id: session_id.clone(),
+                                            message: plain("a session log could not be written", format!("The session log at {} could not be written: {e}", path.display())),
+                                        });
+                                        log = None;
+                                        let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
+                                            id: session_id.clone(),
+                                            path: None,
+                                        });
+                                    }
+                                }
+                            }
+                            let _ = emitter.emit("corelens://ssh", SessionEvent::Data {
+                                id: session_id.clone(),
+                                bytes: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            });
                         }
-                        if let Some((path, file)) = log.as_mut() {
-                            let readable = shaper.feed(&bytes);
-                            if !readable.is_empty() {
-                                if let Err(e) = file.write_all(&readable) {
-                                    let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
-                                        id: session_id.clone(),
-                                        message: format!("The session log at {} could not be written: {e}", path.display()),
-                                    });
-                                    log = None;
+                        Some(Err(e)) => break plain("a console session ended", e.to_string()),
+                        None => break "The port was closed.".to_string(),
+                    },
+                    _ = ticker.tick(), if every.is_some() => {
+                        match console.stay_awake(&mut awake) {
+                            Err(e) => break plain("a console session ended", e.to_string()),
+                            Ok(true) => {
+                                let _ = emitter.emit("corelens://ssh", SessionEvent::Alive {
+                                    id: session_id.clone(),
+                                    at: now_ms(),
+                                });
+                            }
+                            Ok(false) => {}
+                        }
+                    }
+                    instruction = instructions.recv() => match instruction {
+                        None => break CLOSED.to_string(),
+                        Some(Instruction::Send(bytes)) => {
+                            awake.typed();
+                            // Counted by the line from here on.
+                            queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+                            if let Err(e) = console.send(&bytes) {
+                                break plain("a console session ended", e.to_string());
+                            }
+                        }
+                        Some(Instruction::Break) => {
+                            if let Err(e) = console.send_break().await {
+                                break plain("a console session ended", e.to_string());
+                            }
+                        }
+                        // A serial line has no window size to be told.
+                        Some(Instruction::Resize(..)) => {}
+                        Some(Instruction::Keepalive(next, keep)) => {
+                            if let Some(keep) = keep {
+                                awake.set_enabled(keep);
+                            }
+                            every = next.filter(|d| !d.is_zero());
+                            ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
+                            ticker.tick().await;
+                        }
+                        Some(Instruction::LogTo(path)) => {
+                            match open_session_log(&path) {
+                                Ok(file) => {
+                                    end_transcript(&mut log, &mut shaper);
+                                    shaper = SessionLog::new();
+                                    let said = path.display().to_string();
+                                    log = Some((path, file));
                                     let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
                                         id: session_id.clone(),
-                                        path: None,
+                                        path: Some(said),
+                                    });
+                                }
+                                Err(e) => {
+                                    let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
+                                        id: session_id.clone(),
+                                        message: plain("a session log could not be opened", format!("The session log at {} could not be opened: {e}", path.display())),
                                     });
                                 }
                             }
                         }
-                        let _ = emitter.emit("corelens://ssh", SessionEvent::Data {
-                            id: session_id.clone(),
-                            bytes: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                        });
-                    }
-                    Some(Err(e)) => break e.to_string(),
-                    None => break "The port was closed.".to_string(),
-                },
-                _ = ticker.tick(), if every.is_some() => {
-                    match console.stay_awake(&mut awake) {
-                        Err(e) => break e.to_string(),
-                        Ok(true) => {
-                            let _ = emitter.emit("corelens://ssh", SessionEvent::Alive {
+                        Some(Instruction::LogStop) => {
+                            end_transcript(&mut log, &mut shaper);
+                            let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
                                 id: session_id.clone(),
-                                at: now_ms(),
+                                path: None,
                             });
                         }
-                        Ok(false) => {}
-                    }
+                    },
                 }
-                instruction = instructions.recv() => match instruction {
-                    None | Some(Instruction::Close) => break "Closed.".to_string(),
-                    Some(Instruction::Send(bytes)) => {
-                        awake.typed();
-                        if let Err(e) = console.send(&bytes) {
-                            break e.to_string();
-                        }
-                    }
-                    Some(Instruction::Break) => {
-                        if let Err(e) = console.send_break().await {
-                            break e.to_string();
-                        }
-                    }
-                    // A serial line has no window size to be told.
-                    Some(Instruction::Resize(..)) => {}
-                    Some(Instruction::Keepalive(next, keep)) => {
-                        if let Some(keep) = keep {
-                            awake.set_enabled(keep);
-                        }
-                        every = next.filter(|d| !d.is_zero());
-                        ticker = tokio::time::interval(every.unwrap_or(Duration::from_secs(3600)));
-                        ticker.tick().await;
-                    }
-                    Some(Instruction::LogTo(path)) => {
-                        match open_session_log(&path) {
-                            Ok(file) => {
-                                end_transcript(&mut log, &mut shaper);
-                                shaper = SessionLog::new();
-                                let said = path.display().to_string();
-                                log = Some((path, file));
-                                let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
-                                    id: session_id.clone(),
-                                    path: Some(said),
-                                });
-                            }
-                            Err(e) => {
-                                let _ = emitter.emit("corelens://ssh", SessionEvent::Warning {
-                                    id: session_id.clone(),
-                                    message: format!("The session log at {} could not be opened: {e}", path.display()),
-                                });
-                            }
-                        }
-                    }
-                    Some(Instruction::LogStop) => {
-                        end_transcript(&mut log, &mut shaper);
-                        let _ = emitter.emit("corelens://ssh", SessionEvent::Logging {
-                            id: session_id.clone(),
-                            path: None,
-                        });
-                    }
-                },
             }
+        };
+        // Ending it does not wait for what the line is doing: a device that
+        // takes nothing more would hold a write, a keepalive or a break
+        // until the system gave the connection up.
+        let reason = tokio::select! {
+            biased;
+            _ = closing.wait_for(|c| *c) => CLOSED.to_string(),
+            reason = running => reason,
         };
         end_transcript(&mut log, &mut shaper);
         console.close();
@@ -1071,7 +1284,7 @@ pub async fn console_open(
     // The licence may have ended while it was being opened, after the open
     // sessions were ended.
     if let Err(why) = crate::licence::permit(&state, crate::licence::Action::Connect) {
-        let _ = closer.try_send(Instruction::Close);
+        let _ = closer.send(true);
         return Err(why);
     }
     Ok(id)
@@ -1084,24 +1297,34 @@ pub async fn console_break(state: State<'_, AppState>, id: String) -> CmdResult<
     if !id.starts_with("console-") {
         return Err("Only a console session can be sent a break.".into());
     }
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::Break)
-        .await
-        .map_err(|_| "That session is no longer open.".to_string())
+    state.sessions.tell(&id, Instruction::Break).await
 }
 
 /// Keystrokes, base64 as they came off the terminal.
 #[tauri::command]
-pub async fn ssh_send(state: State<'_, AppState>, id: String, bytes: String) -> CmdResult<()> {
+pub async fn ssh_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    bytes: String,
+) -> CmdResult<()> {
     let decoded = base64::engine::general_purpose::STANDARD
         .decode(bytes.as_bytes())
         .map_err(|_| "Those keystrokes were not readable.".to_string())?;
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::Send(decoded))
-        .await
-        .map_err(|_| "That session is no longer open.".to_string())
+    state.sessions.send(&id, decoded).await.map_err(|e| {
+        // The window does not wait for a key's answer, so a refusal is said
+        // where the session's other warnings are.
+        if e.tell {
+            let _ = app.emit(
+                "corelens://ssh",
+                SessionEvent::Warning {
+                    id: id.clone(),
+                    message: e.why.clone(),
+                },
+            );
+        }
+        e.why
+    })
 }
 
 /// The clipboard's text, for the terminal's right-click paste.
@@ -1134,19 +1357,16 @@ pub async fn ssh_resize(
     cols: u32,
     rows: u32,
 ) -> CmdResult<()> {
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::Resize(cols, rows))
+    state
+        .sessions
+        .tell(&id, Instruction::Resize(cols, rows))
         .await
-        .map_err(|_| "That session is no longer open.".to_string())
 }
 
 /// Ends one session. Closing a tab that has already gone is not an error.
 #[tauri::command]
 pub async fn ssh_close(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    if let Ok(to_device) = state.sessions.sender(&id) {
-        let _ = to_device.send(Instruction::Close).await;
-    }
+    state.sessions.close(&id);
     Ok(())
 }
 
@@ -1159,9 +1379,12 @@ pub async fn ssh_close(state: State<'_, AppState>, id: String) -> CmdResult<()> 
 /// reusing `backup_path_named` means it also inherits the check that a
 /// device calling itself `../../etc` cannot write outside the folder.
 ///
-/// Appended, not replaced: reconnecting to the same device on the same day
-/// adds to the transcript rather than starting it again, and a session that is
-/// still open already has its log on disk.
+/// One file to a session, named with `began`, the moment the session of the
+/// tab began, as a capture is stamped with its run's. Appended, not replaced:
+/// a log stopped and started again, and a session opened again in its tab,
+/// carry the same moment and go on in the same file, while another session to
+/// the device has a file of its own.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn ssh_log_start(
     state: State<'_, AppState>,
@@ -1171,11 +1394,12 @@ pub async fn ssh_log_start(
     address: String,
     site: Option<String>,
     pattern: Option<String>,
+    began: Option<String>,
 ) -> CmdResult<String> {
     let folder = folder.trim();
     if folder.is_empty() {
         return Err(
-            "No configuration folder has been chosen yet — pick one on the project screen.".into(),
+            "No folder for this project's configuration backups has been chosen yet. Choose one on the Backups tab or under Settings → Folders in this project: the session log is written there, beside the device's backups.".into(),
         );
     }
     let path = backup_path_named(
@@ -1183,30 +1407,28 @@ pub async fn ssh_log_start(
         device.trim(),
         address.trim(),
         site.as_deref().unwrap_or("").trim(),
-        // One file per device per day. A session is not a run: reconnecting
-        // three times in an afternoon should read as one afternoon.
-        &stamp_for_today(),
+        &log_stamp(began.as_deref(), now_ms()),
         BackupKind::Session,
         pattern.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            plain(
+                "a folder for a session log could not be made",
+                format!("Could not make {}: {e}", parent.display()),
+            )
+        })?;
     }
     let said = path.display().to_string();
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::LogTo(path))
-        .await
-        .map_err(|_| "That session is no longer open.".to_string())?;
+    state.sessions.tell(&id, Instruction::LogTo(path)).await?;
     Ok(said)
 }
 
-/// A session log is only ever opened for appending. One file per
-/// device per day (`ssh_log_start`), so a session reopened from its tab
-/// — or three in an afternoon — writes on after what is there,
-/// never over it.
+/// A session log is only ever opened for appending. One file to a
+/// session (`ssh_log_start`), so one reopened from its tab, or a log
+/// stopped and started again, writes on after what is there, never over
+/// it.
 pub fn open_session_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -1235,11 +1457,7 @@ fn end_transcript(log: &mut Option<(PathBuf, std::fs::File)>, shaper: &mut Sessi
 /// Stops writing the transcript. What is already on disk stays.
 #[tauri::command]
 pub async fn ssh_log_stop(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::LogStop)
-        .await
-        .map_err(|_| "That session is no longer open.".to_string())
+    state.sessions.tell(&id, Instruction::LogStop).await
 }
 
 /// How often this session tells the device it is still there, or never.
@@ -1250,29 +1468,31 @@ pub async fn ssh_keepalive(
     seconds: Option<u64>,
     keep_awake: Option<bool>,
 ) -> CmdResult<()> {
-    let to_device = state.sessions.sender(&id)?;
-    to_device
-        .send(Instruction::Keepalive(
-            seconds.filter(|s| *s > 0).map(Duration::from_secs),
-            keep_awake,
-        ))
+    let every = seconds.filter(|s| *s > 0).map(Duration::from_secs);
+    state
+        .sessions
+        .tell(&id, Instruction::Keepalive(every, keep_awake))
         .await
-        .map_err(|_| "That session is no longer open.".to_string())
 }
 
-/// `20260919` — the day, not the minute.
-///
-/// A backup stamps to the second because two runs an hour apart are two
-/// different captures. A session log is a transcript that is appended to, so
-/// the day is the unit: one file, however many times the device was dialled.
-fn stamp_for_today() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
-    let days = now / 86_400;
-    let (y, m, d) = civil_from_days(days as i64);
-    format!("{y:04}{m:02}{d:02}-000000")
+/// The stamp a session's log is named with: the moment it began, as the
+/// window stamps it in this computer's time, or, where the window gives
+/// none that is a stamp, `now` in UTC. To the second, as a capture's: the
+/// day alone gave every session of the day one file, with a time in its
+/// name that was no time.
+fn log_stamp(began: Option<&str>, now: u64) -> String {
+    if let Some(stamp) = began.filter(|b| corelens_discover::backup::stamp_in(b) == Some(*b)) {
+        return stamp.to_string();
+    }
+    let secs = now / 1000;
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let day = secs % 86_400;
+    format!(
+        "{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
+        day / 3600,
+        day / 60 % 60,
+        day % 60
+    )
 }
 
 /// Days since the epoch as a calendar date. Howard Hinnant's `civil_from_days`,
@@ -1290,33 +1510,437 @@ pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// Which sessions are still open.
-///
-/// The sessions live in this process, not in the page, so reloading the window
-/// does not end them — this is how the tab strip finds them again.
-#[tauri::command]
-pub fn ssh_sessions(state: State<'_, AppState>) -> CmdResult<Vec<OpenSession>> {
-    Ok(state.sessions.open())
-}
-
-/// Ends every session. Closing a project must not leave a shell logged in.
+/// Ends every session. Closing a project must not leave a shell logged in,
+/// and must not wait for one either: each is told, and ends by itself.
 #[tauri::command]
 pub async fn ssh_close_all(state: State<'_, AppState>) -> CmdResult<usize> {
-    let ids = state.sessions.ids();
-    for id in &ids {
-        if let Ok(to_device) = state.sessions.sender(id) {
-            let _ = to_device.send(Instruction::Close).await;
-        }
-    }
-    Ok(ids.len())
+    Ok(state.sessions.close_all())
 }
 
-/// An SSH failure as a person should read it.
-///
-/// `SshError` already says the useful thing in every variant, so this is only
-/// here to keep the mapping in one place if that stops being true.
-fn describe(e: SshError) -> String {
-    e.to_string()
+/// Which protocol a session speaks, for what is said when it fails.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Over {
+    Ssh,
+    Telnet,
+}
+
+impl Over {
+    fn of(kind: &str) -> Over {
+        if kind == "telnet" {
+            Over::Telnet
+        } else {
+            Over::Ssh
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Over::Ssh => "SSH",
+            Over::Telnet => "Telnet",
+        }
+    }
+}
+
+/// Why a session could not be opened, in plain words with what to try. The
+/// kind of failure, with the operating system's error number, goes to the
+/// application's log, where a problem report finds it, and not to the
+/// person. `via`: the device the session goes through, when it does.
+fn describe_open(over: Over, address: &str, via: Option<&str>, port: u16, e: SshError) -> String {
+    let said = said_open(over, address, via, port, &e);
+    crate::applog::warn(
+        "terminal",
+        &format!("{} did not open: {}", over.name(), logged(&e)),
+    );
+    said
+}
+
+/// Why an open session ended, in plain words; the kind of failure to the
+/// log.
+fn describe_end(over: Over, address: &str, e: SshError) -> String {
+    let said = said_end(address, &e);
+    crate::applog::warn(
+        "terminal",
+        &format!("{} session ended: {}", over.name(), logged(&e)),
+    );
+    said
+}
+
+/// How a backup, and a capture compared with its device, put a failure to
+/// the person: in the terminal's words, with the kind of failure in the
+/// application's log.
+pub(crate) const BACKUP_WORDS: corelens_discover::capture::FailureWords =
+    corelens_discover::capture::FailureWords {
+        unreached: |address, port, telnet, e| {
+            let over = if telnet { Over::Telnet } else { Over::Ssh };
+            crate::applog::warn(
+                "backup",
+                &format!("{} did not open: {}", over.name(), logged(e)),
+            );
+            said_open(over, address, None, port, e)
+        },
+        broken: |address, telnet, e| {
+            let over = if telnet { Over::Telnet } else { Over::Ssh };
+            crate::applog::warn(
+                "backup",
+                &format!("{} session ended: {}", over.name(), logged(e)),
+            );
+            said_end(address, e)
+        },
+    };
+
+/// A failure as the application's log keeps it: what kind it was and the
+/// operating system's error number. Never the device it happened with: no
+/// address or name, no key, nothing the device sent but the names of the
+/// methods it offers. The log goes into a problem report and a diagnostic
+/// bundle, and says what happened, not where.
+fn logged(e: &SshError) -> String {
+    match e {
+        SshError::Connect { source, .. } => format!("no connection: {}", io_logged(source)),
+        SshError::ConnectTimeout { timeout, .. } => {
+            format!("no answer within {}s", timeout.as_secs())
+        }
+        SshError::HostKeyChanged(_) => "the host key is not the one remembered".into(),
+        SshError::AuthFailed { .. } => "the login was refused".into(),
+        SshError::EnableRefused { .. } => "the enable password was refused".into(),
+        SshError::EnableMissing { .. } => {
+            "an enable password was asked for and none was given".into()
+        }
+        SshError::AuthTimeout { timeout, .. } => {
+            format!("the login was not completed within {}s", timeout.as_secs())
+        }
+        SshError::NoPrompt { .. } => "no command prompt came".into(),
+        SshError::CommandTimeout { .. } => "a command was not answered".into(),
+        SshError::ClosedMidCommand { .. } => "closed while a command was being answered".into(),
+        SshError::OutputTooLarge { .. } => "an answer passed the size limit".into(),
+        SshError::StillAnswering { .. } => "an earlier command was still being answered".into(),
+        SshError::Protocol {
+            source: russh::Error::IO(source),
+            ..
+        } => format!("the connection failed: {}", io_logged(source)),
+        SshError::Protocol {
+            source: russh::Error::NoCommonAlgo { kind, ours, theirs },
+            ..
+        } => format!(
+            "no {kind:?} method in common; offered here: {}; offered by the device: {}",
+            method_names(ours),
+            method_names(theirs)
+        ),
+        SshError::Protocol { source, .. } => format!(
+            "protocol: {}",
+            crate::applog::without_data(&source.to_string())
+        ),
+        SshError::Unanswered { what, wait, .. } => {
+            format!("{what} was not answered within {}s", wait.as_secs())
+        }
+        SshError::Hop { .. } => "the way through another device did not land".into(),
+        SshError::KeyExchange { again, .. } => format!(
+            "the key exchange did not complete{}",
+            if *again {
+                ", nor without group exchange"
+            } else {
+                ""
+            }
+        ),
+    }
+}
+
+/// The operating system's error for the log: its kind and its number.
+/// Its text is left out except to say that a name was not found, because
+/// the text of a lookup can carry the name.
+fn io_logged(source: &std::io::Error) -> String {
+    let kind = if is_lookup(source) {
+        "name lookup failed".to_string()
+    } else {
+        format!("{:?}", source.kind())
+    };
+    match source.raw_os_error() {
+        Some(code) => format!("{kind} (os error {code})"),
+        None => kind,
+    }
+}
+
+/// Method names for the log, as names only: what a device sends in its
+/// offer is the device's to choose, so one that holds anything but a
+/// method name's own characters is left out, the list is held to a
+/// length, and an address among them is masked as in any line.
+fn method_names<T: AsRef<str>>(names: &[T]) -> String {
+    let clean: Vec<&str> = names
+        .iter()
+        .take(40)
+        .map(|n| n.as_ref())
+        .filter(|n| {
+            !n.is_empty()
+                && n.len() <= 64
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '+'))
+        })
+        .collect();
+    if clean.is_empty() {
+        "none".into()
+    } else {
+        crate::applog::without_data(&clean.join(","))
+    }
+}
+
+/// The device an error says it happened with.
+fn failed_at(e: &SshError) -> Option<&str> {
+    match e {
+        SshError::Connect { host, .. }
+        | SshError::ConnectTimeout { host, .. }
+        | SshError::AuthFailed { host }
+        | SshError::AuthTimeout { host, .. }
+        | SshError::NoPrompt { host }
+        | SshError::Protocol { host, .. }
+        | SshError::Unanswered { host, .. }
+        | SshError::KeyExchange { host, .. } => Some(host),
+        _ => None,
+    }
+}
+
+/// The words for a failure to open. A session that goes through another
+/// device fails at that device when it is the one the error names: the
+/// connection and the logins were that device's to take, and the words
+/// name it, not the device the session was for.
+fn said_open(over: Over, address: &str, via: Option<&str>, port: u16, e: &SshError) -> String {
+    let at_via = via.map(str::trim).filter(|via| {
+        !via.eq_ignore_ascii_case(address.trim())
+            && failed_at(e).is_some_and(|host| host.trim().eq_ignore_ascii_case(via))
+    });
+    match at_via {
+        Some(via) => format!(
+            "The session to {address} goes through {via}, and it stopped there. {}",
+            said_open_at(over, via, port, e)
+        ),
+        None => said_open_at(over, address, port, e),
+    }
+}
+
+/// The words for a failure to open a session to `address` itself.
+fn said_open_at(over: Over, address: &str, port: u16, e: &SshError) -> String {
+    let name = over.name();
+    match e {
+        SshError::Connect { source, port, .. } => io_open(over, address, *port, source),
+        SshError::Protocol {
+            source: russh::Error::IO(source),
+            ..
+        } => io_open(over, address, port, source),
+        SshError::Protocol {
+            source: russh::Error::HUP | russh::Error::Disconnect,
+            ..
+        } => closed_early(over, address, port),
+        SshError::Protocol {
+            source:
+                russh::Error::ConnectionTimeout
+                | russh::Error::Elapsed(_)
+                | russh::Error::InactivityTimeout
+                | russh::Error::KeepaliveTimeout,
+            ..
+        }
+        | SshError::ConnectTimeout { .. } => format!(
+            "Nothing answered at {address} on port {port}. Check the address and the port, that the device is on, and that this computer can reach it (a VPN connected, a route to that network) with no firewall dropping {name} on the way."
+        ),
+        SshError::Protocol {
+            source: russh::Error::NoCommonAlgo { .. },
+            ..
+        } => {
+            let (what, offers) = e.device_offers().unwrap_or(("SSH", Vec::new()));
+            let offered = if offers.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " For the {what} the device offers only: {}.",
+                    method_names(&offers)
+                )
+            };
+            format!(
+                "{address} answers SSH, but it and Corelens have no {what} algorithm in common, so no session could be set up.{offered} Its SSH settings may need a newer method turned on."
+            )
+        }
+        SshError::Protocol { .. } => format!(
+            "{address} answered on port {port}, but the {name} session could not be set up. Try again; if it repeats, the application's log has the details for a problem report."
+        ),
+        SshError::HostKeyChanged(why) => format!(
+            "{why}\n\nIf the device was replaced, its old key is cleared under Settings → SSH host keys in this project."
+        ),
+        SshError::AuthFailed { .. } => format!(
+            "{address} refused the login. Check the user name and the password, or choose another saved login."
+        ),
+        // Already said in plain words, with what to try.
+        other => strip_os_code(&other.to_string()),
+    }
+}
+
+/// The words for an end of a session that was open.
+fn said_end(address: &str, e: &SshError) -> String {
+    let source = match e {
+        SshError::Connect { source, .. } => Some(source),
+        SshError::Protocol {
+            source: russh::Error::IO(source),
+            ..
+        } => Some(source),
+        _ => None,
+    };
+    match source.map(|s| s.kind()) {
+        Some(
+            std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::UnexpectedEof,
+        ) => format!("{address} closed the connection."),
+        Some(std::io::ErrorKind::TimedOut) => {
+            format!("{address} stopped answering, and the connection was given up.")
+        }
+        Some(
+            std::io::ErrorKind::HostUnreachable
+            | std::io::ErrorKind::NetworkUnreachable
+            | std::io::ErrorKind::NetworkDown,
+        ) => format!("The way to {address} was lost: this computer has no route to it any more (a VPN dropped?)."),
+        Some(_) => format!("The connection to {address} was lost."),
+        None => match e {
+            SshError::Protocol {
+                source: russh::Error::HUP | russh::Error::Disconnect,
+                ..
+            } => format!("{address} closed the connection."),
+            SshError::Protocol {
+                source: russh::Error::KeepaliveTimeout | russh::Error::InactivityTimeout,
+                ..
+            } => format!("{address} stopped answering, and the connection was given up."),
+            SshError::Protocol { .. } => format!("The connection to {address} was lost."),
+            other => strip_os_code(&other.to_string()),
+        },
+    }
+}
+
+/// A connection the operating system could not make, or that it saw end
+/// during the login.
+fn io_open(over: Over, address: &str, port: u16, source: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    let name = over.name();
+    if is_lookup(source) {
+        return format!(
+            "The name {address} is not known to this computer. Check how it is spelled, or use the device's address; a VPN that hands out the network's own name servers may need to be connected."
+        );
+    }
+    match source.kind() {
+        ConnectionRefused => match over {
+            Over::Ssh => format!(
+                "Nothing is listening for SSH at {address} on port {port}: the device turned the connection away. Check the port; the device may offer Telnet only, or SSH may be off or on another port."
+            ),
+            Over::Telnet => format!(
+                "Nothing is listening for Telnet at {address} on port {port}: the device turned the connection away. Check the port; the device may offer SSH only."
+            ),
+        },
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof => {
+            closed_early(over, address, port)
+        }
+        TimedOut | WouldBlock => format!(
+            "Nothing answered at {address} on port {port}. Check the address and the port, that the device is on, and that this computer can reach it (a VPN connected, a route to that network) with no firewall dropping {name} on the way."
+        ),
+        HostUnreachable | NetworkUnreachable | NetworkDown => format!(
+            "This computer has no route to {address}. Is the VPN connected, and does it reach that network?"
+        ),
+        AddrNotAvailable | AddrInUse => format!(
+            "This computer could not make a connection to {address}: none of its own addresses can be used for it. Check the network connection and try again."
+        ),
+        PermissionDenied => format!(
+            "This computer did not let Corelens connect to {address}: a firewall or security program on it may be blocking {name}."
+        ),
+        _ => format!(
+            "Could not connect to {address} on port {port}. Check the address, the port and the network connection; the application's log has the details."
+        ),
+    }
+}
+
+/// Whether the operating system's error is a name that could not be
+/// looked up, which it says only in its text.
+fn is_lookup(source: &std::io::Error) -> bool {
+    // Windows says it with a number of its own and in its own language.
+    if cfg!(windows) && matches!(source.raw_os_error(), Some(11001..=11004)) {
+        return true;
+    }
+    let text = source.to_string().to_lowercase();
+    text.contains("lookup")
+        || text.contains("resolve")
+        || text.contains("name or service")
+        || text.contains("no such host")
+        || text.contains("nodename")
+        || text.contains("no address associated")
+}
+
+/// A connection made and then closed by the device before the login was
+/// done.
+fn closed_early(over: Over, address: &str, port: u16) -> String {
+    match over {
+        Over::Ssh => format!(
+            "{address} took the connection on port {port} and then closed it before the login. A device that offers Telnet only does this to SSH; so do a limit on sessions and a filter that allows only some computers. Try Telnet, or try again in a moment."
+        ),
+        Over::Telnet => format!(
+            "{address} took the connection on port {port} and then closed it before the login. A limit on sessions, or a filter that allows only some computers, does this. Try again in a moment, or try SSH."
+        ),
+    }
+}
+
+/// Text with any "(os error N)" the operating system added taken out.
+fn strip_os_code(text: &str) -> String {
+    without_os_codes(text).0
+}
+
+/// A failure said to the person (a console's, a transcript's), with any
+/// error number the operating system added taken out. The number goes to
+/// the application's log beside `what`, the kind of thing that failed:
+/// the text itself names a folder, a file or a port of this computer, and
+/// stays with the person.
+fn plain(what: &'static str, raw: String) -> String {
+    let (said, codes) = without_os_codes(&raw);
+    if let Some(line) = plain_logged(what, &codes) {
+        crate::applog::warn("terminal", &line);
+    }
+    said
+}
+
+/// What [`plain`] writes to the log: nothing where the operating system
+/// gave no number.
+fn plain_logged(what: &str, codes: &[String]) -> Option<String> {
+    (!codes.is_empty()).then(|| {
+        format!(
+            "{what}: {}",
+            codes
+                .iter()
+                .map(|c| format!("os error {c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// An address as a person types it, with the port it may carry:
+/// `192.0.2.10`, `192.0.2.10:2222`, `switch.example.net:2222`,
+/// `[2001:db8::10]:2222` or a bare IPv6 address, which has no port.
+fn address_and_port(text: &str) -> Result<(String, Option<u16>), String> {
+    let text = text.trim();
+    let port = |p: &str| {
+        p.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(|| {
+            format!("{text}: the port after the colon is not a number from 1 to 65535.")
+        })
+    };
+    if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest
+            .split_once(']')
+            .ok_or_else(|| format!("{text}: the IPv6 address has no closing bracket."))?;
+        return match after.strip_prefix(':') {
+            Some(p) => Ok((host.to_string(), Some(port(p)?))),
+            None if after.is_empty() => Ok((host.to_string(), None)),
+            None => Err(format!(
+                "{text}: only a port may follow the IPv6 address, after a colon."
+            )),
+        };
+    }
+    match text.matches(':').count() {
+        1 => {
+            let (host, p) = text.split_once(':').unwrap_or((text, ""));
+            Ok((host.to_string(), Some(port(p)?)))
+        }
+        _ => Ok((text.to_string(), None)),
+    }
 }
 
 // --------------------------------------------------- the tail in memory
@@ -1886,6 +2510,8 @@ impl Sessions {
             id.to_string(),
             Session {
                 to_device,
+                close: watch::channel(false).0,
+                typed: Arc::new(Typed::new(Waiting::default())),
                 address: address.into(),
                 device,
                 tail: Arc::new(Mutex::new(tail)),
@@ -2014,7 +2640,9 @@ pub fn ssh_external(
         "" => default_external_command(),
         t => t,
     };
-    let argv = argv_for(template, username.trim(), address, port.unwrap_or(22))?;
+    let port =
+        crate::device_port::for_page(&state, None, address, port, crate::device_port::Over::Ssh);
+    let argv = argv_for(template, username.trim(), address, port)?;
     let (program, args) = argv
         .split_first()
         .expect("argv_for refuses an empty template");
@@ -2023,7 +2651,7 @@ pub fn ssh_external(
         .args(args)
         .spawn()
         .map_err(|e| {
-            format!("Could not start {program}: {e}. Set the external terminal command in Settings if it lives somewhere else.")
+            plain("the external terminal program could not be started", format!("Could not start {program}: {e}. Set the external terminal command in Settings if it lives somewhere else."))
         })?;
     Ok(argv.clone())
 }
@@ -2032,7 +2660,71 @@ pub fn ssh_external(
 mod tests {
     use super::civil_from_days;
 
-    use super::{argv_for, split_command};
+    use super::{address_and_port, argv_for, split_command};
+
+    #[test]
+    fn a_login_test_takes_an_address_with_or_without_its_port() {
+        let ok = |t: &str| address_and_port(t).unwrap();
+        assert_eq!(ok("192.0.2.10"), ("192.0.2.10".to_string(), None));
+        assert_eq!(
+            ok(" 192.0.2.10:2223 "),
+            ("192.0.2.10".to_string(), Some(2223))
+        );
+        assert_eq!(
+            ok("switch.example.net:2222"),
+            ("switch.example.net".to_string(), Some(2222))
+        );
+        assert_eq!(
+            ok("[2001:db8::10]:2222"),
+            ("2001:db8::10".to_string(), Some(2222))
+        );
+        assert_eq!(ok("[2001:db8::10]"), ("2001:db8::10".to_string(), None));
+        assert_eq!(ok("2001:db8::10"), ("2001:db8::10".to_string(), None));
+        for bad in [
+            "192.0.2.10:",
+            "192.0.2.10:ssh",
+            "192.0.2.10:70000",
+            "192.0.2.10:0",
+            "[2001:db8::10",
+            "[2001:db8::10]x",
+        ] {
+            let said = address_and_port(bad).unwrap_err();
+            assert!(said.starts_with(bad.trim()), "{bad}: {said}");
+        }
+    }
+
+    #[test]
+    fn no_algorithm_in_common_names_what_the_device_offers() {
+        use super::{said_open, Over};
+        use corelens_discover::ssh::SshError;
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.7",
+            None,
+            22,
+            &SshError::Protocol {
+                host: "192.0.2.7".into(),
+                source: russh::Error::NoCommonAlgo {
+                    kind: russh::AlgorithmKind::Kex,
+                    ours: vec!["curve25519-sha256".into()],
+                    theirs: vec![
+                        "diffie-hellman-group1-sha1".into(),
+                        "kex-strict-s-v00@openssh.com".into(),
+                    ],
+                },
+            },
+        );
+        assert!(
+            said.contains("192.0.2.7")
+                && said.contains("key exchange")
+                && said.contains("diffie-hellman-group1-sha1"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("broke off") && !said.contains("kex-strict"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn a_hostile_device_name_can_only_ever_be_one_argument() {
@@ -2144,18 +2836,26 @@ pub async fn ssh_test_credential(
 ) -> CmdResult<CredentialTest> {
     crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::CredentialTest)?;
-    let address = address.trim().to_string();
-    if address.is_empty() {
+    if address.trim().is_empty() {
         return Err("Give an address to test the login against.".into());
     }
+    // A port typed with the address is the one tested; one given beside it
+    // is used where the address carries none.
+    let (address, typed_port) = address_and_port(&address)?;
+    let port = typed_port.or(port);
     let credentials = crate::vault_commands::ssh_credentials(&state, &credential_id)?;
-    crate::device_ledger::device_action(&state, "Credential test", &address, Some(&credential_id))?;
-    crate::vault_commands::note_use(&state, None, &credential_id, "Credential test", &address);
+    let options = crate::device_port::ssh_options(crate::device_port::for_page(
+        &state,
+        None,
+        &address,
+        port,
+        crate::device_port::Over::Ssh,
+    ));
+    let place = crate::device_port::place(&address, options.port);
+    crate::device_ledger::device_action(&state, "Credential test", &place, Some(&credential_id))?;
+    crate::vault_commands::note_use(&state, None, &credential_id, "Credential test", &place);
     let store = crate::discovery::load_host_keys(&state)?;
-    let options = SshOptions {
-        port: port.unwrap_or(22),
-        ..SshOptions::default()
-    };
+    let dialled = options.port;
 
     let started = std::time::Instant::now();
     let outcome = Shell::open(
@@ -2184,7 +2884,7 @@ pub async fn ssh_test_credential(
         Err(e @ SshError::AuthFailed { .. }) | Err(e @ SshError::AuthTimeout { .. }) => {
             CredentialTest {
                 outcome: "refused".into(),
-                detail: describe(e),
+                detail: describe_open(Over::Ssh, &address, None, dialled, e),
                 millis,
             }
         }
@@ -2192,7 +2892,10 @@ pub async fn ssh_test_credential(
         // timeout, the network. The login was never tested.
         Err(e) => CredentialTest {
             outcome: "unreachable".into(),
-            detail: format!("{} The login itself was not tested.", describe(e)),
+            detail: format!(
+                "{} The login itself was not tested.",
+                describe_open(Over::Ssh, &address, None, dialled, e)
+            ),
             millis,
         },
     })
@@ -2221,6 +2924,26 @@ mod session_log_tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "Example OS\nEXAMPLE-SW#show version"
+        );
+    }
+
+    /// The file is named with the moment the session began. Every session of
+    /// a day was filed under `000000`, so two to one device shared a file
+    /// and its name gave a time that was none.
+    #[test]
+    fn a_log_is_named_with_the_moment_its_session_began() {
+        let at = 1_798_173_780_000; // 2026-12-25 04:43:00 UTC
+        assert_eq!(
+            super::log_stamp(Some("20261225-064300"), at),
+            "20261225-064300",
+            "the window's own time"
+        );
+        for none in [None, Some(""), Some("../20261225-064300"), Some("today")] {
+            assert_eq!(super::log_stamp(none, at), "20261225-044300", "{none:?}");
+        }
+        assert_ne!(
+            super::log_stamp(None, at),
+            super::log_stamp(None, at + 7 * 60_000)
         );
     }
 
@@ -2817,6 +3540,339 @@ mod tail_tests {
 }
 
 #[cfg(test)]
+mod failure_words_tests {
+    use super::{logged, plain_logged, said_end, said_open, strip_os_code, without_os_codes, Over};
+    use corelens_discover::ssh::SshError;
+    use std::io;
+    use std::time::Duration;
+
+    /// The operating system's own error, as Linux words it (with its
+    /// number in brackets).
+    fn os(code: i32) -> io::Error {
+        io::Error::from_raw_os_error(code)
+    }
+
+    fn connect(source: io::Error) -> SshError {
+        SshError::Connect {
+            host: "192.0.2.40".into(),
+            port: 2262,
+            source,
+        }
+    }
+
+    fn protocol(source: russh::Error) -> SshError {
+        SshError::Protocol {
+            host: "192.0.2.40".into(),
+            source,
+        }
+    }
+
+    /// Every way a connection fails, as it is said to a person: no error
+    /// number, the address, and something to try.
+    fn plainly(said: &str) {
+        assert!(
+            !said.contains("os error"),
+            "an error number reaches the person: {said}"
+        );
+        assert!(!said.to_lowercase().contains("ssh error"), "{said}");
+        assert!(
+            said.contains("192.0.2.40"),
+            "the address is not named: {said}"
+        );
+    }
+
+    #[test]
+    fn nothing_listening_says_so_and_offers_telnet() {
+        let said = said_open(Over::Ssh, "192.0.2.40", None, 2262, &connect(os(111)));
+        plainly(&said);
+        assert!(
+            said.contains("port 2262") && said.contains("Telnet only"),
+            "{said}"
+        );
+        let said = said_open(Over::Telnet, "192.0.2.40", None, 23, &connect(os(111)));
+        plainly(&said);
+        assert!(said.contains("SSH only"), "{said}");
+    }
+
+    #[test]
+    fn a_device_that_closes_ssh_at_once_may_be_telnet_only() {
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.40",
+            None,
+            22,
+            &protocol(russh::Error::IO(os(104))),
+        );
+        plainly(&said);
+        assert!(
+            said.contains("closed it before the login") && said.contains("Telnet"),
+            "{said}"
+        );
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.40",
+            None,
+            22,
+            &protocol(russh::Error::HUP),
+        );
+        plainly(&said);
+        assert!(said.contains("Telnet"), "{said}");
+    }
+
+    #[test]
+    fn nothing_answering_and_no_route_say_what_to_check() {
+        for e in [
+            connect(os(110)),
+            SshError::ConnectTimeout {
+                host: "192.0.2.40".into(),
+                timeout: Duration::from_secs(8),
+            },
+        ] {
+            let said = said_open(Over::Ssh, "192.0.2.40", None, 22, &e);
+            plainly(&said);
+            assert!(
+                said.starts_with("Nothing answered") && said.contains("VPN"),
+                "{said}"
+            );
+        }
+        let said = said_open(Over::Ssh, "192.0.2.40", None, 22, &connect(os(113)));
+        plainly(&said);
+        assert!(said.contains("no route"), "{said}");
+    }
+
+    #[test]
+    fn a_name_not_found_is_said_as_that() {
+        let lookup =
+            io::Error::other("failed to lookup address information: Name or service not known");
+        let said = said_open(
+            Over::Ssh,
+            "switch9.example.net",
+            None,
+            22,
+            &SshError::Connect {
+                host: "switch9.example.net".into(),
+                port: 22,
+                source: lookup,
+            },
+        );
+        assert!(
+            said.contains("switch9.example.net") && said.contains("not known to this computer"),
+            "{said}"
+        );
+        assert!(!said.contains("lookup address"), "{said}");
+    }
+
+    #[test]
+    fn a_changed_key_and_a_refused_login_say_where_to_go() {
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.40",
+            None,
+            22,
+            &SshError::HostKeyChanged(
+                "The SSH host key for 192.0.2.40:22 is not the one Corelens remembered.".into(),
+            ),
+        );
+        assert!(said.contains("Settings → SSH host keys"), "{said}");
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.40",
+            None,
+            22,
+            &SshError::AuthFailed {
+                host: "192.0.2.40".into(),
+            },
+        );
+        plainly(&said);
+        assert!(
+            said.contains("refused the login") && said.contains("password"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_session_that_ends_says_so_without_the_number() {
+        for (e, words) in [
+            (protocol(russh::Error::IO(os(104))), "closed the connection"),
+            (protocol(russh::Error::IO(os(32))), "closed the connection"),
+            (protocol(russh::Error::IO(os(110))), "stopped answering"),
+            (protocol(russh::Error::HUP), "closed the connection"),
+            (
+                protocol(russh::Error::KeepaliveTimeout),
+                "stopped answering",
+            ),
+        ] {
+            let said = said_end("192.0.2.40", &e);
+            plainly(&said);
+            assert!(said.contains(words), "{said}");
+        }
+    }
+
+    // A session through a neighbour: the connection and the logins are
+    // the neighbour's to take. Its refusal was said of the device the
+    // session was for, which sent the engineer to the wrong device.
+    #[test]
+    fn through_a_neighbour_a_failure_at_the_neighbour_names_the_neighbour() {
+        let refused = SshError::AuthFailed {
+            host: "192.0.2.40".into(),
+        };
+        let said = said_open(Over::Ssh, "192.0.2.41", Some("192.0.2.40"), 22, &refused);
+        assert!(
+            said.contains("192.0.2.40 refused the login")
+                && said.contains("goes through 192.0.2.40")
+                && !said.contains("192.0.2.41 refused"),
+            "{said}"
+        );
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.41",
+            Some("192.0.2.40"),
+            22,
+            &connect(os(111)),
+        );
+        plainly(&said);
+        assert!(
+            said.contains("Nothing is listening for SSH at 192.0.2.40")
+                && !said.contains("at 192.0.2.41"),
+            "{said}"
+        );
+        let said = said_open(
+            Over::Ssh,
+            "192.0.2.41",
+            Some("192.0.2.40"),
+            22,
+            &SshError::ConnectTimeout {
+                host: "192.0.2.40".into(),
+                timeout: Duration::from_secs(8),
+            },
+        );
+        assert!(
+            said.contains("Nothing answered at 192.0.2.40") && !said.contains("at 192.0.2.41"),
+            "{said}"
+        );
+        // What the far device itself did is still said of the far device.
+        let hop = SshError::Hop {
+            host: "192.0.2.41".into(),
+            via: "192.0.2.40".into(),
+            reason: "no prompt came back through the device before it".into(),
+        };
+        let said = said_open(Over::Ssh, "192.0.2.41", Some("192.0.2.40"), 22, &hop);
+        assert!(
+            said.starts_with("could not reach 192.0.2.41 through 192.0.2.40"),
+            "{said}"
+        );
+        // And with no neighbour, as before.
+        let said = said_open(Over::Ssh, "192.0.2.40", None, 22, &refused);
+        assert!(said.starts_with("192.0.2.40 refused the login"), "{said}");
+    }
+
+    // The log said where: the address and port of each failed session, the
+    // text of a changed host key with both fingerprints, the folder and
+    // file of a session log. It goes into problem reports.
+    #[test]
+    fn the_log_gets_the_kind_of_failure_and_its_number_and_never_the_device() {
+        let named = "switch9.example.net";
+        for e in [
+            connect(os(111)),
+            connect(io::Error::other(format!(
+                "failed to lookup address information for {named}: Name or service not known"
+            ))),
+            protocol(russh::Error::IO(os(104))),
+            protocol(russh::Error::HUP),
+            SshError::ConnectTimeout {
+                host: "192.0.2.40".into(),
+                timeout: Duration::from_secs(8),
+            },
+            SshError::AuthFailed {
+                host: "192.0.2.40".into(),
+            },
+            SshError::HostKeyChanged(
+                "The SSH host key for 192.0.2.40:22 is not the one Corelens remembered: SHA256:FIXTUREfixtureOLD, now SHA256:FIXTUREfixtureNEW.".into(),
+            ),
+            SshError::Hop {
+                host: "192.0.2.41".into(),
+                via: "192.0.2.40".into(),
+                reason: format!("{named} did not answer"),
+            },
+            SshError::NoPrompt {
+                host: named.into(),
+            },
+        ] {
+            let line = logged(&e);
+            for told in ["192.0.2.4", named, "SHA256", "FIXTURE", "2262"] {
+                assert!(!line.contains(told), "{told} reached the log: {line}");
+            }
+            assert!(!line.is_empty());
+        }
+        assert_eq!(
+            logged(&connect(os(111))),
+            "no connection: ConnectionRefused (os error 111)"
+        );
+        assert_eq!(
+            logged(&protocol(russh::Error::IO(os(104)))),
+            "the connection failed: ConnectionReset (os error 104)"
+        );
+        assert!(logged(&connect(io::Error::other(
+            "failed to lookup address information: Name or service not known"
+        )))
+        .contains("name lookup failed"));
+    }
+
+    #[test]
+    fn the_log_names_the_methods_each_side_offered_as_names_only() {
+        let line = logged(&protocol(russh::Error::NoCommonAlgo {
+            kind: russh::AlgorithmKind::Kex,
+            ours: vec!["curve25519-sha256".into()],
+            theirs: vec![
+                "diffie-hellman-group14-sha1".into(),
+                "not a name\nWARN [vault] 192.0.2.40 forged".into(),
+            ],
+        }));
+        assert!(
+            line.contains("offered here: curve25519-sha256")
+                && line.contains("diffie-hellman-group14-sha1"),
+            "{line}"
+        );
+        assert!(
+            !line.contains('\n') && !line.contains("forged") && !line.contains("192.0.2.40"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_failure_with_a_file_or_a_folder_in_it_is_logged_as_its_kind_and_number_only() {
+        let raw = "The session log at /home/someone/backups/SITE-A/LAB-SW-1/2026-01-01.log could not be written: No space left on device (os error 28)";
+        let (said, codes) = without_os_codes(raw);
+        assert!(said.ends_with("No space left on device"), "{said}");
+        assert_eq!(
+            plain_logged("a session log could not be written", &codes).as_deref(),
+            Some("a session log could not be written: os error 28")
+        );
+        // No number from the operating system: nothing for the log.
+        assert_eq!(
+            plain_logged(
+                "a console session ended",
+                &without_os_codes("The port was unplugged.").1
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn an_error_number_is_taken_out_of_any_other_text() {
+        assert_eq!(
+            strip_os_code("The session log at /tmp/x could not be written: No space left on device (os error 28)"),
+            "The session log at /tmp/x could not be written: No space left on device"
+        );
+        assert_eq!(
+            strip_os_code("(os error) is not a number"),
+            "(os error) is not a number"
+        );
+        assert_eq!(strip_os_code("nothing to take out"), "nothing to take out");
+    }
+}
+
+#[cfg(test)]
 mod clipboard_tests {
     use super::clipboard_text;
 
@@ -3154,5 +4210,145 @@ mod registry_tests {
             let out = text.find("registry.remove(&session_id)").unwrap();
             assert!(run < out);
         }
+    }
+}
+
+#[cfg(test)]
+mod closing_tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt as _;
+
+    fn session(state: &Sessions, id: &str) -> mpsc::Receiver<Instruction> {
+        let (to_device, instructions) = mpsc::channel(64);
+        state
+            .insert(
+                id.into(),
+                Session {
+                    to_device,
+                    close: watch::channel(false).0,
+                    typed: Arc::new(Typed::new(Waiting::default())),
+                    address: "192.0.2.10".into(),
+                    device: None,
+                    tail: Arc::new(Mutex::new(Tail::new())),
+                    project: None,
+                },
+            )
+            .unwrap();
+        instructions
+    }
+
+    /// Closing every session waited for room in each one's queue, which a
+    /// session whose device had stopped taking input never made.
+    #[tokio::test(start_paused = true)]
+    async fn closing_every_session_waits_for_none() {
+        let all = Sessions::default();
+        // Held and never read: a session whose task is stuck.
+        let _stuck = session(&all, "a");
+        let _other = session(&all, "b");
+        for _ in 0..64 {
+            all.send("a", vec![b'x']).await.unwrap();
+        }
+        let closing = all.0.lock().unwrap()["a"].close.subscribe();
+        assert_eq!(all.close_all(), 2);
+        assert!(*closing.borrow());
+        // An instruction for a stuck session gives up, and says why.
+        let before = tokio::time::Instant::now();
+        assert_eq!(
+            all.tell("a", Instruction::Resize(80, 24))
+                .await
+                .unwrap_err(),
+            NOT_TAKING
+        );
+        assert_eq!(before.elapsed(), TELL_WAIT);
+    }
+
+    /// What is typed at a device that takes nothing is refused past the
+    /// limit, whole, and the person is told once.
+    #[tokio::test]
+    async fn what_is_typed_and_not_taken_is_bounded() {
+        let all = Sessions::default();
+        let mut taken = session(&all, "a");
+        // One paste goes whatever its size, while nothing waits.
+        all.send("a", vec![b'x'; TYPED_MAX + 1]).await.unwrap();
+        let first = all.send("a", vec![b'y']).await.unwrap_err();
+        assert!(first.tell && first.why == NOT_TAKING, "{first:?}");
+        assert!(!all.send("a", vec![b'y']).await.unwrap_err().tell);
+        // Once the device has taken it, typing goes on, and a second stop
+        // is said again.
+        let Some(Instruction::Send(bytes)) = taken.recv().await else {
+            panic!("the paste is what was typed");
+        };
+        let typed = Arc::clone(&all.0.lock().unwrap()["a"].typed);
+        typed.queued.fetch_sub(bytes.len(), Ordering::SeqCst);
+        all.send("a", vec![b'z'; TYPED_MAX]).await.unwrap();
+        assert!(all.send("a", vec![b'y']).await.unwrap_err().tell);
+        assert!(!all.send("gone", vec![b'y']).await.unwrap_err().tell);
+    }
+
+    /// A telnet device that takes nothing more of what is typed: the
+    /// session is still read, and ends when it is told to, at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_whose_device_takes_nothing_is_read_and_closed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (speak, mut when) = mpsc::channel::<()>(1);
+        // Writes when told to and never reads.
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            while when.recv().await.is_some() {
+                socket.write_all(b"SW1#").await.unwrap();
+            }
+        });
+        let wait = Duration::from_secs(20);
+        let shell = Line::Telnet(
+            TelnetShell::open("127.0.0.1", port, ShellLogin::Ask, wait, wait, 80, 24)
+                .await
+                .unwrap(),
+        );
+        let held = shell.waiting();
+        let (to_device, instructions) = mpsc::channel(64);
+        let (close, closing) = watch::channel(false);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let (heard, mut said) = mpsc::unbounded_channel();
+        let running = Running {
+            id: "telnet-1".into(),
+            instructions,
+            closing,
+            queued: Arc::clone(&queued),
+            tail: Arc::new(Mutex::new(Tail::new())),
+            every: None,
+            awake: corelens_discover::awake::KeepAwake::new(false),
+            over: Over::Telnet,
+            ended_at: "192.0.2.10".into(),
+        };
+        let task = tokio::spawn(run_line(shell, running, move |event| {
+            if let SessionEvent::Data { bytes, .. } = event {
+                let _ = heard.send(bytes);
+            }
+        }));
+        // Far more than two sockets hold.
+        let paste = vec![b'x'; 32 * 1024 * 1024];
+        queued.fetch_add(paste.len(), Ordering::SeqCst);
+        to_device.send(Instruction::Send(paste)).await.unwrap();
+        // The device speaks once the paste is on its way to it.
+        tokio::time::timeout(wait, async {
+            while held.bytes() == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the paste is taken up by the session");
+        speak.send(()).await.unwrap();
+        tokio::time::timeout(wait, said.recv())
+            .await
+            .expect("the session is read while the device takes nothing")
+            .unwrap();
+        assert!(held.bytes() > 0, "the device has taken all of it");
+        close.send(true).unwrap();
+        let ended = tokio::time::timeout(wait, task)
+            .await
+            .expect("the session ends when it is told to")
+            .unwrap();
+        assert_eq!(ended, CLOSED);
     }
 }

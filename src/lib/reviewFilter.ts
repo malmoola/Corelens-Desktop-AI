@@ -5,11 +5,12 @@
  * node is wanted when any identity it carries — its MAC, any of its
  * addresses, or its name — is one a ticked row carries too, and a chassis
  * split out of a pair is wanted when its pair is; a link is kept only when
- * both its ends will be on the page.
+ * both its ends will be on the page. A change that is only told (to the
+ * report above the review) never reaches it.
  */
 import type { Change } from './reconcile';
 import { identitiesOfNode, identity } from './topology';
-import type { TopoNode } from '../state/store';
+import type { TopoEdge, TopoNode } from '../state/store';
 
 /**
  * The identities the ticked rows carry: each row's address, and its name.
@@ -65,16 +66,45 @@ export function wantedNode(n: TopoNode, keep: ReadonlySet<string>): boolean {
   return keep.size === 0 || identitiesOfNode(n).some((k) => keep.has(k));
 }
 
+/**
+ * What joins the devices ticked and is no row of the table: an unmanaged
+ * switch that several of them are plugged into, known only by that. It
+ * could not be ticked, and without it the devices behind it stood loose,
+ * with nothing said of why. Wanted where two or more of what it joins are, or
+ * are on the page already.
+ */
+function joining(topo: { nodes: readonly TopoNode[]; edges?: readonly TopoEdge[] }, drawn: ReadonlySet<string>, keep: ReadonlySet<string>, listed: ReadonlySet<string>): Set<string> {
+  const wanted = new Set(topo.nodes.filter((n) => wantedNode(n, keep)).map((n) => n.id));
+  const joins = new Map<string, Set<string>>();
+  for (const e of topo.edges ?? []) {
+    for (const [at, far] of [[e.source, e.target], [e.target, e.source]] as const) {
+      if (wanted.has(far) || drawn.has(far)) joins.set(at, (joins.get(at) ?? new Set()).add(far));
+    }
+  }
+  return new Set(topo.nodes
+    .filter((n) => !wanted.has(n.id) && (joins.get(n.id)?.size ?? 0) >= 2 && !identitiesOfNode(n).some((k) => listed.has(k)))
+    .map((n) => n.id));
+}
+
+/** Every identity the table's rows carry, ticked or not. */
+export function listedIdentities(table: readonly { name: string; address: string }[]): Set<string> {
+  return new Set(table.flatMap((r) => [identity(r.name, r.address), ...(r.address.trim() ? [`a:${r.address.trim()}`] : [])]));
+}
+
 export function reviewable(
   changes: readonly Change[],
   page: { nodes: readonly { id: string }[] },
-  topo: { nodes: readonly TopoNode[] },
+  topo: { nodes: readonly TopoNode[]; edges?: readonly TopoEdge[] },
   keep: ReadonlySet<string>,
+  listed: ReadonlySet<string> = new Set(),
 ): Change[] {
-  const wanted = (n: TopoNode) => wantedNode(n, keep);
+  const between = listed.size > 0 ? joining(topo, new Set(page.nodes.map((n) => n.id)), keep, listed) : new Set<string>();
+  const wanted = (n: TopoNode) => wantedNode(n, keep) || between.has(n.id);
   const lands = (id: string) =>
     page.nodes.some((n) => n.id === id) || topo.nodes.some((n) => n.id === id && wanted(n));
   return changes
+    // What is only told, above the review, is nothing to accept or reject.
+    .filter((c) => !c.reportOnly)
     .filter((c) => !(c.kind === 'added' && c.subject === 'device' && c.addNodes?.some((n) => !wanted(n))))
     // A link to a device left unticked in the table has nowhere to land.
     //

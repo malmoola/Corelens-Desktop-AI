@@ -191,9 +191,28 @@ fn with_nothing_down_nothing_is_lost_and_no_flow_changes() {
 
 #[test]
 fn a_flow_the_run_cannot_trace_is_not_judged_and_says_why() {
-    let campus = Campus::new();
+    let mut campus = Campus::new();
+    // The access switches hold no routing table and say which gateway they
+    // are set with. The simulator rewrites a switch's own address, so the
+    // gateway is on no subnet of it and only its own ARP table says how it
+    // is reached. Without that entry, how ACC-3 sends its packet is not known.
+    let acc_3 = campus
+        .net
+        .devices
+        .iter_mut()
+        .find(|d| d.spec.name == "ACC-3")
+        .unwrap();
+    let arp = acc_3
+        .replies
+        .get_mut(&corelens_sim::network::slug("show ip arp"))
+        .unwrap();
+    assert!(arp.contains("10.255.1.254"));
+    *arp = arp
+        .lines()
+        .filter(|l| !l.contains("10.255.1.254"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let (run, net) = read(&campus);
-    // The access switches hold no routing table.
     let s = sweep(
         &net,
         &run,
@@ -208,6 +227,41 @@ fn a_flow_the_run_cannot_trace_is_not_judged_and_says_why() {
         "{:?}",
         s.flows[0].result
     );
+}
+
+#[test]
+fn an_access_switchs_own_flow_is_followed_by_its_gateway_and_judged() {
+    let campus = Campus::new();
+    let (run, net) = read(&campus);
+    // ACC-3 does not route: its packet goes to the gateway its ARP table
+    // holds on VLAN 99, the HSRP address DIST-2 is active for.
+    let s = sweep(
+        &net,
+        &run,
+        &Down {
+            devices: vec!["DIST-1".into()],
+            ..Down::default()
+        },
+        &[Flow::new("ACC-3", "10.100.0.20", Origin::CheckTarget)],
+    );
+    let f = &s.flows[0];
+    assert!(
+        !matches!(f.result, FlowVerdict::Unjudged { .. }),
+        "{:?}",
+        f.result
+    );
+    for p in f.impact.before.iter().chain(&f.impact.after) {
+        assert!(matches!(p.ending, Ending::Delivered { .. }), "{p:?}");
+        assert_eq!(p.hops[0].hop.device, "ACC-3");
+        assert_eq!(p.hops[0].hop.next_hop.as_deref(), Some("10.255.1.254"));
+        assert_eq!(p.hops[1].hop.device, "DIST-2");
+    }
+    assert!(f
+        .impact
+        .after
+        .iter()
+        .flat_map(|p| &p.hops)
+        .all(|h| h.hop.device != "DIST-1" && h.hop.l2.iter().all(|l| l.device != "DIST-1")));
 }
 
 #[test]
@@ -479,5 +533,54 @@ fn a_glbp_vlan_starts_at_every_forwarder_and_one_left_takes_the_other_over() {
             .any(|w| w.contains("GLBP group 10") && w.contains("DIST-1")),
         "{:?}",
         f.warnings
+    );
+}
+
+/// Two hosts of one subnet on one switch: their gateways are on no path
+/// between them, and a failure of both changes nothing for them.
+#[test]
+fn a_gateway_down_breaks_nothing_between_two_hosts_of_its_subnet() {
+    let campus = Campus::new();
+    let (run, net) = read(&campus);
+    let acc_1 = &net.boxes[net.find_box("ACC-1").unwrap()];
+    let here: Vec<String> = net.boxes[net.find_box("DIST-1").unwrap()]
+        .arp
+        .iter()
+        .filter(|a| a.iface.as_deref() == Some("Vlan10"))
+        .filter(|a| {
+            acc_1
+                .macs
+                .iter()
+                .any(|m| m.mac == a.mac && m.iface.starts_with("Gi1/0/"))
+        })
+        .map(|a| a.ip.to_string())
+        .collect();
+    let [a, b, ..] = here.as_slice() else {
+        panic!("two hosts on ACC-1: {here:?}")
+    };
+    let of = |devices: &[&str]| {
+        let s = sweep(
+            &net,
+            &run,
+            &Down {
+                devices: devices.iter().map(|d| d.to_string()).collect(),
+                ..Down::default()
+            },
+            &[Flow::new(a, b, Origin::DiagnoseScope)],
+        );
+        s.flows.first().map(|f| f.result.clone())
+    };
+    // Not on the path at all, so the sweep may leave the flow out.
+    for down in [&["DIST-1"][..], &["DIST-1", "DIST-2"][..]] {
+        let r = of(down);
+        assert!(
+            matches!(r, None | Some(FlowVerdict::Unchanged)),
+            "{down:?}: {r:?}"
+        );
+    }
+    assert_eq!(
+        of(&["ACC-1"]),
+        Some(FlowVerdict::NoPathInCollectedRoutes),
+        "their own switch"
     );
 }

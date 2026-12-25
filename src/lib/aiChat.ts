@@ -5,6 +5,7 @@
  * its target and command, the rows a template parsed, and the proposals it
  * made.
  */
+import { isShape, shapeWord } from './deviceKind';
 import { t } from '../i18n';
 import type { Suggestion } from './copilot';
 import type { AiChatEvent, AiChatNote, AiChatRow, AiMismatch } from './ipc';
@@ -49,10 +50,11 @@ export function describeCall(args: Record<string, unknown>): { target: string; c
 }
 
 /** The rows a template parsed, from `run_show_command`'s result: the line
- *  `Parsed with … (N row(s)):` and one JSON object a line after it. */
+ *  `Parsed with … (N rows):` and one JSON object a line after it. An answer
+ *  kept by an earlier version says `row(s)`. */
 export function parseTable(result: string): Table | null {
   const lines = result.split('\n');
-  const at = lines.findIndex((l) => /^Parsed with .+ \(\d+ row\(s\)\):$/.test(l.trim()));
+  const at = lines.findIndex((l) => /^Parsed with .+ \(\d+ row(?:s|\(s\))?\):$/.test(l.trim()));
   if (at < 0) return null;
   const objects: Record<string, unknown>[] = [];
   for (const line of lines.slice(at + 1)) {
@@ -251,12 +253,27 @@ export function isChatShortcut(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaK
 }
 
 /** What a question about a device is about: its name and the address
- *  Corelens reaches it on, as the tools name it. */
-export function deviceContext(data: { label?: string; hostname?: string; addresses?: { address?: string; isPrimary?: boolean }[] }): string {
+ *  Corelens reaches it on, as the tools name it. A section or another
+ *  shape is said to be that, and is not looked for among the devices. */
+export function deviceContext(data: { deviceType?: string; label?: string; hostname?: string; addresses?: { address?: string; isPrimary?: boolean }[] }): string {
   const name = (data.label || data.hostname || 'a device').trim();
   const addrs = data.addresses ?? [];
   const address = (addrs.find((a) => a.isPrimary) ?? addrs[0])?.address?.trim();
-  return address ? `device ${name} (${address})` : `device ${name}`;
+  const drawn = { type: 'device', data };
+  const what = isShape(drawn) ? shapeWord(drawn) : 'device';
+  return address ? `${what} ${name} (${address})` : `${what} ${name}`;
+}
+
+/** How many devices a question names before it says how many more. */
+export const MAX_CONTEXT_DEVICES = 20;
+
+/** What a question about several devices is about: each by its name and
+ *  address, as one device is; past a screenful, how many more there are. */
+export function devicesContext(devices: readonly Parameters<typeof deviceContext>[0][], limit = MAX_CONTEXT_DEVICES): string {
+  if (devices.length === 1) return deviceContext(devices[0]!);
+  const named = devices.slice(0, limit).map((d) => deviceContext(d).slice('device '.length));
+  const more = devices.length - named.length;
+  return `devices ${named.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
 /** What a question about a link is about: both ends and their ports. */
@@ -277,4 +294,25 @@ export function groundingLine(g: { invented: string[]; uncited: string[]; mismat
     g.mismatched.length > 0 ? t('aiChat.groundingMismatched', { count: g.mismatched.length }) : '',
   ].filter((m) => m !== '');
   return t('aiChat.groundingLine', { marks: marks.join(', ') });
+}
+
+/** The providers Rust sends nothing to without a key of theirs. Ollama
+ *  takes none and a local AI server's is optional. */
+export const KEYED_PROVIDERS = ['anthropic', 'openai', 'snowflake'] as const;
+export type KeyedProvider = (typeof KEYED_PROVIDERS)[number];
+
+/** Whether the provider chosen needs a key and the settings say none is
+ *  kept. A provider they do not name is one the keychain could not be read
+ *  for: whether it has a key is not known, and the question goes to Rust,
+ *  which says what went wrong. */
+export function lacksKey(settings: { provider: string; keys: Partial<Record<string, boolean>> }): boolean {
+  return (KEYED_PROVIDERS as readonly string[]).includes(settings.provider) && settings.keys[settings.provider] === false;
+}
+
+/** Whether what Rust said when it refused a question is that no key is
+ *  kept for the provider chosen: the chat already says that in its own
+ *  words where the conversation begins, and does not say it twice. Any
+ *  other refusal (a keychain that cannot be read among them) is shown. */
+export function saysNoKey(refusal: string): boolean {
+  return /^No [^.:]+ is kept yet\b/.test(refusal);
 }

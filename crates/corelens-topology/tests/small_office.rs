@@ -1914,6 +1914,55 @@ fn a_default_route_of_a_vrf_is_no_way_out() {
     );
 }
 
+/// A virtual domain is a firewall of its own: its table is named, and its
+/// default route is a way out as a global table's is. Each one's is drawn.
+#[test]
+fn each_virtual_domains_default_route_is_a_way_out() {
+    let default = |vdom: &str, hop: &str, port: &str| {
+        let mut r = row(
+            "get_router_info_routing_table_all",
+            &[
+                ("prefix", "0.0.0.0/0"),
+                ("next_hop", hop),
+                ("interface", port),
+                ("vrf", vdom),
+                ("proto", "S"),
+            ],
+        );
+        r.extra
+            .insert("_context".into(), format!("vdom:{vdom}").into());
+        r
+    };
+    let fw = firewall(
+        None,
+        vec![(
+            "route",
+            vec![
+                default("root", "198.51.100.1", "wan1"),
+                default("BRANCH", "192.0.2.65", "wan2"),
+            ],
+        )],
+    );
+    let g = build_in_every_order(vec![fw]);
+    let mut ways: Vec<(Option<String>, String)> = g
+        .links
+        .iter()
+        .filter(|l| l.kind == LinkKind::DefaultRoute)
+        .map(|l| (l.a.port.clone(), g.node(&l.b.node).unwrap().name.clone()))
+        .collect();
+    ways.sort();
+    assert_eq!(
+        ways,
+        vec![
+            (Some("wan1".into()), "198.51.100.1".into()),
+            (Some("wan2".into()), "192.0.2.65".into()),
+        ]
+    );
+    // The crawl's own shape says them as well.
+    let hops = &crawl_view::view(&g).devices[0].details.default_next_hops;
+    assert_eq!(hops.len(), 2, "{hops:?}");
+}
+
 #[test]
 fn a_public_default_next_hop_is_the_way_out() {
     use corelens_discover::types::{DeviceClass, Protocol};

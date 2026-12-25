@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { PAPERS, describePage, fitOnSheet, layoutSheet, paperById, sheetSize, sheetsFor, tileRects } from './paper';
+import { PAGE_SIZES } from './pageSize';
+import { PAPERS, layoutSheet, paperById, paperFor, sheetSize, sheetsFor, tileRects } from './paper';
 
 const a4 = paperById('a4');
 
@@ -25,13 +26,58 @@ describe('paper sizes', () => {
     expect(PAPERS.map((p) => p.id)).toContain('a3');
     expect(PAPERS.map((p) => p.id)).toContain('tabloid');
   });
+
+  it('is the canvas\'s list of page sizes, and "fit"', () => {
+    // One list: a page can be given exactly the sizes a file can be sized to.
+    expect(PAPERS.map((p) => p.id)).toEqual(['fit', ...PAGE_SIZES.map((s) => s.id)]);
+    expect(PAPERS.slice(1).map((p) => p.name)).toEqual(PAGE_SIZES.map((s) => s.name));
+  });
+
+  it('keeps each size at 96 dpi to the pixel', () => {
+    const size = (id: string) => [paperById(id).width, paperById(id).height];
+    expect(size('fit')).toEqual([0, 0]);
+    expect(size('a4')).toEqual([794, 1123]);
+    expect(size('a3')).toEqual([1123, 1587]);
+    expect(size('letter')).toEqual([816, 1056]);
+    expect(size('tabloid')).toEqual([1056, 1632]);
+  });
 });
 
-describe('fitOnSheet', () => {
+describe('the paper a page is exported and printed on', () => {
+  const menu = (paper: string, orientation: 'portrait' | 'landscape' = 'landscape') => ({ paper, orientation });
+
+  it('is the page\'s own size when it was given one, whatever the export menu says', () => {
+    // A page drawn as A3 and exported with the menu left alone came out
+    // sized to the diagram, while its print came out on A3.
+    const left = paperFor({ id: 'a3', orientation: 'landscape' }, menu('fit'));
+    expect(left.own).toBe(true);
+    expect(left.paper.id).toBe('a3');
+    expect(sheetSize(left.paper, left.orientation)).toEqual({ w: 1587, h: 1123 });
+    const other = paperFor({ id: 'a3', orientation: 'portrait' }, menu('letter', 'landscape'));
+    expect([other.paper.id, other.orientation, other.own]).toEqual(['a3', 'portrait', true]);
+  });
+
+  it('is what was chosen for the export when the page has no size', () => {
+    const fit = paperFor(undefined, menu('fit'));
+    expect([fit.paper.id, fit.own]).toEqual(['fit', false]);
+    expect(sheetSize(fit.paper, fit.orientation)).toEqual({ w: 0, h: 0 });
+    const a4p = paperFor(undefined, menu('a4', 'portrait'));
+    expect([a4p.paper.id, a4p.orientation, a4p.own]).toEqual(['a4', 'portrait', false]);
+  });
+
+  it('falls back to the choice for a stored size it does not know', () => {
+    const odd = paperFor({ id: 'foolscap', orientation: 'landscape' }, menu('a4', 'portrait'));
+    expect([odd.paper.id, odd.orientation, odd.own]).toEqual(['a4', 'portrait', false]);
+    // "fit" is not a page's size either.
+    expect(paperFor({ id: 'fit', orientation: 'landscape' }, menu('fit')).own).toBe(false);
+  });
+});
+
+describe('a drawing alone on a sheet', () => {
   const sheet = sheetSize(a4, 'landscape'); // 1123 x 794
 
   it('shrinks a large diagram to fit inside the margins', () => {
-    const p = fitOnSheet({ width: 3000, height: 1000 }, sheet, 36)!;
+    const p = layoutSheet({ width: 3000, height: 1000 }, sheet, 36, {})!;
     expect(p.scale).toBeCloseTo((1123 - 72) / 3000, 4);
     expect(p.width).toBe(1123);
   });
@@ -39,23 +85,23 @@ describe('fitOnSheet', () => {
   it('never enlarges a small one', () => {
     // A diagram with four devices blown up to fill A3 is four devices with
     // enormous text on a big sheet.
-    const p = fitOnSheet({ width: 200, height: 120 }, sheet, 36)!;
+    const p = layoutSheet({ width: 200, height: 120 }, sheet, 36, {})!;
     expect(p.scale).toBe(1);
   });
 
   it('centres what it places', () => {
-    const p = fitOnSheet({ width: 200, height: 120 }, sheet, 36)!;
+    const p = layoutSheet({ width: 200, height: 120 }, sheet, 36, {})!;
     expect(p.x).toBeCloseTo((1123 - 200) / 2, 4);
     expect(p.y).toBeCloseTo((794 - 120) / 2, 4);
   });
 
   it('fits by whichever side runs out first', () => {
-    const tall = fitOnSheet({ width: 100, height: 4000 }, sheet, 36)!;
+    const tall = layoutSheet({ width: 100, height: 4000 }, sheet, 36, {})!;
     expect(tall.scale).toBeCloseTo((794 - 72) / 4000, 4);
   });
 
   it('has nothing to say when the page is the diagram', () => {
-    expect(fitOnSheet({ width: 500, height: 500 }, { w: 0, h: 0 })).toBeNull();
+    expect(layoutSheet({ width: 500, height: 500 }, { w: 0, h: 0 }, 36, {})).toBeNull();
   });
 });
 
@@ -83,13 +129,6 @@ describe('sheetsFor', () => {
 
   it('is always at least one sheet', () => {
     expect(sheetsFor({ width: 1, height: 1 }, { w: 0, h: 0 }).total).toBe(1);
-  });
-});
-
-describe('describePage', () => {
-  it('reads the way someone would say it', () => {
-    expect(describePage(a4, 'landscape')).toBe('A4 landscape');
-    expect(describePage(paperById('fit'), 'portrait')).toBe('sized to the diagram');
   });
 });
 
@@ -164,7 +203,7 @@ describe('layoutSheet: the title block, the legend and the diagram on one sheet'
     expect(l.footer).toEqual({ x: 36, y: 794 - 36 - 40, w: 1123 - 72, h: 40 });
     expect(l.scale).toBeLessThan(0.15);
     // The drawing is fitted to what the blocks leave, not to the whole sheet.
-    const whole = fitOnSheet({ width: 8000, height: 3000 }, sheet, 36)!;
+    const whole = layoutSheet({ width: 8000, height: 3000 }, sheet, 36, {})!;
     expect(l.scale).toBeLessThanOrEqual(whole.scale);
     expect(l.y + 3000 * l.scale).toBeLessThanOrEqual(l.footer!.y);
   });

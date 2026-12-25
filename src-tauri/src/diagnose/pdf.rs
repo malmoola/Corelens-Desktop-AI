@@ -1,7 +1,7 @@
 //! A diagnosis as a PDF: the Markdown report laid out on A4 pages, with
 //! the same SVG-to-PDF writer the diagram export uses, so text stays text.
 //! Headings are larger, evidence and commands monospace, long lines wrapped
-//! by an estimate of their width; nothing in the report is read as markup.
+//! by the widths of the widest face they can be drawn in; nothing in the report is read as markup.
 //! Where the page sends the report's map, the drawing of the page that
 //! holds it with the diagnosis over it, that is the last page, at its own
 //! size.
@@ -25,21 +25,62 @@ fn esc(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Breaks `text` so each piece fits `chars` characters, on spaces where it can.
-fn wrap(text: &str, chars: usize) -> Vec<String> {
+/// How wide each character from the space to the tilde is, in thousandths
+/// of the size, regular and bold: DejaVu Sans, the widest of the faces the
+/// PDF writer binds `sans-serif` to. What fits in it fits in the others.
+const REGULAR: [u16; 95] = [
+    318, 401, 460, 838, 636, 950, 780, 275, 390, 390, 500, 838, 318, 361, 318, 337, 636, 636, 636,
+    636, 636, 636, 636, 636, 636, 636, 337, 337, 838, 838, 838, 531, 1000, 684, 686, 698, 770, 632,
+    575, 775, 752, 295, 295, 656, 557, 863, 748, 787, 603, 787, 695, 635, 611, 732, 684, 989, 685,
+    611, 685, 390, 337, 390, 838, 500, 500, 613, 635, 550, 635, 615, 352, 635, 634, 278, 278, 579,
+    278, 974, 634, 612, 635, 635, 411, 521, 392, 634, 592, 818, 592, 592, 525, 636, 337, 636, 838,
+];
+const BOLD: [u16; 95] = [
+    348, 456, 521, 838, 696, 1002, 872, 306, 457, 457, 523, 838, 380, 415, 380, 365, 696, 696, 696,
+    696, 696, 696, 696, 696, 696, 696, 400, 400, 838, 838, 838, 580, 1000, 774, 762, 734, 830, 683,
+    683, 821, 837, 372, 372, 775, 637, 995, 837, 850, 733, 850, 770, 720, 682, 812, 774, 1103, 771,
+    724, 725, 457, 365, 457, 838, 500, 500, 675, 716, 593, 716, 678, 435, 716, 712, 343, 343, 665,
+    343, 1042, 712, 687, 716, 716, 493, 595, 478, 712, 652, 924, 645, 652, 582, 712, 365, 712, 838,
+];
+
+/// How wide a character is at size 1, never less than it is drawn. One the
+/// tables do not have (an arrow, a dash, a letter of another script) counts
+/// as a whole em.
+fn wide(c: char, bold: bool, mono: bool) -> f64 {
+    let at = (c as usize).checked_sub(32).filter(|i| *i < REGULAR.len());
+    match at {
+        Some(_) if mono => 0.603,
+        Some(i) => f64::from(if bold { BOLD[i] } else { REGULAR[i] }) / 1000.0,
+        None => 1.0,
+    }
+}
+
+/// Breaks `text` so that no piece is wider than `room`, on spaces where it
+/// can.
+fn wrap(text: &str, room: f64, width: &dyn Fn(char) -> f64) -> Vec<String> {
     let mut out = Vec::new();
     let mut line = String::new();
+    let of = |s: &str| s.chars().map(width).sum::<f64>();
     for word in text.split(' ') {
         let mut word = word.to_string();
-        while word.chars().count() > chars {
+        while of(&word) > room {
             if !line.is_empty() {
                 out.push(std::mem::take(&mut line));
             }
-            let head: String = word.chars().take(chars).collect();
-            word = word.chars().skip(chars).collect();
+            let mut taken = 0.0;
+            let fits = word
+                .chars()
+                .take_while(|c| {
+                    taken += width(*c);
+                    taken <= room
+                })
+                .count()
+                .max(1);
+            let head: String = word.chars().take(fits).collect();
+            word = word.chars().skip(fits).collect();
             out.push(head);
         }
-        if line.chars().count() + word.chars().count() + 1 > chars && !line.is_empty() {
+        if of(&line) + width(' ') + of(&word) > room && !line.is_empty() {
             out.push(std::mem::take(&mut line));
         }
         if !line.is_empty() {
@@ -80,9 +121,8 @@ fn lines(md: &str) -> Vec<Line> {
                 depth * 4.0,
             )
         };
-        let per_char = if mono { size * 0.6 } else { size * 0.52 };
-        let chars = (((W - 2.0 * MARGIN - indent) / per_char) as usize).max(20);
-        for piece in wrap(&text, chars) {
+        let room = (W - 2.0 * MARGIN - indent).max(100.0);
+        for piece in wrap(&text, room, &|c| size * wide(c, bold, mono)) {
             out.push(Line {
                 text: piece,
                 size,
@@ -183,6 +223,40 @@ mod tests {
         assert!(p.last().unwrap().contains(&format!("page {}", p.len())));
         let pdf = report_pdf(&md, None).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
+    }
+
+    /// A step's heading ran past the right margin to the edge of the page:
+    /// bold capitals and digits are far wider than the average the lines
+    /// were broken by. Each line of every size is laid out here with the
+    /// machine's own font and must end inside the margin.
+    #[test]
+    fn no_line_runs_past_the_right_margin() {
+        let md = "# Diagnosis — EXAMPLE WAREHOUSE MANAGEMENT AND WMS NETWORK MIGRATION, WEEK 48\n\n\
+## WHAT COULD NOT BE CHECKED ON THE WWW GATEWAY MEMBERS OF MOMBASA AND WARMINGHAM\n\n\
+### Step 1 — Allow VLAN 30 on Po13 of DIST-1 on DIST-1 (proposed, waiting for approval in Corelens (change ee1e2562))\n\n\
+WWW MMMM WWWW MMMM WAN GATEWAY WWWW MMMM WWWW MMMM WAN GATEWAY WWWW MMMM WWWW MMMM WAN GATEWAY WWWW\n\n\
+- **CORE-1** — a line of an ordinary sentence, long enough to be broken once at the least, as the findings of a report are\n\n\
+```text\nMMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW MMMMWWWW\n```\n";
+        let mut options = svg2pdf::usvg::Options::default();
+        options.fontdb_mut().load_system_fonts();
+        crate::pdf::resolve_generic_families(&mut options);
+        let mut lines = 0;
+        for svg in pages(md) {
+            let tree = svg2pdf::usvg::Tree::from_str(&svg, &options).unwrap();
+            for node in tree.root().children() {
+                if let svg2pdf::usvg::Node::Text(t) = node {
+                    lines += 1;
+                    let right = f64::from(t.abs_bounding_box().right());
+                    assert!(
+                        right <= W - MARGIN + 1.0,
+                        "a line ends at {right:.0}, past the margin at {:.0}: {:?}",
+                        W - MARGIN,
+                        t.chunks().iter().map(|c| c.text()).collect::<String>()
+                    );
+                }
+            }
+        }
+        assert!(lines > 10, "{lines} lines were laid out");
     }
 
     fn page_count(pdf: &[u8]) -> usize {

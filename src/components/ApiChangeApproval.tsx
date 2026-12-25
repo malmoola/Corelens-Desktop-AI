@@ -6,6 +6,7 @@ import { saveExport, slug } from '../lib/exports';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
 import { ApproverField } from './AdminPolicy';
+import { ShowInFolder } from './ShowInFolder';
 
 /**
  * Where a change through a vendor's API (the Meraki Dashboard, an FMC, a
@@ -153,6 +154,9 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
   const [typed, setTyped] = useState('');
   const [approver, setApprover] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  // Where the last document saved from here went.
+  const [written, setWritten] = useState<string | null>(null);
+  const exportFolder = useStore((s) => s.settings.exportFolder);
   const [busy, setBusy] = useState(false);
   const [deployNamed, setDeployNamed] = useState(true);
   // The secrets typed for the slots, by step and pointer: held by the
@@ -189,7 +193,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
     setProblem(null);
     try {
       const bytes = await ipc.proposalDownload(change.id, format);
-      await saveExport(`${slug(projectName)}-proposal-${change.id}.${format}`, bytes, format === 'md' ? 'text/markdown' : 'application/pdf');
+      setWritten(await saveExport(`${slug(projectName)}-proposal-${change.id}.${format}`, bytes, format === 'md' ? 'text/markdown' : 'application/pdf', exportFolder));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -310,6 +314,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
         )}
         {(pending || canRollBack) && <ApproverField value={approver} onChange={setApprover} />}
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+        {written && !problem && <p className="cv-help" role="status" data-hint="api-change-saved">{t('changes.saved', { path: written })} <ShowInFolder path={written} /></p>}
         <div className="cv-modal-actions">
           <button type="button" className="cv-btn" data-action="api-change-download-md" disabled={busy} title={t('apiChange.downloadHint')} onClick={() => void download('md')}>
             {t('apiChange.downloadMd')}
@@ -333,13 +338,13 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
                   {t('apiChange.rollBack')}
                 </button>
               )}
-              <button type="button" className="cv-btn" data-action="api-change-close" onClick={onClose}>
+              <button type="button" className="cv-btn" data-action="api-change-close" data-escape onClick={onClose}>
                 {t('changes.close')}
               </button>
             </>
           )}
           {pending && (
-            <button type="button" className="cv-btn" data-action="api-change-later" onClick={onClose}>
+            <button type="button" className="cv-btn" data-action="api-change-later" data-escape onClick={onClose}>
               {t('apiChange.later')}
             </button>
           )}

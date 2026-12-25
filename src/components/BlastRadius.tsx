@@ -1,5 +1,7 @@
+import { timesNow } from './useTimes';
 import { t } from '../i18n';
 import { ageParts, reachedObjects, unknownsOf } from '../lib/changes';
+import { placeText } from '../lib/devicePort';
 import type { ChangeBlastRadius, ChangeCited, ChangeTarget, ChangeUnknownReach } from '../lib/ipc';
 
 /** Why a reach cannot be assessed, in words. */
@@ -46,8 +48,10 @@ function classWords(c: string): string {
   return c === 'low' || c === 'medium' || c === 'high' ? t(`changes.reach.class.${c}`) : c;
 }
 
+// Read when it is drawn: the Times setting is the application's, changed
+// only on the start screen, never while this is on the screen.
 function when(ms: number): string {
-  return new Date(ms).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
+  return timesNow().when(ms);
 }
 
 /**
@@ -71,14 +75,93 @@ function Citation({ cite }: { cite: ChangeCited }) {
   );
 }
 
+type Reached = ChangeBlastRadius['objects'][number];
+
+/** An object the lines touch, by what it is called; the values, which come
+ *  from the device or the lines, each in a box of its own. */
+function ObjectName({ object }: { object: Reached['object'] }) {
+  const of = (field: string) => String(object[field] ?? '');
+  const kind = of('kind');
+  const value = (v: string) => (v ? <Quoted>{v}</Quoted> : null);
+  switch (kind) {
+    case 'interface':
+    case 'acl':
+    case 'policy':
+    case 'lag':
+    case 'vrf':
+      return <>{t(`changes.reach.object.${kind}`)} {value(of('name'))}</>;
+    case 'interface_range':
+      return <>{t('changes.reach.object.interface_range')} {value(Array.isArray(object.names) ? object.names.join(', ') : '')}</>;
+    case 'vlan':
+      return <>{t('changes.reach.object.vlan')} {value(of('vlan'))}</>;
+    case 'trunk_vlan':
+      return <>{t('changes.reach.object.trunk_vlan')} {value(of('vlan'))} {t('changes.reach.object.trunk_vlanOn')} {value(of('interface'))}</>;
+    case 'route':
+      return <>{t('changes.reach.object.route')} {value(`${of('prefix')}/${of('mask')}`)}{of('vrf') && <> {t('changes.reach.object.inVrf')} {value(of('vrf'))}</>}</>;
+    case 'routing_process':
+      return <>{t('changes.reach.object.routing_process')} {value(`${of('proto')} ${of('id')}`.trim())}</>;
+    case 'nat_rule':
+      return <>{t('changes.reach.object.nat_rule')} {value(of('seq'))}</>;
+    case 'fhrp_group':
+      return <>{t('changes.reach.object.fhrp_group')} {value(of('group'))} {t('changes.reach.object.fhrp_groupOn')} {value(of('interface'))}</>;
+    case 'management_plane':
+      return <>{t('changes.reach.object.management_plane')}</>;
+    default:
+      // A kind this build has no name for: its values, never its raw form.
+      return <>{kind.replace(/_/g, ' ')} {value(Object.entries(object).filter(([k]) => k !== 'kind').map(([, v]) => String(v)).join(' '))}</>;
+  }
+}
+
+/** What becomes of an object, and that something depends on it. */
+function changeWords(change: string): string {
+  return t(change === 'down' || change === 'removed' ? `changes.reach.change.${change}` : 'changes.reach.change.changed');
+}
+
+function dependentWords(kind: string): string {
+  switch (kind) {
+    case 'neighbor':
+    case 'adjacency':
+    case 'route':
+    case 'bundle':
+    case 'fhrp_peer':
+    case 'trunk_peer':
+    case 'binding':
+    case 'vrf_member':
+      return t(`changes.reach.kind.${kind}`);
+    default:
+      return kind.replace(/_/g, ' ');
+  }
+}
+
+/** What an object's change reaches, each device once with all of it. */
+function byDevice(dependents: Reached['dependents']): { device: string; on: Reached['dependents'] }[] {
+  const out: { device: string; on: Reached['dependents'] }[] = [];
+  for (const d of dependents) {
+    const same = out.find((x) => x.device === d.device);
+    if (same) same.on.push(d);
+    else out.push({ device: d.device, on: [d] });
+  }
+  return out;
+}
+
+/** The devices logged in to, each address and port once with every command:
+ *  two boxes can answer on one address, each on its own port. */
+function loginsOnce(list: { device: string; address: string; port?: number | null; steps: { command: string }[] }[]): { device: string; address: string; port?: number | null; commands: string[] }[] {
+  const out: { device: string; address: string; port?: number | null; commands: string[] }[] = [];
+  for (const n of list) {
+    let same = out.find((x) => x.device === n.device && x.address === n.address && (x.port ?? null) === (n.port ?? null));
+    if (!same) out.push((same = { device: n.device, address: n.address, port: n.port, commands: [] }));
+    for (const s of n.steps) if (!same.commands.includes(s.command)) same.commands.push(s.command);
+  }
+  return out;
+}
+
 function RunLine({ b }: { b: ChangeBlastRadius }) {
   if (!b.run) return <p className="cv-change-message is-warn" data-hint="reach-run">{t('changes.reach.noRun')}</p>;
   const age = ageParts(b.run.ageMs);
   return (
     <>
-      <p className="cv-help" data-hint="reach-run">
-        {t('changes.reach.run')} <Quoted>{b.run.id}</Quoted> {t('changes.reach.runFinished', { when: when(b.run.finishedMs) })}
-      </p>
+      <p className="cv-help" data-hint="reach-run" data-run={b.run.id}>{t('changes.reach.run', { when: when(b.run.finishedMs) })}</p>
       <p className="cv-help" data-hint="reach-age">{t('changes.reach.runAge', { count: age.count, unit: t(`changes.reach.unit.${age.unit}`, { count: age.count }) })}</p>
     </>
   );
@@ -112,7 +195,7 @@ function Staleness({ b }: { b: ChangeBlastRadius }) {
 export function BlastRadius({ target }: { target: ChangeTarget }) {
   const b = target.blastRadius;
   if (!b) return null;
-  const logins = target.checkPlan?.neighbours ?? b.neighbours.filter((n) => n.read && n.address).map((n) => ({ device: n.device, address: n.address ?? '', steps: n.steps }));
+  const logins = loginsOnce(target.checkPlan?.neighbours ?? b.neighbours.filter((n) => n.read && n.address).map((n) => ({ device: n.device, address: n.address ?? '', port: n.port, steps: n.steps })));
   const notRead = b.neighbours.filter((n) => !n.read);
   const reached = reachedObjects(b);
   const unknowns = unknownsOf(b);
@@ -127,7 +210,7 @@ export function BlastRadius({ target }: { target: ChangeTarget }) {
       </p>
       {b.raised.length > 0 && (
         <div data-region="change-reach-raised">
-          <p>{t('changes.reach.raised')}</p>
+          <p>{t(b.classByText === cls ? 'changes.reach.alsoCounts' : 'changes.reach.raised')}</p>
           <ul className="cv-change-verify">
             {b.raised.map((r) => (
               <li key={r} data-raise={r}>{raiseWords(r)}</li>
@@ -143,12 +226,17 @@ export function BlastRadius({ target }: { target: ChangeTarget }) {
           {reached.map((o, i) => (
             <div key={i} data-region="change-reach-object">
               <p>
-                {t('changes.reach.objectChange', { change: o.change })} <Quoted>{JSON.stringify(o.object)}</Quoted>
+                <ObjectName object={o.object} /> {changeWords(o.change)}
               </p>
               <ul className="cv-change-verify">
-                {o.dependents.map((d, j) => (
-                  <li key={j} data-kind={d.kind} data-because={d.because}>
-                    <Quoted>{d.device}</Quoted> <Quoted>{`${d.kind} ${d.subject}`}</Quoted> <Citation cite={d.cite} />
+                {byDevice(o.dependents).map((r) => (
+                  <li key={r.device} data-device={r.device}>
+                    <Quoted>{r.device}</Quoted>
+                    {r.on.map((d, j) => (
+                      <div key={j} data-kind={d.kind} data-because={d.because}>
+                        {dependentWords(d.kind)} <Quoted>{d.subject}</Quoted> <Citation cite={d.cite} />
+                      </div>
+                    ))}
                   </li>
                 ))}
               </ul>
@@ -175,9 +263,9 @@ export function BlastRadius({ target }: { target: ChangeTarget }) {
           <ul className="cv-change-verify">
             {logins.map((n, i) => (
               <li key={i} data-device={n.device} data-address={n.address}>
-                <Quoted>{n.device}</Quoted> <Quoted>{n.address}</Quoted> <span className="cv-help">{t('changes.reach.login')}</span>{' '}
-                {n.steps.map((s, j) => (
-                  <Quoted key={j}>{s.command}</Quoted>
+                <Quoted>{n.device}</Quoted> <Quoted>{placeText(n.address, n.port)}</Quoted> <span className="cv-help">{t('changes.reach.login')}</span>{' '}
+                {n.commands.map((c) => (
+                  <Quoted key={c}>{c}</Quoted>
                 ))}
               </li>
             ))}

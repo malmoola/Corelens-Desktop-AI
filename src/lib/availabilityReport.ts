@@ -271,8 +271,8 @@ export function availabilityHtml(m: AvailabilityModel, t: ReportText): string {
     out.push(`<li><b>${esc(t.clock(w.fromMs))}</b>: ${w.checks.length} checks went down together and were all back by <b>${esc(t.clock(w.toMs))}</b> (${spanOf(w.fromMs, w.toMs)}).</li>`);
   }
   if (m.wide.length) out.push('<li>When many services fail at the same moment and recover together, the cause is usually a shared network path between the monitoring workstation and the services, not the services themselves.</li>');
-  if (m.alwaysDown.length) out.push(`<li>${m.alwaysDown.length} checks were down for the whole period; they are listed under <i>Down for the whole period</i>.</li>`);
-  if (slow) out.push(`<li>${slow} checks had short periods of slow responses (answering, but above the warning latency).</li>`);
+  if (m.alwaysDown.length) out.push(`<li>${m.alwaysDown.length === 1 ? '1 check was down for the whole period; it is listed' : `${m.alwaysDown.length} checks were down for the whole period; they are listed`} under <i>Down for the whole period</i>.</li>`);
+  if (slow) out.push(`<li>${slow} ${slow === 1 ? 'check' : 'checks'} had short periods of slow responses (answering, but above the warning latency).</li>`);
   out.push(`<li>${m.wide.length || m.alwaysDown.length || hadOutage ? 'Every other check was up for the whole period.' : 'Every check was up for the whole period.'}</li></ul>`);
 
   if (m.wide.length) {

@@ -14,6 +14,8 @@ import {
   tally,
   STATUS_KEY,
 } from '../lib/merakiReport';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
+import { useStore } from '../state/store';
 
 /**
  * The health check on screen (reshaped).
@@ -36,6 +38,7 @@ export function MerakiReportView({ report: read }: { report: MerakiReport }) {
   const [open, setOpen] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState('');
+  const [written, keepWritten] = useWrittenPath(saved);
   // Off by default: the customer's own copy names their clients.
   const [masked, setMasked] = useState(false);
   const report = useMemo(() => (masked ? maskClients(read) : read), [masked, read]);
@@ -49,14 +52,17 @@ export function MerakiReportView({ report: read }: { report: MerakiReport }) {
     setSaving(true);
     try {
       const bytes = await ipc.diagramPdf(reportSvg(report));
-      const path = await saveExport(reportFilename(report), bytes, 'application/pdf');
-      if (path) setSaved(`Saved ${path}`);
+      const path = await saveExport(reportFilename(report), bytes, 'application/pdf', useStore.getState().settings.exportFolder);
+      if (path) {
+        keepWritten(`Saved ${path}`, path);
+        setSaved(`Saved ${path}`);
+      }
     } catch (e) {
       setSaved(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
-  }, [report]);
+  }, [report, keepWritten]);
 
   return (
     <div className="cv-meraki-report">
@@ -171,7 +177,7 @@ export function MerakiReportView({ report: read }: { report: MerakiReport }) {
         );
       })}
 
-      {saved && <p className="cv-saved-note">{saved}</p>}
+      {saved && <p className="cv-saved-note">{saved}<ShowInFolder path={written} /></p>}
     </div>
   );
 }

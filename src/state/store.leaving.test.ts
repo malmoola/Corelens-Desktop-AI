@@ -8,10 +8,11 @@
  * project's review, the collector's last lines were on its Collect tab, and
  * a copy could be pasted across.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ipc } from '../lib/ipc';
 import { onProjectLeft } from '../lib/projectLeft';
+import { keepQuestion, keptQuestion } from '../lib/unsentQuestion';
 import { useStore } from './store';
 
 const meta = { id: 'p-a', name: 'Customer A', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 1, archived: false };
@@ -50,6 +51,75 @@ describe('what was asked of the assistant about a project', () => {
   });
 });
 
+describe('a question written for the assistant and not sent', () => {
+  const kept = new Map<string, string>();
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  beforeAll(() => Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) },
+  }));
+  afterAll(() => {
+    if (had) Object.defineProperty(globalThis, 'localStorage', had);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  });
+  beforeEach(() => {
+    kept.clear();
+    vi.spyOn(ipc, 'cancelCrawl').mockResolvedValue(undefined as never);
+    vi.spyOn(ipc, 'cancelCollection').mockResolvedValue(undefined as never);
+    vi.spyOn(ipc, 'cancelBackup').mockResolvedValue(undefined as never);
+    useStore.setState({ meta, dirty: false, aiChatOpen: false, aiChatContext: 'CORE-A-01', aiChatDraft: null, aiChatReturn: null });
+    keepQuestion('p-a', { text: 'why is its uplink flapping', context: 'CORE-A-01' });
+  });
+
+  it('is there again, with what it was about, however the project was closed', async () => {
+    await useStore.getState().closeProject();
+    expect(useStore.getState().aiChatContext, 'nothing is in hand for whichever project opens next').toBeNull();
+    expect(useStore.getState().takeUnsentQuestion('p-a')).toBe('why is its uplink flapping');
+    expect(useStore.getState().aiChatContext).toBe('CORE-A-01');
+    // The chat was closed when the project was left, and stays so.
+    expect(useStore.getState().aiChatOpen).toBe(false);
+  });
+
+  it('has its chat open again where the chat itself sent the person to Settings', async () => {
+    await useStore.getState().openAppSettingsFromProject('ai', true);
+    expect(useStore.getState()).toMatchObject({ meta: null, appSettings: 'ai', aiChatContext: null });
+    expect(useStore.getState().takeUnsentQuestion('p-a')).toBe('why is its uplink flapping');
+    expect(useStore.getState()).toMatchObject({ aiChatOpen: true, aiChatContext: 'CORE-A-01', aiChatReturn: null });
+  });
+
+  it('brings back what it was to be about when nothing was written yet', async () => {
+    keepQuestion('p-a', { text: '', context: 'CORE-A-01' });
+    await useStore.getState().closeProject();
+    expect(useStore.getState().takeUnsentQuestion('p-a')).toBe('');
+    expect(useStore.getState().aiChatContext, 'the device the chat was opened on').toBe('CORE-A-01');
+  });
+
+  it('is not shown in another project, and is still its own project’s after one was open', async () => {
+    await useStore.getState().closeProject();
+    expect(useStore.getState().takeUnsentQuestion('p-b')).toBe('');
+    expect(useStore.getState().aiChatContext).toBeNull();
+    expect(useStore.getState().takeUnsentQuestion('p-a')).toBe('why is its uplink flapping');
+  });
+
+  it('gives way to what the chat is asked about as the project opens', async () => {
+    await useStore.getState().closeProject();
+    useStore.setState({ aiChatContext: 'EDGE-B-02' });
+    useStore.getState().takeUnsentQuestion('p-a');
+    expect(useStore.getState().aiChatContext).toBe('EDGE-B-02');
+  });
+
+  it('is gone once it is sent or cleared, and with its project', async () => {
+    keepQuestion('p-a', { text: '  ', context: null });
+    expect(kept.size).toBe(0);
+    keepQuestion('p-a', { text: 'why', context: null });
+    vi.spyOn(ipc, 'deleteProject').mockResolvedValue(undefined as never);
+    vi.spyOn(ipc, 'listProjects').mockResolvedValue([]);
+    await useStore.getState().closeProject();
+    await useStore.getState().deleteProject('p-a');
+    expect(keptQuestion('p-a')).toBeNull();
+  });
+});
+
 describe('closing a project', () => {
   it('ends its jobs and drops everything they found, asked and copied', async () => {
     const cancelled: string[] = [];
@@ -75,6 +145,8 @@ describe('closing a project', () => {
       tracertRun: { ...useStore.getState().tracertRun, hops: [{ ip: '192.0.2.254' }] as never },
       jobs: [{ id: 1, kind: 'crawl', state: 'running', phase: 'Visiting 192.0.2.1', done: 0, total: null }] as never,
       pathQuestion: { to: '192.0.2.77', app: '', protocol: 'tcp', port: '443', vrf: 'CUSTOMER-A' },
+      tracertRequest: '192.0.2.77',
+      tracertTo: '192.0.2.77',
       backupHandover: { addresses: ['192.0.2.1'] } as never,
       canvasFilter: 'core-a' as never,
       statusMessage: 'Backed up CORE-A-01',
@@ -95,6 +167,8 @@ describe('closing a project', () => {
     expect(after.tracertRun.hops).toBeNull();
     expect(after.jobs).toEqual([]);
     expect(after.pathQuestion).toEqual({ to: '', app: '', protocol: 'tcp', port: '', vrf: '' });
+    expect(after.tracertRequest, "the next project's Tracert tab would trace to this one's address").toBeNull();
+    expect(after.tracertTo, "the next project's Tracert tab would show this one's address").toBeNull();
     expect(after.backupHandover).toBeNull();
     expect(after.canvasFilter).toBeNull();
     expect(after.statusMessage).toBeNull();

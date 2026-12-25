@@ -4,7 +4,7 @@
 # VLANs per member rather than as one list, so neither the unsaved check
 # nor the trunk comparison runs here. Not yet met on a device.
 format: 1
-version: 1
+version: 3
 platform: juniper_junos
 name: Juniper Junos
 verified: docs
@@ -100,13 +100,21 @@ commands:
     tables:
       - name: arp
         fields: { ip: ip_address, mac: mac_address, interface: interface }
+  # Which port each address was learned on: with the ARP table, the switch
+  # port a host is plugged into.
+  - id: mac_table
+    command: show ethernet-switching table
+    parser: ntc
+    depth: full
+    optional: true
+    tables:
+      - name: mac_table
+        fields: { mac: mac_address, vlan: vlan_id, port: logical_interface }
   - id: route_to_dst
     command: show route {dst}
     depth: quick
     path: true
-    parser:
-      lines:
-        pattern: '^(?P<network>\d+\.\d+\.\d+\.\d+/\d+)\s+\*\['
+    parser: { reader: junos_show_route }
 checks:
   - id: health.recent_reload
     title: Restarted in the last day
@@ -153,6 +161,7 @@ checks:
     severity: warning
     says: "{interface} on {device} has {crc} CRC/align errors and {input_errors} input errors since the counters were last cleared."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [crc, input_errors]
     passed: No CRC errors on any interface.
   - id: l2.err_disabled
@@ -163,6 +172,7 @@ checks:
     severity: critical
     says: "{interface} on {device} is taken out of service: {port_error}."
     key: [interface]
+    names: { port: "{interface}", reason: "{port_error}" }
     evidence: [status, port_error, vlan_member]
     passed: No port is disabled by BPDU protection, a MAC limit or storm control.
   - id: l3.ospf_not_full
@@ -183,6 +193,7 @@ checks:
     severity: critical
     says: "BGP neighbour {peer_ip} (AS {peer_as}) on {device} is {state}."
     key: [peer_ip]
+    names: { bgp_neighbor: "{peer_ip}", state_or_prefixes_received: "{state}" }
     evidence: [up_down, state, flaps]
     passed: Every BGP session is established.
   - id: l3.no_default_route
@@ -201,6 +212,19 @@ checks:
     severity: critical
     says: "{device} has no route to the destination."
     passed: A route to the destination.
+  - id: path.null_route
+    title: The route onward is a null route
+    layer: path
+    command: route_to_dst
+    rule:
+      kind: each
+      when:
+        - { field: used, op: eq, value: "yes" }
+        - { field: drop, op: eq, value: "yes" }
+    severity: critical
+    says: "{device}'s route to the destination is a {interface} route: the packet is dropped there."
+    evidence: [table, network, protocol, interface]
+    passed: No null route to the destination.
 fixes:
   - id: no_shutdown
     title: "Enable {port} on {device} again"

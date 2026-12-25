@@ -182,7 +182,7 @@ fn a_two_project_workspace_export_verifies_offline_with_its_key() {
     let (code, words) = run_with(&text, &["--key", &r.fp]);
     assert_eq!(code, 0, "{words}");
     for said in [
-        "Workspace Example Corp A: the ledger of its 2 project(s) (Branch refresh, Example project)",
+        "Workspace Example Corp A: the ledger of its 2 projects (Branch refresh, Example project)",
         "This file holds output read from devices",
         "project:p2: Intact: 2 records",
         "project:p1: Intact: 4 records",

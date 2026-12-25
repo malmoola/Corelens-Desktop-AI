@@ -1,29 +1,37 @@
 //! A device session in Rust, over `corelens_discover::ssh::Device`: the
-//! same four operations and the same replies as the Python sidecar, read
-//! from the same catalog `session:` block.
+//! four operations of [`CollectorSession`], driven by a catalog's
+//! `session:` block.
 //!
-//! **The engine a collection uses, as shipped.** It carries an OS's
-//! sessions where that OS's catalog says `session_engine: rust`, which
-//! every shipped catalog does, unless a person chose the sidecar for that
-//! OS in Settings; where a person chose it for an OS whose catalog says
-//! otherwise; and for every OS under `CORELENS_SESSION_ENGINE=rust` (see
-//! [`crate::engine`]). On a run that compares the two engines, whichever
-//! of the two did not carry a device's session repeats its commands after
-//! the one that did (`crate::shadow`).
+//! **The engine every collection uses.** It carries every OS's sessions,
+//! the fingerprint pass's and a live question's included. Until version
+//! 2.31.0 a Python engine could carry them instead; this one was built to
+//! give the same replies, and where it knowingly reads a reply another
+//! way, the list below says so.
 //!
-//! What it does, in the sidecar's order and with the sidecar's reading of
-//! each reply (`text`):
+//! What it does, and how each reply is read (`text`):
 //!
 //! - **The host key first.** The key the device presents is checked against
 //!   the one remembered before any credential is sent; a different key is
 //!   the status `host_key`, never `error`, and nothing is typed.
 //! - **A login in the shell** (`login`): where the device asks for a user
 //!   name and a password after the SSH login (AireOS), each is typed when
-//!   its question is shown; `login.username_suffix` is added to the SSH
-//!   login's user name (RouterOS's console options).
-//! - **The banner answer** (`banner`): the answer typed only when the
-//!   banner's question is shown (FortiOS's post-login banner), or a line
-//!   end where the catalog gives no answer (ProCurve's "any key").
+//!   the device waits on its question, on the line still open: a notice
+//!   that names a user or a password is not the question.
+//!   `login.username_suffix` is added to the SSH login's user name
+//!   (RouterOS's console options).
+//! - **The banner answer** (`banner`): the answer typed only once the
+//!   banner's question has been drawn (FortiOS's post-login banner), or a
+//!   line end where the catalog gives no answer (ProCurve's "any key"),
+//!   once that notice is drawn. The question is waited for while the
+//!   device goes on drawing, five seconds at most, and a line of the
+//!   banner shaped like a prompt does not end the wait: only the prompt on
+//!   the line still open does, and a device at its prompt is typed
+//!   nothing. Where the question is asked at the SSH login itself
+//!   (PAN-OS), the answer is given there, to the prompt that holds the
+//!   catalog's question and to no other (`login_banner`). The session
+//!   that is opened to find out what a device is has no catalog: the run
+//!   hands it every catalog's banner (`banners`), and it answers the one
+//!   whose question it is asked, at the login or in the shell.
 //! - **The prompt** is the catalog's `prompt_pattern`, or its privilege
 //!   levels' patterns together, compiled once and kept by the engine
 //!   (`Patterns`) for every session after. Junos's `{master:0}` line above
@@ -31,41 +39,50 @@
 //!   (`strip_context_lines`). With `prompt_echo_twice` (RouterOS) a reply
 //!   ends at the prompt drawn twice and the second echo of the command is
 //!   taken out of it. `return_char` is the line end the device wants.
+//!   The prompt a device draws at a line end is the last text shaped like
+//!   one, on the line it leaves open, never a line of the message of the
+//!   day before it, where scrapli takes the first.
 //! - **Terminal codes** are taken out of every chunk read, as scrapli
-//!   takes them out (`ansi`); one that the end of a packet cuts in two is
+//!   takes them out (`ansi`), and with them a character set chosen and a
+//!   keypad mode, which scrapli leaves in; only `ESC` starts one, where
+//!   scrapli's pattern also takes two bytes that are part of a character
+//!   in UTF-8 text. One that the end of a packet cuts in two is
 //!   held back and taken out whole with the next chunk, where scrapli,
 //!   reading several packets at once, rarely meets one cut.
 //! - **Privilege**: the level the prompt shows, and `escalate` (with the
 //!   secret when `escalate_auth` and the device asks for it) to reach
-//!   `default_privilege`.
+//!   `default_privilege`. The secret is typed once: a device that asks
+//!   for it again has refused it, which is the status `auth` at once, and
+//!   nothing more is typed.
 //! - **Paging**: `on_open` (or `paging.off`) once logged in, each reply
 //!   checked for a refusal, which the open reply names (`steps_refused`);
 //!   `paging.check` and `restore` put back what was found; with
 //!   `paging.answer_more` each pager marker is answered with a space
-//!   instead. Unlike the sidecar, a reply that stops at a marker with no
-//!   prompt after it is answered and read page by page wherever paging was
-//!   meant to be off (it was refused), and the reply says so (`paged`).
+//!   instead. A reply that stops at a marker with no prompt after it is
+//!   answered and read page by page wherever paging was meant to be off
+//!   (it was refused), and the reply says so (`paged`); the Python engine
+//!   did not. A paged reply loses every marker however long it is, and a
+//!   character a packet's end cuts in two is read whole.
 //! - **The session's own prompt**, as the device drew it at a line end
 //!   (at open, after privilege, after a context), ends a reply at once. A
 //!   line only shaped like a prompt (a banner quoting another device's)
 //!   ends one only if nothing more comes for a moment, and is then taken
 //!   as the prompt from that reply on (`prompt_changed` on the reply). The
 //!   session's own prompt with a message after it (a log line printed just
-//!   after it) ends a reply the same way, read as the sidecar reads it.
+//!   after it) ends a reply the same way.
 //!   Only the prompt at the end is taken out of a reply, where scrapli
-//!   takes out every line the prompt's pattern matches (a shadow run and
-//!   the conformance suite count that as no difference). A step that
-//!   changes the prompt (`escalate`, a context's steps) ends on the
-//!   pattern, as the sidecar's do, and its prompt is the session's after
-//!   it.
+//!   takes out every line the prompt's pattern matches (the conformance
+//!   suite counts that as no difference). A step that changes the prompt
+//!   (`escalate`, a context's steps) ends on the pattern, and its prompt
+//!   is the session's after it.
 //! - **The echo** is waited for ten seconds at most, whatever the
 //!   command's wait. Every character of the command arriving in order, a
 //!   log message among them, is taken as the echo once two seconds pass
 //!   without the exact one, as scrapli's `comms_roughly_match_inputs`.
 //! - **A command's wait** (the catalog's `timeout`) is how long nothing may
 //!   arrive: a reply still arriving is read up to three times as long
-//!   overall, ten minutes at most. To the sidecar the same field is the
-//!   whole time a command may take (scrapli's `timeout_ops`).
+//!   overall, ten minutes at most. To the Python engine the same field
+//!   was the whole time a command may take (scrapli's `timeout_ops`).
 //! - **A command that times out** says what it was waiting for and what
 //!   had arrived (`stall`: the write, the echo, the prompt, the pager or
 //!   the overall limit; the bytes, the silence before the deadline, and the
@@ -74,8 +91,13 @@
 //!   sent: a prompt after each, with nothing before the second, keeps the
 //!   session open for the commands after it (`session_kept`); otherwise
 //!   it is closed. A connection found closed mid-command takes the session
-//!   with it, as a timeout does (`session_closed`), and SSH keepalives find
-//!   a dead connection within a minute.
+//!   with it, as a timeout does (`session_closed`), and so does a reply
+//!   given up on because it passed the size cap with no prompt: the device
+//!   is still sending it, so the session is closed and the reply says that,
+//!   not that the connection was lost. SSH keepalives every
+//!   thirty seconds of silence keep a firewall between from dropping a
+//!   quiet session; asks a device leaves unanswered do not end one during
+//!   a long silent command.
 //! - **Contexts**: `contexts.detect` and `list` once logged in, `enter`,
 //!   `enter_global` and `leave` on a switch.
 //! - **Closing**: back to the system context, paging restored, then
@@ -93,7 +115,10 @@
 //!
 //! - **`ssh`**: the newer algorithms only (`modern_device_algorithms`). A
 //!   device that agrees on none of them is answered as that
-//!   (`ssh_no_common_algorithm`, and what it offers in `ssh_device_offers`).
+//!   (`ssh_no_common_algorithm`, and what it offers in `ssh_device_offers`),
+//!   and one whose key exchange started and did not complete as that
+//!   (`ssh_key_exchange_refused`): either is a reason for the caller's
+//!   second connection with the older ones, and neither for telnet.
 //! - **`ssh_legacy`**: the older algorithms `network_device_algorithms`
 //!   adds after the newer ones: for a device a person named, or for the
 //!   second connection `run.rs` makes to one that agreed on nothing newer.
@@ -139,11 +164,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_catalog::textfsm::Engine;
-use corelens_discover::hop::HopDialect;
+use corelens_discover::hop::{HopDialect, HopPort, SshClient};
 use corelens_discover::hostkeys::{host_id, HostKeyStore};
 use corelens_discover::ssh::{
-    Bastion, Credentials, Device, Handshake, Keepalive, NotOpened, Received, Secret, SshError,
-    SshOptions,
+    BannerAnswer, Bastion, Credentials, Device, Handshake, Keepalive, NotOpened, Received, Secret,
+    SshError, SshOptions,
 };
 use corelens_discover::telnet::TelnetDevice;
 use fancy_regex::Regex;
@@ -151,8 +176,7 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 
 use crate::run::ViaHop;
-use crate::session::{check, Allowed, CollectorSession, StartSession};
-use crate::sidecar::{Auth, Reply, SidecarError};
+use crate::session::{check, Allowed, Auth, CollectorSession, Reply, SessionError, StartSession};
 use text::{Paged, PagedReply};
 use wire::{Hidden, LoginName, Out, SessionStep};
 
@@ -172,9 +196,16 @@ const PROMPT_WAIT: Duration = Duration::from_secs(30);
 const NOT_ALLOWED: [&str; 2] = ["authorization failed", "not authorized"];
 /// How long a closing step waits for the device to ask its question.
 const CONFIRM_WAIT: Duration = Duration::from_secs(2);
-/// How long the session looks for a banner's question once logged in, as
-/// the sidecar does.
-const BANNER_WAIT: Duration = Duration::from_secs(1);
+/// How long the session looks for a banner's question once logged in,
+/// while the device is still drawing what comes before it: a notice of
+/// many lines from a slow management plane takes seconds to arrive.
+const BANNER_WAIT: Duration = Duration::from_secs(5);
+/// How long a device that sends nothing at all once logged in is waited
+/// on for a banner's question where its prompt was read by the login
+/// already (a telnet login, a hop through another device): it is asking
+/// nothing. A shell opened over SSH from here is given all of
+/// [`BANNER_WAIT`] to draw its first line.
+const BANNER_QUIET: Duration = Duration::from_secs(1);
 /// The least the SSH banner, the channel and the shell are waited for,
 /// however short the login's own wait.
 pub const PATIENCE: Duration = Duration::from_secs(30);
@@ -256,15 +287,13 @@ enum Ending {
     /// On the session's own prompt.
     Own(String),
     /// On the prompt's pattern, where the session's own prompt is not
-    /// known (or may have changed, after a step that changes it): the
-    /// reply ends as the sidecar ends one.
+    /// known (or may have changed, after a step that changes it).
     Pattern,
     /// On a line shaped like a prompt that is not the session's own.
     Shape(String),
     /// Past the session's own prompt: drawn on a line of its own, with a
     /// message after it that the device printed in the same breath (a log
-    /// line). The reply is whole if nothing more comes, read as the sidecar
-    /// reads one.
+    /// line). The reply is whole if nothing more comes.
     Passed,
     /// Not yet.
     Not,
@@ -369,8 +398,12 @@ enum Trouble {
     Closed(String),
     /// A step outside the vocabulary, or a command the allowlist refuses.
     Refused(String),
-    /// The secret a privilege level asks for was not accepted.
+    /// The login was not accepted, by the device or by the shell that
+    /// asks for it again.
     Auth(String),
+    /// The login was taken, and the secret a privilege level asks for was
+    /// not.
+    Secret(String),
     /// Something the device or the catalog does not have (a context).
     Unsupported(String),
     /// Anything else, said plainly.
@@ -383,7 +416,7 @@ impl Trouble {
             Trouble::Timeout(_) => "timeout",
             Trouble::Closed(_) | Trouble::Failed(_) => "error",
             Trouble::Refused(_) => "refused",
-            Trouble::Auth(_) => "auth",
+            Trouble::Auth(_) | Trouble::Secret(_) => "auth",
             Trouble::Unsupported(_) => "unsupported",
         }
     }
@@ -394,6 +427,7 @@ impl Trouble {
             Trouble::Closed(m)
             | Trouble::Refused(m)
             | Trouble::Auth(m)
+            | Trouble::Secret(m)
             | Trouble::Unsupported(m)
             | Trouble::Failed(m) => m.clone(),
         }
@@ -514,6 +548,81 @@ fn fill(step: &str, name: &str, kind: &str) -> String {
     out
 }
 
+/// The question a device asks at its SSH login, before any shell, and the
+/// answer to it, from the catalog's `banner`: a firewall that has its
+/// login notice accepted there. The answer is given only to a prompt of
+/// the login that holds the question's text, and that prompt is never
+/// given the password. One line each and nothing else; a banner with no
+/// answer (a key pressed in the shell) is not one of these.
+fn login_banner(spec: &Value) -> Option<BannerAnswer> {
+    login_notice(spec.get("banner")?)
+}
+
+/// One `banner` as a question of the SSH login and its answer, where it
+/// is one ([`login_banner`]).
+fn login_notice(banner: &Value) -> Option<BannerAnswer> {
+    let banner = Some(banner).filter(|b| b.is_object())?;
+    let prompt = banner.get("prompt").and_then(text_of)?;
+    let answer = banner.get("answer").and_then(text_of)?;
+    let one_line = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
+    (one_line(&prompt) && one_line(&answer)).then_some(BannerAnswer { prompt, answer })
+}
+
+/// Every question a device may ask at its SSH login that this session has
+/// an answer to: the catalog's own ([`login_banner`]), and, for the
+/// session that is opened to find out what a device is and has no
+/// catalog yet, the one of each catalog, which the run hands it as
+/// `banners`. Without them a firewall that has its notice accepted at the
+/// login refused that session, and was never identified. Each answer is
+/// given only to a prompt that holds its own question's text.
+fn login_banners(spec: &Value) -> Vec<BannerAnswer> {
+    let mut all: Vec<BannerAnswer> = login_banner(spec).into_iter().collect();
+    for known in known_banners(spec) {
+        if let Some(notice) = login_notice(known) {
+            if !all.contains(&notice) {
+                all.push(notice);
+            }
+        }
+    }
+    all
+}
+
+/// The `banners` a run hands the session that is opened to find out what
+/// a device is: each catalog's `banner`, as the catalog has it.
+fn known_banners(spec: &Value) -> &[Value] {
+    spec.get("banners")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+}
+
+/// The `logins` a run hands the session that is opened to find out what
+/// a device is: each catalog's `login`, the question a device asks for
+/// the user name in its shell and the one it asks for the password. One
+/// line each, and both or neither.
+fn known_logins(spec: &Value) -> Vec<(String, String)> {
+    let one_line = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
+    spec.get("logins")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|login| {
+            let user = login.get("username_prompt").and_then(text_of)?;
+            let password = login.get("password_prompt").and_then(text_of)?;
+            (one_line(&user) && one_line(&password)).then_some((user, password))
+        })
+        .collect()
+}
+
+/// What a device not yet known asks before it draws its prompt.
+enum Asked {
+    /// A banner's question, by its place among those waited for.
+    Banner(usize),
+    /// A shell login's question for the user name, by its place likewise.
+    Login(usize),
+}
+
 /// The byte stream a session talks over: an SSH shell on the device, or
 /// a scripted console in a test.
 pub trait Link: Send {
@@ -574,19 +683,23 @@ impl Link for Carrier {
     }
 }
 
-/// The dialect whose spelling of `ssh` to `next` as `user` is exactly
-/// `command`: a hop command is one of the four forms the classic crawler
-/// builds, with a user and an address it may type, or nothing is sent.
-fn dialect_of(command: &str, user: &str, next: &str) -> Option<HopDialect> {
-    corelens_discover::hop::check_words(user, next).ok()?;
-    [
-        HopDialect::OpenSsh,
-        HopDialect::UserAtHost,
-        HopDialect::CiscoDashL,
-        HopDialect::FortiOs,
-    ]
-    .into_iter()
-    .find(|d| d.ssh_command(user, next) == command)
+/// The field of an open's answer with each hop that found nothing on the
+/// port it named and went to 22 instead: the device it was typed on, the
+/// one it reached and that port.
+pub(crate) const HOPS_ON_22: &str = "hops_on_22";
+
+/// Whether `command` is exactly a spelling of `ssh` to `next` as `user`,
+/// naming `port`, the one the run logs in on, or none: a hop command is
+/// one of the forms Corelens builds, with a user and an address it may
+/// type, or nothing is sent.
+fn is_a_hop(command: &str, user: &str, next: &str, port: u16) -> bool {
+    corelens_discover::hop::check_words(user, next).is_ok()
+        && HopDialect::ALL.into_iter().any(|d| {
+            d.ssh_command(user, next) == command
+                || SshClient::ALL
+                    .into_iter()
+                    .any(|c| d.ssh_command_to(user, next, port, c).as_deref() == Some(command))
+        })
 }
 
 /// The line still open at the end of `arrived`, where it ends as a CLI
@@ -609,10 +722,21 @@ async fn first_prompt<L: Link>(
 ) -> Result<String, Trouble> {
     let loose = patterns.get("mi", LOOSE_PROMPT).map_err(Trouble::Failed)?;
     let deadline = Instant::now() + wait;
-    device
-        .send_bytes(b"\n")
-        .await
-        .map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?;
+    // Over telnet a write has no limit of its own: a device that has
+    // stopped reading would hold this one for as long as it liked.
+    let write_wait = WRITE_WAIT.min(wait);
+    match tokio::time::timeout(write_wait, device.send_bytes(b"\n")).await {
+        Ok(sent) => sent.map_err(|e| Trouble::Closed(format!("connection lost: {e}")))?,
+        Err(_) => {
+            return Err(Trouble::Timeout(Stalled {
+                phase: "write",
+                ..Stalled::new(format!(
+                    "the first device to go through took nothing written for {} s",
+                    write_wait.as_secs()
+                ))
+            }))
+        }
+    }
     let mut buf = Vec::new();
     let mut cleaner = text::Cleaner::default();
     loop {
@@ -641,6 +765,26 @@ async fn first_prompt<L: Link>(
     }
 }
 
+/// What kept a connection from becoming a session, where the failure
+/// itself says: a port nobody answered on, or one that refused. Every
+/// other failure is said by its status.
+fn not_opened(e: &SshError) -> Option<&'static str> {
+    match e {
+        SshError::ConnectTimeout { .. } => Some(crate::failure::NO_ANSWER),
+        SshError::Connect { source, .. }
+            if source.kind() == std::io::ErrorKind::ConnectionRefused =>
+        {
+            Some(crate::failure::CONNECTION_REFUSED)
+        }
+        SshError::Connect { host, source, .. } if crate::failure::name_not_found(host, source) => {
+            Some(crate::failure::NAME_UNKNOWN)
+        }
+        // No route to it, or the system's own wait ran out: nothing answered.
+        SshError::Connect { .. } => Some(crate::failure::NO_ANSWER),
+        _ => None,
+    }
+}
+
 /// An SSH failure as the open reply's status and words.
 fn ssh_failure(e: SshError) -> (&'static str, String) {
     match e {
@@ -664,7 +808,12 @@ pub const OLDER_SSH_SETTING: &str = "Offer the older SSH algorithms at once to t
 /// marked `ssh_no_common_algorithm`, with what it offers where nothing was
 /// agreed (`ssh_device_offers`, names only); where only the newer
 /// algorithms were offered the reply says so and names the setting that
-/// offers the device the older ones at once. A device
+/// offers the device the older ones at once. A device whose key exchange
+/// started and did not complete (a group too small is the usual reason)
+/// is marked `ssh_key_exchange_refused`, and where only the newer
+/// algorithms were offered the reply names the same setting: with the
+/// older ones it is connected to once more with the group exchanges left
+/// out. A device
 /// whose SSH server answered, whatever stopped the session after that, is
 /// marked `ssh_answered`: it speaks SSH, so nothing here is a reason to
 /// send its login over telnet.
@@ -683,12 +832,23 @@ fn ssh_refused(session: &str, host: &str, legacy: bool, refused: NotOpened) -> R
             json!(format!("for the {what} it offers {}", names.join(", "))),
         );
     }
+    if let Some(word) = not_opened(&e) {
+        extra.insert(crate::failure::NOT_OPENED.into(), json!(word));
+    }
     let (status, why) = if e.no_common_algorithm() {
         extra.insert("ssh_no_common_algorithm".into(), json!(true));
         let why = if legacy {
             format!("{host} answered SSH but agreed on none of the algorithms offered, the older ones included: {e}")
         } else {
             format!("{host} answered SSH but agreed on none of the newer algorithms, the only ones this connection offered; with its address under \"{OLDER_SSH_SETTING}\" the older ones are offered as well: {e}")
+        };
+        ("error", why)
+    } else if e.key_exchange_refused() {
+        extra.insert("ssh_key_exchange_refused".into(), json!(true));
+        let why = if legacy {
+            e.to_string()
+        } else {
+            format!("{e}; only the newer algorithms were offered, and with its address under \"{OLDER_SSH_SETTING}\" it is connected to once more with the group exchanges left out")
         };
         ("error", why)
     } else {
@@ -717,6 +877,9 @@ struct Live<L: Link = Carrier> {
     answers_more: bool,
     /// The secret a privilege level asks for.
     secret: Hidden,
+    /// Whether that secret is an enable password the run was given, or the
+    /// login's own password standing in for one it was not.
+    enable_given: bool,
     /// The login, for a device that asks for it again in its shell.
     user: String,
     password: Hidden,
@@ -724,6 +887,9 @@ struct Live<L: Link = Carrier> {
     line_end: &'static str,
     /// RouterOS draws the prompt and the command twice (`prompt_echo_twice`).
     echo_twice: bool,
+    /// ExtremeXOS counts the commands typed in the session in its prompt
+    /// (`prompt_counts_commands`): `name.3 #`, then `name.4 #`.
+    counts_commands: bool,
     contexts: Vec<String>,
     context_kind: Option<String>,
     has_contexts: bool,
@@ -752,6 +918,11 @@ struct Live<L: Link = Carrier> {
     expect_change: bool,
     /// The prompt changing under a command, from and to, for its reply.
     prompt_changes: Vec<(String, String)>,
+    /// The login read the device's prompt before this session had the
+    /// line (a telnet login, a hop through another device): nothing more
+    /// comes until something is typed. A shell opened over SSH from here
+    /// has drawn nothing yet, and what it draws first may take a while.
+    prompt_read_at_login: bool,
 }
 
 impl<L: Link> Live<L> {
@@ -879,6 +1050,26 @@ impl<L: Link> Live<L> {
         }
     }
 
+    /// The session's own prompt as the next command will leave it: with one
+    /// more command counted, where the device counts them.
+    fn next_prompt(&self) -> Option<String> {
+        let own = self.exact_prompt()?;
+        if self.counts_commands {
+            if let Some(next) = text::with_one_more_counted(own) {
+                return Some(next);
+            }
+        }
+        Some(own.to_string())
+    }
+
+    /// A reply to the next command, to be read page by page to the
+    /// session's own prompt.
+    fn paged_reply<'p>(&self, prompt: &'p Regex) -> PagedReply<'p> {
+        PagedReply::new(prompt)
+            .ending_on(self.next_prompt().as_deref())
+            .counting_from(self.exact_prompt().filter(|_| self.counts_commands))
+    }
+
     /// `prompt` taken as the session's from now on; a change of it noted
     /// for the reply where it was not expected (`said`).
     /// An empty prompt is never taken: every reply would end on it.
@@ -908,36 +1099,11 @@ impl<L: Link> Live<L> {
             return Ending::Own(own.to_string());
         }
         match text::ending_prompt(buf, prompt) {
+            // The same prompt with the commands since counted in it.
+            Some(line) if self.counts_commands && text::counts_on(own, &line) => Ending::Own(line),
             Some(line) => Ending::Shape(line),
             None if text::holds_prompt(buf, own) => Ending::Passed,
             None => Ending::Not,
-        }
-    }
-
-    /// What arrives until one of `patterns` is in the search window.
-    async fn read_until(
-        &mut self,
-        patterns: &[Arc<Regex>],
-        deadline: Instant,
-        what: &str,
-    ) -> Result<Vec<u8>, Trouble> {
-        let mut buf = Vec::new();
-        loop {
-            let chunk = self
-                .chunk(deadline, what)
-                .await
-                .map_err(|t| t.during("prompt", &buf, buf.len()))?;
-            buf.extend(chunk);
-            let window = text::search_window(&buf);
-            if patterns.iter().any(|p| text::found(p, &window)) {
-                return Ok(buf);
-            }
-            if buf.len() > MAX_REPLY_BYTES {
-                return Err(Trouble::Failed(format!(
-                    "more than {} MB arrived after {what} with no prompt",
-                    MAX_REPLY_BYTES / (1024 * 1024)
-                )));
-            }
         }
     }
 
@@ -1005,7 +1171,11 @@ impl<L: Link> Live<L> {
             buf.extend(chunk);
             settling = None;
             match self.ending(&buf, &prompt) {
-                Ending::Own(own) => break text::processed_before(&buf, &own),
+                Ending::Own(own) => {
+                    let reply = text::processed_before(&buf, &own);
+                    self.adopt(own, false);
+                    break reply;
+                }
                 Ending::Pattern => {
                     if let Some(line) =
                         text::ending_prompt(&buf, &prompt).filter(|_| !self.echo_twice)
@@ -1019,8 +1189,7 @@ impl<L: Link> Live<L> {
             }
             if text::at_marker(&buf) {
                 self.paged_unasked = true;
-                let own = self.exact_prompt().map(str::to_string);
-                let mut paged = PagedReply::new(&prompt).ending_on(own.as_deref());
+                let mut paged = self.paged_reply(&prompt);
                 let first = paged.feed(&buf);
                 break self
                     .read_paged(paged, first, &buf, &mut patience, &what)
@@ -1063,7 +1232,13 @@ impl<L: Link> Live<L> {
                     self.write(Out::PagerKey).await?;
                     self.chunk_within(patience, what).await
                 }
-                Paged::Whole => return Ok(reply.finish()),
+                Paged::Whole => {
+                    // The same prompt, with this command counted in it.
+                    if self.counts_commands && self.exact_prompt().is_some() {
+                        self.adopt(reply.ended_on(), false);
+                    }
+                    return Ok(reply.finish());
+                }
                 Paged::Settle(line) => match self
                     .settle(patience, what)
                     .await
@@ -1094,23 +1269,46 @@ impl<L: Link> Live<L> {
         }
     }
 
-    /// What arrives until one of `questions` is in it (its index) or the
-    /// prompt is drawn (`None`), before `deadline`.
+    /// What arrives until the device asks one of `questions` (its index)
+    /// or waits at its prompt (`None`), before `deadline`; with `quiet`,
+    /// the first of it within that time, or it is a timeout as well.
+    ///
+    /// The prompt counts only on the line still open, with nothing after
+    /// it: a device that has drawn its prompt waits on that line, and a
+    /// line of a notice shaped like a prompt has ended. Read anywhere in
+    /// what arrived, such a line left a banner's question unanswered. A
+    /// device at its prompt is asking nothing, whatever came before it.
+    ///
+    /// A question is looked for `anywhere` in what arrived only where
+    /// its answer is not the person's (a banner's key); one answered with
+    /// a user name or a password is looked for on the line still open, the
+    /// line a device asks on. A notice that names a user or a password is
+    /// not the question, and neither was typed at it.
     async fn question_or_prompt(
         &mut self,
         questions: &[&str],
+        anywhere: bool,
         deadline: Instant,
+        quiet: Option<Duration>,
         what: &str,
     ) -> Result<Option<usize>, Trouble> {
+        let first_by = quiet.map_or(deadline, |q| deadline.min(Instant::now() + q));
         let mut buf = Vec::new();
         loop {
-            buf.extend(self.chunk(deadline, what).await?);
-            let seen = String::from_utf8_lossy(&buf);
-            if let Some(i) = questions.iter().position(|q| seen.contains(q)) {
-                return Ok(Some(i));
-            }
-            if text::found(&self.prompt, &text::search_window(&buf)) {
+            let until = if buf.is_empty() { first_by } else { deadline };
+            buf.extend(self.chunk(until, what).await?);
+            let open = text::open_line(&buf);
+            if text::is_prompt(&open, &self.prompt) {
                 return Ok(None);
+            }
+            let asked = if anywhere {
+                let all = String::from_utf8_lossy(&buf);
+                questions.iter().position(|q| all.contains(q))
+            } else {
+                questions.iter().position(|q| open.contains(q))
+            };
+            if asked.is_some() {
+                return Ok(asked);
             }
             if buf.len() > MAX_REPLY_BYTES {
                 return Err(Trouble::Failed(format!(
@@ -1120,18 +1318,83 @@ impl<L: Link> Live<L> {
         }
     }
 
-    /// The prompt the device draws when a line is ended.
+    /// As [`Self::question_or_prompt`], for a device not yet known: the
+    /// question of any of `banners`, anywhere in what arrived; or the
+    /// question for a user name of any of `logins`, which counts only
+    /// where it is all there is on the line still open. A user name is
+    /// the person's: it is not typed at a notice that names a user, nor at
+    /// a line that holds the question among other words.
+    async fn asked_or_prompt(
+        &mut self,
+        banners: &[&str],
+        logins: &[&str],
+        deadline: Instant,
+        what: &str,
+    ) -> Result<Option<Asked>, Trouble> {
+        let mut buf = Vec::new();
+        loop {
+            buf.extend(self.chunk(deadline, what).await?);
+            let open = text::open_line(&buf);
+            if text::is_prompt(&open, &self.prompt) {
+                return Ok(None);
+            }
+            let waiting_on = open.trim();
+            if let Some(which) = logins.iter().position(|q| waiting_on == q.trim()) {
+                return Ok(Some(Asked::Login(which)));
+            }
+            let all = String::from_utf8_lossy(&buf);
+            if let Some(which) = banners.iter().position(|q| all.contains(q)) {
+                return Ok(Some(Asked::Banner(which)));
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!(
+                    "neither a question nor a prompt came during {what}"
+                )));
+            }
+        }
+    }
+
+    /// The prompt the device draws when a line is ended: the last text
+    /// shaped like one in what arrives, on the line still open with
+    /// nothing after it. The first read after a login holds the message of
+    /// the day, and a line of it shaped like a prompt is not the prompt:
+    /// taken as it, it could show a privilege the session does not have.
+    ///
+    /// Where a line end or text follows the last such line (a message the
+    /// device printed just after its prompt), that line is taken once
+    /// nothing more has come for [`PROMPT_SETTLE`], however much the
+    /// device printed after it: the last such line is kept as more
+    /// arrives, and is not lost once it is more than a search window back.
     async fn get_prompt(&mut self) -> Result<String, Trouble> {
         let deadline = Instant::now() + PROMPT_WAIT;
         self.write(Out::Return).await?;
         let mut buf = Vec::new();
+        // The last line shaped like a prompt in all that arrived so far,
+        // and how much of it has been searched for one.
+        let mut passed: Option<String> = None;
+        let mut searched = 0;
         loop {
-            buf.extend(self.chunk(deadline, "a line end").await?);
-            let t = String::from_utf8_lossy(&buf).into_owned();
-            if let Ok(Some(m)) = self.prompt.find(t.as_str()) {
-                self.adopt(text::prompt_line(m.as_str()), false);
-                return Ok(m.as_str().trim().to_string());
+            let until = match passed {
+                Some(_) => deadline.min(Instant::now() + PROMPT_SETTLE),
+                None => deadline,
+            };
+            match (self.chunk(until, "a line end").await, &passed) {
+                (Ok(chunk), _) => buf.extend(chunk),
+                (Err(Trouble::Timeout(_)), Some(line)) => {
+                    let line = line.clone();
+                    self.adopt(line.clone(), false);
+                    return Ok(line);
+                }
+                (Err(t), _) => return Err(t),
             }
+            if let Some(line) = text::waiting_prompt(&buf, &self.prompt) {
+                self.adopt(line.clone(), false);
+                return Ok(line);
+            }
+            if let Some(line) = text::last_prompt(&buf, searched, &self.prompt) {
+                passed = Some(line);
+            }
+            searched = buf.len();
             if buf.len() > MAX_REPLY_BYTES {
                 return Err(Trouble::Failed("no prompt came".into()));
             }
@@ -1212,7 +1475,7 @@ impl<L: Link> Live<L> {
         if stall.phase != "prompt" {
             return false;
         }
-        let Some(own) = self.exact_prompt().map(str::to_string) else {
+        let Some(own) = self.next_prompt() else {
             return false;
         };
         tokio::time::timeout(CARRY_ON_WAIT, self.answers_twice(&own))
@@ -1299,8 +1562,7 @@ impl<L: Link> Live<L> {
             self.write(Out::Return).await?;
             let mut patience = Patience::new(wait, started);
             let prompt = Arc::clone(&self.prompt);
-            let own = self.exact_prompt().map(str::to_string);
-            let reply = PagedReply::new(&prompt).ending_on(own.as_deref());
+            let reply = self.paged_reply(&prompt);
             let what = format!("{:?}", cmd.as_str());
             self.read_paged(reply, Paged::More, &[], &mut patience, &what)
                 .await?
@@ -1357,10 +1619,7 @@ impl<L: Link> Live<L> {
                 return Ok(());
             }
             if gave_secret {
-                return Err(Trouble::Auth(format!(
-                    "{} did not accept the secret for {desired}",
-                    self.host
-                )));
+                return Err(self.secret_not_taken(&desired, ""));
             }
             // The level above `current` on the way to `desired`.
             let mut next = levels.iter().find(|l| l.name == desired).cloned();
@@ -1427,34 +1686,130 @@ impl<L: Link> Live<L> {
             .patterns
             .get("mi", USER_NAME_QUESTION)
             .map_err(Trouble::Failed)?;
-        let all = [
-            Arc::clone(&ask),
-            Arc::clone(&done[0]),
-            Arc::clone(&done[1]),
-            Arc::clone(&user_name),
-        ];
-        let buf = self
-            .read_until(&all, deadline, &format!("{escalate:?}"))
-            .await?;
-        // The secret is typed only where the device asks for it, never at a prompt.
-        let window = text::search_window(&buf);
-        let last = window
-            .rsplit('\n')
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("");
-        // Nor where it asks for a user name, whatever the catalog's
-        // question matches: that line is echoed and may be logged.
-        if text::found(&user_name, last) {
-            return Err(Trouble::Failed(format!("{escalate:?} asked for a user name before its password; the secret is not typed there, so {} stays unprivileged", self.host)));
-        }
-        if !text::found(&ask, last) {
-            return Ok(false);
+        // The secret is typed only where the device asks for it: on the
+        // line it has left open, and not where that line is a prompt. A
+        // line that has ended is something the device said (a notice
+        // about the password, in a packet of its own before the prompt),
+        // and typed after it the secret would be a command at that
+        // prompt, echoed and kept in the device's history.
+        //
+        // A question ends in a colon. A line the question's pattern
+        // matches that does not may be such a notice, cut by the end of a
+        // packet before its line end: it is the question only once
+        // nothing has followed it for [`PROMPT_SETTLE`].
+        let what = format!("{escalate:?}");
+        let mut buf = Vec::new();
+        loop {
+            let open = text::open_line(&buf);
+            // Nor where it asks for a user name, whatever the catalog's
+            // question matches: that line is echoed and may be logged.
+            if text::found(&user_name, &open) {
+                return Err(Trouble::Failed(format!("{escalate:?} asked for a user name before its password; the secret is not typed there, so {} stays unprivileged", self.host)));
+            }
+            let at_prompt = done.iter().any(|p| text::is_prompt(&open, p));
+            let asked = !at_prompt && text::found(&ask, &open);
+            if asked && open.trim_end().ends_with(':') {
+                break;
+            }
+            if !asked {
+                // A prompt, waited at or passed: the device asked nothing.
+                let window = text::search_window(&buf);
+                if done.iter().any(|p| text::found(p, &window)) {
+                    return Ok(false);
+                }
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!(
+                    "more than {} MB arrived after {what} with no prompt",
+                    MAX_REPLY_BYTES / (1024 * 1024)
+                )));
+            }
+            let until = if asked {
+                deadline.min(Instant::now() + PROMPT_SETTLE)
+            } else {
+                deadline
+            };
+            match self.chunk(until, &what).await {
+                Ok(chunk) => buf.extend(chunk),
+                Err(Trouble::Timeout(_)) if asked => break,
+                Err(t) => return Err(t.during("prompt", &buf, buf.len())),
+            }
         }
         let secret = self.secret.clone();
         self.write(Out::Secret(&secret)).await?;
         self.write(Out::Return).await?;
-        self.read_until(&done, deadline, "the secret").await?;
+        self.after_secret(&ask, &done, deadline, &level.name)
+            .await?;
         Ok(true)
+    }
+
+    /// What the device says once the secret is typed, read until it draws
+    /// one of `done`, the prompt of the level asked for or of the one
+    /// before.
+    ///
+    /// A device that asks for the secret again has refused it (IOS and the
+    /// ASA ask three times before they say so): that is the answer `auth`,
+    /// and nothing more is typed. Waited out, it was a timeout, which a
+    /// run tries again, typing the same secret at each try. The question
+    /// counts only on the line still open, and only once nothing has
+    /// followed it for [`PROMPT_SETTLE`]: one that was still arriving when
+    /// the secret was typed has a prompt after it by then.
+    async fn after_secret(
+        &mut self,
+        ask: &Regex,
+        done: &[Arc<Regex>],
+        deadline: Instant,
+        level: &str,
+    ) -> Result<(), Trouble> {
+        // Whether the device waits on the question: it is on the line
+        // still open, and that line is not a prompt the question's own
+        // pattern happens to match.
+        let asks = |buf: &[u8]| {
+            let open = text::open_line(buf);
+            text::found(ask, &open) && !done.iter().any(|p| text::is_prompt(&open, p))
+        };
+        let mut buf = Vec::new();
+        loop {
+            let asked_again = asks(&buf);
+            let until = if asked_again {
+                deadline.min(Instant::now() + PROMPT_SETTLE)
+            } else {
+                deadline
+            };
+            match self.chunk(until, "the secret").await {
+                Ok(chunk) => buf.extend(chunk),
+                Err(Trouble::Timeout(_)) if asked_again => {
+                    return Err(self.secret_not_taken(
+                        level,
+                        ": it asked for it again, and it was not typed a second time",
+                    ))
+                }
+                Err(t) => return Err(t.during("prompt", &buf, buf.len())),
+            }
+            if !asks(&buf) {
+                let window = text::search_window(&buf);
+                if done.iter().any(|p| text::found(p, &window)) {
+                    return Ok(());
+                }
+            }
+            if buf.len() > MAX_REPLY_BYTES {
+                return Err(Trouble::Failed(format!(
+                    "more than {} MB arrived after the secret with no prompt",
+                    MAX_REPLY_BYTES / (1024 * 1024)
+                )));
+            }
+        }
+    }
+
+    /// The device did not take what was typed for `level`; `more` says how it
+    /// was told. Where the run was given no enable password, that is what is
+    /// wrong, and not one it typed.
+    fn secret_not_taken(&self, level: &str, more: &str) -> Trouble {
+        Trouble::Secret(if self.enable_given {
+            format!("{} did not accept the secret for {level}{more}", self.host)
+        } else {
+            format!("{} asks for an enable password for {level} and none was given: the login's own password is not it", self.host)
+        })
     }
 
     // --------------------------------------------------------------- paging
@@ -1658,10 +2013,10 @@ impl<L: Link> Live<L> {
 
     /// `login`: a device that asks again for the user name and the
     /// password once the SSH session is up (AireOS answers any SSH login
-    /// and draws `User:` in its shell). Each is typed only when its
-    /// question is shown; a device that shows its prompt instead asked for
-    /// nothing. A user name asked for again after the password is a refused
-    /// login, and none is tried again.
+    /// and draws `User:` in its shell). Each is typed only when the device
+    /// waits on its question, on the line still open; a device that shows
+    /// its prompt instead asked for nothing. A user name asked for again
+    /// after the password is a refused login, and none is tried again.
     async fn shell_login(&mut self) -> Result<(), Trouble> {
         let login = self.spec.get("login").cloned().unwrap_or(Value::Null);
         let (Some(user_q), Some(pass_q)) = (
@@ -1672,17 +2027,30 @@ impl<L: Link> Live<L> {
         };
         let deadline = Instant::now() + PROMPT_WAIT;
         if self
-            .question_or_prompt(&[&user_q], deadline, "the login")
+            .question_or_prompt(&[&user_q], false, deadline, None, "the login")
             .await?
             .is_none()
         {
             return Ok(());
         }
+        self.answer_shell_login(&user_q, &pass_q, deadline).await
+    }
+
+    /// The user name typed at a shell login's question, which the device
+    /// is waiting on, then the password once its own question is shown,
+    /// each on the line still open. The user name asked for again after
+    /// the password is a refused login.
+    async fn answer_shell_login(
+        &mut self,
+        user_q: &str,
+        pass_q: &str,
+        deadline: Instant,
+    ) -> Result<(), Trouble> {
         let user = LoginName::new(&self.user).map_err(Trouble::Auth)?;
         self.write(Out::User(&user)).await?;
         self.write(Out::Return).await?;
         if self
-            .question_or_prompt(&[&pass_q], deadline, "the login")
+            .question_or_prompt(&[pass_q], false, deadline, None, "the login")
             .await?
             .is_none()
         {
@@ -1692,7 +2060,7 @@ impl<L: Link> Live<L> {
         self.write(Out::Secret(&password)).await?;
         self.write(Out::Return).await?;
         match self
-            .question_or_prompt(&[&user_q], deadline, "the login")
+            .question_or_prompt(&[user_q], false, deadline, None, "the login")
             .await?
         {
             Some(_) => Err(Trouble::Auth(format!(
@@ -1703,31 +2071,125 @@ impl<L: Link> Live<L> {
         }
     }
 
-    /// `banner`: FortiOS's post-login banner waits for its answer before
-    /// the prompt. The answer is typed only when the question is shown
-    /// within a second, or it would be the start of the first command.
-    /// A banner with no answer (ProCurve's "Press any key to continue")
-    /// gets a line end. An answer the session vocabulary does not pass is
-    /// not one typed in the shell (PAN-OS's is given to the SSH login) and
-    /// is never typed here.
+    /// `banner`: a notice the device has answered in its shell before it
+    /// draws its prompt. The catalog's question is waited for as long as
+    /// the device goes on drawing ([`BANNER_WAIT`]; a line of the notice
+    /// shaped like a prompt does not end the wait), and the answer is
+    /// typed only once the question has come:
+    ///
+    /// - FortiOS's post-login banner gets the catalog's answer, a key and
+    ///   no line. Typed with no question shown, it would be the start of
+    ///   the first command.
+    /// - A banner with no answer (ProCurve's "Press any key to continue")
+    ///   gets a line end, once the notice is drawn: a switch that throws
+    ///   away what was typed before it asked would wait for a key that
+    ///   never comes. Where neither the notice nor the prompt came, the
+    ///   line end is typed all the same, as the key of a notice in other
+    ///   words.
+    /// - A device already at its prompt gets nothing.
+    /// - An answer the session vocabulary does not pass is not one typed
+    ///   in a shell (PAN-OS's is given at the SSH login: `login_banner`)
+    ///   and is never typed here.
     async fn answer_banner(&mut self) -> Result<(), Trouble> {
         let Some(banner) = self.spec.get("banner").filter(|b| b.is_object()).cloned() else {
-            return Ok(());
+            return self.answer_a_known_banner().await;
         };
-        let (Some(question), Some(answer)) = (
-            banner.get("prompt").and_then(text_of),
-            banner.get("answer").and_then(text_of),
-        ) else {
+        let Some(question) = banner.get("prompt").and_then(text_of) else {
             return self.write(Out::Return).await;
         };
-        let Ok(answer) = SessionStep::new(&answer) else {
-            return Ok(());
+        let answer = match banner.get("answer").and_then(text_of) {
+            None => None,
+            Some(answer) => match SessionStep::new(&answer) {
+                Ok(step) => Some(step),
+                Err(_) => return Ok(()),
+            },
         };
-        match self
-            .question_or_prompt(&[&question], Instant::now() + BANNER_WAIT, "the banner")
-            .await
-        {
-            Ok(Some(_)) => self.write(Out::Step(&answer)).await,
+        // A device whose prompt the login read is asking nothing if it
+        // sends nothing. One reached over SSH from here has drawn nothing
+        // yet: silent for a second, it may be slow to start, and given up
+        // on then its question came to no one (and a banner with no
+        // answer got its line end before the notice was drawn).
+        let quiet = self.prompt_read_at_login.then_some(BANNER_QUIET);
+        let asked = self
+            .question_or_prompt(
+                &[&question],
+                true,
+                Instant::now() + BANNER_WAIT,
+                quiet,
+                "the banner",
+            )
+            .await;
+        match (asked, answer) {
+            (Ok(Some(_)), Some(answer)) => self.write(Out::Step(&answer)).await,
+            (Ok(Some(_)), None) | (Err(Trouble::Timeout(_)), None) => self.write(Out::Return).await,
+            (Ok(None), _) | (Err(Trouble::Timeout(_)), Some(_)) => Ok(()),
+            (Err(t), _) => Err(t),
+        }
+    }
+
+    /// The banner of a device not yet known: the session opened to find
+    /// out what a device is has no catalog, and is handed every catalog's
+    /// `banner` (`banners`). The question of any of them is waited for as
+    /// a catalog's own is, and answered with that one's answer: a key the
+    /// session vocabulary passes, or a line end for a banner with none.
+    /// Typed its first line end with the question unanswered, a FortiGate
+    /// ended the session and was never identified.
+    ///
+    /// It is handed every catalog's `login` as well (`logins`): a device
+    /// that asks for the user name again in its shell (an AireOS
+    /// controller) is answered as its own catalog's session answers it
+    /// ([`Self::shell_login`]). Typed a line end at that question, it drew
+    /// no prompt, and the controller was never identified.
+    ///
+    /// Nothing is typed where no question came: the line end that asks
+    /// for the prompt follows, and is the key of a notice in other words.
+    /// A device whose prompt the login read (telnet, a hop) is asking
+    /// nothing and is not waited on.
+    async fn answer_a_known_banner(&mut self) -> Result<(), Trouble> {
+        if self.prompt_read_at_login {
+            return Ok(());
+        }
+        // Each question, and what it is answered with (`None`: a line
+        // end). An answer the vocabulary does not pass is given at the
+        // SSH login and never typed in a shell.
+        let mut known: Vec<(String, Option<SessionStep>)> = Vec::new();
+        for banner in known_banners(&self.spec) {
+            let Some(question) = banner.get("prompt").and_then(text_of) else {
+                continue;
+            };
+            match banner.get("answer").and_then(text_of) {
+                None => known.push((question, None)),
+                Some(answer) => {
+                    if let Ok(step) = SessionStep::new(&answer) {
+                        known.push((question, Some(step)));
+                    }
+                }
+            }
+        }
+        let logins = known_logins(&self.spec);
+        if known.is_empty() && logins.is_empty() {
+            return Ok(());
+        }
+        let questions: Vec<&str> = known.iter().map(|(q, _)| q.as_str()).collect();
+        let users: Vec<&str> = logins.iter().map(|(user, _)| user.as_str()).collect();
+        let asked = self
+            .asked_or_prompt(
+                &questions,
+                &users,
+                Instant::now() + BANNER_WAIT,
+                "the banner",
+            )
+            .await;
+        match asked {
+            Ok(Some(Asked::Banner(which))) => match &known[which].1 {
+                Some(answer) => self.write(Out::Step(answer)).await,
+                None => self.write(Out::Return).await,
+            },
+            Ok(Some(Asked::Login(which))) => {
+                let (user_q, pass_q) = &logins[which];
+                self.answer_shell_login(user_q, pass_q, Instant::now() + PROMPT_WAIT)
+                    .await
+            }
             Ok(None) | Err(Trouble::Timeout(_)) => Ok(()),
             Err(t) => Err(t),
         }
@@ -1737,6 +2199,23 @@ impl<L: Link> Live<L> {
 
     /// Everything after the SSH login: a login in the shell, the banner,
     /// privilege, paging, contexts.
+    /// What stopped a preparation that ended in `t`, where the reply's
+    /// status does not say it. The login was taken by then. A wait that
+    /// ran out before the device had drawn a prompt was the device's way
+    /// to its prompt. One that ran out after it was a command the
+    /// preparation itself sent: the step into a privilege level, a paging
+    /// step, the question that finds the device's contexts. A secret that
+    /// was refused is not the login that was.
+    fn stopped_by(&self, t: &Trouble) -> Option<&'static str> {
+        match (t, &self.seen_prompt) {
+            (Trouble::Timeout(_), None) => Some(crate::failure::NO_PROMPT),
+            (Trouble::Timeout(_), Some(_)) => Some(crate::failure::COMMAND_TIMEOUT),
+            (Trouble::Secret(_), _) if self.enable_given => Some(crate::failure::SECRET_REFUSED),
+            (Trouble::Secret(_), _) => Some(crate::failure::SECRET_MISSING),
+            _ => None,
+        }
+    }
+
     async fn prepare(&mut self) -> Result<(), Trouble> {
         self.shell_login().await?;
         self.answer_banner().await?;
@@ -1844,6 +2323,144 @@ impl<L: Link> Live<L> {
     }
 }
 
+/// One command typed on one of `sessions`. Where the device answered: the
+/// reply so far (its status not yet said), the text of the answer, and
+/// whether that text holds one of the catalog's refusals. Where it did
+/// not: the reply that says why, whole.
+///
+/// A command that timed out takes the session with it, unless the session
+/// showed that it still answers; so does a connection found closed. So
+/// does a reply given up on (one that passed the size cap with no prompt):
+/// the device is still printing, and the next command would read the rest
+/// of this one's reply as its own. Each such reply says the session went
+/// (`session_closed`, or the status `timeout`), so the run opens it again
+/// instead of asking a session that is out of step or gone.
+async fn command_on<L: Link>(
+    sessions: &mut HashMap<String, Live<L>>,
+    session: &str,
+    cmd: &Allowed,
+    timeout_ms: u64,
+) -> (Reply, Option<(String, bool)>) {
+    let base = Reply {
+        id: Value::Null,
+        session: Some(session.into()),
+        cmd: Some(cmd.as_str().into()),
+        ..Default::default()
+    };
+    let Some(live) = sessions.get_mut(session) else {
+        return (
+            Reply {
+                status: "error".into(),
+                error: Some("no such session".into()),
+                ..base
+            },
+            None,
+        );
+    };
+    let base = Reply {
+        device: Some(live.host.clone()),
+        ..base
+    };
+    if let Some(dead) = &live.dead {
+        return (
+            Reply {
+                status: "error".into(),
+                error: Some(dead.clone()),
+                ..base
+            },
+            None,
+        );
+    }
+    let started = Instant::now();
+    let failed_when = live.failed_when();
+    live.paged_unasked = false;
+    let sent = live
+        .send(cmd, Duration::from_millis(timeout_ms.max(1)), &failed_when)
+        .await;
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let mut extra = HashMap::new();
+    // Which engine carried the command and read its reply.
+    extra.insert("engine".to_string(), json!("rust"));
+    if std::mem::take(&mut live.paged_unasked) {
+        extra.insert("paged".to_string(), json!(true));
+    }
+    let mut kept = false;
+    if let Err(Trouble::Timeout(s)) = &sent {
+        extra.insert("stall".to_string(), live.stall_record(s));
+        kept = live.carries_on_after(s).await;
+    }
+    if let Some(changes) = live.changes_said() {
+        extra.insert("prompt_changed".to_string(), changes);
+    }
+    let mut base = Reply {
+        duration_ms,
+        extra,
+        ..base
+    };
+    let not_answered = match sent {
+        Ok((raw, refused)) => return (base, Some((raw, refused))),
+        Err(Trouble::Timeout(_)) if kept => {
+            // Its prompt came back, twice, with nothing between: the
+            // command timed out, and the session carries on.
+            base.extra.insert("session_kept".into(), json!(true));
+            Reply {
+                status: "timeout".into(),
+                error: Some(
+                    "timed out; its prompt came back after a line end, so the session is kept"
+                        .into(),
+                ),
+                ..base
+            }
+        }
+        Err(Trouble::Timeout(_)) => {
+            // The session is closed with the command.
+            if let Some(mut live) = sessions.remove(session) {
+                live.dead = Some(format!(
+                    "the session closed after {:?} timed out",
+                    cmd.as_str()
+                ));
+                live.close().await;
+            }
+            Reply {
+                status: "timeout".into(),
+                error: Some("timed out; the session is closed".into()),
+                ..base
+            }
+        }
+        Err(Trouble::Closed(why)) => {
+            // The connection is gone: the session goes with it, and the
+            // reply says so, so the run can open it again rather than
+            // ask every command after this one of a dead connection.
+            if let Some(live) = sessions.remove(session) {
+                close_link(live.device).await;
+            }
+            base.extra.insert("session_closed".into(), json!(true));
+            let why = why.strip_prefix("connection lost: ").unwrap_or(&why);
+            Reply {
+                status: "error".into(),
+                error: Some(format!("connection lost: {why}")),
+                ..base
+            }
+        }
+        Err(t) => {
+            // The reply was given up on with the device still sending it.
+            // The connection was not lost, and the reply does not say it
+            // was; but the session is out of step with the device, so it
+            // is closed, without the steps a session at its prompt types.
+            if let Some(live) = sessions.remove(session) {
+                close_link(live.device).await;
+            }
+            base.extra.insert("session_closed".into(), json!(true));
+            Reply {
+                status: "error".into(),
+                error: Some(format!("{}; the session is closed", t.message())),
+                ..base
+            }
+        }
+    };
+    (not_answered, None)
+}
+
 /// The Rust session engine: every session it has open, the patterns its
 /// sessions compiled, and the template engine that reads replies.
 pub struct RustSession {
@@ -1876,8 +2493,8 @@ impl RustSession {
     }
 
     /// The same engine asking a silent device whether it is still there
-    /// every `interval` rather than every fifteen seconds: for a test that
-    /// cannot wait a minute for a connection to be found dead.
+    /// every `interval` rather than every thirty seconds: for a test that
+    /// cannot wait minutes for a connection to be found dead.
     pub fn with_keepalive(mut self, interval: Duration) -> RustSession {
         self.keepalive.interval = interval;
         self
@@ -1888,7 +2505,7 @@ impl RustSession {
         &self.patterns
     }
 
-    /// Rows for `raw` under `parser`, as the sidecar's `parse` gives them.
+    /// Rows for `raw` under `parser`.
     fn rows(&self, parser: &str, also: &[String], raw: &str) -> Result<Vec<Value>, String> {
         match parser {
             "raw" | "none" | "regex" | "api" => Ok(Vec::new()),
@@ -1974,13 +2591,13 @@ impl RustSession {
         }) {
             return answer(
                 "unsupported",
-                "the Rust session engine does not log in to a jump server with a key yet".into(),
+                "the session engine does not log in to a jump server with a key yet".into(),
             );
         }
         if auth.private_key.as_deref().is_some_and(|k| !k.is_empty()) {
             return answer(
                 "unsupported",
-                "the Rust session engine does not log in with a key yet".into(),
+                "the session engine does not log in with a key yet".into(),
             );
         }
         let prompt_text = prompt_pattern(spec);
@@ -2031,10 +2648,21 @@ impl RustSession {
                     Carrier::Telnet(Box::new(t))
                 }
                 Err(e @ SshError::AuthFailed { .. }) => return answer("auth", e.to_string()),
-                Err(e @ (SshError::ConnectTimeout { .. } | SshError::CommandTimeout { .. })) => {
-                    return answer("timeout", e.to_string())
+                Err(e) => {
+                    let status = match e {
+                        SshError::ConnectTimeout { .. } | SshError::CommandTimeout { .. } => {
+                            "timeout"
+                        }
+                        _ => "error",
+                    };
+                    let mut refused = answer(status, e.to_string());
+                    if let Some(word) = not_opened(&e) {
+                        refused
+                            .extra
+                            .insert(crate::failure::NOT_OPENED.into(), json!(word));
+                    }
+                    return refused;
                 }
-                Err(e) => return answer("error", e.to_string()),
             },
             Some(legacy) if via.is_empty() => {
                 // Straight from here, or through a jump server's tunnel:
@@ -2049,6 +2677,9 @@ impl RustSession {
                     legacy,
                     patience,
                     keepalive: Some(self.keepalive),
+                    // This is the device the catalog describes: a notice
+                    // it has accepted at its login gets the catalog's answer.
+                    banners: login_banners(spec),
                 };
                 let connected = Device::open_for_engine(
                     host,
@@ -2077,18 +2708,18 @@ impl RustSession {
             }
             Some(legacy) => {
                 // Every hop command checked before anything is contacted.
-                let mut dialects = Vec::new();
+                let mut nexts = Vec::new();
                 for (i, link) in via.iter().enumerate() {
-                    let next = via.get(i + 1).map(|v| v.host.as_str()).unwrap_or(host);
-                    match dialect_of(&link.hop_command, &auth.username, next) {
-                        Some(d) => dialects.push((d, next.to_string())),
-                        None => {
-                            return answer(
-                                "refused",
-                                "a hop command must be one of the ssh forms Corelens builds".into(),
-                            )
-                        }
+                    let (next, on) = via
+                        .get(i + 1)
+                        .map_or((host, port), |v| (v.host.as_str(), v.port));
+                    if !is_a_hop(&link.hop_command, &auth.username, next, on) {
+                        return answer(
+                            "refused",
+                            "a hop command must be one of the ssh forms Corelens builds".into(),
+                        );
                     }
+                    nexts.push((next.to_string(), on));
                 }
                 let first = &via[0];
                 let jump_login = Credentials {
@@ -2107,6 +2738,9 @@ impl RustSession {
                     legacy,
                     patience,
                     keepalive: Some(self.keepalive),
+                    // The catalog describes the device at the far end, not
+                    // this one: its notice is not answered here.
+                    banners: Vec::new(),
                 };
                 // The first device typed on, straight from here or through
                 // a jump server's tunnel.
@@ -2142,11 +2776,22 @@ impl RustSession {
                     }
                 };
                 let password = Secret::new(auth.password.clone());
-                for (link, (dialect, next)) in via.iter().zip(&dialects) {
-                    if let Err(e) = device
-                        .hop_from(&from, *dialect, &auth.username, next, &password)
-                        .await
-                    {
+                let mut on_22: Vec<Value> = Vec::new();
+                for (link, (next, on)) in via.iter().zip(&nexts) {
+                    let landed = device
+                        .hop_from(
+                            &from,
+                            link.hop_command.clone(),
+                            *on,
+                            &auth.username,
+                            next,
+                            &password,
+                        )
+                        .await;
+                    if matches!(landed, Ok(HopPort::Usual)) {
+                        on_22.push(json!([link.host, next, on]));
+                    }
+                    if let Err(e) = landed {
                         close_link(device).await;
                         let status = match &e {
                             SshError::Hop { reason, .. }
@@ -2182,6 +2827,9 @@ impl RustSession {
                         .map(|v| v.host.clone())
                         .collect::<Vec<_>>()),
                 );
+                if !on_22.is_empty() {
+                    extra.insert(HOPS_ON_22.into(), json!(on_22));
+                }
                 extra.insert("via_host_key".into(), json!(jump_key));
                 extra.insert(
                     "via_host_key_first_seen".into(),
@@ -2198,12 +2846,9 @@ impl RustSession {
             .and_then(Value::as_bool)
             .unwrap_or(false)
             || os == "generic";
-        let secret = Hidden::new(
-            auth.enable
-                .as_deref()
-                .filter(|e| !e.is_empty())
-                .unwrap_or(&auth.password),
-        );
+        let enable = auth.enable.as_deref().filter(|e| !e.is_empty());
+        let enable_given = enable.is_some();
+        let secret = Hidden::new(enable.unwrap_or(&auth.password));
         // Telnet ends a line with a carriage return and a line feed.
         let ends = if matches!(device, Carrier::Telnet(_)) {
             "\r\n"
@@ -2220,10 +2865,14 @@ impl RustSession {
             prompt_text,
             answers_more,
             secret,
+            enable_given,
             user: auth.username.clone(),
             password: Hidden::new(&auth.password),
             line_end: ends,
             echo_twice: spec.get("prompt_echo_twice").is_some_and(|v| !v.is_null()),
+            counts_commands: spec
+                .get("prompt_counts_commands")
+                .is_some_and(|v| !v.is_null()),
             contexts: Vec::new(),
             context_kind: None,
             has_contexts: false,
@@ -2237,17 +2886,24 @@ impl RustSession {
             seen_prompt: None,
             expect_change: false,
             prompt_changes: Vec::new(),
+            prompt_read_at_login: legacy.is_none() || !via.is_empty(),
         };
         let prepared = live.prepare().await;
         let shown = match prepared {
             Ok(()) => live.get_prompt().await.unwrap_or_default(),
             Err(t) => {
+                let stopped_by = live.stopped_by(&t);
                 close_link(live.device).await;
                 let mut refused = answer(t.status(), t.message());
                 // The device's own SSH session was up: whatever stopped
                 // the session after that, it speaks SSH.
                 if legacy.is_some() && via.is_empty() {
                     refused.extra.insert("ssh_answered".into(), json!(true));
+                }
+                if let Some(word) = stopped_by {
+                    refused
+                        .extra
+                        .insert(crate::failure::NOT_OPENED.into(), json!(word));
                 }
                 return refused;
             }
@@ -2290,130 +2946,30 @@ impl RustSession {
         also: &[String],
         timeout_ms: u64,
     ) -> Reply {
-        let base = Reply {
-            id: Value::Null,
-            session: Some(session.into()),
-            cmd: Some(cmd.as_str().into()),
-            ..Default::default()
+        let (base, answered) = command_on(&mut self.sessions, session, cmd, timeout_ms).await;
+        let Some((raw, refused)) = answered else {
+            return base;
         };
-        let Some(live) = self.sessions.get_mut(session) else {
+        if refused {
             return Reply {
-                status: "error".into(),
-                error: Some("no such session".into()),
-                ..base
-            };
-        };
-        let base = Reply {
-            device: Some(live.host.clone()),
-            ..base
-        };
-        if let Some(dead) = &live.dead {
-            return Reply {
-                status: "error".into(),
-                error: Some(dead.clone()),
-                ..base
-            };
-        }
-        let started = Instant::now();
-        let failed_when = live.failed_when();
-        live.paged_unasked = false;
-        let sent = live
-            .send(cmd, Duration::from_millis(timeout_ms.max(1)), &failed_when)
-            .await;
-        let duration_ms = started.elapsed().as_millis() as u64;
-        let mut extra = HashMap::new();
-        // Which engine carried the command and read its reply: no sidecar
-        // had any part in it.
-        extra.insert("engine".to_string(), json!("rust"));
-        if std::mem::take(&mut live.paged_unasked) {
-            extra.insert("paged".to_string(), json!(true));
-        }
-        let mut kept = false;
-        if let Err(Trouble::Timeout(s)) = &sent {
-            extra.insert("stall".to_string(), live.stall_record(s));
-            kept = live.carries_on_after(s).await;
-        }
-        if let Some(changes) = live.changes_said() {
-            extra.insert("prompt_changed".to_string(), changes);
-        }
-        let base = Reply { extra, ..base };
-        match sent {
-            Err(Trouble::Timeout(_)) if kept => {
-                // Its prompt came back, twice, with nothing between: the
-                // command timed out, and the session carries on.
-                let mut base = base;
-                base.extra.insert("session_kept".into(), json!(true));
-                Reply {
-                    status: "timeout".into(),
-                    duration_ms,
-                    error: Some(
-                        "timed out; its prompt came back after a line end, so the session is kept"
-                            .into(),
-                    ),
-                    ..base
-                }
-            }
-            Err(Trouble::Timeout(_)) => {
-                // The session is closed with the command, as the sidecar's is.
-                if let Some(mut live) = self.sessions.remove(session) {
-                    live.dead = Some(format!(
-                        "the session closed after {:?} timed out",
-                        cmd.as_str()
-                    ));
-                    live.close().await;
-                }
-                Reply {
-                    status: "timeout".into(),
-                    duration_ms,
-                    error: Some("timed out; the session is closed".into()),
-                    ..base
-                }
-            }
-            Err(Trouble::Closed(why)) => {
-                // The connection is gone: the session goes with it, and the
-                // reply says so, so the run can open it again rather than
-                // ask every command after this one of a dead connection.
-                if let Some(live) = self.sessions.remove(session) {
-                    close_link(live.device).await;
-                }
-                let mut base = base;
-                base.extra.insert("session_closed".into(), json!(true));
-                let why = why.strip_prefix("connection lost: ").unwrap_or(&why);
-                Reply {
-                    status: "error".into(),
-                    duration_ms,
-                    error: Some(format!("connection lost: {why}")),
-                    ..base
-                }
-            }
-            Err(t) => Reply {
-                status: "error".into(),
-                duration_ms,
-                error: Some(format!("connection lost: {}", t.message())),
-                ..base
-            },
-            Ok((raw, true)) => Reply {
                 status: "unsupported".into(),
                 raw,
-                duration_ms,
                 error: Some("rejected by device".into()),
                 ..base
+            };
+        }
+        match self.rows(parser, also, &raw) {
+            Ok(rows) => Reply {
+                status: "ok".into(),
+                rows,
+                raw,
+                ..base
             },
-            Ok((raw, false)) => match self.rows(parser, also, &raw) {
-                Ok(rows) => Reply {
-                    status: "ok".into(),
-                    rows,
-                    raw,
-                    duration_ms,
-                    ..base
-                },
-                Err(e) => Reply {
-                    status: "parse_error".into(),
-                    raw,
-                    duration_ms,
-                    error: Some(e),
-                    ..base
-                },
+            Err(e) => Reply {
+                status: "parse_error".into(),
+                raw,
+                error: Some(e),
+                ..base
             },
         }
     }
@@ -2473,7 +3029,7 @@ impl CollectorSession for RustSession {
         known_host_key: Option<&str>,
         transport: &str,
         via: &[ViaHop],
-    ) -> Result<Reply, SidecarError> {
+    ) -> Result<Reply, SessionError> {
         Ok(self
             .open_session(
                 session,
@@ -2498,7 +3054,7 @@ impl CollectorSession for RustSession {
         parser: &str,
         also: &[String],
         timeout_ms: u64,
-    ) -> Result<Reply, SidecarError> {
+    ) -> Result<Reply, SessionError> {
         Ok(self
             .run_command(session, cmd, parser, also, timeout_ms)
             .await)
@@ -2509,11 +3065,11 @@ impl CollectorSession for RustSession {
         session: &str,
         _kind: &str,
         name: Option<&str>,
-    ) -> Result<Reply, SidecarError> {
+    ) -> Result<Reply, SessionError> {
         Ok(self.switch_context(session, name).await)
     }
 
-    async fn close(&mut self, session: &str) -> Result<Reply, SidecarError> {
+    async fn close(&mut self, session: &str) -> Result<Reply, SessionError> {
         let Some(live) = self.sessions.remove(session) else {
             return Ok(Reply {
                 status: "error".into(),
@@ -2581,9 +3137,13 @@ pub struct RustStart {
 impl RustStart {
     /// `templates_dir` holds the TextFSM templates (`resources/templates/ntc`).
     pub fn new(templates_dir: impl Into<PathBuf>) -> RustStart {
-        RustStart {
-            templates: Arc::new(Engine::new(templates_dir)),
-        }
+        RustStart::with_engine(Arc::new(Engine::new(templates_dir)))
+    }
+
+    /// Over an engine already made, so the templates it has compiled are
+    /// shared with whatever else holds it.
+    pub fn with_engine(templates: Arc<Engine>) -> RustStart {
+        RustStart { templates }
     }
 }
 
@@ -2598,6 +3158,76 @@ impl StartSession for RustStart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection that was never made is said beside the open reply's
+    /// status by what kept it: nobody answered on the port, or the port
+    /// refused. A device that answered and then went no further is not
+    /// among them; its status says the rest.
+    #[test]
+    fn a_connection_never_made_says_whether_nobody_answered_or_the_port_refused() {
+        let said = |e: SshError| {
+            let reply = ssh_refused(
+                "s",
+                "192.0.2.7",
+                false,
+                NotOpened {
+                    error: e,
+                    ssh_answered: false,
+                },
+            );
+            (
+                reply.status.clone(),
+                crate::failure::of_open(&reply),
+                reply.error.unwrap_or_default(),
+            )
+        };
+        let io = |kind: std::io::ErrorKind| SshError::Connect {
+            host: "192.0.2.7".into(),
+            port: 22,
+            source: std::io::Error::from(kind),
+        };
+        let (status, failure, words) = said(SshError::ConnectTimeout {
+            host: "192.0.2.7".into(),
+            timeout: Duration::from_secs(8),
+        });
+        assert_eq!(
+            (status.as_str(), failure.as_str()),
+            ("timeout", "no_answer")
+        );
+        assert!(words.contains("did not answer within 8s"), "{words}");
+        let (status, failure, _) = said(io(std::io::ErrorKind::ConnectionRefused));
+        assert_eq!(
+            (status.as_str(), failure.as_str()),
+            ("error", "connection_refused")
+        );
+        let (status, failure, _) = said(io(std::io::ErrorKind::HostUnreachable));
+        assert_eq!((status.as_str(), failure.as_str()), ("error", "no_answer"));
+        // A name with no address: nothing was there to answer or not.
+        let (status, failure, _) = said(SshError::Connect {
+            host: "core-9.example.invalid".into(),
+            port: 22,
+            source: std::io::Error::other(
+                "failed to lookup address information: Name or service not known",
+            ),
+        });
+        assert_eq!(
+            (status.as_str(), failure.as_str()),
+            ("error", "name_unknown")
+        );
+        // It answered, and the login was not completed.
+        let (status, failure, _) = said(SshError::AuthTimeout {
+            host: "192.0.2.7".into(),
+            timeout: Duration::from_secs(30),
+        });
+        assert_eq!(
+            (status.as_str(), failure.as_str()),
+            ("timeout", "login_timeout")
+        );
+        let (status, failure, _) = said(SshError::AuthFailed {
+            host: "192.0.2.7".into(),
+        });
+        assert_eq!((status.as_str(), failure.as_str()), ("auth", "auth"));
+    }
 
     /// A pattern is compiled once per engine, however many sessions ask for it.
     #[test]

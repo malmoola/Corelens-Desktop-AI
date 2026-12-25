@@ -91,7 +91,7 @@ const bring = async (ids) => {
   }, ids);
   await page.keyboard.press("Shift+F");
   await settle(page);
-  await st(() => window.__cvStore.getState().select(null, null));
+  await st(() => window.__cvStore.getState().selectNone());
   await settle(page);
 };
 const zoomNow = () => page.locator('[data-region="zoom-level"]').innerText();
@@ -199,6 +199,8 @@ await zoomTo(100);
   const all = await arrangeItem("expand-everything");
   check("Expand everything opens them", all === "Expand everything" && (await chips().count()) === 0);
 
+  // Nothing selected, or the chips would say how much of it they hold.
+  await st(() => window.__cvStore.getState().selectNone());
   const bySite = await arrangeItem("collapse-by-site");
   check("Collapse by site counts the sites the devices carry", bySite === "Collapse by site (2)", bySite);
   const boxes = page.locator('.react-flow__node[data-id^="collapsed:"]');
@@ -288,6 +290,51 @@ await zoomTo(100);
   await zoomTo(100);
   check("the page is as it was before the section", (await boxes.count()) === 0 &&
     (await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "r1").position.x)) === 2400);
+}
+
+// ------------------------------------------------------------- shapes in a fold
+// A cloud with a check on it is no device and has a health: a fold that hides
+// it says so. A fold that hides a box alone still has a chip to open it by.
+{
+  const add = {
+    nodes: [
+      device("net", "Provider", "cloud", 2700, 0, "Branch"),
+      device("x1", "ACC-X", "access-switch", 1000, 220), device("xb", "Patch panel", "rectangle", 1000, 460),
+    ],
+    edges: [link("r1", "net"), link("core", "x1"), link("x1", "xb")],
+  };
+  await st((add) => {
+    const s = window.__cvStore.getState();
+    window.__cvBefore = { doc: s.doc, runtime: s.runtime };
+    const pg = s.doc.pages[0];
+    const runtime = new Map(s.runtime);
+    runtime.set("p-net", { probeId: "p-net", status: "down", lastRttMs: null, lastSuccessMs: null, lastFailureMs: Date.now() - 2000, lastSummary: "no reply", consecutiveFailures: 3, failureThreshold: 3 });
+    window.__cvStore.setState({ runtime, doc: { ...s.doc,
+      probes: [...s.doc.probes, { id: "p-net", objectId: "net", kind: "icmp", target: "203.0.113.1", isPrimary: true, enabled: true, intervalMs: 5000 }],
+      pages: [{ ...pg, nodes: [...pg.nodes, ...add.nodes], edges: [...pg.edges, ...add.edges] }, ...s.doc.pages.slice(1)] } });
+  }, add);
+  await settle(page);
+  await arrangeItem("collapse-by-site");
+  const branch = chips().filter({ hasText: /^Branch/ });
+  check("a site's chip counts its devices, and says a checked cloud among them is down",
+    (await branch.innerText()) === "Branch · 9 devices · 1 down" && (await branch.getAttribute("data-worst")) === "down", await branch.innerText());
+  await arrangeItem("expand-everything");
+  await bring(["x1", "xb"]);
+  await page.locator('.react-flow__node[data-id="x1"]').click({ button: "right" });
+  await settle(page);
+  const item = page.locator(".cv-menu button", { hasText: /^Collapse — / });
+  check("the menu calls a shape a shape", (await item.innerText()).trim() === "Collapse — 1 shape", await item.innerText());
+  await item.click();
+  await settle(page);
+  const chip = page.locator('[data-region="cluster-chip"][data-id="x1"]');
+  check("a fold that hides a shape alone has its chip", (await chip.count()) === 1 && (await chip.innerText()) === "1 shape" && (await page.locator('.react-flow__node[data-id="xb"]').count()) === 0, (await chipTexts()).join("|"));
+  check("and Expand all beside the breadcrumb", (await crumbs().locator('[data-region="expand-all"]').count()) === 1);
+  await chip.click();
+  await settle(page);
+  check("and opens again by it", (await page.locator('.react-flow__node[data-id="xb"]').count()) === 1 && (await chips().count()) === 0);
+  await st(() => { window.__cvStore.setState(window.__cvBefore); window.__cvStore.getState().expandAll(); window.__cvStore.getState().setDrill([]); });
+  await settle(page);
+  await zoomTo(100);
 }
 
 // ------------------------------------------------------------- the dock tree

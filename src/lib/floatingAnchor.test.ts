@@ -4,7 +4,6 @@ import {
   anchorPoint,
   bearingAnchor,
   centreOf,
-  nearestAnchorOnBox,
   nearestSide,
   CONNECTION_POINTS,
   snapToConnection,
@@ -112,33 +111,6 @@ describe('nearestSide', () => {
   });
 });
 
-describe('nearestAnchorOnBox', () => {
-  it('projects a point above the box onto its top edge', () => {
-    expect(nearestAnchorOnBox(box, { x: 140, y: 150 })).toEqual({ x: 0.5, y: 0 });
-  });
-
-  it('projects a point to the right of the box onto its right edge', () => {
-    expect(nearestAnchorOnBox(box, { x: 300, y: 220 })).toEqual({ x: 1, y: 0.5 });
-  });
-
-  it('projects a point inside the box onto its nearest edge, not the middle', () => {
-    // Closer to the left edge (40px away) than the top (30px) or bottom (10px) —
-    // wait, pick a point unambiguously closest to one edge.
-    const p = { x: 105, y: 220 }; // 5px from left, 20px from top/bottom
-    expect(nearestAnchorOnBox(box, p)).toEqual({ x: 0, y: 0.5 });
-  });
-
-  it('clamps a point beyond a corner to that corner', () => {
-    expect(nearestAnchorOnBox(box, { x: 300, y: 500 })).toEqual({ x: 1, y: 1 });
-  });
-
-  it('round-trips through anchorPoint back to a point on the box', () => {
-    const a = nearestAnchorOnBox(box, { x: 140, y: 150 });
-    const p = anchorPoint(box, a);
-    expect(p.y).toBe(box.y);
-  });
-});
-
 describe('connection points', () => {
   const box = { x: 100, y: 100, w: 80, h: 40 };
 
@@ -180,7 +152,6 @@ describe('what dragging a link end saves', () => {
       expect(onEdge(a), JSON.stringify([p, a])).toBe(true);
       expect(onEdge(outlineAnchor(ring, p)), JSON.stringify(p)).toBe(true);
       expect(onEdge(outlineAnchor(card, p)), JSON.stringify(p)).toBe(true);
-      expect(onEdge(nearestAnchorOnBox(card, p)), JSON.stringify(p)).toBe(true);
     }
     // Ring points lie outside the box; the anchor does not.
     expect(onEdge(outlineAnchor(ring, { x: 76 + RING_GAP, y: 38 }))).toBe(true);

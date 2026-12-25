@@ -53,7 +53,7 @@ const asBuilt = (run) => {
   const addr = cite(run, "dev-a", 2, "ip_address", "aaaaaaaaaaa2", "show ip interface brief");
   const acl = cite(run, "dev-a", 3, "acl", "aaaaaaaaaaa3", "show access-lists");
   return {
-    run: { id: run, source: "live", seed: "192.0.2.10", startedMs: STARTED, finishedMs: FINISHED, status: "finished", atKind: "reply" },
+    run: { id: run, source: "live", seed: "192.0.2.10", startedMs: run === "col-6" ? STARTED - 86400000 : STARTED, finishedMs: FINISHED, status: "finished", atKind: "reply" },
     parts: [
       { key: "inventory", group: "inventory", title: "Inventory", device: null, columns: ["Device", "Hostname", "Vendor", "Model", "Serial", "OS version", "Management IP", "Role", "Platform"],
         rows: [{ cells: ["EDGE-SW1", "EDGE-SW1", "Cisco", "C9200L", "FAKE0000001", "17.9.4", "192.0.2.10", "access", "cisco_ios"], cites: [version] }], gaps: [], withheld: false },
@@ -149,7 +149,7 @@ check("the as-built template ticks addressing, the configuration summary and cit
 check("and asks which collection run, the newest that collected chosen", (await runChoice.count()) === 1 && (await runChoice.inputValue()) === "col-7");
 const offered = await runChoice.locator("option").evaluateAll((os) => os.map((o) => o.value));
 check("a dry run, a run still going and a run that reached nothing are not offered", JSON.stringify(offered) === JSON.stringify(["col-7", "col-6"]), JSON.stringify(offered));
-check("each run is named with how and when it was collected", /col-7: collected live from 192\.0\.2\.10, 2026-11-30 09:04:30 UTC, 2 devices/.test(await runChoice.locator("option").first().innerText()));
+check("each run is named with how and when it was collected", /^2026-11-30 09:00:00 UTC: collected live from 192\.0\.2\.10, 2 devices$/.test(await runChoice.locator("option").first().innerText()));
 {
   const walked = await walkKeyboard(page, ".cv-report-dialog");
   check("Tab and Shift+Tab stay inside the dialog with the run's choice in it", stayedInside(walked), JSON.stringify(walked));
@@ -162,8 +162,8 @@ const svgs = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs ?? [];
 const pages = svgs.map(plain);
 const all = pages.join("\n");
 check("the report is made as pages of one PDF", svgs.length >= 6 && svgs.every((s) => s.includes('width="595" height="842"')), `${svgs.length} pages`);
-check("with the as-built's title page naming the run", /AS-BUILT/.test(pages[0] ?? "") && /Collection run/.test(pages[0] ?? "") && /col-7/.test(pages[0] ?? ""));
-const drawing = pages.find((s) => s.includes("Diagram — Collection run col-7")) ?? "";
+check("with the as-built's title page naming the run", /AS-BUILT/.test(pages[0] ?? "") && /Collection run 2026-11-30 09:00:00 UTC/.test(pages[0] ?? "") && !/col-7/.test(pages[0] ?? ""));
+const drawing = pages.find((s) => s.includes("Diagram — Collection run of 2026-11-30 09:00:00 UTC")) ?? "";
 check("the diagram is the run's topology, stamped with when it was collected", /As collected at 2026-11-30 09:04:30 UTC/.test(drawing) && drawing.includes("EDGE-SW1") && drawing.includes("EDGE-SW2") && !drawing.includes("DRAWN-ONLY-SW"), drawing.slice(0, 400));
 check("and the drawn pages are not", !all.includes("Diagram — Drawn"));
 const inventory = pages.find((s) => / Device inventory /.test(s) && s.includes("Inventory")) ?? "";
@@ -189,7 +189,7 @@ await runChoice.selectOption("col-6");
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
 await settle(page);
 check("the run chosen by hand is the one read", (await calls("asbuilt_data")).at(-1)?.args.runId === "col-6");
-check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)?.args.svgs?.[0] ?? "").includes("col-6"));
+check("and named in the report", plain((await calls("diagram_pdf_pages")).at(-1)?.args.svgs?.[0] ?? "").includes("Collection run 2026-11-29 09:00:00 UTC"));
 
 // A summary written by a model: shown under its label, and the PDF is
 // made with it only once the engineer has ticked that they read it.
@@ -283,7 +283,7 @@ await menu.locator("button", { hasText: "As-built workbook (Excel)" }).click();
 await settle(page);
 const fallback = (await calls("save_export")).length === savedBefore + 1 ? Buffer.from((await calls("save_export")).at(-1).args.contentsB64 ?? "", "base64").toString("latin1") : "";
 check("a run that cannot be read still leaves the drawing's workbook", /<sheet name="Devices"/.test(fallback) && !/<sheet name="Run inventory"/.test(fallback), `${(await calls("save_export")).length - savedBefore} saved`);
-check("and says the run's tables were left out, and why", /left out.*no longer exists/i.test(await page.locator("body").innerText()));
+check("and says the run's tables were left out, and why", /left out.*no longer exists/i.test(await page.locator("body").innerText()) && !/col-7/.test(await page.locator("body").innerText()));
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

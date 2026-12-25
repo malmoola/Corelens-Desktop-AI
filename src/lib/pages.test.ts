@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  DEFAULT_PAGE_CANVAS,
   activePage,
   allEdges,
   allNodes,
@@ -11,6 +12,7 @@ import {
   renamePage,
   reorderPages,
   setActivePage,
+  nextPageName,
   withNewPage,
   withoutPage,
   withPage,
@@ -40,6 +42,14 @@ const doc = (pages: ProjectPage[], activePageId = pages[0]!.id): ProjectDocument
   pages,
   activePageId,
   probes: [],
+});
+
+describe('a new page', () => {
+  it('carries only what a page keeps: the overview box is this computer\'s, not the page\'s', () => {
+    const made = newPage('Core', 'p1');
+    expect(made.canvas).toEqual({ gridEnabled: true, gridStyle: 'dots', snapEnabled: true, nodeStyle: 'glyph', foldParallel: true });
+    expect(DEFAULT_PAGE_CANVAS).not.toHaveProperty('minimap');
+  });
 });
 
 describe('activePage / withPage', () => {
@@ -84,9 +94,21 @@ describe('withNewPage', () => {
     expect(d.pages[1]!.name).toBe('Site 2');
   });
 
-  it('names an unnamed page rather than leaving it blank', () => {
-    const d = withNewPage(doc([page('a', 'A')]), '   ', 'b');
-    expect(d.pages[1]!.name).toBe('Page');
+  it('numbers a page added without a name, after the pages there are', () => {
+    // The bare word "Page" between "Page 1" and "Page 2" is what a blank
+    // name used to become.
+    let d = doc([page('a', 'Page 1')]);
+    for (const id of ['b', 'c', 'd']) d = withNewPage(d, '', id);
+    expect(d.pages.map((p) => p.name)).toEqual(['Page 1', 'Page 2', 'Page 3', 'Page 4']);
+    expect(withNewPage(doc([page('a', 'A')]), '   ', 'b').pages[1]!.name).toBe('Page 2');
+  });
+
+  it('counts the pages whatever they are called, and skips a number in use', () => {
+    expect(nextPageName([page('a', 'Overview'), page('b', 'Branch')])).toBe('Page 3');
+    expect(nextPageName([page('a', 'Overview'), page('b', 'page 3')])).toBe('Page 4');
+    // One removed from the middle: the next is not a name already there.
+    expect(nextPageName([page('a', 'Page 1'), page('c', 'Page 3')])).toBe('Page 4');
+    expect(nextPageName([])).toBe('Page 1');
   });
 });
 

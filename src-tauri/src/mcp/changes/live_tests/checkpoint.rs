@@ -231,7 +231,7 @@ async fn panos_prepare(
         actor: "test".into(),
         secrets: Default::default(),
     };
-    let mut wire = wire::Wire::new(device, "SW1", "127.0.0.1", trail);
+    let mut wire = wire::Wire::new(device, "SW1", ("127.0.0.1", 22), trail);
     let made = {
         let mut cli = platform::Cli::new(&mut wire);
         platform::prepare(

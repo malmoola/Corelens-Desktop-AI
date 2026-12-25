@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { anchorPoint } from './floatingAnchor';
 import { glyphBox } from './glyphExtents';
-import { anchorSide, drawingBox, labelledPortAnchor, nearestPort, portAnchor, portCountOf, portFromLabel, portName, portedOf, portsAlong, sideToward } from './portPoints';
+import { anchorSide, drawingBox, nearestPort, portAnchor, portCountOf, portFromLabel, portName, portedOf, portsAlong, sideToward } from './portPoints';
 
 const box = { x: 100, y: 100, w: 96, h: 96 };
 const sw = { deviceType: 'core-switch', portCount: 4, portNaming: 'Gi1/0/{n}' };
@@ -56,10 +56,9 @@ describe('ports as connection points', () => {
     expect(near?.k).toBe(3);
     expect(near?.side).toBe('b');
     expect(nearestPort(box, sw, { x: g.x + g.w * 0.6, y: g.y + g.h + 40 }, 12)).toBeNull();
-    const a = labelledPortAnchor(box, sw, 'Gi1/0/2', { x: 148, y: 900 });
-    expect(a).not.toBeNull();
-    expect(anchorPoint(box, a!).x).toBeCloseTo(g.x + (g.w * 3) / 8);
-    expect(labelledPortAnchor(box, sw, 'Po1', { x: 148, y: 900 })).toBeNull();
+    // As the link layout places a labelled end: its port, on the side facing the other end.
+    const a = portAnchor(box, sw, sideToward(box, sw, { x: 148, y: 900 }), portFromLabel(sw, 'Gi1/0/2')!, portCountOf(sw));
+    expect(anchorPoint(box, a).x).toBeCloseTo(g.x + (g.w * 3) / 8);
   });
 
   it('lays an imported icon\'s ports along the whole square it is drawn in', () => {

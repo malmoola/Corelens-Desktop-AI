@@ -45,7 +45,9 @@ pub fn templates(dir: &Path) -> Option<&'static Templates> {
         .map(|(_, t)| t)
 }
 
-/// What a device says when it does not know a command.
+/// What a device says when it does not know a command, or does not let this
+/// login use it. The second is looked for only where little else was said: a
+/// log holds the same words about somebody else.
 pub fn refused(output: &str) -> bool {
     let l = output.to_ascii_lowercase();
     l.contains("% invalid input")
@@ -57,6 +59,10 @@ pub fn refused(output: &str) -> bool {
         || l.contains("command parse error")
         || l.contains("command fail")
         || l.contains("% ambiguous command")
+        || (l.lines().filter(|x| !x.trim().is_empty()).count() <= 3
+            && ["authorization failed", "permission denied"]
+                .iter()
+                .any(|w| l.contains(w)))
 }
 
 fn captures(re: &Regex, line: &str) -> Option<Row> {
@@ -223,6 +229,14 @@ pub fn minutes(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_the_login_may_not_use_is_refused_and_a_log_that_says_so_is_not() {
+        assert!(refused("Command authorization failed.\n\n"));
+        assert!(refused("% Permission denied for the role\n"));
+        let log = "Aug 1 10:00:00: %SYS-5-CONFIG_I: Configured\nAug 1 10:00:01: %LINK-3-UPDOWN: Gi1/0/1\nAug 1 10:00:02: %LINK-3-UPDOWN: Gi1/0/2\nAug 1 10:00:03: %AAA-4-SERVER: Command authorization failed\n";
+        assert!(!refused(log));
+    }
 
     #[test]
     fn durations_as_devices_write_them() {

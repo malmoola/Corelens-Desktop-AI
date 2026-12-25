@@ -195,7 +195,8 @@ pub(crate) fn switch_line(names: &[String], out: &str) -> Option<String> {
 pub(crate) async fn fortigate(
     state: &AppState,
     project_id: &str,
-    port: u16,
+    // The port of a device nothing says another of.
+    usual: u16,
     store: Arc<Mutex<HostKeyStore>>,
     names: &[String],
     kind: Kind,
@@ -212,7 +213,12 @@ pub(crate) async fn fortigate(
     let pb = lib
         .playbook(platform)
         .ok_or_else(|| format!("Corelens has no diagnose playbook for {platform}"))?;
-    let (_, address, chain) = crate::mcp::login_for(state, project_id, fortigate)?;
+    let crate::mcp::Prepared {
+        address,
+        port,
+        chain,
+        ..
+    } = crate::mcp::login_for(state, project_id, fortigate, usual)?;
     let label = names.first().cloned().unwrap_or_default();
     for (id, _) in chain.iter().take(1) {
         crate::vault_commands::note_use(
@@ -220,7 +226,7 @@ pub(crate) async fn fortigate(
             Some(project_id),
             id,
             &format!("Diagnose: {label} read through its FortiGate"),
-            &address,
+            &crate::device_port::place(&address, port),
         );
     }
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();

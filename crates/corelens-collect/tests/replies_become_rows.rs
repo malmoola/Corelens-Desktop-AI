@@ -1,6 +1,6 @@
 //! A reply in hand becomes the rows a collection would store, with no
-//! sidecar and no device: a template read by the Rust engine, a Corelens
-//! reader, JSON as the sidecar decodes it. A reply nothing reads is said to
+//! session and no device: a template read by the Rust engine, a Corelens
+//! reader, JSON decoded as a collection decodes it. A reply nothing reads is said to
 //! be compared as text, never passed off as a table with no rows. The
 //! replies are the simulated networks' own.
 
@@ -99,7 +99,7 @@ fn routing_neighbours_are_tagged_with_their_protocol_as_a_run_tags_them() {
 }
 
 #[test]
-fn json_is_decoded_as_the_sidecar_decodes_it() {
+fn json_is_decoded_as_a_collection_decodes_it() {
     let nxos = catalog("cisco_nxos");
     let reply = read(
         &nxos,
@@ -118,7 +118,7 @@ fn json_is_decoded_as_the_sidecar_decodes_it() {
     let empty = read(&nxos, "show interface brief", "  \n", &options());
     assert_eq!(empty.outcome.status, "ok");
     assert!(empty.rows.is_empty());
-    // A reply that is not JSON is a parse error, as the sidecar says it is.
+    // A reply that is not JSON is a parse error.
     let broken = read(
         &nxos,
         "show interface brief",
@@ -130,9 +130,9 @@ fn json_is_decoded_as_the_sidecar_decodes_it() {
 }
 
 #[test]
-fn a_reply_the_device_refused_is_unsupported_as_the_sidecar_says() {
-    // The session's own refusal markers make the sidecar answer
-    // `unsupported` before any parser sees the reply.
+fn a_reply_the_device_refused_is_unsupported() {
+    // The session's own refusal markers make the answer `unsupported`
+    // before any parser sees the reply.
     let nxos = catalog("cisco_nxos");
     let refused = read(
         &nxos,

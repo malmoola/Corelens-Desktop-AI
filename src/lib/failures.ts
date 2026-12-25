@@ -1,4 +1,5 @@
-import type { FailureKind } from './ipc';
+import { t } from '../i18n';
+import type { CrawlFailure, FailureKind } from './ipc';
 
 /**
  * A crawl failure carries the address as its own field, and the reason is a
@@ -41,6 +42,10 @@ export function failureAdvice(kind: FailureKind | undefined): string {
       return 'Something is at this address, but nothing is listening on that port.';
     case 'auth-rejected':
       return 'The credentials were refused. Try another set.';
+    case 'enable-refused':
+      return t('crawl.failure.enableAdvice');
+    case 'enable-missing':
+      return t('crawl.failure.enableMissingAdvice');
     case 'auth-timed-out':
       return 'Authentication was never completed — a push factor was not approved in time.';
     case 'no-prompt':
@@ -67,6 +72,10 @@ export function failureHeading(kind: FailureKind | undefined): string {
       return 'Refused the connection';
     case 'auth-rejected':
       return 'Credentials refused';
+    case 'enable-refused':
+      return t('crawl.how.refusedEnable');
+    case 'enable-missing':
+      return t('crawl.how.enableMissing');
     case 'auth-timed-out':
       return 'Second factor not approved';
     case 'no-prompt':
@@ -80,4 +89,48 @@ export function failureHeading(kind: FailureKind | undefined): string {
     default:
       return 'Could not be reached';
   }
+}
+
+/** One cause and the devices it stopped. */
+export interface FailureGroup {
+  /** One per cause within a list. */
+  key: string;
+  heading: string;
+  /** What to do about it, where there is something to say. */
+  advice: string;
+  /** Whether each device still has to say why: not where the heading is
+   *  the reason itself. */
+  reasonPerDevice: boolean;
+  failures: CrawlFailure[];
+}
+
+/**
+ * A run's failures grouped by why, in the order each cause was first met.
+ *
+ * The classic crawler names a kind for every failure, and its reason is a
+ * sentence of the device's own. The collector gives no kind and one fixed
+ * sentence a cause, so there the sentence is the group: a run of four
+ * hundred devices reads as "the login was refused (12)" and "a command
+ * timed out (3)", and each can be tried again by itself.
+ */
+export function failureGroups(failures: readonly CrawlFailure[]): FailureGroup[] {
+  const groups = new Map<string, FailureGroup>();
+  for (const f of failures) {
+    const reason = f.kind ? '' : reasonWithoutAddress(f.address, f.reason).trim();
+    const key = f.kind ? `kind:${f.kind}` : `reason:${reason.toLowerCase()}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = f.kind || !reason
+        ? { key, heading: failureHeading(f.kind), advice: failureAdvice(f.kind), reasonPerDevice: Boolean(f.kind), failures: [] }
+        : { key, heading: reason.charAt(0).toUpperCase() + reason.slice(1), advice: '', reasonPerDevice: false, failures: [] };
+      groups.set(key, group);
+    }
+    group.failures.push(f);
+  }
+  return [...groups.values()];
+}
+
+/** The addresses of a list of failures, each once, in the order they failed. */
+export function failureAddresses(failures: readonly Pick<CrawlFailure, 'address'>[]): string[] {
+  return [...new Set(failures.map((f) => f.address.trim()).filter(Boolean))];
 }

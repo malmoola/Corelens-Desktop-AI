@@ -57,7 +57,6 @@ const ADVICE: Record<IconScanAdvice, MessageKey> = {
   installLibvisioTools: 'iconLibrary.advice.installLibvisioTools',
   brewLibvisio: 'iconLibrary.advice.brewLibvisio',
   reinstallCorelens: 'iconLibrary.advice.reinstallCorelens',
-  storeEdition: 'iconLibrary.advice.storeEdition',
 };
 
 /** One note as a line. */

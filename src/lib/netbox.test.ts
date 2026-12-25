@@ -41,16 +41,16 @@ describe('NetBox from a file', () => {
   // A file saved by a Windows tool often begins with a byte-order mark.
   // It was passed over to see that the text is JSON and then handed to the
   // parser, which refuses it: 'This is neither JSON nor YAML'.
-  it('reads a JSON export that begins with a byte-order mark', () => {
+  it('reads a JSON export that begins with a byte-order mark', async () => {
     const body = JSON.stringify({ count: 1, results: [{ id: 1, name: 'NB-CORE1', device_type: { model: 'C9300' }, role: { name: 'Core' }, site: { name: 'HQ' } }] });
-    const got = readNetbox(`\uFEFF${body}`);
+    const got = await readNetbox(`\uFEFF${body}`);
     expect(got.problems).toEqual([]);
     expect(got.devices).toHaveLength(1);
     expect(got.devices[0]!.name).toBe('NB-CORE1');
   });
 
-  it('reads an API list response of devices', () => {
-    const r = readNetbox(JSON.stringify(devices));
+  it('reads an API list response of devices', async () => {
+    const r = await readNetbox(JSON.stringify(devices));
     expect(r.devices).toHaveLength(2);
     expect(r.devices[0]).toMatchObject({
       name: 'CORE-SW1', type: 'core-switch', address: '192.0.2.10', vendor: 'Cisco', model: 'C9300-48P', serial: 'FOC0000X0AA',
@@ -59,8 +59,8 @@ describe('NetBox from a file', () => {
     expect(r.devices[1]).toMatchObject({ name: 'EDGE-RTR1', type: 'router', address: '', role: 'Router' });
   });
 
-  it('reads cables of either generation, and says which it could not', () => {
-    const r = readNetbox(JSON.stringify(cables));
+  it('reads cables of either generation, and says which it could not', async () => {
+    const r = await readNetbox(JSON.stringify(cables));
     expect(r.links).toEqual([
       { source: 'CORE-SW1', target: 'EDGE-RTR1', sourcePort: 'Gi1/0/1', targetPort: 'Gi0/0/0', label: 'C-0007', healthRule: 'both-endpoints' },
       { source: 'CORE-SW1', target: 'EDGE-RTR1', sourcePort: 'Gi1/0/2', targetPort: 'Gi0/0/1', label: '', healthRule: 'both-endpoints' },
@@ -68,7 +68,7 @@ describe('NetBox from a file', () => {
     expect(r.problems).toEqual(['Cable to-circuit does not end on a device at both sides; skipped.']);
   });
 
-  it('reads a combined file in YAML, filling an address from ip_addresses', () => {
+  it('reads a combined file in YAML, filling an address from ip_addresses', async () => {
     const yaml = `
 devices:
   - name: ACCESS-SW7
@@ -83,14 +83,14 @@ ip_addresses:
 cables:
   results: []
 `;
-    const r = readNetbox(yaml);
+    const r = await readNetbox(yaml);
     expect(r.devices).toEqual([expect.objectContaining({ name: 'ACCESS-SW7', type: 'access-switch', address: '192.0.2.7', model: 'C9200L-24P' })]);
     expect(r.problems).toEqual([]);
   });
 
-  it('refuses what is not NetBox, plainly', () => {
-    expect(readNetbox('{"hello": 1').problems[0]).toMatch(/neither JSON nor YAML/);
-    expect(readNetbox('[{"a": 1}]').problems[0]).toMatch(/No NetBox devices or cables/);
+  it('refuses what is not NetBox, plainly', async () => {
+    expect((await readNetbox('{"hello": 1')).problems[0]).toMatch(/neither JSON nor YAML/);
+    expect((await readNetbox('[{"a": 1}]')).problems[0]).toMatch(/No NetBox devices or cables/);
   });
 
   it('chooses a glyph from the words in a role', () => {

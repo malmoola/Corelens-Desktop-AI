@@ -32,6 +32,39 @@ fn catalyst_9000_model(s: &str) -> bool {
     })
 }
 
+/// Cisco's branch routers by their model numbers, which no family name
+/// above holds: `CISCO2811`, `CISCO 3825` (as CDP writes it), `C891F-K9`,
+/// `C1111-8P`, `C3945`, or the number alone where that is the whole of what
+/// a version line says (`1841`).
+/// Many have switch ports beside their own, so nothing else tells them from
+/// a switch. The numbers are those of Cisco's data sheets; none is a
+/// Catalyst's (`C2960`, `C3650`).
+fn cisco_branch_router(s: &str) -> bool {
+    const NUMBERS: [u16; 86] = [
+        812, 819, 826, 827, 828, 831, 836, 837, 841, 851, 857, 861, 867, 871, 876, 877, 878, 881,
+        886, 887, 888, 891, 892, 896, 897, 898, 899, 921, 926, 927, 931, 1101, 1109, 1111, 1112,
+        1113, 1116, 1117, 1118, 1121, 1126, 1127, 1128, 1131, 1161, 1711, 1712, 1721, 1751, 1760,
+        1801, 1802, 1803, 1811, 1812, 1841, 1861, 1921, 1941, 2610, 2611, 2620, 2621, 2650, 2651,
+        2691, 2801, 2811, 2821, 2851, 2901, 2911, 2921, 2951, 3620, 3640, 3725, 3745, 3825, 3845,
+        3925, 3945, 7204, 7206, 7301, 7304,
+    ];
+    let numbered = |rest: &str| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().is_ok_and(|n: u16| NUMBERS.contains(&n))
+    };
+    let words: Vec<&str> = s
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    numbered(s) && s.chars().all(|c| c.is_ascii_digit())
+        || words.windows(2).any(|w| w[0] == "CISCO" && numbered(w[1]))
+        || words.iter().any(|w| {
+            w.strip_prefix("CISCO")
+                .or_else(|| w.strip_prefix('C'))
+                .is_some_and(numbered)
+        })
+}
+
 /// Classifies a device from whatever the neighbour protocol advertised.
 ///
 /// `capabilities` are the raw words: CDP's "Router Switch IGMP", or LLDP's
@@ -84,7 +117,7 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // them and CDP reports their platform verbatim: a FortiAP advertises
     // "Capabilities: Switch Host", so without the model rule it classifies as a
     // switch and the crawler tries to log into an access point.
-    const AP: [&str; 11] = [
+    const AP: [&str; 13] = [
         "AIR-",
         "AIR ",
         "C9105",
@@ -96,6 +129,9 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
         "MERAKI MR",
         "IAP-",
         "AP-U",
+        // MikroTik's cAP and wAP boards.
+        "RBCAP",
+        "RBWAP",
     ];
     if AP.iter().any(|p| s.contains(p)) {
         return Some(DeviceClass::AccessPoint);
@@ -104,7 +140,9 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     // Firewalls. FPR is Firepower; ASA covers the 5500 series.
     // Juniper's SRX; A Check Point gateway names itself by
     // its appliance number and the word.
-    const FW: [&str; 10] = [
+    const FW: [&str; 11] = [
+        // Huawei's and Ubiquiti's security gateways.
+        "USG",
         "ASA",
         "FPR",
         "FIREPOWER",
@@ -157,6 +195,10 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
         "ISR", "ASR", "CSR", "C8000", "C8200", "C8300", "CISCO19", "CISCO29",
     ];
     if ROUTER.iter().any(|p| s.contains(p)) {
+        return Some(DeviceClass::Router);
+    }
+
+    if cisco_branch_router(s) {
         return Some(DeviceClass::Router);
     }
 
@@ -216,6 +258,16 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     if catalyst_9000_model(s) {
         return Some(DeviceClass::Switch);
     }
+    // MikroTik's Cloud Router Switch and Cloud Smart Switch (`CRS326-…`,
+    // `CSS610-…`) run what its routers run; the board says which it is.
+    // `CRS-1` is another maker's router: a digit must follow at once.
+    if s.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| {
+        w.strip_prefix("CRS")
+            .or_else(|| w.strip_prefix("CSS"))
+            .is_some_and(|n| n.len() >= 3 && n.starts_with(|c: char| c.is_ascii_digit()))
+    }) {
+        return Some(DeviceClass::Switch);
+    }
     // Dell, campus and data centre. Written as whole model prefixes
     // rather than "starts with S or Z", because an estate full of PowerEdge
     // would otherwise fill the diagram with switches: `R740` is a server.
@@ -241,6 +293,22 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
     if s.contains("NEXUS") || s.contains("CATALYST") {
         return Some(DeviceClass::Switch);
     }
+    // Systems that run on one kind of box, by their own names: what lldpd
+    // sends of a Cumulus or a SONiC switch, a Vyatta or a Viptela router;
+    // and Extreme's and Ruckus's switches, in their system descriptions.
+    if s.contains("CUMULUS LINUX")
+        || s.contains("SONIC SOFTWARE")
+        || s.contains("EXTREMEXOS")
+        || s.contains("RUCKUS ICX")
+    {
+        return Some(DeviceClass::Switch);
+    }
+    if ["VYOS", "EDGEOS", "EDGEROUTER", "VEDGE"]
+        .iter()
+        .any(|p| s.contains(p))
+    {
+        return Some(DeviceClass::Router);
+    }
     // A model that says what it is. Every rule above is a family
     // prefix, and an estate has families nobody here has heard of — the
     // model `Aruba JL322A 2930M-48G-PoE+ Switch` matched none of them and
@@ -252,6 +320,28 @@ fn from_platform(s: &str) -> Option<DeviceClass> {
         .any(|w| w == "SWITCH")
     {
         return Some(DeviceClass::Switch);
+    }
+    // A server says which Linux it is: lldpd sends the distribution's name
+    // and the kernel. Below everything else, since a switch's or a
+    // gateway's system is built on one of these and names itself first; and
+    // before the capabilities, since the same lldpd says the server
+    // bridges, routes and is a wireless access point all at once.
+    const SERVER_SYSTEMS: [&str; 12] = [
+        "DEBIAN GNU/LINUX",
+        "UBUNTU",
+        "RED HAT ENTERPRISE LINUX",
+        "CENTOS",
+        "ROCKY LINUX",
+        "ALMALINUX",
+        "FEDORA",
+        "SUSE LINUX",
+        "ORACLE LINUX",
+        "PROXMOX",
+        "VMWARE ESX",
+        "WINDOWS SERVER",
+    ];
+    if SERVER_SYSTEMS.iter().any(|p| s.contains(p)) {
+        return Some(DeviceClass::Server);
     }
 
     None
@@ -469,6 +559,57 @@ pub fn class_from_vendor(vendor: &str) -> Option<DeviceClass> {
 
 #[cfg(test)]
 mod tests {
+
+    /// Cisco's branch routers name themselves by number, and many have
+    /// switch ports. None of the numbers is a Catalyst's or another
+    /// maker's switch.
+    #[test]
+    fn a_cisco_branch_router_is_a_router_by_its_number() {
+        use super::classify;
+        use crate::types::DeviceClass::*;
+        for router in [
+            "CISCO2811",
+            "CISCO2911/K9",
+            "Cisco C891F-K9",
+            "C887VA-K9",
+            "C1111-8P",
+            "CISCO1841",
+            "C3945-SPE150/K9",
+            "CISCO7206VXR",
+            "1841",
+            "2811",
+            "cisco CISCO3845",
+            // As CDP writes the older ones.
+            "Cisco 3825",
+            "cisco 2811",
+            "Cisco 1841",
+            // The 900 series, with four switch ports of its own.
+            "C921-4P",
+            "Cisco C931-4P",
+        ] {
+            assert_eq!(classify(Some(router), &[], None), Router, "{router}");
+        }
+        // A router that also says it bridges, as one with a switch module.
+        assert_eq!(
+            classify(Some("CISCO2811"), &["Router".into(), "Switch".into()], None),
+            Router
+        );
+        let heard = ["Router", "Switch", "IGMP"].map(String::from);
+        assert_eq!(classify(Some("Cisco 3825"), &heard, None), Router);
+        for switch in [
+            "WS-C2960X-24TS-L",
+            "C2960CX",
+            "C3650-48PS",
+            "C3850-24T",
+            "C9300-48P",
+            "C1000-24T-4G-L",
+        ] {
+            assert_eq!(classify(Some(switch), &[], None), Switch, "{switch}");
+        }
+        for other in ["HP 2810-24G", "HPE 1905", "S1941", "AC1811"] {
+            assert_ne!(classify(Some(other), &[], None), Router, "{other}");
+        }
+    }
 
     /// A device list's row is one kind of device whichever engine read it:
     /// what the list calls network equipment is that, the types and

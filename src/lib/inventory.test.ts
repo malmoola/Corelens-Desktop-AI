@@ -1,17 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CrawledDevice } from './ipc';
-import { compressVlans, formatUptime, inventoryOf } from './inventory';
+import { compressVlans, formatUptime, inventoryOf, lastReadOf } from './inventory';
 
 const base: CrawledDevice = {
   hostname: 'SW1', address: '192.0.2.7', addresses: [], probeTarget: '192.0.2.7', class: 'switch',
   platform: null, serial: null, version: null, neighbors: [], hops: 0, reachedBy: 'ssh', attached: [],
 };
 
+describe('when a device was last read', () => {
+  const tables = { ports: [], vlans: [], routes: [], spanningTree: [] };
+  it('is its tables’ time, a later reading that left them, or a table newer than the rest', () => {
+    expect(lastReadOf(undefined)).toBeNull();
+    expect(lastReadOf({ collectedAt: 5, ...tables })).toBe(5);
+    expect(lastReadOf({ collectedAt: 5, readAt: 9, ...tables })).toBe(9);
+    // An older run opened over a newer reading: the table it left is the newer one.
+    expect(lastReadOf({ collectedAt: 5, tableAt: { ports: 7 }, ...tables })).toBe(7);
+    expect(lastReadOf({ collectedAt: 5, tableAt: { ports: 2 }, ...tables })).toBe(5);
+  });
+});
+
 describe('device inventory', () => {
-  it('is absent when the crawl read nothing beyond identity', () => {
-    expect(inventoryOf(base, 1)).toBeUndefined();
-    expect(inventoryOf({ ...base, routes: [], ports: [] }, 1)).toBeUndefined();
+  it('holds only the time a device was read when the crawl read nothing beyond identity, and is absent for one only reported', () => {
+    expect(inventoryOf(base, 1)).toEqual({ collectedAt: 1, ports: [], vlans: [], routes: [], spanningTree: [] });
+    expect(inventoryOf({ ...base, routes: [], ports: [] }, 1)?.collectedAt).toBe(1);
+    expect(inventoryOf({ ...base, reachedBy: 'reported' }, 1)).toBeUndefined();
   });
 
   it('keeps ports with their VLAN mode, VLANs, routes and a spanning-tree summary', () => {

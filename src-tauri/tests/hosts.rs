@@ -16,7 +16,6 @@ const ROOTS: &[&str] = &[
     "src",
     "src-tauri/src",
     "isolation",
-    "sidecar/corelens_sidecar",
     "resources/diagnose",
     "resources/catalog",
 ];

@@ -16,6 +16,10 @@ const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
 
 let failures = 0;
+// A time of day as the dialog writes it, whichever way the Times setting
+// says: a DTG's clock (1405:11Z, or L in the machine's zone), a 24-hour
+// clock or a 12-hour one.
+const CLOCK = String.raw`(?:\d{4}:\d{2}[ZL]|\d{1,2}:\d{2}:\d{2}(?: [AP]M)?)`;
 const check = (name, ok, detail = "") => {
   if (ok) console.log(`ok   ${name}`);
   else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
@@ -130,7 +134,7 @@ await settle(page);
   const text = await planned.innerText().catch(() => "");
   check("before approval the dialog shows what will be read before and after the push", (await planned.count()) === 1 && /show interfaces status/.test(text) && /show ip ospf neighbor/.test(text) && /compares interface/.test(text), text);
   check("each planned command is rated, and one no template reads says it is read by you", (await planned.locator('[data-hint="check-weight"]').count()) === 3 && /read by you, not compared/.test(text));
-  check("it says which run the plan was chosen from, and what the plan left out", /collection run run-0001/.test(text) && /1 command left out of the checks/.test(text));
+  check("it says which run the plan was chosen from, and what the plan left out", /the collection run that finished \S.* found on this device/.test(text) && !/run-0001/.test(text) && /1 command left out of the checks/.test(text));
   check("and what Rust says about the plan", /until you have, the change is held/.test(await planned.locator('[data-hint="check-plan-note"]').innerText().catch(() => "")));
   check("nothing is read now, and no result is shown yet", /Nothing is read now/.test(text) && (await dialog.locator('[data-region="change-checks"]').count()) === 0);
 }
@@ -179,7 +183,7 @@ check("a held change opens the dialog by itself, on the change rather than on it
   check("and within it the fact that regressed before the one expected to move", JSON.stringify(facts) === '["regression","expected"]', JSON.stringify(facts));
   check("the regression shows before and after", /192\.0\.2\.2/.test(await first.locator('[data-fact="regression"]').innerText()) && /gone/.test(await first.locator('[data-fact="regression"]').innerText()));
   const cites = await dialog.locator('[data-region="change-checks"] [data-hint="check-cite"]').allInnerTexts();
-  check("every row cites the device, the command and when each reply arrived by Corelens's clock", cites.length === 3 && cites.every((c) => /SW1 \(192\.0\.2\.10\) answered show/.test(c) && /before at \d{1,2}:\d{2}:\d{2}/.test(c) && /after at \d{1,2}:\d{2}:\d{2}/.test(c) && /Corelens’s clock/.test(c)), JSON.stringify(cites));
+  check("every row cites the device, the command and when each reply arrived by Corelens's clock", cites.length === 3 && cites.every((c) => /SW1 \(192\.0\.2\.10\) answered show/.test(c) && new RegExp(`before at ${CLOCK}`).test(c) && new RegExp(`after at ${CLOCK}`).test(c) && /Corelens’s clock/.test(c)), JSON.stringify(cites));
   check("the verdict counts the regression and the check read as text", /1 fact moved that the change was not expected to move\. 1 check was not compared fact by fact\./.test(await dialog.locator('[data-hint="check-verdict"]').innerText()));
   check("a check read as text keeps both replies for the engineer", /Both replies/.test(await rows.nth(1).innerText()));
 }
@@ -188,7 +192,7 @@ check("a held change opens the dialog by itself, on the change rather than on it
   check("Roll back now and Keep are both offered on the held device", (await held.locator('[data-option="rollback"]').count()) === 1 && (await held.locator('[data-option="keep"]').count()) === 1 && /Roll back now/.test(await held.innerText()) && /Keep the change/.test(await held.innerText()));
   check("nothing is chosen for the engineer, and Approve does nothing yet", (await radios.count()) === 2 && !(await radios.nth(0).isChecked()) && !(await radios.nth(1).isChecked()) && (await held.locator('[data-action="held-approve"]').isDisabled()));
   const timer = await held.locator('[data-region="confirm-timer"] [data-hint="timer-deadline"]').innerText();
-  check("the device's own timer counts down, with when Keep is still possible", /by itself at \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[45]:\d{2} left/.test(timer) && /Keep is possible until \d{1,2}:\d{2}:\d{2}(?: [AP]M)? · 0[34]:\d{2} left/.test(await held.locator('[data-hint="held-keep-until"]').innerText()), timer);
+  check("the device's own timer counts down, with when Keep is still possible", new RegExp(`by itself at ${CLOCK} · 0[45]:\\d{2} left`).test(timer) && new RegExp(`Keep is possible until ${CLOCK} · 0[34]:\\d{2} left`).test(await held.locator('[data-hint="held-keep-until"]').innerText()), timer);
   const before = timer.match(/(\d{2}):(\d{2}) left/);
   // The countdown goes on the clock, once a second: wait for a later reading.
   const secs = (m) => Number(m[1]) * 60 + Number(m[2]);
@@ -287,7 +291,7 @@ await settle(page);
 // and keeping it is offered as plainly as rolling it back, with no timer.
 {
   const forCompare = { rows: [regressedChecks.rows[0], regressedChecks.rows[1]], regressions: 0, notCompared: 1, verdict: "incomplete" };
-  const parent = change("c0ffee35", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", checks: forCompare, verification: [{ command: "every line took effect", ok: true, output: "1 configuration line(s) are in the running configuration." }], message: "Held for your comparison: 1 planned check(s) are read for you to compare. Nothing failed." })]);
+  const parent = change("c0ffee35", { status: "failed", decidedMs: Date.now(), decidedBy: "operator" }, [target({ status: "verifyFailed", checks: forCompare, verification: [{ command: "every line took effect", ok: true, output: "The 1 configuration line is in the running configuration." }], message: "Held for your comparison: 1 planned check is read for you to compare. Nothing failed." })]);
   const rb = change("c0ffee36", { kind: "rollback", source: "corelens", proposer: "Corelens, after change c0ffee35", reason: "left changed", parent: { id: "c0ffee35", seq: 0 } },
     [target({ commands: ["interface GigabitEthernet1/0/24", " no shutdown"], mechanism: "reverseLines", checkPlan: null, assessment: { class: "medium", hardBlocks: [], summary: "The reverse of the change's lines." } })]);
   const kp = change("c0ffee37", { kind: "keep", source: "corelens", proposer: "Corelens, after change c0ffee35", reason: "held for comparison", parent: { id: "c0ffee35", seq: 0 } },
@@ -346,7 +350,7 @@ await settle(page);
   const logged = await logins.innerText().catch(() => "");
   check("each device it will log in to, at the address dialled, with the commands sent there", /CORE-1/.test(logged) && /192\.0\.2\.11/.test(logged) && /show ip ospf neighbor/.test(logged), logged);
   check("a device it reaches that will not be read, and why", /DIST-9/.test(text) && /no address in the diagram/.test(text), text);
-  check("that the run it was read from differs from the device now", /run-0001/.test(text) && /3 lines/.test(text), text);
+  check("that the run it was read from differs from the device now", /From the collection run that finished \S/.test(text) && !/run-0001/.test(text) && /3 lines/.test(text), text);
   check("which lines' reach cannot be assessed, and why", /ntp server 192\.0\.2\.123/.test(text) && /not mapped|cannot say what/i.test(text), text);
   check("a flow whose outcome cannot be told", /192\.0\.2\.200/.test(text) && /cannot be told|unknown/i.test(text), text);
 }

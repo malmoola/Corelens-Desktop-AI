@@ -676,6 +676,84 @@ pub fn run_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The port of its own each device was logged in to on, and whether over
+/// telnet. Nought for a device the run knows no port of (reached through
+/// another's `ssh`, read over an API, not logged in to), and null for every
+/// device of a run from before this was kept.
+pub fn login_port_columns(conn: &Connection) -> rusqlite::Result<()> {
+    let have: Vec<String> = conn
+        .prepare("PRAGMA table_info(collection_devices)")?
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .collect();
+    for col in ["login_port", "login_telnet"] {
+        if !have.iter().any(|c| c == col) {
+            conn.execute(
+                &format!("ALTER TABLE collection_devices ADD COLUMN {col} INTEGER"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps the port a run's device was logged in to on.
+pub fn set_login_port(
+    conn: &Connection,
+    run_id: &str,
+    device_id: &str,
+    port: u16,
+    telnet: bool,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE collection_devices SET login_port = ?3, login_telnet = ?4 WHERE run_id = ?1 AND device_id = ?2",
+        params![run_id, device_id, port, telnet],
+    )?;
+    Ok(())
+}
+
+/// Says that the run knows no port of a device: what the run was pointed at
+/// is then not taken for one, as it is for a run that kept neither.
+pub fn set_no_login_port(conn: &Connection, run_id: &str, device_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE collection_devices SET login_port = 0, login_telnet = NULL WHERE run_id = ?1 AND device_id = ?2",
+        params![run_id, device_id],
+    )?;
+    Ok(())
+}
+
+/// The port each device of a run was logged in to on, by its id in the
+/// run, and whether over telnet; not a device it knows none of.
+pub fn login_ports(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, (u16, bool)>> {
+    let mut stmt = conn.prepare("SELECT device_id, login_port, COALESCE(login_telnet, 0) FROM collection_devices WHERE run_id = ?1 AND login_port > 0")?;
+    let rows = stmt.query_map(params![run_id], |r| {
+        Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?)))
+    })?;
+    rows.collect()
+}
+
+/// The SSH port each device of a run answered on, by its id in the run:
+/// the one it was logged in to on, or, in a run from before that was kept,
+/// the one the whole run was pointed at.
+pub fn ssh_ports_met(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<std::collections::BTreeMap<String, u16>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.device_id, COALESCE(d.login_port, json_extract(r.scope, '$.port'))
+         FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id
+         WHERE d.run_id = ?1
+           AND COALESCE(d.login_port, json_extract(r.scope, '$.port')) > 0
+           AND COALESCE(d.login_telnet, COALESCE(json_extract(r.scope, '$.transport'), 'ssh') = 'telnet') = 0
+           AND (d.login_port IS NOT NULL OR (d.failure IS NULL AND r.source = 'live'))",
+    )?;
+    let rows = stmt.query_map(params![run_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
 /// Stamps a run with what it was pointed at: the targets, limits, subnets
 /// and saved logins by vault id. Never a secret: the collection's input
 /// carries none.
@@ -694,6 +772,10 @@ pub fn set_scope(conn: &Connection, run_id: &str, scope: &impl Serialize) -> rus
 pub struct NotFollowed {
     pub address: String,
     pub reason: String,
+    /// A host's, by the tables that place it: worked out when the topology
+    /// is built, not kept with the run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
 }
 
 /// What a run left unvisited: the device limit when that is what ended
@@ -738,8 +820,10 @@ pub fn left_out(conn: &Connection, run_id: &str) -> rusqlite::Result<LeftOut> {
         .unwrap_or_default())
 }
 
-/// Schema 7: the shadow verdict per command — `match`, `mismatch`
-/// or `error`, what differed first, and which parser produced the rows.
+/// Schema 7: which engine answered each command (`engine`), and two
+/// columns earlier versions filled while they read every reply with two
+/// parsers: the verdict (`match`, `mismatch` or `error`) and what differed
+/// first. Nothing writes those two any more; a run stored then keeps them.
 pub fn shadow_columns(conn: &Connection) -> rusqlite::Result<()> {
     let have: Vec<String> = conn
         .prepare("PRAGMA table_info(command_log)")?
@@ -757,52 +841,6 @@ pub fn shadow_columns(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Per (os, command): how many replies both parsers read, and how many
-/// they disagreed on — the numbers each OS's flip to Rust is decided by.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ShadowLine {
-    pub os: String,
-    pub cmd: String,
-    pub parser: String,
-    pub compared: i64,
-    pub mismatches: i64,
-    pub errors: i64,
-    pub last_detail: Option<String>,
-}
-
-/// Across every run of a project, or every project when `project_id` is `None`.
-pub fn shadow_report(
-    conn: &Connection,
-    project_id: Option<&str>,
-) -> rusqlite::Result<Vec<ShadowLine>> {
-    let mut stmt = conn.prepare(
-        "SELECT COALESCE(d.os, '?'), l.cmd, l.parser,
-                COUNT(*),
-                SUM(CASE WHEN l.shadow = 'mismatch' THEN 1 ELSE 0 END),
-                SUM(CASE WHEN l.shadow = 'error' THEN 1 ELSE 0 END),
-                MAX(CASE WHEN l.shadow IN ('mismatch', 'error') THEN l.shadow_detail END)
-         FROM command_log l
-         JOIN collection_devices d ON d.run_id = l.run_id AND d.device_id = l.device_id
-         JOIN collection_runs r ON r.id = l.run_id
-         WHERE l.shadow IS NOT NULL AND (?1 IS NULL OR r.project_id = ?1)
-         GROUP BY d.os, l.cmd, l.parser
-         ORDER BY d.os, l.cmd",
-    )?;
-    let rows = stmt.query_map(params![project_id], |r| {
-        Ok(ShadowLine {
-            os: r.get(0)?,
-            cmd: r.get(1)?,
-            parser: r.get(2)?,
-            compared: r.get(3)?,
-            mismatches: r.get(4)?,
-            errors: r.get(5)?,
-            last_detail: r.get(6)?,
-        })
-    })?;
-    rows.collect()
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
@@ -815,7 +853,24 @@ pub struct RunSummary {
     pub plan_only: bool,
     pub diagnostic_dir: Option<String>,
     pub source: String,
+    /// The devices the run read anything from: the ones its tables and its
+    /// topology are built from. An address that failed before anything
+    /// answered (it never answered, the login was refused, the session
+    /// would not open though its platform was named) is listed with the
+    /// run and is not counted here; a device that failed, or that the run
+    /// was stopped on, after it had answered something is.
     pub devices: i64,
+    /// The devices read to their end: no failure. With `failed` and
+    /// `stopped` it is what a person is told of the run, wherever the run
+    /// is named: every device of the run is in exactly one of the three.
+    #[serde(default)]
+    pub read: i64,
+    /// The devices that failed, whatever they had answered by then.
+    #[serde(default)]
+    pub failed: i64,
+    /// The devices the run was stopped on.
+    #[serde(default)]
+    pub stopped: i64,
     /// What a live run was pointed at, as `RunScope` in collection.rs
     /// writes it; none for an import or a run from before it was kept.
     pub scope: Option<serde_json::Value>,
@@ -837,6 +892,10 @@ pub struct DeviceSummary {
     pub log: Vec<String>,
     pub plan: Option<serde_json::Value>,
     pub collected_at: i64,
+    /// The commands it answered and nothing was read from, each once, in
+    /// the order they were asked.
+    #[serde(default)]
+    pub unread: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -940,11 +999,50 @@ pub fn mark_abandoned_runs(conn: &Connection) -> rusqlite::Result<usize> {
     )
 }
 
+/// Whether a run's device `d` answered anything: it did not fail, or it was
+/// recognised and its version or one of its commands answered. A platform
+/// named for it beforehand is no answer: a session that would not open
+/// still has one. Nor is the version a device gave to be recognised by
+/// where it then refused the login or its enable password: nothing of it
+/// was read.
+const ANSWERED: &str = "(d.failure IS NULL OR (d.os IS NOT NULL AND ((d.version_text <> '' AND d.failure NOT IN ('auth', 'enable_refused', 'enable_missing')) OR EXISTS (SELECT 1 FROM command_log l WHERE l.run_id = d.run_id AND l.device_id = d.device_id AND l.status = 'ok'))))";
+
+/// The devices of a run that answered anything, by their id in the run:
+/// the ones its tables are read for. A device that failed with nothing
+/// answered has no table to read, whatever platform was named for it.
+pub fn answered_devices(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.device_id FROM collection_devices d WHERE d.run_id = ?1 AND {ANSWERED}"
+    ))?;
+    let rows = stmt.query_map(params![run_id], |r| r.get::<_, String>(0))?;
+    rows.collect()
+}
+
+/// When a run began and, once it has, when it ended.
+pub fn run_began_and_ended(
+    conn: &Connection,
+    run_id: &str,
+) -> rusqlite::Result<(i64, Option<i64>)> {
+    conn.query_row(
+        "SELECT started_ms, finished_ms FROM collection_runs WHERE id = ?1",
+        params![run_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<RunSummary>> {
     let mut stmt = conn.prepare(
-        "SELECT r.id, r.project_id, r.seed, r.started_ms, r.finished_ms, r.status, r.plan_only, r.diagnostic_dir, r.source,
-                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id), r.scope
-         FROM collection_runs r WHERE r.project_id = ?1 ORDER BY r.started_ms DESC",
+        &format!(
+            "SELECT r.id, r.project_id, r.seed, r.started_ms, r.finished_ms, r.status, r.plan_only, r.diagnostic_dir, r.source,
+                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id AND {ANSWERED}), r.scope,
+                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id AND d.failure IS NOT NULL AND d.failure <> 'stopped'),
+                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id AND d.failure IS NULL),
+                (SELECT COUNT(*) FROM collection_devices d WHERE d.run_id = r.id AND d.failure = 'stopped')
+         FROM collection_runs r WHERE r.project_id = ?1 ORDER BY r.started_ms DESC"
+        ),
     )?;
     let rows = stmt.query_map(params![project_id], |r| {
         Ok(RunSummary {
@@ -958,6 +1056,9 @@ pub fn list_runs(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<Ru
             diagnostic_dir: r.get(7)?,
             source: r.get(8)?,
             devices: r.get(9)?,
+            read: r.get(12)?,
+            failed: r.get(11)?,
+            stopped: r.get(13)?,
             scope: r
                 .get::<_, Option<String>>(10)?
                 .and_then(|j| serde_json::from_str(&j).ok())
@@ -1018,7 +1119,57 @@ pub fn write_device(
     Ok(())
 }
 
+/// Takes a device off a run: its row and its command log. For an address
+/// that did not answer and turned out to be another of a device the run
+/// read; it has no row in any table.
+pub fn forget_device(conn: &Connection, run_id: &str, device_id: &str) -> rusqlite::Result<()> {
+    for table in ["command_log", "collection_devices"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE run_id = ?1 AND device_id = ?2"),
+            params![run_id, device_id],
+        )?;
+    }
+    Ok(())
+}
+
+/// By device, the commands of a run whose replies were answered and not
+/// read, as the run's log has them; with `table`, only the ones that would
+/// have fed it.
+pub fn unread_by_device(
+    conn: &Connection,
+    run_id: &str,
+    table: Option<&str>,
+) -> rusqlite::Result<std::collections::BTreeMap<String, Vec<String>>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut stmt = conn.prepare(
+        "SELECT device_id, cmd, status, error, feeds FROM command_log
+         WHERE run_id = ?1 AND kind = 'command' AND (status = 'parse_error' OR error IS NOT NULL)
+         ORDER BY device_id, seq",
+    )?;
+    let mut rows = stmt.query(params![run_id])?;
+    while let Some(r) = rows.next()? {
+        let (status, error): (String, Option<String>) = (r.get(2)?, r.get(3)?);
+        if !corelens_collect::unread::is_unread(&status, error.as_deref()) {
+            continue;
+        }
+        if let Some(table) = table {
+            let feeds: String = r.get(4)?;
+            let feeds: Vec<String> = serde_json::from_str(&feeds).unwrap_or_default();
+            if !feeds.iter().any(|t| t == table) {
+                continue;
+            }
+        }
+        let cmd: String = r.get(1)?;
+        let of = out.entry(r.get(0)?).or_default();
+        if !of.contains(&cmd) {
+            of.push(cmd);
+        }
+    }
+    Ok(out)
+}
+
 pub fn list_devices(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<DeviceSummary>> {
+    let mut unread = unread_by_device(conn, run_id, None)?;
     let mut stmt = conn.prepare("SELECT device_id, host, os, role, caps, version_text, prompt, context_kind, contexts, failure, log, plan, collected_at FROM collection_devices WHERE run_id = ?1 ORDER BY collected_at")?;
     let rows = stmt.query_map(params![run_id], |r| {
         let caps: String = r.get(4)?;
@@ -1039,9 +1190,16 @@ pub fn list_devices(conn: &Connection, run_id: &str) -> rusqlite::Result<Vec<Dev
             log: serde_json::from_str(&log).unwrap_or_default(),
             plan: plan.and_then(|p| serde_json::from_str(&p).ok()),
             collected_at: r.get(12)?,
+            unread: Vec::new(),
         })
     })?;
-    rows.collect()
+    rows.map(|d| {
+        d.map(|mut d| {
+            d.unread = unread.remove(&d.device_id).unwrap_or_default();
+            d
+        })
+    })
+    .collect()
 }
 
 #[allow(clippy::too_many_arguments)] // one row, one call
@@ -1083,9 +1241,17 @@ pub fn write_log(
     Ok(())
 }
 
-/// Per host, the step ids its latest run in this project marked
-/// `unsupported` — the device said it has no such command — so the next run
-/// does not ask them again.
+/// Per host, the step ids the device refused the last time it was asked
+/// them in this project (`unsupported`: the device said it has no such
+/// command), so the next run does not ask them again.
+///
+/// It is the last time each command was asked that counts, not the host's
+/// latest run: a run that did not ask the command says nothing about it.
+/// The run after a refusal leaves the command out (`skipped`), captures
+/// read in from a folder are no answer of the device's, and a preview of
+/// the plan asks nothing; going by the latest run alone, each of those
+/// forgot the refusal and the command was asked again. A device that ended
+/// with a failure is not consulted, as before.
 pub fn unsupported_by_host(
     conn: &Connection,
     project_id: &str,
@@ -1093,15 +1259,17 @@ pub fn unsupported_by_host(
     let mut out: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
         std::collections::BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT d.host, l.step_id
-         FROM command_log l
-         JOIN collection_devices d ON d.run_id = l.run_id AND d.device_id = l.device_id
-         JOIN collection_runs r ON r.id = l.run_id
-         WHERE r.project_id = ?1 AND l.status = 'unsupported'
-           AND l.run_id = (
-             SELECT d2.run_id FROM collection_devices d2 JOIN collection_runs r2 ON r2.id = d2.run_id
-             WHERE r2.project_id = ?1 AND d2.host = d.host AND d2.failure IS NULL
-             ORDER BY d2.collected_at DESC LIMIT 1)",
+        "WITH asked AS (
+           SELECT d.host AS host, l.step_id AS step, l.status AS status,
+                  DENSE_RANK() OVER (
+                    PARTITION BY d.host, l.step_id
+                    ORDER BY d.collected_at DESC, r.started_ms DESC, l.run_id DESC) AS latest
+           FROM command_log l
+           JOIN collection_devices d ON d.run_id = l.run_id AND d.device_id = l.device_id
+           JOIN collection_runs r ON r.id = l.run_id
+           WHERE r.project_id = ?1 AND r.source <> 'import' AND d.failure IS NULL
+             AND l.status <> 'skipped')
+         SELECT DISTINCT host, step FROM asked WHERE latest = 1 AND status = 'unsupported'",
     )?;
     let rows = stmt.query_map([project_id], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -1111,6 +1279,34 @@ pub fn unsupported_by_host(
         out.entry(host).or_default().insert(step);
     }
     Ok(out)
+}
+
+/// The hosts whose latest SSH login in this project was on another port than
+/// `port`. What answered there can be another box (a port forward has one
+/// behind each), so what earlier runs learned of the host by its address,
+/// its platform and the commands it refused, is not taken for this one's.
+pub fn hosts_met_on_another_port(
+    conn: &Connection,
+    project_id: &str,
+    port: u16,
+) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut last: std::collections::BTreeMap<String, u16> = std::collections::BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT d.host, d.login_port
+         FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id
+         WHERE r.project_id = ?1 AND d.login_port > 0 AND COALESCE(d.login_telnet, 0) = 0
+         ORDER BY d.collected_at, r.started_ms, d.rowid",
+    )?;
+    let rows = stmt.query_map([project_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    for row in rows {
+        let (host, port) = row?;
+        last.insert(host, port);
+    }
+    Ok(last
+        .into_iter()
+        .filter(|(_, p)| *p != port)
+        .map(|(host, _)| host)
+        .collect())
 }
 
 /// Per host, the catalog `os` its latest device row in this project was
@@ -1716,8 +1912,11 @@ mod tests {
         assert!(rows[1].get("_cmd").is_none() && rows[1].get("_seq").is_none());
     }
 
+    /// A run stored by an earlier version reads back as it was written:
+    /// the engine that answered each command, `sidecar` among them, and
+    /// what two parsers compared made of a reply.
     #[test]
-    fn the_shadow_report_counts_per_os_and_command() {
+    fn a_log_line_from_an_earlier_version_reads_back_as_it_was_stored() {
         let c = conn();
         open_run(&c, "run-1", "p1", "seed", false, None, "live").unwrap();
         write_device(
@@ -1780,40 +1979,23 @@ mod tests {
             ),
         )
         .unwrap();
-        write_log(
-            &c,
-            "run-1",
-            "dev-1",
-            3,
-            &entry(3, "show version", Some("match"), None),
-        )
-        .unwrap();
-        write_log(&c, "run-1", "dev-1", 4, &entry(4, "show clock", None, None)).unwrap();
-        let report = shadow_report(&c, Some("p1")).unwrap();
+        write_log(&c, "run-1", "dev-1", 3, &entry(3, "show clock", None, None)).unwrap();
+        let log = list_log(&c, "run-1", None).unwrap();
         assert_eq!(
-            report.len(),
-            2,
-            "the command with no shadow verdict is not counted"
+            log.iter()
+                .map(|l| (l.engine.as_deref(), l.shadow.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                (Some("sidecar"), Some("match")),
+                (Some("sidecar"), Some("mismatch")),
+                (Some("sidecar"), None),
+            ]
         );
-        let arp = report.iter().find(|l| l.cmd == "show ip arp").unwrap();
-        assert_eq!(
-            (arp.os.as_str(), arp.compared, arp.mismatches, arp.errors),
-            ("cisco_ios", 2, 1, 0)
-        );
-        assert!(arp.last_detail.as_deref().unwrap().contains("field age"));
-        assert_eq!(
-            report
-                .iter()
-                .find(|l| l.cmd == "show version")
-                .unwrap()
-                .mismatches,
-            0
-        );
-        assert!(shadow_report(&c, Some("other")).unwrap().is_empty());
-        assert_eq!(
-            list_log(&c, "run-1", None).unwrap()[1].shadow.as_deref(),
-            Some("mismatch")
-        );
+        assert!(log[1]
+            .shadow_detail
+            .as_deref()
+            .is_some_and(|d| d.contains("field age")));
+        assert_eq!(log[2].shadow_detail, None);
     }
 
     /// Every column the normaliser can give a row of any table is a column
@@ -2050,6 +2232,107 @@ mod tests {
         assert!(unsupported_by_host(&c, "p2").unwrap().is_empty());
     }
 
+    /// What a device refused stays refused until it is asked again and
+    /// answers. A run that did not ask it forgets nothing: the next run,
+    /// which leaves the command out because it was refused; captures read
+    /// in from a folder; a preview of the plan. Only a run that asks the
+    /// command again and is answered takes it off the list.
+    #[test]
+    fn what_a_host_refused_is_not_forgotten_by_a_run_that_did_not_ask_it() {
+        let c = conn();
+        let entry = |step: &str, status: &str| LogEntry {
+            device_id: "dev-1".into(),
+            seq: 1,
+            step_id: step.into(),
+            cmd: step.into(),
+            kind: "command".into(),
+            context_kind: None,
+            context_name: None,
+            gate: "always".into(),
+            parser: "none".into(),
+            feeds: vec![],
+            status: status.into(),
+            duration_ms: 1,
+            rows: 0,
+            raw_ref: None,
+            error: None,
+            verified: None,
+            shadow: None,
+            shadow_detail: None,
+            engine: None,
+            ran_at: None,
+        };
+        // A run of the host at its time, with what its commands came to.
+        let run = |id: &str, source: &str, plan_only: bool, at: i64, steps: &[(&str, &str)]| {
+            open_run(&c, id, "p1", "h", plan_only, None, source).unwrap();
+            write_device(
+                &c,
+                id,
+                "dev-1",
+                "192.0.2.7",
+                Some("cisco_ios"),
+                None,
+                &[],
+                "",
+                "",
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            c.execute(
+                "UPDATE collection_devices SET collected_at = ?2 WHERE run_id = ?1",
+                params![id, at],
+            )
+            .unwrap();
+            for (n, (step, status)) in steps.iter().enumerate() {
+                write_log(&c, id, "dev-1", n as i64 + 1, &entry(step, status)).unwrap();
+            }
+            finish_run(&c, id, "finished").unwrap();
+        };
+        let refused = || {
+            unsupported_by_host(&c, "p1")
+                .unwrap()
+                .remove("192.0.2.7")
+                .map(|s| s.into_iter().collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        run(
+            "run-1",
+            "live",
+            false,
+            1000,
+            &[("show_switch", "unsupported"), ("show_version", "ok")],
+        );
+        assert_eq!(refused(), ["show_switch"]);
+        // The next run leaves it out, as told: it is still refused after it.
+        run(
+            "run-2",
+            "live",
+            false,
+            2000,
+            &[("show_switch", "skipped"), ("show_version", "ok")],
+        );
+        assert_eq!(refused(), ["show_switch"], "after the run that left it out");
+        // Captures read in from a folder are no answer of the device's to this.
+        run("run-3", "import", false, 3000, &[("show_version", "ok")]);
+        assert_eq!(refused(), ["show_switch"], "after an import");
+        // A preview of the plan asks none of the commands.
+        run("run-4", "live", true, 4000, &[]);
+        assert_eq!(refused(), ["show_switch"], "after a preview of the plan");
+        // Asked again and answered: it is refused no longer.
+        run(
+            "run-5",
+            "live",
+            false,
+            5000,
+            &[("show_switch", "ok"), ("show_version", "ok")],
+        );
+        assert!(refused().is_empty(), "{:?}", refused());
+    }
+
     /// Each host's OS from its latest device row in the project; a host
     /// whose latest row failed is forgotten, and another project's hosts
     /// are not consulted.
@@ -2098,6 +2381,97 @@ mod tests {
         );
     }
 
+    /// A run's devices are the ones it read anything from: an address that
+    /// never answered, or whose login was refused, is not a device of the
+    /// run, and a device that failed part-way is. What a person is told of
+    /// the run counts each device once: read to its end, failed, or stopped
+    /// on. And the run's tables are read for the devices that answered and
+    /// no others: one whose platform was only named beforehand is not among
+    /// them.
+    #[test]
+    fn a_run_counts_the_devices_it_read_and_not_the_addresses_that_failed() {
+        let c = conn();
+        open_run(&c, "run-1", "p1", "seed", false, None, "live").unwrap();
+        let device = |id: &str, os: Option<&str>, failure: Option<&str>| {
+            write_device(
+                &c,
+                "run-1",
+                id,
+                id,
+                os,
+                None,
+                &[],
+                "",
+                "",
+                None,
+                &[],
+                failure,
+                &[],
+                None,
+            )
+            .unwrap();
+        };
+        device("192.0.2.1", Some("cisco_ios"), None);
+        // Failed part-way: one of its commands had answered.
+        device("192.0.2.2", Some("cisco_ios"), Some("timeout"));
+        c.execute(
+            "INSERT INTO command_log (run_id, device_id, seq, step_id, cmd, kind, status, collected_at)
+             VALUES ('run-1', '192.0.2.2', 0, 's1', 'show version', 'command', 'ok', 0)",
+            [],
+        )
+        .unwrap();
+        for n in 3..=6 {
+            device(&format!("192.0.2.{n}"), None, Some("timeout"));
+        }
+        // Its platform named beforehand, and its session never opened:
+        // nothing of it answered.
+        device("192.0.2.7", Some("cisco_ios"), Some("error"));
+        // The run was stopped on two: one had answered a command, the
+        // other had not been recognised yet.
+        device("192.0.2.8", Some("cisco_ios"), Some("stopped"));
+        c.execute(
+            "INSERT INTO command_log (run_id, device_id, seq, step_id, cmd, kind, status, collected_at)
+             VALUES ('run-1', '192.0.2.8', 0, 's1', 'show version', 'command', 'ok', 0)",
+            [],
+        )
+        .unwrap();
+        device("192.0.2.9", None, Some("stopped"));
+        let runs = list_runs(&c, "p1").unwrap();
+        // The devices it has anything from: read, failed part-way, stopped part-way.
+        assert_eq!(runs[0].devices, 3);
+        // What is told of it: every device once.
+        assert_eq!(
+            (runs[0].read, runs[0].failed, runs[0].stopped),
+            (1, 6, 2),
+            "read, failed, stopped"
+        );
+        // Every address it tried is still listed with the run.
+        assert_eq!(list_devices(&c, "run-1").unwrap().len(), 9);
+        // Its tables are read for the devices that answered, and for none
+        // of the others: not the one whose platform was only named.
+        let mut read: Vec<String> = topology_input(&c, "run-1")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.host)
+            .collect();
+        read.sort();
+        assert_eq!(read, ["192.0.2.1", "192.0.2.2", "192.0.2.8"]);
+        assert_eq!(
+            answered_devices(&c, "run-1")
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["192.0.2.1", "192.0.2.2", "192.0.2.8"]
+        );
+        // When it began, and that it has not ended.
+        let (began, ended) = run_began_and_ended(&c, "run-1").unwrap();
+        assert_eq!((began, ended), (runs[0].started_ms, None));
+        finish_run(&c, "run-1", "finished").unwrap();
+        let ended = run_began_and_ended(&c, "run-1").unwrap().1;
+        assert_eq!(ended, list_runs(&c, "p1").unwrap()[0].finished_ms);
+        assert!(ended.is_some());
+    }
+
     #[test]
     fn a_run_its_devices_and_its_log_read_back_and_cascade() {
         let c = conn();
@@ -2138,20 +2512,23 @@ mod tests {
             verified: Some("lab".into()),
             shadow: None,
             shadow_detail: None,
-            engine: Some("sidecar".into()),
+            engine: Some("rust".into()),
             ran_at: None,
         };
         write_log(&c, "run-1", "dev-1", 1, &e).unwrap();
         finish_run(&c, "run-1", "finished").unwrap();
         let runs = list_runs(&c, "p1").unwrap();
         assert_eq!(runs.len(), 1);
+        // Its one address refused the login: listed with the run below, and
+        // not a device the run read.
         assert!(
             runs[0].plan_only
-                && runs[0].devices == 1
+                && runs[0].devices == 0
                 && runs[0].status == "finished"
                 && runs[0].finished_ms.is_some()
         );
         let devices = list_devices(&c, "run-1").unwrap();
+        assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].contexts, vec!["root"]);
         assert_eq!(devices[0].failure.as_deref(), Some("auth"));
         assert_eq!(devices[0].plan.as_ref().unwrap()["steps"], json!([]));
@@ -2347,8 +2724,13 @@ fn run_input(
     only: Option<&[&str]>,
 ) -> rusqlite::Result<Vec<corelens_topology::DeviceIn>> {
     let mut out = Vec::new();
+    // A device that failed with nothing answered is no device of the run's
+    // tables: one never recognised, and one whose platform was named
+    // beforehand (a hint, or what its last run found) and whose session
+    // then would not open. Neither was read.
+    let answered = answered_devices(conn, run_id)?;
     for d in list_devices(conn, run_id)? {
-        if d.failure.is_some() && d.os.is_none() {
+        if !answered.contains(&d.device_id) {
             continue;
         }
         let mut tables = std::collections::BTreeMap::new();

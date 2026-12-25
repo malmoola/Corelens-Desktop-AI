@@ -2,11 +2,24 @@
  * The ring band: where a new link is drawn from.
  *
  * A device under the pointer shows a band along its outline, the ring round
- * a glyph or the edge of a box, of the same width on screen at every zoom. A
- * press anywhere on it starts a link from that point, a line follows the
- * pointer, and the link is made where it is let go: on another device's band
- * its end is placed there, on a device's middle it is left for the layout to
- * place, and on empty canvas, or with Escape, nothing is made.
+ * a glyph or the edge of a box, of the same width on screen at every zoom
+ * (narrower on a device drawn very small, which keeps a middle to be moved
+ * by). A press anywhere on it starts a link, a line follows the pointer, and the
+ * link is made where it is let go: anywhere on another device, its middle,
+ * its band or its name; on empty canvas, or with Escape, nothing is made.
+ * The end let go on the band stays at that point of it when that is on the
+ * side of its device facing the other one; otherwise, and always at the
+ * device the link was pressed out of, the layout places the end, on the
+ * facing side. No port is named at either end: none is shown while a link
+ * is drawn.
+ *
+ * Where a link already ends on the band, a press takes hold of that end and
+ * slides it round the device. It does no more than that: dragged away from
+ * the device the end goes back, and the drag is a new link from the point
+ * pressed, as from anywhere else on the band. Links end at the middle of
+ * the side facing their other device, which is where the next link from
+ * that side is drawn from; taken to the next device, the end moved the link
+ * that was there and made no new one.
  *
  * One layer for the whole canvas, drawn above the devices, rather than an
  * element on every device: the band is drawn only for the device the pointer
@@ -23,50 +36,59 @@ import { useStore, type TopoNode } from '../../state/store';
 import { activePage } from '../../lib/pages';
 import { followPointer } from '../../lib/pointerDrag';
 import { steadyFrom } from '../../lib/steady';
-import { CLOUD_PATH, RING_GAP, ROUNDED_RADIUS, canvasShapeOf, type Pt, type Shape } from '../../lib/linkLayout';
+import { RING_GAP, ROUNDED_RADIUS, canvasShapeOf, cloudOutline, type Pt, type Shape } from '../../lib/linkLayout';
 import { linkLayoutOf } from '../../state/linkLayoutStore';
 import { useDragOverlay } from '../../state/dragOverlay';
 import {
-  BAND_INNER,
-  BAND_OUTER,
   bandDeviceAt,
   bandGesture,
+  bandReach,
   bodyAt,
+  drawnLinkEnds,
   endTargetAt,
   hasBand,
+  isSectionNode,
   linkEndAt,
   onResizer,
   outlinePointAt,
-  type EndTarget,
+  type DrawnEnd,
   type HitNode,
   type PublishedEnd,
 } from '../../lib/ringHit';
 import { isFoldId } from '../../lib/bundles';
 import { createLink } from '../../lib/createLink';
-import { beginEndDrag, useLinkGesture } from './endDrag';
+import { beginEndDrag, drawnUnder, nameUnder, releaseEnd, useLinkGesture } from './endDrag';
+import { setPointed } from './traced';
 
 /** A link being drawn. */
 interface Ghost {
   from: string;
   start: Pt;
   to: Pt;
-  target: EndTarget | null;
+  /** Where the far end will stay, when it is let go on a point that keeps it. */
+  placed: Pt | null;
 }
 
 /** At most this many selected devices show a band of their own. */
 const SELECTED_BANDS = 8;
 
-/** The band along one shape's outline, `inset` inside it: the stroke is the
- *  band, so its middle sits between the band's inner and outer reach. */
-function BandShape({ s, inset, className, id, onPointerDown, title }: {
+/** The band along one shape's outline at zoom `k`: the stroke is the band,
+ *  so its middle sits between how far the band reaches inside the outline
+ *  and how far outside. Its width is worked out here: a stroke set not to
+ *  scale scales all the same, drawn and pressed, with what the canvas around
+ *  the drawing is scaled by, and at a third of the size the band was a
+ *  third as wide. */
+function BandShape({ s, k, className, id, onPointerDown, title }: {
   s: Shape;
-  inset: number;
+  k: number;
   className: string;
   id: string;
   onPointerDown?: (e: React.PointerEvent<SVGElement>) => void;
   title?: string;
 }) {
-  const common = { className, 'data-node': id, onPointerDown, children: title ? <title>{title}</title> : undefined };
+  const reach = bandReach(s, k);
+  const inset = (reach.inner - reach.outer) / 2;
+  const common = { className, style: { strokeWidth: reach.inner + reach.outer }, 'data-node': id, onPointerDown, children: title ? <title>{title}</title> : undefined };
   const cx = s.x + s.w / 2;
   const cy = s.y + s.h / 2;
   if (s.round) {
@@ -75,12 +97,14 @@ function BandShape({ s, inset, className, id, onPointerDown, title }: {
   const outline = s.outline ?? 'box';
   if (outline === 'ellipse') return <ellipse {...common} cx={cx} cy={cy} rx={Math.max(1, s.w / 2 - inset)} ry={Math.max(1, s.h / 2 - inset)} />;
   if (outline === 'diamond') {
+    // Its box turned about its middle, as it is drawn and as links meet it:
+    // the tips reach out of the box.
     const hw = Math.max(1, s.w / 2 - inset);
     const hh = Math.max(1, s.h / 2 - inset);
-    return <polygon {...common} points={`${cx},${cy - hh} ${cx + hw},${cy} ${cx},${cy + hh} ${cx - hw},${cy}`} />;
+    return <rect {...common} x={cx - hw} y={cy - hh} width={2 * hw} height={2 * hh} transform={`rotate(45 ${cx} ${cy})`} />;
   }
   if (outline === 'cloud') {
-    return <path {...common} d={CLOUD_PATH} transform={`translate(${s.x} ${s.y}) scale(${s.w / 200} ${s.h / 100})`} />;
+    return <polygon {...common} points={cloudOutline(s, inset).map((p) => `${p.x},${p.y}`).join(' ')} />;
   }
   const w = Math.max(1, s.w - 2 * inset);
   const h = Math.max(1, s.h - 2 * inset);
@@ -104,25 +128,50 @@ const selectedBandsOf = steadyFrom<TopoNode, string>((nodes) => {
   return ids.join('\n');
 }, (a, b) => a === b);
 
-export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'glyph' | 'card' }) {
+export const LinkBands = memo(function LinkBands({ nodeStyle, lookOnly = false }: {
+  nodeStyle: 'glyph' | 'card';
+  /** Where the page is shown and not worked on: the device under the
+   *  pointer is still told to the port chips that wait for it, and no band,
+   *  grip or line is drawn. */
+  lookOnly?: boolean;
+}) {
   const rf = useReactFlow();
   const flowStore = useStoreApi();
   const shapeOf = useMemo(() => canvasShapeOf(nodeStyle) as (n: HitNode) => Shape, [nodeStyle]);
   const [hover, setHover] = useState<string | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
+  // The device under the pointer, for what waits to be pointed at: the
+  // port chips shown on hover.
+  useEffect(() => {
+    setPointed(ghost ? null : hover);
+  }, [hover, ghost]);
+  useEffect(() => () => setPointed(null), []);
   // The band stands aside where something that comes before it is.
   const [yielding, setYielding] = useState(false);
-  // The zoom is read only while a band is drawn, so a zoom with nothing
-  // under the pointer renders nothing here.
   const live = hover !== null || ghost !== null;
-  const zoom = useFlowStore(live ? zoomOf : still);
   // The selected devices that show a band, a few, never a page's worth, and
   // where each stands: a band is drawn again when its device is moved (a
   // drop, a nudge, an arrange), not left where the device was.
   const selectedKey = useStore((s) => selectedBandsOf(activePage(s.doc).nodes));
+  // The zoom is read only while a band is drawn, so a zoom with nothing
+  // under the pointer and nothing selected renders nothing here.
+  const zoom = useFlowStore(live || selectedKey ? zoomOf : still);
   // A band marks a device at rest. While a drag is in flight the document
   // still has the devices where they were, so none is drawn until the drop.
   const dragging = useDragOverlay((s) => s.moved !== null);
+
+  // Said on the canvas while a link is drawn or an end moved: what is
+  // written under a device is the device then (`nameUnder`).
+  useEffect(() => {
+    const dom = flowStore.getState().domNode;
+    if (!dom) return;
+    const say = (g: { active: boolean }) => dom.toggleAttribute('data-linking', g.active);
+    const stop = useLinkGesture.subscribe(say);
+    return () => {
+      stop();
+      dom.removeAttribute('data-linking');
+    };
+  }, [flowStore]);
 
   const nodesNow = useCallback(() => flowStore.getState().nodes as TopoNode[], [flowStore]);
 
@@ -209,19 +258,21 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
     };
   }, [flowStore, rf, shapeOf, nodesNow, selectedEnds]);
 
-  /** A press on the band: a new link from that point of the outline. */
+  /** A press on the band: a new link from that point of the outline. With
+   *  `resume`, the press began as something else and has already moved: the
+   *  link is drawn on from where the pointer is now. */
   const startLink = useCallback(
-    (id: string, e: React.PointerEvent) => {
-      const k = flowStore.getState().transform[2];
+    (id: string, e: { clientX: number; clientY: number }, resume?: PointerEvent) => {
       const from = nodesNow().find((n) => n.id === id);
       if (!from) return;
       const f = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-      const start = outlinePointAt(from, shapeOf(from), f, k);
+      const start = outlinePointAt(from, shapeOf(from), f);
       const sx = e.clientX;
       const sy = e.clientY;
       let moved = false;
-      let latest: Ghost = { from: id, start: start.at, to: start.at, target: null };
-      let body: string | null = null;
+      let latest: Ghost = { from: id, start: start.at, to: start.at, placed: null };
+      // The device the link would go to, and its two ends, were it let go now.
+      let made: { to: string; source: DrawnEnd; target: DrawnEnd } | null = null;
       setGhost(latest);
       useLinkGesture.getState().set(true);
       const move = (ev: PointerEvent) => {
@@ -230,9 +281,27 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
         const p = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
         const zk = flowStore.getState().transform[2];
         const nodes = nodesNow();
-        const target = endTargetAt(nodes.filter((n) => n.id !== id), p, { zoom: zk, shapeOf, outlineBand: BAND_INNER });
-        body = target ? null : (bodyAt(nodes, p, shapeOf)?.id ?? null);
-        latest = { ...latest, to: target ? target.at : p, target };
+        const self = nodes.find((n) => n.id === id);
+        // On a device's band, in its body, or on what is painted as part of
+        // it, its name: all of them are that device. A section is joined
+        // only at its edge.
+        const byName = nameUnder(ev.clientX, ev.clientY);
+        const onName = byName && byName !== id ? nodes.find((n) => n.id === byName) : undefined;
+        const hit = onName ? null : endTargetAt(nodes.filter((n) => n.id !== id), p, { zoom: zk, shapeOf, drawing: true });
+        const painted = () => {
+          const under = drawnUnder(ev.clientX, ev.clientY);
+          const n = under ? nodes.find((x) => x.id === under) : undefined;
+          return n && !isSectionNode(n) ? n : undefined;
+        };
+        const over = onName ?? (hit ? nodes.find((n) => n.id === hit.nodeId) : (bodyAt(nodes, p, shapeOf) ?? painted()));
+        if (self && over && over.id !== id) {
+          const ends = drawnLinkEnds(shapeOf(self), start, shapeOf(over), hit);
+          made = { to: over.id, ...ends };
+          latest = { ...latest, start: ends.source.at, to: ends.target.at, placed: ends.target.anchor ? ends.target.at : null };
+        } else {
+          made = null;
+          latest = { ...latest, start: start.at, to: p, placed: null };
+        }
         setGhost(latest);
       };
       let stopKeys = () => {};
@@ -249,10 +318,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
           useStore.getState().selectOnly(id, null);
           return;
         }
-        const fromEnd = { id, anchor: start.anchor, ...(start.port ? { port: start.port.name } : {}) };
-        const tg = latest.target;
-        if (tg) createLink(fromEnd, { id: tg.nodeId, anchor: tg.anchor, ...(tg.port ? { port: tg.port.name } : {}) });
-        else if (body) createLink(fromEnd, { id: body });
+        if (made) createLink({ id, anchor: made.source.anchor }, { id: made.to, anchor: made.target.anchor });
       };
       const cancel = followPointer(window, move, up, finish);
       const onKey = (ev: KeyboardEvent) => {
@@ -263,6 +329,10 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
       };
       window.addEventListener('keydown', onKey, true);
       stopKeys = () => window.removeEventListener('keydown', onKey, true);
+      if (resume) {
+        moved = true;
+        move(resume);
+      }
     },
     [flowStore, nodesNow, rf, shapeOf],
   );
@@ -292,12 +362,17 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
       }
       if (gesture === 'end' && end) {
         setHover(null);
-        beginEndDrag(end.edgeId, end.which, e);
+        // A selected link's end is taken as by its own handle, and goes
+        // where it is put. Any other is slid round this device only: taken
+        // away from it, the drag is a new link from the point pressed.
+        const chosen = selectedEnds().some((s) => s.edgeId === end.edgeId);
+        const at = { clientX: e.clientX, clientY: e.clientY };
+        beginEndDrag(end.edgeId, end.which, e, chosen ? undefined : { leaves: (ev) => startLink(id, at, ev) });
         return;
       }
       startLink(id, e);
     },
-    [startLink, endsAt, flowStore, rf, nodesNow, shapeOf],
+    [startLink, endsAt, selectedEnds, flowStore, rf, nodesNow, shapeOf],
   );
 
   /** A double-click on an end's grip puts that end back on automatic; the
@@ -308,22 +383,12 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
     const edgeId = el.getAttribute('data-edge');
     const which = el.getAttribute('data-end');
     if (!edgeId || (which !== 'source' && which !== 'target')) return;
-    const store = useStore.getState();
-    const link = activePage(store.doc).edges.find((x) => x.id === edgeId);
-    if (!link) return;
-    const other = which === 'source' ? link.data?.targetAnchor : link.data?.sourceAnchor;
-    store.commit();
-    store.updateEdgeData(edgeId, which === 'source'
-      ? { sourceAnchor: undefined, pinnedSides: other ? true : undefined }
-      : { targetAnchor: undefined, pinnedSides: other ? true : undefined });
+    releaseEnd(edgeId, which);
   }, []);
 
   const nodes = live || selectedKey ? nodesNow() : [];
   const byId = (id: string) => nodes.find((n) => n.id === id);
   const k = Math.max(0.01, zoom);
-  // The stroke is the band: its middle sits between how far it reaches
-  // inside the outline and how far outside.
-  const inset = (BAND_INNER - BAND_OUTER) / 2 / k;
   const selected = selectedKey && !dragging ? selectedKey.split('\n').map((l) => l.split('\t')[0]!) : [];
   // Where a selected device stands is the document's: the canvas's own
   // copy can still be a frame behind a move.
@@ -336,7 +401,7 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
   const hovered = hover ? byId(hover) : undefined;
   const from = ghost ? byId(ghost.from) : undefined;
   const grips = hovered && !ghost ? deviceEnds(hovered.id) : [];
-  if (!hovered && !ghost && selected.length === 0) return null;
+  if (lookOnly || (!hovered && !ghost && selected.length === 0)) return null;
   return (
     <ViewportPortal>
       {/* One pixel, not none: an <svg> 0 wide or 0 high is not rendered at
@@ -347,13 +412,13 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
           .filter((id) => id !== hover)
           .map((id) => {
             const n = atRest(id);
-            return n ? <BandShape key={id} s={shapeOf(n)} inset={inset} id={id} className="cv-link-band is-selected" /> : null;
+            return n ? <BandShape key={id} s={shapeOf(n)} k={k} id={id} className="cv-link-band is-selected" /> : null;
           })}
-        {from && from.id !== hover && <BandShape s={shapeOf(from)} inset={inset} id={from.id} className="cv-link-band is-from" />}
+        {from && from.id !== hover && <BandShape s={shapeOf(from)} k={k} id={from.id} className="cv-link-band is-from" />}
         {hovered && (
           <BandShape
             s={shapeOf(hovered)}
-            inset={inset}
+            k={k}
             id={hovered.id}
             className={`cv-link-band${ghost ? '' : ' is-live'}`}
             onPointerDown={ghost ? undefined : press}
@@ -371,22 +436,21 @@ export const LinkBands = memo(function LinkBands({ nodeStyle }: { nodeStyle: 'gl
               cx={g.x}
               cy={g.y}
               r={4.5 / k}
+              style={{ strokeWidth: 1.5 / k }}
               onPointerDown={press}
               onDoubleClick={release}
             >
               <title>{t('canvas.gripHint')}</title>
             </circle>
           ))}
-        {ghost && <line className="cv-link-ghost" x1={ghost.start.x} y1={ghost.start.y} x2={ghost.to.x} y2={ghost.to.y} />}
+        {ghost && <line className="cv-link-ghost" x1={ghost.start.x} y1={ghost.start.y} x2={ghost.to.x} y2={ghost.to.y} style={{ strokeWidth: 2 / k, strokeDasharray: `${6 / k} ${4 / k}` }} />}
       </svg>
-      {ghost?.target && (
+      {ghost?.placed && (
         <div
           className="cv-connection-snap cv-link-snap"
           aria-hidden
-          style={{ transform: `translate(-50%, -50%) translate(${ghost.target.at.x}px, ${ghost.target.at.y}px)` }}
-        >
-          {ghost.target.port && <span className="cv-connection-snap-name">{ghost.target.port.name}</span>}
-        </div>
+          style={{ transform: `translate(-50%, -50%) translate(${ghost.placed.x}px, ${ghost.placed.y}px)` }}
+        />
       )}
     </ViewportPortal>
   );

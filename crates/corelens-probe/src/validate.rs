@@ -15,12 +15,6 @@ pub enum ValidationError {
     BadLabel(String),
     #[error("port must be between 1 and 65535")]
     BadPort,
-    #[error("interval must be between 1 and 86400 seconds")]
-    BadInterval,
-    #[error("timeout must be between 100 and 60000 milliseconds")]
-    BadTimeout,
-    #[error("threshold must be between 1 and 100")]
-    BadThreshold,
     #[error("path must start with '/' and contain no control characters")]
     BadPath,
 }
@@ -104,27 +98,6 @@ pub fn validate_port(port: u32) -> Result<u16, ValidationError> {
     Ok(port as u16)
 }
 
-pub fn validate_interval(seconds: u64) -> Result<u64, ValidationError> {
-    if !(1..=86_400).contains(&seconds) {
-        return Err(ValidationError::BadInterval);
-    }
-    Ok(seconds)
-}
-
-pub fn validate_timeout(ms: u64) -> Result<u64, ValidationError> {
-    if !(100..=60_000).contains(&ms) {
-        return Err(ValidationError::BadTimeout);
-    }
-    Ok(ms)
-}
-
-pub fn validate_threshold(n: u32) -> Result<u32, ValidationError> {
-    if !(1..=100).contains(&n) {
-        return Err(ValidationError::BadThreshold);
-    }
-    Ok(n)
-}
-
 /// An HTTP/HTTPS request path, proven safe to write literally into a raw
 /// request line. `None` or empty defaults to `/`. Must start with `/` (a
 /// full URL is not a path) and carry no control character — a bare `\r` or
@@ -200,9 +173,6 @@ mod tests {
         assert!(validate_port(0).is_err());
         assert!(validate_port(65_536).is_err());
         assert_eq!(validate_port(443).unwrap(), 443);
-        assert!(validate_interval(0).is_err());
-        assert!(validate_timeout(50).is_err());
-        assert!(validate_threshold(0).is_err());
     }
 
     #[test]

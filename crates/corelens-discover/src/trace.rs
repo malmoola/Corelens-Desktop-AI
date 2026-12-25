@@ -49,7 +49,7 @@ pub fn traceroute_command(family: Family, target: Ipv4Addr) -> Option<String> {
         Cumulus | Sonic => format!("traceroute -n {target}"),
         Gaia | RouterOs | AireOs | Unifi => return None,
         CiscoIos | CiscoNxOs | AristaEos | ArubaOsSwitch | ArubaOsCx | Dell | CiscoAsa | Vyatta
-        | ArubaController | Generic => format!("traceroute {target}"),
+        | ArubaController | Onyx | Generic => format!("traceroute {target}"),
     })
 }
 

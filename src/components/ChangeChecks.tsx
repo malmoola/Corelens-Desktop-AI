@@ -1,7 +1,9 @@
+import { timesNow } from './useTimes';
 import { useState } from 'react';
 
 import { t } from '../i18n';
 import { checkRowsInOrder, needsTypedNameIn } from '../lib/changes';
+import { placeText } from '../lib/devicePort';
 import { clock } from '../lib/investigations';
 import { ipc, type Change, type ChangeCheckPlan, type ChangeCheckRow, type ChangeChecks as Checks, type ChangeDiffLine, type ChangeReading, type ChangeTarget } from '../lib/ipc';
 import { ChromeIcon } from './chromeIcons';
@@ -38,9 +40,11 @@ export function ChangeDiff({ lines }: { lines: ChangeDiffLine[] }) {
   );
 }
 
-/** A time to the second, as the dialog shows it. */
+/** A time of day to the second, written the way the Times setting says.
+ *  The setting is the application's, changed only on the start screen, so
+ *  it is read when the dialog is drawn. */
 function at(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return timesNow().clock(ms);
 }
 
 function weightLabel(weight: string): string {
@@ -65,7 +69,7 @@ function CheckPlan({ plan }: { plan: ChangeCheckPlan }) {
         </ul>
       )}
       <p className="cv-help">{t('changes.checks.planHint')}</p>
-      {plan.gates.from === 'run' && <p className="cv-help" data-hint="check-plan-gates">{t('changes.checks.gatesFromRun', { run: plan.gates.run, when: new Date(plan.gates.finishedMs).toLocaleString() })}</p>}
+      {plan.gates.from === 'run' && <p className="cv-help" data-hint="check-plan-gates" data-run={plan.gates.run}>{t('changes.checks.gatesFromRun', { when: timesNow().when(plan.gates.finishedMs, false) })}</p>}
       {plan.note && <p className="cv-help" data-hint="check-plan-note">{plan.note}</p>}
       {plan.leftOut.length > 0 && (
         <details className="cv-change-readback">
@@ -127,7 +131,7 @@ function CheckRowView({ row }: { row: ChangeCheckRow }) {
         </span>
       </div>
       <p className="cv-help cv-change-cite" data-hint="check-cite">
-        {t('changes.checks.cite', { device: row.device, address: row.address, command: row.command, before: readAt(row.before), after: readAt(row.after) })}
+        {t('changes.checks.cite', { device: row.device, address: placeText(row.address, row.port), command: row.command, before: readAt(row.before), after: readAt(row.after) })}
       </p>
       {why && <p className="cv-help">{why}</p>}
       {row.moved.length > 0 && (

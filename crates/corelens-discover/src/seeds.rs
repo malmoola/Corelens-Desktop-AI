@@ -7,8 +7,8 @@
 //!
 //! A range is not dialled address by address. Logging into two hundred and
 //! fifty empty addresses means two hundred and fifty SSH timeouts; instead each
-//! address gets a short TCP connection attempt on the login port, many at once,
-//! and only the ones that answer become seeds. A hostname is resolved once,
+//! address gets a short TCP connection attempt on the ports the crawl logs in
+//! on, many at once, and only the ones that answer become seeds. A hostname is resolved once,
 //! here, to the address the crawl dials.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -18,7 +18,7 @@ use corelens_probe::sweep::parse_cidr;
 
 /// The largest range accepted as a seed: a /20. A bigger one is a sweep's job.
 pub const MAX_RANGE_HOSTS: u32 = 4094;
-/// How long an address in a range has to accept a connection on the login port.
+/// How long an address in a range has to accept a connection on a login port.
 const PORT_CHECK: Duration = Duration::from_millis(800);
 /// How many of those checks at once.
 const PARALLEL: usize = 64;
@@ -93,10 +93,12 @@ fn is_hostname(s: &str) -> bool {
 /// Turns seeds into addresses to dial, in the order given, each once.
 ///
 /// `allowed` is the crawl's own subnet limit: a seed outside it is skipped, the
-/// same as a neighbour outside it would be.
+/// same as a neighbour outside it would be. `ports` are those the crawl logs
+/// in on, SSH's and telnet's: an address in a range that answers on any of
+/// them is a seed.
 pub async fn resolve_seeds(
     seeds: &[Seed],
-    port: u16,
+    ports: &[u16],
     allowed: impl Fn(&str) -> bool,
 ) -> (Vec<String>, Vec<SkippedSeed>) {
     let mut out: Vec<String> = Vec::new();
@@ -118,7 +120,7 @@ pub async fn resolve_seeds(
                     });
                 }
             }
-            Seed::Hostname(name) => match tokio::net::lookup_host((name.as_str(), port)).await {
+            Seed::Hostname(name) => match tokio::net::lookup_host((name.as_str(), 0)).await {
                 Ok(mut addrs) => match addrs.find(|a| a.is_ipv4()) {
                     Some(a) if allowed(&a.ip().to_string()) => push(a.ip().to_string(), &mut out),
                     Some(a) => skipped.push(SkippedSeed {
@@ -141,11 +143,18 @@ pub async fn resolve_seeds(
             Seed::Range(cidr) => {
                 let candidates: Vec<Ipv4Addr> =
                     cidr.hosts().filter(|ip| allowed(&ip.to_string())).collect();
-                let answering = listening(&candidates, port).await;
+                let answering = listening(&candidates, ports).await;
                 if answering.is_empty() {
                     skipped.push(SkippedSeed {
                         seed: format!("{}/{}", cidr.network(), cidr.prefix()),
-                        reason: format!("nothing in it accepted a connection on port {port}"),
+                        reason: format!(
+                            "nothing in it accepted a connection on port {}",
+                            ports
+                                .iter()
+                                .map(u16::to_string)
+                                .collect::<Vec<_>>()
+                                .join(" or ")
+                        ),
                     });
                 }
                 for ip in answering {
@@ -157,24 +166,28 @@ pub async fn resolve_seeds(
     (out, skipped)
 }
 
-/// The addresses that accept a TCP connection on `port`, in the order given.
-async fn listening(addresses: &[Ipv4Addr], port: u16) -> Vec<Ipv4Addr> {
+/// The addresses that accept a TCP connection on any of `ports`, in the
+/// order given.
+async fn listening(addresses: &[Ipv4Addr], ports: &[u16]) -> Vec<Ipv4Addr> {
     let mut found = Vec::new();
     for chunk in addresses.chunks(PARALLEL) {
         let mut set = tokio::task::JoinSet::new();
         for (i, ip) in chunk.iter().enumerate() {
-            let target = SocketAddr::new(IpAddr::V4(*ip), port);
-            set.spawn(async move {
-                let open = matches!(
-                    tokio::time::timeout(PORT_CHECK, tokio::net::TcpStream::connect(target)).await,
-                    Ok(Ok(_))
-                );
-                (i, open)
-            });
+            for port in ports {
+                let target = SocketAddr::new(IpAddr::V4(*ip), *port);
+                set.spawn(async move {
+                    let open = matches!(
+                        tokio::time::timeout(PORT_CHECK, tokio::net::TcpStream::connect(target))
+                            .await,
+                        Ok(Ok(_))
+                    );
+                    (i, open)
+                });
+            }
         }
         let mut open = vec![false; chunk.len()];
         while let Some(Ok((i, yes))) = set.join_next().await {
-            open[i] = yes;
+            open[i] |= yes;
         }
         found.extend(
             chunk
@@ -230,16 +243,23 @@ mod tests {
         tokio::spawn(async move { while listener.accept().await.is_ok() {} });
 
         let (seeds, _) = parse_seeds("127.0.0.0/30");
-        let (addrs, skipped) = resolve_seeds(&seeds, port, |_| true).await;
+        let (addrs, skipped) = resolve_seeds(&seeds, &[port], |_| true).await;
         // 127.0.0.1 is listening; 127.0.0.2 is loopback too but nothing listens there.
         assert_eq!(addrs, vec!["127.0.0.1"]);
         assert!(skipped.is_empty());
+        // A device that offers only telnet answers on the second port the
+        // run logs in on. Nothing listens on the reserved port 1.
+        let (addrs, _) = resolve_seeds(&seeds, &[1, port], |_| true).await;
+        assert_eq!(addrs, vec!["127.0.0.1"]);
+        let (addrs, skipped) = resolve_seeds(&seeds, &[1], |_| true).await;
+        assert!(addrs.is_empty());
+        assert!(skipped[0].reason.ends_with("on port 1"), "{skipped:?}");
     }
 
     #[tokio::test]
     async fn names_resolve_duplicates_collapse_and_the_subnet_limit_applies() {
         let (seeds, _) = parse_seeds("localhost 127.0.0.1 192.0.2.9 no-such-host.invalid");
-        let (addrs, skipped) = resolve_seeds(&seeds, 22, |a| a.starts_with("127.")).await;
+        let (addrs, skipped) = resolve_seeds(&seeds, &[22], |a| a.starts_with("127.")).await;
         assert_eq!(addrs, vec!["127.0.0.1"]);
         let reasons: Vec<&str> = skipped.iter().map(|s| s.reason.as_str()).collect();
         assert!(

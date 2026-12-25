@@ -18,7 +18,9 @@ use corelens_topology::ifname::key;
 use serde::{Deserialize, Serialize};
 
 use crate::firewall::{self, FwVerdict, Kind, Rewrite, Verdict};
-use crate::model::{proto_word, Box_, Fhrp, Net, RouteEntry};
+use crate::model::{
+    is_vtep_iface, link_local, proto_word, Addr, Box_, Fhrp, Net, PolicyRoute, Prefix, RouteEntry,
+};
 
 pub const TTL: u8 = 64;
 pub const MAX_PATHS: usize = 64;
@@ -87,7 +89,11 @@ pub struct Matched {
     pub distance: Option<u32>,
     pub metric: Option<u32>,
     pub next_hop: Option<String>,
+    /// The step whose rows it is from.
     pub command: String,
+    /// That step's command as it was typed, for a person to read.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sent: String,
     /// `forwarding` when the hop was looked up in the device's
     /// forwarding table (CEF, `show forwarding`, the kernel), `routing`
     /// when only the RIB was collected.
@@ -107,6 +113,15 @@ pub enum Decision {
     Default,
     /// A policy route matched before the table.
     Pbr,
+    /// A FortiGate's SD-WAN rule chose among the members the table's
+    /// routes leave by.
+    Sdwan,
+    /// No routing table was collected and the packet is the device's own:
+    /// as a host on its subnet it hands it to the gateway there.
+    Gateway,
+    /// None was read: the walk ends at this device, and the path's ending
+    /// says why. Never a claim about where the packet is.
+    Stopped,
 }
 
 /// One switch between two routers.
@@ -162,6 +177,10 @@ pub struct Hop {
     pub ecmp: usize,
     pub overlay: Option<Overlay>,
     pub notes: Vec<String>,
+    /// The device is only the gateway of a subnet both ends are on: the
+    /// packet does not cross it.
+    #[serde(skip)]
+    pub bridged: bool,
 }
 
 /// Where an address was found: the switch port its MAC is learned on.
@@ -219,9 +238,9 @@ pub struct Source {
     pub endpoint: Option<Place>,
     /// How the first device was chosen, in a sentence.
     pub how: String,
-    /// The switches between the first device and the source's MAC, for a
-    /// what-if to compare; the page reads `endpoint`.
-    #[serde(skip)]
+    /// The switches between the first device and the source's MAC, outwards
+    /// from the device, for a what-if to compare and the page to light.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub leg: Vec<L2Step>,
     /// The FHRP rows the first device was chosen by, as (device, step),
     /// for a caller that cites them.
@@ -242,7 +261,7 @@ pub struct Trace {
 }
 
 impl Trace {
-    fn refused(req: &Request, at: Option<String>, reason: String) -> Trace {
+    pub(crate) fn refused(req: &Request, at: Option<String>, reason: String) -> Trace {
         Trace {
             from: req.from.clone(),
             to: req.to.clone(),
@@ -316,6 +335,15 @@ struct At {
     dst: IpAddr,
     ttl: u8,
     seen: Vec<(usize, String)>,
+    /// The packet is this device's own: the walk starts here, at a device
+    /// named as the source. Elsewhere the device forwards another's.
+    own: bool,
+    /// The device was named, not one of its addresses: the packet leaves
+    /// from the address of the interface it goes out of.
+    any_source: bool,
+    /// The source and the destination are both on this subnet, which the
+    /// device is the gateway of.
+    beside: Option<Prefix>,
 }
 
 /// Where a choice sends the packet.
@@ -345,15 +373,30 @@ struct Choice {
     nh_vrf: Option<String>,
 }
 
-fn matched_of(r: &RouteEntry, nh: Option<IpAddr>) -> Matched {
+/// What a hop matched. A forwarding table lists a prefix, a next hop and an
+/// interface, and for a route it was given names no protocol: which one put
+/// the prefix there, and at what distance and metric, is what the device's
+/// routing table holds for the same prefix in the same VRF, where it holds
+/// one. Where it does not, none is named.
+fn matched_of(b: &Box_, r: &RouteEntry, nh: Option<IpAddr>) -> Matched {
+    let by_rib = (r.command.starts_with("fib:") && r.proto.trim().is_empty())
+        .then(|| {
+            b.routes
+                .iter()
+                .filter(|x| x.vrf == r.vrf && x.net == r.net && !x.proto.trim().is_empty())
+                .min_by_key(|x| x.ad.unwrap_or(u32::MAX))
+        })
+        .flatten();
+    let proto = by_rib.map_or(r.proto.as_str(), |x| x.proto.as_str());
     Matched {
         prefix: r.net.to_string(),
-        protocol: r.proto.clone(),
-        kind: proto_word(&r.proto),
-        distance: r.ad,
-        metric: r.metric,
+        protocol: proto.to_string(),
+        kind: proto_word(proto),
+        distance: r.ad.or(by_rib.and_then(|x| x.ad)),
+        metric: r.metric.or(by_rib.and_then(|x| x.metric)),
         next_hop: nh.map(|a| a.to_string()),
         command: r.command.clone(),
+        sent: String::new(),
         table: if r.command.starts_with("fib:") {
             "forwarding".into()
         } else {
@@ -468,7 +511,7 @@ fn resolve(
     let mut out = Vec::new();
     for h in &r.next_hops {
         let mut v = via.clone();
-        v.push(matched_of(r, h.ip));
+        v.push(matched_of(b, r, h.ip));
         match (h.ip, &h.iface) {
             (Some(n), Some(i)) => out.push((n, Some(i.clone()), v)),
             (Some(n), None) => out.extend(resolve(b, vrf, n, depth + 1, v)?),
@@ -498,11 +541,50 @@ impl Ctx<'_> {
     }
 
     /// Policy routes first (the spec's step 2).
+    ///
+    /// A FortiGate keeps its policy routes, its routes to internet-service
+    /// entries and its SD-WAN rules in one list, and asks them in that
+    /// order, then the forwarding table (FortiOS Administration Guide,
+    /// Policy routes). What matching one means is `forti_ways`.
     fn pbr(&self, b: &Box_, at: &At, dst: IpAddr, notes: &mut Vec<String>) -> Option<Vec<Choice>> {
+        let forti = firewall::kind(b) == Some(Kind::Forti);
+        // "In FortiOS 6.2.2 and later, self-originating (local-out) traffic
+        // will not match policy or SD-WAN rules" (Fortinet's tip on
+        // self-originating traffic): the routing table sends it, unless the
+        // feature that sends it is set to `interface-select-method sdwan`.
+        if forti && at.own {
+            return None;
+        }
+        // A device that says where it applies its route-maps: IPv4's, which
+        // is what it was asked.
+        let maps_read = b.route_maps.applied.is_some() && !dst.is_ipv6();
+        if maps_read {
+            if let Some(choices) = self.by_route_map(b, at, dst, notes) {
+                return Some(choices);
+            }
+        }
+        let mut named: BTreeSet<&str> = BTreeSet::new();
         for p in &b.pbr {
-            if let (Some(want), Some(have)) = (&p.in_if, &at.in_if) {
-                if key(want) != key(have) && !want.eq_ignore_ascii_case("any") {
-                    continue;
+            // A route-map no table says an interface applies. One that
+            // sets no way out steers nothing even where it is applied.
+            if let Some(map) = &p.route_map {
+                if p.steers && !maps_read && named.insert(map) {
+                    notes.push(format!("Route-map {map} sets where a packet goes, and whether an interface applies it (`ip policy route-map`) was not collected; the routing table was used."));
+                }
+                continue;
+            }
+            let mut arrives = firewall::Tri::Yes;
+            if let Some(want) = p.in_if.as_ref().filter(|w| !w.eq_ignore_ascii_case("any")) {
+                match &at.in_if {
+                    Some(have) if !b.same_port(want, have) => continue,
+                    Some(_) => {}
+                    // The device's own packet arrives on no interface.
+                    None if at.own => continue,
+                    None => {
+                        arrives = firewall::Tri::Unknown(format!(
+                            "it is for packets arriving on {want}, and the interface this one arrives on is not known"
+                        ))
+                    }
                 }
             }
             if let Some(v) = &p.vrf {
@@ -510,12 +592,20 @@ impl Ctx<'_> {
                     continue;
                 }
             }
-            let m = firewall::addr_match(&p.src.iter().cloned().collect::<Vec<_>>(), at.src, &[])
-                .and(firewall::addr_match(
-                    &p.dst.iter().cloned().collect::<Vec<_>>(),
-                    dst,
-                    &[],
-                ))
+            if p.sdwan.is_some() && !self.sdwan_asked(b, at, dst, p) {
+                continue;
+            }
+            let what = policy_label(p);
+            let list = |v: &Option<String>| -> Vec<String> {
+                v.iter()
+                    .flat_map(|v| v.split(','))
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            };
+            let m = arrives
+                .and(firewall::addr_match(&list(&p.src), at.src, &[]))
+                .and(firewall::addr_match(&list(&p.dst), dst, &[]))
                 .and(match (&p.proto, self.proto) {
                     (None, _) => firewall::Tri::Yes,
                     (Some(x), _)
@@ -536,17 +626,38 @@ impl Ctx<'_> {
                         "the flow's protocol was not given, and it matches only {x}"
                     )),
                 })
-                .and(port_match(&p.port, self.port));
+                .and(port_match(&p.port, self.port))
+                .and(match &p.application {
+                    None => firewall::Tri::Yes,
+                    Some(a) => firewall::Tri::Unknown(format!(
+                        "it is for {a} alone, and which application a flow is a trace does not know"
+                    )),
+                });
             match m {
                 firewall::Tri::No => continue,
+                // A rule for one application leaves a flow it does not know
+                // to the rules after it, and so does one that matches too
+                // little of what is known.
+                firewall::Tri::Unknown(why) if p.sdwan.is_some() => {
+                    let note = format!("{what} may apply: {why}; the rules after it were asked.");
+                    self.warn(format!("{}: {note}", b.name));
+                    notes.push(note);
+                    continue;
+                }
                 firewall::Tri::Unknown(why) => {
-                    notes.push(format!(
-                        "Policy route {} may apply: {why}; the routing table was used.",
-                        label(&p.seq)
-                    ));
+                    let note = format!("{what} may apply: {why}; the routing table was used.");
+                    self.warn(format!("{}: {note}", b.name));
+                    notes.push(note);
                     return None;
                 }
                 firewall::Tri::Yes => {}
+            }
+            if forti {
+                match self.forti_ways(b, at, dst, p, notes) {
+                    Ways::No => continue,
+                    Ways::Table => return None,
+                    Ways::Out(choices) => return Some(choices),
+                }
             }
             let matched = Matched {
                 prefix: p.dst.clone().unwrap_or_else(|| "any".into()),
@@ -556,6 +667,7 @@ impl Ctx<'_> {
                 metric: None,
                 next_hop: p.next_hop.map(|a| a.to_string()),
                 command: p.command.clone(),
+                sent: String::new(),
                 table: "policy".into(),
             };
             // A policy that sends the packet to another table is
@@ -564,11 +676,10 @@ impl Ctx<'_> {
             if let (Some(target), None, None) = (&p.action_vrf, p.next_hop, &p.out_if) {
                 let target = crate::model::vrf_name(Some(target));
                 notes.push(format!(
-                    "Policy route {} sends the packet to {}'s table, which was used.",
-                    label(&p.seq),
+                    "{what} sends the packet to {}'s table, which was used.",
                     vrf_label(&target)
                 ));
-                return match self.lookup(at.b, &target, dst, notes) {
+                return match self.lookup(at.b, &target, dst, at.own, notes) {
                     Ok(choices) => Some(
                         choices
                             .into_iter()
@@ -625,28 +736,374 @@ impl Ctx<'_> {
                     }
                 }
                 (None, None) => {
-                    notes.push(format!("Policy route {} matches but its action was not collected; the routing table was used.", label(&p.seq)));
+                    notes.push(format!("{what} matches but its action was not collected; the routing table was used."));
                     return None;
                 }
             };
-            return Some(vec![choice]);
+            let mut choices = vec![choice];
+            self.keep_usable(at.b, &at.vrf, &what, &mut choices, notes);
+            if choices.is_empty() {
+                continue;
+            }
+            return Some(choices);
         }
         None
     }
 
+    /// Where a route-map applied to this packet sends it (see
+    /// [`crate::route_map`]), or `None` where the routing table decides. What
+    /// could not be decided is said beside the table's own answer.
+    fn by_route_map(
+        &self,
+        b: &Box_,
+        at: &At,
+        dst: IpAddr,
+        notes: &mut Vec<String>,
+    ) -> Option<Vec<Choice>> {
+        use crate::route_map::{Outcome, Set};
+        let maps = &b.route_maps;
+        let undecided = |why: String, notes: &mut Vec<String>| {
+            let note = format!("{why}; the routing table was used.");
+            self.warn(format!("{}: {note}", b.name));
+            notes.push(note);
+            None
+        };
+        if at.in_if.is_none() && !at.own {
+            let on: Vec<&str> = maps
+                .applied
+                .iter()
+                .flatten()
+                .filter_map(|a| a.on.as_deref())
+                .collect();
+            if on.is_empty() {
+                return None;
+            }
+            return undecided(
+                format!(
+                    "A route-map is applied to packets arriving on {}, and the interface this one arrives on is not known",
+                    on.join(", ")
+                ),
+                notes,
+            );
+        }
+        let applied = maps.applied_to(at.in_if.as_deref(), at.own)?;
+        let place = match &applied.on {
+            Some(i) => format!("on {i}"),
+            None => format!("to {}'s own packets", b.name),
+        };
+        let flow = crate::route_map::Flow {
+            src: at.src,
+            dst,
+            proto: self.proto,
+            port: self.port,
+            src_port: self.src_port,
+        };
+        let (entry, ways) = match maps.decide(&applied.map, &flow) {
+            Outcome::Unread => {
+                return undecided(
+                    format!(
+                        "Route-map {} is applied {place}, and what it matches and sets was not collected",
+                        applied.map
+                    ),
+                    notes,
+                )
+            }
+            Outcome::Unknown(e, why) => {
+                return undecided(format!("{}, applied {place}, may apply: {why}", e.label()), notes)
+            }
+            Outcome::NoMatch => {
+                notes.push(format!(
+                    "Route-map {}, applied {place}, has no entry that matches; the routing table was used.",
+                    applied.map
+                ));
+                return None;
+            }
+            Outcome::Table(e) => {
+                notes.push(format!(
+                    "{}, applied {place}, matches and leaves the packet to the routing table.",
+                    e.label()
+                ));
+                return None;
+            }
+            Outcome::Set(e, ways) => (e, ways),
+        };
+        let what = entry.label();
+        let choice = |out_if: Option<String>, toward: Toward, nh: Option<IpAddr>| Choice {
+            decision: Decision::Pbr,
+            matched: Some(Matched {
+                prefix: "any".into(),
+                protocol: "policy".into(),
+                kind: "pbr".into(),
+                distance: None,
+                metric: None,
+                next_hop: nh.map(|a| a.to_string()),
+                command: entry.command.clone(),
+                sent: String::new(),
+                table: "policy".into(),
+            }),
+            via: vec![],
+            out_if,
+            toward,
+            nh_vrf: None,
+        };
+        // Where one next hop of a clause is reached, in the order asked.
+        let to_hop = |nh: IpAddr, recursive: bool, notes: &mut Vec<String>| -> Vec<Choice> {
+            if let Some(i) = attached_iface(b, &at.vrf, nh) {
+                return vec![choice(Some(i), Toward::NextHop(nh), Some(nh))];
+            }
+            let routed: Vec<Choice> = recursive
+                .then(|| resolve(b, &at.vrf, nh, 0, vec![]).ok())
+                .flatten()
+                .into_iter()
+                .flatten()
+                .map(|(ip, i, _)| choice(i, Toward::NextHop(ip), Some(nh)))
+                .collect();
+            if routed.is_empty() {
+                notes.push(format!(
+                    "{what}: the next hop {nh} is on no subnet {} is attached to, so it was not used.",
+                    b.name
+                ));
+            }
+            routed
+        };
+        let out_of = |i: &String| {
+            let toward = match b.is_tunnel_iface(i).cloned() {
+                _ if is_null(i) => Toward::Null,
+                Some(t) => Toward::Tunnel(t),
+                None => Toward::Attached,
+            };
+            choice(Some(i.clone()), toward, None)
+        };
+        // The first of these that is up. A clause that names several is asked
+        // for each in turn, so one that is down leaves the packet to the next.
+        let first_up = |ways: Vec<Choice>, notes: &mut Vec<String>| {
+            ways.into_iter().find_map(|way| {
+                let mut one = vec![way];
+                self.keep_usable(at.b, &at.vrf, &what, &mut one, notes);
+                (!one.is_empty()).then_some(one)
+            })
+        };
+        for way in &ways {
+            // The default forms ask the table first: only where it has no
+            // route but the default are they used.
+            if matches!(way, Set::DefaultNextHops(_) | Set::DefaultInterfaces(_)) {
+                let explicit = self
+                    .lookup(at.b, &at.vrf, dst, at.own, &mut Vec::new())
+                    .is_ok_and(|c| c.iter().any(|c| c.decision != Decision::Default));
+                if explicit {
+                    notes.push(format!("{what}, applied {place}, names a way out only for what the routing table has no route to but the default, and it has one."));
+                    return None;
+                }
+            }
+            let usable = match way {
+                Set::Vrf(name) => {
+                    let target = crate::model::vrf_name(Some(name));
+                    let Ok(found) = self.lookup(at.b, &target, dst, at.own, notes) else {
+                        notes.push(format!(
+                            "{what} sends the packet to {}'s table, and {} has no route to {dst} there.",
+                            vrf_label(&target),
+                            b.name
+                        ));
+                        continue;
+                    };
+                    notes.push(format!(
+                        "{what} sends the packet to {}'s table, which was used.",
+                        vrf_label(&target)
+                    ));
+                    return Some(
+                        found
+                            .into_iter()
+                            .map(|c| Choice {
+                                decision: Decision::Pbr,
+                                nh_vrf: c.nh_vrf.or_else(|| Some(target.clone())),
+                                ..c
+                            })
+                            .collect(),
+                    );
+                }
+                Set::NextHops { hops, recursive } => hops.iter().find_map(|nh| {
+                    let ways = to_hop(*nh, *recursive, notes);
+                    first_up(ways, notes)
+                }),
+                Set::DefaultNextHops(hops) => hops.iter().find_map(|nh| {
+                    let ways = to_hop(*nh, false, notes);
+                    first_up(ways, notes)
+                }),
+                Set::Interfaces(names) | Set::DefaultInterfaces(names) => {
+                    first_up(names.iter().map(out_of).collect(), notes)
+                }
+            };
+            if let Some(choices) = usable {
+                notes.push(format!(
+                    "{what}, applied {place}, matches and routes the packet."
+                ));
+                return Some(choices);
+            }
+        }
+        notes.push(format!(
+            "{what}, applied {place}, matches and names no way out that can be used; the routing table was used."
+        ));
+        None
+    }
+
+    /// Whether a FortiGate asks an SD-WAN rule about this packet at all.
+    ///
+    /// "SD-WAN rules are matched only if the best route to the destination
+    /// points to SD-WAN" (SD-WAN architecture guide, SD-WAN routing logic):
+    /// to any member, not only one of the rule's. A more specific route out
+    /// of another interface, a tunnel's say, is followed instead. `set
+    /// default enable` on the rule drops that check, and a destination on a
+    /// directly connected subnet skips the rules either way (route lookup
+    /// process, from 6.2.3 and 6.4.0).
+    fn sdwan_asked(&self, b: &Box_, at: &At, dst: IpAddr, p: &PolicyRoute) -> bool {
+        let Ok(best) = self.lookup(at.b, &at.vrf, dst, false, &mut Vec::new()) else {
+            return false;
+        };
+        if best.iter().any(|c| c.decision == Decision::Connected) {
+            return false;
+        }
+        sdwan_rule(b, p).any_route
+            || best
+                .iter()
+                .any(|c| c.out_if.as_deref().is_some_and(|i| is_sdwan_member(b, i)))
+    }
+
+    /// Where a FortiGate sends a packet one of its policy routes matches.
+    ///
+    /// The Administration Guide (Policy routes): with an outgoing interface
+    /// alone, the routing table is searched for a route by that interface,
+    /// and its gateway used; with a gateway too, the gateway must be
+    /// reachable by that interface; where there is no such route the policy
+    /// does not match and the next is asked. A tunnel needs no route. One
+    /// that names neither stops policy routing: the table decides.
+    ///
+    /// An SD-WAN rule names its members. One is used only if it has a route
+    /// to the destination, not necessarily the best (SD-WAN routing logic),
+    /// unless the rule is set to `gateway enable`, which sends to the
+    /// member's own gateway. Which member a new flow gets follows their
+    /// health at that moment, which no table holds, so each is followed.
+    fn forti_ways(
+        &self,
+        b: &Box_,
+        at: &At,
+        dst: IpAddr,
+        p: &PolicyRoute,
+        notes: &mut Vec<String>,
+    ) -> Ways {
+        let outs: Vec<String> = p
+            .out_if
+            .iter()
+            .flat_map(|v| v.split(','))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        let what = policy_label(p);
+        let by_gateway = p.sdwan.is_some() && sdwan_rule(b, p).by_gateway;
+        let routes = holds_a_table_for(b, &at.vrf);
+        let outs = match (outs.is_empty(), p.next_hop) {
+            (true, None) => {
+                notes.push(format!("{what} matches and names no way out, as one that stops policy routing does; the routing table was used."));
+                return Ways::Table;
+            }
+            (true, Some(nh)) => match resolve(b, &at.vrf, nh, 0, vec![]) {
+                Ok(list) => list.into_iter().filter_map(|(_, i, _)| i).collect(),
+                Err(_) => return Ways::No,
+            },
+            (false, _) => outs,
+        };
+        let mut choices = Vec::new();
+        for i in &outs {
+            let tunnel = b.is_tunnel_iface(i).cloned();
+            let route = route_by(b, &at.vrf, dst, i);
+            let own_gateway = b.sdwan.members.get(&key(i)).copied().flatten();
+            let nh = match (p.next_hop, &route) {
+                (Some(gw), _) => {
+                    let reached = tunnel.is_some()
+                        || !routes
+                        || attached_iface(b, &at.vrf, gw).is_some_and(|x| b.same_port(&x, i))
+                        || route_by(b, &at.vrf, gw, i).is_some();
+                    if !reached {
+                        continue;
+                    }
+                    Some(gw)
+                }
+                (None, _) if by_gateway && own_gateway.is_some() => own_gateway,
+                (None, Some((_, nh))) => *nh,
+                (None, None) if tunnel.is_some() && p.sdwan.is_none() => None,
+                (None, None) => continue,
+            };
+            let matched = match (&route, &p.sdwan) {
+                (Some((r, _)), Some(_)) => matched_of(b, r, nh),
+                _ => Matched {
+                    prefix: p.dst.clone().unwrap_or_else(|| "any".into()),
+                    protocol: "policy".into(),
+                    kind: "pbr".into(),
+                    distance: None,
+                    metric: None,
+                    next_hop: nh.map(|a| a.to_string()),
+                    command: p.command.clone(),
+                    sent: String::new(),
+                    table: "policy".into(),
+                },
+            };
+            choices.push(Choice {
+                decision: if p.sdwan.is_some() {
+                    Decision::Sdwan
+                } else {
+                    Decision::Pbr
+                },
+                matched: Some(matched),
+                via: vec![],
+                out_if: Some(i.clone()),
+                toward: match (tunnel, nh) {
+                    _ if is_null(i) => Toward::Null,
+                    (Some(t), _) => Toward::Tunnel(t),
+                    (None, Some(nh)) => Toward::NextHop(nh),
+                    (None, None) => Toward::Attached,
+                },
+                nh_vrf: None,
+            });
+        }
+        self.keep_usable(at.b, &at.vrf, &what, &mut choices, notes);
+        if choices.is_empty() {
+            return Ways::No;
+        }
+        if p.sdwan.is_some() {
+            let names: Vec<String> = choices.iter().filter_map(|c| c.out_if.clone()).collect();
+            notes.push(match names.as_slice() {
+                [one] => format!("{what} sends it out of {one}."),
+                many => format!("{what} sends it out of one of {}: which one a flow gets follows their health when it starts, so each is followed.", many.join(", ")),
+            });
+        }
+        Ways::Out(choices)
+    }
+
     /// The table: the longest prefix whose next hops are not all down.
+    /// `own`: the packet is this device's own, not one it forwards.
     fn lookup(
         &self,
         b_idx: usize,
         vrf: &str,
         dst: IpAddr,
+        own: bool,
         notes: &mut Vec<String>,
     ) -> Result<Vec<Choice>, Ending> {
         let b = &self.net.boxes[b_idx];
-        if !b.has_table("route") && !b.has_table("fib") {
+        // No table for the VRF the packet is in: none at all, or one for
+        // another VRF only. A switch that does not route still has the
+        // forwarding table of the VRF its management port left the
+        // factory in, and that is no table for its address in the global
+        // one.
+        if !holds_a_table_for(b, vrf) {
+            // Whether it forwards another's packet at all is not known
+            // without its table; what it does with its own is, where the
+            // run holds its addresses.
+            if own {
+                return self.as_host(b_idx, vrf, dst, notes);
+            }
             return Err(Ending::Insufficient {
                 at: Some(b.name.clone()),
-                reason: format!("No routing table was collected from {}.", b.name),
+                reason: format!("{}.", no_table(b, vrf)),
             });
         }
         let all = candidates(b, vrf, dst);
@@ -668,25 +1125,71 @@ impl Ctx<'_> {
                 v
             };
             if let Some(rr) = rib.first() {
-                let fib_hops: BTreeSet<String> = best
-                    .next_hops
+                // The way out a route names, as a person reads it.
+                let hops = |r: &RouteEntry| -> BTreeSet<String> {
+                    r.next_hops
+                        .iter()
+                        .map(|h| {
+                            h.ip.map(|a| a.to_string())
+                                .or_else(|| h.iface.clone())
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                };
+                // And as the two tables are compared: by next hop, else by
+                // interface. A next hop that is the destination itself is
+                // the destination on an attached interface, which a host
+                // entry is written with on some systems and the connected
+                // route above it never is. A next hop that is not attached
+                // (a BGP route's, as the routing table holds it) is the
+                // neighbours it resolves to, which is how a forwarding
+                // table writes the same route.
+                // An unnumbered session names its neighbour by the link-local
+                // address of the link in one table and by an address of the
+                // neighbour's in the other: the link says which way it is.
+                let unnumbered = [best, rr]
                     .iter()
-                    .map(|h| {
-                        h.ip.map(|a| a.to_string())
-                            .or_else(|| h.iface.clone())
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                let rib_hops: BTreeSet<String> = rr
-                    .next_hops
-                    .iter()
-                    .map(|h| {
-                        h.ip.map(|a| a.to_string())
-                            .or_else(|| h.iface.clone())
-                            .unwrap_or_default()
-                    })
-                    .collect();
-                if rr.net != best.net || (!rib_hops.is_empty() && rib_hops != fib_hops) {
+                    .flat_map(|r| &r.next_hops)
+                    .any(|h| h.ip.is_some_and(link_local))
+                    && [best, rr]
+                        .iter()
+                        .flat_map(|r| &r.next_hops)
+                        .all(|h| h.iface.is_some());
+                let ways = |r: &RouteEntry| -> BTreeSet<String> {
+                    let mut out = BTreeSet::new();
+                    for h in &r.next_hops {
+                        let Some(a) = h.ip.filter(|a| *a != dst && !unnumbered) else {
+                            out.insert(h.iface.as_deref().map(key).unwrap_or_default());
+                            continue;
+                        };
+                        let resolved = h
+                            .iface
+                            .is_none()
+                            .then(|| resolve(b, h.vrf.as_deref().unwrap_or(vrf), a, 0, vec![]).ok())
+                            .flatten();
+                        match resolved {
+                            Some(list) => {
+                                out.extend(list.iter().map(|(imm, _, _)| imm.to_string()))
+                            }
+                            None => {
+                                out.insert(a.to_string());
+                            }
+                        }
+                    }
+                    out
+                };
+                let (fib_hops, rib_hops) = (hops(best), hops(rr));
+                // The tables disagree when they send the packet different
+                // ways, not when one holds a longer prefix to the same way:
+                // a forwarding table keeps a host entry for each neighbour
+                // under the connected subnet. A routing-table route that
+                // names no way out can be told apart only by its prefix.
+                let disagree = if rib_hops.is_empty() {
+                    rr.net != best.net
+                } else {
+                    ways(rr) != ways(best)
+                };
+                if disagree {
                     let w = format!("{}: the forwarding table sends {dst} by {} ({}) but the routing table holds {} ({}); the forwarding table was followed.", b.name, best.net, fib_hops.iter().cloned().collect::<Vec<_>>().join(", "), rr.net, rib_hops.iter().cloned().collect::<Vec<_>>().join(", "));
                     notes.push(w.clone());
                     self.warn(w);
@@ -694,32 +1197,10 @@ impl Ctx<'_> {
             }
         }
         if all.is_empty() {
-            let vrfs: BTreeSet<&str> = b
-                .routes
-                .iter()
-                .chain(b.fib.iter())
-                .map(|r| r.vrf.as_str())
-                .collect();
-            let reason = if vrfs.contains(vrf) {
-                format!("{} has no route to {dst} in {}.", b.name, vrf_label(vrf))
-            } else {
-                format!(
-                    "No routing table for {} was collected from {}.",
-                    vrf_label(vrf),
-                    b.name
-                )
-            };
-            return if vrfs.contains(vrf) {
-                Err(Ending::Dropped {
-                    at: b.name.clone(),
-                    reason,
-                })
-            } else {
-                Err(Ending::Insufficient {
-                    at: Some(b.name.clone()),
-                    reason,
-                })
-            };
+            return Err(Ending::Dropped {
+                at: b.name.clone(),
+                reason: format!("{} has no route to {dst} in {}.", b.name, vrf_label(vrf)),
+            });
         }
         let mut skipped: Vec<String> = Vec::new();
         for r in all {
@@ -731,7 +1212,7 @@ impl Ctx<'_> {
                 match (h.ip, &h.iface) {
                     (_, Some(i)) if is_null(i) => choices.push(Choice {
                         decision: decision_of(r),
-                        matched: Some(matched_of(r, None)),
+                        matched: Some(matched_of(b, r, None)),
                         via: vec![],
                         out_if: Some(i.clone()),
                         toward: Toward::Null,
@@ -745,7 +1226,7 @@ impl Ctx<'_> {
                             .unwrap_or(Toward::Attached);
                         choices.push(Choice {
                             decision: decision_of(r),
-                            matched: Some(matched_of(r, None)),
+                            matched: Some(matched_of(b, r, None)),
                             via: vec![],
                             out_if: Some(i.clone()),
                             toward,
@@ -760,11 +1241,28 @@ impl Ctx<'_> {
                         // The route itself says its next hop is in the global table.
                         choices.push(Choice {
                             decision: decision_of(r),
-                            matched: Some(matched_of(r, Some(nh))),
+                            matched: Some(matched_of(b, r, Some(nh))),
                             via: vec![],
                             out_if: None,
                             toward: Toward::Vpn(nh),
                             nh_vrf: Some("default".into()),
+                        });
+                    }
+                    // The next hop is the destination itself, on an attached
+                    // subnet: how NX-OS lists each host it has heard.
+                    (Some(nh), Some(i))
+                        if nh == dst
+                            && !is_vtep_iface(i)
+                            && b.is_tunnel_iface(i).is_none()
+                            && attached_len(b, &lookup_vrf, dst).is_some() =>
+                    {
+                        choices.push(Choice {
+                            decision: Decision::Connected,
+                            matched: Some(matched_of(b, r, None)),
+                            via: vec![],
+                            out_if: Some(i.clone()),
+                            toward: Toward::Attached,
+                            nh_vrf: None,
                         });
                     }
                     (Some(nh), iface) => {
@@ -775,6 +1273,23 @@ impl Ctx<'_> {
                         match resolved {
                             Ok(list) => {
                                 for (imm, out_if, via) in list {
+                                    let by = via.last().cloned();
+                                    let by = by.unwrap_or_else(|| matched_of(b, r, Some(nh)));
+                                    // The next hop is the VTEP the VRF's
+                                    // segment ends at, over the global table.
+                                    if out_if.as_deref().is_some_and(|i| {
+                                        self.over_vxlan(b, &lookup_vrf, &by.kind, imm, i)
+                                    }) {
+                                        choices.push(Choice {
+                                            decision: decision_of(r),
+                                            matched: Some(matched_of(b, r, Some(nh))),
+                                            via,
+                                            out_if,
+                                            toward: Toward::Vpn(imm),
+                                            nh_vrf: Some("default".into()),
+                                        });
+                                        continue;
+                                    }
                                     let toward = match out_if
                                         .as_deref()
                                         .and_then(|i| b.is_tunnel_iface(i))
@@ -784,7 +1299,7 @@ impl Ctx<'_> {
                                     };
                                     choices.push(Choice {
                                         decision: decision_of(r),
-                                        matched: Some(matched_of(r, Some(nh))),
+                                        matched: Some(matched_of(b, r, Some(nh))),
                                         via,
                                         out_if,
                                         toward,
@@ -806,7 +1321,7 @@ impl Ctx<'_> {
                                     for (imm, out_if, via) in list {
                                         choices.push(Choice {
                                             decision: decision_of(r),
-                                            matched: Some(matched_of(r, Some(nh))),
+                                            matched: Some(matched_of(b, r, Some(nh))),
                                             via,
                                             out_if,
                                             toward: Toward::NextHop(imm),
@@ -820,7 +1335,7 @@ impl Ctx<'_> {
                                     // A VPN route whose next hop is a PE in the global table.
                                     choices.push(Choice {
                                         decision: decision_of(r),
-                                        matched: Some(matched_of(r, Some(nh))),
+                                        matched: Some(matched_of(b, r, Some(nh))),
                                         via: vec![],
                                         out_if: None,
                                         toward: Toward::Vpn(nh),
@@ -837,7 +1352,7 @@ impl Ctx<'_> {
                     }
                     (None, None) if r.is_connected() => choices.push(Choice {
                         decision: Decision::Connected,
-                        matched: Some(matched_of(r, None)),
+                        matched: Some(matched_of(b, r, None)),
                         via: vec![],
                         out_if: None,
                         toward: Toward::Attached,
@@ -849,64 +1364,15 @@ impl Ctx<'_> {
             if choices.is_empty() && n == 0 && r.is_connected() {
                 choices.push(Choice {
                     decision: Decision::Connected,
-                    matched: Some(matched_of(r, None)),
+                    matched: Some(matched_of(b, r, None)),
                     via: vec![],
                     out_if: None,
                     toward: Toward::Attached,
                     nh_vrf: None,
                 });
             }
-            // An interface the device itself reports down, or a
-            // tunnel it reports down, carries nothing.
             let before = choices.len();
-            choices.retain(|c| {
-                let iface_down = c
-                    .out_if
-                    .as_deref()
-                    .map(|i| b.down_ifaces.contains(&key(i)))
-                    .unwrap_or(false);
-                let tunnel_down = matches!(&c.toward, Toward::Tunnel(t) if t.down);
-                if iface_down {
-                    notes.push(format!(
-                        "{}: {} is down on {}, so that next hop was not used.",
-                        r.net,
-                        c.out_if.clone().unwrap_or_default(),
-                        b.name
-                    ));
-                } else if let (true, Toward::Tunnel(t)) = (tunnel_down, &c.toward) {
-                    notes.push(format!(
-                        "{}: {} is down on {}, so that next hop was not used.",
-                        r.net, t.name, b.name
-                    ));
-                }
-                !(iface_down || tunnel_down)
-            });
-            if choices.is_empty() && before > 0 {
-                skipped.push(r.net.to_string());
-                continue;
-            }
-            // What-if: an interface down, or the device a next hop is.
-            let before = choices.len();
-            choices.retain(|c| {
-                let link_down = c
-                    .out_if
-                    .as_deref()
-                    .is_some_and(|i| self.port_down(b_idx, i));
-                let dev_down = match &c.toward {
-                    Toward::NextHop(nh) => {
-                        let nh_vrf = c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string());
-                        // An FHRP address whose group has no member left
-                        // is down though no device of it is.
-                        self.vip_owners(*nh, &nh_vrf).is_some_and(|o| o.none_left)
-                            || self
-                                .device_of(b_idx, &nh_vrf, *nh, c.out_if.as_deref())
-                                .map(|t| self.down.contains(&t))
-                                .unwrap_or(false)
-                    }
-                    _ => false,
-                };
-                !(link_down || dev_down)
-            });
+            self.keep_usable(b_idx, vrf, &r.net.to_string(), &mut choices, notes);
             if choices.is_empty() {
                 if before > 0 {
                     skipped.push(r.net.to_string());
@@ -935,6 +1401,386 @@ impl Ctx<'_> {
         })
     }
 
+    /// Whether a next hop out of an interface is the far VTEP of an EVPN
+    /// fabric, and not a neighbour on that interface's segment. Out of the
+    /// VXLAN interface it is (NX-OS `nve1`), except on a firewall, whose
+    /// `vxlan10` is a segment like any other. Out of the VLAN interface of a
+    /// VRF's own VNI it is too (IOS-XE `via 192.0.2.2, Vlan901`, FRR `via
+    /// 192.0.2.2, vlan4001 onlink`): a BGP route in a VRF whose next hop is
+    /// on no subnet the interface has, and is an address a collected device
+    /// holds outside that VRF.
+    fn over_vxlan(&self, b: &Box_, vrf: &str, kind: &str, nh: IpAddr, iface: &str) -> bool {
+        let k = key(iface);
+        let on_segment = b.addrs.iter().any(|a| {
+            a.iface.as_deref().map(key).as_deref() == Some(k.as_str())
+                && a.subnet().is_some_and(|s| s.contains(nh))
+        }) || attached_len(b, vrf, nh).is_some();
+        if on_segment || firewall::kind(b).is_some() {
+            return false;
+        }
+        if is_vtep_iface(iface) {
+            return true;
+        }
+        vrf != "default"
+            && matches!(kind, "bgp" | "")
+            && b.is_tunnel_iface(iface).is_none()
+            && self.net.by_ip.contains_key(&nh)
+            && !self.net.by_ip_vrf.contains_key(&(vrf.to_string(), nh))
+    }
+
+    /// The collected device at the far end of a tunnel: one that holds the
+    /// address and is up, else one marked down. The two switches of a vPC
+    /// pair hold one VTEP address between them.
+    fn far_end(&self, ip: IpAddr) -> Option<usize> {
+        let first = self.net.by_ip.get(&ip).copied()?;
+        if !self.down.contains(&first) {
+            return Some(first);
+        }
+        (0..self.net.boxes.len())
+            .find(|i| !self.down.contains(i) && self.net.boxes[*i].owns(ip))
+            .or(Some(first))
+    }
+
+    /// What-if: whether every collected device at a tunnel's far end is
+    /// marked down.
+    fn far_end_down(&self, ip: IpAddr) -> bool {
+        self.far_end(ip).is_some_and(|i| self.down.contains(&i))
+    }
+
+    /// A packet of its own, from a device no routing table was collected
+    /// from for the VRF the packet is in. A switch that does not route is a
+    /// host on the subnet of its address: what is on that subnet it reaches
+    /// itself, and the rest it hands to the gateway there. An address on an
+    /// interface the device itself reports down is on no subnet it sends
+    /// from. Where its own replies state the gateway it is set with, that is
+    /// where it sends. Otherwise the gateway is named only by what else the
+    /// run holds: an FHRP address, or the address of
+    /// a collected device that routes, which is on that subnet or in this
+    /// device's own ARP table. A virtual address or the one router's
+    /// address its ARP table holds weighs more than what is merely on the
+    /// subnet, and otherwise a virtual address more than a router's own.
+    /// One such address is followed, and the hop says what it rests on.
+    /// None, several with nothing to choose between them by, or an address
+    /// whose prefix length no reply gave, ends the walk with what was
+    /// missing.
+    fn as_host(
+        &self,
+        b_idx: usize,
+        vrf: &str,
+        dst: IpAddr,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Choice>, Ending> {
+        let net = self.net;
+        let b = &net.boxes[b_idx];
+        let no_table = no_table(b, vrf);
+        let cannot = |more: String| Ending::Insufficient {
+            at: Some(b.name.clone()),
+            reason: format!("{no_table}{more}"),
+        };
+        let family = |ip: IpAddr| ip.is_ipv6() == dst.is_ipv6() && !link_local(ip);
+        // An interface the device reports down carries nothing: a staging
+        // address left on a shut VLAN is not a subnet it is on.
+        let is_up = |a: &Addr| !a.iface.as_deref().is_some_and(|i| b.port_is_down(i));
+        let mine: Vec<&Addr> = b
+            .addrs
+            .iter()
+            .filter(|a| a.vrf == vrf && family(a.ip) && !a.ip.is_unspecified() && is_up(a))
+            .collect();
+        if mine.is_empty() {
+            return Err(cannot(".".into()));
+        }
+        // On a subnet of its own: reached directly, by that interface.
+        let on_link = mine
+            .iter()
+            .filter_map(|a| a.subnet().filter(|s| s.contains(dst)).map(|s| (*a, s)))
+            .max_by_key(|(_, s)| s.len);
+        if let Some((a, s)) = on_link {
+            let mut choices = vec![Choice {
+                decision: Decision::Connected,
+                matched: Some(Matched {
+                    prefix: s.to_string(),
+                    protocol: "connected".into(),
+                    kind: "connected".into(),
+                    distance: None,
+                    metric: None,
+                    next_hop: None,
+                    command: a.command.clone(),
+                    sent: String::new(),
+                    table: "addresses".into(),
+                }),
+                via: vec![],
+                out_if: a.iface.clone(),
+                toward: Toward::Attached,
+                nh_vrf: None,
+            }];
+            self.keep_usable(b_idx, vrf, &s.to_string(), &mut choices, notes);
+            if choices.is_empty() {
+                return Err(Ending::Dropped {
+                    at: b.name.clone(),
+                    reason: format!(
+                        "{} has {s} attached only on {}, which is down or marked down.",
+                        b.name,
+                        a.iface.as_deref().unwrap_or("an interface it did not name")
+                    ),
+                });
+            }
+            return Ok(choices);
+        }
+        if let Some(a) = mine.iter().find(|a| a.len.is_none()) {
+            return Err(cannot(format!(
+                ", and no reply gave the prefix length of its address {}, so whether {dst} is on its own subnet is not known.",
+                a.ip
+            )));
+        }
+        // The gateway it says it is set with: on the subnet that holds it,
+        // or where its ARP table has resolved it.
+        if let Some((ip, command)) = b.gateway.as_ref().filter(|_| vrf == "default") {
+            let port = mine
+                .iter()
+                .find(|a| a.subnet().is_some_and(|s| s.contains(*ip)))
+                .map(|a| a.iface.clone())
+                .or_else(|| {
+                    b.arp
+                        .iter()
+                        .find(|e| e.ip == *ip && e.vrf == vrf)
+                        .map(|e| e.iface.clone())
+                });
+            let Some(port) = port else {
+                return Err(cannot(format!(
+                    ", and the default gateway it is set with, {ip} (`{command}`), is on no subnet it has an address on and is not in its ARP table."
+                )));
+            };
+            notes.push(format!(
+                "{} does not route: it sends what is on no subnet of its own to {ip}, the default gateway it is set with (`{command}`).",
+                b.name
+            ));
+            return self.to_gateway(b_idx, vrf, port, *ip, notes);
+        }
+        let mut subnets: Vec<(&Addr, Prefix)> = Vec::new();
+        for a in &mine {
+            if let Some(s) = a.subnet().filter(|s| !subnets.iter().any(|(_, x)| x == s)) {
+                subnets.push((a, s));
+            }
+        }
+        let (a, s) = match subnets.as_slice() {
+            [] => return Err(cannot(".".into())),
+            [one] => *one,
+            many => {
+                return Err(cannot(format!(
+                    ". It has addresses on {} subnets ({}), and which of them its gateway is on was not collected.",
+                    many.len(),
+                    many.iter()
+                        .map(|(_, s)| s.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )))
+            }
+        };
+        let port = a.iface.clone();
+        // In this device's ARP table, on that interface where the entry names one.
+        let held = |ip: IpAddr| {
+            b.arp.iter().any(|e| {
+                e.ip == ip
+                    && e.vrf == vrf
+                    && match (e.iface.as_deref(), port.as_deref()) {
+                        (Some(x), Some(y)) => b.same_port(x, y),
+                        _ => true,
+                    }
+            })
+        };
+        struct Gateway {
+            ip: IpAddr,
+            held: bool,
+            /// The device whose address it is; none for an FHRP address.
+            of: Option<String>,
+        }
+        let mut gateways: Vec<Gateway> = Vec::new();
+        let others = || net.boxes.iter().enumerate().filter(|(i, _)| *i != b_idx);
+        for (_, x) in others() {
+            for f in x.fhrp.iter().filter(|f| family(f.vip)) {
+                let held = held(f.vip);
+                if (held || s.contains(f.vip)) && !gateways.iter().any(|g| g.ip == f.vip) {
+                    gateways.push(Gateway {
+                        ip: f.vip,
+                        held,
+                        of: None,
+                    });
+                }
+            }
+        }
+        for (_, x) in others().filter(|(_, x)| x.has_table("route") || x.has_table("fib")) {
+            for xa in x.addrs.iter().filter(|xa| family(xa.ip)) {
+                let held = held(xa.ip);
+                // A port that is all its VRF is attached to, a management
+                // port in a VRF of its own, is a host there as well.
+                if (held || s.contains(xa.ip))
+                    && routes_beyond(x, xa)
+                    && !gateways.iter().any(|g| g.ip == xa.ip)
+                {
+                    gateways.push(Gateway {
+                        ip: xa.ip,
+                        held,
+                        of: Some(x.name.clone()),
+                    });
+                }
+            }
+        }
+        // What this device's own ARP table holds is where it has sent. A
+        // virtual gateway address it holds is its gateway. Where it holds
+        // none and holds one router's own address, that router is: a
+        // switch set with a router's own address as its gateway has
+        // resolved that address and not the virtual one beside it. Where
+        // it holds several routers' addresses it merely talks to them,
+        // and that says nothing of which it sends through. Then, and
+        // where it holds nothing, a subnet with a virtual gateway address
+        // is served by it, and one without by a device that routes and
+        // has an address there.
+        let virtual_address = |g: &Gateway| g.of.is_none();
+        let held_now = gateways.iter().filter(|g| g.held).count();
+        if gateways.iter().any(|g| g.held && virtual_address(g)) {
+            gateways.retain(|g| g.held && virtual_address(g));
+        } else if held_now == 1 {
+            gateways.retain(|g| g.held);
+        } else if gateways.iter().any(virtual_address) {
+            gateways.retain(virtual_address);
+        } else if held_now > 1 {
+            gateways.retain(|g| g.held);
+        }
+        let g = match gateways.as_slice() {
+            [] => {
+                return Err(cannot(format!(
+                    ", and nothing collected names a gateway on its subnet {s}: no FHRP address and no address of a collected device that routes is on it or in {}'s ARP table.",
+                    b.name
+                )))
+            }
+            [one] => one,
+            many => {
+                return Err(cannot(format!(
+                    ". {} are each a gateway on its subnet {s}, and which one {} uses was not collected.",
+                    many.iter()
+                        .map(|g| match &g.of {
+                            Some(d) => format!("{} ({d})", g.ip),
+                            None => g.ip.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    b.name
+                )))
+            }
+        };
+        let on = port.as_deref().unwrap_or("its interface");
+        let rests_on = match (&g.of, g.held) {
+            (None, true) => format!("an FHRP address that {}'s ARP table holds on {on}", b.name),
+            (None, false) => format!("the FHRP address on its subnet {s}"),
+            (Some(d), true) => format!("{d}'s address, which {}'s ARP table holds on {on}", b.name),
+            (Some(d), false) => {
+                format!("{d}'s address, the one collected device that routes for its subnet {s}")
+            }
+        };
+        notes.push(format!(
+            "{no_table}, and its own gateway setting is in no table. {} is taken to be its gateway: {rests_on}.",
+            g.ip
+        ));
+        self.to_gateway(b_idx, vrf, port.clone(), g.ip, notes)
+    }
+
+    /// A packet handed to the gateway of a device that does not route, out
+    /// of the interface on the gateway's subnet.
+    fn to_gateway(
+        &self,
+        b_idx: usize,
+        vrf: &str,
+        port: Option<String>,
+        gateway: IpAddr,
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Choice>, Ending> {
+        let b = &self.net.boxes[b_idx];
+        let mut choices = vec![Choice {
+            decision: Decision::Gateway,
+            matched: None,
+            via: vec![],
+            out_if: port,
+            toward: Toward::NextHop(gateway),
+            nh_vrf: None,
+        }];
+        self.keep_usable(
+            b_idx,
+            vrf,
+            &format!("gateway {gateway}"),
+            &mut choices,
+            notes,
+        );
+        if choices.is_empty() {
+            return Err(Ending::Dropped {
+                at: b.name.clone(),
+                reason: format!(
+                    "{}'s way to its gateway {gateway} is down or marked down.",
+                    b.name
+                ),
+            });
+        }
+        Ok(choices)
+    }
+
+    /// Drops the choices that carry nothing: out of an interface or a tunnel
+    /// the device itself reports down, which is said in a note under
+    /// `what` (the route, or what stands for one), and, in a what-if, out of
+    /// a port marked down or to a device or an FHRP group marked down.
+    fn keep_usable(
+        &self,
+        b_idx: usize,
+        vrf: &str,
+        what: &str,
+        choices: &mut Vec<Choice>,
+        notes: &mut Vec<String>,
+    ) {
+        let b = &self.net.boxes[b_idx];
+        choices.retain(|c| {
+            let iface_down = c
+                .out_if
+                .as_deref()
+                .map(|i| b.port_is_down(i))
+                .unwrap_or(false);
+            let tunnel_down = matches!(&c.toward, Toward::Tunnel(t) if t.down);
+            if iface_down {
+                notes.push(format!(
+                    "{what}: {} is down on {}, so that next hop was not used.",
+                    c.out_if.clone().unwrap_or_default(),
+                    b.name
+                ));
+            } else if let (true, Toward::Tunnel(t)) = (tunnel_down, &c.toward) {
+                notes.push(format!(
+                    "{what}: {} is down on {}, so that next hop was not used.",
+                    t.name, b.name
+                ));
+            }
+            !(iface_down || tunnel_down)
+        });
+        // What-if: an interface down, or the device a next hop is.
+        choices.retain(|c| {
+            let link_down = c
+                .out_if
+                .as_deref()
+                .is_some_and(|i| self.port_down(b_idx, i));
+            let dev_down = match &c.toward {
+                Toward::NextHop(nh) => {
+                    let nh_vrf = c.nh_vrf.clone().unwrap_or_else(|| vrf.to_string());
+                    // An FHRP address whose group has no member left
+                    // is down though no device of it is.
+                    self.vip_owners(*nh, &nh_vrf).is_some_and(|o| o.none_left)
+                        || self
+                            .device_of(b_idx, &nh_vrf, *nh, c.out_if.as_deref())
+                            .map(|t| self.down.contains(&t))
+                            .unwrap_or(false)
+                }
+                Toward::Vpn(far) => self.far_end_down(*far),
+                Toward::Tunnel(t) => t.remote_ip.is_some_and(|r| self.far_end_down(r)),
+                _ => false,
+            };
+            !(link_down || dev_down)
+        });
+    }
+
     /// The collected device a next hop is: its address, an FHRP address's
     /// active owner, or this device's ARP entry and the MAC.
     fn device_of(&self, from: usize, vrf: &str, nh: IpAddr, out_if: Option<&str>) -> Option<usize> {
@@ -942,6 +1788,42 @@ impl Ctx<'_> {
     }
 
     fn devices_of(
+        &self,
+        from: usize,
+        vrf: &str,
+        nh: IpAddr,
+        out_if: Option<&str>,
+    ) -> (Vec<usize>, Option<String>, Option<String>) {
+        let (mut found, mac, how) = self.next_devices(from, vrf, nh, out_if);
+        // What-if: a firewall of an HA pair marked down. Its partner takes
+        // its addresses over.
+        if let [b] = found[..] {
+            if let Some(s) = self.taken_over_by(b) {
+                found = vec![s];
+                return (
+                    found,
+                    mac,
+                    Some(format!(
+                        "{}'s address, and {} is marked down; {}, the standby of its HA pair, takes it over",
+                        self.name(b),
+                        self.name(b),
+                        self.name(s)
+                    )),
+                );
+            }
+        }
+        (found, mac, how)
+    }
+
+    /// What-if: the standby that forwards in place of a firewall marked down.
+    fn taken_over_by(&self, b: usize) -> Option<usize> {
+        if !self.down.contains(&b) {
+            return None;
+        }
+        self.net.standby_of(b).filter(|s| !self.down.contains(s))
+    }
+
+    fn next_devices(
         &self,
         from: usize,
         vrf: &str,
@@ -1028,7 +1910,8 @@ impl Ctx<'_> {
         for i in 0..MAX_SWITCHES {
             if !visited.insert(cur) {
                 self.warn(format!(
-                    "The MAC tables loop between switches for {m}; the layer-2 path stops at {}.",
+                    "The MAC tables loop between switches for {}; the layer-2 path stops at {}.",
+                    mac_text(m),
                     net.boxes[cur].name
                 ));
                 break;
@@ -1039,12 +1922,21 @@ impl Ctx<'_> {
             if i > 0 && vlan.is_none() {
                 vlan = in_port.as_deref().and_then(|p| b.vlan_of_port(p));
             }
-            let entry = if i == 0 && vlan.is_none() {
+            // Out of an interface that is no cable's end, a bridge's own (a
+            // RouterOS `bridge1`), the frame leaves by the port the device
+            // itself learned the MAC on.
+            let routed = i == 0
+                && vlan.is_none()
+                && egress.is_none_or(|e| {
+                    net.across(cur, e).is_some()
+                        || b.port_for(m, None).is_none_or(|x| b.same_port(&x.iface, e))
+                });
+            let entry = if routed {
                 None
             } else {
                 b.port_for(m, vlan.as_deref())
             };
-            let out = if i == 0 && vlan.is_none() {
+            let out = if routed {
                 egress.map(str::to_string)
             } else {
                 entry.map(|e| e.iface.clone())
@@ -1061,9 +1953,25 @@ impl Ctx<'_> {
                     blocked: false,
                     reconverged: false,
                 });
-                match net.by_ip.get(&vtep).copied() {
+                match self.far_end(vtep) {
+                    // What-if: the switch the MAC is behind is gone, and
+                    // nothing collected has it anywhere else.
+                    Some(far) if self.down.contains(&far) => {
+                        let why = format!(
+                            "What-if: {} is behind the VTEP {vtep}, {}, which is marked down.",
+                            mac_text(m),
+                            net.boxes[far].name
+                        );
+                        self.warn(why.clone());
+                        *self.cut.borrow_mut() = Some(Cut {
+                            reason: why,
+                            known: true,
+                        });
+                        return (steps, None);
+                    }
                     Some(far) if Some(far) == target => break,
                     Some(far) => {
+                        vlan = vlan.map(|v| b.vlan_across(&v, &net.boxes[far]));
                         cur = far;
                         in_port = Some(out);
                         continue;
@@ -1073,7 +1981,7 @@ impl Ctx<'_> {
             }
             if let (Some(o), Some(v)) = (&out, &vlan) {
                 if i > 0 && b.port_outside_vlan(o, v) {
-                    self.warn(format!("{}'s MAC table has {m} on {o}, which its VLAN table does not place in VLAN {v}.", b.name));
+                    self.warn(format!("{}'s MAC table has {} on {o}, which its own tables say does not carry VLAN {v}.", b.name, mac_text(m)));
                 }
             }
             let Some(out) = out else {
@@ -1107,7 +2015,7 @@ impl Ctx<'_> {
                 return match vlan.as_deref() {
                     Some(v) => self.l2_detour(from, egress, m, v, target, &down_name),
                     None => {
-                        let why = format!("What-if: {down_name} is marked down on the layer-2 path to {m}, and the VLAN it is carried in is not known; the layer-2 path stops at {}.", b.name);
+                        let why = format!("What-if: {down_name} is marked down on the layer-2 path to {}, and the VLAN it is carried in is not known; the layer-2 path stops at {}.", mac_text(m), b.name);
                         self.warn(why.clone());
                         *self.cut.borrow_mut() = Some(Cut {
                             reason: why,
@@ -1210,6 +2118,7 @@ impl Ctx<'_> {
         down_name: &str,
     ) -> (Vec<L2Step>, Option<(usize, String)>) {
         let net = self.net;
+        let shown = mac_text(m);
         let stop = |why: String, known: bool| {
             self.warn(why.clone());
             *self.cut.borrow_mut() = Some(Cut { reason: why, known });
@@ -1235,8 +2144,8 @@ impl Ctx<'_> {
         };
         let Some(goal) = target.or(edge.as_ref().map(|(i, _)| *i)) else {
             return match learned(false) {
-                Some((i, p)) => stop(format!("What-if: with {down_name} down, {m} was learned in VLAN {vlan} only on {} {p}, which is down.", net.boxes[i].name), true),
-                None => stop(format!("What-if: with {down_name} down, no switch learned {m} in VLAN {vlan} on a port that is still up; the layer-2 path is not known."), false),
+                Some((i, p)) => stop(format!("What-if: with {down_name} down, {shown} was learned in VLAN {vlan} only on {} {p}, which is down.", net.boxes[i].name), true),
+                None => stop(format!("What-if: with {down_name} down, no switch learned {shown} in VLAN {vlan} on a port that is still up; the layer-2 path is not known."), false),
             };
         };
         // Whether a port carries the VLAN. A port with an address is routed
@@ -1317,9 +2226,9 @@ impl Ctx<'_> {
         let prev = search(false);
         if goal != from && !prev.contains_key(&goal) {
             return if search(true).contains_key(&goal) {
-                stop(format!("What-if: with {down_name} down, whether a cable left carries VLAN {vlan} toward {m} is not known: the trunks' allowed VLANs or the ports' VLANs on the way were not collected."), false)
+                stop(format!("What-if: with {down_name} down, whether a cable left carries VLAN {vlan} toward {shown} is not known: the trunks' allowed VLANs or the ports' VLANs on the way were not collected."), false)
             } else {
-                stop(format!("What-if: with {down_name} down, no cable left carries VLAN {vlan} toward {m}."), true)
+                stop(format!("What-if: with {down_name} down, no cable left carries VLAN {vlan} toward {shown}."), true)
             };
         }
         // The boxes from `from` to the goal.
@@ -1352,7 +2261,7 @@ impl Ctx<'_> {
             });
         }
         self.warn(format!(
-            "What-if: {down_name} is down on the layer-2 path to {m}. The spanning tree for VLAN {vlan} would reconverge; the path is taken over the fewest switches whose cables carry VLAN {vlan} and are not down. Port costs and priorities are not modelled."
+            "What-if: {down_name} is down on the layer-2 path to {shown}. The spanning tree for VLAN {vlan} would reconverge; the path is taken over the fewest switches whose cables carry VLAN {vlan} and are not down. Port costs and priorities are not modelled."
         ));
         (steps, edge.filter(|(e, p)| net.across(*e, p).is_none()))
     }
@@ -1379,6 +2288,141 @@ impl Ctx<'_> {
         }
     }
 
+    /// A firewall's destination NAT on the packet as it arrives: before
+    /// anything else, except on PAN-OS, which routes the original first. On
+    /// the way back the session's own translation applies, not the rules.
+    fn dnat(&self, at: &At) -> Result<Option<Rewrite>, String> {
+        let b = &self.net.boxes[at.b];
+        let Some(kind) = firewall::kind(b).filter(|_| self.return_of.is_none()) else {
+            return Ok(None);
+        };
+        let zones_in = b.zones_of(at.in_if.as_deref());
+        let zones_out = (kind == Kind::Pan).then(|| {
+            let out = self
+                .lookup(at.b, &at.vrf, at.dst, at.own, &mut Vec::new())
+                .ok()
+                .and_then(|c| c.into_iter().next())
+                .and_then(|c| c.out_if);
+            b.zones_of(out.as_deref())
+        });
+        firewall::dnat(
+            b,
+            &zones_in,
+            zones_out.as_deref(),
+            at.src,
+            at.dst,
+            self.proto,
+            self.port,
+        )
+    }
+
+    /// The one switch port a MAC is plugged into, where a collected switch
+    /// learned it with no collected device behind the port. A host on two
+    /// switches of a pair has a port on each: one that is up is taken.
+    fn edge_port(&self, m: &str, vlan: Option<&str>) -> EdgePort {
+        let net = self.net;
+        let mut down = None;
+        for (i, b) in net.boxes.iter().enumerate() {
+            let Some(e) = b.macs.iter().find(|e| {
+                e.mac == m
+                    && e.vtep.is_none()
+                    && !is_vtep_iface(&e.iface)
+                    && (vlan.is_none() || e.vlan.is_none() || e.vlan.as_deref() == vlan)
+            }) else {
+                continue;
+            };
+            if net
+                .across(i, &e.iface)
+                .is_some_and(|(n, _)| net.by_node.contains_key(&n))
+            {
+                continue;
+            }
+            if self.down.contains(&i) || self.port_down(i, &e.iface) {
+                down.get_or_insert((i, e.iface.clone()));
+                continue;
+            }
+            return EdgePort::Up(i, e.vlan.clone().or_else(|| vlan.map(str::to_string)));
+        }
+        down.map_or(EdgePort::Unknown, |(i, p)| EdgePort::Down(i, p))
+    }
+
+    /// The layer-2 path between two hosts of one subnet, from the switch the
+    /// source is plugged into: the gateway is not on it, up or down. Where
+    /// no table says which switch that is, it is taken from the gateway, as
+    /// for a packet the gateway sends, while the gateway is up.
+    fn between(
+        &self,
+        at: &At,
+        subnet: &Prefix,
+        dst: IpAddr,
+        mac: Option<&str>,
+        target: Option<usize>,
+    ) -> (Vec<L2Step>, Option<(usize, String)>) {
+        let net = self.net;
+        let name = &net.boxes[at.b].name;
+        let vlan = at.in_if.as_deref().and_then(svi_vlan);
+        let stop = |reason: String, known: bool| {
+            *self.cut.borrow_mut() = Some(Cut { reason, known });
+            (Vec::new(), None)
+        };
+        let src_mac = std::iter::once(&net.boxes[at.b])
+            .chain(&net.boxes)
+            .find_map(|b| b.arp_for(at.src))
+            .map(|a| a.mac.clone());
+        let place =
+            |m: Option<&str>| m.map_or(EdgePort::Unknown, |m| self.edge_port(m, vlan.as_deref()));
+        let gateway_up = !self.down.contains(&at.b);
+        match place(src_mac.as_deref()) {
+            EdgePort::Down(i, p) => {
+                return stop(
+                    format!(
+                        "What-if: {} is plugged into {} {p}, which is marked down.",
+                        at.src, net.boxes[i].name
+                    ),
+                    true,
+                )
+            }
+            EdgePort::Up(i, Some(v)) => {
+                let (l2, edge) = self.l2_path(i, Some(&format!("vlan{v}")), mac, target);
+                if self.cut.borrow().is_some() || !l2.is_empty() || edge.is_some() {
+                    return (l2, edge);
+                }
+                // That switch has no entry for the destination.
+            }
+            _ if !gateway_up => {
+                return stop(
+                    format!("What-if: {name} is marked down, and which switch {} is plugged into was not collected, so whether it still reaches {dst} on {subnet} is not known.", at.src),
+                    false,
+                )
+            }
+            _ => {
+                // Its way to the subnet's other switches, as far as the
+                // gateway's own tables have it.
+                self.l2_path(at.b, at.in_if.as_deref(), src_mac.as_deref(), None);
+                if let Some(cut) = self.cut.take() {
+                    return stop(cut.reason, false);
+                }
+            }
+        }
+        if gateway_up {
+            return self.l2_path(at.b, at.in_if.as_deref(), mac, target);
+        }
+        match place(mac) {
+            EdgePort::Down(i, p) => stop(
+                format!(
+                    "What-if: {dst} is plugged into {} {p}, which is marked down.",
+                    net.boxes[i].name
+                ),
+                true,
+            ),
+            EdgePort::Up(..) => (Vec::new(), None),
+            EdgePort::Unknown => stop(
+                format!("What-if: {name} is marked down, and which switch {dst} is plugged into was not collected, so whether it is still reached on {subnet} is not known."),
+                false,
+            ),
+        }
+    }
+
     fn step(&mut self, at: At, hops: Vec<Hop>) {
         if self.paths.len() >= MAX_PATHS {
             self.truncated = true;
@@ -1402,7 +2446,9 @@ impl Ctx<'_> {
             vrf: at.vrf.clone(),
             src: at.src.to_string(),
             dst: at.dst.to_string(),
-            decision: Decision::Local,
+            // Until a decision is read. A hop that ends the walk early
+            // keeps this, so it never says more than the ending does.
+            decision: Decision::Stopped,
             matched: None,
             via: vec![],
             out_interface: None,
@@ -1415,9 +2461,11 @@ impl Ctx<'_> {
             ecmp: 0,
             overlay: None,
             notes: vec![],
+            bridged: false,
         };
         if b.owns(at.dst) {
             let mut hops = hops;
+            hop.decision = Decision::Local;
             hops.push(hop);
             self.paths.push(Path {
                 hops,
@@ -1432,50 +2480,20 @@ impl Ctx<'_> {
         let zones_in = b.zones_of(at.in_if.as_deref());
         let mut dst = at.dst;
         let mut dst_names: Vec<String> = Vec::new();
-        // Destination NAT first, except on PAN-OS, which routes the original first.
-        // On the way back the session's own translation applies, not the rules.
-        let fk_nat = if self.return_of.is_some() { None } else { fk };
-        match fk_nat {
-            Some(Kind::Forti) | Some(Kind::Asa) | Some(Kind::Other) => {
-                match firewall::dnat(b, &zones_in, None, at.src, dst, self.proto, self.port) {
-                    Ok(Some(rw)) => {
-                        dst = rw.now.parse().unwrap_or(dst);
-                        dst_names.push(rw.rule.clone());
-                        hop.nat.push(rw);
-                    }
-                    Ok(None) => {}
-                    Err(n) => hop.notes.push(n),
+        match self.dnat(&at) {
+            Ok(Some(rw)) => {
+                dst = rw.now.parse().unwrap_or(dst);
+                if fk != Some(Kind::Pan) {
+                    dst_names.push(rw.rule.clone());
                 }
+                hop.nat.push(rw);
             }
-            Some(Kind::Pan) => {
-                let mut scratch = Vec::new();
-                let first_out = self
-                    .lookup(at.b, &at.vrf, dst, &mut scratch)
-                    .ok()
-                    .and_then(|c| c.into_iter().next())
-                    .and_then(|c| c.out_if);
-                let zones_out1 = b.zones_of(first_out.as_deref());
-                match firewall::dnat(
-                    b,
-                    &zones_in,
-                    Some(&zones_out1),
-                    at.src,
-                    dst,
-                    self.proto,
-                    self.port,
-                ) {
-                    Ok(Some(rw)) => {
-                        dst = rw.now.parse().unwrap_or(dst);
-                        hop.nat.push(rw);
-                    }
-                    Ok(None) => {}
-                    Err(n) => hop.notes.push(n),
-                }
-            }
-            None => {}
+            Ok(None) => {}
+            Err(n) => hop.notes.push(n),
         }
         if dst != at.dst && b.owns(dst) {
             let mut hops = hops;
+            hop.decision = Decision::Local;
             hops.push(hop);
             self.paths.push(Path {
                 hops,
@@ -1486,10 +2504,46 @@ impl Ctx<'_> {
             });
             return;
         }
+        // Between two hosts of one subnet the gateway is asked nothing: no
+        // route, no policy and no translation of its own applies. An address
+        // it translates is its own to answer for, though it is on the same
+        // subnet as the source: a published server's outside address.
+        let beside = at
+            .beside
+            .filter(|_| hop.nat.is_empty() && hop.notes.is_empty());
+        let fk = fk.filter(|_| beside.is_none());
         let mut notes = Vec::new();
-        let choices = match self.pbr(b, &at, dst, &mut notes) {
+        let steered = match &beside {
+            Some(subnet) => {
+                hop.bridged = true;
+                notes.push(format!("{} and {dst} are both on {subnet}: the packet goes between them on that subnet, and {name} neither routes nor filters it.", at.src));
+                Some(vec![Choice {
+                    decision: Decision::Connected,
+                    matched: Some(Matched {
+                        prefix: subnet.to_string(),
+                        protocol: "connected".into(),
+                        kind: "connected".into(),
+                        distance: None,
+                        metric: None,
+                        next_hop: None,
+                        command: b
+                            .addr_on_subnet(at.src)
+                            .map(|a| a.command.clone())
+                            .unwrap_or_default(),
+                        sent: String::new(),
+                        table: "addresses".into(),
+                    }),
+                    via: vec![],
+                    out_if: at.in_if.clone(),
+                    toward: Toward::Attached,
+                    nh_vrf: None,
+                }])
+            }
+            None => self.pbr(b, &at, dst, &mut notes),
+        };
+        let choices = match steered {
             Some(c) => c,
-            None => match self.lookup(at.b, &at.vrf, dst, &mut notes) {
+            None => match self.lookup(at.b, &at.vrf, dst, at.own, &mut notes) {
                 Ok(c) => c,
                 Err(ending) => {
                     hop.notes.extend(notes);
@@ -1501,9 +2555,51 @@ impl Ctx<'_> {
             },
         };
         hop.notes.extend(notes);
-        let ecmp = choices.len();
+        // Members of an SD-WAN rule are its choice, not equal-cost next hops.
+        let ecmp = choices
+            .iter()
+            .filter(|c| c.decision != Decision::Sdwan)
+            .count();
+        // A FortiGate whose rules in force were not read (they are only in
+        // its command line's list): its configuration has some, and this
+        // packet leaves by a member they steer among.
+        if fk == Some(Kind::Forti)
+            && !at.own
+            && !b.sdwan.rules.is_empty()
+            && !b.pbr.iter().any(|p| p.sdwan.is_some())
+        {
+            if let Some(i) = choices
+                .iter()
+                .filter_map(|c| c.out_if.as_deref())
+                .find(|i| is_sdwan_member(b, i))
+            {
+                let w = format!("{i} is a member of {name}'s SD-WAN, and which of its SD-WAN rules are in force was not collected: another member may take this packet. The routing table was used.");
+                hop.notes.push(w);
+            }
+        }
         for c in choices {
             let mut h = hop.clone();
+            // The device's own packet, from no address named: it leaves
+            // from that of the interface it goes out of.
+            let from = at
+                .any_source
+                .then_some(c.out_if.as_deref())
+                .flatten()
+                .and_then(|i| {
+                    let a = b.addrs.iter().find(|a| {
+                        a.vrf == at.vrf
+                            && a.ip.is_ipv6() == dst.is_ipv6()
+                            && !link_local(a.ip)
+                            && a.iface.as_deref().is_some_and(|x| b.same_port(x, i))
+                    })?;
+                    h.notes.push(format!(
+                        "The packet leaves from {}, {name}'s address on {i}.",
+                        a.ip
+                    ));
+                    Some(a.ip)
+                })
+                .unwrap_or(at.src);
+            h.src = from.to_string();
             h.decision = match (&c.matched, c.decision) {
                 (Some(m), Decision::Lpm) if m.prefix.ends_with("/0") => Decision::Default,
                 _ => c.decision,
@@ -1515,7 +2611,7 @@ impl Ctx<'_> {
             h.via = c.via.clone();
             h.out_interface = c.out_if.clone();
             h.ecmp = if ecmp > 1 { ecmp } else { 0 };
-            let mut src = at.src;
+            let mut src = from;
             if let (Some(_), Some(forward)) = (fk, &self.return_of) {
                 let saw = forward.iter().any(|f| f == &name);
                 let zones_out = b.zones_of(c.out_if.as_deref());
@@ -1550,7 +2646,7 @@ impl Ctx<'_> {
                     &firewall::Flow {
                         zones_in: &zones_in,
                         zones_out: &zones_out,
-                        src: at.src,
+                        src: from,
                         dst: p_dst,
                         proto: self.proto,
                         port: self.port,
@@ -1580,7 +2676,7 @@ impl Ctx<'_> {
                 // A FortiOS policy with NAT on translates the source
                 // itself; the NAT rules (central SNAT) are read only when it does not.
                 let by_policy = if k == Kind::Forti {
-                    firewall::policy_snat(b, policy.as_deref(), at.src, egress_ip)
+                    firewall::policy_snat(b, policy.as_deref(), from, egress_ip)
                 } else {
                     None
                 };
@@ -1594,14 +2690,14 @@ impl Ctx<'_> {
                         let flow = firewall::Flow {
                             zones_in: &zones_in,
                             zones_out: &zones_out,
-                            src: at.src,
+                            src: from,
                             dst: if k == Kind::Pan { at.dst } else { dst },
                             proto: self.proto,
                             port: self.port,
                             src_port: self.src_port,
                             dst_names: &[],
                         };
-                        match firewall::snat(b, &flow, egress_ip) {
+                        match firewall::snat(b, &flow, egress_ip, &mut h.notes) {
                             Ok(Some(rw)) => {
                                 src = rw.now.parse().unwrap_or(src);
                                 h.nat.push(rw);
@@ -1611,20 +2707,20 @@ impl Ctx<'_> {
                         }
                     }
                 }
-            } else if !b.nat.is_empty() && self.return_of.is_none() {
+            } else if !b.nat.is_empty() && self.return_of.is_none() && beside.is_none() {
                 let zones_out = b.zones_of(c.out_if.as_deref());
                 let egress_ip = c.out_if.as_deref().and_then(|i| b.address_on(i));
                 let flow = firewall::Flow {
                     zones_in: &zones_in,
                     zones_out: &zones_out,
-                    src: at.src,
+                    src: from,
                     dst,
                     proto: self.proto,
                     port: self.port,
                     src_port: self.src_port,
                     dst_names: &[],
                 };
-                match firewall::snat(b, &flow, egress_ip) {
+                match firewall::snat(b, &flow, egress_ip, &mut h.notes) {
                     Ok(Some(rw)) => {
                         src = rw.now.parse().unwrap_or(src);
                         h.nat.push(rw);
@@ -1642,6 +2738,9 @@ impl Ctx<'_> {
                     dst,
                     ttl: at.ttl - 1,
                     seen: seen.clone(),
+                    own: false,
+                    any_source: false,
+                    beside: None,
                 };
             match c.toward {
                 Toward::Null => {
@@ -1660,16 +2759,26 @@ impl Ctx<'_> {
                         },
                     });
                 }
+                Toward::Attached if !on_link(net, at.b, dst, &c) => {
+                    let mut hs = hops.clone();
+                    hs.push(h);
+                    self.paths.push(Path {
+                        hops: hs,
+                        ending: Ending::Insufficient {
+                            at: Some(name.clone()),
+                            reason: format!("{name} sends {dst} out of {} with no next hop named, and what is at its far end was not collected.", c.out_if.clone().unwrap_or_default()),
+                        },
+                    });
+                }
                 Toward::Attached => {
                     // The destination is on this segment. Is it a collected device?
                     if let Some(&t) = net.by_ip.get(&dst) {
                         if t != at.b && !self.down.contains(&t) {
-                            let (l2, _) = self.l2_path(
-                                at.b,
-                                c.out_if.as_deref(),
-                                net.boxes[at.b].arp_for(dst).map(|a| a.mac.as_str()),
-                                Some(t),
-                            );
+                            let m = net.boxes[at.b].arp_for(dst).map(|a| a.mac.as_str());
+                            let (l2, _) = match &beside {
+                                Some(subnet) => self.between(&at, subnet, dst, m, Some(t)),
+                                None => self.l2_path(at.b, c.out_if.as_deref(), m, Some(t)),
+                            };
                             h.l2 = trim_l2(l2, c.out_if.as_deref());
                             h.next_hop = Some(dst.to_string());
                             h.next_device = Some(net.boxes[t].name.clone());
@@ -1687,17 +2796,27 @@ impl Ctx<'_> {
                             continue;
                         }
                     }
-                    let arp = b.arp_for(dst).map(|a| a.mac.clone());
+                    // Between two hosts of one subnet the gateway need not
+                    // have asked for either: any device's entry places one.
+                    let arp = b
+                        .arp_for(dst)
+                        .or_else(|| {
+                            beside.and_then(|_| net.boxes.iter().find_map(|x| x.arp_for(dst)))
+                        })
+                        .map(|a| a.mac.clone());
                     h.next_hop_mac = arp.clone();
                     let mut endpoint = None;
                     match &arp {
                         Some(m) => {
-                            let (l2, edge) = self.l2_path(at.b, c.out_if.as_deref(), Some(m), None);
+                            let (l2, edge) = match &beside {
+                                Some(subnet) => self.between(&at, subnet, dst, Some(m), None),
+                                None => self.l2_path(at.b, c.out_if.as_deref(), Some(m), None),
+                            };
                             h.l2 = trim_l2(l2, c.out_if.as_deref());
                             if self.cut_off(&hops, &h, &name) {
                                 continue;
                             }
-                            if let Some((sw, port)) = edge {
+                            if let Some((sw, port)) = edge.map(|e| net.plugged(e, m)) {
                                 endpoint = Some(Place { switch: net.boxes[sw].name.clone(), port, vlan: c.out_if.as_deref().and_then(svi_vlan), mac: m.clone() });
                             }
                         }
@@ -1715,17 +2834,18 @@ impl Ctx<'_> {
                 }
                 Toward::Vpn(pe) => {
                     let underlay = self.underlay(at.b, pe);
-                    // A VTEP's VPN route is EVPN over VXLAN, not MPLS.
-                    let evpn = b.tunnels.iter().any(|t| {
-                        t.kind
-                            .as_deref()
-                            .map(|k| k.eq_ignore_ascii_case("vxlan"))
-                            .unwrap_or(false)
-                    }) || c
-                        .matched
-                        .as_ref()
-                        .map(|m| m.command.contains("evpn") || m.command.contains("l2vpn"))
-                        .unwrap_or(false);
+                    // A VTEP's VPN route is EVPN over VXLAN, not MPLS, whose
+                    // route names no interface of the VRF's.
+                    let evpn = c.out_if.is_some()
+                        || !b.vnis.is_empty()
+                        || b.tunnels.iter().any(|t| {
+                            t.kind
+                                .as_deref()
+                                .is_some_and(|k| k.eq_ignore_ascii_case("vxlan"))
+                        })
+                        || c.matched.as_ref().is_some_and(|m| {
+                            m.command.contains("evpn") || m.command.contains("l2vpn")
+                        });
                     let (tunnel, kind) = if evpn {
                         ("EVPN/VXLAN", "vxlan")
                     } else {
@@ -1743,21 +2863,25 @@ impl Ctx<'_> {
                         underlay,
                     });
                     h.next_hop = Some(pe.to_string());
-                    match net
-                        .by_ip
-                        .get(&pe)
-                        .copied()
-                        .filter(|x| !self.down.contains(x))
-                    {
+                    match self.far_end(pe).filter(|x| !self.down.contains(x)) {
                         Some(far) => {
                             h.next_device = Some(net.boxes[far].name.clone());
-                            // The remote PE's VRF: one exporting a route-target this VRF imports, else one of the same name.
+                            // Across a VXLAN fabric the packet arrives in the
+                            // VRF its VNI is mapped to there, whatever that
+                            // VRF is called, and never in the global table
+                            // the tunnel itself is routed in. Across MPLS, and
+                            // where the VNIs were not collected: the VRF
+                            // exporting a route-target this one imports, else
+                            // one of the same name.
                             let imports = b
                                 .vrf_rts
                                 .get(&at.vrf)
                                 .map(|x| x.0.clone())
                                 .unwrap_or_default();
                             let fb = &net.boxes[far];
+                            let vni = b.vni_of_vrf(&at.vrf).filter(|_| evpn);
+                            let by_vni = vni.and_then(|v| fb.vrf_of_vni(v)).map(str::to_string);
+                            let mapped = vni.is_some() && fb.vnis.iter().any(|v| v.vrf.is_some());
                             let by_rt = fb
                                 .vrf_rts
                                 .iter()
@@ -1769,10 +2893,33 @@ impl Ctx<'_> {
                                 .any(|r| r.vrf == at.vrf)
                                 .then(|| at.vrf.clone());
                             let mut hs = hops.clone();
-                            match by_rt.or(by_name) {
+                            let there = if mapped { by_vni } else { by_rt.or(by_name) };
+                            if let (Some(vni), Some(v)) = (vni, &there) {
+                                h.notes.push(format!(
+                                    "Carried in VNI {vni}, which is {} on {}.",
+                                    vrf_label(v),
+                                    fb.name
+                                ));
+                            }
+                            match there {
                                 Some(v) => {
                                     hs.push(h);
-                                    self.step(next_at(far, None, v, &seen), hs);
+                                    let in_if = fb.vtep_iface.clone().filter(|_| evpn);
+                                    self.step(next_at(far, in_if, v, &seen), hs);
+                                }
+                                None if evpn => {
+                                    let carried = vni.map_or_else(
+                                        || format!("carries {}", vrf_label(&at.vrf)),
+                                        |v| format!("is mapped to VNI {v}"),
+                                    );
+                                    hs.push(h);
+                                    self.paths.push(Path {
+                                        hops: hs,
+                                        ending: Ending::Insufficient {
+                                            at: Some(fb.name.clone()),
+                                            reason: format!("{} is the VTEP {name} sends it to, and no VRF there was collected that {carried}.", fb.name),
+                                        },
+                                    });
                                 }
                                 None => {
                                     hs.push(h);
@@ -1826,12 +2973,7 @@ impl Ctx<'_> {
                         underlay,
                     });
                     h.next_hop = Some(remote.to_string());
-                    match net
-                        .by_ip
-                        .get(&remote)
-                        .copied()
-                        .filter(|x| !self.down.contains(x))
-                    {
+                    match self.far_end(remote).filter(|x| !self.down.contains(x)) {
                         Some(far) => {
                             h.next_device = Some(net.boxes[far].name.clone());
                             let far_if = net.boxes[far]
@@ -1964,6 +3106,9 @@ impl Ctx<'_> {
                 dst: remote,
                 ttl: 16,
                 seen: vec![],
+                own: false,
+                any_source: false,
+                beside: None,
             },
             vec![],
         );
@@ -1990,6 +3135,177 @@ fn vrf_label(vrf: &str) -> String {
     }
 }
 
+/// Where a host's MAC is plugged in, as `Ctx::edge_port` finds it.
+enum EdgePort {
+    /// The switch, and the VLAN the host is in there.
+    Up(usize, Option<String>),
+    /// What-if: only on a switch or a port marked down.
+    Down(usize, String),
+    Unknown,
+}
+
+/// What a FortiGate's policy route comes to for a packet it matches.
+enum Ways {
+    /// It does not match after all: no route by what it names.
+    No,
+    /// It hands the packet to the routing table.
+    Table,
+    Out(Vec<Choice>),
+}
+
+/// A policy route as a sentence names it.
+fn policy_label(p: &PolicyRoute) -> String {
+    match &p.sdwan {
+        Some((id, name)) if name.is_empty() || name == id => format!("SD-WAN rule {}", label(id)),
+        Some((id, name)) if id.is_empty() => format!("SD-WAN rule {name}"),
+        Some((id, name)) => format!("SD-WAN rule {name} ({id})"),
+        None => format!("Policy route {}", label(&p.seq)),
+    }
+}
+
+/// How the configuration sets an SD-WAN rule's route checks; as FortiOS
+/// ships them where it was not read.
+fn sdwan_rule(b: &Box_, p: &PolicyRoute) -> crate::model::SdwanRule {
+    p.sdwan
+        .as_ref()
+        .and_then(|(id, _)| b.sdwan.rules.get(id))
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Whether an interface is an SD-WAN member: one the configuration lists,
+/// or one a rule in force sends out of.
+fn is_sdwan_member(b: &Box_, iface: &str) -> bool {
+    let k = key(iface);
+    b.sdwan.members.contains_key(&k)
+        || b.pbr
+            .iter()
+            .filter(|p| p.sdwan.is_some())
+            .filter_map(|p| p.out_if.as_deref())
+            .flat_map(|v| v.split(','))
+            .any(|i| key(i.trim()) == k)
+}
+
+/// The longest route to an address that leaves by one interface, and its
+/// next hop there.
+fn route_by<'a>(
+    b: &'a Box_,
+    vrf: &str,
+    dst: IpAddr,
+    iface: &str,
+) -> Option<(&'a RouteEntry, Option<IpAddr>)> {
+    candidates(b, vrf, dst).into_iter().find_map(|r| {
+        let h = r.next_hops.iter().find(|h| match (&h.iface, h.ip) {
+            (Some(i), _) => b.same_port(i, iface),
+            (None, Some(nh)) => attached_iface(b, vrf, nh).is_some_and(|i| b.same_port(&i, iface)),
+            (None, None) => false,
+        })?;
+        Some((r, h.ip))
+    })
+}
+
+/// Whether the destination of a packet sent out of an interface with no
+/// next hop is on that interface's segment: its subnet holds it, the route
+/// is a connected one, or the device has an ARP entry for it there. A route
+/// or a policy that only names an interface, a tunnel most of all, says
+/// nothing of what is behind it.
+fn on_link(net: &Net, at: usize, dst: IpAddr, c: &Choice) -> bool {
+    let b = &net.boxes[at];
+    let by_route = c.decision != Decision::Pbr
+        && c.decision != Decision::Sdwan
+        && c.matched
+            .as_ref()
+            .is_none_or(|m| matches!(m.kind.as_str(), "connected" | "local" | ""));
+    let Some(i) = c.out_if.as_deref() else {
+        return true;
+    };
+    let same = |x: Option<&str>| x.is_none_or(|x| b.same_port(x, i));
+    by_route
+        || c.decision == Decision::Connected
+        || b.addrs
+            .iter()
+            .any(|a| same(a.iface.as_deref()) && a.subnet().is_some_and(|s| s.contains(dst)))
+        || b.arp_for(dst).is_some_and(|a| same(a.iface.as_deref()))
+        || net
+            .across(at, i)
+            .and_then(|(node, _)| net.by_node.get(&node).copied())
+            .is_some_and(|t| net.boxes[t].owns(dst))
+}
+
+/// A MAC address as a person reads it: twelve hex digits in pairs.
+fn mac_text(m: &str) -> String {
+    if m.len() != 12 || !m.is_ascii() {
+        return m.to_string();
+    }
+    (0..12)
+        .step_by(2)
+        .map(|i| &m[i..i + 2])
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Whether a device holds a routing or forwarding table for a VRF: any
+/// entry of either in it.
+fn holds_a_table_for(b: &Box_, vrf: &str) -> bool {
+    b.routes.iter().chain(b.fib.iter()).any(|r| r.vrf == vrf)
+}
+
+/// That no table of `b` for `vrf` was collected, said as far as it is
+/// true: none at all, or none for that VRF where it holds another's, which
+/// are named where they route on: a FortiGate's virtual domains each have
+/// one and the box none, and the question can be asked in either.
+fn no_table(b: &Box_, vrf: &str) -> String {
+    if b.routes.is_empty() && b.fib.is_empty() {
+        if b.unread_routes.is_empty() {
+            return format!("No routing table was collected from {}", b.name);
+        }
+        format!(
+            "The routing table of {} could not be read: it answered {}, and no route was found in the reply",
+            b.name,
+            b.unread_routes
+                .iter()
+                .map(|c| format!("`{c}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        let others: BTreeSet<&str> = b
+            .routes
+            .iter()
+            .chain(b.fib.iter())
+            .filter(|r| r.vrf != vrf && r.next_hops.iter().any(|h| h.ip.is_some()))
+            .map(|r| r.vrf.as_str())
+            .collect();
+        let others: Vec<String> = others.into_iter().map(vrf_label).collect();
+        let read = match others.as_slice() {
+            [] => String::new(),
+            [one] => format!(" (that of {one} was)"),
+            [most @ .., last] => format!(" (those of {} and {last} were)", most.join(", ")),
+        };
+        format!(
+            "No routing table for {} was collected from {}{read}",
+            vrf_label(vrf),
+            b.name
+        )
+    }
+}
+
+/// Whether a device routes past the subnet one of its addresses is on: its
+/// table for that address's VRF has another subnet attached.
+fn routes_beyond(x: &Box_, a: &Addr) -> bool {
+    x.forwarding().iter().any(|r| {
+        r.vrf == a.vrf
+            && r.is_connected()
+            && !r.net.is_host()
+            && r.net.v6 == a.ip.is_ipv6()
+            && !r.net.contains(a.ip)
+            && !r
+                .next_hops
+                .iter()
+                .any(|h| h.iface.as_deref().is_some_and(is_null))
+    })
+}
+
 fn decision_of(r: &RouteEntry) -> Decision {
     if r.is_connected() {
         Decision::Connected
@@ -2002,7 +3318,9 @@ fn decision_of(r: &RouteEntry) -> Decision {
 pub fn svi_vlan(iface: &str) -> Option<String> {
     let l = iface.trim().to_ascii_lowercase();
     let rest = l
-        .strip_prefix("vlan")
+        .strip_prefix("vlanif")
+        .or_else(|| l.strip_prefix("vlan-interface"))
+        .or_else(|| l.strip_prefix("vlan"))
         .or_else(|| l.strip_prefix("irb"))
         .or_else(|| l.strip_prefix("vl"))?;
     let n = rest.trim_start_matches(['.', ' ']);
@@ -2443,10 +3761,126 @@ struct Start {
     /// What-if: the device forwarded for the source's FHRP group, and no
     /// member of the group is left.
     gone: Option<String>,
+    /// The source is this device itself, not an address behind it.
+    own: bool,
+    /// It was named, and none of its addresses given.
+    any_source: bool,
+    /// The subnet the source and the destination are both on.
+    beside: Option<Prefix>,
+}
+
+/// The subnet a gateway has attached that holds both the source and the
+/// destination, where there is one and neither is the gateway itself.
+fn shared_subnet(bx: &Box_, vrf: &str, src: IpAddr, to: IpAddr) -> Option<Prefix> {
+    if bx.owns(to) || bx.owns(src) || src == to {
+        return None;
+    }
+    let by_addr = bx
+        .addrs
+        .iter()
+        .filter(|a| a.vrf == vrf)
+        .filter_map(|a| a.subnet());
+    let by_route = bx
+        .forwarding()
+        .iter()
+        .filter(|r| r.vrf == vrf && r.is_connected() && !r.net.is_host())
+        .map(|r| r.net);
+    // The longest subnet the source is on; the destination is on it or not.
+    by_addr
+        .chain(by_route)
+        .filter(|n| !link_local(src) && n.contains(src))
+        .max_by_key(|n| n.len)
+        .filter(|n| n.contains(to))
+}
+
+impl Ctx<'_> {
+    /// The table's answer with nothing said of it.
+    fn quietly(&self, b: usize, vrf: &str, to: IpAddr) -> Option<Vec<Choice>> {
+        let said = self.warnings.borrow().clone();
+        let found = self.lookup(b, vrf, to, false, &mut Vec::new());
+        self.warnings.replace(said);
+        found.ok()
+    }
+
+    /// The subnet two hosts are both on, and so reach each other on without
+    /// this gateway of theirs. An address of the subnet that the gateway
+    /// holds a longer route to out of another interface is not there: a
+    /// remote-access client given an address of the inside, or a host behind
+    /// a tunnel, which the gateway answers for and routes to. A longer route
+    /// to another VTEP is no such case, since the subnet is there as well.
+    fn beside(
+        &self,
+        b: usize,
+        vrf: &str,
+        iface: Option<&str>,
+        src: IpAddr,
+        to: IpAddr,
+    ) -> Option<Prefix> {
+        let subnet = shared_subnet(&self.net.boxes[b], vrf, src, to)?;
+        let elsewhere = |c: &Choice| {
+            !matches!(c.toward, Toward::Vpn(_))
+                && c.decision != Decision::Connected
+                && c.matched
+                    .as_ref()
+                    .and_then(|m| Prefix::parse(&m.prefix))
+                    .is_some_and(|p| p.len > subnet.len)
+                && c.out_if.as_deref().map(key) != iface.map(key)
+        };
+        let away = self
+            .quietly(b, vrf, to)
+            .is_some_and(|choices| choices.iter().any(elsewhere));
+        (!away).then_some(subnet)
+    }
+
+    /// The device a gateway sends a packet from `src` back to on the very
+    /// subnet it came from, where that is all it does with it.
+    fn hands_on(
+        &self,
+        b: usize,
+        vrf: &str,
+        iface: Option<&str>,
+        src: IpAddr,
+        to: IpAddr,
+    ) -> Option<usize> {
+        let bx = &self.net.boxes[b];
+        // A route-map steers where one is applied; where that was not read,
+        // any that sets a way out may.
+        let may_steer = match &bx.route_maps.applied {
+            Some(applied) if !to.is_ipv6() => !applied.is_empty(),
+            _ => bx.pbr.iter().any(|p| p.steers),
+        };
+        // A firewall has a say in what turns round on one interface, and a
+        // translation or a policy route may send the packet another way.
+        if firewall::kind(bx).is_some()
+            || !bx.nat.is_empty()
+            || bx.pbr.iter().any(|p| p.route_map.is_none())
+            || may_steer
+        {
+            return None;
+        }
+        let choices = self.quietly(b, vrf, to)?;
+        let subnet = bx.addr_on_subnet(src)?.subnet()?;
+        let [c] = choices.as_slice() else { return None };
+        let Toward::NextHop(nh) = c.toward else {
+            return None;
+        };
+        let same_port = match (c.out_if.as_deref(), iface) {
+            (Some(x), Some(y)) => bx.same_port(x, y),
+            _ => false,
+        };
+        (same_port && subnet.contains(nh))
+            .then(|| self.device_of(b, vrf, nh, c.out_if.as_deref()))
+            .flatten()
+    }
 }
 
 /// Step 1: where the walk begins, and from what address.
-fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Source), String> {
+fn locate(
+    ctx: &Ctx,
+    from: &str,
+    to: IpAddr,
+    vrf: Option<&str>,
+) -> Result<(Vec<Start>, Source), String> {
     let net = ctx.net;
     let want_vrf = vrf.map(|v| crate::model::vrf_name(Some(v)));
     if let Some(b) = net.find_box(from) {
@@ -2468,6 +3902,9 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
                 src,
                 cut: None,
                 gone: None,
+                own: true,
+                any_source: given.is_none(),
+                beside: None,
             }],
             Source {
                 starts: vec![bx.name.clone()],
@@ -2538,6 +3975,33 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
         .iter()
         .find_map(|b| b.arp_for(src).map(|a| a.mac.clone()));
     let mut how = String::new();
+    // Two firewalls of one HA pair hold the same address, and the one that
+    // forwards answers for it: the other is no second gateway. It is where
+    // its partner is marked down.
+    for i in gws.iter().map(|(i, _, _)| *i).collect::<Vec<_>>() {
+        let Some(a) = net.active_of(i) else { continue };
+        if !gws.iter().any(|(x, _, _)| *x == a) {
+            continue;
+        }
+        let (stays, goes) = if ctx.taken_over_by(a) == Some(i) {
+            (i, a)
+        } else {
+            (a, i)
+        };
+        gws.retain(|(x, _, _)| *x != goes);
+        let role = net.boxes[i].standby.clone().unwrap_or_default();
+        how = if stays == a {
+            format!(
+                "{} has {src}'s subnet as attached; {}, the {role} of its HA pair, does not forward.",
+                net.boxes[a].name, net.boxes[i].name
+            )
+        } else {
+            format!(
+                "{} has {src}'s subnet as attached and is marked down; {}, the {role} of its HA pair, is taken to forward in its place.",
+                net.boxes[a].name, net.boxes[i].name
+            )
+        };
+    }
     // FHRP: who forwards for the virtual addresses on the source's subnet,
     // group by group — an IPv6 group's link-local address by the
     // interface it is on.
@@ -2619,6 +4083,8 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
                 .filter(|(i, _, _)| {
                     net.boxes[*i]
                         .port_for(m, None)
+                        // Learned over VXLAN, it is another leaf's.
+                        .filter(|e| e.vtep.is_none() && !is_vtep_iface(&e.iface))
                         .map(|e| {
                             net.across(*i, &e.iface)
                                 .map(|(n, _)| !net.by_node.contains_key(&n))
@@ -2636,14 +4102,90 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
                 gws = local;
             }
         }
-        if gws.len() > 1 {
-            ctx.warn(format!(
-                "{} all route for {src}'s subnet; each is followed.",
+    }
+    // The destination is one of these gateways' own address on the source's
+    // subnet: the source reaches it there, and through no other of them.
+    if gws.len() > 1 {
+        let holds = |i: usize, v: &str| {
+            net.boxes[i]
+                .addrs
+                .iter()
+                .any(|a| a.ip == to && a.vrf == v && a.subnet().is_some_and(|s| s.contains(src)))
+        };
+        let owners: Vec<usize> = gws
+            .iter()
+            .filter(|(i, v, _)| holds(*i, v))
+            .map(|(i, _, _)| *i)
+            .collect();
+        if let [one] = owners[..] {
+            gws.retain(|(i, _, _)| *i == one);
+            how = format!(
+                "{to} is {}'s own address on {src}'s subnet, so it is reached there directly.",
+                net.boxes[one].name
+            );
+        }
+    }
+    // An address of the source's subnet that one of them reaches somewhere
+    // else: the source asks for it there, and that one answers.
+    let answers: Vec<usize> = gws
+        .iter()
+        .filter(|(i, v, iface)| {
+            shared_subnet(&net.boxes[*i], v, src, to).is_some()
+                && ctx.beside(*i, v, iface.as_deref(), src, to).is_none()
+        })
+        .map(|(i, _, _)| *i)
+        .collect();
+    if !answers.is_empty() && answers.len() < gws.len() {
+        gws.retain(|(i, _, _)| answers.contains(i));
+        let names: Vec<String> = answers.iter().map(|i| net.boxes[*i].name.clone()).collect();
+        how = format!(
+            "{to} is an address of {src}'s subnet that {} holds a longer route to by another interface, and answers for.",
+            names.join(" and ")
+        );
+    }
+    // Between two hosts of one subnet none of them has the packet.
+    let besides: Vec<Option<Prefix>> = gws
+        .iter()
+        .map(|(i, v, iface)| ctx.beside(*i, v, iface.as_deref(), src, to))
+        .collect();
+    // A router on the subnet that hands this packet to another of them
+    // there adds nothing: whichever of the two the source uses, the packet
+    // goes on from the other.
+    if gws.len() > 1 && besides.iter().all(Option::is_none) {
+        let hands: Vec<(usize, usize)> = gws
+            .iter()
+            .filter_map(|(i, v, iface)| {
+                ctx.hands_on(*i, v, iface.as_deref(), src, to)
+                    .map(|j| (*i, j))
+            })
+            .filter(|(i, j)| i != j && gws.iter().any(|(x, _, _)| x == j))
+            .collect();
+        let last = |j: usize| !hands.iter().any(|(i, _)| *i == j);
+        for (i, j) in hands.iter().filter(|(_, j)| last(*j)) {
+            gws.retain(|(x, _, _)| x != i);
+            let (a, z) = (&net.boxes[*i].name, &net.boxes[*j].name);
+            if how.is_empty() {
+                how = format!("{z} has {src}'s subnet as attached.");
+            }
+            how.push_str(&format!(" {a} is on that subnet too and hands this packet to {z} there, so the path is taken from {z}."));
+        }
+    }
+    if gws.len() > 1 && !besides.iter().all(Option::is_some) {
+        ctx.warn(format!(
+            "{} all route for {src}'s subnet; each is followed.",
+            gws.iter()
+                .map(|(i, _, _)| net.boxes[*i].name.clone())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        if how.is_empty() {
+            how = format!(
+                "{} each have {src}'s subnet as attached, and which of them it uses was not collected.",
                 gws.iter()
                     .map(|(i, _, _)| net.boxes[*i].name.clone())
                     .collect::<Vec<_>>()
                     .join(", ")
-            ));
+            );
         }
     }
     if how.is_empty() {
@@ -2665,7 +4207,7 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
             cuts[n] = ctx.cut.take();
             if n == 0 {
                 leg = trim_l2(l2, iface.as_deref());
-                endpoint = edge.map(|(sw, port)| Place {
+                endpoint = edge.map(|e| net.plugged(e, m)).map(|(sw, port)| Place {
                     switch: net.boxes[sw].name.clone(),
                     port,
                     vlan: iface.as_deref().and_then(svi_vlan),
@@ -2674,7 +4216,7 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
             }
         }
     }
-    let starts = gws
+    let mut starts: Vec<Start> = gws
         .iter()
         .zip(cuts)
         .map(|((b, vrf, iface), cut)| Start {
@@ -2687,8 +4229,16 @@ fn locate(ctx: &Ctx, from: &str, vrf: Option<&str>) -> Result<(Vec<Start>, Sourc
                 .iter()
                 .find(|(g, _)| g == b)
                 .map(|(_, why)| why.clone()),
+            own: false,
+            any_source: false,
+            beside: ctx.beside(*b, vrf, iface.as_deref(), src, to),
         })
         .collect();
+    // Of the gateways two hosts pass by, one that is up has the tables to
+    // place them by.
+    if starts.iter().all(|s| s.beside.is_some()) {
+        starts.sort_by_key(|s| ctx.down.contains(&s.b));
+    }
     Ok((
         starts,
         Source {
@@ -2783,11 +4333,39 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
                 .push((b, key(&o.interface), o.vlan.trim().to_string()));
         }
     }
-    let (starts, source) = match locate(&ctx, &req.from, req.vrf.as_deref()) {
+    let (starts, mut source) = match locate(&ctx, &req.from, to, req.vrf.as_deref()) {
         Ok(x) => x,
         Err(why) => return Trace::refused(req, None, why),
     };
+    let mut bridged = false;
+    // The way from the source to its gateway is on no path between two hosts
+    // of one subnet.
+    if starts.iter().all(|s| s.beside.is_some()) {
+        source.leg.clear();
+    }
     for s in starts {
+        let at = At {
+            b: s.b,
+            vrf: s.vrf,
+            in_if: s.in_if,
+            src: s.src,
+            dst: to,
+            ttl: TTL,
+            seen: vec![],
+            own: s.own,
+            any_source: s.any_source,
+            beside: s.beside,
+        };
+        // Two hosts of one subnet have one path, whatever gateways the
+        // subnet has and whether they are up, unless the address is one the
+        // gateway translates.
+        if at.beside.is_some() && matches!(ctx.dnat(&at), Ok(None)) {
+            if !bridged {
+                ctx.step(at, vec![]);
+            }
+            bridged = true;
+            continue;
+        }
         if let Some(reason) = s.gone {
             ctx.paths.push(Path {
                 hops: vec![],
@@ -2826,18 +4404,17 @@ pub fn trace(net: &Net, req: &Request) -> Trace {
             });
             continue;
         }
-        ctx.step(
-            At {
-                b: s.b,
-                vrf: s.vrf,
-                in_if: s.in_if,
-                src: s.src,
-                dst: to,
-                ttl: TTL,
-                seen: vec![],
-            },
-            vec![],
-        );
+        ctx.step(at, vec![]);
+    }
+    for p in &mut ctx.paths {
+        for h in &mut p.hops {
+            let Some(b) = net.boxes.iter().find(|b| b.name == h.device) else {
+                continue;
+            };
+            for m in h.matched.iter_mut().chain(h.via.iter_mut()) {
+                m.sent = b.command_sent(&m.command, &h.vrf);
+            }
+        }
     }
     let mut warnings: Vec<String> = ctx.warnings.take();
     if !req.down_devices.is_empty() || !req.down_links.is_empty() || !req.vlans_off.is_empty() {
@@ -2876,11 +4453,32 @@ mod tests {
         assert_eq!(v["nextHop"], "192.0.2.1");
     }
 
+    /// A device that answered for its routes and was not understood is not
+    /// said to have been left out of the collection.
+    #[test]
+    fn a_table_that_was_answered_and_not_read_is_said_to_be() {
+        let mut b = Box_ {
+            name: "SW1".into(),
+            ..Box_::default()
+        };
+        assert_eq!(
+            no_table(&b, "default"),
+            "No routing table was collected from SW1"
+        );
+        b.unread_routes = vec!["show made up routes".into()];
+        assert_eq!(
+            no_table(&b, "default"),
+            "The routing table of SW1 could not be read: it answered `show made up routes`, and no route was found in the reply"
+        );
+    }
+
     #[test]
     fn svis_name_their_vlan() {
         assert_eq!(svi_vlan("Vlan10").as_deref(), Some("10"));
         assert_eq!(svi_vlan("vlan.20").as_deref(), Some("20"));
         assert_eq!(svi_vlan("irb.30").as_deref(), Some("30"));
+        assert_eq!(svi_vlan("Vlanif200").as_deref(), Some("200"));
+        assert_eq!(svi_vlan("Vlan-interface10").as_deref(), Some("10"));
         assert_eq!(svi_vlan("GigabitEthernet0/1"), None);
     }
 
@@ -2903,12 +4501,14 @@ mod tests {
             len: Some(24),
             iface: Some("Gi1".into()),
             vrf: "default".into(),
+            command: "addresses".into(),
         });
         b.addrs.push(Addr {
             ip: "10.0.1.2".parse().unwrap(),
             len: Some(24),
             iface: Some("Gi2".into()),
             vrf: "default".into(),
+            command: "addresses".into(),
         });
         b.routes.push(RouteEntry {
             vrf: "default".into(),

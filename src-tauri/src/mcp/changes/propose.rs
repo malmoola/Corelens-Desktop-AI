@@ -239,6 +239,9 @@ pub(super) struct Session<'s> {
     pub(super) platform: Platform,
     pub(super) label: String,
     pub(super) address: String,
+    /// The port it was dialled on, and whether the device keeps it itself.
+    pub(super) port: u16,
+    pub(super) port_kept: bool,
     /// Who it is logged in as, where the procedure needs it.
     pub(super) admin: platform::Admin,
 }
@@ -252,47 +255,98 @@ pub(super) struct For<'a> {
     pub(super) secrets: &'a redact::Secrets,
 }
 
-pub(super) async fn open_session<'h>(
-    host: &Host<'h>,
-    project_id: &str,
-    target: &str,
-    rec: For<'_>,
-) -> Result<Session<'h>, String> {
-    open_session_as(host, project_id, target, CHANGE_USE, rec).await
+impl Session<'_> {
+    /// Where it was dialled, as a person reads it.
+    pub(super) fn place(&self) -> String {
+        crate::device_port::place(&self.address, self.port)
+    }
 }
 
 /// A session for the push or the save of a proposal, on the device the
-/// proposal read and on no other. It is dialled at the address the
+/// proposal read and on no other. It is dialled at the address and port the
 /// proposal was made on, whatever entry of the project lists that address:
 /// an approval names one device, and an entry that lists both switches of
 /// a pair would otherwise send the second switch's change to the first.
-/// Where that address is no longer where the session goes, or the device
-/// answering is another platform, the session is closed before anything
-/// else is sent.
+/// Where that is no longer where the session goes (the device's address or
+/// its port was changed in the project since), nothing is dialled; where
+/// the device answering is another platform, the session is closed before
+/// anything else is sent.
 pub(super) async fn open_approved<'h>(
     host: &Host<'h>,
     project_id: &str,
-    t: (&str, &str, Platform),
+    t: &Target,
     rec: For<'_>,
 ) -> Result<Session<'h>, String> {
-    let (device, address, platform) = t;
-    let s = open_session(host, project_id, address, rec).await?;
-    if s.address != address || s.platform != platform {
+    let login = login_as_read(host, project_id, t).map_err(|e| {
+        format!(
+            "{}. Nothing was sent to it. Propose it again",
+            e.trim_end_matches('.')
+        )
+    })?;
+    let s = open_login(host, project_id, login, CHANGE_USE, rec).await?;
+    if s.address != t.address || s.port != t.port || s.platform != t.platform {
+        let at = s.place();
         s.wire.close().await;
         return Err(format!(
-            "{device} was proposed at {address} as {}, and the session reached {} ({}), which identifies as {}; nothing else was sent to it. Propose it again",
-            platform.name(),
+            "{} was proposed at {} as {}, and the session reached {} ({}), which identifies as {}; nothing else was sent to it. Propose it again",
+            t.device,
+            t.place(),
+            t.platform.name(),
             s.label,
-            s.address,
+            at,
             s.platform.name()
         ));
     }
     Ok(s)
 }
 
+/// The login for the device of a change, at the address and port it was
+/// read on and nowhere else.
+fn login_as_read(
+    host: &Host<'_>,
+    project_id: &str,
+    t: &Target,
+) -> Result<super::super::Prepared, String> {
+    // By the address the change was made on: an entry that lists two
+    // switches of a pair is still two devices, and the change was made on
+    // one of them.
+    let moved = |now: &str| {
+        format!("{} is at {now} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address)
+    };
+    let login = match super::super::login_at(
+        host.state,
+        project_id,
+        &t.device,
+        &t.address,
+        (t.port, t.port_kept),
+        host.ssh_port,
+    ) {
+        Ok(login) => login,
+        // No entry lists that address any more: where the device is now,
+        // if the project still has it under its name.
+        Err(gone) => {
+            return Err(
+                match super::super::login_for(host.state, project_id, &t.device, host.ssh_port) {
+                    Ok(now) if now.address != t.address => moved(&now.address),
+                    _ => gone,
+                },
+            )
+        }
+    };
+    if login.address != t.address {
+        return Err(moved(&login.address));
+    }
+    if login.port != t.port {
+        return Err(super::super::moved_port(
+            &t.device, &t.address, login.port, t.port,
+        ));
+    }
+    Ok(login)
+}
+
 /// A session on the device a change was made on, and on no other. Its
-/// address is resolved in the project as it is now: where that no longer
-/// leads to the address the change was made on, nothing is dialled, and
+/// address and port are resolved in the project as it is now: where that no
+/// longer leads to where the change was made, nothing is dialled, and
 /// where the device answering does not identify as the platform the
 /// change was made on, the session is closed before anything else is sent.
 pub(super) async fn open_target<'h>(
@@ -302,39 +356,19 @@ pub(super) async fn open_target<'h>(
     purpose: &str,
     rec: For<'_>,
 ) -> Result<Session<'h>, String> {
-    // By the address the change was made on: an entry that lists two
-    // switches of a pair is still two devices, and the change was made on
-    // one of them.
-    let moved = |now: &str| {
-        format!("{} is at {now} in the project now, not at {}, where the change was made, so Corelens did not dial it", t.device, t.address)
-    };
-    let address = match super::super::login_for(host.state, project_id, &t.address) {
-        Ok((_, address, _)) => address,
-        // No entry lists that address any more: where the device is now,
-        // if the project still has it under its name.
-        Err(gone) => {
-            return Err(
-                match super::super::login_for(host.state, project_id, &t.device) {
-                    Ok((_, now, _)) => moved(&now),
-                    Err(_) => gone,
-                },
-            )
-        }
-    };
-    if address != t.address {
-        return Err(moved(&address));
-    }
-    let mut s = open_session_as(host, project_id, &t.address, purpose, rec).await?;
+    let login = login_as_read(host, project_id, t)?;
+    let mut s = open_login(host, project_id, login, purpose, rec).await?;
     // Read as the change's own reads were, so that what is read now
     // compares with what was read then.
     s.wire
         .read_baseline_as(platform::baseline_reads(t.platform, &t.commands));
-    if s.address != t.address || s.platform != t.platform {
+    if s.address != t.address || s.port != t.port || s.platform != t.platform {
+        let at = s.place();
         s.wire.close().await;
         return Err(format!(
             "{} ({}) identifies as {}, not as {}, the platform the change was made on",
             t.device,
-            s.address,
+            at,
             s.platform.name(),
             t.platform.name()
         ));
@@ -342,23 +376,31 @@ pub(super) async fn open_target<'h>(
     Ok(s)
 }
 
-/// A session on `target`, its login written to the credential-use log as
-/// being for `purpose`.
-pub(super) async fn open_session_as<'h>(
+/// A session on the device `login` was prepared for, at its address and
+/// port, its login written to the credential-use log as being for
+/// `purpose`.
+pub(super) async fn open_login<'h>(
     host: &Host<'h>,
     project_id: &str,
-    target: &str,
+    login: super::super::Prepared,
     purpose: &str,
     rec: For<'_>,
 ) -> Result<Session<'h>, String> {
-    let (device, address, chain) = super::super::login_for(host.state, project_id, target)?;
+    let super::super::Prepared {
+        device,
+        address,
+        port,
+        port_kept,
+        chain,
+    } = login;
+    let place = crate::device_port::place(&address, port);
     let store = crate::discovery::load_host_keys(host.state)?;
     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
     for (id, _) in chain.iter().take(1) {
-        crate::vault_commands::note_use(host.state, Some(project_id), id, purpose, &address);
+        crate::vault_commands::note_use(host.state, Some(project_id), id, purpose, &place);
     }
     let options = SshOptions {
-        port: host.ssh_port,
+        port,
         connect_timeout: CONNECT,
         command_timeout: COMMAND,
         ..SshOptions::default()
@@ -371,10 +413,10 @@ pub(super) async fn open_session_as<'h>(
     crate::discovery::persist_host_keys_to(host.state, &store);
     let (dev, which) = match connected {
         Ok(Ok(c)) => c,
-        Ok(Err(e)) => return Err(show::explain(&address, host.ssh_port, &e)),
+        Ok(Err(e)) => return Err(show::explain(&address, port, &e)),
         Err(_) => {
             return Err(format!(
-                "{} ({address}) did not finish logging in within {}s. Is the VPN still connected?",
+                "{} ({place}) did not finish logging in within {}s. Is the VPN still connected?",
                 device.label(),
                 safety::LOGIN_MS / 1000
             ))
@@ -397,7 +439,7 @@ pub(super) async fn open_session_as<'h>(
     // The device this session reaches, by the name discovery found at the
     // address dialled where an entry lists more than one device.
     let name = super::super::project::name_at(&device, &address);
-    let mut dev = Wire::new(dev, &name, &address, trail);
+    let mut dev = Wire::new(dev, &name, (&address, port), trail);
     // One spelling at a time, and only those worth asking of what has
     // answered so far.
     let mut probe = corelens_discover::dialect::VersionProbe::new();
@@ -417,7 +459,7 @@ pub(super) async fn open_session_as<'h>(
         Ok(p) => p,
         Err(why) => {
             dev.close().await;
-            return Err(format!("{} ({address}) is not a platform Corelens can change: {why}. Nothing else was sent to it. Supported: {}.", device.label(), Platform::supported()));
+            return Err(format!("{} ({place}) is not a platform Corelens can change: {why}. Nothing else was sent to it. Supported: {}.", device.label(), Platform::supported()));
         }
     };
     // Configuration mode needs privilege on the platforms that have enable.
@@ -461,6 +503,8 @@ pub(super) async fn open_session_as<'h>(
         platform,
         label: name,
         address,
+        port,
+        port_kept,
         admin,
     })
 }
@@ -534,12 +578,19 @@ pub(super) async fn plan_target(
     for v in &item.verify_commands {
         show::precheck(v).map_err(|e| format!("verify command {e}"))?;
     }
-    let (device, address, _) = super::super::login_for(host.state, project_id, &item.target)?;
-    not_held(host.state, device.label(), &address, None)?;
-    let mut s = open_session(
+    let login = super::super::login_for(host.state, project_id, &item.target, host.ssh_port)?;
+    not_held(
+        host.state,
+        login.device.label(),
+        &login.address,
+        login.port,
+        None,
+    )?;
+    let mut s = open_login(
         host,
         project_id,
-        &item.target,
+        login,
+        CHANGE_USE,
         For {
             change: id,
             step: "proposal",
@@ -547,6 +598,9 @@ pub(super) async fn plan_target(
         },
     )
     .await?;
+    // The run's device at this address on another port is another box.
+    let run = run.map(|r| r.as_dialled(&s.label, &s.address, s.port));
+    let run = run.as_deref();
     // Read as the change will be read before and after its push.
     let reads = normalise(s.platform, &item.commands)
         .ok()
@@ -799,6 +853,17 @@ pub(super) async fn plan_target(
         }
         None => None,
     };
+    let ports = |d: &super::super::project::Device, address: &str| match host.state.db.lock() {
+        Ok(conn) => crate::device_port::of_device(
+            &conn,
+            project_id,
+            radius.diagram,
+            d,
+            address,
+            host.ssh_port,
+        ),
+        Err(_) => host.ssh_port,
+    };
     let ask = impact_source::Ask {
         label: &s.label,
         address: &s.address,
@@ -809,6 +874,7 @@ pub(super) async fn plan_target(
         expected: &planned.expected,
         flows: radius.flows,
         diagram: radius.diagram,
+        ports: &ports,
         class_by_text: assessment.class,
         now_ms: now_ms(),
         secrets,
@@ -845,6 +911,7 @@ pub(super) async fn plan_target(
         .map(|n| checks::NeighbourPlan {
             device: n.label.clone(),
             address: n.address.clone(),
+            port: Some(n.port).filter(|p| *p != 22),
             steps: n.planned.plan.steps.clone(),
         })
         .collect();
@@ -865,6 +932,8 @@ pub(super) async fn plan_target(
         seq,
         device: s.label,
         address: s.address,
+        port: s.port,
+        port_kept: s.port_kept,
         platform: s.platform,
         platform_name: s.platform.name().into(),
         commands: shown_commands,
@@ -1047,8 +1116,12 @@ pub(super) async fn await_decision(
             change.status = ChangeStatus::TimedOut;
             change.decided_by = "timeout".into();
             change.note = format!(
-                "No decision within {} minute(s); treated as denied.",
-                (change.deadline_ms - change.created_ms) / 60_000
+                "No decision within {}; treated as denied.",
+                counted(
+                    ((change.deadline_ms - change.created_ms) / 60_000).max(0) as usize,
+                    "minute",
+                    "minutes"
+                )
             );
             for t in &mut change.targets {
                 t.status = TargetStatus::Denied;
@@ -1139,7 +1212,11 @@ pub(super) async fn propose_inner(
         .map(|k| k.is_none())
         .unwrap_or(true)
     {
-        return Err("The vault in Corelens is locked, so no login can be used and nothing can be proposed. The engineer unlocks it in the Corelens window, then ask again.".into());
+        return Err(super::super::vault_closed(
+            host.state,
+            "no login can be used and nothing can be proposed",
+            ", then ask again.",
+        ));
     }
     let mut secrets = super::super::vault_secrets(host.state);
     let proposer = host.source.describe();
@@ -1205,12 +1282,13 @@ pub(super) async fn propose_inner(
         .join(", ");
     raw.address = targets
         .iter()
-        .map(|t| t.address.clone())
+        .map(Target::place)
         .collect::<Vec<_>>()
         .join(", ");
-    raw.command = format!(
-        "{} line(s)",
-        targets.iter().map(|t| t.commands.len()).sum::<usize>()
+    raw.command = counted(
+        targets.iter().map(|t| t.commands.len()).sum(),
+        "line",
+        "lines",
     );
     let created = now_ms();
     let mut change = Change {
@@ -1233,10 +1311,10 @@ pub(super) async fn propose_inner(
     crate::applog::info(
         "change",
         &format!(
-            "change {} proposed by {} for {} device(s); waiting for a decision",
+            "change {} proposed by {} for {}; waiting for a decision",
             change.id,
             change.source,
-            change.targets.len()
+            counted(change.targets.len(), "device", "devices")
         ),
     );
     note_logged(
@@ -1340,10 +1418,10 @@ pub(super) async fn propose_inner(
     crate::applog::info(
         "change",
         &format!(
-            "change {} approved for {} of {} device(s)",
+            "change {} approved for {} of {}",
             change.id,
             approved.len(),
-            change.targets.len()
+            counted(change.targets.len(), "device", "devices")
         ),
     );
     let mut stopped = false;

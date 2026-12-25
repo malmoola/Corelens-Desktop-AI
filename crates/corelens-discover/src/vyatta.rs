@@ -31,17 +31,24 @@ pub fn verified_against_hardware() -> bool {
     false
 }
 
-/// `HW model:     EdgeRouter X 5-Port` on EdgeOS; VyOS names no hardware and
-/// is called by its version line, `VYOS 1.4.0`, so it classifies as a router.
+/// `HW model:     EdgeRouter X 5-Port` on EdgeOS and `Hardware model:` on
+/// VyOS, which names the board it runs on. A version line names none, and
+/// nor does the board a hypervisor gives a virtual machine (`Standard PC
+/// (Q35 + ICH9, 2009)`), which every virtual machine under it has.
 pub fn model_of(version: &str) -> Option<String> {
     let labelled = |label: &str| {
         version.lines().find_map(|l| {
             let (k, v) = l.trim().split_once(':')?;
             (k.trim().eq_ignore_ascii_case(label) && !v.trim().is_empty())
-                .then(|| v.trim().to_ascii_uppercase())
+                .then(|| v.trim().to_string())
         })
     };
-    labelled("HW model").or_else(|| labelled("Version").filter(|v| v.starts_with("VYOS")))
+    labelled("HW model")
+        .or_else(|| labelled("Hardware model"))
+        .filter(|m| {
+            let m = m.to_ascii_uppercase();
+            !m.starts_with("STANDARD PC") && !m.contains("VIRTUAL")
+        })
 }
 
 /// `show interfaces`.
@@ -215,15 +222,7 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
         }
     }
     for (n, d) in found.iter_mut().zip(descr) {
-        if n.remote_interface
-            .as_deref()
-            .and_then(normalise_mac)
-            .is_some()
-        {
-            if let Some(d) = d {
-                n.remote_interface = Some(d);
-            }
-        }
+        n.remote_interface = crate::lldp::far_port(n.remote_interface.take(), d);
         n.short_name = short_name(&n.device_id);
         n.class =
             crate::classify::classify(n.platform.as_deref(), &n.capabilities, n.version.as_deref());
@@ -254,8 +253,14 @@ mod tests {
             crate::dialect::family_of(VYOS),
             crate::dialect::Family::Vyatta
         );
-        assert_eq!(model_of(EDGEOS).as_deref(), Some("EDGEROUTER X 5-PORT"));
-        assert_eq!(model_of(VYOS).as_deref(), Some("VYOS 1.4.0"));
+        assert_eq!(model_of(EDGEOS).as_deref(), Some("EdgeRouter X 5-Port"));
+        // A release is no model, and nor is a virtual machine's board.
+        assert_eq!(model_of(VYOS), None);
+        assert_eq!(
+            model_of("Version:          VyOS 1.4.0\nHardware model:   Example Router 9\n")
+                .as_deref(),
+            Some("Example Router 9")
+        );
         assert!(!verified_against_hardware());
     }
 

@@ -8,7 +8,11 @@
 //!   to the command, not to the row (`citedTo: "command"`);
 //! - a device one run did not visit (an address it left out, with the
 //!   reason, or a device it could not collect) is "not visited", never
-//!   "lost" or "new", and so is what only that device reported;
+//!   "lost" or "new", and so is what only that device reported. A run
+//!   that was stopped did not visit what it does not have; and one that was
+//!   pointed elsewhere says a device is gone only where it read the devices
+//!   it was cabled to. A device read in part has lost nothing of a table
+//!   that was not read from it;
 //! - where one side holds nothing for a device's table, its coverage says
 //!   why: the command ran and found none (`noneFound`), or the table was
 //!   not collected (`notCollected`) because it failed, was not asked, or no
@@ -259,9 +263,11 @@ fn unvisited(conn: &Connection, run: &str) -> Result<BTreeMap<String, String>, S
         .into_iter()
         .map(|n| (n.address, n.reason))
         .collect();
+    // The devices the topology leaves out for the same reason: the ones
+    // that failed with nothing answered.
+    let answered = cdb::answered_devices(conn, run).map_err(err)?;
     for d in cdb::list_devices(conn, run).map_err(err)? {
-        // The devices the topology leaves out for the same reason.
-        if let (Some(failure), None) = (&d.failure, &d.os) {
+        if let (Some(failure), false) = (&d.failure, answered.contains(&d.device_id)) {
             out.entry(d.host.clone())
                 .or_insert_with(|| format!("it could not be collected: {failure}"));
         }
@@ -296,63 +302,367 @@ fn counts(changes: &[Change]) -> Vec<Count> {
     .collect()
 }
 
+/// One run of a comparison as the database holds it: when it was read,
+/// its devices' tables and what it did not visit.
+pub(crate) struct RunRead {
+    run: String,
+    project: String,
+    at: RunRef,
+    devices: Vec<corelens_topology::DeviceIn>,
+    unvisited: BTreeMap<String, String>,
+    /// What the run was pointed at, as it was typed.
+    seed: String,
+    /// It did not run to its end: what it does not have, it may only not
+    /// have got to.
+    cut: bool,
+    /// The devices it did not read to their end, by their id in the run.
+    partial: BTreeSet<String>,
+}
+
+impl RunRead {
+    /// Whether every one of these devices was read to its end, and there
+    /// is one.
+    fn read_whole(&self, ids: &[String]) -> bool {
+        !ids.is_empty() && !ids.iter().any(|d| self.partial.contains(d))
+    }
+
+    /// Whether a device was read in part, and `table` is not among what
+    /// was read of it.
+    fn not_read(&self, ids: &[String], table: &str) -> bool {
+        ids.iter().any(|d| self.partial.contains(d)) && rows_in(&self.devices, ids, table) == 0
+    }
+}
+
+/// A run read, with its graph built from what was read.
+pub(crate) struct RunBuilt {
+    read: RunRead,
+    graph: corelens_topology::Graph,
+}
+
+impl RunBuilt {
+    fn side(&self) -> Side<'_> {
+        Side {
+            graph: &self.graph,
+            devices: &self.read.devices,
+        }
+    }
+}
+
+/// Two runs' graphs compared, before any of it is cited.
+pub(crate) struct Compared {
+    ids: BTreeMap<String, (Vec<String>, Vec<String>)>,
+    base: corelens_topology::diff::RunDiff,
+}
+
+/// Whether a run that ended was stopped or broke off, by the status it was
+/// closed with: it holds what it had read by then.
+pub(crate) fn cut_short(status: &str) -> bool {
+    matches!(status, "cancelled" | "aborted" | "failed")
+}
+
+/// What a comparison needs of `run`, read from the database. `gone` is
+/// what to say where the run is no longer there.
+pub(crate) fn read_run(conn: &Connection, run: &str, gone: &str) -> Result<RunRead, String> {
+    let run = run.trim();
+    let (project, at) = run_ref(conn, run)?.ok_or(gone)?;
+    let (seed, status): (String, String) = conn
+        .query_row(
+            "SELECT seed, status FROM collection_runs WHERE id = ?1",
+            params![run],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    let partial = cdb::list_devices(conn, run)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|d| d.failure.is_some())
+        .map(|d| d.device_id)
+        .collect();
+    Ok(RunRead {
+        seed,
+        cut: cut_short(&status),
+        partial,
+        run: run.to_string(),
+        project,
+        at,
+        devices: cdb::topology_input(conn, run).map_err(|e| e.to_string())?,
+        unvisited: unvisited(conn, run)?,
+    })
+}
+
+impl RunRead {
+    /// The run's graph, built with the project's own link options, so the
+    /// links its settings add or drop are compared as its screens draw
+    /// them. Most of the work of a comparison, and it needs no database.
+    pub(crate) fn build(self, options: &corelens_topology::BuildOptions) -> RunBuilt {
+        let graph = corelens_topology::build_with(&self.devices, options);
+        RunBuilt { read: self, graph }
+    }
+}
+
+/// Two built runs compared. Needs no database either.
+pub(crate) fn compare(before: &RunBuilt, after: &RunBuilt) -> Compared {
+    Compared {
+        ids: corelens_topology::diff::device_ids(&before.side(), &after.side()),
+        base: corelens_topology::diff::diff(before.side(), after.side()),
+    }
+}
+
 /// `before` and `after` compared, with sources, not-visited devices and
 /// coverage. Both runs must belong to one project.
+///
+/// The database is held throughout, so it is asked over a connection of its
+/// own (`db::reading`). Something that compares many pairs reads, builds
+/// and cites in steps (`read_run`, `RunRead::build`, `compare`, `cited`),
+/// and holds the database only for the reading and the citing.
 pub fn sourced_diff(
     conn: &Connection,
     before: &str,
     after: &str,
     catalogs: &[corelens_catalog::Catalog],
 ) -> Result<SourcedDiff, String> {
-    let (before, after) = (before.trim(), after.trim());
-    same_project(conn, before, after)?;
-    let (_, b_ref) = run_ref(conn, before)?.ok_or("The earlier run no longer exists.")?;
-    let (_, a_ref) = run_ref(conn, after)?.ok_or("That run no longer exists.")?;
-    let err = |e: rusqlite::Error| e.to_string();
-    let (bi, ai) = (
-        cdb::topology_input(conn, before).map_err(err)?,
-        cdb::topology_input(conn, after).map_err(err)?,
-    );
-    let (gb, ga) = (corelens_topology::build(&bi), corelens_topology::build(&ai));
-    let ids = corelens_topology::diff::device_ids(
-        &Side {
-            graph: &gb,
-            devices: &bi,
-        },
-        &Side {
-            graph: &ga,
-            devices: &ai,
-        },
-    );
-    let base = corelens_topology::diff::diff(
-        Side {
-            graph: &gb,
-            devices: &bi,
-        },
-        Side {
-            graph: &ga,
-            devices: &ai,
-        },
-    );
+    let project = same_project(conn, before, after)?;
+    let before = read_run(conn, before, "The earlier run no longer exists.")?;
+    let after = read_run(conn, after, "That run no longer exists.")?;
+    let opts = crate::collection::topology_options(conn, &project);
+    let (before, after) = (before.build(&opts), after.build(&opts));
+    let compared = compare(&before, &after);
+    cited(conn, &before, &after, compared, catalogs)
+}
+
+/// Why `missing` devices, which `has` holds and `lacks` does not, are not
+/// known to be absent from what `lacks` read: each with the reason. A run
+/// that was stopped may not have got to any of them. One that ran to its
+/// end speaks for a device through the devices it is cabled to: where one
+/// of those was not read to its end, or is itself one that may be there,
+/// the device may be. So may one beside devices that could not have named
+/// it: a firewall that speaks neither CDP nor LLDP names nobody, and the
+/// two ends of a /30 are known to be joined only where both are read. One
+/// cabled to nothing is known by being pointed at.
+fn may_be_there(
+    has: &RunBuilt,
+    lacks: &RunBuilt,
+    missing: &BTreeSet<String>,
+    ids_of: impl Fn(&str) -> (Vec<String>, Vec<String>),
+) -> BTreeMap<String, String> {
+    if lacks.read.cut {
+        return missing
+            .iter()
+            .map(|d| {
+                (
+                    d.clone(),
+                    "the run was stopped before it reached it".to_string(),
+                )
+            })
+            .collect();
+    }
+    // Each device of the run that has it, by the name the comparison gives it.
+    let named: BTreeMap<&str, &str> = has
+        .graph
+        .nodes
+        .iter()
+        .filter(|n| !n.device_ids.is_empty())
+        .filter_map(|n| {
+            missing
+                .iter()
+                .find(|m| ids_of(m).0.iter().any(|d| n.device_ids.contains(d)))
+                .map(|m| (n.id.as_str(), m.as_str()))
+        })
+        .collect();
+    // What each device is joined to, and whether by a cable: a subnet two
+    // devices share says nothing once one of them is not read. A link a
+    // person entered is no word of either run's.
+    let mut cabled: BTreeMap<&str, BTreeMap<&str, bool>> = BTreeMap::new();
+    let cables = has
+        .graph
+        .links
+        .iter()
+        .filter(|l| l.kind.is_cable() && l.kind != corelens_topology::LinkKind::Manual)
+        .map(|l| (l.a.node.as_str(), l.b.node.as_str(), true));
+    let subnets = has
+        .graph
+        .l3
+        .iter()
+        .filter(|l| corelens_topology::l3::is_point_to_point(&l.subnet))
+        .map(|l| (l.a.as_str(), l.b.as_str(), false));
+    for (a, b, cable) in cables.chain(subnets).filter(|(a, b, _)| a != b) {
+        for (x, y) in [(a, b), (b, a)] {
+            *cabled.entry(x).or_default().entry(y).or_default() |= cable;
+        }
+    }
+    let collected = |id: &str| {
+        has.graph
+            .node(id)
+            .filter(|n| n.kind == corelens_topology::NodeKind::Collected)
+    };
+    let whole = |id: &str| {
+        collected(id).is_some_and(|n| {
+            lacks.graph.nodes.iter().any(|x| {
+                corelens_topology::identity::name_key(&x.name)
+                    == corelens_topology::identity::name_key(&n.name)
+                    && lacks.read.read_whole(&x.device_ids)
+            })
+        })
+    };
+    // One that names its neighbours, in this run or in the one that has the
+    // device: that it names it no more is word of it.
+    let names = |id: &str| {
+        whole(id)
+            && has.graph.node(id).is_some_and(|n| {
+                has.graph.names_neighbours(n)
+                    || lacks.graph.nodes.iter().any(|x| {
+                        corelens_topology::identity::name_key(&x.name)
+                            == corelens_topology::identity::name_key(&n.name)
+                            && lacks.graph.names_neighbours(x)
+                    })
+            })
+    };
+    // Whether such a device stands behind the word that `id` is gone,
+    // reached over cables between devices that are all missing.
+    let vouched_for = |id: &str| {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut walk = vec![id];
+        while let Some(at) = walk.pop() {
+            for (x, _) in cabled.get(at).into_iter().flatten().filter(|(_, c)| **c) {
+                if !named.contains_key(x) {
+                    if names(x) {
+                        return true;
+                    }
+                } else if seen.insert(x) {
+                    walk.push(x);
+                }
+            }
+        }
+        false
+    };
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let mut walk: Vec<&str> = Vec::new();
+    for (id, name) in &named {
+        let beside: Vec<&str> = cabled
+            .get(id)
+            .into_iter()
+            .flat_map(|m| m.keys())
+            .copied()
+            .filter(|x| collected(x).is_some())
+            .collect();
+        let named_there = lacks.graph.nodes.iter().any(|x| {
+            corelens_topology::identity::name_key(&x.name)
+                == corelens_topology::identity::name_key(name)
+        });
+        let why = if named_there {
+            Some("another device names it, and the run did not read it")
+        } else if beside.is_empty() {
+            let hosts = |read: &RunRead, ids: &[String]| -> bool {
+                let asked = crate::collection::split_targets(&read.seed);
+                has.read
+                    .devices
+                    .iter()
+                    .any(|d| ids.contains(&d.device_id) && asked.contains(&d.host))
+            };
+            let ids = ids_of(name).0;
+            (hosts(&has.read, &ids) && !hosts(&lacks.read, &ids))
+                .then_some("it was not among what the run was pointed at")
+        } else if beside.iter().any(|x| !named.contains_key(x) && !whole(x)) {
+            Some("the devices it is cabled to were not all read")
+        } else {
+            (!vouched_for(id)).then_some("the devices beside it that were read name no neighbours")
+        };
+        if let Some(why) = why {
+            out.insert(name.to_string(), why.into());
+            walk.push(id);
+        }
+    }
+    // What hangs off a device that may be there may be there as well.
+    while let Some(id) = walk.pop() {
+        for x in cabled.get(id).into_iter().flat_map(|m| m.keys()) {
+            if let Some(name) = named.get(x).filter(|n| !out.contains_key(**n)) {
+                out.insert(
+                    name.to_string(),
+                    "the devices it is cabled to were not all read".into(),
+                );
+                walk.push(x);
+            }
+        }
+    }
+    out
+}
+
+/// A comparison with where each side of a fact came from, the devices a
+/// run did not visit, and why a side holds nothing for a device's table.
+pub(crate) fn cited(
+    conn: &Connection,
+    earlier: &RunBuilt,
+    later: &RunBuilt,
+    compared: Compared,
+    catalogs: &[corelens_catalog::Catalog],
+) -> Result<SourcedDiff, String> {
+    if earlier.read.project != later.read.project {
+        return Err("Those two runs belong to different projects.".into());
+    }
+    let Compared { ids, base } = compared;
+    let (before, after) = (earlier.read.run.as_str(), later.read.run.as_str());
+    let (b_ref, a_ref) = (earlier.read.at.clone(), later.read.at.clone());
+    let (bi, ai) = (&earlier.read.devices, &later.read.devices);
+    let (gb, ga) = (&earlier.graph, &later.graph);
 
     // Devices one run has and the other did not visit.
-    let (b_unvisited, a_unvisited) = (unvisited(conn, before)?, unvisited(conn, after)?);
+    let (b_unvisited, a_unvisited) = (&earlier.read.unvisited, &later.read.unvisited);
     let mut not_visited = Vec::new();
     let mut changes = base.changes;
+    let without = |change: &str| -> BTreeSet<String> {
+        changes
+            .iter()
+            .filter(|c| c.kind == "device" && c.change == change)
+            .map(|c| c.subject.clone())
+            .collect()
+    };
+    let of = |name: &str| ids.get(name).cloned().unwrap_or_default();
+    let maybe_after = may_be_there(earlier, later, &without("lost"), of);
+    let maybe_before = may_be_there(later, earlier, &without("new"), |name| {
+        let (b, a) = of(name);
+        (a, b)
+    });
     for c in changes
         .iter_mut()
         .filter(|c| c.kind == "device" && (c.change == "lost" || c.change == "new"))
     {
         let none = (Vec::new(), Vec::new());
         let (bids, aids) = ids.get(&c.subject).unwrap_or(&none);
-        let (run, side, known, left) = if c.change == "lost" {
-            (after, "after", addresses_of(&gb, &bi, bids), &a_unvisited)
+        let (run, side, known, left, maybe) = if c.change == "lost" {
+            (
+                after,
+                "after",
+                addresses_of(gb, bi, bids),
+                a_unvisited,
+                &maybe_after,
+            )
         } else {
-            (before, "before", addresses_of(&ga, &ai, aids), &b_unvisited)
+            (
+                before,
+                "before",
+                addresses_of(ga, ai, aids),
+                b_unvisited,
+                &maybe_before,
+            )
         };
-        if let Some((address, reason)) = known
+        let left_out = known
             .iter()
-            .find_map(|a| left.get(a).map(|r| (a.clone(), r.clone())))
+            .find_map(|a| left.get(a).map(|r| (a.clone(), r.clone())));
+        // The address the run that has it reached it on.
+        let reached = || {
+            let (devices, ids) = if side == "after" {
+                (bi, bids)
+            } else {
+                (ai, aids)
+            };
+            devices
+                .iter()
+                .find(|d| ids.contains(&d.device_id))
+                .map(|d| d.host.clone())
+                .unwrap_or_default()
+        };
+        if let Some((address, reason)) =
+            left_out.or_else(|| maybe.get(&c.subject).map(|r| (reached(), r.clone())))
         {
             not_visited.push(NotVisited {
                 device: c.subject.clone(),
@@ -383,6 +693,26 @@ pub fn sourced_diff(
         };
         if c.devices.iter().any(|d| on.contains(d.as_str())) {
             c.change = "notVisited".into();
+            continue;
+        }
+        // Nor is anything lost or new of a table a run did not read from a
+        // device it read in part.
+        let table = match c.kind.as_str() {
+            "neighbor" | "link" => "neighbor",
+            "routing_neighbor" | "route" => &c.kind,
+            _ => continue,
+        };
+        let lost = c.change == "lost";
+        let unread = c.devices.iter().any(|d| {
+            let (bids, aids) = ids.get(d).cloned().unwrap_or_default();
+            if lost {
+                later.read.not_read(&aids, table)
+            } else {
+                earlier.read.not_read(&bids, table)
+            }
+        });
+        if unread {
+            c.change = "notVisited".into();
         }
     }
 
@@ -400,7 +730,7 @@ pub fn sourced_diff(
     {
         let none = (Vec::new(), Vec::new());
         let (bids, aids) = ids.get(&device).unwrap_or(&none);
-        let (b_rows, a_rows) = (rows_in(&bi, bids, &table), rows_in(&ai, aids, &table));
+        let (b_rows, a_rows) = (rows_in(bi, bids, &table), rows_in(ai, aids, &table));
         let mut change = change;
         if b_rows == 0 || a_rows == 0 {
             let k = (device.clone(), table.clone());
@@ -616,38 +946,52 @@ pub fn gated(mut d: SourcedDiff, secrets: &redact::Secrets) -> Result<SourcedDif
 
 /// Two runs of the open project compared, each fact with the command and
 /// time behind each side of it.
-#[tauri::command(async)]
-pub fn run_diff(
+#[tauri::command]
+pub async fn run_diff(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     before: String,
     after: String,
 ) -> Result<SourcedDiff, String> {
-    let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?)
-        .map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
-    // Read before the database is held: it holds the database itself.
-    let secrets = crate::mcp::vault_secrets(&state);
-    let diff = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        let project = same_project(&conn, &before, &after)?;
-        crate::commands::not_another_project(&state, &project)?;
-        sourced_diff(&conn, &before, &after, catalogs.as_slice())?
-    };
-    gated(diff, &secrets)
+    crate::commands::aside(app, move |app, state| {
+        let catalogs = crate::collection::catalogs_in(&crate::collection::catalog_dir(app)?)?;
+        // Read before the database is held: it holds the database itself.
+        let secrets = crate::mcp::vault_secrets(state);
+        let diff = crate::db::reading(&state.db, |conn| {
+            let project = same_project(conn, &before, &after)?;
+            crate::commands::not_another_project(state, &project)?;
+            sourced_diff(conn, &before, &after, catalogs.as_slice())
+        })?;
+        gated(diff, &secrets)
+    })
+    .await
 }
 
 /// What changed between a run and the one before it, counted.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangeCounts {
-    /// The run this one is compared with: the newest older run of the
-    /// project that collected something.
+    /// The run this one is compared with: the newest older run that ran to
+    /// its end, collected something and was pointed at the same scope;
+    /// where there is none, the newest that did the first two.
     pub previous: String,
+    /// Whether that run was pointed at the same scope (`same`) or at
+    /// another (`other`); absent where one of the two kept none (an import,
+    /// a run from before it was kept).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeMatch>,
     /// New, lost and changed per kind, as `run_diff` counts them.
     pub counts: Vec<Count>,
     /// How many facts changed, by how they changed (`new`, `lost`,
     /// `changed`, `noneFound`, `notCollected`).
     pub facts: BTreeMap<String, usize>,
+}
+
+/// How the scopes of two runs compare.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ScopeMatch {
+    Same,
+    Other,
 }
 
 /// One run on the timeline.
@@ -661,13 +1005,22 @@ pub struct TimelineRun {
     /// `live` or `import`.
     pub source: String,
     pub plan_only: bool,
+    /// The devices it read anything from.
     pub devices: i64,
+    /// The devices read to their end, the ones that failed and the ones
+    /// the run was stopped on: every device of the run once.
+    pub read: i64,
+    pub failed: i64,
+    pub stopped: i64,
     /// What the engineer marked it, if anything.
     pub mark: Option<cdb::RunMark>,
-    /// Against the run before it that collected something; none for the
-    /// first such run, a run that only planned its commands and a run that
-    /// found no device.
+    /// Against the run before it that ran to its end and collected
+    /// something; none where there is no such run, and for a run that only
+    /// planned its commands or found no device.
     pub changes: Option<ChangeCounts>,
+    /// Its changes are still to be counted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
 }
 
 /// A project's runs, newest first, with their marks and what changed.
@@ -682,97 +1035,266 @@ pub struct Timeline {
     pub kept_runs: usize,
 }
 
-/// Change counts already worked out, by (previous run, run). Only pairs
-/// of finished runs are kept: a run still collecting can still change.
+/// Change counts already worked out, by (previous run, run), each with a
+/// hash of the project's link options it was counted under: a changed
+/// pattern or hand-entered link counts the pair again and replaces the
+/// entry, so the memo holds one entry per pair however often the options
+/// change. Only pairs of finished runs are kept: a run still collecting
+/// can still change.
 #[derive(Default)]
-pub struct CountsMemo(std::sync::Mutex<std::collections::HashMap<(String, String), ChangeCounts>>);
+#[allow(clippy::type_complexity)]
+pub struct CountsMemo(
+    std::sync::Mutex<std::collections::HashMap<(String, String), (u64, ChangeCounts)>>,
+);
 
-fn change_counts(
-    conn: &Connection,
-    previous: &str,
-    run: &str,
+/// A hash of the link options' JSON, to tell whether a remembered count was
+/// made under the options in force now.
+fn options_hash(options: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    options.hash(&mut h);
+    h.finish()
+}
+
+/// Where a run was pointed and how far, written one way, as the page's
+/// `scopeKey` (collectAgain.ts) does: the targets, the port, the platform
+/// and role given, light commands only, how far neighbours are followed and
+/// inside which subnets, the subnets scanned and the kinds of device logged
+/// in to. Order, spelling and the login do not count, nor does a platform
+/// that has no catalog any more. None for a run that kept no scope.
+fn scope_key(
+    scope: Option<&serde_json::Value>,
     catalogs: &[corelens_catalog::Catalog],
-) -> Result<ChangeCounts, String> {
-    let d = sourced_diff(conn, previous, run, catalogs)?;
+) -> Option<serde_json::Value> {
+    use serde_json::{json, Value};
+    let scope = scope.filter(|s| s.is_object())?;
+    let split = |v: &Value| -> Vec<String> {
+        v.as_str()
+            .unwrap_or_default()
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let words = |v: &Value| -> BTreeSet<String> {
+        match v.as_array() {
+            Some(list) => list.iter().flat_map(split).collect(),
+            None => split(v).into_iter().collect(),
+        }
+    };
+    let os = scope["osHint"].as_str().unwrap_or_default();
+    let offered = catalogs.is_empty() || os == "hosts" || catalogs.iter().any(|c| c.os == os);
+    let follow = &scope["follow"];
+    Some(json!({
+        "targets": words(&scope["targets"]),
+        "port": scope["port"],
+        "os": if offered { os } else { "" },
+        "role": scope["roleOverride"].as_str().unwrap_or_default(),
+        "light": scope["lightOnly"].as_bool().unwrap_or(false),
+        "follow": if follow.is_object() { json!({
+            "hops": follow["maxHops"],
+            "devices": follow["maxDevices"],
+            "within": words(&follow["subnetLimit"]),
+            "anywhere": follow["followAnywhere"].as_bool().unwrap_or(false),
+        }) } else { Value::Null },
+        "scan": words(&scope["scanSubnets"]),
+        "classes": words(&scope["loginClasses"]),
+    }))
+}
+
+/// The run each of `runs` (newest first) is counted against, and how its
+/// scope compares. A run that only planned, or that found no device (failed
+/// at its start, cancelled before one), has no changes; and only one that
+/// ran to its end is a baseline. The newest such run of the same scope is
+/// taken before a newer one of another: a run of two devices after one of
+/// seven has not lost five, and the next run of seven has not found them.
+fn baselines(
+    runs: &[cdb::RunSummary],
+    catalogs: &[corelens_catalog::Catalog],
+) -> Vec<Option<(String, Option<ScopeMatch>)>> {
+    let collected = |r: &cdb::RunSummary| !r.plan_only && r.devices > 0;
+    let scopes: Vec<Option<serde_json::Value>> = runs
+        .iter()
+        .map(|r| scope_key(r.scope.as_ref(), catalogs))
+        .collect();
+    (0..runs.len())
+        .map(|i| {
+            if !collected(&runs[i]) {
+                return None;
+            }
+            let earlier = || {
+                (i + 1..runs.len()).filter(|&j| collected(&runs[j]) && runs[j].status == "finished")
+            };
+            let same = scopes[i]
+                .is_some()
+                .then(|| earlier().find(|&j| scopes[j] == scopes[i]))
+                .flatten();
+            let j = same.or_else(|| earlier().next())?;
+            let scope = match (&scopes[i], &scopes[j]) {
+                (Some(a), Some(b)) if a == b => Some(ScopeMatch::Same),
+                (Some(_), Some(_)) => Some(ScopeMatch::Other),
+                _ => None,
+            };
+            Some((runs[j].id.clone(), scope))
+        })
+        .collect()
+}
+
+fn change_counts(previous: &str, scope: Option<ScopeMatch>, d: SourcedDiff) -> ChangeCounts {
     let mut facts = BTreeMap::new();
     for f in &d.facts {
         *facts.entry(f.change.clone()).or_insert(0) += 1;
     }
-    Ok(ChangeCounts {
+    ChangeCounts {
         previous: previous.to_string(),
+        scope,
         counts: d.counts,
         facts,
+    }
+}
+
+/// The project's runs with their marks and the changes counted already;
+/// a run whose changes are still to be counted is `pending`. One cheap
+/// read, so the rows and their marks never wait for a count.
+fn listed(
+    conn: &Connection,
+    project_id: &str,
+    catalogs: &[corelens_catalog::Catalog],
+    memo: &CountsMemo,
+) -> Result<Listed, String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let runs = cdb::list_runs(conn, project_id).map_err(err)?;
+    let mut marks = cdb::run_marks(conn, project_id).map_err(err)?;
+    let link_options = crate::collection::topology_options(conn, project_id);
+    let options = options_hash(&serde_json::to_string(&link_options).unwrap_or_default());
+    let pinned = marks.values().filter(|m| m.pinned).count();
+    let against = baselines(&runs, catalogs);
+    let memo = memo.0.lock().map_err(|e| e.to_string())?;
+    let out = runs
+        .into_iter()
+        .zip(&against)
+        .map(|(r, previous)| {
+            let changes = previous.as_ref().and_then(|(p, _)| {
+                memo.get(&(p.clone(), r.id.clone()))
+                    .filter(|(h, _)| *h == options)
+                    .map(|(_, c)| c.clone())
+            });
+            TimelineRun {
+                pending: previous.is_some() && changes.is_none(),
+                mark: marks.remove(&r.id),
+                changes,
+                id: r.id,
+                started_ms: r.started_ms,
+                finished_ms: r.finished_ms,
+                status: r.status,
+                source: r.source,
+                plan_only: r.plan_only,
+                devices: r.devices,
+                read: r.read,
+                failed: r.failed,
+                stopped: r.stopped,
+            }
+        })
+        .collect();
+    Ok(Listed {
+        timeline: Timeline {
+            runs: out,
+            pinned,
+            max_pinned: cdb::MAX_PINNED_RUNS,
+            kept_runs: cdb::RAW_KEPT_RUNS,
+        },
+        against,
+        link_options,
+        options,
     })
 }
 
+/// What [`listed`] read: the timeline as far as it is known, and what a
+/// count of the rest needs.
+struct Listed {
+    timeline: Timeline,
+    against: Vec<Option<(String, Option<ScopeMatch>)>>,
+    link_options: corelens_topology::BuildOptions,
+    options: u64,
+}
+
 /// The project's runs with their marks, and each run's changes against
-/// the run before it, worked out when asked and remembered in `memo`.
+/// the run before it that ran to its end (see [`baselines`]), worked out
+/// when asked and remembered in `memo`. A run that was stopped is counted
+/// against such a run too, and nothing is counted against it: what it did
+/// not get to is no state of the network, and the run after it would be
+/// told as having found everything the stopped one had not read.
+/// The newest run is counted first, and `told` hears of each as it is
+/// counted: a project of many runs takes a minute the first time, and its
+/// rows fill in from the top meanwhile.
 /// `db` gives the database for one step at a time: the listing, then each
-/// pair of runs compared, so a long first count does not keep every other
-/// command waiting for the database.
+/// run read, then each pair's sources. A run's graph is built and two
+/// graphs are compared with the database given back, which is most of the
+/// time a first count takes: whatever else needs the database meanwhile (a
+/// collection that is starting needs it several times over) gets it
+/// between the steps and is not kept waiting for the count. A run is read
+/// and built once, as the earlier of a pair and then the later of the next,
+/// and no more than two are held at a time.
 pub fn timeline<G: std::ops::Deref<Target = Connection>>(
     db: impl Fn() -> Result<G, String>,
     project_id: &str,
     catalogs: &[corelens_catalog::Catalog],
     memo: &CountsMemo,
+    told: impl Fn(&TimelineRun),
 ) -> Result<Timeline, String> {
-    let err = |e: rusqlite::Error| e.to_string();
-    let (runs, mut marks) = {
-        let conn = db()?;
-        (
-            cdb::list_runs(&conn, project_id).map_err(err)?,
-            cdb::run_marks(&conn, project_id).map_err(err)?,
-        )
+    let Listed {
+        mut timeline,
+        against,
+        link_options,
+        options,
+    } = listed(&*db()?, project_id, catalogs, memo)?;
+    // One run read and built, with the database held for the reading only.
+    let built = |run: &str, gone: &str| -> Result<RunBuilt, String> {
+        let read = read_run(&*db()?, run, gone)?;
+        Ok(read.build(&link_options))
     };
-    let pinned = marks.values().filter(|m| m.pinned).count();
-    // A run that only planned, or that found no device (failed at its
-    // start, cancelled before one), is no baseline and has no changes.
-    let collected = |r: &cdb::RunSummary| !r.plan_only && r.devices > 0;
-    let mut out = Vec::with_capacity(runs.len());
-    for (i, r) in runs.iter().enumerate() {
-        let previous = if collected(r) {
-            runs[i + 1..].iter().find(|p| collected(p))
-        } else {
-            None
+    // The earlier run of the pair counted last, which the next pair needs
+    // again: as its later run, or, after a run that was stopped, as its
+    // earlier one once more.
+    let mut kept: Option<RunBuilt> = None;
+    for (r, previous) in timeline.runs.iter_mut().zip(against) {
+        let (true, Some((p, scope))) = (r.pending, previous) else {
+            continue;
         };
-        let changes = match previous {
-            None => None,
-            Some(p) => {
-                let key = (p.id.clone(), r.id.clone());
-                let known = memo.0.lock().map_err(|e| e.to_string())?.get(&key).cloned();
-                match known {
-                    Some(c) => Some(c),
-                    None => {
-                        let c = change_counts(&*db()?, &p.id, &r.id, catalogs)?;
-                        if p.finished_ms.is_some() && r.finished_ms.is_some() {
-                            memo.0
-                                .lock()
-                                .map_err(|e| e.to_string())?
-                                .insert(key, c.clone());
-                        }
-                        Some(c)
-                    }
-                }
-            }
+        let (mut later, mut earlier) = (None, None);
+        match kept.take() {
+            Some(b) if b.read.run == r.id => later = Some(b),
+            Some(b) if b.read.run == p => earlier = Some(b),
+            _ => {}
+        }
+        let later = match later {
+            Some(b) => b,
+            None => built(&r.id, "That run no longer exists.")?,
         };
-        out.push(TimelineRun {
-            id: r.id.clone(),
-            started_ms: r.started_ms,
-            finished_ms: r.finished_ms,
-            status: r.status.clone(),
-            source: r.source.clone(),
-            plan_only: r.plan_only,
-            devices: r.devices,
-            mark: marks.remove(&r.id),
-            changes,
-        });
+        let earlier = match earlier {
+            Some(b) => b,
+            None => built(&p, "The earlier run no longer exists.")?,
+        };
+        let compared = compare(&earlier, &later);
+        let c = change_counts(
+            &p,
+            scope,
+            cited(&*db()?, &earlier, &later, compared, catalogs)?,
+        );
+        drop(later);
+        kept = Some(earlier);
+        // A run still collecting is read again next time.
+        if r.finished_ms.is_some() {
+            memo.0
+                .lock()
+                .map_err(|e| e.to_string())?
+                .insert((p, r.id.clone()), (options, c.clone()));
+        }
+        r.changes = Some(c);
+        r.pending = false;
+        told(r);
     }
-    Ok(Timeline {
-        runs: out,
-        pinned,
-        max_pinned: cdb::MAX_PINNED_RUNS,
-        kept_runs: cdb::RAW_KEPT_RUNS,
-    })
+    Ok(timeline)
 }
 
 /// Marks a run, its note made safe first: what the gate removes is not
@@ -819,23 +1341,87 @@ pub fn run_mark_set(
     )
 }
 
+/// Where the page hears of a timeline that is being counted.
+const TOLD: &str = "corelens://run-timeline";
+
+/// What it hears: the timeline as far as it is known, or one more run
+/// counted.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TimelineTold<'a> {
+    project_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeline: Option<&'a Timeline>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<&'a TimelineRun>,
+}
+
 /// The open project's runs, their marks, and what changed in each.
-#[tauri::command(async)]
-pub fn run_timeline(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    project_id: String,
-) -> Result<Timeline, String> {
+///
+/// One count goes on at a time: the timeline is drawn again whenever its
+/// place in the window is, and each drawing asks. One that asks while
+/// another is counting waits for it, without holding a thread, and finds
+/// every pair of that count remembered. A count whose project is closed
+/// ends at its next step.
+///
+/// What needs no count is told at once on `corelens://run-timeline`: the
+/// rows with their marks and the counts already made; and then each row as
+/// it is counted. The answer is the whole of it.
+#[tauri::command]
+pub async fn run_timeline(app: tauri::AppHandle, project_id: String) -> Result<Timeline, String> {
     static MEMO: std::sync::OnceLock<CountsMemo> = std::sync::OnceLock::new();
-    crate::commands::not_another_project(&state, &project_id)?;
-    let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?)
-        .map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
-    timeline(
-        || state.db.lock().map_err(|e| e.to_string()),
-        project_id.trim(),
-        catalogs.as_slice(),
-        MEMO.get_or_init(CountsMemo::default),
-    )
+    static COUNTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let epoch = crate::commands::project_epoch();
+    let first = project_id.trim().to_string();
+    crate::commands::aside(app.clone(), move |app, state| {
+        crate::commands::not_another_project(state, &first)?;
+        let catalogs = crate::collection::catalogs_in(&crate::collection::catalog_dir(app)?)?;
+        let reader = crate::db::Reader::new(&state.db)?;
+        let memo = MEMO.get_or_init(CountsMemo::default);
+        let known = listed(&*reader.take()?, &first, catalogs.as_slice(), memo)?.timeline;
+        crate::commands::emit_in(
+            app,
+            epoch,
+            TOLD,
+            TimelineTold {
+                project_id: &first,
+                timeline: Some(&known),
+                run: None,
+            },
+        );
+        Ok(())
+    })
+    .await?;
+    let _counting = COUNTING.lock().await;
+    crate::commands::aside(app, move |app, state| {
+        crate::commands::not_another_project(state, &project_id)?;
+        let catalogs = crate::collection::catalogs_in(&crate::collection::catalog_dir(app)?)?;
+        let reader = crate::db::Reader::new(&state.db)?;
+        timeline(
+            || {
+                if crate::commands::project_epoch() != epoch {
+                    return Err("That project is no longer open.".to_string());
+                }
+                reader.take()
+            },
+            project_id.trim(),
+            catalogs.as_slice(),
+            MEMO.get_or_init(CountsMemo::default),
+            |run| {
+                crate::commands::emit_in(
+                    app,
+                    epoch,
+                    TOLD,
+                    TimelineTold {
+                        project_id: project_id.trim(),
+                        timeline: None,
+                        run: Some(run),
+                    },
+                )
+            },
+        )
+    })
+    .await
 }
 
 // ------------------------------------------------------------ history tool
@@ -1240,14 +1826,14 @@ fn path_end(asked: &str, nets: &[&corelens_path::Net], what: &str) -> Result<Str
     ))
 }
 
-fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
+fn catalogs_for(app: Option<&tauri::AppHandle>) -> std::sync::Arc<Vec<corelens_catalog::Catalog>> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
         None => crate::collection::repo_root()
             .map(|r| r.join("resources/catalog"))
             .filter(|p| p.exists()),
     };
-    dir.and_then(|d| corelens_catalog::load_dir(&d).ok())
+    dir.and_then(|d| crate::collection::catalogs_in(&d).ok())
         .unwrap_or_default()
 }
 
@@ -1365,22 +1951,24 @@ pub(crate) fn history_tool(
 /// is the `history` tool's `what_changed` over every device: the same
 /// baseline, which is never inferred, the same ranking, cites and
 /// redaction. It reads the database only.
-#[tauri::command(async)]
-pub fn what_changed(
+#[tauri::command]
+pub async fn what_changed(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     project_id: String,
     run_id: String,
     since: Option<String>,
 ) -> Result<HistoryAnswer, String> {
-    crate::commands::not_another_project(&state, &project_id)?;
-    what_changed_in(
-        &state,
-        Some(&app),
-        project_id.trim(),
-        run_id.trim(),
-        since.as_deref(),
-    )
+    crate::commands::aside(app, move |app, state| {
+        crate::commands::not_another_project(state, &project_id)?;
+        what_changed_in(
+            state,
+            Some(app),
+            project_id.trim(),
+            run_id.trim(),
+            since.as_deref(),
+        )
+    })
+    .await
 }
 
 /// `what_changed` for one run, over every device: the baseline chosen as
@@ -1528,10 +2116,9 @@ fn compared(
     budget: usize,
 ) -> Result<HistoryAnswer, String> {
     let catalogs = catalogs_for(app);
-    let diff = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        sourced_diff(&conn, &before.run, &after.run, catalogs.as_slice())?
-    };
+    let diff = crate::db::reading(&state.db, |conn| {
+        sourced_diff(conn, &before.run, &after.run, catalogs.as_slice())
+    })?;
     let known = diff.known.clone();
     let mut diff = gated(diff, secrets)?;
 
@@ -2104,6 +2691,7 @@ mod tests {
                 not_followed: vec![NotFollowed {
                     address: "192.0.2.2".into(),
                     reason: "the limit of 1 device was reached".into(),
+                    host: false,
                 }],
                 ..Default::default()
             },
@@ -2207,6 +2795,22 @@ mod tests {
             status: "ok",
             rows: vec![arp(ip)],
         };
+        // SW-A names its neighbours, so that it no longer names one says so.
+        let sw_a_steps = || {
+            [
+                arp_step(3, "192.0.2.50"),
+                Step {
+                    seq: 4,
+                    step: "show_cdp_neighbors_detail",
+                    cmd: "show cdp neighbors detail",
+                    table: "neighbor",
+                    status: "ok",
+                    rows: vec![
+                        json!({"local_interface": "GigabitEthernet1/0/9", "neighbor": "SW-X", "neighbor_interface": "GigabitEthernet1/0/1"}),
+                    ],
+                },
+            ]
+        };
         let sw_b_steps = || {
             vec![
                 arp_step(3, "192.0.2.60"),
@@ -2233,26 +2837,10 @@ mod tests {
             ]
         };
         open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
-        device(
-            c,
-            "col-1",
-            "dev-a",
-            "192.0.2.1",
-            "SW-A",
-            T1,
-            &[arp_step(3, "192.0.2.50")],
-        );
+        device(c, "col-1", "dev-a", "192.0.2.1", "SW-A", T1, &sw_a_steps());
         device(c, "col-1", "dev-b", "192.0.2.2", "SW-B", T1, &sw_b_steps());
         open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
-        device(
-            c,
-            "col-2",
-            "dev-a",
-            "192.0.2.1",
-            "SW-A",
-            T2,
-            &[arp_step(3, "192.0.2.50")],
-        );
+        device(c, "col-2", "dev-a", "192.0.2.1", "SW-A", T2, &sw_a_steps());
 
         // Without a reason, the device and what it reported are lost.
         let out = sourced_diff(c, "col-1", "col-2", &[]).unwrap();
@@ -2275,6 +2863,7 @@ mod tests {
                 not_followed: vec![NotFollowed {
                     address: "192.0.2.2".into(),
                     reason: "the limit of 1 device was reached".into(),
+                    host: false,
                 }],
                 ..Default::default()
             },
@@ -2304,15 +2893,7 @@ mod tests {
 
         // The other way about: a device the earlier run could not collect.
         open_run(c, "col-3", "p1", "192.0.2.1", false, None, "live").unwrap();
-        device(
-            c,
-            "col-3",
-            "dev-a",
-            "192.0.2.1",
-            "SW-A",
-            T1,
-            &[arp_step(3, "192.0.2.50")],
-        );
+        device(c, "col-3", "dev-a", "192.0.2.1", "SW-A", T1, &sw_a_steps());
         write_device(
             c,
             "col-3",
@@ -2348,6 +2929,240 @@ mod tests {
             "{:?}",
             out.counts
         );
+    }
+
+    /// A device is gone only where the devices it was cabled to were read
+    /// and no longer name it. A run that was stopped, one pointed at part
+    /// of the network and one that failed part-way on a device say nothing
+    /// of what they did not read.
+    #[test]
+    fn what_a_run_did_not_read_is_not_lost() {
+        let d = db("not-read");
+        let c = &d.conn;
+        // SW-A - SW-B - SW-C, each naming its neighbours.
+        type Heard<'a> = &'a [(&'a str, &'a str, &'a str)];
+        let cdp = |peers: Heard<'_>| {
+            Step {
+            seq: 4,
+            step: "show_cdp_neighbors_detail",
+            cmd: "show cdp neighbors detail",
+            table: "neighbor",
+            status: "ok",
+            rows: peers
+                .iter()
+                .map(|(local, peer, remote)| {
+                    json!({"local_interface": local, "neighbor": peer, "neighbor_interface": remote})
+                })
+                .collect(),
+        }
+        };
+        let a = [("GigabitEthernet1/0/1", "SW-B", "GigabitEthernet1/0/1")];
+        let to_a = ("GigabitEthernet1/0/1", "SW-A", "GigabitEthernet1/0/1");
+        let to_c = ("GigabitEthernet1/0/2", "SW-C", "GigabitEthernet1/0/1");
+        let of_c = [("GigabitEthernet1/0/1", "SW-B", "GigabitEthernet1/0/2")];
+        let run = |id: &str, read: &[(&str, Heard<'_>)]| {
+            open_run(c, id, "p1", "192.0.2.1", false, None, "live").unwrap();
+            for (name, peers) in read {
+                let last = name.as_bytes()[3] - b'A' + 1;
+                device(
+                    c,
+                    id,
+                    &format!("dev-{last}"),
+                    &format!("192.0.2.{last}"),
+                    name,
+                    T1,
+                    &[cdp(peers)],
+                );
+            }
+            crate::collection_db::finish_run(c, id, "finished").unwrap();
+        };
+        run(
+            "col-1",
+            &[("SW-A", &a), ("SW-B", &[to_a, to_c]), ("SW-C", &of_c)],
+        );
+        let told = |after: &str| -> (Vec<String>, Vec<String>) {
+            let out = sourced_diff(c, "col-1", after, &[]).unwrap();
+            assert_eq!(
+                out.changes.iter().filter(|x| x.change == "lost").count(),
+                out.counts.iter().map(|n| n.lost).sum::<usize>()
+            );
+            let lost = out
+                .changes
+                .iter()
+                .filter(|x| x.change == "lost")
+                .map(|x| format!("{} {}", x.kind, x.subject))
+                .collect();
+            let why = out
+                .not_visited
+                .iter()
+                .map(|n| format!("{}: {}", n.device, n.reason))
+                .collect();
+            (lost, why)
+        };
+        let not_all = "the devices it is cabled to were not all read";
+
+        // Pointed at SW-A alone, which still names SW-B: that is there, and
+        // SW-C behind it may be.
+        run("col-2", &[("SW-A", &a)]);
+        let (lost, why) = told("col-2");
+        assert_eq!(lost, Vec::<String>::new());
+        assert_eq!(
+            why,
+            [
+                "SW-B: another device names it, and the run did not read it".to_string(),
+                format!("SW-C: {not_all}")
+            ]
+        );
+
+        // Read whole, SW-B names SW-C no more: it is gone.
+        run("col-3", &[("SW-A", &a), ("SW-B", &[to_a])]);
+        assert!(told("col-3").0.contains(&"device SW-C".to_string()));
+
+        // SW-B cut short: neither SW-C nor anything of SW-B's own is lost.
+        run("col-4", &[("SW-A", &a), ("SW-B", &[])]);
+        c.execute(
+            "UPDATE collection_devices SET failure = 'connection' WHERE run_id = 'col-4' AND device_id = 'dev-2'",
+            [],
+        )
+        .unwrap();
+        let (lost, why) = told("col-4");
+        assert_eq!(lost, Vec::<String>::new());
+        assert_eq!(why, [format!("SW-C: {not_all}")]);
+
+        // Stopped: what it does not have it did not get to.
+        run("col-5", &[("SW-A", &a)]);
+        crate::collection_db::finish_run(c, "col-5", "cancelled").unwrap();
+        let (lost, why) = told("col-5");
+        assert_eq!(lost, Vec::<String>::new());
+        assert_eq!(why.len(), 2);
+        assert!(
+            why.iter()
+                .all(|w| w.ends_with("the run was stopped before it reached it")),
+            "{why:?}"
+        );
+    }
+
+    /// A device that names no neighbours is no witness: one that speaks
+    /// neither CDP nor LLDP would not name what is beside it. Nor is one
+    /// joined to a device by the subnet they share, which is known only
+    /// where both ends are read.
+    #[test]
+    fn a_device_that_could_not_have_named_another_does_not_say_it_is_gone() {
+        let d = db("no-witness");
+        let c = &d.conn;
+        let ports = |rows: Vec<Value>| Step {
+            seq: 3,
+            step: "show_ip_interface",
+            cmd: "show ip interface",
+            table: "ip_address",
+            status: "ok",
+            rows,
+        };
+        let heard = |rows: Vec<Value>| Step {
+            seq: 4,
+            step: "show_cdp_neighbors_detail",
+            cmd: "show cdp neighbors detail",
+            table: "neighbor",
+            status: "ok",
+            rows,
+        };
+        let on = |ip: &str| {
+            ports(vec![
+                json!({"interface": "Ethernet1/1", "ip": ip, "prefixlen": "30"}),
+            ])
+        };
+        let cdp = |local: &str, peer: &str| json!({"local_interface": local, "neighbor": peer, "neighbor_interface": "GigabitEthernet1/0/1"});
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        // FW-A and RT-B share a /30, and neither names a neighbour.
+        device(
+            c,
+            "col-1",
+            "dev-1",
+            "192.0.2.1",
+            "FW-A",
+            T1,
+            &[on("198.51.100.1")],
+        );
+        device(
+            c,
+            "col-1",
+            "dev-2",
+            "192.0.2.2",
+            "RT-B",
+            T1,
+            &[on("198.51.100.2")],
+        );
+        // SW-C heard SW-D, which is silent itself.
+        let c_heard = heard(vec![cdp("GigabitEthernet1/0/3", "SW-D")]);
+        device(c, "col-1", "dev-3", "192.0.2.3", "SW-C", T1, &[c_heard]);
+        device(c, "col-1", "dev-4", "192.0.2.4", "SW-D", T1, &[]);
+        crate::collection_db::finish_run(c, "col-1", "finished").unwrap();
+
+        // Both that are left were read whole. SW-C names SW-D no more.
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(
+            c,
+            "col-2",
+            "dev-1",
+            "192.0.2.1",
+            "FW-A",
+            T2,
+            &[on("198.51.100.1")],
+        );
+        device(
+            c,
+            "col-2",
+            "dev-3",
+            "192.0.2.3",
+            "SW-C",
+            T2,
+            &[heard(vec![])],
+        );
+        crate::collection_db::finish_run(c, "col-2", "finished").unwrap();
+        // The other way about: SW-C is gone, and only SW-D was beside it.
+        open_run(c, "col-3", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(
+            c,
+            "col-3",
+            "dev-1",
+            "192.0.2.1",
+            "FW-A",
+            T2,
+            &[on("198.51.100.1")],
+        );
+        device(
+            c,
+            "col-3",
+            "dev-2",
+            "192.0.2.2",
+            "RT-B",
+            T2,
+            &[on("198.51.100.2")],
+        );
+        device(c, "col-3", "dev-4", "192.0.2.4", "SW-D", T2, &[]);
+        crate::collection_db::finish_run(c, "col-3", "finished").unwrap();
+
+        let told = |after: &str| {
+            let out = sourced_diff(c, "col-1", after, &[]).unwrap();
+            let lost: Vec<String> = out
+                .changes
+                .iter()
+                .filter(|x| x.kind == "device" && x.change == "lost")
+                .map(|x| x.subject.clone())
+                .collect();
+            let maybe: Vec<String> = out
+                .not_visited
+                .iter()
+                .map(|n| format!("{}: {}", n.device, n.reason))
+                .collect();
+            (lost, maybe)
+        };
+        let nobody = "the devices beside it that were read name no neighbours";
+        assert_eq!(
+            told("col-2"),
+            (vec!["SW-D".to_string()], vec![format!("RT-B: {nobody}")])
+        );
+        assert_eq!(told("col-3"), (vec![], vec![format!("SW-C: {nobody}")]));
     }
 
     /// A device's name is cleaned wherever it stands, the same in its
@@ -2706,7 +3521,7 @@ mod tests {
     }
 
     fn started(c: &Connection, run: &str, at: i64, finished: bool) {
-        c.execute("UPDATE collection_runs SET started_ms = ?2, finished_ms = ?3, status = 'done' WHERE id = ?1", params![run, at, finished.then_some(at + 1)]).unwrap();
+        c.execute("UPDATE collection_runs SET started_ms = ?2, finished_ms = ?3, status = 'finished' WHERE id = ?1", params![run, at, finished.then_some(at + 1)]).unwrap();
     }
 
     /// The timeline lists a project's runs newest first with their marks,
@@ -2768,7 +3583,7 @@ mod tests {
         .unwrap();
 
         let memo = CountsMemo::default();
-        let t = timeline(|| Ok(c), "p1", &[], &memo).unwrap();
+        let t = timeline(|| Ok(c), "p1", &[], &memo, |_| ()).unwrap();
         let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -2807,11 +3622,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            timeline(|| Ok(c), "p1", &[], &memo).unwrap().runs[0].changes,
+            timeline(|| Ok(c), "p1", &[], &memo, |_| ()).unwrap().runs[0].changes,
             Some(changes.clone())
         );
         assert!(
-            timeline(|| Ok(c), "p1", &[], &CountsMemo::default())
+            timeline(|| Ok(c), "p1", &[], &CountsMemo::default(), |_| ())
                 .unwrap()
                 .runs[0]
                 .changes
@@ -2829,8 +3644,76 @@ mod tests {
         )
         .unwrap();
         let memo = CountsMemo::default();
-        timeline(|| Ok(c), "p1", &[], &memo).unwrap();
+        timeline(|| Ok(c), "p1", &[], &memo, |_| ()).unwrap();
         assert!(memo.0.lock().unwrap().is_empty());
+    }
+
+    /// The comparison builds both runs with the project's own link options,
+    /// as the run's topology is built: a link entered by hand between a
+    /// device both runs have and one only the later run reached is a new
+    /// link, and the remembered counts follow a change to that setting.
+    #[test]
+    fn the_project_s_link_options_are_part_of_the_comparison() {
+        let d = db("linkopts");
+        let c = &d.conn;
+        open_run(c, "col-1", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-1", "dev-a", "192.0.2.1", "DIST-1", T1, &[]);
+        started(c, "col-1", 1000, true);
+        open_run(c, "col-2", "p1", "192.0.2.1", false, None, "live").unwrap();
+        device(c, "col-2", "dev-a", "192.0.2.1", "DIST-1", T2, &[]);
+        device(c, "col-2", "dev-b", "192.0.2.2", "ACC-1", T2, &[]);
+        started(c, "col-2", 2000, true);
+        let links_new = |counts: &[Count]| {
+            counts
+                .iter()
+                .find(|k| k.kind == "link")
+                .map(|k| k.new)
+                .unwrap_or(0)
+        };
+
+        assert_eq!(
+            links_new(&sourced_diff(c, "col-1", "col-2", &[]).unwrap().counts),
+            0,
+            "no option, no link"
+        );
+        let memo = CountsMemo::default();
+        let counted = |memo: &CountsMemo| {
+            links_new(
+                &timeline(|| Ok(c), "p1", &[], memo, |_| ()).unwrap().runs[0]
+                    .changes
+                    .as_ref()
+                    .expect("the later run is compared")
+                    .counts,
+            )
+        };
+        assert_eq!(counted(&memo), 0);
+
+        crate::db::set_project_setting(
+            c,
+            "p1",
+            "manualLinks",
+            Some(r#"[{"a":"DIST-1","aPort":"Gi1/0/1","b":"ACC-1","bPort":"Gi1/0/2"}]"#),
+        )
+        .unwrap();
+        assert_eq!(
+            links_new(&sourced_diff(c, "col-1", "col-2", &[]).unwrap().counts),
+            1,
+            "the link entered by hand is new in the later run"
+        );
+        assert_eq!(
+            counted(&memo),
+            1,
+            "a changed setting is counted again, not read from the memo"
+        );
+        assert_eq!(
+            memo.0.lock().unwrap().len(),
+            1,
+            "counted again, the pair replaces its entry rather than adding one"
+        );
+
+        crate::db::set_project_setting(c, "p1", "manualLinks", None).unwrap();
+        assert_eq!(counted(&memo), 0);
+        assert_eq!(memo.0.lock().unwrap().len(), 1);
     }
 
     /// A run that collected nothing (failed at its start, or cancelled
@@ -2879,7 +3762,7 @@ mod tests {
         );
         started(c, "col-2", 3000, true);
 
-        let t = timeline(|| Ok(c), "p1", &[], &CountsMemo::default()).unwrap();
+        let t = timeline(|| Ok(c), "p1", &[], &CountsMemo::default(), |_| ()).unwrap();
         let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["col-2", "failed", "col-1"]);
         let changes = t.runs[0]
@@ -2902,9 +3785,162 @@ mod tests {
         );
     }
 
-    /// The timeline takes the database for one step at a time, the
-    /// listing and then each pair it counts, and gives it back between
-    /// them; a pair already counted does not take it again.
+    /// A run that was stopped is no state of the network: the run after it
+    /// is counted against the last one that ran to its end, and so is the
+    /// stopped run itself. Counted against the stopped one, a network that
+    /// had not changed was told as hundreds of changes.
+    #[test]
+    fn changes_are_counted_against_the_last_run_that_ran_to_its_end() {
+        let d = db("stopped-between");
+        let c = &d.conn;
+        let step = |seq, table: &'static str, cmd: &'static str, rows: Vec<Value>| Step {
+            seq,
+            step: cmd,
+            cmd,
+            table,
+            status: "ok",
+            rows,
+        };
+        let whole = |run: &str, at: i64| {
+            open_run(c, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+            device(
+                c,
+                run,
+                "dev-a",
+                "192.0.2.1",
+                "DIST-1",
+                at,
+                &[
+                    step(4, "trunk", "show interfaces trunk", vec![trunk("10,20")]),
+                    step(5, "arp", "show ip arp", vec![arp("192.0.2.50")]),
+                ],
+            );
+        };
+        whole("col-1", T1);
+        started(c, "col-1", 1000, true);
+        // Stopped on its second table, twice.
+        for (n, run) in ["stopped-1", "stopped-2"].into_iter().enumerate() {
+            open_run(c, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+            device(
+                c,
+                run,
+                "dev-a",
+                "192.0.2.1",
+                "DIST-1",
+                T1 + 1 + n as i64,
+                &[step(
+                    4,
+                    "trunk",
+                    "show interfaces trunk",
+                    vec![trunk("10,20")],
+                )],
+            );
+            started(c, run, 2000 + n as i64, true);
+            c.execute(
+                "UPDATE collection_runs SET status = 'cancelled' WHERE id = ?1",
+                [run],
+            )
+            .unwrap();
+        }
+        whole("col-2", T2);
+        started(c, "col-2", 3000, true);
+
+        let t = timeline(|| Ok(c), "p1", &[], &CountsMemo::default(), |_| ()).unwrap();
+        let ids: Vec<&str> = t.runs.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["col-2", "stopped-2", "stopped-1", "col-1"]);
+        for r in &t.runs[..3] {
+            assert_eq!(r.changes.as_ref().unwrap().previous, "col-1", "{}", r.id);
+        }
+        let last = t.runs[0].changes.as_ref().unwrap();
+        assert!(last.facts.is_empty(), "nothing changed: {:?}", last.facts);
+        assert!(last.counts.iter().all(|k| k.new + k.lost + k.changed == 0));
+        assert!(t.runs[3].changes.is_none());
+    }
+
+    /// A run is counted against the last finished one pointed at the same
+    /// scope, whatever ran between them: after a run of one device, the
+    /// next run of the whole network has found nothing new. A run with none
+    /// of its own scope before it is counted against the newest there is,
+    /// and says that it was pointed elsewhere.
+    #[test]
+    fn a_run_is_counted_against_the_last_one_of_its_own_scope() {
+        let d = db("scopes");
+        let c = &d.conn;
+        let whole = |targets: &str| {
+            serde_json::json!({ "targets": targets, "port": 22, "lightOnly": false, "loginClasses": ["switch", "router"],
+                "follow": { "maxHops": 3, "maxDevices": 50, "subnetLimit": "192.0.2.0/24" }, "scanSubnets": [] })
+        };
+        let run = |run: &str, at: i64, scope: serde_json::Value, devices: &[(&str, &str, &str)]| {
+            open_run(c, run, "p1", "192.0.2.1", false, None, "live").unwrap();
+            for (id, host, name) in devices {
+                device(c, run, id, host, name, T1 + at, &[]);
+            }
+            started(c, run, at, true);
+            c.execute(
+                "UPDATE collection_runs SET scope = ?2 WHERE id = ?1",
+                rusqlite::params![run, scope.to_string()],
+            )
+            .unwrap();
+        };
+        let both = [
+            ("dev-a", "192.0.2.1", "DIST-1"),
+            ("dev-b", "192.0.2.2", "ACC-1"),
+        ];
+        run("whole-1", 1000, whole("192.0.2.1, 192.0.2.2"), &both);
+        run("small", 2000, whole("192.0.2.2"), &both[1..]);
+        // The same scope, written another way and with another login.
+        let mut again = whole("192.0.2.2 192.0.2.1");
+        again["credentialId"] = "cred-other".into();
+        run("whole-2", 3000, again, &both);
+        run("small-2", 4000, whole("192.0.2.2"), &both[1..]);
+
+        let told = std::cell::RefCell::new(Vec::new());
+        let memo = CountsMemo::default();
+        let known = listed(c, "p1", &[], &memo).unwrap().timeline;
+        assert_eq!(
+            known.runs.iter().map(|r| r.pending).collect::<Vec<_>>(),
+            [true, true, true, false],
+            "listed at once, with what is still to be counted"
+        );
+        let t = timeline(
+            || Ok(c),
+            "p1",
+            &[],
+            &memo,
+            |r| told.borrow_mut().push(r.id.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            *told.borrow(),
+            ["small-2", "whole-2", "small"],
+            "each is told as it is counted, the newest first"
+        );
+        let against: Vec<_> = t
+            .runs
+            .iter()
+            .map(|r| {
+                let c = r.changes.as_ref()?;
+                let n: usize = c.counts.iter().map(|k| k.new + k.lost + k.changed).sum();
+                Some((c.previous.as_str(), c.scope, n))
+            })
+            .collect();
+        assert_eq!(against[0], Some(("small", Some(ScopeMatch::Same), 0)));
+        assert_eq!(against[1], Some(("whole-1", Some(ScopeMatch::Same), 0)));
+        let (previous, scope, changes) = against[2].unwrap();
+        assert_eq!((previous, scope), ("whole-1", Some(ScopeMatch::Other)));
+        assert!(changes > 0, "one of the two devices is not in it");
+        assert_eq!(against[3], None);
+        assert_eq!(
+            listed(c, "p1", &[], &memo).unwrap().timeline,
+            t,
+            "what was counted is listed at once the next time"
+        );
+    }
+
+    /// The timeline takes the database for one step at a time and gives it
+    /// back between them: the listing, each run read (once, though it is
+    /// the later run of one pair and the earlier of the next), and each
+    /// pair's sources. A pair already counted does not take it again.
     #[test]
     fn the_timeline_holds_the_database_one_step_at_a_time() {
         struct Held<'a> {
@@ -2957,12 +3993,16 @@ mod tests {
             })
         };
         let memo = CountsMemo::default();
-        let t = timeline(take, "p1", &[], &memo).unwrap();
+        let t = timeline(take, "p1", &[], &memo, |_| ()).unwrap();
         assert_eq!(t.runs.iter().filter(|r| r.changes.is_some()).count(), 2);
-        assert_eq!(takes.get(), 3, "the listing and each of the two pairs");
+        assert_eq!(
+            takes.get(),
+            6,
+            "the listing, each of the three runs read once, and each of the two pairs cited"
+        );
         assert!(!held.get(), "given back at the end");
-        timeline(take, "p1", &[], &memo).unwrap();
-        assert_eq!(takes.get(), 4, "remembered pairs are not counted again");
+        timeline(take, "p1", &[], &memo, |_| ()).unwrap();
+        assert_eq!(takes.get(), 7, "remembered pairs are not counted again");
     }
 
     /// A note is made safe before it is kept: a vault secret and a

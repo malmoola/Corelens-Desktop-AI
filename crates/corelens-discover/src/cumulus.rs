@@ -51,7 +51,7 @@ fn dotted<'a>(out: &'a str, label: &str) -> Option<&'a str> {
 pub fn model_of(system: &str) -> Option<String> {
     dotted(system, "Product Name")
         .or_else(|| dotted(system, "Model"))
-        .map(|m| m.to_ascii_uppercase())
+        .map(str::to_string)
 }
 
 pub fn serials_of(system: &str) -> Vec<String> {

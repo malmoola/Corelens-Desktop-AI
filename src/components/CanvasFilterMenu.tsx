@@ -12,13 +12,15 @@
  */
 import { useMemo } from 'react';
 
-import { filterActive, litNodes, type CanvasFilter } from '../lib/canvasFilter';
+import { filterActive, type CanvasFilter } from '../lib/canvasFilter';
+import { isDevice } from '../lib/deviceKind';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
 import { DEVICE_LABEL } from './icons';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
+import { useFilterCounts } from './useFilterCounts';
 
 export function CanvasFilterMenu() {
   const nodes = useStore((s) => activePage(s.doc).nodes);
@@ -27,7 +29,8 @@ export function CanvasFilterMenu() {
   const stored = useStore((s) => s.canvasFilter);
   const filter = useMemo(() => stored ?? {}, [stored]);
   const setFilter = useStore((s) => s.setCanvasFilter);
-  const devices = useMemo(() => nodes.filter((n) => n.type === 'device').map((n) => n.data as DeviceNodeData), [nodes]);
+  // The devices: a section or a box drawn about them is not one a filter is said to hide.
+  const devices = useMemo(() => nodes.filter(isDevice).map((n) => n.data as DeviceNodeData), [nodes]);
   const distinct = (pick: (d: DeviceNodeData) => string | undefined) =>
     [...new Set(devices.map(pick).filter((v): v is string => Boolean(v?.trim())))].sort((a, b) => a.localeCompare(b));
   const types = distinct((d) => (d.deviceType === 'zone' ? undefined : d.deviceType));
@@ -39,25 +42,18 @@ export function CanvasFilterMenu() {
     setFilter(filterActive(next) ? next : null);
   };
   const active = filterActive(filter);
-  // What the tick is actually doing, counted from the same match the canvas
-  // uses so the two cannot disagree.
-  const edges = useStore((s) => activePage(s.doc).edges);
-  const nodeStatus = useStore((s) => s.nodeStatus);
-  const total = devices.length;
-  const hidden = useMemo(() => {
-    if (!active || !filter.hide) return 0;
-    const lit = litNodes(nodes, edges, filter, null, (id) => nodeStatus(id));
-    if (!lit) return 0;
-    return nodes.filter((n) => n.type === 'device' && !lit.has(n.id)).length;
-  }, [active, filter, nodes, edges, nodeStatus]);
+  // What the tick is actually doing, by the count everything else says.
+  const counts = useFilterCounts();
+  const total = counts?.total ?? devices.length;
+  const hidden = active && counts?.hiding ? counts.total - counts.shown : 0;
 
   return (
     <details className="cv-dropdown cv-filter-menu">
       <summary className={`cv-icon-btn${active ? ' is-on' : ''}`} aria-label={active ? 'Filter the canvas (on)' : 'Filter the canvas'}>
-        <ChromeIcon name="filter" /><span className="cv-icon-word">{hidden > 0 ? `Filter — ${hidden} hidden` : active ? 'Filter · on' : 'Filter'}</span>
+        <ChromeIcon name="filter" /><span className="cv-icon-word">{hidden > 0 ? t('canvasFilterMenu.hidden', { count: hidden }) : active ? 'Filter · on' : 'Filter'}</span>
       </summary>
       <div className="cv-dropdown-menu cv-filter-fields">
-        <p className="cv-help">{t('canvasFilterMenu.whatDoesNotMatch')}</p>
+        <p className="cv-help">{t(active && filter.hide ? 'canvasFilterMenu.whatDoesNotMatchHidden' : 'canvasFilterMenu.whatDoesNotMatch')}</p>
         <fieldset>
           <legend>{t('canvasFilterMenu.type')}</legend>
           {types.map((t) => (
@@ -126,9 +122,11 @@ export function CanvasFilterMenu() {
             ? `${hidden} of ${t('plural.deviceIs', { count: total })} off the page. Nothing is deleted — clear the filter to bring them back.`
             : 'Nothing is deleted either way. Clearing the filter brings everything back.'}
         </p>
-        <button type="button" className="cv-btn cv-btn-small" disabled={!active} onClick={() => setFilter(null)}>
-          {t('canvasFilterMenu.clearTheFilter')}
-        </button>
+        <div className="cv-filter-foot">
+          <button type="button" className="cv-btn cv-btn-small" disabled={!active} onClick={() => setFilter(null)}>
+            {t('canvasFilterMenu.clearTheFilter')}
+          </button>
+        </div>
       </div>
     </details>
   );

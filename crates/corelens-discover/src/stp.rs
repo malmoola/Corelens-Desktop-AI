@@ -54,29 +54,33 @@ pub const COMMAND: &str = "show spanning-tree";
 
 /// A port's role in the words `show spanning-tree` prints, from the
 /// standard's own word for it, which a platform that answers in whole
-/// words uses. Anything else is kept as it came.
+/// words uses, and from the short forms other platforms print (`DESG`,
+/// `ALT` and `BKUP` on Junos, `DESI`, `ALTE` and `MAST` on Comware and
+/// VRP). Anything else is kept as it came.
 pub fn role_as_printed(word: &str) -> String {
     match word.to_ascii_lowercase().as_str() {
         "root" => "Root",
-        "designated" => "Desg",
-        "alternate" => "Altn",
-        "backup" => "Back",
-        "disabled" => "Disa",
-        "master" => "Mstr",
+        "designated" | "desg" | "desi" => "Desg",
+        "alternate" | "altn" | "alt" | "alte" => "Altn",
+        "backup" | "back" | "bkup" => "Back",
+        "disabled" | "disa" | "dis" => "Disa",
+        "master" | "mstr" | "mast" => "Mstr",
         _ => word,
     }
     .to_string()
 }
 
 /// A port's state in the words `show spanning-tree` prints, from the
-/// standard's own word for it. Anything else is kept as it came.
+/// standard's own word for it or a platform's short form of it. Anything
+/// else is kept as it came.
 pub fn state_as_printed(word: &str) -> String {
     match word.to_ascii_lowercase().as_str() {
-        "forwarding" => "FWD",
-        "discarding" | "blocking" => "BLK",
-        "learning" => "LRN",
-        "listening" => "LIS",
-        "disabled" => "DIS",
+        "forwarding" | "forward" | "fwd" => "FWD",
+        "discarding" | "blocking" | "blocked" | "blk" => "BLK",
+        "learning" | "lrn" => "LRN",
+        "listening" | "lis" => "LIS",
+        "disabled" | "dis" => "DIS",
+        "broken" | "bkn" => "BKN",
         _ => word,
     }
     .to_string()
@@ -84,6 +88,32 @@ pub fn state_as_printed(word: &str) -> String {
 
 fn after<'a>(line: &'a str, label: &str) -> Option<&'a str> {
     line.trim().strip_prefix(label).map(str::trim)
+}
+
+/// Whether a reply about spanning tree says that the device runs none: `No
+/// spanning tree instance exists.` (IOS and NX-OS), `Protocol Status
+/// :Disabled` (VRP and Comware), `Spanning tree status : Disabled`
+/// (AOS-CX), `STP Enabled : No` (ArubaOS-Switch), and EOS's empty list of
+/// instances. A refused command, and a reply that never came, say nothing.
+pub fn says_it_runs_none(reply: &str) -> bool {
+    let field = |line: &str, label: &str, value: &str| {
+        line.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case(label)
+                && v.split_whitespace()
+                    .next()
+                    .is_some_and(|w| w.eq_ignore_ascii_case(value))
+        })
+    };
+    let plain: String = reply.chars().filter(|c| !c.is_whitespace()).collect();
+    plain.contains("\"spanningTreeInstances\":{}")
+        || reply.lines().any(|l| {
+            l.trim()
+                .to_ascii_lowercase()
+                .starts_with("no spanning tree instance")
+                || field(l, "protocol status", "disabled")
+                || field(l, "spanning tree status", "disabled")
+                || field(l, "stp enabled", "no")
+        })
 }
 
 /// Parses `show spanning-tree`. Never fails; an error line is no instances.
@@ -191,23 +221,42 @@ pub fn parse_spanning_tree(output: &str) -> Vec<StpInstance> {
     out
 }
 
-/// Every port blocked in any instance, with the instances it is blocked in.
-pub fn blocked_ports(instances: &[StpInstance]) -> Vec<(String, Vec<String>)> {
-    let mut out: Vec<(String, Vec<String>)> = Vec::new();
-    for i in instances {
-        for p in i.ports.iter().filter(|p| p.is_blocked()) {
-            match out.iter_mut().find(|(port, _)| port == &p.port) {
-                Some((_, list)) => list.push(i.instance.clone()),
-                None => out.push((p.port.clone(), vec![i.instance.clone()])),
-            }
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A role and a state are the same thing in the standard's whole word,
+    /// in the form `show spanning-tree` prints and in another platform's
+    /// short form; a word that is none of them is kept as it came.
+    #[test]
+    fn a_role_and_a_state_are_read_in_whole_words_and_in_short_forms() {
+        for (words, printed) in [
+            (&["root", "ROOT", "Root"][..], "Root"),
+            (&["designated", "Desg", "DESG", "DESI"], "Desg"),
+            (&["alternate", "Altn", "ALT", "ALTE"], "Altn"),
+            (&["backup", "Back", "BKUP"], "Back"),
+            (&["disabled", "Disa", "DIS"], "Disa"),
+            (&["master", "Mstr", "MAST"], "Mstr"),
+        ] {
+            for w in words {
+                assert_eq!(role_as_printed(w), printed, "{w}");
+            }
+        }
+        for (words, printed) in [
+            (&["forwarding", "FORWARDING", "Forward", "FWD"][..], "FWD"),
+            (&["discarding", "Blocking", "blocked", "BLK"], "BLK"),
+            (&["learning", "LRN"], "LRN"),
+            (&["listening", "LIS"], "LIS"),
+            (&["disabled", "DIS"], "DIS"),
+            (&["broken", "BKN"], "BKN"),
+        ] {
+            for w in words {
+                assert_eq!(state_as_printed(w), printed, "{w}");
+            }
+        }
+        assert_eq!(role_as_printed("Shared"), "Shared");
+        assert_eq!(state_as_printed("BLK*"), "BLK*");
+    }
 
     /// The name of the root port is what stands between the brackets. With
     /// the closing one before the opening one, the cut ran backwards and
@@ -293,7 +342,7 @@ Gi0/9               Desg FWD 4         128.9    P2p
         let v8 = &got[1];
         assert!(v8.is_root);
         assert_eq!(v8.root_port, None);
-        assert!(blocked_ports(&got).is_empty());
+        assert!(got.iter().all(|i| !i.ports.iter().any(StpPort::is_blocked)));
     }
 
     /// Not captured — nothing is blocked in the lab. The captured row layout
@@ -313,14 +362,38 @@ Gi0/1               Root FWD 4         128.1    P2p
 Gi0/2               Altn BLK 4         128.2    P2p
 ";
         let got = parse_spanning_tree(text);
-        assert_eq!(
-            blocked_ports(&got),
-            vec![("Gi0/2".to_string(), vec!["VLAN0010".to_string()])]
-        );
+        let blocked: Vec<(&str, &str)> = got
+            .iter()
+            .flat_map(|i| {
+                i.ports
+                    .iter()
+                    .filter(|p| p.is_blocked())
+                    .map(|p| (i.instance.as_str(), p.port.as_str()))
+            })
+            .collect();
+        assert_eq!(blocked, vec![("VLAN0010", "Gi0/2")]);
     }
 
     #[test]
     fn an_error_line_is_nothing() {
         assert!(parse_spanning_tree("% Invalid input detected at '^' marker.").is_empty());
+        assert!(!says_it_runs_none(
+            "% Invalid input detected at '^' marker."
+        ));
+        assert!(!says_it_runs_none(""));
+        assert!(!says_it_runs_none(CAPTURED));
+        for off in [
+            "No spanning tree instance exists.\n",
+            "\r\nNo spanning tree instances exist.\r\n",
+            "Protocol Status     :Disabled\n",
+            "Spanning tree status                : Disabled\n",
+            " Multiple Spanning Tree (MST) Information\n\n  STP Enabled   : No\n",
+            "{\n  \"spanningTreeInstances\": {}\n}",
+        ] {
+            assert!(says_it_runs_none(off), "{off}");
+        }
+        assert!(!says_it_runs_none(
+            "Spanning tree status                : Enabled Protocol: MSTP"
+        ));
     }
 }

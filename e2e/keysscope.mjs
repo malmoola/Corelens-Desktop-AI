@@ -145,12 +145,14 @@ await settle();
   const picked = await st(() => {
     const el = document.querySelector(".cv-inspector .cv-help, .cv-inspector h2, .cv-inspector h3");
     if (!el) return "";
+    // First, as the press that begins a drag across text does: letting go
+    // of the keyboard afterwards takes the selection with it in WebKit.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const range = document.createRange();
     range.selectNodeContents(el);
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
-    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     return sel.toString();
   });
   // Whether the key was taken from the browser, which is what stops the

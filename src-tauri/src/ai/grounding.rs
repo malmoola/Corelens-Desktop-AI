@@ -1224,7 +1224,7 @@ fn raw_excerpt(reply: &str, row: &Value, room: usize) -> String {
         .iter()
         .filter_map(|v| {
             let n = lines.iter().filter(|l| on(v, l)).count();
-            (n > 0).then(|| (v.as_str(), 1.0 / n as f64))
+            (n > 0).then_some((v.as_str(), 1.0 / n as f64))
         })
         .collect();
     let score = |l: &str| {

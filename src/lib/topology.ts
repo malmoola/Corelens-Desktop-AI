@@ -22,10 +22,18 @@ import type {
   Incomplete,
 } from './ipc';
 import { chooseHandles } from './routeLinks';
+import { ownPort, USUAL_PORT, type LoginOver } from './devicePort';
 import type { TopoEdge, TopoNode } from '../state/store';
-import type { DeviceInventory, DeviceNodeData, DeviceType, LinkData } from '../types/domain';
-import { inventoryOf } from './inventory';
-import { hierarchicalLayout } from './hierarchyLayout';
+import { INVENTORY_TABLES, type DeviceInventory, type DeviceNodeData, type DeviceType, type InventoryTable, type LinkData, type NodeAddress, type VirtualAddress } from '../types/domain';
+import { holdsNoTables, inventoryOf } from './inventory';
+import { drawnSize, footprintBox, type NodeStyle } from './layoutFootprint';
+import { Ground, besideWhatStays } from './layoutPieces';
+import { arrangePage, byDefaultRoute, footprintsOf } from './layoutScope';
+import { declaredPairs, natural } from './layoutUnits';
+import { BUILT_IN_LINK_STYLE } from './linkDefaults';
+import { tierLayout } from './tierLayout';
+import { isZone, laidOut } from './zones';
+import { makerNamed } from './makerNamed';
 import { inferRoles, ROLE_LABEL, ROLE_TYPE, type InferredRole, type Role } from './roles';
 import { uid } from './id';
 import { formatSerials, mergeSerials, parseSerials } from './serials';
@@ -42,9 +50,12 @@ import {
 } from './attached';
 import { readInPart } from './incomplete';
 import { devicesWithACable } from './managedLine';
-import { defaultNextHops, isWayOut, namedBy } from './neighbourKinds';
+import { cabledNeighbours, defaultNextHops, hearsNeighbours, isWayOut, namedBy } from './neighbourKinds';
 import { t } from '../i18n';
+import { membersLearned, portsLearned, severalLinks, standingOf, type DrawnLink, type FoundLink } from './sameLink';
 import { shortInterface } from './shortInterface';
+import { standsForDevice } from './deviceKind';
+import { virtualsAfter } from './virtualAddress';
 
 export { shortInterface };
 
@@ -71,14 +82,22 @@ export function glyphFor(klass: DeviceClassName, role: Role | undefined): Device
   return roleRefines ? ROLE_TYPE[role] : byClass;
 }
 
-/** Horizontal room between discovered devices.
- *
- *  Wide enough for the label rather than the 176px glyph: a hostname like a
- *  FortiSwitch serial, an address under it, and the class under that. */
-const DISCOVERED_COL_GAP = 150;
-/** Vertical room between tiers of discovered devices. Three lines of
- *  label below a 96px glyph need more than the glyph's own height. */
-const DISCOVERED_ROW_GAP = 190;
+/** The maker a device is given: of the platform a run recognised, or the one
+ *  a neighbour's own words name. The one its MAC is registered to is a
+ *  network card's, and is said where the device is only a MAC. */
+const maker = (e: Pick<Entry, 'read' | 'vendor' | 'maker'>): string | null => (e.read ? e.vendor : e.maker) || null;
+
+/** The role of a device identified as wireless, read or only heard of. */
+const WIRELESS: InferredRole = { role: 'wireless', reasons: ['identified as wireless'] };
+
+/** How far under the lowest thing already drawn a run's new devices start. */
+const NEW_BLOCK_DROP = 160;
+/** A new thing the arrangement does not place stands in a row of this many,
+ *  this far apart. */
+const LOOSE_ROW = 10;
+const LOOSE_STEP = 240;
+/** Between one chassis of a pair drawn as two and the next. */
+const BESIDE_PAIR = 84;
 
 /** The glyph each discovered class is drawn with. */
 export const CLASS_GLYPH: Record<DeviceClassName, DeviceType> = {
@@ -111,6 +130,12 @@ export interface TopologyOptions {
   include?: DeviceClassName[];
   /** Top-left of the block to lay out in. */
   origin?: { x: number; y: number };
+  /** How the page draws its devices: each new one is stored, and spaced, at
+   *  the size it is drawn. Symbols where the page does not say. */
+  nodeStyle?: NodeStyle;
+  /** How the page draws a new link: the devices are placed for the links as
+   *  they will be drawn. As a new page draws them where nothing is said. */
+  linkPath?: LinkData['pathType'];
   /** Only reached devices get a probe by default: a crawl of a large flat
    *  network can see hundreds of endpoints, and monitoring all of them is a
    *  decision rather than a side effect of drawing them. */
@@ -161,17 +186,168 @@ export interface BuiltTopology {
    *  already drawn: free text as typed on the device. Not written to any
    *  node; the review offers it, unticked. */
   locations: { id: string; location: string }[];
+  /** The port each device already drawn was logged in to on this time,
+   *  on the address it is managed on, where that is not the port the device
+   *  keeps. Not written to any node:
+   *  a port may have been typed there, so the review offers it. */
+  ports: { id: string; over: LoginOver; port: number; /** The run names the device as the drawn one, by its serial or its name; else only the address says so. */ same: boolean }[];
   /** The devices this run read in part, by node id, new or already drawn:
    *  what their tables lack may only not have been read. */
   readInPart: string[];
+  /** The devices this run read to their end and that can say what they are
+   *  cabled to, by node id: only what one of these does not report is
+   *  evidence that it is gone. */
+  readInFull: string[];
+  /** Those of them that name their neighbours over CDP or LLDP, in this
+   *  run or in one that drew them. Only what one of these no longer names
+   *  is evidence that a device is gone: one that speaks neither names
+   *  nobody, and one whose neighbour tables this run did not read (an
+   *  engine that has no reader for them, a command that was refused) has
+   *  not been asked. */
+  namesNeighbours: string[];
+  /** The devices this run read routes of: only one of these can be said to
+   *  route by another no more. */
+  routesRead: string[];
+  /** The devices this run read the port-channels of, by node id. */
+  bundlesRead: string[];
+  /** The drawn links this run found again, by id, however it writes their
+   *  ports: a member port of a port-channel drawn as one link is that link. */
+  seenEdges: Set<string>;
+  /** Drawn links this run knows more of: each as it would read, and the
+   *  drawn links that are the same cables and would go into it. */
+  linkUpdates: LinkUpdate[];
+  /** Drawn devices this run reached on another of their addresses than the
+   *  one they are managed on here, which stays unless a person says so. */
+  mainAddresses: { id: string; was: string; now: string; addresses: NodeAddress[]; /** The port it answered on there, where the device is dialled on another: it goes with the address, or not at all. */ ports: LoginPorts }[];
+  /** Drawn devices this run judges otherwise than they are drawn, though
+   *  nothing said when they were drawn that they were to be judged again:
+   *  an earlier version placed switches by other rules. `byHand`: a person
+   *  may have written the role or chosen the symbol. */
+  rejudged: { id: string; role: string; data: Partial<DeviceNodeData>; byHand: boolean }[];
+  /** Drawn devices that hold a newer reading than this run's, as when an
+   *  earlier run is opened again: when each was read, by node id. */
+  older: Map<string, { read: number; held: number }>;
+}
+
+/** The ports a device keeps of its own: an undefined takes one off. */
+export type LoginPorts = Partial<Pick<DeviceNodeData, 'sshPort' | 'telnetPort'>>;
+
+/** What a run would change of a link already drawn. */
+export interface LinkUpdate {
+  /** The drawn link, under its own id, with what the run knows of it. */
+  edge: TopoEdge;
+  /** Its ports as they are drawn now. */
+  was: { sourcePortLabel: string; targetPortLabel: string };
+  /** Drawn links that are cables of this one port-channel. */
+  folds: TopoEdge[];
+  /** Whether a person has a hand in any of them: drew it, or put a check
+   *  on one that would go. It is then offered and not ticked. */
+  byHand: boolean;
+  /** On a layer-3 hop the run found a default route to go by: the device
+   *  whose route it is. */
+  wayOut?: string;
 }
 
 /** Whether a reading has less than an earlier one: a table the earlier
- *  one filled that this one came back without. */
+ *  one filled that this one came back without. A table it found empty is
+ *  not one of them: that is what the device says now. */
 function hasLess(now: DeviceInventory | undefined, earlier: DeviceInventory): boolean {
-  const tables = ['ports', 'vlans', 'routes', 'spanningTree'] as const;
-  return tables.some((k) => earlier[k].length > 0 && !(now?.[k].length));
+  return INVENTORY_TABLES.some((k) => earlier[k].length > 0 && !(now?.[k].length) && !now?.none?.includes(k));
 }
+
+/**
+ * A whole reading, with each table it came back without left as the
+ * earlier reading holds it, under the time that table was read.
+ *
+ * A reading replaces the tables it brought and no others. A table it came
+ * back without is no word that the device has none: what one engine reads
+ * from a device another does not carry, and a reading of the routes took
+ * the ports and VLANs an earlier run had read off the device with it.
+ * One the device was asked for and holds nothing in (`none`) is empty.
+ */
+function withEarlierTables(now: DeviceInventory, earlier: DeviceInventory): DeviceInventory {
+  const merged: DeviceInventory = { ...now };
+  const at: Partial<Record<InventoryTable, number>> = {};
+  for (const k of INVENTORY_TABLES) {
+    if (now[k].length > 0 || earlier[k].length === 0 || now.none?.includes(k)) continue;
+    Object.assign(merged, { [k]: earlier[k] });
+    at[k] = earlier.tableAt?.[k] ?? earlier.collectedAt;
+  }
+  return Object.keys(at).length > 0 ? { ...merged, tableAt: at } : merged;
+}
+
+/** A device's tables with these virtual addresses, and no key for none. */
+function withVirtuals(inventory: DeviceInventory, virtualAddresses: VirtualAddress[]): DeviceInventory {
+  const next = { ...inventory };
+  delete next.virtualAddresses;
+  return virtualAddresses.length > 0 ? { ...next, virtualAddresses } : next;
+}
+
+/** The ways a device says it was read itself, as `discoveredVia` has them. */
+const READ_ITSELF: ReadonlySet<string> = new Set(['logged in', 'ssh', 'ssh login', 'snmp']);
+
+/** Whether a drawn device has been read itself, by any run: what it holds
+ *  is then its own word, which a neighbour's never replaces. */
+export function readBefore(had: DeviceNodeData | undefined): boolean {
+  return Boolean(had?.inventory) || READ_ITSELF.has((had?.discoveredVia ?? '').trim().toLowerCase());
+}
+
+/** Whether a drawn device is known only by what others say of it: a run
+ *  that did not get in to it drew it, from a neighbour's report. */
+function heardOf(had: DeviceNodeData | undefined): boolean {
+  if (readBefore(had)) return false;
+  return (had?.tags ?? []).includes('seen-only') || [SEEN_BY_A_NEIGHBOUR, t('topology.via.refusedEnable'), t('topology.via.refusedLogin')].includes(had?.discoveredVia ?? '');
+}
+const SEEN_BY_A_NEIGHBOUR = 'Seen by a neighbour';
+
+/** Where a device read from the Meraki Dashboard says each field came from. */
+const DASHBOARD = 'meraki:dashboard';
+
+/** How much stands behind what a device was judged to be, least first. */
+const JUDGED = { part: 0, snmp: 1, alone: 2, whole: 3 } as const;
+
+/** What a switch is drawn as. */
+const SWITCH_SYMBOLS: ReadonlySet<DeviceType> = new Set(['core-switch', 'distribution-switch', 'access-switch', 'l2-switch', 'l3-switch']);
+/** The symbols a role gives, for those a role has a word in. */
+const ROLE_SYMBOLS: ReadonlySet<DeviceType> = new Set(Object.values(ROLE_TYPE));
+const ROLE_OF_LABEL = new Map(Object.entries(ROLE_LABEL).map(([role, label]) => [label, role as Role]));
+
+/**
+ * What a drawn device would take from a role judged now, where that is not
+ * what it is drawn as; null where it is, and where the role is a word no run
+ * writes, which is somebody's own.
+ *
+ * It is taken for a run's work while the role still carries the run's
+ * reasons (typing one takes them off) and the symbol is the one that role
+ * is drawn with. A symbol that is not may have been chosen, and is changed
+ * only where nothing but the class had been known when a run drew it.
+ */
+function judgedAgain(drawn: DeviceNodeData, klass: DeviceClassName, role: InferredRole): { data: Partial<DeviceNodeData>; byHand: boolean } | null {
+  const glyph = glyphFor(klass, role.role);
+  const symbol = { deviceType: glyph };
+  if (!drawn.role) {
+    // The role itself is filled in with the rest of what the run read.
+    if (drawn.deviceType !== glyphFor(klass, undefined) || drawn.deviceType === glyph || !ROLE_SYMBOLS.has(glyph)) return null;
+    return { data: symbol, byHand: !drawn.tags?.some((tag) => tag === 'discovered' || tag === 'seen-only') };
+  }
+  const was = ROLE_OF_LABEL.get(drawn.role);
+  if (!was) return null;
+  const drawnFor = glyphFor(klass, was);
+  if (was !== role.role) {
+    return {
+      data: { role: ROLE_LABEL[role.role], roleEvidence: roleReasons(role, true), ...(drawn.deviceType === drawnFor && glyph !== drawnFor ? symbol : {}) },
+      byHand: !drawn.roleEvidence || drawn.deviceType !== drawnFor,
+    };
+  }
+  // The role is right and the symbol is another role's.
+  if (drawn.deviceType === glyph || !ROLE_SYMBOLS.has(drawn.deviceType) || !ROLE_SYMBOLS.has(glyph)) return null;
+  return { data: symbol, byHand: true };
+}
+
+/** Why a role was decided, and where the device was not read in full that
+ *  it was decided on less than a full reading says. */
+const roleReasons = (role: InferredRole, full: boolean): string =>
+  [...role.reasons, ...(full ? [] : [t('topology.role.fromPart')])].join('; ');
 
 /**
  * The node already drawn for a device, matched on anything it is known by.
@@ -220,9 +396,10 @@ export function findDrawnNode(
   return undefined;
 }
 
-/** How an already-drawn node is recognised as a device found again. */
+/** How an already-drawn node is recognised as a device found again: a line
+ *  of text or a section that says its name is not that device. */
 function identityOfNode(n: TopoNode): string | null {
-  if (n.type !== 'device') return null;
+  if (!standsForDevice(n)) return null;
   const d = n.data as DeviceNodeData;
   const address = d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
   return identity(d.label ?? '', address);
@@ -336,7 +513,7 @@ export function macKey(raw: string | null | undefined): string | null {
  * an address is lent out by DHCP, and a name is whatever somebody typed.
  */
 export function identitiesOfNode(n: TopoNode): string[] {
-  if (n.type !== 'device') return [];
+  if (!standsForDevice(n)) return [];
   const d = n.data as DeviceNodeData;
   const keys: string[] = [];
   const mac = macKey(d.mac);
@@ -382,6 +559,8 @@ interface Entry {
   key: string;
   name: string;
   vendor?: string | null;
+  /** The maker its own description names, for one only a neighbour reported. */
+  maker?: string | null;
   address: string;
   klass: DeviceClassName;
   platform: string | null;
@@ -397,10 +576,17 @@ interface Entry {
   haPair?: HaPair | null;
   /** Its ports, VLANs, routes and spanning tree. */
   inventory?: DeviceInventory;
+  /** Which tables of virtual addresses the run read of it. */
+  virtualTablesRead?: string[];
   /** Its PTR name. */
   dnsName?: string | null;
   /** Where it says it is, as typed on it. */
   location?: string | null;
+  /** The port of its own it was logged in to on, over SSH or telnet, and
+   *  the address it was dialled at: a port is one of that address. */
+  sshPort?: number | null;
+  telnetPort?: number | null;
+  dialled?: string;
   /** The part it plays, and why that was decided. */
   role?: InferredRole;
   /** How it was reached, in words an operator reads. */
@@ -451,12 +637,100 @@ export function serialsDisagree(a: string | null | undefined, b: string | null |
   return mine.length > 0 && theirs.size > 0 && !mine.some((x) => theirs.has(x));
 }
 
+/** What a run says of a device it logged in to, for telling it from a drawn one. */
+interface MetDevice {
+  name: string;
+  serial?: string | null;
+  sshPort?: number | null;
+}
+
+/**
+ * Whether the drawn device is another box than one a run logged in to
+ * although the two share an address: they answer on different ports of it (a
+ * port forward has one box behind each; a drawn device that keeps no port is
+ * the one on the usual port), and the host names or the serials say two. A
+ * port alone does not: a device may have been given another one since.
+ */
+export function boxBehindAnotherPort(had: DeviceNodeData, met: MetDevice): boolean {
+  if (!met.sshPort || (ownPort(had) ?? USUAL_PORT.ssh) === met.sshPort) return false;
+  if (had.serial && met.serial) return serialsDisagree(had.serial, met.serial);
+  const theirs = identity(met.name, '');
+  const mine = identity(had.hostname ?? '', '');
+  return theirs.startsWith('n:') && mine.startsWith('n:') && theirs !== mine;
+}
+
+/** Whether the run names the drawn device itself: its serial, or a name the
+ *  drawing carries. An address the two share is no word for that. */
+export function namesDrawn(had: DeviceNodeData, met: MetDevice): boolean {
+  if (parseSerials(had.serial ?? '').length && parseSerials(met.serial ?? '').length) return !serialsDisagree(had.serial, met.serial);
+  const theirs = identity(met.name, '');
+  return theirs.startsWith('n:') && [had.label, had.hostname, had.dnsName].some((n) => identity(n ?? '', '') === theirs);
+}
+
+/** The route everything goes by that no other route is for. */
+const isDefaultRoute = (prefix: string): boolean => prefix === '0.0.0.0/0' || prefix === '::/0';
+
 function linkKey(a: LinkEnd, b: LinkEnd): string {
   // Sorted, so the same cable reported from both ends collapses to one link.
   // The interface is part of the key: two switches joined by two cables are
   // two links, and dropping the interface would silently merge them.
   const ends = [`${a.key}/${a.iface}`, `${b.key}/${b.iface}`].sort();
   return ends.join('::');
+}
+
+/** The words of a system's description, which no model has in it. */
+const DESCRIBES = /[\r\n]|\b(?:version|software|kernel|copyright|release|firmware|compiled|gnu\/linux)\b/i;
+
+/** Whether a drawn device's model is what a neighbour said of its system,
+ *  and not a model: text that speaks of software, or the very words the
+ *  neighbour's report is kept with, where they are a sentence or have no
+ *  number in them. One somebody typed is neither. */
+function isNoModel(d: Partial<DeviceNodeData>): boolean {
+  const model = d.model?.trim() ?? '';
+  if (DESCRIBES.test(model)) return true;
+  const said = d.evidence?.platform;
+  return said?.source === 'neighbour-report' && said.detail?.trim() === model && (model.includes(',') || !/\d/.test(model));
+}
+
+/**
+ * Puts each new device that completes a pair already on the page beside the
+ * one that stands there, on whichever side has room, and gives those it put.
+ * Nothing drawn is moved for it.
+ */
+function besideTheirPartner(drawn: readonly TopoNode[], added: readonly TopoNode[], links: readonly TopoEdge[], nodeStyle: 'glyph' | 'card' | undefined): TopoNode[] {
+  if (drawn.length === 0) return [];
+  const standing = laidOut([...drawn]);
+  const all = [...standing, ...laidOut([...added])];
+  const said = (n: TopoNode) => n.data as DeviceNodeData;
+  const pairs = declaredPairs(all.map((n) => ({ id: n.id, label: String(said(n).label ?? ''), hostname: said(n).hostname, stackPair: said(n).stackPair, haPeers: said(n).haPair?.peers })));
+  if (pairs.size === 0) return [];
+  const stays = new Set(standing.map((n) => n.id));
+  const groups = new Map<string, TopoNode[]>();
+  for (const n of all) {
+    const pair = pairs.get(n.id);
+    if (pair) groups.set(pair, [...(groups.get(pair) ?? []), n]);
+  }
+  const feet = footprintsOf(all, links, nodeStyle);
+  const zones = drawn.filter(isZone).map((z) => ({ x: z.position.x, y: z.position.y, w: z.width ?? z.measured?.width ?? 320, h: z.height ?? z.measured?.height ?? 220 }));
+  const out: TopoNode[] = [];
+  for (const members of groups.values()) {
+    const partners = members.filter((n) => stays.has(n.id));
+    if (partners.length === 0 || partners.length === members.length) continue;
+    const ground = new Ground();
+    for (const n of [...standing, ...out]) ground.add(footprintBox(n.position, feet.get(n.id)!));
+    // Not into a section the partner is not in.
+    for (const z of zones) {
+      if (!partners.some((n) => n.position.x + 38 >= z.x && n.position.x + 38 <= z.x + z.w && n.position.y + 38 >= z.y && n.position.y + 38 <= z.y + z.h)) ground.add(z);
+    }
+    const byId = new Map(members.map((n) => [n.id, n]));
+    const ordered = [...members].sort((a, b) => natural(String(said(a).label ?? ''), String(said(b).label ?? '')));
+    for (const [id, at] of besideWhatStays(ordered.map((n) => n.id), (id) => stays.has(id), (id) => byId.get(id)!.position, (id) => feet.get(id)!, ground)) {
+      const n = byId.get(id)!;
+      n.position = at;
+      out.push(n);
+    }
+  }
+  return out;
 }
 
 export function buildTopology(
@@ -466,10 +740,18 @@ export function buildTopology(
 ): BuiltTopology {
   const include = opts.include?.length ? new Set(opts.include) : null;
   const origin = opts.origin ?? { x: 80, y: 80 };
+  const size = drawnSize(opts.nodeStyle);
 
   // How far each new node was from the seed, kept so the layout can
   // use the crawl's own evidence for the rows rather than a glyph's tier.
   const depthOf = new Map<string, number>();
+  // The new switches no evidence gave a part to. Each is drawn with the
+  // glyph of its class, which says what it is and not which layer it is in.
+  const partUnknown = new Set<string>();
+  /** The devices this run read itself, whose distance from the seed is
+   *  known; and those that are somebody's way out. */
+  const loggedInTo = new Set<string>();
+  const waysOut = new Set<string>();
   const entries = new Map<string, Entry>();
   const note = (e: Entry) => {
     const seen = entries.get(e.key);
@@ -490,6 +772,7 @@ export function buildTopology(
       if (seen.klass === 'unknown' && e.klass !== 'unknown') seen.klass = e.klass;
       if (!seen.platform && e.platform) seen.platform = e.platform;
       if (!seen.vendor && e.vendor) seen.vendor = e.vendor;
+      if (!seen.maker && e.maker) seen.maker = e.maker;
       // Union, not first-wins. The same stack can arrive twice from two
       // different neighbours, each advertising a different member's serial,
       // and both are true — keeping the first would name one switch in a
@@ -625,16 +908,40 @@ export function buildTopology(
   const reportedKey = (n: Neighbor): string | null =>
     splitKey.has(n) ? splitKey.get(n)! : keyOfReport(n.shortName || n.deviceId, n.addresses.map((a) => a.ip), n.serial);
 
+  /** The addresses two or more of the run's devices have, of the devices
+   *  whose tunnels it read: whether such a one is an anycast address is for
+   *  the run to say. */
+  let shared: Set<string> | undefined;
+  const sharedInRun = (): Set<string> => {
+    if (shared) return shared;
+    const once = new Set<string>();
+    shared = new Set();
+    for (const d of src.devices) {
+      if (!d.virtualTablesRead?.includes('tunnel')) continue;
+      for (const ip of new Set((d.addresses ?? []).map((a) => bareAddress(a.ip)))) (once.has(ip) ? shared : once).add(ip);
+    }
+    return shared;
+  };
+
   const roles = inferRoles(src.devices);
   for (const d of src.devices) {
+    // The address a crawl would have a device managed on is one of its own,
+    // and not always the one it was dialled at. A port that is not the usual
+    // one was proven there and nowhere else: behind a port forward the
+    // device's own addresses do not even answer from here.
+    const ownPorts = (d.sshPort && d.sshPort !== USUAL_PORT.ssh) || (d.telnetPort && d.telnetPort !== USUAL_PORT.telnet);
     note({
       role: roles.get(d.hostname.trim().toLowerCase()),
       key: keyOf(d),
       name: d.hostname || d.address,
-      address: d.probeTarget || d.address,
+      address: (ownPorts && d.address) || d.probeTarget || d.address,
+      dialled: d.address,
       interfaces: d.addresses ?? [],
       klass: d.class,
       platform: d.platform,
+      // The maker of the platform the run recognised, where it read the
+      // device itself.
+      vendor: d.reachedBy !== 'reported' ? (d.vendor?.trim() || null) : null,
       serial: d.serial,
       // What it runs and how it answered, so both reach the device.
       osVersion: d.version,
@@ -642,19 +949,26 @@ export function buildTopology(
       stack: d.stack,
       haPair: d.ha ?? null,
       inventory: inventoryOf(d, opts.collectedAt ?? Date.now()),
+      virtualTablesRead: d.virtualTablesRead,
       dnsName: d.dnsName,
       location: d.location?.trim() || null,
+      sshPort: d.sshPort ?? null,
+      telnetPort: d.telnetPort ?? null,
       evidence: d.evidence,
       via:
-        d.reachedBy === 'ssh'
+        d.refused
+          ? t(d.refused === 'enable' ? 'topology.via.refusedEnable' : d.refused === 'enable-missing' ? 'topology.via.enableMissing' : 'topology.via.refusedLogin')
+          : d.reachedBy === 'ssh'
           ? 'Logged in'
           : d.reachedBy === 'snmp'
             ? 'SNMP'
-            : 'Seen by a neighbour',
+            : SEEN_BY_A_NEIGHBOUR,
       read: d.reachedBy !== 'reported',
       incomplete: readInPart(d),
-      reached: true,
-      depth: d.hops,
+      // One that refused the login is known as a neighbour is: from
+      // outside. Its distance from the seed is what its neighbours give it.
+      reached: !d.refused,
+      depth: d.refused ? 1 : d.hops,
     });
   }
 
@@ -697,10 +1011,13 @@ export function buildTopology(
       key,
       name: n.shortName || n.deviceId,
       vendor: n.vendor,
+      maker: makerNamed(n.platform) ?? makerNamed(n.version),
       address: n.addresses[0]?.ip ?? '',
       ...(fromTable ? { interfaces: n.addresses.slice(1).map((a) => ({ ip: a.ip, interface: a.interface })) } : {}),
       ...(splitKey.get(n) && n.chassisId ? { mac: n.chassisId } : {}),
       klass: n.class,
+      // What says it is an access point or a controller says its role.
+      ...(n.class === 'access-point' || n.class === 'wireless-controller' ? { role: WIRELESS } : {}),
       platform: n.platform,
       serial: n.serial,
       evidence: { hostname: said, class: said, platform: said, addresses, ...(n.serial ? { serial: said } : {}) },
@@ -758,7 +1075,11 @@ export function buildTopology(
   // entered by hand — keeps saying so on the diagram.
   type Unseen = 'description' | 'manual';
   /** `wayOut`: the far end is the next hop of the near end's default route. */
-  type Link = { a: LinkEnd; b: LinkEnd; viaBundle?: string[]; unseen?: Unseen; wayOut?: boolean };
+  type Link = { a: LinkEnd; b: LinkEnd; /** The member ports at each end, where it is a port-channel. */ members?: { a: string[]; b: string[] }; unseen?: Unseen; wayOut?: boolean; /** Known only by the subnet its ends share. */ subnet?: boolean };
+  const withPort = (ports: readonly string[], port: string | null | undefined): string[] => {
+    const p = shortInterface(port ?? '');
+    return !p || ports.some((x) => shortInterface(x) === p) ? [...ports] : [...ports, p];
+  };
   const links = new Map<string, Link>();
   for (const d of src.devices) {
     const from = keyOf(d);
@@ -777,18 +1098,25 @@ export function buildTopology(
       // is aggregated — either, because a crawl often reaches only one of
       // the two switches, and the reached one's table must also fold the
       // unreached side's raw reports or the diagram draws the LAG twice.
-      // Where only one table answered, its bundle name stands in for both
-      // ends, which is also what keeps the two directions collapsing to one
-      // key.
+      // Where only one table answered, the other end's port-channel has no
+      // name here: it is not the near one's, since each device numbers its
+      // own. It is left unnamed, which also keeps the two directions
+      // collapsing to one key, with the ports the reports name kept as the
+      // members seen there.
       const nearBundle = bundleOf.get(from)?.get(shortInterface(n.localInterface ?? ''));
       const farBundle = bundleOf.get(to)?.get(shortInterface(n.remoteInterface ?? ''));
-      const bundle = nearBundle ?? farBundle;
-      if (bundle) {
-        const end = {
-          a: { key: from, iface: nearBundle?.name ?? bundle.name },
-          b: { key: to, iface: farBundle?.name ?? bundle.name },
-          viaBundle: bundle.members,
+      if (nearBundle || farBundle) {
+        const end: Link = {
+          a: { key: from, iface: nearBundle?.name ?? '' },
+          b: { key: to, iface: farBundle?.name ?? '' },
           ...(unseen ? { unseen } : {}),
+        };
+        const held = links.get(linkKey(end.a, end.b));
+        // The members seen so far, whichever way round the report was.
+        const before = held?.members && (held.a.key === from ? held.members : { a: held.members.b, b: held.members.a });
+        end.members = {
+          a: withPort(nearBundle?.members ?? before?.a ?? [], n.localInterface),
+          b: withPort(farBundle?.members ?? before?.b ?? [], n.remoteInterface),
         };
         links.set(linkKey(end.a, end.b), end);
         continue;
@@ -797,6 +1125,7 @@ export function buildTopology(
         a: { key: from, iface: n.localInterface ?? '' },
         b: { key: to, iface: n.remoteInterface ?? '' },
         ...(unseen ? { unseen } : {}),
+        ...(n.discoveredBy === 'subnet' ? { subnet: true } : {}),
       };
       links.set(linkKey(end.a, end.b), end);
     }
@@ -942,7 +1271,7 @@ export function buildTopology(
   /** Every address a default route of this crawl points at. */
   const gateways = new Set<string>();
   for (const d of src.devices) {
-    const viaDefault = (d.routes ?? []).filter((r) => r.prefix === '0.0.0.0/0' || r.prefix === '::/0').flatMap((r) => r.nextHops);
+    const viaDefault = (d.routes ?? []).filter((r) => isDefaultRoute(r.prefix)).flatMap((r) => r.nextHops);
     for (const hop of [...defaultNextHops(d), ...viaDefault]) {
       if (hop?.trim()) gateways.add(hop.trim());
     }
@@ -1018,6 +1347,7 @@ export function buildTopology(
     const had = drawnDataById.get(hit);
     if (!had) return hit;
     if (serialsDisagree(had.serial, e.serial)) return undefined;
+    if (e.read && boxBehindAnotherPort(had, e)) return undefined;
     const bare = (a: string) => a.trim().split('/')[0]!.trim();
     const primary = had.addresses?.find((a) => a.isPrimary)?.address ?? had.addresses?.[0]?.address ?? '';
     if (bare(primary) !== address) {
@@ -1033,6 +1363,7 @@ export function buildTopology(
   const byName = (id: string | undefined, e: Entry): string | undefined => {
     if (id === undefined) return undefined;
     const had = drawnDataById.get(id);
+    if (had && e.read && boxBehindAnotherPort(had, e)) return undefined;
     if (!had || !serialsDisagree(had.serial, e.serial)) return id;
     const address = e.address?.trim();
     return address && (had.addresses ?? []).some((a) => bareAddress(a.address ?? '') === address) ? id : undefined;
@@ -1051,29 +1382,14 @@ export function buildTopology(
     ...[...splitKey.values()].filter((k): k is string => k !== null),
   ]);
 
-  // Layered by how far each device is from the seed, which is the shape a
-  // network actually has. The old grid said nothing about the topology.
+  // In the order of how far each device is from the seed. Where each one
+  // stands is settled once every device and link of the run is known, by
+  // the arrangement at the end of this; until then all stand at the start.
   const byDepth = new Map<number, Entry[]>();
   for (const e of placed) {
     const row = byDepth.get(e.depth) ?? [];
     row.push(e);
     byDepth.set(e.depth, row);
-  }
-  // A tier wraps past PER_ROW devices — forty access switches used
-  // to sit in one row ten thousand pixels wide — and the tiers below it
-  // start under its last sub-row.
-  const PER_ROW = 10;
-  const widest = Math.max(1, ...[...byDepth.values()].map((r) => Math.min(r.length, PER_ROW)));
-  const COL = 240;
-  const ROW = 210;
-  const subRowsOf = (len: number) => Math.max(1, Math.ceil(len / PER_ROW));
-  const tierTop = new Map<number, number>();
-  {
-    let y = 0;
-    for (const [depth, row] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
-      tierTop.set(depth, y);
-      y += subRowsOf(row.length) * ROW;
-    }
   }
 
   const nodeFor = new Map<string, string>();
@@ -1082,13 +1398,58 @@ export function buildTopology(
   const updated: { id: string; data: Partial<DeviceNodeData> }[] = [];
   /** Devices this run read in part, by node id. */
   const partial = new Set<string>();
+  /** Devices this run read to their end, by node id: what they report of
+   *  their neighbours is all of it. One read over SNMP that named none may
+   *  have no table of them. */
+  const full = new Set<string>();
+  /** Those of them that named a neighbour themselves. */
+  const speaks = new Set<string>();
+  /** Those of them no neighbour table was read of. */
+  const notAsked = new Set<string>();
+  const routesRead = new Set<string>();
+  const noteReading = (id: string, e: Entry) => {
+    if (e.incomplete) partial.add(id);
+    else if (e.read) {
+      const d = crawledByKey.get(e.key);
+      if (e.via !== 'SNMP' || (d?.neighbors.length ?? 0) > 0) full.add(id);
+      if (d && !hearsNeighbours(d)) notAsked.add(id);
+      if (d?.routes?.length) routesRead.add(id);
+      if (d && !d.namesNoNeighbour && d.neighbors.some((n) => n.discoveredBy === 'cdp' || n.discoveredBy === 'lldp')) speaks.add(id);
+    }
+  };
+  /** The switches of this run, by the key each is filed under, that were
+   *  not read to their end: seen by a neighbour alone, or cut short. */
+  const switchesUnread = new Set([...entries.values()].filter((e) => e.klass === 'switch' && (!e.read || e.incomplete)).map((e) => e.key));
+  /** What this run judged a device on: a switch's part is where it sits
+   *  among the others, so it is not settled until those it is cabled to
+   *  have been read as well. */
+  const readingOf = (e: Entry): keyof typeof JUDGED => {
+    if (!e.read || e.incomplete) return 'part';
+    // SNMP gives no spanning tree and no port modes, and often no class.
+    if (e.via === 'SNMP') return 'snmp';
+    if (e.klass !== 'switch') return 'whole';
+    const unread = cabledNeighbours(crawledByKey.get(e.key) ?? { neighbors: [] }).some((n) => {
+      const key = reportedKey(n);
+      return key !== null && switchesUnread.has(followed(key));
+    });
+    return unread ? 'alone' : 'whole';
+  };
+  /** What a new device keeps of how it was judged, where more is to be read of it. */
+  const judgedFrom = (e: Entry): Partial<DeviceNodeData> => {
+    const reading = readingOf(e);
+    // What a neighbour names it as settles anything but these three.
+    const refined = e.klass === 'switch' || e.klass === 'router' || e.klass === 'unknown';
+    if (e.wayOut || reading === 'whole' || !refined) return {};
+    return { judgedOn: { reading, ...(e.role ? { role: ROLE_LABEL[e.role.role] } : {}), deviceType: glyphFor(e.klass, e.role?.role) } };
+  };
+  const mainAddresses: BuiltTopology['mainAddresses'] = [];
+  const older: BuiltTopology['older'] = new Map();
+  const rejudged: BuiltTopology['rejudged'] = [];
   const locations: { id: string; location: string }[] = [];
+  const ports: BuiltTopology['ports'] = [];
   for (const [depth, row] of [...byDepth.entries()].sort((a, b) => a[0] - b[0])) {
     row.sort((a, b) => a.name.localeCompare(b.name));
-    // Each row centred against the widest, so the diagram reads as a tree
-    // rather than everything crammed to the left.
-    const indent = ((widest - Math.min(row.length, PER_ROW)) * COL) / 2;
-    row.forEach((e, i) => {
+    row.forEach((e) => {
       // The same multi-key lookup the attached devices got.
       // Keyed on one canonical string, `LAB-CORE-SW1` never recognised the
       // `192.168.77.7` a sweep had already drawn, so the crawl kept both --
@@ -1113,14 +1474,64 @@ export function buildTopology(
         // name someone corrected by hand should not be overwritten by the one
         // a neighbour advertises.
         const patch: Partial<DeviceNodeData> = {};
+        noteReading(seen, e);
+        const drawnData = drawnDataById.get(seen) ?? alreadyDrawnData.get(e.key);
+        if (speaks.has(seen) && !drawnData?.namesNeighbours) patch.namesNeighbours = true;
+        /** What this run has of a device an earlier run read is only what
+         *  a neighbour or a controller says of it: it fills what is blank
+         *  and replaces nothing. The Dashboard is no neighbour: it is where
+         *  its devices are managed, and what it says of them is current. */
+        const managedThere = !e.read && Object.values(e.evidence ?? {}).some((x) => x.source === DASHBOARD);
+        const onlySaid = !e.read && !managedThere && readBefore(drawnData);
         // Its own interface addresses join the ones it has; the address
         // it is managed on is the primary. What was typed stays.
-        if (e.address || e.interfaces?.length) {
-          const before = drawnDataById.get(seen)?.addresses ?? alreadyDrawnData.get(e.key)?.addresses;
-          const next = withInterfaceAddresses(before, e.address, e.interfaces ?? [], uid);
+        const before = drawnData?.addresses;
+        if ((e.address || e.interfaces?.length) && !(onlySaid && before?.length)) {
+          const interfaces = e.interfaces ?? [];
+          const main = before?.find((a) => a.isPrimary)?.address ?? before?.[0]?.address ?? '';
+          // The address its checks and logins use is not moved because
+          // this run came to the device by another of its addresses, or
+          // prefers its loopback: it stays while it is still the
+          // device's, and while nothing read says that it is not. The
+          // other is offered. A device known only by what a neighbour
+          // said is managed from the address that was dialled.
+          const listed = interfaces.some((i) => bareAddress(i.ip) === bareAddress(main));
+          const stays =
+            Boolean(main) && Boolean(e.address) && bareAddress(main) !== bareAddress(e.address) && !managedThere &&
+            !heardOf(drawnData) &&
+            (listed || Boolean(e.incomplete) || interfaces.length === 0);
+          const next = withInterfaceAddresses(before, stays ? '' : e.address, stays ? [...interfaces, { ip: e.address, interface: null }] : interfaces, uid, { dialled: Boolean(e.read) });
           if (!sameAddresses(next, before)) patch.addresses = next;
+          if (stays && e.read) {
+            mainAddresses.push({ id: seen, was: bareAddress(main), now: bareAddress(e.address), addresses: next.map((a) => ({ ...a, isPrimary: bareAddress(a.address) === bareAddress(e.address) })), ports: {} });
+          }
         }
-        if (e.platform) patch.model = e.platform;
+        // The port it was logged in to on, where the device is not dialled
+        // there. It is the port of the address that was dialled, so it goes
+        // with that address: with the row that moves the device to it, or
+        // with the offer to; and by itself only onto a device that is
+        // managed on that very address.
+        for (const [over, port] of [['ssh', e.sshPort], ['telnet', e.telnetPort]] as const) {
+          if (!port || port === (ownPort(drawnData, over) ?? USUAL_PORT[over])) continue;
+          const at = bareAddress(e.dialled ?? e.address);
+          const mainOf = (list: readonly NodeAddress[] | undefined) => bareAddress(list?.find((a) => a.isPrimary)?.address ?? list?.[0]?.address ?? '');
+          const written = { [over === 'ssh' ? 'sshPort' : 'telnetPort']: port === USUAL_PORT[over] ? undefined : port };
+          const offered = mainAddresses.find((m) => m.id === seen && m.now === at);
+          if (mainOf(before) === at) ports.push({ id: seen, over, port, same: drawnData !== undefined && namesDrawn(drawnData, e) });
+          else if (mainOf(patch.addresses) === at) Object.assign(patch, written);
+          else if (offered) Object.assign(offered.ports, written);
+        }
+        // An earlier version wrote the maker where no model was read, or a
+        // neighbour's whole description of the device: that is no model, and
+        // gives way to one that is, or to none.
+        const drawnModel = drawnData?.model?.trim();
+        const noModel = Boolean(drawnModel) && (drawnModel!.toLowerCase() === e.vendor?.trim().toLowerCase() || isNoModel(drawnData!));
+        if (e.platform && !(onlySaid && drawnModel && !noModel)) patch.model = e.platform;
+        else if (!e.platform && noModel) patch.model = undefined;
+        // The maker of the platform it was recognised as, or the one its own
+        // description names where only a neighbour spoke of it; where nobody
+        // has written one.
+        if (maker(e) && !(drawnDataById.get(seen)?.vendor ?? alreadyDrawnData.get(e.key)?.vendor)?.trim()) patch.vendor = maker(e)!;
         // The OS the device reported and how it was reached. Both
         // were known and both were thrown away.
         //
@@ -1130,19 +1541,36 @@ export function buildTopology(
         // has the crawl's name nowhere — and `switchPort` on the hosts
         // hanging off it names it `ACC-SW1`. Without this the two never meet
         // and the layout cannot tell what is plugged into what.
-        if (e.name && !looksLikeAddress(e.name)) patch.hostname = e.name;
-        if (e.osVersion) patch.osVersion = e.osVersion;
-        Object.assign(patch, stackFields(e.stack));
-        if (e.haPair) patch.haPair = { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers };
+        if (e.name && !looksLikeAddress(e.name) && !(onlySaid && drawnData?.hostname?.trim())) patch.hostname = e.name;
+        if (e.osVersion && !(onlySaid && drawnData?.osVersion?.trim())) patch.osVersion = e.osVersion;
+        Object.assign(patch, onlySaid && drawnData?.stackKind ? {} : stackFields(e.stack));
+        if (e.haPair && !(onlySaid && drawnData?.haPair)) patch.haPair = { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers };
         // A reading that was cut short does not replace a fuller one: where
         // an earlier run read a table this one came back without, the
         // earlier reading stays whole, with its own date, and the note on
         // the device says so. One that lost nothing is the newer reading.
+        // Nor does one that brought none of the tables back: the device
+        // was read, and the time it was read is kept beside the earlier
+        // tables, each with its own time. A whole reading that brought
+        // some of them replaces those, and the ones it came back without
+        // stay as they were read.
         const earlier = drawnDataById.get(seen)?.inventory;
-        const keptEarlier = Boolean(e.incomplete && earlier && hasLess(e.inventory, earlier));
-        if (e.inventory && !keptEarlier) patch.inventory = e.inventory;
+        if (e.read && e.inventory && earlier && e.inventory.collectedAt < earlier.collectedAt) older.set(seen, { read: e.inventory.collectedAt, held: earlier.collectedAt });
+        const less = Boolean(earlier && hasLess(e.inventory, earlier));
+        const keptEarlier = less && Boolean(e.incomplete || holdsNoTables(e.inventory));
+        if (keptEarlier && earlier && e.inventory && e.inventory.collectedAt > (earlier.readAt ?? earlier.collectedAt)) {
+          patch.inventory = { ...earlier, readAt: e.inventory.collectedAt };
+        } else if (e.inventory && !keptEarlier) patch.inventory = less && earlier ? withEarlierTables(e.inventory, earlier) : e.inventory;
+        // The addresses it answers for and does not own go by the tables
+        // they come from, whichever of the readings the rest is taken from.
+        if (patch.inventory && e.inventory && earlier) {
+          const listed = new Set((patch.addresses ?? before ?? []).map((a) => bareAddress(a.address)));
+          patch.inventory = withVirtuals(patch.inventory, virtualsAfter(e.inventory.virtualAddresses, e.virtualTablesRead, earlier.virtualAddresses, {
+            has: (address) => listed.has(address),
+            judged: (address) => sharedInRun().has(address),
+          }));
+        }
         if (e.incomplete) {
-          partial.add(seen);
           const now = { reason: e.incomplete.reason, notRead: e.incomplete.notRead ?? [], ...(keptEarlier ? { keptEarlier: true } : {}) };
           if (JSON.stringify(drawnDataById.get(seen)?.readInPart ?? null) !== JSON.stringify(now)) patch.readInPart = now;
         } else if (e.read && drawnDataById.get(seen)?.readInPart) {
@@ -1156,18 +1584,49 @@ export function buildTopology(
         // is no reading of the device at it, and only fills what is blank.
         if (e.evidence && Object.keys(e.evidence).length > 0) {
           const before = drawnDataById.get(seen)?.evidence ?? alreadyDrawnData.get(e.key)?.evidence ?? {};
-          const next = e.wayOut ? { ...e.evidence, ...before } : { ...before, ...e.evidence };
+          const next = e.wayOut || onlySaid ? { ...e.evidence, ...before } : { ...before, ...e.evidence };
           const same = Object.keys(next).length === Object.keys(before).length && Object.entries(next).every(([k, v]) => before[k] === v);
           if (!same) patch.evidence = next;
         }
         // A role only where nobody has written one; the glyph a person
         // chose is left alone.
-        if (e.role && !(drawnDataById.get(seen)?.role ?? alreadyDrawnData.get(e.key)?.role)) {
-          patch.role = ROLE_LABEL[e.role.role];
-          patch.roleEvidence = e.role.reasons.join('; ');
+        //
+        // One judged on less than this run has read is judged again, and
+        // so is the shape that was drawn for it; each only while it still
+        // is what a run made it.
+        const judged = drawnData?.judgedOn;
+        const reading = readingOf(e);
+        const roleNow = e.role ? ROLE_LABEL[e.role.role] : undefined;
+        // SNMP has too little to take a role back or draw another shape: it
+        // names a role where there is none, and a login settles it.
+        const names = !drawnData?.role && roleNow;
+        if (judged && reading === 'snmp') {
+          if (!e.wayOut && names && !judged.role && JUDGED[judged.reading] <= JUDGED.snmp) {
+            patch.role = roleNow;
+            patch.roleEvidence = e.role ? roleReasons(e.role, true) : undefined;
+            patch.judgedOn = { reading, role: roleNow, deviceType: judged.deviceType };
+          }
+        } else if (judged && !e.wayOut && (JUDGED[reading] > JUDGED[judged.reading] || (reading === judged.reading && names))) {
+          const glyph = glyphFor(e.klass, e.role?.role);
+          if (drawnData?.role === judged.role) {
+            if (roleNow !== judged.role) patch.role = roleNow;
+            patch.roleEvidence = e.role ? roleReasons(e.role, reading !== 'part') : undefined;
+          }
+          if (drawnData?.deviceType === judged.deviceType && glyph !== judged.deviceType) patch.deviceType = glyph;
+          patch.judgedOn = reading === 'whole' ? undefined : { reading, ...(roleNow ? { role: roleNow } : {}), deviceType: glyph };
+        } else if (e.role && !drawnData?.role) {
+          patch.role = roleNow;
+          patch.roleEvidence = roleReasons(e.role, reading !== 'part');
+          if (reading !== 'whole' && drawnData) patch.judgedOn = { reading, role: roleNow, deviceType: drawnData.deviceType };
         }
-        // A drawn device a route merely names keeps whatever found it.
-        if (e.via && !e.wayOut) patch.discoveredVia = e.via;
+        // Read whole, as when it was drawn, and judged otherwise now.
+        if (!judged && reading === 'whole' && e.role && e.read && !e.wayOut && !onlySaid && drawnData && !older.has(seen)) {
+          const again = judgedAgain(drawnData, e.klass, e.role);
+          if (again) rejudged.push({ id: seen, role: ROLE_LABEL[e.role.role], ...again });
+        }
+        // A drawn device a route merely names keeps whatever found it, and
+        // one that was read says so after a neighbour names it.
+        if (e.via && !e.wayOut && !onlySaid && !(managedThere && readBefore(drawnData))) patch.discoveredVia = e.via;
         const hadData = drawnDataById.get(seen);
         const chassis = chassisOf.get(e.key);
         if (chassis && !macKey(hadData?.chassisMac)) patch.chassisMac = chassis;
@@ -1187,7 +1646,7 @@ export function buildTopology(
       }
       const id = uid();
       nodeFor.set(e.key, id);
-      if (e.incomplete) partial.add(id);
+      noteReading(id, e);
       if (e.location) locations.push({ id, location: e.location });
       // "Ubiquiti device" beats "7456.3c00.0001" on a diagram. The identity
       // key stays the MAC, so two devices from the same maker remain two
@@ -1208,21 +1667,31 @@ export function buildTopology(
         // logged in to it, and what is beyond it is not this network.
         deviceType: e.wayOut ? 'internet' : glyphFor(e.klass, e.role?.role),
         tags: [e.reached ? 'discovered' : 'seen-only'],
-        ...(e.role ? { role: ROLE_LABEL[e.role.role], roleEvidence: e.role.reasons.join('; ') } : {}),
+        ...(e.role ? { role: ROLE_LABEL[e.role.role], roleEvidence: roleReasons(e.role, readingOf(e) !== 'part') } : {}),
+        ...judgedFrom(e),
+        ...(speaks.has(id) ? { namesNeighbours: true } : {}),
         ...(e.wayOut
           ? { role: t('topology.wayOut.role'), roleEvidence: t('topology.wayOut.evidence', { devices: (wayOutOf.get(e.key) ?? []).join(', ') }) }
           : {}),
         ...(e.evidence && Object.keys(e.evidence).length > 0 ? { evidence: e.evidence } : {}),
-        addresses: withInterfaceAddresses([], e.address, e.interfaces ?? [], uid),
+        addresses: withInterfaceAddresses([], e.address, e.interfaces ?? [], uid, { dialled: Boolean(e.read) }),
         locked: false,
         maintenance: false,
         showDetails: true,
-        ...(e.platform ? { model: e.platform } : e.vendor ? { model: e.vendor } : {}),
+        // The model it names, or none: a maker's name is no model, and an
+        // inventory that groups by model would make one of every device of
+        // that maker.
+        ...(e.platform ? { model: e.platform } : {}),
+        ...(maker(e) ? { vendor: maker(e)! } : {}),
         ...(e.serial ? { serial: e.serial } : {}),
         ...(e.mac ? { mac: e.mac } : {}),
         ...(chassisOf.has(e.key) ? { chassisMac: chassisOf.get(e.key) } : {}),
         ...(managedByOf.has(e.key) ? { managedBy: managedByOf.get(e.key) } : {}),
         ...(e.osVersion ? { osVersion: e.osVersion } : {}),
+        // Where it answers, so whatever logs in to it next dials there. A
+        // device on the usual port says nothing of it.
+        ...(e.sshPort && e.sshPort !== USUAL_PORT.ssh ? { sshPort: e.sshPort } : {}),
+        ...(e.telnetPort && e.telnetPort !== USUAL_PORT.telnet ? { telnetPort: e.telnetPort } : {}),
         ...(e.via ? { discoveredVia: e.via } : {}),
         ...stackFields(e.stack),
         ...(e.haPair ? { haPair: { kind: e.haPair.kind, name: e.haPair.name ?? null, peers: e.haPair.peers } } : {}),
@@ -1235,12 +1704,14 @@ export function buildTopology(
         ...(e.name && !looksLikeAddress(e.name) && !looksLikeMac(e.name) ? { hostname: e.name } : {}),
       };
       depthOf.set(id, depth);
+      if (e.reached) loggedInTo.add(id);
+      if (e.wayOut) waysOut.add(id);
+      if (!e.wayOut && !e.role && e.klass === 'switch') partUnknown.add(id);
       nodes.push({
         id,
         type: 'device',
-        position: { x: origin.x + indent + (i % PER_ROW) * COL, y: origin.y + (tierTop.get(depth) ?? depth * ROW) + Math.floor(i / PER_ROW) * ROW },
-        width: 176,
-        height: 96,
+        position: { x: origin.x, y: origin.y },
+        ...size,
         data,
       } as TopoNode);
     });
@@ -1398,7 +1869,7 @@ export function buildTopology(
       nodes.push({
         id,
         type: 'device',
-        position: { x: anchor.position.x + (i + 1) * 260, y: anchor.position.y },
+        position: { x: anchor.position.x + (i + 1) * ((anchor.width ?? size.width) + BESIDE_PAIR), y: anchor.position.y },
         width: anchor.width,
         height: anchor.height,
         data: {
@@ -1457,11 +1928,22 @@ export function buildTopology(
     (opts.existingEdges ?? []).map((e) => edgeSignature(e, (id) => id)),
   );
   const seenLinks = new Set<string>();
+  const seenEdges = new Set<string>();
+  const linkUpdates: LinkUpdate[] = [];
+  /** The drawn links between two nodes, to find again one this run writes
+   *  differently. */
+  const drawnBetween = new Map<string, DrawnLink[]>();
+  const asDrawn = (e: TopoEdge): DrawnLink => ({ id: e.id, source: e.source, target: e.target, data: e.data as Partial<LinkData> | undefined });
+  for (const e of opts.existingEdges ?? []) {
+    const pair = [e.source, e.target].sort().join('|');
+    drawnBetween.set(pair, [...(drawnBetween.get(pair) ?? []), asDrawn(e)]);
+  }
+  /** An end of a cable whose port-channels nothing here has read. */
+  const openEnd = (node: string, port: string) => ({ node, port, members: [], bundlesRead: false });
 
-  // Silent devices, hung off the port each was learned on. Placed after the
-  // topology so they sit under the switch that sees them rather than in the
-  // layered rows, which are about distance from the seed.
-  const attachedRows = new Map<string, number>();
+  // Silent devices, hung off the port each was learned on: each names the
+  // switch that sees it, which is what puts it under that switch when the
+  // run is arranged.
   // One node per crowded port, made the first time something behind it
   // is actually placed — so a switch is never drawn for a crowd that was
   // filtered out and is not there.
@@ -1544,7 +2026,7 @@ export function buildTopology(
     const key = identity(name, '');
     if (!key.startsWith('n:') || sharing.has(key) || [...sharedKeys].some((k) => k.startsWith(`${key}#`) || k.startsWith(`${key}@`))) return undefined;
     const found = (opts.existingNodes ?? []).filter((n) => {
-      if (n.type !== 'device') return false;
+      if (!standsForDevice(n)) return false;
       const d = n.data as DeviceNodeData;
       return [d.label, d.hostname].some((x) => identity(x ?? '', '') === key);
     });
@@ -1634,7 +2116,6 @@ export function buildTopology(
     // crowd with no port named is behind the device itself.
     const crowd = place === 'port' && !entry.behind && a.port.trim() ? behindInferred(entry, opts.inferred ?? []) : undefined;
     let parent = onSwitch;
-    let anchor = onSwitchNode;
     let portLabel = shortInterface(a.port);
     /** The device the port leads to, when the sighting is behind it. */
     let through: string | undefined;
@@ -1651,7 +2132,6 @@ export function buildTopology(
       // Where that device is not on the diagram, the port is all there is.
       if (id !== undefined && node && id !== onSwitch) {
         parent = id;
-        anchor = node;
         portLabel = '';
         through = behind.host;
       }
@@ -1665,18 +2145,14 @@ export function buildTopology(
         id = drawn?.id ?? uid();
         inferredIds.set(key, id);
         if (!drawn) {
-          const index = inferredIds.size - 1;
-          // One row below the switch that learned the crowd.
+          // One step from the seed further than the switch that learned
+          // the crowd.
           depthOf.set(id, (depthOf.get(onSwitch) ?? 0) + 1);
           const node = {
             id,
             type: 'device',
-            position: {
-              x: onSwitchNode.position.x + index * 320 - 160,
-              y: onSwitchNode.position.y + ROW,
-            },
-            width: 176,
-            height: 96,
+            position: { x: origin.x, y: origin.y },
+            ...size,
             data: {
               label: `Unmanaged switch on ${shortInterface(crowd.port)}`,
               deviceType: 'access-switch',
@@ -1721,7 +2197,6 @@ export function buildTopology(
         seenLinks.add(upward);
       }
       parent = id;
-      anchor = nodes.find((n) => n.id === id) ?? existingById.get(id)!;
       // The inferred switch has no port names — nothing told us any.
       portLabel = '';
     }
@@ -1775,11 +2250,6 @@ export function buildTopology(
       updated.push({ id: existing, data: patch });
     } else {
       id = uid();
-      // Only a new node needs a place to sit, so the row counter advances
-      // here rather than for every attached device: a host that was already
-      // drawn keeps the position it was given and leaves no gap behind it.
-      const index = attachedRows.get(parent) ?? 0;
-      attachedRows.set(parent, index + 1);
       // A name the device gave beats a maker inferred from its MAC: "HPLJ-3rdfloor"
       // is findable on a floor, "Hewlett Packard device" is not. And what a
       // thing is beats who registered its address: the next hop of a default
@@ -1804,12 +2274,8 @@ export function buildTopology(
       nodes.push({
         id,
         type: 'device',
-        position: {
-          x: anchor.position.x + (index % 4) * 200 - 300,
-          y: anchor.position.y + ROW + Math.floor(index / 4) * 150,
-        },
-        width: 176,
-        height: 96,
+        position: { x: origin.x, y: origin.y },
+        ...size,
         data: {
           // A glyph only where a device that could actually tell us said so. An
           // OUI says who built something, not what it does, and a wrong glyph is
@@ -1842,6 +2308,13 @@ export function buildTopology(
     seenLinks.add(cable);
     if (drawnLinks.has(cable)) continue;
     drawnLinks.add(cable);
+    // Nor is one whose far port has a name on the page: the table that
+    // placed the host has none for it.
+    const known = portLabel ? drawnBetween.get(pairOf(parent, id))?.find((d) => standingOf(d, { a: openEnd(parent, portLabel), b: openEnd(id, '') }) === 'same') : undefined;
+    if (known) {
+      seenEdges.add(known.id);
+      continue;
+    }
 
     edgesFromAttached.push({
       id: uid(),
@@ -1863,29 +2336,124 @@ export function buildTopology(
 
   const edges: TopoEdge[] = [];
   let danglingLinks = 0;
-  for (const { a, b, viaBundle, unseen, wayOut } of links.values()) {
-    const source = endpointFor(a.key, a.iface);
-    const target = endpointFor(b.key, b.iface);
+  /** Whether this run read which of a device's ports are bundled: it lists
+   *  some, or was logged in to and read in full. SNMP is not asked for them. */
+  const bundlesRead = (key: string): boolean => {
+    const d = crawledByKey.get(key);
+    if (!d || d.reachedBy === 'reported') return false;
+    return (d.portChannels ?? []).length > 0 || (d.reachedBy === 'ssh' && !readInPart(d));
+  };
+  const withBundles = [...nodeFor].filter(([key]) => bundlesRead(key)).map(([, id]) => id);
+  /** Each cable of the run between two nodes of the page, with its text as
+   *  a drawn link's is compared. */
+  const cables = [...links.values()].flatMap((link) => {
+    const source = endpointFor(link.a.key, link.a.iface || (link.members?.a[0] ?? ''));
+    const target = endpointFor(link.b.key, link.b.iface || (link.members?.b[0] ?? ''));
     if (!source || !target) {
       // One end was filtered off the diagram. Counted rather than dropped
       // silently, so the interface can say the picture is incomplete. The
       // way out is no cable, and leaving it off leaves no cable hanging.
-      if (!wayOut && (!placedKeys.has(a.key) || !placedKeys.has(b.key))) danglingLinks += 1;
+      if (!link.wayOut && (!placedKeys.has(link.a.key) || !placedKeys.has(link.b.key))) danglingLinks += 1;
+      return [];
+    }
+    const found: FoundLink = {
+      a: { node: source, port: link.a.iface, members: link.members?.a ?? [], bundlesRead: bundlesRead(link.a.key) },
+      b: { node: target, port: link.b.iface, members: link.members?.b ?? [], bundlesRead: bundlesRead(link.b.key) },
+      ...(link.wayOut ? { wayOut: true } : {}),
+    };
+    const already = [`${source}/${shortInterface(link.a.iface)}`, `${target}/${shortInterface(link.b.iface)}`].sort().join('::');
+    return [{ ...link, source, target, found, already }];
+  });
+  // Every drawn link one of them is word for word, first: such a link is
+  // spoken for, and is never taken for another that is only written alike.
+  const drawnById = new Map((opts.existingEdges ?? []).map((e) => [e.id, e]));
+  const wordForWord = new Map<string, string>();
+  for (const e of opts.existingEdges ?? []) {
+    const d = (e.data ?? {}) as Partial<LinkData>;
+    if (d.layer3 || d.overlay || d.relation === 'managed') continue;
+    const text = edgeSignature(e, (id) => id);
+    if (!wordForWord.has(text)) wordForWord.set(text, e.id);
+  }
+  const taken = new Set(cables.flatMap((c) => wordForWord.get(c.already) ?? []));
+  const checked = (id: string) => (opts.checks ?? []).some((c) => c.objectId === id);
+  const byDiscovery = (e: TopoEdge) => {
+    const d = (e.data ?? {}) as Partial<LinkData>;
+    return d.relation === 'wayOut' || (d.notes ?? '').startsWith('Discovered:') || d.notes === t('topology.link.fromMacTableNote');
+  };
+  for (const { a, b, members, unseen, wayOut, subnet, source, target, found, already } of cables) {
+    seenLinks.add(already);
+    const exact = wordForWord.get(already);
+    if (exact) seenEdges.add(exact);
+    const alike = { same: [] as TopoEdge[], whole: [] as TopoEdge[], member: [] as TopoEdge[] };
+    for (const d of drawnBetween.get(pairOf(source, target)) ?? []) {
+      if (d.id === exact || taken.has(d.id)) continue;
+      const standing = standingOf(d, found);
+      if (standing) alike[standing].push(drawnById.get(d.id)!);
+    }
+    const bundled = members !== undefined;
+
+    // How it is written on the diagram.
+    // One end of a port-channel nobody named shows the port, where the
+    // reports name one alone.
+    const shown = (iface: string, ports: readonly string[] | undefined) => iface || (ports?.length === 1 ? ports[0]! : '');
+    const [aShown, bShown] = [shown(a.iface, members?.a), shown(b.iface, members?.b)];
+    // The members of the end whose table named the port-channel.
+    const listed = members && (a.iface || !b.iface ? members.a : members.b);
+    const bundleNote = listed?.length ? ` \u2014 ${t('topology.bundledPorts', { count: listed.length, ports: listed.join(', ') })}` : '';
+    /** Each end's port, or its members where nobody named the port-channel;
+     *  `drawn` is the names a link on the page has for the two. */
+    const saidOf = (drawn?: [string | undefined, string | undefined]) =>
+      [a.iface || drawn?.[0] || (members?.a ?? []).join(', '), b.iface || drawn?.[1] || (members?.b ?? []).join(', ')].filter(Boolean).join(' \u2194 ');
+    const unseenNote = unseen ? ` \u2014 ${t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote')}` : '';
+    const wayOutNote = () =>
+      t(a.iface.trim() ? 'topology.link.wayOutNoteOn' : 'topology.link.wayOutNote', {
+        device: entries.get(a.key)?.name ?? '',
+        address: entries.get(b.key)?.address || entries.get(b.key)?.name || '',
+        port: a.iface,
+      });
+    const noteOf = (said: string) => (wayOut ? wayOutNote() : said ? `Discovered: ${said}${bundleNote}${unseenNote}` : unseen ? t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote') : undefined);
+
+    // The drawn links that are this one: its port-channel drawn whole, the
+    // same link with a port left out or named otherwise, or its members
+    // each drawn as a cable.
+    for (const e of [...alike.whole, ...alike.same, ...alike.member]) seenEdges.add(e.id);
+    if (alike.whole.length > 0) continue;
+    // Two port-channels on the page could each be this one: neither is
+    // taken for it, and nothing is drawn beside them.
+    if (bundled && !exact && severalLinks(alike.same.map(asDrawn), source)) continue;
+    const base =
+      (exact ? drawnById.get(exact) : undefined) ?? alike.same[0] ??
+      alike.member.find((e) => checked(e.id)) ?? alike.member[0];
+    if (base) {
+      const straight = base.source === source;
+      const learned = portsLearned(asDrawn(base), found);
+      const folds = bundled ? [...alike.same, ...alike.member].filter((e) => e.id !== base.id) : [];
+      if (!learned && folds.length === 0) continue;
+      const had = (base.data ?? {}) as LinkData;
+      const mine = byDiscovery(base);
+      const note = noteOf(saidOf(members && (straight ? [had.sourcePortLabel, had.targetPortLabel] : [had.targetPortLabel, had.sourcePortLabel])));
+      const data: Partial<LinkData> = {
+        ...had,
+        ...learned,
+        // The note a discovery wrote is written again; a person's stays.
+        ...((mine || !had.notes) && note !== undefined ? { notes: note } : {}),
+        // It said it was read from a table or a description; now a protocol heard it.
+        ...(had.fromSubnet && !subnet ? { fromSubnet: undefined } : {}),
+        ...(!unseen && (had.label === t('topology.link.fromMacTable') || had.label === t('topology.link.fromDescription')) ? { label: '' } : {}),
+        ...(members ? { bundle: membersLearned(asDrawn(base), found) } : {}),
+      };
+      for (const e of [base, ...folds]) taken.add(e.id);
+      linkUpdates.push({
+        edge: { ...base, data } as TopoEdge,
+        was: { sourcePortLabel: had.sourcePortLabel ?? '', targetPortLabel: had.targetPortLabel ?? '' },
+        folds,
+        byHand:
+          folds.some((e) => !byDiscovery(e) || checked(e.id)) ||
+          (!mine && ((learned !== null && Boolean(had.sourcePortLabel) && learned.sourcePortLabel !== had.sourcePortLabel) || (learned !== null && Boolean(had.targetPortLabel) && learned.targetPortLabel !== had.targetPortLabel))),
+      });
       continue;
     }
-    const already = [
-      `${source}/${shortInterface(a.iface)}`,
-      `${target}/${shortInterface(b.iface)}`,
-    ]
-      .sort()
-      .join('::');
-    seenLinks.add(already);
-    if (drawnLinks.has(already)) continue;
 
-    const full = [a.iface, b.iface].filter(Boolean).join(' \u2194 ');
-    const bundleNote = viaBundle?.length
-      ? ` — ${viaBundle.length} bundled ports: ${viaBundle.join(', ')}`
-      : '';
     // No path type, colour, direction or width: those are style, and
     // `store.addEdge` fills them from the document's default. Naming
     // them here is how every discovered link came out smooth-step no matter
@@ -1895,6 +2463,7 @@ export function buildTopology(
     // the traffic leaves a towards b — and the reverse for the other end.
     // Where neither end has a default route pointing at the other the link
     // stays undirected, because a guessed arrow is worse than none.
+    const note = noteOf(saidOf());
     let direction: LinkData['direction'] | undefined;
     if (wayOut || forwardsTo(a.key, b.key)) direction = 'forward';
     else if (forwardsTo(b.key, a.key)) direction = 'reverse';
@@ -1914,11 +2483,7 @@ export function buildTopology(
           sourcePortLabel: shortInterface(a.iface),
           targetPortLabel: '',
           label: '',
-          notes: t(a.iface.trim() ? 'topology.link.wayOutNoteOn' : 'topology.link.wayOutNote', {
-            device: entries.get(a.key)?.name ?? '',
-            address: entries.get(b.key)?.address || entries.get(b.key)?.name || '',
-            port: a.iface,
-          }),
+          notes: note,
           direction,
           cableType: 'wan',
           relation: 'wayOut',
@@ -1930,12 +2495,13 @@ export function buildTopology(
       continue;
     }
 
-    const unseenNote = unseen ? ` \u2014 ${t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote')}` : '';
     const data: Partial<LinkData> = {
-      sourcePortLabel: shortInterface(a.iface),
-      targetPortLabel: shortInterface(b.iface),
+      sourcePortLabel: shortInterface(aShown),
+      targetPortLabel: shortInterface(bShown),
       label: unseen ? t(unseen === 'description' ? 'topology.link.fromDescription' : 'topology.link.byHand') : '',
-      notes: full ? `Discovered: ${full}${bundleNote}${unseenNote}` : unseen ? t(unseen === 'description' ? 'topology.link.fromDescriptionNote' : 'topology.link.byHandNote') : undefined,
+      notes: note,
+      ...(members ? { bundle: { source: members.a, target: members.b } } : {}),
+      ...(subnet ? { fromSubnet: true } : {}),
       ...(direction ? { direction } : {}),
       enabled: true,
       maintenance: false,
@@ -2011,10 +2577,10 @@ export function buildTopology(
   // be shown, hidden or printed without two diagrams to keep in step.
   const logicalView = opts.views?.logical;
   if (logicalView) {
-    const l3Drawn = new Set(
+    const l3Drawn = new Map(
       (opts.existingEdges ?? [])
         .filter((e) => (e.data as LinkData | undefined)?.layer3)
-        .map((e) => [e.source, e.target].sort().join('::')),
+        .map((e): [string, TopoEdge | null] => [[e.source, e.target].sort().join('::'), e]),
     );
     const hops = new Map<string, { from: string; to: string; prefixes: string[] }>();
     for (const d of src.devices) {
@@ -2036,10 +2602,31 @@ export function buildTopology(
       if (!source || !target || source === target) continue;
       const pair = [source, target].sort().join('::');
       seenLinks.add(`l3:${pair}`);
-      if (l3Drawn.has(pair)) continue;
-      l3Drawn.add(pair);
       const back = hops.get(`${to}>${from}`);
-      const shown = prefixes.slice(0, 3).join(', ') + (prefixes.length > 3 ? ` and ${prefixes.length - 3} more` : '');
+      const isWayOut = !back && prefixes.some(isDefaultRoute);
+      const notes = () => {
+        const shown = prefixes.slice(0, 3).join(', ') + (prefixes.length > 3 ? ` and ${prefixes.length - 3} more` : '');
+        return `Routes ${shown} via this device${back ? `; it routes ${back.prefixes.length} prefix${back.prefixes.length === 1 ? '' : 'es'} back` : ''}.`;
+      };
+      const drawn = l3Drawn.get(pair);
+      if (drawn !== undefined) {
+        // Drawn already. Where the run found a default route that goes by it
+        // and the link does not say so, it is said on the link: an
+        // arrangement reads off it which of the two stands above.
+        const had = drawn?.data as LinkData | undefined;
+        const direction = drawn?.source === source ? 'forward' : 'reverse';
+        if (isWayOut && drawn && had && had.direction !== 'both' && !(byDefaultRoute(had) && had.direction === direction)) {
+          linkUpdates.push({
+            edge: { ...drawn, data: { ...had, direction, defaultRoute: true, ...(!had.notes || had.notes.startsWith('Routes ') ? { notes: notes() } : {}) } } as TopoEdge,
+            was: { sourcePortLabel: had.sourcePortLabel ?? '', targetPortLabel: had.targetPortLabel ?? '' },
+            folds: [],
+            byHand: false,
+            wayOut: entries.get(from)?.name ?? '',
+          });
+        }
+        continue;
+      }
+      l3Drawn.set(pair, null);
       edges.push({
         id: uid(),
         source,
@@ -2051,8 +2638,9 @@ export function buildTopology(
           sourcePortLabel: '',
           targetPortLabel: '',
           label: 'L3',
-          notes: `Routes ${shown} via this device${back ? `; it routes ${back.prefixes.length} prefix${back.prefixes.length === 1 ? '' : 'es'} back` : ''}.`,
+          notes: notes(),
           direction: back ? 'both' : 'forward',
+          ...(isWayOut ? { defaultRoute: true } : {}),
           // No line style of its own: being a layer-3 hop is what draws it
           // dotted, and a style here would stand in the way of that.
           layer3: true,
@@ -2139,73 +2727,86 @@ export function buildTopology(
     }
   }
 
-  // Arrange the devices being added — and only those.
+  // Arrange the devices being added, and only those.
   //
-  // Say discovery never moves anything on its own, and they
-  // stand: what they protect is a drawing somebody made. A device arriving for
-  // the first time was never placed by anyone, and the alternative is the grid
-  // by hop distance this used to produce, with links crossing the whole page.
-  // So new nodes are tiered, every existing node is left exactly where it is,
-  // and a re-crawl's additions land clear of the drawing rather than on top of
-  // it. The layout is the same one the "Arrange by layer" button runs.
+  // A discovery never moves anything that is drawn: what stands on the page
+  // is a drawing somebody made. A device arriving for the first time was
+  // never placed by anyone, so the new ones are arranged by layer, by the
+  // arrangement the Arrange by layer button runs: from the links of the
+  // run, the direction a device proved a link forwards in, what a MAC
+  // table says hangs off which switch, and each device's real size with
+  // its name under it. Every existing device stays exactly where it is and
+  // is ground the new ones are kept clear of; the new block starts at the
+  // left edge of the drawing, under the lowest thing on it.
   const existingNodes = opts.existingNodes ?? [];
-  if (nodes.length > 1) {
+  if (nodes.length > 0) {
     const fresh = new Set(nodes.map((n) => n.id));
-    const layoutEdges = [...edges, ...edgesFromAttached]
-      .filter((e) => fresh.has(e.source) && fresh.has(e.target))
-      .map((e) => ({ source: e.source, target: e.target }));
-    const below = existingNodes.length
-      ? Math.max(...existingNodes.map((n) => n.position.y + (n.height ?? 96))) + 160
-      : origin.y;
-    const leftOf = existingNodes.length
-      ? Math.min(...existingNodes.map((n) => n.position.x))
-      : origin.x;
-    const { moved } = hierarchicalLayout(
-      nodes.map((n) => ({
-        id: n.id,
-        deviceType: (n.data as DeviceNodeData).deviceType,
-        width: n.width ?? 176,
-        height: n.height ?? 96,
-      })),
-      layoutEdges,
-      // Space for what is *drawn*, not for the glyph box. A
-      // discovered node carries three lines under it — hostname, address and
-      // what it is — and a full switch serial is wider than the 176px box the
-      // layout measures. Spacing by the box alone left the labels overlapping
-      // and links running invisibly behind them. The button-driven arrange
-      // keeps the tighter defaults: a diagram somebody has worked on has
-      // labels they have already dealt with.
-      { originX: leftOf, originY: below, columnGap: DISCOVERED_COL_GAP, rowGap: DISCOVERED_ROW_GAP },
-    );
-    // **The x only.** `hierarchicalLayout` tiers by what a device *is*, which
-    // is right for a drawing and wrong for a crawl: a chain of three switches
-    // is three hops, not one row of peers, and flattening it would throw away
-    // the one thing the crawl actually measured. So the rows stay the
-    // distance from the seed, and what is taken from the layout is the
-    // ordering within a row — which is where the crossing reduction lives.
-    // A tier of more than PER_ROW devices wraps, in the layout's
-    // order; each tier starts under the last sub-row of the one above.
-    const tiers = new Map<number, { n: TopoNode; x: number }[]>();
-    for (const n of nodes) {
-      const at = moved.get(n.id);
-      if (!at) continue;
-      const depth = depthOf.get(n.id) ?? 0;
-      tiers.set(depth, [...(tiers.get(depth) ?? []), { n, x: at.x }]);
+    // What the arrangement reads is the run's own evidence. A switch no
+    // evidence gave a part to is in no layer by what it is: it goes under
+    // what it was found through, as a link between two devices found at
+    // different distances from the seed runs down from the nearer one
+    // wherever one of the two is such a switch. A device nobody logged in
+    // to has no distance of its own: it was found through the device that
+    // names it, and hangs under that one. A direction a device proved
+    // stands, and so does the layer of every device whose part is known.
+    const page = [...existingNodes, ...nodes.map((n) => (partUnknown.has(n.id) ? ({ ...n, data: { ...n.data, deviceType: 'generic' } } as TopoNode) : n))];
+    const links = [...edges, ...edgesFromAttached].map((e) => {
+      const said = (e.data as Partial<LinkData> | undefined)?.direction;
+      if (said && said !== 'none') return e;
+      if (!partUnknown.has(e.source) && !partUnknown.has(e.target)) return e;
+      const sourceRead = loggedInTo.has(e.source);
+      const targetRead = loggedInTo.has(e.target);
+      // `reverse`: the source end is the way out.
+      if (sourceRead !== targetRead) {
+        if (waysOut.has(sourceRead ? e.target : e.source)) return e;
+        return { ...e, data: { ...e.data, direction: sourceRead ? 'reverse' : 'forward' } } as TopoEdge;
+      }
+      if (!sourceRead) return e;
+      const from = depthOf.get(e.source);
+      const to = depthOf.get(e.target);
+      if (from === undefined || to === undefined || from === to) return e;
+      return { ...e, data: { ...e.data, direction: from < to ? 'reverse' : 'forward' } } as TopoEdge;
+    });
+    // The other one of a pair that is drawn already (its second chassis, read
+    // for the first time, or the peer its cluster names) stands beside it,
+    // and not among the devices nobody has seen before.
+    for (const n of besideTheirPartner(existingNodes, nodes, [...(opts.existingEdges ?? []), ...links], opts.nodeStyle)) {
+      fresh.delete(n.id);
+      (n.data as DeviceNodeData).placedBy = 'layout';
     }
-    const tierH = 96 + DISCOVERED_ROW_GAP;
-    let top = below;
-    for (const [, tier] of [...tiers.entries()].sort((a, b) => a[0] - b[0])) {
-      tier.sort((a, b) => a.x - b.x);
-      const subRows = subRowsOf(tier.length);
-      const x0 = Math.min(...tier.map((e) => e.x));
-      tier.forEach((e, i) => {
-        // The row is the distance from the seed (above), spaced for the label
-        // rather than for the glyph box.
-        e.n.position = tier.length <= PER_ROW
-          ? { x: e.x, y: top }
-          : { x: x0 + (i % PER_ROW) * COL, y: top + Math.floor(i / PER_ROW) * tierH };
-      });
-      top += subRows * tierH;
+    let start = origin;
+    if (existingNodes.length) {
+      const devices = laidOut([...existingNodes, ...nodes.filter((n) => !fresh.has(n.id))]);
+      const feet = footprintsOf(devices, opts.existingEdges ?? [], opts.nodeStyle);
+      let left = Infinity;
+      let foot = -Infinity;
+      for (const n of [...existingNodes, ...devices.filter((d) => !fresh.has(d.id))]) {
+        const f = feet.get(n.id);
+        const box = f
+          ? footprintBox(n.position, f)
+          : { x: n.position.x, y: n.position.y, w: n.width ?? n.measured?.width ?? 76, h: n.height ?? n.measured?.height ?? 76 };
+        left = Math.min(left, box.x);
+        foot = Math.max(foot, box.y + box.h);
+      }
+      start = { x: Math.round(left), y: Math.round(foot + NEW_BLOCK_DROP) };
+    }
+    // The seed, where this run drew it: the root where nothing else says
+    // which way up a group of devices is.
+    const seed = nodes.find((n) => depthOf.get(n.id) === 0)?.id;
+    const done = arrangePage(page, links, tierLayout, { nodeStyle: opts.nodeStyle, linkPath: opts.linkPath ?? BUILT_IN_LINK_STYLE.pathType, only: fresh, othersStay: true, unplaced: fresh, origin: start, middle: existingNodes.length === 0, root: seed });
+    let k = 0;
+    for (const n of nodes) {
+      if (!fresh.has(n.id)) continue;
+      const at = done.placed.get(n.id);
+      if (at) {
+        n.position = at;
+        // Signed, so a later move by hand is known for one and pins it.
+        (n.data as DeviceNodeData).placedBy = 'layout';
+      } else {
+        // Nothing the arrangement takes for a device: in a row at the start.
+        n.position = { x: start.x + (k % LOOSE_ROW) * LOOSE_STEP, y: start.y };
+        k += 1;
+      }
     }
   }
 
@@ -2222,5 +2823,28 @@ export function buildTopology(
     return { ...e, ...chooseHandles(source, target) };
   });
 
-  return { nodes, edges: routed, updated, danglingLinks, seenLinks, locations, readInPart: [...partial] };
+  // A switch's part is where it sits among the others. A run that did not
+  // read every switch the diagram has around it knows less of that than the
+  // one that drew it, and does not correct it.
+  const aroundIt = new Map<string, boolean>();
+  const beside = new Map<string, string[]>();
+  for (const e of rejudged.length ? opts.existingEdges ?? [] : []) {
+    const d = e.data as Partial<LinkData> | undefined;
+    if (d?.layer3 || d?.overlay || d?.relation === 'managed') continue;
+    beside.set(e.source, [...(beside.get(e.source) ?? []), e.target]);
+    beside.set(e.target, [...(beside.get(e.target) ?? []), e.source]);
+  }
+  const drawnAsSwitch = (id: string) => SWITCH_SYMBOLS.has(drawnDataById.get(id)?.deviceType ?? 'generic') && readBefore(drawnDataById.get(id));
+  const readAroundIt = (id: string): boolean => {
+    if (!drawnAsSwitch(id)) return true;
+    const known = aroundIt.get(id);
+    if (known !== undefined) return known;
+    const reach = new Set([id]);
+    for (const at of reach) for (const next of beside.get(at) ?? []) if (drawnAsSwitch(next)) reach.add(next);
+    const all = [...reach].every((x) => full.has(x));
+    for (const x of reach) aroundIt.set(x, all);
+    return all;
+  };
+
+  return { nodes, edges: routed, updated, danglingLinks, seenLinks, locations, ports, rejudged: rejudged.filter((r) => readAroundIt(r.id)), readInPart: [...partial], readInFull: [...full], namesNeighbours: [...full].filter((id) => !notAsked.has(id) && (speaks.has(id) || drawnDataById.get(id)?.namesNeighbours)), routesRead: [...routesRead], bundlesRead: withBundles, seenEdges, linkUpdates, mainAddresses, older };
 }

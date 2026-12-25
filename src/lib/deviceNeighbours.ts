@@ -21,6 +21,7 @@
  * `applyCrawlChanges`, one undo step.
  */
 import type { CrawledDevice, DeviceNeighbours, Neighbor } from './ipc';
+import { drawnSize } from './layoutFootprint';
 import { reconcile, type Change } from './reconcile';
 import { chooseHandles } from './routeLinks';
 import { shortInterface } from './shortInterface';
@@ -28,6 +29,7 @@ import { sshAddress } from './sshLaunch';
 import { buildTopology, findDrawnNode, identitiesOfNode, macKey } from './topology';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, LinkData } from '../types/domain';
+import { standsForDevice } from './deviceKind';
 
 /** Where the project already has a neighbour. */
 export type NeighbourPlace = 'thisPage' | 'otherPage' | 'nowhere';
@@ -69,7 +71,7 @@ function rowKey(n: Neighbor): string {
   return [shortInterface(n.localInterface ?? ''), n.shortName.trim().toLowerCase(), shortInterface(n.remoteInterface ?? '')].join('|');
 }
 
-const deviceNodes = (page: ProjectPage): TopoNode[] => (page.nodes as TopoNode[]).filter((n) => n.type === 'device');
+const deviceNodes = (page: ProjectPage): TopoNode[] => (page.nodes as TopoNode[]).filter(standsForDevice);
 const labelOf = (n: TopoNode | undefined): string => String((n?.data as DeviceNodeData | undefined)?.label ?? '');
 
 /** The drawn node a neighbour is, among `nodes`, by the rule a crawl uses. */
@@ -185,8 +187,10 @@ export interface NeighbourPlan {
   links: number;
 }
 
-/** How far apart the spots round a device are, for a card with its three lines under it. */
-const RING = 280;
+/** How far apart the spots round a device are: for a symbol with its name
+ *  under it, and for a card, which is as much wider. */
+const RING = 210;
+const CARD_RING = 280;
 const GAP = 40;
 
 type Box = { x: number; y: number; w: number; h: number };
@@ -205,6 +209,7 @@ export function spotsAround(centre: TopoNode, taken: Box[], count: number, size:
   const [cx, cy] = [c.x + c.w / 2, c.y + c.h / 2];
   const used = [...taken];
   const out: { x: number; y: number }[] = [];
+  const apart = size.w > size.h * 1.5 ? CARD_RING : RING;
   for (let ring = 1; out.length < count && ring <= 40; ring++) {
     const slots = 8 * ring;
     for (let i = 0; i < slots && out.length < count; i++) {
@@ -212,8 +217,8 @@ export function spotsAround(centre: TopoNode, taken: Box[], count: number, size:
       const step = i % 2 === 1 ? (i + 1) / 2 : -i / 2;
       const angle = Math.PI / 2 + (step * 2 * Math.PI) / slots;
       // Wider than tall, as the cards are.
-      const x = Math.round(cx + Math.cos(angle) * RING * ring * 1.25 - size.w / 2);
-      const y = Math.round(cy + Math.sin(angle) * RING * ring - size.h / 2);
+      const x = Math.round(cx + Math.cos(angle) * apart * ring * 1.25 - size.w / 2);
+      const y = Math.round(cy + Math.sin(angle) * apart * ring - size.h / 2);
       const box = { x, y, w: size.w, h: size.h };
       if (used.some((u) => overlaps(u, box))) continue;
       used.push(box);
@@ -274,7 +279,7 @@ export function planNeighbours(input: {
   const wanted = new Set(rows.filter((r) => r.place === 'thisPage' && r.nodeId).map((r) => r.nodeId!));
   const nodes = (page.nodes as TopoNode[]).filter((n) => n.id === nodeId || wanted.has(n.id) || !identitiesOfNode(n).some((k) => own.has(k)));
   const edges = page.edges as TopoEdge[];
-  const topo = buildTopology({ devices: [self], notVisited: [] }, projectId, { existingNodes: nodes, existingEdges: edges });
+  const topo = buildTopology({ devices: [self], notVisited: [] }, projectId, { nodeStyle: page.canvas?.nodeStyle, linkPath: page.canvas?.linkStyle?.pathType, existingNodes: nodes, existingEdges: edges });
   const changes = reconcile({ page: { nodes, edges }, topo, devices: [self], inScope: null })
     .filter((c) => c.kind === 'added' && c.accept)
     // A link that does not reach the device asked is none of its neighbours'.
@@ -283,7 +288,12 @@ export function planNeighbours(input: {
 
   // A device the project holds on another page is drawn as that device:
   // what the project knows of it, not what one neighbour said of it.
-  const elsewhere = doc.pages.filter((p) => p.id !== pageId).flatMap((p) => deviceNodes(p));
+  const others = doc.pages.filter((p) => p.id !== pageId);
+  const elsewhere = others.flatMap((p) => deviceNodes(p));
+  // Its size with it, but for one from a page that draws its devices the
+  // other way: a symbol's size is not a card's.
+  const style = page.canvas?.nodeStyle ?? 'glyph';
+  const alike = new Set(others.filter((p) => (p.canvas?.nodeStyle ?? 'glyph') === style).flatMap((p) => deviceNodes(p).map((n) => n.id)));
   const held = (n: TopoNode): TopoNode => {
     const d = n.data as DeviceNodeData;
     const hit = findDrawnNode(elsewhere, { mac: d.mac ?? d.chassisMac ?? null, address: addressOf(d), name: d.hostname ?? d.label });
@@ -295,12 +305,14 @@ export function planNeighbours(input: {
     delete copy.groupId;
     delete copy.rackU;
     delete copy.locked;
-    return { ...n, type: source.type, width: source.width ?? n.width, height: source.height ?? n.height, data: copy } as TopoNode;
+    const size = alike.has(source.id) ? { width: source.width ?? n.width, height: source.height ?? n.height } : {};
+    return { ...n, type: source.type, ...size, data: copy } as TopoNode;
   };
 
   // Round the device, clear of what is drawn.
   const added = changes.flatMap((c) => c.addNodes ?? []).map(held);
-  const size = { w: Math.max(...added.map((n) => n.width ?? 176), 0) || 176, h: Math.max(...added.map((n) => n.height ?? 96), 0) || 96 };
+  const drawn = drawnSize(page.canvas?.nodeStyle);
+  const size = { w: Math.max(drawn.width, ...added.map((n) => n.width ?? 0)), h: Math.max(drawn.height, ...added.map((n) => n.height ?? 0)) };
   const spots = spotsAround(device, (page.nodes as TopoNode[]).filter((n) => n.id !== nodeId).map(boxOf), added.length, size);
   const placed = new Map<string, TopoNode>();
   added.forEach((n, i) => placed.set(n.id, { ...n, position: spots[i] ?? n.position }));

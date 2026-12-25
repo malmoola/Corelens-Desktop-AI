@@ -16,10 +16,7 @@ os: huawei_vrp
 name: VRP
 ntc_platform: huawei_vrp
 phase: 2
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: display version
@@ -42,7 +39,14 @@ session:
     off:
       - screen-length 0 temporary
     source: scrapli_community huawei_vrp on_open; Corelens huawei dialect
-role_hint: []
+role_hint:
+  # A switch and a router run the same system; the line of the uptime names
+  # the product. So does a firewall, whose policy this catalog does not
+  # read: it is left to its model.
+  - match: (?i)\bSwitch uptime is|HUAWEI (S|CE)\d
+    role: switch
+  - match: (?i)\bRouter uptime is|HUAWEI (AR|NE|CX)\d|HUAWEI ATN\b
+    role: router
 role_defaults: {}
 caps_probe: []
 commands:
@@ -57,6 +61,17 @@ commands:
     verified: lab
     evidence: ntc-templates tests (7 captures)
     corelens_reader: true
+  - id: display_esn
+    cmd: display esn
+    gate: always
+    parser: reader:huawei_esn
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's command references
+    corelens_reader: true
   - id: display_interface_brief
     cmd: display interface brief
     gate: always
@@ -70,46 +85,46 @@ commands:
   - id: display_ip_interface_brief
     cmd: display ip interface brief
     gate: always
-    parser: none
+    parser: reader:vrp_ip_interface_brief
     feeds:
       - interface
       - ip_address
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
     corelens_reader: true
-  - id: display_lldp_neighbor_information_verbose
-    cmd: display lldp neighbor-information verbose
+  - id: display_lldp_neighbor
+    cmd: display lldp neighbor
     gate: always
-    parser: none
+    parser: reader:huawei_lldp_neighbor
     feeds:
       - neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
   - id: display_arp
     cmd: display arp
     gate: always
-    parser: none
+    parser: reader:huawei_arp
     feeds:
       - arp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
     corelens_reader: true
   - id: display_ospf_peer
     cmd: display ospf peer
     gate: always
-    parser: none
+    parser: reader:vrp_ospf_peer
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
   - id: display_bgp_peer
     cmd: display bgp peer
     gate: always
@@ -155,27 +170,26 @@ commands:
     verified: docs
     evidence: Corelens reader; layout from H3C's Comware 7 spanning-tree command reference, a published HP 1910 (Comware 5) capture and the Huawei VRP field list of NOC's spanning-tree script
     corelens_reader: true
-  - id: display_link_aggregation_summary_display_eth_trunk
-    cmd: display link-aggregation summary | display eth-trunk
+  - id: display_eth_trunk
+    cmd: display eth-trunk
     gate: always
-    parser: none
+    parser: reader:huawei_eth_trunk
     feeds:
-      - vlan
       - lag
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
   - id: display_vrrp_brief
     cmd: display vrrp brief
     gate: always
-    parser: none
+    parser: reader:vrp_vrrp
     feeds:
       - fhrp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
   - id: display_mac_address
     cmd: display mac-address
     gate: always
@@ -189,13 +203,13 @@ commands:
   - id: display_ip_routing_table
     cmd: display ip routing-table
     gate: always
-    parser: none
+    parser: reader:huawei_routing_table
     feeds:
       - route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Huawei's S-series command reference
     corelens_reader: true
   - id: display_current_configuration
     cmd: display current-configuration
@@ -208,4 +222,4 @@ commands:
     verified: docs
     evidence: a configuration; no parser to verify
 live_path: []
-note: "Phase-2 stub: the commands are catalogued, the session block is taken from scrapli; parsers come with Phase 2."
+note: "The session block is taken from scrapli. `display stp brief` is read by no parser: `display stp` gives the same ports with more of each."

@@ -43,6 +43,7 @@ use corelens_topology::identity::name_key;
 use crate::cite::AtKind;
 use crate::collection_db as cdb;
 use crate::commands::AppState;
+use crate::mcp::audit::when;
 use crate::mcp::changes::platform::Platform;
 use crate::mcp::changes::{impact_source, objects, verify};
 use crate::mcp::redact;
@@ -309,8 +310,8 @@ pub(crate) fn failure(
     };
     if source.net.boxes.is_empty() {
         return Err(format!(
-            "Collection run {} reached no device, so there is nothing to model a failure over.",
-            run.id
+            "The collection run of {} reached no device, so there is nothing to model a failure over.",
+            when(run.started_ms)
         ));
     }
     let request = corelens_path::Request {
@@ -318,7 +319,7 @@ pub(crate) fn failure(
         down_links: ask.down_links.clone(),
         ..Default::default()
     };
-    crate::collection::known_down(&source.net, &run.id, &request)?;
+    crate::collection::known_down(&source.net, run.started_ms, &request)?;
     // Names as the run gives them.
     let named = |n: &str| {
         source
@@ -423,22 +424,21 @@ pub(crate) fn change(
     }
     let secrets = crate::mcp::vault_secrets(state);
     let run = run_of(state, project_id, ask.run_id.as_deref())?;
-    let (source, input) = {
-        let conn = state.db.lock().map_err(|e| e.to_string())?;
-        (
-            impact_source::load(&conn, &run.id).map_err(|e| e.to_string())?,
-            cdb::topology_input(&conn, &run.id).map_err(|e| e.to_string())?,
-        )
-    };
+    let (source, input) = crate::db::reading(&state.db, |conn| {
+        Ok((
+            impact_source::load(conn, &run.id).map_err(|e| e.to_string())?,
+            cdb::topology_input(conn, &run.id).map_err(|e| e.to_string())?,
+        ))
+    })?;
     if source.net.boxes.is_empty() {
         return Err(format!(
-            "Collection run {} reached no device, so there is nothing to apply a change to.",
-            run.id
+            "The collection run of {} reached no device, so there is nothing to apply a change to.",
+            when(run.started_ms)
         ));
     }
     let Some(b) = source.net.find_box(&ask.device) else {
         let names: Vec<String> = source.net.boxes.iter().map(|b| b.name.clone()).collect();
-        return Err(format!("\"{}\" is not a device of collection run {}, so a change cannot be modelled on it. It could be: {}.", ask.device.trim(), run.id, crate::collection::likest(&ask.device, names, str::to_ascii_lowercase).join(", ")));
+        return Err(format!("\"{}\" is not a device of the collection run of {}, so a change cannot be modelled on it. It could be: {}.", ask.device.trim(), when(run.started_ms), crate::collection::likest(&ask.device, names, str::to_ascii_lowercase).join(", ")));
     };
     let name = source.net.boxes[b].name.clone();
     let platform = platform_of(source.run.device(&name).and_then(|d| d.os.as_deref()));
@@ -480,7 +480,7 @@ pub(crate) fn change(
         }
         (p, _) => {
             let why = match p {
-                Some(_) => format!("Collection run {} kept no running configuration of {name}, so the lines cannot be read against it.", run.id),
+                Some(_) => format!("The collection run of {} kept no running configuration of {name}, so the lines cannot be read against it.", when(run.started_ms)),
                 None => format!("Corelens reads no configuration lines for {name}'s platform."),
             };
             lines

@@ -207,8 +207,8 @@ impl Over<'_> {
                 return Judged {
                     verdict: unjudged(
                         format!(
-                            "Run {} has no device called {d}. Its devices: {}.",
-                            self.run.id,
+                            "The {} has no device called {d}. Its devices: {}.",
+                            self.run.named(),
                             self.names.join(", ")
                         ),
                         Vec::new(),

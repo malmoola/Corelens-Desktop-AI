@@ -14,9 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Cite, Finding, Sources, TopoLink};
+use crate::correlate::Port;
+use crate::model::{Cite, Finding, NotChecked, Sources, TopoLink};
 use crate::playbook::{Layer, Severity};
-use crate::rules::{fill, finding_id};
+use crate::rules::{finding_id, say};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +38,10 @@ pub struct AnalysisSpec {
     /// the commands that fill them.
     #[serde(default)]
     pub needs: Vec<String>,
+    /// Other tables it reads its rows with: asked for with them, and no
+    /// reason by themselves to look at a device.
+    #[serde(default)]
+    pub with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,6 +147,7 @@ fn resolve(input: &Input<'_>, r: &Read<'_>) -> Vec<Cite> {
             command: s.command.clone(),
             at_ms: s.asked_ms,
             run: run.to_string(),
+            collected: false,
         })
         .collect()
 }
@@ -183,6 +189,18 @@ pub fn canon_port(p: &str) -> String {
     format!("{short}{rest}")
 }
 
+/// Where a port comes among a device's others: by kind, then by number, so
+/// `Gi1/0/2` is before `Gi1/0/10`.
+pub(crate) fn port_order(p: &str) -> (String, Vec<u64>) {
+    let p = canon_port(p);
+    let split = p.find(|c: char| c.is_ascii_digit()).unwrap_or(p.len());
+    let numbers = p[split..]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .collect();
+    (p[..split].to_string(), numbers)
+}
+
 /// A VLAN list as devices write one: `1-10,20`, `ALL`, `none`.
 pub fn vlan_set(list: &str) -> BTreeSet<u16> {
     let l = list.trim().to_ascii_lowercase();
@@ -207,15 +225,15 @@ pub fn vlan_set(list: &str) -> BTreeSet<u16> {
     out
 }
 
-fn rows<'a>(t: &'a DeviceTables, table: &str) -> &'a [BTreeMap<String, String>] {
+pub(crate) fn rows<'a>(t: &'a DeviceTables, table: &str) -> &'a [BTreeMap<String, String>] {
     t.get(table).map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn get<'a>(r: &'a BTreeMap<String, String>, f: &str) -> &'a str {
+pub(crate) fn get<'a>(r: &'a BTreeMap<String, String>, f: &str) -> &'a str {
     r.get(f).map(String::as_str).unwrap_or("")
 }
 
-fn port_row<'a>(
+pub(crate) fn port_row<'a>(
     t: &'a DeviceTables,
     table: &str,
     field: &str,
@@ -227,6 +245,378 @@ fn port_row<'a>(
         .find(|r| canon_port(get(r, field)) == want)
 }
 
+/// The ports of a list as a table holds one, commas or spaces between
+/// them; what is not a port's name (`--` for none) is left out.
+fn port_list(list: &str) -> impl Iterator<Item = &str> {
+    list.split([',', ' '])
+        .map(str::trim)
+        .filter(|p| p.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()))
+}
+
+/// The rows of `bundles` that say `port` is a member of a bundle (a
+/// port-channel, a LAG), with the bundle's name as the device writes it.
+pub(crate) fn bundle_of<'t>(t: &'t DeviceTables, port: &str) -> Option<&'t str> {
+    let want = canon_port(port);
+    rows(t, "bundles")
+        .iter()
+        .find(|r| {
+            !get(r, "bundle").is_empty()
+                && canon_port(get(r, "bundle")) != want
+                && port_list(get(r, "members")).any(|m| canon_port(m) == want)
+        })
+        .map(|r| get(r, "bundle"))
+}
+
+/// A port a device names as a member of one of its bundles.
+struct Member<'t> {
+    /// Named as its own row names it.
+    name: String,
+    row: Option<&'t TableRow>,
+    /// Its own row does not say what the bundle's does: a member the
+    /// device has suspended, or one set by hand. It is a member all the
+    /// same, and what is set on the bundle is applied to it.
+    apart: bool,
+}
+
+/// One end of a link as the port a setting is made on.
+struct End<'t> {
+    /// The link's own port, or the bundle it is a member of.
+    port: String,
+    row: &'t TableRow,
+    /// Where `port` is a bundle: every port its device names as a member
+    /// of it, each named as its own row names it, with that row.
+    members: Vec<Member<'t>>,
+    /// The rows of `bundles` that name those members.
+    named_by: Vec<&'t TableRow>,
+    /// The far end's bundle, as `DEVICE PORT`, where the far device names
+    /// one and this end's device names none for this end: this end, and
+    /// `cabled`, are then the ports cabled to that bundle.
+    cabled_into: Option<String>,
+    /// The other ports of this device cabled to members of that bundle
+    /// and set as this end is: this end stands for them too.
+    cabled: Vec<(String, &'t TableRow)>,
+    /// No link was given on that bundle itself, so nothing names this
+    /// end's own bundle: `port` is one of the cabled ports, and nearly
+    /// always a member of a bundle that was not read.
+    unseen: bool,
+}
+
+impl End<'_> {
+    /// The members by name: `Twe1/0/5, Twe1/0/6`.
+    fn member_names(&self) -> String {
+        self.members
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// What a finding on this end says of its members, as evidence: which
+    /// they are, and which of them are not set as the bundle is.
+    fn members_said(&self, device: &str, what: &str) -> Vec<String> {
+        if self.members.is_empty() {
+            return Vec::new();
+        }
+        let mut out = vec![format!(
+            "Member ports of {device} {}, which take {what} from it: {}",
+            self.port,
+            self.member_names()
+        )];
+        let apart: Vec<&str> = self
+            .members
+            .iter()
+            .filter(|m| m.apart)
+            .map(|m| m.name.as_str())
+            .collect();
+        if !apart.is_empty() {
+            out.push(format!(
+                "Of those, set differently from {} where this run read them: {}",
+                self.port,
+                apart.join(", ")
+            ));
+        }
+        out
+    }
+
+    /// What a finding says of an end whose device named no bundle for it
+    /// while the far end is one: which of its ports are cabled to that
+    /// bundle, and what that makes of them.
+    fn cabled_said(&self, device: &str) -> Option<String> {
+        let into = self.cabled_into.as_deref()?;
+        let others: Vec<&str> = self.cabled.iter().map(|(p, _)| p.as_str()).collect();
+        if self.unseen {
+            let mut ports = vec![self.port.as_str()];
+            ports.extend(others);
+            return Some(format!(
+                "{device} {} {} cabled to member ports of {into}, a port-channel, so most likely in a port-channel of {device} that this run did not read",
+                ports.join(", "),
+                if ports.len() == 1 { "is" } else { "are, set alike, and" }
+            ));
+        }
+        (!others.is_empty()).then(|| {
+            format!(
+                "{device} {} {} cabled to member ports of {into} and set as {device} {} is",
+                others.join(", "),
+                if others.len() == 1 { "is" } else { "are" },
+                self.port
+            )
+        })
+    }
+
+    /// The rows read for this end: its own, its members', the rows that
+    /// say they are members, and those of the ports it stands for.
+    fn reads<'r>(&'r self, device: &'r str, table: &'static str) -> Vec<Read<'r>> {
+        let mut out = vec![row_of(device, table, self.row)];
+        out.extend(
+            self.members
+                .iter()
+                .filter_map(|m| m.row.map(|r| row_of(device, table, r))),
+        );
+        out.extend(self.named_by.iter().map(|r| row_of(device, "bundles", r)));
+        out.extend(self.cabled.iter().map(|(_, r)| row_of(device, table, r)));
+        out
+    }
+}
+
+/// The end of a link as the port its settings in `table` are made on. A
+/// member of a port-channel takes them from the bundle: two switches
+/// joined by a bundle of four ports are joined by one trunk, not four, and
+/// what is wrong with it is wrong once. So the end is the bundle when the
+/// port is a member whose own row says the same as the bundle's (`same`),
+/// or has none; a member set apart from its bundle is an end of its own.
+/// A bundle's members are every port its device names as one, set as the
+/// bundle is or not: what is configured on the bundle reaches them all.
+/// Nothing when the table has no row for either.
+fn end_of<'t>(
+    t: &'t DeviceTables,
+    port: &str,
+    table: &str,
+    same: &dyn Fn(&TableRow, &TableRow) -> bool,
+) -> Option<End<'t>> {
+    let own = port_row(t, table, "port", port);
+    let bundle = bundle_of(t, port)
+        .and_then(|b| port_row(t, table, "port", b).map(|row| (b, row)))
+        .filter(|(_, row)| own.is_none_or(|o| same(o, row)));
+    let (port, row) = match (bundle, own) {
+        // Named as the table's own row names the bundle.
+        (Some((b, row)), _) => (
+            Some(get(row, "port"))
+                .filter(|p| !p.is_empty())
+                .unwrap_or(b)
+                .to_string(),
+            row,
+        ),
+        (None, Some(row)) => (port.to_string(), row),
+        (None, None) => return None,
+    };
+    let want = canon_port(&port);
+    let mut members: Vec<Member<'t>> = Vec::new();
+    let mut named_by = Vec::new();
+    for r in rows(t, "bundles")
+        .iter()
+        .filter(|r| canon_port(get(r, "bundle")) == want)
+    {
+        let mut any = false;
+        for m in port_list(get(r, "members")) {
+            if canon_port(m) == want {
+                continue;
+            }
+            any = true;
+            let theirs = port_row(t, table, "port", m);
+            let name = theirs.map(|o| get(o, "port")).unwrap_or(m);
+            if !members
+                .iter()
+                .any(|n| canon_port(&n.name) == canon_port(name))
+            {
+                members.push(Member {
+                    name: name.to_string(),
+                    row: theirs,
+                    apart: theirs.is_some_and(|o| !same(o, row)),
+                });
+            }
+        }
+        if any {
+            named_by.push(r);
+        }
+    }
+    Some(End {
+        port,
+        row,
+        members,
+        named_by,
+        cabled_into: None,
+        cabled: Vec::new(),
+        unseen: false,
+    })
+}
+
+/// The two ends a setting is compared on across one link.
+struct Pair<'t> {
+    ea: End<'t>,
+    eb: End<'t>,
+}
+
+/// Each link as the ends a setting in `table` is compared on, once for
+/// each pair of ends: `Some` at the link the comparison is made at, `None`
+/// at a link that is another cable of a bundle already compared.
+///
+/// Two ends that both name their bundle are that pair of bundles, however
+/// many of its cables are links here. Where only one device says which
+/// ports its bundle is made of (the other's platform has no command for
+/// it at this depth, or none at all), the other end's cables are still
+/// one trunk: its ports cabled to members of that bundle, and set alike,
+/// are compared once. On the port the link drawn on the bundle itself
+/// names, where there is one; else on the first cabled port, which then
+/// says that its own bundle was not read.
+fn pairs<'t>(
+    now: &'t BTreeMap<String, DeviceTables>,
+    links: &[TopoLink],
+    table: &str,
+    same: &dyn Fn(&TableRow, &TableRow) -> bool,
+) -> Vec<Option<Pair<'t>>> {
+    /// A bundle one device names, and the device at its far end that names
+    /// none for its own end.
+    type Group = (String, String, String);
+    struct Entry<'t> {
+        pair: Pair<'t>,
+        /// The group, whether the silent end is `eb`, and whether the link
+        /// was given on the bundle itself.
+        group: Option<(Group, bool, bool)>,
+    }
+    // A device that names no bundle at all was not asked, or has no way
+    // to say: one that names some and not this port has said the port is
+    // in none, and is compared as it stands.
+    let silent = |t: &DeviceTables| rows(t, "bundles").is_empty();
+    let mut entries: Vec<Option<Entry<'t>>> = Vec::with_capacity(links.len());
+    for l in links {
+        let (Some(ta), Some(tb)) = (now.get(&l.a), now.get(&l.b)) else {
+            entries.push(None);
+            continue;
+        };
+        let (Some(mut ea), Some(mut eb)) = (
+            end_of(ta, &l.a_port, table, same),
+            end_of(tb, &l.b_port, table, same),
+        ) else {
+            entries.push(None);
+            continue;
+        };
+        let group = if !ea.members.is_empty() && silent(tb) {
+            eb.cabled_into = Some(format!("{} {}", l.a, ea.port));
+            Some((
+                (l.a.to_lowercase(), canon_port(&ea.port), l.b.to_lowercase()),
+                true,
+                canon_port(&l.a_port) == canon_port(&ea.port),
+            ))
+        } else if !eb.members.is_empty() && silent(ta) {
+            ea.cabled_into = Some(format!("{} {}", l.b, eb.port));
+            Some((
+                (l.b.to_lowercase(), canon_port(&eb.port), l.a.to_lowercase()),
+                false,
+                canon_port(&l.b_port) == canon_port(&eb.port),
+            ))
+        } else {
+            None
+        };
+        entries.push(Some(Entry {
+            pair: Pair { ea, eb },
+            group,
+        }));
+    }
+    // The link each group is compared at: the first given on the bundle
+    // itself, else its first cable.
+    let mut at: BTreeMap<Group, (usize, bool)> = BTreeMap::new();
+    for (i, e) in entries.iter().enumerate() {
+        if let Some((g, _, direct)) = e.as_ref().and_then(|e| e.group.as_ref()) {
+            match at.get(g) {
+                Some((_, true)) => {}
+                Some((_, false)) if !direct => {}
+                _ => {
+                    at.insert(g.clone(), (i, *direct));
+                }
+            }
+        }
+    }
+    // Each other cable of a group is folded into that comparison when its
+    // port is set as the one compared; one set differently is compared on
+    // its own, and is cabled into the bundle all the same.
+    for i in 0..entries.len() {
+        let Some((g, silent_b, direct)) = entries[i].as_ref().and_then(|e| e.group.clone()) else {
+            continue;
+        };
+        let (rep, rep_direct) = at[&g];
+        if i == rep {
+            let e = entries[i].as_mut().expect("the entry just read");
+            let end = if silent_b {
+                &mut e.pair.eb
+            } else {
+                &mut e.pair.ea
+            };
+            end.unseen = !rep_direct;
+            continue;
+        }
+        if direct {
+            // A second link given on the bundle: compared as it is given.
+            continue;
+        }
+        let (port, row) = {
+            let e = entries[i].as_ref().expect("the entry just read");
+            let end = if silent_b { &e.pair.eb } else { &e.pair.ea };
+            (end.port.clone(), end.row)
+        };
+        let folded = {
+            let r = entries[rep].as_mut().expect("a group's own link");
+            let rep_silent_b = r.group.as_ref().is_some_and(|(_, b, _)| *b);
+            let end = if rep_silent_b {
+                &mut r.pair.eb
+            } else {
+                &mut r.pair.ea
+            };
+            let fits = std::ptr::eq(end.row, row) || same(row, end.row);
+            if fits
+                && canon_port(&end.port) != canon_port(&port)
+                && !end
+                    .cabled
+                    .iter()
+                    .any(|(p, _)| canon_port(p) == canon_port(&port))
+            {
+                end.cabled.push((port, row));
+            }
+            fits
+        };
+        if folded {
+            entries[i] = None;
+        } else {
+            let e = entries[i].as_mut().expect("the entry just read");
+            let end = if silent_b {
+                &mut e.pair.eb
+            } else {
+                &mut e.pair.ea
+            };
+            end.unseen = true;
+        }
+    }
+    let mut seen = BTreeSet::new();
+    links
+        .iter()
+        .zip(entries)
+        .map(|(l, e)| {
+            let pair = e?.pair;
+            seen.insert(link_key(&l.a, &pair.ea.port, &l.b, &pair.eb.port))
+                .then_some(pair)
+        })
+        .collect()
+}
+
+/// A link by its two ends, whichever way round it was given.
+fn link_key(a: &str, a_port: &str, b: &str, b_port: &str) -> [(String, String); 2] {
+    let mut k = [
+        (a.to_lowercase(), canon_port(a_port)),
+        (b.to_lowercase(), canon_port(b_port)),
+    ];
+    k.sort();
+    k
+}
+
 /// The two ends of every link both of whose devices were reached: the
 /// diagram's links, and those the devices' own neighbour tables show.
 fn ends(input: &Input<'_>) -> Vec<TopoLink> {
@@ -236,12 +626,7 @@ fn ends(input: &Input<'_>) -> Vec<TopoLink> {
         if l.a_port.is_empty() || l.b_port.is_empty() {
             return;
         }
-        let mut k = [
-            (l.a.to_lowercase(), canon_port(&l.a_port)),
-            (l.b.to_lowercase(), canon_port(&l.b_port)),
-        ];
-        k.sort();
-        if seen.insert(k) {
+        if seen.insert(link_key(&l.a, &l.a_port, &l.b, &l.b_port)) {
             out.push(l);
         }
     };
@@ -271,14 +656,120 @@ fn ends(input: &Input<'_>) -> Vec<TopoLink> {
     out
 }
 
+/// A port as an end of a cable: Junos's unit 0 is its port.
+pub(crate) fn cable_end(device: &str, port: &str) -> Port {
+    let p = canon_port(port);
+    (
+        device.to_lowercase(),
+        p.strip_suffix(".0").unwrap_or(&p).to_string(),
+    )
+}
+
+/// The two ports of every link between two reached devices, and, where a
+/// cable is a member of a port-channel at each end, the two port-channels.
+/// A name the device has no such port for (an LLDP neighbour's words for
+/// its port, a label typed on the diagram) is no end of a cable.
+pub(crate) fn port_pairs(input: &Input<'_>) -> Vec<(Port, Port)> {
+    let has = |t: &DeviceTables, device: &str, port: &str| {
+        let ports = rows(t, "interfaces");
+        let want = cable_end(device, port);
+        ports.is_empty()
+            || ports
+                .iter()
+                .any(|r| cable_end(device, get(r, "port")) == want)
+    };
+    let mut out = Vec::new();
+    for l in ends(input) {
+        let (Some(ta), Some(tb)) = (input.now.get(&l.a), input.now.get(&l.b)) else {
+            continue;
+        };
+        if !has(ta, &l.a, &l.a_port) || !has(tb, &l.b, &l.b_port) {
+            continue;
+        }
+        out.push((cable_end(&l.a, &l.a_port), cable_end(&l.b, &l.b_port)));
+        if let (Some(a), Some(b)) = (bundle_of(ta, &l.a_port), bundle_of(tb, &l.b_port)) {
+            out.push((cable_end(&l.a, a), cable_end(&l.b, b)));
+        }
+    }
+    out
+}
+
+/// The field of a `neighbors` row with the port's description, beside
+/// `remote_port`, its port id, where the neighbour said both (LLDP).
+const PORT_DESCRIPTION: &str = "remote_port_description";
+
+/// Settles what each neighbour's port is called, where it said two things
+/// of it. The port id is the port, but not for every maker: Junos sends an
+/// interface index and others a MAC address, and name the port in the
+/// description, which on most platforms is a person's own words. What the
+/// neighbour itself lists as a port, where it was read, is its port; else
+/// the id, unless it is a number or a MAC address and the description
+/// reads as a port's name.
+pub(crate) fn settle_neighbour_ports(tables: &mut BTreeMap<String, DeviceTables>) {
+    let mut names: BTreeMap<(String, usize), String> = BTreeMap::new();
+    for (device, t) in tables.iter() {
+        for (i, n) in rows(t, "neighbors").iter().enumerate() {
+            let (id, said) = (get(n, "remote_port"), get(n, PORT_DESCRIPTION));
+            if said.trim().is_empty() {
+                continue;
+            }
+            let peer = named_among(tables, get(n, "remote"));
+            let lists = |port: &str| {
+                peer.as_ref().is_some_and(|p| {
+                    let want = cable_end(p, port);
+                    rows(&tables[p], "interfaces")
+                        .iter()
+                        .any(|r| cable_end(p, get(r, "port")) == want)
+                })
+            };
+            if !lists(id) && (lists(said) || (!names_a_port(id) && reads_as_a_port(said))) {
+                names.insert((device.clone(), i), said.trim().to_string());
+            }
+        }
+    }
+    for (device, t) in tables.iter_mut() {
+        for (i, n) in t.get_mut("neighbors").into_iter().flatten().enumerate() {
+            n.remove(PORT_DESCRIPTION);
+            if let Some(name) = names.remove(&(device.clone(), i)) {
+                n.insert("remote_port".into(), name);
+            }
+        }
+    }
+}
+
+/// Whether a port id is a name: not an interface index, not a MAC address.
+fn names_a_port(id: &str) -> bool {
+    let bare: String = id
+        .trim()
+        .chars()
+        .filter(|c| !matches!(c, ':' | '.' | '-'))
+        .collect();
+    !(bare.is_empty()
+        || id.trim().chars().all(|c| c.is_ascii_digit())
+        || (bare.len() == 12 && bare.chars().all(|c| c.is_ascii_hexdigit())))
+}
+
+/// Whether a description reads as a port's name (`ge-0/0/0.0`, `eth0`,
+/// `D10`, `13`, `Port 5`) rather than as a person's words.
+fn reads_as_a_port(said: &str) -> bool {
+    static NAME: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        regex::Regex::new(r"^(?:[A-Za-z][A-Za-z\-]{0,30} ?)?\d{1,4}(?:[/.:]\d{1,4})*$")
+            .expect("fixed")
+    })
+    .is_match(said.trim())
+}
+
 /// The reached device a neighbour table's name means: `SW2`,
 /// `SW2.example.test`, `SW2(FDO123)`.
 fn peer_named(input: &Input<'_>, remote: &str) -> Option<String> {
+    named_among(input.now, remote)
+}
+
+pub(crate) fn named_among(now: &BTreeMap<String, DeviceTables>, remote: &str) -> Option<String> {
     let r = remote.trim().to_ascii_lowercase();
     let base = r.split(['.', '(']).next().unwrap_or("");
-    input
-        .now
-        .keys()
+    now.keys()
         .find(|d| {
             let d = d.to_ascii_lowercase();
             !d.is_empty() && (d == r || d == base)
@@ -292,13 +783,19 @@ struct Out<'a> {
     findings: Vec<Finding>,
     /// Analyses that ran (had something to compare) and found nothing.
     ran: BTreeSet<String>,
+    /// What an analysis could not settle, device by device: it did not run
+    /// for that.
+    gaps: Vec<NotChecked>,
+    /// The finding of an open ring → the ring's ports.
+    open_rings: BTreeMap<String, BTreeSet<Port>>,
 }
 
 impl Out<'_> {
     fn ran(&mut self, id: &str) {
         self.ran.insert(id.to_string());
     }
-    /// A finding of `id` on `device`, citing what `reads` were answered by.
+    /// A finding of `id` on `device`, citing what `reads` were answered by;
+    /// the finding's own id.
     fn add(
         &mut self,
         id: &str,
@@ -306,15 +803,15 @@ impl Out<'_> {
         fields: BTreeMap<String, String>,
         evidence: Vec<String>,
         reads: &[Read<'_>],
-    ) {
+    ) -> Option<String> {
         self.ran(id);
-        let Some(mut f) = make(self.specs, id, device, fields, evidence) else {
-            return;
-        };
+        let mut f = make(self.specs, id, device, fields, evidence)?;
         f.cited(cites(self.input, device, reads));
+        let id = f.id.clone();
         if !self.findings.iter().any(|x| x.id == f.id) {
             self.findings.push(f);
         }
+        Some(id)
     }
 }
 
@@ -345,7 +842,7 @@ pub fn make(
         layer: spec.layer,
         severity: spec.severity,
         device: device.to_string(),
-        says: fill(&spec.says, device, &fields),
+        says: say(&spec.says, device, &fields),
         fields,
         evidence: ev,
         fix: spec.fix.clone(),
@@ -414,11 +911,11 @@ fn f(pairs: &[(&str, String)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn is_trunk(r: &BTreeMap<String, String>) -> bool {
+pub(crate) fn is_trunk(r: &BTreeMap<String, String>) -> bool {
     get(r, "mode").to_ascii_lowercase().contains("trunk")
 }
 
-fn vlans_on(t: &DeviceTables) -> BTreeSet<u16> {
+pub(crate) fn vlans_on(t: &DeviceTables) -> BTreeSet<u16> {
     rows(t, "vlans")
         .iter()
         .filter(|r| !get(r, "status").to_ascii_lowercase().contains("suspend"))
@@ -440,18 +937,39 @@ fn up(status: &str) -> bool {
     matches!(status.to_ascii_lowercase().as_str(), "up" | "connected")
 }
 
-/// Every analysis, in a fixed order.
+/// What the analyses came to.
+#[derive(Debug, Default)]
+pub struct Judged {
+    pub findings: Vec<Finding>,
+    /// Those that ran and found nothing.
+    pub passed: BTreeSet<String>,
+    /// What kept one from saying so, on which device.
+    pub gaps: Vec<NotChecked>,
+    /// The id of a finding of an open ring → the ring's ports.
+    pub(crate) open_rings: BTreeMap<String, BTreeSet<Port>>,
+}
+
+/// Every analysis' findings, and those that ran and found nothing.
 pub fn run<'a>(specs: &'a Analyses, input: &'a Input<'a>) -> (Vec<Finding>, BTreeSet<String>) {
+    let judged = judge(specs, input);
+    (judged.findings, judged.passed)
+}
+
+/// Every analysis, in a fixed order.
+pub fn judge<'a>(specs: &'a Analyses, input: &'a Input<'a>) -> Judged {
     let mut out = Out {
         specs,
         input,
         findings: Vec::new(),
         ran: BTreeSet::new(),
+        gaps: Vec::new(),
+        open_rings: BTreeMap::new(),
     };
     let links = ends(input);
     link_checks(&mut out, input, &links);
     expected_up(&mut out, input, &links);
     spanning_tree(&mut out, input);
+    bridging_loops(&mut out, input);
     gateways(&mut out, input);
     addresses(&mut out, input);
     drift(&mut out, input);
@@ -463,120 +981,153 @@ pub fn run<'a>(specs: &'a Analyses, input: &'a Input<'a>) -> (Vec<Finding>, BTre
     vpn_peers(&mut out, input);
     addressed_ports(&mut out, input);
     access_points(&mut out, input);
-    let ran = out
+    let passed = out
         .ran
         .iter()
         .filter(|id| !out.findings.iter().any(|f| &&f.check == id))
         .cloned()
         .collect();
-    (out.findings, ran)
+    Judged {
+        findings: out.findings,
+        passed,
+        gaps: out.gaps,
+        open_rings: out.open_rings,
+    }
+}
+
+/// What a finding on `end` holds of the bundle it is, or is cabled into:
+/// its members where its device names them, and the far bundle where its
+/// own was not read, which is what leaves its fix to the engineer.
+fn bundle_fields(end: &End<'_>, fields: &mut Vec<(&'static str, String)>) {
+    if !end.members.is_empty() {
+        fields.push((crate::plan::BUNDLE_MEMBERS, end.member_names()));
+    }
+    if end.unseen {
+        if let Some(into) = &end.cabled_into {
+            fields.push((crate::plan::BUNDLE_UNSEEN, into.clone()));
+        }
+    }
+}
+
+/// Whether two switchport rows say the same of a trunk: both trunks or
+/// neither, the same VLANs allowed, the same native VLAN.
+fn same_trunk(a: &TableRow, b: &TableRow) -> bool {
+    is_trunk(a) == is_trunk(b)
+        && vlan_set(get(a, "allowed")) == vlan_set(get(b, "allowed"))
+        && get(a, "native") == get(b, "native")
+}
+
+fn same_mtu(a: &TableRow, b: &TableRow) -> bool {
+    get(a, "mtu") == get(b, "mtu")
 }
 
 fn link_checks(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
-    for l in links {
+    // What a trunk carries and how long a frame it takes are set on a
+    // port-channel and followed by its members, so each is compared once
+    // for the bundle, however many of its cables are links here.
+    let mut trunks = pairs(input.now, links, "switchport", &same_trunk);
+    let mut mtus = pairs(input.now, links, "counters", &same_mtu);
+    for (i, l) in links.iter().enumerate() {
         let (ta, tb) = (&input.now[&l.a], &input.now[&l.b]);
-        if let (Some(sa), Some(sb)) = (
-            port_row(ta, "switchport", "port", &l.a_port),
-            port_row(tb, "switchport", "port", &l.b_port),
-        ) {
+        if let Some(Pair { ea, eb }) = trunks[i].take() {
+            let (sa, sb) = (ea.row, eb.row);
             if is_trunk(sa) && is_trunk(sb) {
                 out.ran("x.trunk_vlan_mismatch");
                 out.ran("x.native_vlan_mismatch");
                 let (aa, ab) = (vlan_set(get(sa, "allowed")), vlan_set(get(sb, "allowed")));
                 let both: BTreeSet<u16> =
                     vlans_on(ta).intersection(&vlans_on(tb)).copied().collect();
-                for (dev, port, peer, peer_port, have, lack) in [
-                    (&l.a, &l.a_port, &l.b, &l.b_port, &ab, &aa),
-                    (&l.b, &l.b_port, &l.a, &l.a_port, &aa, &ab),
+                let mut reads = ea.reads(&l.a, "switchport");
+                reads.extend(eb.reads(&l.b, "switchport"));
+                let with_vlans: Vec<Read<'_>> = reads
+                    .iter()
+                    .copied()
+                    .chain([whole(&l.a, "vlans"), whole(&l.b, "vlans")])
+                    .collect();
+                for (dev, end, peer, far, have, lack) in [
+                    (&l.a, &ea, &l.b, &eb, &ab, &aa),
+                    (&l.b, &eb, &l.a, &ea, &aa, &ab),
                 ] {
                     for v in have.difference(lack).filter(|v| both.contains(v)) {
-                        let allowed = if dev == &l.a {
-                            get(sa, "allowed")
-                        } else {
-                            get(sb, "allowed")
-                        };
+                        let (port, peer_port) = (&end.port, &far.port);
+                        let allowed = get(end.row, "allowed");
+                        let mut fields = vec![
+                            ("port", port.clone()),
+                            ("vlan", v.to_string()),
+                            ("peer", peer.clone()),
+                            ("peer_port", peer_port.clone()),
+                            ("allowed", allowed.to_string()),
+                        ];
+                        bundle_fields(end, &mut fields);
+                        let mut evidence = vec![
+                            format!("{dev} {port} allows: {allowed}"),
+                            format!("{peer} {peer_port} allows: {}", get(far.row, "allowed")),
+                        ];
+                        evidence.extend(end.members_said(dev, "the VLANs it carries"));
+                        evidence.extend(end.cabled_said(dev));
+                        evidence.extend(far.cabled_said(peer));
                         out.add(
                             "x.trunk_vlan_mismatch",
                             dev,
-                            f(&[
-                                ("port", port.clone()),
-                                ("vlan", v.to_string()),
-                                ("peer", peer.clone()),
-                                ("peer_port", peer_port.clone()),
-                                ("allowed", allowed.to_string()),
-                            ]),
-                            vec![
-                                format!("{dev} {port} allows: {allowed}"),
-                                format!(
-                                    "{peer} {peer_port} allows: {}",
-                                    if dev == &l.a {
-                                        get(sb, "allowed")
-                                    } else {
-                                        get(sa, "allowed")
-                                    }
-                                ),
-                            ],
-                            &[
-                                row_of(&l.a, "switchport", sa),
-                                row_of(&l.b, "switchport", sb),
-                                whole(&l.a, "vlans"),
-                                whole(&l.b, "vlans"),
-                            ],
+                            f(&fields),
+                            evidence,
+                            &with_vlans,
                         );
                     }
                 }
                 let (na, nb) = (get(sa, "native"), get(sb, "native"));
                 if !na.is_empty() && !nb.is_empty() && na != nb {
-                    out.add(
-                        "x.native_vlan_mismatch",
-                        &l.a,
-                        f(&[
-                            ("port", l.a_port.clone()),
-                            ("native", na.into()),
-                            ("peer", l.b.clone()),
-                            ("peer_port", l.b_port.clone()),
-                            ("peer_native", nb.into()),
-                        ]),
-                        Vec::new(),
-                        &[
-                            row_of(&l.a, "switchport", sa),
-                            row_of(&l.b, "switchport", sb),
-                        ],
-                    );
+                    let mut fields = vec![
+                        ("port", ea.port.clone()),
+                        ("native", na.into()),
+                        ("peer", l.b.clone()),
+                        ("peer_port", eb.port.clone()),
+                        ("peer_native", nb.into()),
+                    ];
+                    bundle_fields(&ea, &mut fields);
+                    let evidence = ea
+                        .members_said(&l.a, "its native VLAN")
+                        .into_iter()
+                        .chain(eb.members_said(&l.b, "its native VLAN"))
+                        .chain(ea.cabled_said(&l.a))
+                        .chain(eb.cabled_said(&l.b))
+                        .collect();
+                    out.add("x.native_vlan_mismatch", &l.a, f(&fields), evidence, &reads);
                 }
             }
         }
-        if let (Some(ca), Some(cb)) = (
-            port_row(ta, "counters", "port", &l.a_port),
-            port_row(tb, "counters", "port", &l.b_port),
-        ) {
-            let (ma, mb) = (get(ca, "mtu"), get(cb, "mtu"));
+        if let Some(Pair { ea, eb }) = mtus[i].take() {
+            let (ma, mb) = (get(ea.row, "mtu"), get(eb.row, "mtu"));
             if !ma.is_empty() && !mb.is_empty() {
                 out.ran("x.mtu_mismatch");
                 if ma != mb {
                     // Said on the end that left the default, which is the one changed.
                     let a_changed = ma != "1500" || mb == "1500";
-                    let (dev, port, peer, peer_port, mine, theirs) = if a_changed {
-                        (&l.a, &l.a_port, &l.b, &l.b_port, ma, mb)
+                    let (dev, end, peer, far, mine, theirs) = if a_changed {
+                        (&l.a, &ea, &l.b, &eb, ma, mb)
                     } else {
-                        (&l.b, &l.b_port, &l.a, &l.a_port, mb, ma)
+                        (&l.b, &eb, &l.a, &ea, mb, ma)
                     };
-                    out.add(
-                        "x.mtu_mismatch",
-                        dev,
-                        f(&[
-                            ("port", port.clone()),
-                            ("mtu", mine.into()),
-                            ("peer", peer.clone()),
-                            ("peer_port", peer_port.clone()),
-                            ("peer_mtu", theirs.into()),
-                        ]),
-                        vec![
-                            format!("{dev} {port}: MTU {mine} bytes"),
-                            format!("{peer} {peer_port}: MTU {theirs} bytes"),
-                        ],
-                        &[row_of(&l.a, "counters", ca), row_of(&l.b, "counters", cb)],
-                    );
+                    let (port, peer_port) = (&end.port, &far.port);
+                    let mut fields = vec![
+                        ("port", port.clone()),
+                        ("mtu", mine.into()),
+                        ("peer", peer.clone()),
+                        ("peer_port", peer_port.clone()),
+                        ("peer_mtu", theirs.into()),
+                    ];
+                    bundle_fields(end, &mut fields);
+                    let mut evidence = vec![
+                        format!("{dev} {port}: MTU {mine} bytes"),
+                        format!("{peer} {peer_port}: MTU {theirs} bytes"),
+                    ];
+                    evidence.extend(end.members_said(dev, "its MTU"));
+                    evidence.extend(far.members_said(peer, "its MTU"));
+                    evidence.extend(end.cabled_said(dev));
+                    evidence.extend(far.cabled_said(peer));
+                    let mut reads = ea.reads(&l.a, "counters");
+                    reads.extend(eb.reads(&l.b, "counters"));
+                    out.add("x.mtu_mismatch", dev, f(&fields), evidence, &reads);
                 }
             }
         }
@@ -729,8 +1280,12 @@ fn expected_up(out: &mut Out<'_>, input: &Input<'_>, links: &[TopoLink]) {
         let mut reads = vec![row_of(dev, "interfaces", r)];
         reads.extend(because.iter().copied());
         match status.as_str() {
-            "admin-down" | "disabled" => out.add("x.port_shut", dev, fields, Vec::new(), &reads),
-            "down" | "notconnect" => out.add("x.expected_up_down", dev, fields, Vec::new(), &reads),
+            "admin-down" | "disabled" => {
+                out.add("x.port_shut", dev, fields, Vec::new(), &reads);
+            }
+            "down" | "notconnect" => {
+                out.add("x.expected_up_down", dev, fields, Vec::new(), &reads);
+            }
             _ => {}
         }
     }
@@ -769,7 +1324,7 @@ fn root_of<'t>(t: &'t DeviceTables, vlan: &str) -> Option<&'t TableRow> {
     })
 }
 
-fn vlan_key(v: &str) -> String {
+pub(crate) fn vlan_key(v: &str) -> String {
     v.to_ascii_uppercase()
         .trim_start_matches("VLAN")
         .trim_start_matches('0')
@@ -929,6 +1484,294 @@ fn spanning_tree(out: &mut Out<'_>, input: &Input<'_>) {
                     &reads,
                 );
             }
+        }
+    }
+}
+
+/// A spanning tree as a sentence calls it: `VLAN0010` is VLAN 10, `MST1`
+/// an MST instance. With its number, to sort by.
+fn tree_number(tree: &str) -> (bool, u32) {
+    let t = tree.to_ascii_uppercase();
+    let digits = t.trim_start_matches(|c: char| !c.is_ascii_digit());
+    (t.starts_with("MST"), digits.parse().unwrap_or(0))
+}
+
+/// `VLAN 10`, `VLANs 10, 20 and 30`, `MST instance 1`.
+fn trees_said(trees: &BTreeSet<(bool, u32)>) -> String {
+    let said = |mst: bool, one: &str, many: &str| {
+        let n: Vec<String> = trees
+            .iter()
+            .filter(|(m, _)| *m == mst)
+            .map(|(_, n)| n.to_string())
+            .collect();
+        match n.as_slice() {
+            [] => String::new(),
+            [x] => format!("{one} {x}"),
+            [most @ .., last] if n.len() <= 8 => format!("{many} {} and {last}", most.join(", ")),
+            _ => format!("{many} {} and {} more", n[..8].join(", "), n.len() - 8),
+        }
+    };
+    [
+        said(false, "VLAN", "VLANs"),
+        said(true, "MST instance", "MST instances"),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" and ")
+}
+
+/// One cable, or one port-channel, between two switches that both see it:
+/// the port at each end as spanning tree names it.
+pub(crate) type Joint<'t> = (Port, Port, &'t str, &'t TableRow);
+
+/// The cables between switches read this run that a neighbour table names
+/// both ends of. The diagram's own links are left out: a line drawn to a
+/// port that has moved since would close a ring that is not there.
+fn cabled<'t>(input: &Input<'t>) -> Vec<Joint<'t>> {
+    let mut out: Vec<Joint<'t>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    let as_tree = |dev: &str, t: &DeviceTables, port: &str| {
+        (
+            dev.to_string(),
+            canon_port(bundle_of(t, port).unwrap_or(port)),
+        )
+    };
+    for (dev, t) in input.now {
+        for n in rows(t, "neighbors") {
+            let (here, there) = (get(n, "local_port"), get(n, "remote_port"));
+            let Some(peer) = peer_named(input, get(n, "remote")) else {
+                continue;
+            };
+            if here.trim().is_empty() || there.trim().is_empty() {
+                continue;
+            }
+            let (a, b) = (
+                as_tree(dev, t, here),
+                as_tree(&peer, &input.now[&peer], there),
+            );
+            // A switch cabled to itself hears itself, on another port.
+            if a == b {
+                continue;
+            }
+            let key = if a < b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            };
+            if seen.insert(key) {
+                out.push((a, b, dev, n));
+            }
+        }
+    }
+    out
+}
+
+/// What a port on a ring is joined to: the port at the other end of the
+/// cable. Two switches heard on one port (a hub between them) are one
+/// segment with it.
+pub(crate) fn segments(cables: &[(&Port, &Port)]) -> Vec<BTreeSet<Port>> {
+    let mut out: Vec<BTreeSet<Port>> = Vec::new();
+    for (a, b) in cables {
+        let mut joined: BTreeSet<Port> = [(*a).clone(), (*b).clone()].into();
+        out.retain(|s| {
+            let same = s.contains(*a) || s.contains(*b);
+            if same {
+                joined.extend(s.iter().cloned());
+            }
+            !same
+        });
+        out.push(joined);
+    }
+    out.sort();
+    out
+}
+
+/// The rings among the segments: each a list of ports in the order a frame
+/// goes round, in by one and out by the next. A ring is found where a port
+/// joins a switch and a segment that are joined already.
+pub(crate) fn rings(segments: &[BTreeSet<Port>]) -> Vec<Vec<Port>> {
+    // The forest so far: (switch, port, segment), one for each port put in.
+    let mut forest: Vec<(&str, &Port, usize)> = Vec::new();
+    let mut out = Vec::new();
+    for (i, segment) in segments.iter().enumerate() {
+        for port in segment {
+            // From this port's switch to this segment, by what is in the
+            // forest: at a switch, out by a port; at a segment, in by one.
+            let mut way: Vec<(Vec<&Port>, &str)> = vec![(Vec::new(), port.0.as_str())];
+            let mut been: BTreeSet<&str> = [port.0.as_str()].into();
+            let mut ring = None;
+            'search: while let Some((ports, at)) = way.pop() {
+                for (_, by, onto) in forest.iter().filter(|(d, _, _)| *d == at) {
+                    if *onto == i {
+                        let mut r = ports.clone();
+                        r.push(by);
+                        ring = Some(r);
+                        break 'search;
+                    }
+                    for (next, into, _) in forest.iter().filter(|(_, _, s)| s == onto) {
+                        if been.insert(next) {
+                            let mut p = ports.clone();
+                            p.extend([*by, *into]);
+                            way.push((p, next));
+                        }
+                    }
+                }
+            }
+            match ring {
+                Some(r) => out.push(r.into_iter().chain([port]).cloned().collect()),
+                None => forest.push((port.0.as_str(), port, i)),
+            }
+        }
+    }
+    out
+}
+
+/// A ring of switches with no port blocked on it. Spanning tree leaves one
+/// port of every ring blocked, so one whose every port forwards carries a
+/// broadcast round without end: BPDUs are filtered on it, or are not heard
+/// both ways. Concluded only where the state of every port of the ring was
+/// read, on every switch of it, and each cable of it is named by a switch's
+/// own neighbour table.
+fn bridging_loops(out: &mut Out<'_>, input: &Input<'_>) {
+    const ID: &str = "x.bridging_loop";
+    let state = |r: &TableRow| get(r, "state").to_ascii_lowercase();
+    // Tree → port → its row.
+    let mut trees: BTreeMap<&str, BTreeMap<Port, &TableRow>> = BTreeMap::new();
+    for (dev, t) in input.now {
+        for r in rows(t, "stp_ports") {
+            trees
+                .entry(get(r, "tree"))
+                .or_default()
+                .insert((dev.clone(), canon_port(get(r, "port"))), r);
+        }
+    }
+    if trees.is_empty() {
+        return;
+    }
+    let cables = cabled(input);
+    // Ruled out only where every way round was read: each cable's far side,
+    // and each VLAN a switch carries.
+    let gaps = crate::rings::gaps(ID, input.now, &cables);
+    if gaps.is_empty() {
+        out.ran(ID);
+    }
+    out.gaps.extend(gaps);
+    // Ring, as its ports in one order → the trees it is open in, and the
+    // ring as it is gone round.
+    type Found = (BTreeSet<(bool, u32)>, Vec<Port>, String);
+    let mut found: BTreeMap<Vec<Port>, Found> = BTreeMap::new();
+    for (tree, ports) in &trees {
+        let forwards = |p: &Port| ports.get(p).is_some_and(|r| state(r) == "forwarding");
+        let open: Vec<(&Port, &Port)> = cables
+            .iter()
+            .filter(|(a, b, ..)| forwards(a) && forwards(b))
+            .map(|(a, b, ..)| (a, b))
+            .collect();
+        for ring in rings(&segments(&open)) {
+            let mut key = ring.clone();
+            key.sort();
+            found
+                .entry(key)
+                .or_insert_with(|| (BTreeSet::new(), ring, tree.to_string()))
+                .0
+                .insert(tree_number(tree));
+        }
+    }
+    for (on, (open_in, ring, tree)) in &found {
+        let row = |p: &Port| trees[tree.as_str()][p];
+        let name = |p: &Port| get(row(p), "port").to_string();
+        let role = |p: &Port| get(row(p), "role").to_ascii_lowercase();
+        let of_ring: Vec<&Joint<'_>> = cables
+            .iter()
+            .filter(|(a, b, ..)| on.contains(a) && on.contains(b))
+            .collect();
+        // On a cable whose BPDUs are heard one end is the designated port
+        // and the other is not. Both designated is where they are not: the
+        // end on the lower switch is the one that should have blocked.
+        let lower = |d: &str| {
+            let r = input.roles.get(d).map(|r| r.to_ascii_lowercase());
+            r.is_some_and(|r| r.contains("access") || r.contains("edge"))
+        };
+        let unheard = of_ring
+            .iter()
+            .find(|(a, b, ..)| role(a) == "designated" && role(b) == "designated")
+            .map(|(a, b, ..)| {
+                if lower(&b.0) && !lower(&a.0) {
+                    (b, a)
+                } else {
+                    (a, b)
+                }
+            });
+        let Some((here, there)) = unheard.or_else(|| of_ring.first().map(|(a, b, ..)| (a, b)))
+        else {
+            continue;
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for p in ring {
+            if !names.contains(&p.0.as_str()) {
+                names.push(&p.0);
+            }
+        }
+        let round = match names.as_slice() {
+            [one] => format!("{one} and back to {one}"),
+            many => format!("{} and back to {}", many.join(", "), many[0]),
+        };
+        let vlans = trees_said(open_in);
+        let evidence = of_ring
+            .iter()
+            .map(|(a, b, ..)| {
+                format!(
+                    "{} {} ({} {}) to {} {} ({} {})",
+                    a.0,
+                    name(a),
+                    role(a),
+                    state(row(a)),
+                    b.0,
+                    name(b),
+                    role(b),
+                    state(row(b))
+                )
+            })
+            .collect();
+        let mut reads: Vec<Read<'_>> = on
+            .iter()
+            .filter_map(|p| input.now.get_key_value(&p.0).map(|(d, _)| (d, row(p))))
+            .map(|(d, r)| row_of(d, "stp_ports", r))
+            .collect();
+        reads.extend(of_ring.iter().map(|(_, _, d, n)| row_of(d, "neighbors", n)));
+        let id = out.add(
+            ID,
+            &here.0,
+            f(&[
+                ("port", name(here)),
+                ("peer", there.0.clone()),
+                ("peer_port", name(there)),
+                ("ring", round),
+                ("vlans", vlans),
+                (
+                    "unheard",
+                    unheard
+                        .map(|_| {
+                            format!(
+                                " Both ends of the link from {} {} to {} {} are designated ports, which is so only where neither hears the other's BPDUs.",
+                                here.0,
+                                name(here),
+                                there.0,
+                                name(there)
+                            )
+                        })
+                        .unwrap_or_default(),
+                ),
+            ]),
+            evidence,
+            &reads,
+        );
+        if let Some(id) = id {
+            out.open_rings
+                .entry(id)
+                .or_default()
+                .extend(on.iter().cloned());
         }
     }
 }
@@ -1580,7 +2423,7 @@ fn addressed_ports(out: &mut Out<'_>, input: &Input<'_>) {
 }
 
 /// A neighbour's platform that is a Cisco access point.
-fn is_access_point(platform: &str) -> bool {
+pub(crate) fn is_access_point(platform: &str) -> bool {
     let p = platform.to_ascii_uppercase();
     p.contains("AIR-") || (p.contains("C91") && p.contains("AX")) || p.contains("CW91")
 }
@@ -1758,6 +2601,440 @@ mod tests {
 
     fn tables(t: &[(&str, Vec<BTreeMap<String, String>>)]) -> DeviceTables {
         t.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    /// An LLDP neighbour's port id is its port, unless it is an interface
+    /// index or a MAC address: then the description names it, where it
+    /// reads as a port. What the neighbour lists as its ports settles it.
+    #[test]
+    fn a_neighbours_port_is_whichever_name_it_goes_by() {
+        let port = |id: &str, said: &str, lists: &[&str]| {
+            let mut now: BTreeMap<String, DeviceTables> = [
+                (
+                    "SW1".to_string(),
+                    tables(&[(
+                        "neighbors",
+                        vec![row(&[
+                            ("local_port", "Gi1/0/1"),
+                            ("remote", "SW2.example.test"),
+                            ("remote_port", id),
+                            (PORT_DESCRIPTION, said),
+                        ])],
+                    )]),
+                ),
+                (
+                    "SW2".to_string(),
+                    tables(&[(
+                        "interfaces",
+                        lists.iter().map(|p| row(&[("port", p)])).collect(),
+                    )]),
+                ),
+            ]
+            .into();
+            settle_neighbour_ports(&mut now);
+            let n = now["SW1"]["neighbors"][0].clone();
+            assert!(!n.contains_key(PORT_DESCRIPTION), "{n:?}");
+            n["remote_port"].clone()
+        };
+        // Its ports were not read.
+        for (id, said, is) in [
+            ("Gi1/0/24", "uplink to SW1", "Gi1/0/24"),
+            ("Gi1/0/24", "Gi1/0/3", "Gi1/0/24"),
+            ("502", "ge-0/0/0.0", "ge-0/0/0.0"),
+            ("502", "to the core", "502"),
+            ("502", "", "502"),
+            ("94f1.2879.5555", "13", "13"),
+            ("00:4e:35:c5:d2:2e", "eth0", "eth0"),
+            ("00:4e:35:c5:d2:2e", "WAN PORT", "00:4e:35:c5:d2:2e"),
+        ] {
+            assert_eq!(port(id, said, &[]), is, "{id} / {said}");
+        }
+        // They were: a port of its own is its port, whatever it looks like.
+        assert_eq!(port("13", "24", &["13", "24"]), "13");
+        assert_eq!(port("rmt-7", "ge-0/0/0", &["ge-0/0/0"]), "ge-0/0/0");
+        assert_eq!(
+            port("Gi1/0/24", "Gi1/0/3", &["Gi1/0/24", "Gi1/0/3"]),
+            "Gi1/0/24"
+        );
+    }
+
+    /// A switch as the loop check reads it: its ports' states in the trees
+    /// given, and who it hears on each.
+    fn bridge(ports: &[(&str, &str, &str, &str)], hears: &[(&str, &str, &str)]) -> DeviceTables {
+        tables(&[
+            ("vlans", vec![row(&[("vlan", "10")])]),
+            (
+                "stp_ports",
+                ports
+                    .iter()
+                    .map(|(tree, port, role, state)| {
+                        row(&[
+                            ("tree", tree),
+                            ("port", port),
+                            ("role", role),
+                            ("state", state),
+                        ])
+                    })
+                    .collect(),
+            ),
+            (
+                "neighbors",
+                hears
+                    .iter()
+                    .map(|(here, who, there)| {
+                        row(&[
+                            ("local_port", here),
+                            ("remote", who),
+                            ("remote_port", there),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ])
+    }
+
+    /// Three switches in a ring, C's port to B in the role and state given.
+    fn triangle(role: &str, state: &str) -> BTreeMap<String, DeviceTables> {
+        let d = ("designated", "forwarding");
+        [
+            (
+                "A".to_string(),
+                bridge(
+                    &[
+                        ("VLAN0010", "GigabitEthernet0/1", d.0, d.1),
+                        ("VLAN0010", "GigabitEthernet0/2", d.0, d.1),
+                    ],
+                    &[("Gi0/1", "B", "Gi0/1"), ("Gi0/2", "C", "Gi0/1")],
+                ),
+            ),
+            (
+                "B".to_string(),
+                bridge(
+                    &[
+                        ("VLAN0010", "GigabitEthernet0/1", "root", "forwarding"),
+                        ("VLAN0010", "GigabitEthernet0/2", d.0, d.1),
+                    ],
+                    &[("Gi0/1", "A", "Gi0/1"), ("Gi0/2", "C", "Gi0/2")],
+                ),
+            ),
+            (
+                "C".to_string(),
+                bridge(
+                    &[
+                        ("VLAN0010", "GigabitEthernet0/1", "root", "forwarding"),
+                        ("VLAN0010", "GigabitEthernet0/2", role, state),
+                    ],
+                    &[("Gi0/1", "A", "Gi0/2"), ("Gi0/2", "B", "Gi0/2")],
+                ),
+            ),
+        ]
+        .into()
+    }
+
+    const LOOP: &str = "x.bridging_loop";
+
+    /// A ring whose every port forwards is a loop, found once, at the cable
+    /// whose two ends both think they lead away from the root.
+    #[test]
+    fn a_ring_with_nothing_blocked_is_a_loop() {
+        let now = triangle("designated", "forwarding");
+        let f = found(&now, &[], LOOP);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(
+            (
+                f[0].fields["port"].as_str(),
+                f[0].fields["peer_port"].as_str()
+            ),
+            ("GigabitEthernet0/2", "GigabitEthernet0/2")
+        );
+        assert!(
+            ["A", "B", "C"]
+                .iter()
+                .all(|d| f[0].fields["ring"].contains(d))
+                && f[0].says.contains("in VLAN 10,")
+                && f[0].says.contains("neither hears the other's BPDUs"),
+            "{}",
+            f[0].says
+        );
+        assert_eq!(f[0].evidence.len(), 3, "{:?}", f[0].evidence);
+    }
+
+    /// One blocked port anywhere on it, in any state that does not forward,
+    /// is what a ring should have; and a ring some part of which was not
+    /// read, or that only the drawing closes, is not called one.
+    #[test]
+    fn a_ring_that_is_blocked_or_not_read_whole_is_no_loop() {
+        for (role, state) in [
+            ("alternate", "blocking"),
+            ("designated", "listening"),
+            ("designated", "learning"),
+            ("root", "broken"),
+        ] {
+            assert!(
+                found(&triangle(role, state), &[], LOOP).is_empty(),
+                "{state}"
+            );
+        }
+        // B did not say its ports' states.
+        let mut now = triangle("designated", "forwarding");
+        now.get_mut("B").unwrap().remove("stp_ports");
+        assert!(found(&now, &[], LOOP).is_empty());
+        // Neither end of one cable hears the other: it may have moved.
+        let mut now = triangle("designated", "forwarding");
+        for d in ["B", "C"] {
+            now.get_mut(d)
+                .unwrap()
+                .get_mut("neighbors")
+                .unwrap()
+                .retain(|n| get(n, "local_port") != "Gi0/2");
+        }
+        let drawn = [TopoLink {
+            a: "B".into(),
+            a_port: "Gi0/2".into(),
+            b: "C".into(),
+            b_port: "Gi0/2".into(),
+        }];
+        assert!(found(&now, &drawn, LOOP).is_empty());
+        // The ring's third cable carries another VLAN.
+        let mut now = triangle("designated", "forwarding");
+        for d in ["B", "C"] {
+            for r in now.get_mut(d).unwrap().get_mut("stp_ports").unwrap() {
+                if get(r, "port") == "GigabitEthernet0/2" {
+                    r.insert("tree".into(), "VLAN0020".into());
+                }
+            }
+        }
+        assert!(found(&now, &[], LOOP).is_empty());
+    }
+
+    /// Why the check does not say it ran, by device; nothing where it does.
+    fn unsettled(now: &BTreeMap<String, DeviceTables>) -> Vec<(String, String)> {
+        let lib = crate::Library::embedded();
+        let (roles, sources) = (BTreeMap::new(), BTreeMap::new());
+        let judged = judge(
+            &lib.analyses,
+            &Input {
+                now,
+                before: None,
+                links: &[],
+                roles: &roles,
+                sources: &sources,
+                before_sources: None,
+            },
+        );
+        assert_eq!(judged.gaps.is_empty(), judged.passed.contains(LOOP));
+        judged.gaps.into_iter().map(|g| (g.device, g.why)).collect()
+    }
+
+    fn trunk(ports: &[&str], allowed: &str) -> Vec<BTreeMap<String, String>> {
+        ports
+            .iter()
+            .map(|p| {
+                row(&[
+                    ("port", p),
+                    ("mode", "trunk"),
+                    ("allowed", allowed),
+                    ("native", "1"),
+                ])
+            })
+            .collect()
+    }
+
+    /// No loop is ruled out where a ring could go through what was not
+    /// read, and the report says which port of which switch leaves it open.
+    #[test]
+    fn no_loop_is_ruled_out_where_a_ring_could_close_unseen() {
+        let healthy = || triangle("alternate", "blocking");
+        assert_eq!(unsettled(&healthy()), []);
+
+        // A switch that did not say what its ports do.
+        let mut now = healthy();
+        now.get_mut("B").unwrap().remove("stp_ports");
+        let why = unsettled(&now);
+        assert!(
+            why.iter()
+                .any(|(d, w)| d == "B" && w.contains("was not read")),
+            "{why:?}"
+        );
+
+        // C was not in the run: both the others lead to it.
+        let mut now = healthy();
+        now.remove("C");
+        let why = unsettled(&now);
+        assert_eq!(why.len(), 2, "{why:?}");
+        assert!(why.iter().all(|(_, w)| w.contains("leads to C")), "{why:?}");
+        // With one cable to it, a ring cannot go through it.
+        for (table, field) in [("neighbors", "local_port"), ("stp_ports", "port")] {
+            now.get_mut("B")
+                .unwrap()
+                .get_mut(table)
+                .unwrap()
+                .retain(|r| canon_port(get(r, field)) == "gi0/1");
+        }
+        assert_eq!(unsettled(&now), []);
+
+        // Nobody was heard at all: not one cable is known.
+        let mut now = healthy();
+        for t in now.values_mut() {
+            t.remove("neighbors");
+        }
+        assert!(!unsettled(&now).is_empty());
+
+        // CDP is off on the cable between B and C alone, a trunk at each end.
+        let mut now = triangle("designated", "forwarding");
+        for d in ["B", "C"] {
+            let t = now.get_mut(d).unwrap();
+            t.get_mut("neighbors")
+                .unwrap()
+                .retain(|n| get(n, "local_port") != "Gi0/2");
+            t.insert("switchport".into(), trunk(&["Gi0/1", "Gi0/2"], "10"));
+        }
+        let why = unsettled(&now);
+        assert!(
+            why.len() == 2 && why.iter().all(|(_, w)| w.contains("no neighbour is heard")),
+            "{why:?}"
+        );
+        // Each is set for a host: a server on a trunk, taken at that word.
+        for d in ["B", "C"] {
+            for r in now.get_mut(d).unwrap().get_mut("stp_ports").unwrap() {
+                if get(r, "port") == "GigabitEthernet0/2" {
+                    r.insert("edge".into(), "portfast edge trunk mode".into());
+                }
+            }
+        }
+        assert_eq!(unsettled(&now), []);
+    }
+
+    /// C runs no spanning tree for VLAN 10 and carries it: every other port
+    /// of the ring forwards in it, C drops no frame of it, and the VLAN it
+    /// does have a tree for says nothing of that.
+    #[test]
+    fn a_vlan_a_switch_runs_no_tree_for_leaves_the_loop_open() {
+        let both = |state: &str| {
+            let mut now = triangle("alternate", state);
+            for t in now.values_mut() {
+                let twenty: Vec<_> = t["stp_ports"]
+                    .iter()
+                    .map(|r| {
+                        let mut r = r.clone();
+                        r.insert("tree".into(), "VLAN0020".into());
+                        r
+                    })
+                    .collect();
+                t.get_mut("stp_ports").unwrap().extend(twenty);
+                t.get_mut("vlans").unwrap().push(row(&[("vlan", "20")]));
+                t.insert("switchport".into(), trunk(&["Gi0/1", "Gi0/2"], "10,20"));
+            }
+            now
+        };
+        assert_eq!(unsettled(&both("blocking")), []);
+        let mut now = both("blocking");
+        let c = now.get_mut("C").unwrap();
+        c.get_mut("stp_ports")
+            .unwrap()
+            .retain(|r| get(r, "tree") != "VLAN0010");
+        let why = unsettled(&now);
+        assert_eq!(why.len(), 1, "{why:?}");
+        assert!(
+            why[0].0 == "C"
+                && why[0]
+                    .1
+                    .contains("VLAN 10, which the switch runs no spanning tree for"),
+            "{why:?}"
+        );
+        // Its trunk to B does not carry the VLAN: there is no way round.
+        now.get_mut("C").unwrap().insert(
+            "switchport".into(),
+            [trunk(&["Gi0/1"], "10,20"), trunk(&["Gi0/2"], "20")].concat(),
+        );
+        assert_eq!(unsettled(&now), []);
+    }
+
+    /// What is heard on a port and is no switch leaves nothing open; an
+    /// unread switch on a port for hosts does.
+    #[test]
+    fn a_phone_or_a_router_is_no_part_of_a_ring() {
+        let with = |remote: &str, platform: &str, capabilities: &str| {
+            let mut now = triangle("alternate", "blocking");
+            for d in ["A", "B"] {
+                let t = now.get_mut(d).unwrap();
+                t.get_mut("stp_ports").unwrap().push(row(&[
+                    ("tree", "VLAN0010"),
+                    ("port", "GigabitEthernet0/9"),
+                    ("role", "designated"),
+                    ("state", "forwarding"),
+                ]));
+                t.get_mut("neighbors").unwrap().push(row(&[
+                    ("local_port", "Gi0/9"),
+                    ("remote", remote),
+                    ("remote_port", "Port 1"),
+                    ("platform", platform),
+                    ("capabilities", capabilities),
+                ]));
+            }
+            unsettled(&now).len()
+        };
+        assert_eq!(
+            with("SEP0200AABBCC01", "Cisco IP Phone 8841", "Host Phone"),
+            0
+        );
+        assert_eq!(with("R-1", "cisco ISR4331/K9", "Router IGMP"), 0);
+        assert_eq!(with("SW-MINI", "cisco WS-C2960C-8TC-L", "Switch IGMP"), 2);
+    }
+
+    /// Two cables between two switches are a ring, the members of one
+    /// port-channel are one cable, and a cable from a switch to itself is a
+    /// ring by itself.
+    #[test]
+    fn two_cables_are_a_ring_and_a_port_channel_is_one_cable() {
+        let d = ("designated", "forwarding");
+        let pair = |ports: &[(&str, &str)], bundle: bool| -> BTreeMap<String, DeviceTables> {
+            ["A", "B"]
+                .iter()
+                .map(|me| {
+                    let other = if *me == "A" { "B" } else { "A" };
+                    let mut t = bridge(
+                        &ports
+                            .iter()
+                            .map(|(tree, p)| (*tree, *p, d.0, d.1))
+                            .collect::<Vec<_>>(),
+                        &[("Gi0/1", other, "Gi0/1"), ("Gi0/2", other, "Gi0/2")],
+                    );
+                    if bundle {
+                        t.insert(
+                            "bundles".into(),
+                            vec![row(&[("bundle", "Po1"), ("members", "Gi0/1, Gi0/2")])],
+                        );
+                    }
+                    (me.to_string(), t)
+                })
+                .collect()
+        };
+        let two = pair(
+            &[
+                ("VLAN0010", "Gi0/1"),
+                ("VLAN0010", "Gi0/2"),
+                ("VLAN0020", "Gi0/1"),
+                ("VLAN0020", "Gi0/2"),
+            ],
+            false,
+        );
+        let f = found(&two, &[], LOOP);
+        assert_eq!(f.len(), 1, "one ring, whatever VLANs it is open in: {f:#?}");
+        assert!(f[0].says.contains("in VLANs 10 and 20,"), "{}", f[0].says);
+        assert!(found(&pair(&[("VLAN0010", "Port-channel1")], true), &[], LOOP).is_empty());
+        let itself: BTreeMap<String, DeviceTables> = [(
+            "A".to_string(),
+            bridge(
+                &[
+                    ("VLAN0010", "Gi0/3", d.0, d.1),
+                    ("VLAN0010", "Gi0/4", d.0, d.1),
+                ],
+                &[("Gi0/3", "A", "Gi0/4"), ("Gi0/4", "A", "Gi0/3")],
+            ),
+        )]
+        .into();
+        assert_eq!(found(&itself, &[], LOOP).len(), 1);
     }
 
     #[test]
@@ -1959,6 +3236,404 @@ mod tests {
         )]
         .into();
         assert!(found(&asa, &[], "x.addressed_port_down").is_empty());
+    }
+
+    /// Two switches joined by a port-channel of two cables. `sw1` and
+    /// `po13` are what SW1's members and its bundle allow; SW2 allows
+    /// VLANs 10, 20 and 30 throughout. `told`: whether the switches say
+    /// which ports their bundles are made of.
+    fn bundled(sw1: [&str; 2], po13: &str, told: bool) -> BTreeMap<String, DeviceTables> {
+        let trunk = |port: &str, allowed: &str, bundle: &str| {
+            let mode = if bundle.is_empty() {
+                "trunk".to_string()
+            } else {
+                format!("trunk (member of bundle {bundle})")
+            };
+            row(&[
+                ("port", port),
+                ("mode", &mode),
+                ("native", "1"),
+                ("allowed", allowed),
+            ])
+        };
+        let vlans = vec![
+            row(&[("vlan", "10"), ("status", "active")]),
+            row(&[("vlan", "20"), ("status", "active")]),
+            row(&[("vlan", "30"), ("status", "active")]),
+        ];
+        let mtu = |port: &str, mtu: &str| row(&[("port", port), ("mtu", mtu)]);
+        let mut a = vec![
+            (
+                "switchport",
+                vec![
+                    trunk("Twe1/0/5", sw1[0], "Po13"),
+                    trunk("Twe1/0/6", sw1[1], "Po13"),
+                    trunk("Po13", po13, ""),
+                ],
+            ),
+            ("vlans", vlans.clone()),
+            (
+                "counters",
+                vec![
+                    mtu("TwentyFiveGigE1/0/5", "9198"),
+                    mtu("TwentyFiveGigE1/0/6", "9198"),
+                    mtu("Port-channel13", "9198"),
+                ],
+            ),
+        ];
+        let mut b = vec![
+            (
+                "switchport",
+                vec![
+                    trunk("Te1/1/1", "10,20,30", "Po1"),
+                    trunk("Te1/1/2", "10,20,30", "Po1"),
+                    trunk("Po1", "10,20,30", ""),
+                ],
+            ),
+            ("vlans", vlans),
+            (
+                "counters",
+                vec![
+                    mtu("TenGigabitEthernet1/1/1", "1500"),
+                    mtu("TenGigabitEthernet1/1/2", "1500"),
+                    mtu("Port-channel1", "1500"),
+                ],
+            ),
+        ];
+        if told {
+            // As IOS says it, a row a member; and as NX-OS does, a row a bundle.
+            a.push((
+                "bundles",
+                vec![
+                    row(&[("bundle", "Po13"), ("members", "Twe1/0/5")]),
+                    row(&[("bundle", "Po13"), ("members", "Twe1/0/6")]),
+                ],
+            ));
+            b.push((
+                "bundles",
+                vec![row(&[("bundle", "Po1"), ("members", "Te1/1/1,Te1/1/2")])],
+            ));
+        }
+        [
+            ("SW1".to_string(), tables(&a)),
+            ("SW2".to_string(), tables(&b)),
+        ]
+        .into()
+    }
+
+    /// The bundle as a discovery draws it, and its two cables as the
+    /// neighbour tables show them.
+    fn bundle_links() -> Vec<TopoLink> {
+        [
+            ("Po13", "Po1"),
+            ("TwentyFiveGigE1/0/5", "TenGigabitEthernet1/1/1"),
+            ("TwentyFiveGigE1/0/6", "TenGigabitEthernet1/1/2"),
+        ]
+        .into_iter()
+        .map(|(a, b)| TopoLink {
+            a: "SW1".into(),
+            a_port: a.into(),
+            b: "SW2".into(),
+            b_port: b.into(),
+        })
+        .collect()
+    }
+
+    // A VLAN taken off a port-channel was reported three times, for the
+    // bundle and for each member that only follows it.
+    #[test]
+    fn a_vlan_missing_on_a_port_channel_is_found_once_on_the_bundle() {
+        let links = bundle_links();
+        let now = bundled(["10,20", "10,20"], "10,20", true);
+        // Drawn as a bundle, seen as its cables, or both: the same finding.
+        for links in [&links[..], &links[..1], &links[1..]] {
+            let found = found(&now, links, "x.trunk_vlan_mismatch");
+            assert_eq!(found.len(), 1, "{links:?}: {found:#?}");
+            let f = &found[0];
+            assert_eq!(
+                (
+                    f.device.as_str(),
+                    f.fields["port"].as_str(),
+                    f.fields["vlan"].as_str(),
+                    f.fields["peer"].as_str(),
+                    f.fields["peer_port"].as_str(),
+                ),
+                ("SW1", "Po13", "30", "SW2", "Po1")
+            );
+            assert_eq!(f.fields["bundle_members"], "Twe1/0/5, Twe1/0/6");
+            assert!(
+                f.evidence.iter().any(|e| e
+                    == "Member ports of SW1 Po13, which take the VLANs it carries from it: Twe1/0/5, Twe1/0/6"),
+                "{:?}",
+                f.evidence
+            );
+        }
+    }
+
+    #[test]
+    fn a_member_set_apart_from_its_bundle_is_found_on_itself() {
+        // The bundle carries VLAN 30; one member's own list has lost it.
+        let now = bundled(["10,20", "10,20,30"], "10,20,30", true);
+        let found = found(&now, &bundle_links(), "x.trunk_vlan_mismatch");
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let f = &found[0];
+        assert_eq!(
+            (f.fields["port"].as_str(), f.fields["peer_port"].as_str()),
+            ("TwentyFiveGigE1/0/5", "Po1")
+        );
+        assert!(
+            !f.fields.contains_key("bundle_members"),
+            "a port of its own has no members: {:?}",
+            f.fields
+        );
+    }
+
+    #[test]
+    fn cables_no_switch_calls_a_bundle_are_compared_each() {
+        let now = bundled(["10,20", "10,20"], "10,20", false);
+        let found = found(&now, &bundle_links()[1..], "x.trunk_vlan_mismatch");
+        let ports: Vec<&str> = found.iter().map(|f| f.fields["port"].as_str()).collect();
+        assert_eq!(ports, ["TwentyFiveGigE1/0/5", "TwentyFiveGigE1/0/6"]);
+        assert!(found
+            .iter()
+            .all(|f| !f.fields.contains_key("bundle_members")));
+    }
+
+    #[test]
+    fn an_mtu_set_on_a_port_channel_differs_once() {
+        let now = bundled(["10,20,30", "10,20,30"], "10,20,30", true);
+        let all = found(&now, &bundle_links(), "x.mtu_mismatch");
+        assert_eq!(all.len(), 1, "{all:#?}");
+        // Seen as its cables alone, it is still the bundle's.
+        let found = found(&now, &bundle_links()[1..], "x.mtu_mismatch");
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let f = &found[0];
+        assert_eq!(
+            (
+                f.device.as_str(),
+                f.fields["port"].as_str(),
+                f.fields["peer_port"].as_str(),
+                f.fields["bundle_members"].as_str(),
+            ),
+            (
+                "SW1",
+                "Port-channel13",
+                "Port-channel1",
+                "TwentyFiveGigE1/0/5, TwentyFiveGigE1/0/6"
+            )
+        );
+    }
+
+    /// [`bundled`] with SW2 naming no bundle of its own (its platform has
+    /// no command for it at this depth), allowing `sw2` on its two cabled
+    /// ports and on Po1, each with MTU `mtu`.
+    fn one_end_silent(sw2: [&str; 3], mtu: &str) -> BTreeMap<String, DeviceTables> {
+        let mut now = bundled(["10,20,30", "10,20,30"], "10,20,30", true);
+        let b = now.get_mut("SW2").unwrap();
+        b.remove("bundles");
+        for (r, allowed) in b.get_mut("switchport").unwrap().iter_mut().zip(sw2) {
+            r.insert("mode".into(), "trunk".into());
+            r.insert("allowed".into(), allowed.into());
+        }
+        for r in b.get_mut("counters").unwrap() {
+            r.insert("mtu".into(), mtu.into());
+        }
+        now
+    }
+
+    // Only the end that says which ports its bundle is made of was read as
+    // a bundle. The other end's cables were then three trunks, and a VLAN
+    // taken off its port-channel three findings, two of them on member
+    // ports with a line written for each.
+    #[test]
+    fn a_vlan_missing_on_the_end_that_names_no_bundle_is_found_once() {
+        let links = bundle_links();
+        let now = one_end_silent(["10,20", "10,20", "10,20"], "1500");
+        // Drawn bundle to bundle beside its cables: the far end is the port
+        // the drawing names, and the cabled ports set like it are its.
+        let all = found(&now, &links, "x.trunk_vlan_mismatch");
+        assert_eq!(all.len(), 1, "{all:#?}");
+        let f = &all[0];
+        assert_eq!(
+            (
+                f.device.as_str(),
+                f.fields["port"].as_str(),
+                f.fields["peer"].as_str(),
+                f.fields["peer_port"].as_str(),
+            ),
+            ("SW2", "Po1", "SW1", "Po13")
+        );
+        assert!(!f.fields.contains_key("bundle_unseen"), "{:?}", f.fields);
+        assert!(
+            f.evidence
+                .iter()
+                .any(|e| e.contains("TenGigabitEthernet1/1/1")
+                    && e.contains("TenGigabitEthernet1/1/2")
+                    && e.contains("cabled to member ports of SW1 Po13")),
+            "{:?}",
+            f.evidence
+        );
+        // Seen as its cables alone: still one finding, on the first cabled
+        // port, which says that its own bundle was not read.
+        let cables = found(&now, &links[1..], "x.trunk_vlan_mismatch");
+        assert_eq!(cables.len(), 1, "{cables:#?}");
+        let f = &cables[0];
+        assert_eq!(
+            (
+                f.device.as_str(),
+                f.fields["port"].as_str(),
+                f.fields["peer_port"].as_str(),
+                f.fields["bundle_unseen"].as_str(),
+            ),
+            ("SW2", "TenGigabitEthernet1/1/1", "Po13", "SW1 Po13")
+        );
+        assert!(
+            f.evidence
+                .iter()
+                .any(|e| e.contains("TenGigabitEthernet1/1/2")
+                    && e.contains("cabled to member ports of SW1 Po13")),
+            "{:?}",
+            f.evidence
+        );
+        // The same from the other side of each link.
+        let turned: Vec<TopoLink> = links
+            .iter()
+            .map(|l| TopoLink {
+                a: l.b.clone(),
+                a_port: l.b_port.clone(),
+                b: l.a.clone(),
+                b_port: l.a_port.clone(),
+            })
+            .collect();
+        assert_eq!(found(&now, &turned, "x.trunk_vlan_mismatch").len(), 1);
+        assert_eq!(found(&now, &turned[1..], "x.trunk_vlan_mismatch").len(), 1);
+    }
+
+    #[test]
+    fn a_cabled_port_set_differently_from_the_others_is_compared_on_its_own() {
+        // Po1 and one cable have lost VLAN 30 and VLAN 20; the other cable
+        // has lost VLAN 30 only: it is not set as Po1 is.
+        let now = one_end_silent(["10", "10,20", "10"], "1500");
+        let all = found(&now, &bundle_links(), "x.trunk_vlan_mismatch");
+        let on: Vec<(&str, &str)> = all
+            .iter()
+            .map(|f| (f.fields["port"].as_str(), f.fields["vlan"].as_str()))
+            .collect();
+        assert_eq!(
+            on,
+            [
+                ("Po1", "20"),
+                ("Po1", "30"),
+                ("TenGigabitEthernet1/1/2", "30")
+            ],
+            "{all:#?}"
+        );
+        // The one apart is still cabled into a bundle its switch did not name.
+        assert_eq!(all[2].fields["bundle_unseen"], "SW1 Po13");
+    }
+
+    #[test]
+    fn an_mtu_set_on_the_end_that_names_no_bundle_differs_once() {
+        let mut now = one_end_silent(["10,20,30", "10,20,30", "10,20,30"], "9198");
+        for r in now
+            .get_mut("SW1")
+            .unwrap()
+            .get_mut("counters")
+            .unwrap()
+            .iter_mut()
+        {
+            r.insert("mtu".into(), "1500".into());
+        }
+        for links in [&bundle_links()[..], &bundle_links()[1..]] {
+            let all = found(&now, links, "x.mtu_mismatch");
+            assert_eq!(all.len(), 1, "{all:#?}");
+            // Named as the link names it, or as the bundle's own row does.
+            assert_eq!(
+                (
+                    all[0].device.as_str(),
+                    canon_port(&all[0].fields["peer_port"])
+                ),
+                ("SW2", "po13".to_string())
+            );
+        }
+        let cables = found(&now, &bundle_links()[1..], "x.mtu_mismatch");
+        assert_eq!(cables[0].fields["bundle_unseen"], "SW1 Port-channel13");
+    }
+
+    #[test]
+    fn a_native_vlan_that_differs_across_a_bundle_one_end_names_is_found_once() {
+        let mut now = one_end_silent(["10,20,30", "10,20,30", "10,20,30"], "1500");
+        for r in now
+            .get_mut("SW2")
+            .unwrap()
+            .get_mut("switchport")
+            .unwrap()
+            .iter_mut()
+        {
+            r.insert("native".into(), "99".into());
+        }
+        let links = bundle_links();
+        let turned: Vec<TopoLink> = links
+            .iter()
+            .map(|l| TopoLink {
+                a: l.b.clone(),
+                a_port: l.b_port.clone(),
+                b: l.a.clone(),
+                b_port: l.a_port.clone(),
+            })
+            .collect();
+        for links in [&links[..], &links[1..], &turned[..], &turned[1..]] {
+            let all = found(&now, links, "x.native_vlan_mismatch");
+            assert_eq!(all.len(), 1, "{links:?}: {all:#?}");
+        }
+    }
+
+    // A port the switch lists as a member of the bundle, suspended and so
+    // read as no trunk, was left out of the members a fix on the bundle
+    // says it reaches, though the switch applies the bundle's lines to it.
+    #[test]
+    fn a_member_the_switch_lists_but_set_differently_is_still_named_as_a_member() {
+        let mut now = bundled(["10,20", "10,20"], "10,20", true);
+        let a = now.get_mut("SW1").unwrap();
+        a.get_mut("switchport").unwrap().push(row(&[
+            ("port", "Twe1/0/7"),
+            ("mode", "down (suspended member of bundle Po13)"),
+            ("native", "1"),
+            ("allowed", "10,20"),
+        ]));
+        a.get_mut("bundles")
+            .unwrap()
+            .push(row(&[("bundle", "Po13"), ("members", "Twe1/0/7")]));
+        let found = found(&now, &bundle_links(), "x.trunk_vlan_mismatch");
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let f = &found[0];
+        assert_eq!(f.fields["bundle_members"], "Twe1/0/5, Twe1/0/6, Twe1/0/7");
+        assert!(
+            f.evidence.iter().any(|e| e
+                == "Member ports of SW1 Po13, which take the VLANs it carries from it: Twe1/0/5, Twe1/0/6, Twe1/0/7"),
+            "{:?}",
+            f.evidence
+        );
+        assert!(
+            f.evidence
+                .iter()
+                .any(|e| e
+                    == "Of those, set differently from Po13 where this run read them: Twe1/0/7"),
+            "{:?}",
+            f.evidence
+        );
+    }
+
+    // Every member differing from the bundle left the finding with no word
+    // of members at all.
+    #[test]
+    fn members_that_all_differ_from_their_bundle_are_still_its_members() {
+        // The bundle has lost VLAN 30; its members' own rows still list it.
+        let now = bundled(["10,20,30", "10,20,30"], "10,20", true);
+        let found = found(&now, &bundle_links()[..1], "x.trunk_vlan_mismatch");
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert_eq!(found[0].fields["port"], "Po13");
+        assert_eq!(found[0].fields["bundle_members"], "Twe1/0/5, Twe1/0/6");
     }
 
     fn source(command: &str, asked_ms: i64, rows: std::ops::Range<usize>) -> crate::model::Source {

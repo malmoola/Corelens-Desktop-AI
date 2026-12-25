@@ -14,11 +14,7 @@ os: fortiswitch
 name: FortiSwitchOS
 ntc_platform: fortinet
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (the Rust session engine, unless a
-# person chooses the sidecar for this OS in Settings), and whether the Rust
-# session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: get system status

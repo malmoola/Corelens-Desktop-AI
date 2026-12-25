@@ -1,3 +1,4 @@
+import { useTimes } from './useTimes';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 
 import { parseProjectPackage, useStore, type ProjectDocument, type ProjectPackageFile } from '../state/store';
@@ -15,16 +16,20 @@ import { t } from '../i18n';
 import {
   childFolders,
   destinations,
+  moveTargets,
   pathLabel,
   pathTo,
+  folderOf,
   projectCountWithin,
   projectsIn,
+  projectsWithin,
   subtreeIds,
   type ProjectFolder,
 } from '../lib/projectFolders';
 
 import { ChromeIcon } from './chromeIcons';
-import { groupByWorkspace, isSeed, matchesSearch, sampleThumb, workspaceCounts } from '../lib/startScreen';
+import { FOLDER_NAME_MAX, PROJECT_NAME_MAX, WORKSPACE_NAME_MAX } from '../lib/nameLimits';
+import { emptyGroupSays, groupByWorkspace, isSeed, matchesSearch, sampleThumb, workspaceCounts } from '../lib/startScreen';
 import { UNASSIGNED, readStamp, workspaceOf, type Workspace } from '../lib/workspaces';
 import {
   choiceOf,
@@ -38,12 +43,15 @@ import {
   workspaceLabel,
   type WorkspaceChoice,
 } from './Workspaces';
+import { useVaultState, VaultForImport } from './VaultGate';
 import { FAMILY_TINT_DARK } from '../theme';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { LicenceNotice } from './LicenceSettings';
 import { BulkExport, BulkImport } from './BulkProjects';
 import { readProjectFiles, type ReadFile } from '../lib/bulkProjects';
+import { problemText, problemWhy } from '../lib/problem';
 export function ProjectScreen() {
+  const times = useTimes();
   const projects = useStore((s) => s.projects);
   const [showArchived, setShowArchived] = useState(false);
   // The application's settings, shown in place of the projects.
@@ -70,6 +78,10 @@ export function ProjectScreen() {
   const [bulkExport, setBulkExport] = useState(false);
   const [vaultPassphrase, setVaultPassphrase] = useState('');
   const [vaultNote, setVaultNote] = useState<string | null>(null);
+  // This computer's own vault, which the logins go into, and whether it is
+  // being asked for because it was not open.
+  const { vault, refresh: refreshVault } = useVaultState();
+  const [vaultFirst, setVaultFirst] = useState(false);
 
   useEffect(() => {
     void useStore.getState().refreshProjects();
@@ -91,13 +103,15 @@ export function ProjectScreen() {
   // The customer workspaces. Projects are grouped under them once there
   // is one besides Unassigned; the rail can narrow the list to one.
   const wsTree = useStore((s) => s.workspaceTree);
-  const [wsHere, setWsHere] = useState<string | null>(null);
+  const wsHere = useStore((s) => s.projectWorkspaceId);
+  const setWsHere = useStore((s) => s.setProjectWorkspace);
   // The rail shows the chosen look only on a filter the person chose: a
   // default (all) is current for aria-current but not marked until picked.
   const allProjectsPicked = useStore((s) => s.projectAllPicked);
   const pickAllProjects = useStore((s) => s.pickAllProjects);
   const unpickAllProjects = useStore((s) => s.unpickAllProjects);
-  const [allWorkspacesPicked, setAllWorkspacesPicked] = useState(false);
+  const allWorkspacesPicked = useStore((s) => s.projectAllWorkspacesPicked);
+  const pickAllWorkspaces = useStore((s) => s.pickAllWorkspaces);
   const grouped = wsTree.workspaces.length > 1;
   const wsById = (id: string) => wsTree.workspaces.find((w) => w.id === id) ?? wsTree.workspaces[0]!;
   const wsNameOf = (projectId: string) => workspaceLabel(wsById(workspaceOf(wsTree, projectId)));
@@ -106,24 +120,38 @@ export function ProjectScreen() {
   const [moving, setMoving] = useState<{ project: ProjectMeta; to: Workspace } | null>(null);
   const [deletingWs, setDeletingWs] = useState<Workspace | null>(null);
   const [wsNotice, setWsNotice] = useState<string | null>(null);
-  // A workspace that has gone shows the whole list again.
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
-    if (wsHere && !wsTree.workspaces.some((w) => w.id === wsHere)) setWsHere(null);
-  }, [wsTree, wsHere]);
   const live = projects.filter((p) => !p.archived);
   const inWorkspace = (p: ProjectMeta) => wsHere === null || workspaceOf(wsTree, p.id) === wsHere;
-  const visible = (showArchived ? projects.filter((p) => p.archived) : projectsIn(tree, live, here)).filter(inWorkspace);
-  // A search across what is shown — name, customer, site, ticket, and
-  // the workspace a project is in.
+  // A search — name, customer, site, ticket, and the workspace a project
+  // is in — looks in the folder open and in every folder under it: from
+  // All projects, in all of them. Each card found deeper says where it is.
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
+  const searching = needle !== '' && !showArchived;
+  const visible = (showArchived ? projects.filter((p) => p.archived) : searching ? projectsWithin(tree, live, here) : projectsIn(tree, live, here)).filter(inWorkspace);
   const shown = needle ? visible.filter((p) => matchesSearch(p, wsNameOf(p.id), needle)) : visible;
+  // What the counts beside a folder say: the projects of the workspace
+  // chosen, or of all of them.
+  const liveHere = live.filter(inWorkspace);
+  /** " · in Customer A / Site 1" on a card listed away from its folder: an
+   *  archived one, or one a search found below the folder open. */
+  const whereFiled = (id: string) => {
+    const f = folderOf(tree, id);
+    return f !== null && (showArchived || (searching && f !== here)) ? ` · ${t('folders.in', { path: pathLabel(tree, f) })}` : null;
+  };
   const wsCounts = workspaceCounts(live, wsTree);
+  const shelved = workspaceCounts(projects.filter((p) => p.archived), wsTree);
+  /** The projects of a workspace that are in folders under the one open: not
+   *  listed here, and not to be taken for none. A search lists those it finds. */
+  const inFoldersBelow = (w: Workspace) =>
+    showArchived || searching ? [] : projectsWithin(tree, live, here).filter((p) => workspaceOf(wsTree, p.id) === w.id && folderOf(tree, p.id) !== here);
   // The workspace chosen in the rail is shown even while it is empty, and
-  // so is one whose own name was searched for.
+  // so is one whose own name was searched for from All projects, where
+  // empty means it has no project anywhere. In a folder the search looks
+  // only there, and among the archived only at those, and a workspace with
+  // nothing there is not shown as an empty one.
   const groups = grouped
-    ? groupByWorkspace(shown, wsTree, (w) => w.id === wsHere || (needle !== '' && wsHere === null && workspaceLabel(w).toLowerCase().includes(needle)))
+    ? groupByWorkspace(shown, wsTree, (w) => w.id === wsHere || (searching && wsHere === null && here === null && workspaceLabel(w).toLowerCase().includes(needle)))
     : [];
   const renameWorkspace = () => {
     if (!renamingWs) return;
@@ -133,15 +161,34 @@ export function ProjectScreen() {
       setRenamingWs(null);
     });
   };
-  const folders = showArchived ? [] : childFolders(tree, here);
+  // While searching, a folder is listed when its own name answers; what
+  // is in it is listed as the projects found.
+  const folders = showArchived ? [] : childFolders(tree, here).filter((f) => !searching || f.name.toLowerCase().includes(needle));
   const crumbs = pathTo(tree, here);
+  /** What stands under the heading of a workspace with no project listed. */
+  const underHeading = (w: Workspace) =>
+    emptyGroupSays({ held: wsCounts[w.id] ?? 0, below: inFoldersBelow(w).length, shelved: shelved[w.id] ?? 0, archived: showArchived, searching: needle !== '' });
+  // Found by its own name, a folder or a workspace is an answer to the
+  // search: a workspace where something is said under its heading. The one
+  // chosen in the rail has its heading whatever is found, and with its
+  // projects filed elsewhere nothing under it.
+  const foundByName = folders.length > 0
+    || groups.some((g) => g.projects.length === 0 && workspaceLabel(g.workspace).toLowerCase().includes(needle) && underHeading(g.workspace) !== null);
 
+  /** Closes the folder and workspace forms, and the refusal one of them
+   *  was given: an error goes with the form it was about. */
+  const closeForms = () => {
+    setFolderProblem(null);
+    setNewFolder(null);
+    setRenaming(null);
+    setRenamingWs(null);
+  };
   /** Runs one folder change, then reads the tree back; a refusal is shown. */
   const folderAction = (run: () => Promise<void>) => {
     setFolderProblem(null);
     void run()
       .then(() => useStore.getState().refreshProjects())
-      .catch((e: unknown) => setFolderProblem(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setFolderProblem(problemText(e)));
   };
   const createFolder = () => {
     const name = (newFolder ?? '').trim();
@@ -180,8 +227,13 @@ export function ProjectScreen() {
 
   type Package = ProjectPackageFile;
 
-  // Nothing yet, not even archived: the screen is a way in, not a list.
+  // Nothing yet, not even archived: the screen is a way in, not a list. It
+  // shows no folder, so none is open: a project made from it is at the top,
+  // not in the folder that was open when the last project was deleted.
   const firstRun = projects.length === 0;
+  useEffect(() => {
+    if (firstRun && here !== null) setHere(null);
+  }, [firstRun, here, setHere]);
   const [seed, setSeed] = useState('');
   // This machine's default gateway, read from its own route table, is
   // offered as the seed: on a laptop plugged into a port of the network
@@ -201,7 +253,7 @@ export function ProjectScreen() {
     setMapProblem(null);
     void workspaceFor(mapInto)
       .then((ws) => useStore.getState().mapNetwork(seed.trim(), ws))
-      .catch((e: unknown) => setMapProblem(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setMapProblem(problemText(e)));
   };
   const openSample = (s: (typeof SAMPLES)[number]) =>
     void useStore.getState().createProject(
@@ -233,7 +285,7 @@ export function ProjectScreen() {
   const failedImport = (err: unknown) =>
     setError(
       `That file could not be read as a Corelens project (${
-        err instanceof Error ? err.message : String(err)
+        problemText(err)
       }). Choose a .corelens file exported from Corelens (.coreview and .livetopo files from before the renames still work).`,
     );
 
@@ -264,6 +316,7 @@ export function ProjectScreen() {
       setPending(pkg);
       setVaultPassphrase('');
       setVaultNote(null);
+      setVaultFirst(false);
       return;
     }
     await openImported(pkg);
@@ -326,10 +379,15 @@ export function ProjectScreen() {
     if (!pending) return;
     const pkg = pending;
     const passphrase = vaultPassphrase;
-    const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const said = problemWhy;
     setVaultNote(null);
     setError(null);
     void (async () => {
+      // Asked before the passphrase is tried: with the vault shut, no
+      // passphrase of the file's opens anything.
+      const shut = isDesktop && !(await refreshVault()).unlocked;
+      setVaultFirst(shut);
+      if (shut) return;
       try {
         await ipc.importVault(pkg.vault, passphrase, true);
       } catch (e) {
@@ -366,11 +424,19 @@ export function ProjectScreen() {
     setVaultPassphrase('');
     void openImported(pkg)
       .then(() => useStore.getState().setStatusMessage('Credentials left in the file. The project was imported without them.'))
-      .catch((e: unknown) => setError(`The project could not be made here, so nothing was imported: ${e instanceof Error ? e.message : String(e)}`));
+      .catch((e: unknown) => setError(`The project could not be made here, so nothing was imported: ${problemWhy(e)}`));
+  };
+
+  /** What was said about the last thing done goes with the next one, which
+   *  is any control used. */
+  const nextAction = (e: React.SyntheticEvent) => {
+    if (!(e.target as Element).closest('button, select, input, textarea, a, summary')) return;
+    setWsNotice(null);
+    setError(null);
   };
 
   return (
-    <div className="cv-welcome">
+    <div className="cv-welcome" onClickCapture={nextAction} onChangeCapture={nextAction} onDropCapture={() => setWsNotice(null)}>
       <div className="cv-welcome-inner">
         <header className="cv-welcome-head">
           <div className="cv-welcome-title">
@@ -555,6 +621,7 @@ export function ProjectScreen() {
               </button>
             </div>
             {vaultNote && <p className="cv-help cv-hostkey-message" role="alert">{vaultNote}</p>}
+            {vaultFirst && <VaultForImport vault={vault} onOpened={importCredentials} onCancel={() => setVaultFirst(false)} />}
           </section>
         )}
 
@@ -565,20 +632,21 @@ export function ProjectScreen() {
         <div className="cv-proj">
         <aside className="cv-proj-side" aria-label={t('projectScreen.folders')} data-region="project-folders">
           <span className="cv-proj-side-heading">{t('projectScreen.folders')}</span>
-          <button type="button" className={`cv-proj-side-item${!showArchived && here === null && allProjectsPicked ? ' is-current' : ''}`}
-            aria-current={!showArchived && here === null ? 'true' : undefined}
+          {/* Each folder takes what is dropped on it, as its card does. */}
+          <button type="button" className={`cv-proj-side-item${!showArchived && here === null && allProjectsPicked ? ' is-current' : ''}${isDropTarget(null) ? ' is-drop' : ''}`}
+            aria-current={!showArchived && here === null ? 'true' : undefined} {...dropProps(null)}
             onClick={() => { setShowArchived(false); pickAllProjects(); }}>
             <span>{t('projectScreen.allProjects')}</span>
-            <span className="cv-proj-side-count">{live.length}</span>
+            <span className="cv-proj-side-count">{liveHere.length}</span>
           </button>
           {childFolders(tree, null).map((f) => {
             const current = !showArchived && (here === f.id || crumbs.some((c) => c.id === f.id));
             return (
-              <button key={f.id} type="button" className={`cv-proj-side-item${current ? ' is-current' : ''}`}
-                aria-current={current ? 'true' : undefined}
+              <button key={f.id} type="button" className={`cv-proj-side-item${current ? ' is-current' : ''}${isDropTarget(f.id) ? ' is-drop' : ''}`}
+                aria-current={current ? 'true' : undefined} title={f.name} {...dropProps(f.id)}
                 onClick={() => { setShowArchived(false); setHere(f.id); }}>
                 <span><span className="cv-pfolder-glyph" aria-hidden="true"><ChromeIcon name="chevron-right" size={12} /></span>{f.name}</span>
-                <span className="cv-proj-side-count">{projectCountWithin(tree, live, f.id)}</span>
+                <span className="cv-proj-side-count">{projectCountWithin(tree, liveHere, f.id)}</span>
               </button>
             );
           })}
@@ -586,7 +654,7 @@ export function ProjectScreen() {
             aria-current={showArchived ? 'true' : undefined}
             onClick={() => { setShowArchived(true); unpickAllProjects(); }}>
             <span>{t('projectScreen.archived')}</span>
-            <span className="cv-proj-side-count">{projects.filter((p) => p.archived).length}</span>
+            <span className="cv-proj-side-count">{projects.filter((p) => p.archived && inWorkspace(p)).length}</span>
           </button>
           {/* The customer workspaces, each a way to narrow the list. */}
           <div className="cv-proj-side-group" role="group" aria-label={t('workspaces.title')} data-region="project-workspaces">
@@ -594,15 +662,15 @@ export function ProjectScreen() {
             {grouped && (
               <button type="button" className={`cv-proj-side-item${wsHere === null && allWorkspacesPicked ? ' is-current' : ''}`}
                 aria-current={wsHere === null ? 'true' : undefined} data-workspace=""
-                onClick={() => { setWsHere(null); setAllWorkspacesPicked(true); }}>
+                onClick={pickAllWorkspaces}>
                 <span>{t('workspaces.all')}</span>
               </button>
             )}
             {grouped && wsTree.workspaces.map((w) => (
               <button key={w.id} type="button" className={`cv-proj-side-item${wsHere === w.id ? ' is-current' : ''}`}
                 aria-current={wsHere === w.id ? 'true' : undefined} data-workspace={w.id}
-                title={w.unassigned ? t('workspaces.unassignedHint') : undefined}
-                onClick={() => { setWsHere(wsHere === w.id ? null : w.id); setAllWorkspacesPicked(false); }}>
+                title={w.unassigned ? t('workspaces.unassignedHint') : workspaceLabel(w)}
+                onClick={() => setWsHere(wsHere === w.id ? null : w.id)}>
                 <span>{workspaceLabel(w)}</span>
                 <span className="cv-proj-side-count">{wsCounts[w.id] ?? 0}</span>
               </button>
@@ -623,7 +691,7 @@ export function ProjectScreen() {
           <div className="cv-pfolder-head">
             <h2>{showArchived ? 'Archived projects' : crumbs.length ? crumbs[crumbs.length - 1]!.name : 'Recent projects'}</h2>
             {!showArchived && isDesktop && newFolder === null && (
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => setNewFolder('')}>
+              <button type="button" className="cv-btn cv-btn-small" onClick={() => { closeForms(); setNewFolder(''); }}>
                 {t('folders.new')}
               </button>
             )}
@@ -655,17 +723,18 @@ export function ProjectScreen() {
 
           {newFolder !== null && (
             <div className="cv-pfolder-new">
-              <input className="cv-input" autoFocus value={newFolder} maxLength={80}
+              <input className="cv-input" autoFocus value={newFolder} maxLength={FOLDER_NAME_MAX}
                 aria-label={t('folders.name')} placeholder={t('folders.name')}
                 onChange={(e) => setNewFolder(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') createFolder();
-                  if (e.key === 'Escape') setNewFolder(null);
+                  if (e.key === 'Escape') closeForms();
                 }} />
               <button type="button" className="cv-btn cv-btn-small cv-btn-start" disabled={!newFolder.trim()} onClick={createFolder}>
                 {t('folders.create')}
               </button>
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => setNewFolder(null)}>{t('folders.cancel')}</button>
+              <button type="button" className="cv-btn cv-btn-small" onClick={closeForms}>{t('folders.cancel')}</button>
+              <span className="cv-help cv-name-limit">{t('names.limit', { count: FOLDER_NAME_MAX })}</span>
             </div>
           )}
           {folderProblem && <p className="cv-error cv-pfolder-problem">{folderProblem}</p>}
@@ -681,7 +750,9 @@ export function ProjectScreen() {
             </p>
           ) : (
             <ul className="cv-project-list">
-              {folders.map((f) => (
+              {folders.map((f) => {
+                const targets = destinations(tree, f.id).filter((d) => d.id !== here);
+                return (
                 <li key={f.id} className={`cv-pfolder-row${isDropTarget(f.id) ? ' is-drop' : ''}`} data-folder={f.id}
                   draggable={renaming?.id !== f.id}
                   onDragStart={(e) => {
@@ -691,27 +762,30 @@ export function ProjectScreen() {
                   {...dropProps(f.id)}>
                   {renaming?.id === f.id ? (
                     <div className="cv-pfolder-new">
-                      <input className="cv-input" autoFocus value={renaming.name} maxLength={80} aria-label={t('folders.name')}
+                      <input className="cv-input" autoFocus value={renaming.name} maxLength={FOLDER_NAME_MAX} aria-label={t('folders.name')}
                         onChange={(e) => setRenaming({ id: f.id, name: e.target.value })}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') renameFolder();
-                          if (e.key === 'Escape') setRenaming(null);
+                          if (e.key === 'Escape') closeForms();
                         }} />
                       <button type="button" className="cv-btn cv-btn-small cv-btn-start" disabled={!renaming.name.trim()} onClick={renameFolder}>
                         {t('folders.rename')}
                       </button>
-                      <button type="button" className="cv-btn cv-btn-small" onClick={() => setRenaming(null)}>{t('folders.cancel')}</button>
+                      <button type="button" className="cv-btn cv-btn-small" onClick={closeForms}>{t('folders.cancel')}</button>
+                      <span className="cv-help cv-name-limit">{t('names.limit', { count: FOLDER_NAME_MAX })}</span>
                     </div>
                   ) : (
                     <button type="button" className="cv-project-open cv-pfolder-open" onClick={() => setHere(f.id)}>
                       <span className="cv-project-title"><span className="cv-pfolder-glyph" aria-hidden="true"><ChromeIcon name="chevron-right" size={12} /></span>{f.name}</span>
                       <span className="cv-project-meta">
-                        {t('folders.contents', { count: projectCountWithin(tree, live, f.id) })}
+                        {t('folders.contents', { count: projectCountWithin(tree, liveHere, f.id) })}
                         {childFolders(tree, f.id).length > 0 && ` · ${t('folders.subfolders', { count: childFolders(tree, f.id).length })}`}
                       </span>
                     </button>
                   )}
                   <div className="cv-project-tools">
+                    {/* The only folder there is has nowhere to go. */}
+                    {(here !== null || targets.length > 0) && (
                     <select className="cv-input cv-pfolder-move" value="" aria-label={t('folders.moveFolder', { name: f.name })}
                       onChange={(e) => {
                         const to = e.target.value;
@@ -719,11 +793,10 @@ export function ProjectScreen() {
                       }}>
                       <option value="">{t('folders.moveTo')}</option>
                       {here !== null && <option value={'\u0000top'}>{t('folders.top')}</option>}
-                      {destinations(tree, f.id)
-                        .filter((d) => d.id !== here)
-                        .map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                      {targets.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
                     </select>
-                    <button type="button" className="cv-btn cv-btn-small" onClick={() => setRenaming({ id: f.id, name: f.name })}>
+                    )}
+                    <button type="button" className="cv-btn cv-btn-small" onClick={() => { closeForms(); setRenaming({ id: f.id, name: f.name }); }}>
                       {t('folders.rename')}
                     </button>
                     <button type="button" className="cv-btn cv-btn-small is-danger" onClick={() => setConfirmFolder(f)}>
@@ -731,38 +804,48 @@ export function ProjectScreen() {
                     </button>
                   </div>
                 </li>
-              ))}
-              {needle && shown.length === 0 && (
+                );
+              })}
+              {needle && shown.length === 0 && !foundByName && (
                 <li className="cv-help">{t('projectScreen.noMatch')}</li>
               )}
-              {(grouped ? groups : [{ workspace: null, projects: shown }]).map((g) => (
+              {(grouped ? groups : [{ workspace: null, projects: shown }]).map((g) => {
+                const below = g.workspace ? inFoldersBelow(g.workspace) : [];
+                const says = g.workspace && g.projects.length === 0 ? underHeading(g.workspace) : null;
+                return (
                 <Fragment key={g.workspace?.id ?? ''}>
                 {g.workspace && (
                   <li className="cv-ws-group" data-workspace={g.workspace.id}>
                     {renamingWs?.id === g.workspace.id ? (
                       <div className="cv-pfolder-new">
-                        <input className="cv-input" autoFocus value={renamingWs.name} maxLength={80} aria-label={t('workspaces.name')}
+                        <input className="cv-input" autoFocus value={renamingWs.name} maxLength={WORKSPACE_NAME_MAX} aria-label={t('workspaces.name')}
                           onChange={(e) => setRenamingWs({ id: renamingWs.id, name: e.target.value })}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter') renameWorkspace();
-                            if (e.key === 'Escape') setRenamingWs(null);
+                            if (e.key === 'Escape') closeForms();
                           }} />
                         <button type="button" className="cv-btn cv-btn-small cv-btn-start" data-action="workspace-rename-confirm" disabled={!renamingWs.name.trim()} onClick={renameWorkspace}>
                           {t('workspaces.rename')}
                         </button>
-                        <button type="button" className="cv-btn cv-btn-small" onClick={() => setRenamingWs(null)}>{t('workspaces.cancel')}</button>
+                        <button type="button" className="cv-btn cv-btn-small" onClick={closeForms}>{t('workspaces.cancel')}</button>
+                        <span className="cv-help cv-name-limit">{t('names.limit', { count: WORKSPACE_NAME_MAX })}</span>
                       </div>
                     ) : (
                       <h3 className="cv-ws-group-name">
                         {workspaceLabel(g.workspace)}
-                        <span className="cv-proj-side-count">{t('workspaces.projectCount', { count: g.projects.length })}</span>
+                        <span className="cv-proj-side-count">
+                          {[
+                            g.projects.length > 0 || below.length === 0 ? t('workspaces.projectCount', { count: g.projects.length }) : null,
+                            below.length > 0 ? t('workspaces.inFolders', { count: below.length }) : null,
+                          ].filter(Boolean).join(' · ')}
+                        </span>
                       </h3>
                     )}
                     {!g.workspace.unassigned && renamingWs?.id !== g.workspace.id && (
                       <div className="cv-project-tools">
                         <button type="button" className="cv-btn cv-btn-small" data-action="workspace-rename"
                           aria-label={t('workspaces.renameLabel', { name: g.workspace.name })}
-                          onClick={() => setRenamingWs({ id: g.workspace!.id, name: g.workspace!.name })}>
+                          onClick={() => { closeForms(); setRenamingWs({ id: g.workspace!.id, name: g.workspace!.name }); }}>
                           {t('workspaces.rename')}
                         </button>
                         <button type="button" className="cv-btn cv-btn-small is-danger" data-action="workspace-delete"
@@ -774,7 +857,19 @@ export function ProjectScreen() {
                     )}
                   </li>
                 )}
-                {g.workspace && g.projects.length === 0 && <li className="cv-help cv-ws-empty">{t('workspaces.emptyGroup')}</li>}
+                {says && (
+                  <li className="cv-help cv-ws-empty">
+                    {says === 'inFolders'
+                      ? t('workspaces.emptyInFolders', {
+                          count: below.length,
+                          folders: childFolders(tree, here).filter((f) => projectCountWithin(tree, below, f.id) > 0).map((f) => f.name).join(', '),
+                        })
+                      : says === 'elsewhere' ? t('workspaces.emptyHere')
+                        : says === 'noneArchived' ? t('workspaces.noneArchived')
+                          : says === 'allArchived' ? t('workspaces.allArchived')
+                            : t('workspaces.emptyGroup')}
+                  </li>
+                )}
                 {g.projects.map((p) => (
                 <li key={p.id} data-project={p.id} className="cv-project-card"
                   draggable={!showArchived && tree.folders.length > 0}
@@ -790,12 +885,12 @@ export function ProjectScreen() {
                     <span className="cv-project-title">{p.name}</span>
                     <span className="cv-project-meta">
                       {[p.customer, p.site, p.ticket].filter(Boolean).join(' · ') || 'No metadata'}
-                      {showArchived && tree.placement[p.id] && ` · ${t('folders.in', { path: pathLabel(tree, tree.placement[p.id]!) })}`}
+                      {whereFiled(p.id)}
                     </span>
                     {/* How it stood when it was last saved here. */}
                     <ProjectHealth id={p.id} />
                     <span className="cv-project-date">
-                      Modified {new Date(p.updatedAt).toLocaleString()}
+                      Modified {times.when(p.updatedAt, false)}
                     </span>
                   </button>
                   <div className="cv-project-tools">
@@ -818,10 +913,8 @@ export function ProjectScreen() {
                           if (to) folderAction(() => ipc.moveProjectToFolder(p.id, to === '\u0000top' ? null : to));
                         }}>
                         <option value="">{t('folders.moveTo')}</option>
-                        {here !== null && <option value={'\u0000top'}>{t('folders.top')}</option>}
-                        {destinations(tree)
-                          .filter((d) => d.id !== here)
-                          .map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+                        {moveTargets(tree, p.id).top && <option value={'\u0000top'}>{t('folders.top')}</option>}
+                        {moveTargets(tree, p.id).folders.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
                       </select>
                     )}
                     <button
@@ -853,7 +946,8 @@ export function ProjectScreen() {
                 </li>
                 ))}
                 </Fragment>
-              ))}
+                );
+              })}
             </ul>
           )}
         </section>
@@ -913,7 +1007,7 @@ export function ProjectScreen() {
               <h2>{t('folders.deleteTitle', { name: confirmFolder.name })}</h2>
               <p>{t('folders.deleteBody', { projects: t('folders.projectCount', { count }), folders: t('folders.folderCount', { count: sub }), parent })}</p>
               <div className="cv-modal-actions">
-                <button type="button" className="cv-btn" onClick={() => setConfirmFolder(null)}>{t('folders.keep')}</button>
+                <button type="button" className="cv-btn" data-escape onClick={() => setConfirmFolder(null)}>{t('folders.keep')}</button>
                 <button type="button" className="cv-btn is-danger" onClick={() => {
                   const id = confirmFolder.id;
                   setConfirmFolder(null);
@@ -939,14 +1033,26 @@ export function ProjectScreen() {
 function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClose: () => void }) {
   const [exported, setExported] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // Where the team's copy of it is, for one kept in the shared folder: it
+  // is not this deletion's to take away, and that is said. The folder is
+  // remembered whether or not a copy can be read there; with none, this one
+  // may be the last, and that is said instead.
+  const [kept, setKept] = useState<{ folder: string; exists: boolean } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void ipc.keptProjectStatus(project.id).then((s) => { if (!gone) setKept(s); }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [project.id]);
   const exportLedger = async () => {
     setProblem(null);
     try {
       const text = await ipc.auditExport(project.id);
-      await saveExport(`${slug(project.name)}-ledger.jsonl`, text, 'application/x-ndjson');
-      setExported(true);
+      // Asked from the start screen, where no project is open: no folder.
+      // Saved only where a place was chosen for it: a dialog that was
+      // cancelled wrote nothing, and what is deleted next cannot be saved.
+      if (await saveExport(`${slug(project.name)}-ledger.jsonl`, text, 'application/x-ndjson', null)) setExported(true);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   return (
@@ -956,6 +1062,7 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClo
         <p>
           {t('projectScreen.thisRemovesTheDiagram')}
         </p>
+        {kept && <p data-hint="project-delete-shared">{t(kept.exists ? 'projectScreen.deleteShared' : 'projectScreen.deleteSharedGone', { folder: kept.folder })}</p>}
         {isDesktop && (
           <>
             <p className="cv-help" data-hint="project-delete-ledger">{t('projectScreen.deleteLedger')}</p>
@@ -969,7 +1076,7 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClo
           </>
         )}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" onClick={onClose}>
+          <button type="button" className="cv-btn" data-escape onClick={onClose}>
             {t('projectScreen.keepProject')}
           </button>
           <button
@@ -978,7 +1085,7 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClo
             data-action="project-delete-confirm"
             onClick={() => {
               setProblem(null);
-              useStore.getState().deleteProject(project.id).then(onClose, (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+              useStore.getState().deleteProject(project.id).then(onClose, (e: unknown) => setProblem(problemText(e)));
             }}
           >
             {t('projectScreen.deletePermanently')}
@@ -989,24 +1096,30 @@ function DeleteProjectDialog({ project, onClose }: { project: ProjectMeta; onClo
   );
 }
 
-/** The card's health line — devices, pages, and how the checks stood at the last save. */
+/** The card's lines on what the project holds and how its checks last stood
+ *  here, with when that was: they are not running now. */
 function ProjectHealth({ id }: { id: string }) {
+  const times = useTimes();
   const s = readSummary(id);
   if (!s) return null;
-  const dot = (status: 'healthy' | 'warning' | 'down', n: number) => (
+  const part = (status: 'healthy' | 'warning' | 'down', n: number) => (
     <span className="cv-project-health-part">
-      <i className="cv-health-dot" style={{ background: STATUS_COLOR[status] }} aria-hidden="true" /> {n} {status}
+      <i className="cv-health-dot" style={{ background: STATUS_COLOR[status] }} aria-hidden="true" /> {t(`projectScreen.health.${status}`, { count: n })}
     </span>
   );
   return (
     <span className="cv-project-health" data-region="project-health">
-      {s.devices > 0 ? (
-        <>
-          {dot('healthy', s.healthy)} · {dot('warning', s.warning)} · {dot('down', s.down)} ·{' '}
-          {t('projectScreen.counts', { count: s.devices })} · {t('projectScreen.pages', { count: s.pages })}
-        </>
+      <span className="cv-project-counts">
+        <span>{t('projectScreen.counts', { count: s.devices })}</span> · <span>{t('projectScreen.pages', { count: s.pages })}</span>
+      </span>
+      {s.checkedAt !== null ? (
+        <span className="cv-project-checks">
+          {part('healthy', s.healthy)} · {part('warning', s.warning)} · {part('down', s.down)}
+          {s.unknown > 0 && <> · <span className="cv-project-health-part">{t('projectScreen.health.unknown', { count: s.unknown })}</span></>}
+          {' · '}<span className="cv-project-health-part">{t('projectScreen.health.asOf', { when: times.when(s.checkedAt, false) })}</span>
+        </span>
       ) : (
-        <>{t('projectScreen.counts', { count: 0 })} · {t('projectScreen.pages', { count: s.pages })}</>
+        s.unknown > 0 && <span className="cv-project-checks">{t('projectScreen.health.none')}</span>
       )}
     </span>
   );
@@ -1034,16 +1147,50 @@ function CreateDialog({ workspace, onClose }: { workspace: string | null; onClos
   const sharedFolder = useStore((s) => s.settings.sharedProjectsFolder);
   const [keepShared, setKeepShared] = useState(true);
 
+  const ready = Boolean(form.name.trim()) && choiceReady(into);
+  // Once: Enter held down is one press, and the dialog closes only when the
+  // workspace is there.
+  const sent = useRef(false);
+  const submit = () => {
+    if (!ready || sent.current) return;
+    sent.current = true;
+    setProblem(null);
+    // A new workspace is made first; if that is refused (a name already
+    // used), the dialog stays and says why.
+    void workspaceFor(into).then(
+      (workspaceId) => {
+        onClose();
+        return create(form, template === 'blank' ? undefined : chosen?.build(), { keepShared: Boolean(sharedFolder) && keepShared, workspaceId });
+      },
+      (e: unknown) => {
+        sent.current = false;
+        setProblem(problemText(e));
+      },
+    );
+  };
+  // A press beside the dialog puts away one that was only looked at. One
+  // with something in it is left by its own Cancel, or by Escape.
+  const filled = [...Object.values(form), into.newName].some((v) => v.trim() !== '');
+  // Enter in a line of text is the button, as in any form. Not in the
+  // description, where it is a new line, and not while an input method is
+  // still composing.
+  const onEnter = (e: React.KeyboardEvent) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing || !(e.target instanceof HTMLInputElement) || e.target.type !== 'text') return;
+    e.preventDefault();
+    submit();
+  };
+
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm({ ...form, [k]: e.target.value });
 
   return (
-    <div className="cv-modal-backdrop" onClick={onClose} role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t('projectScreen.createProject')}>
+    <div className="cv-modal-backdrop" onClick={filled ? undefined : onClose} role="presentation">
+      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} onKeyDown={onEnter} role="dialog" aria-label={t('projectScreen.createProject')}>
         <h2>{t('projectScreen.newProject')}</h2>
         <label className="cv-field">
           <span className="cv-field-label">{t('projectScreen.projectName')}</span>
-          <input className="cv-input" autoFocus value={form.name} onChange={set('name')} />
+          <input className="cv-input" autoFocus value={form.name} maxLength={PROJECT_NAME_MAX} onChange={set('name')} />
+          <span className="cv-help">{t('names.limit', { count: PROJECT_NAME_MAX })}</span>
         </label>
         <div className="cv-row">
           <label className="cv-field">
@@ -1091,26 +1238,15 @@ function CreateDialog({ workspace, onClose }: { workspace: string | null; onClos
         )}
         {problem && <p className="cv-error" role="alert">{problem}</p>}
         <div className="cv-modal-actions">
-          <button type="button" className="cv-btn" onClick={onClose}>
+          <button type="button" className="cv-btn" data-escape onClick={onClose}>
             Cancel
           </button>
           <button
             type="button"
             className="cv-btn cv-btn-start"
             data-action="project-create"
-            disabled={!form.name.trim() || !choiceReady(into)}
-            onClick={() => {
-              setProblem(null);
-              // A new workspace is made first; if that is refused (a name
-              // already used), the dialog stays and says why.
-              void workspaceFor(into).then(
-                (workspaceId) => {
-                  onClose();
-                  return create(form, template === 'blank' ? undefined : chosen?.build(), { keepShared: Boolean(sharedFolder) && keepShared, workspaceId });
-                },
-                (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)),
-              );
-            }}
+            disabled={!ready}
+            onClick={submit}
           >
             {t('projectScreen.createProject')}
           </button>

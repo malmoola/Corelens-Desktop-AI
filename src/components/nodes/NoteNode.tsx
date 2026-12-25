@@ -5,9 +5,10 @@ import { useStore } from '../../state/store';
 import { canvasPalette, notePalette } from '../../theme';
 import { ipc } from '../../lib/ipc';
 import type { NoteNodeData } from '../../types/domain';
-import { inlinePieces, noteBlocks } from '../../lib/noteMarkdown';
+import { inlinePieces, noteBlocks, plainLine, withCheck } from '../../lib/noteMarkdown';
 import { t } from '../../i18n';
 import { fontStack } from '../../lib/textStyle';
+import { activePage, pageNodeById } from '../../lib/pages';
 import { ChromeIcon } from '../chromeIcons';
 import { groundFor } from '../../themes/blueprint-classic';
 
@@ -19,8 +20,17 @@ function openLink(url: string) {
   ipc.openExternalUrl(url).catch((err: unknown) => console.error(err));
 }
 
+/** Ticks or clears a box of a note's body, as one step to undo. */
+function tick(id: string, line: number, checked: boolean) {
+  const store = useStore.getState();
+  const body = (pageNodeById(activePage(store.doc), id)?.data as NoteNodeData | undefined)?.body;
+  if (body === undefined) return;
+  store.commit();
+  store.updateNodeData(id, { body: withCheck(body, line, checked) });
+}
+
 /** A note's body, from the shared Markdown reader. */
-function renderBody(body: string) {
+function renderBody(id: string, body: string) {
   return noteBlocks(body).map((b, i) => {
     const key = `${i}-${b.kind}`;
     switch (b.kind) {
@@ -28,10 +38,24 @@ function renderBody(body: string) {
         return b.level === 1 ? <h3 key={key}>{inline(b.text)}</h3> : b.level === 2 ? <h4 key={key}>{inline(b.text)}</h4> : <h5 key={key}>{inline(b.text)}</h5>;
       case 'check':
         return (
-          <label key={key} className="cv-note-check">
-            <input type="checkbox" checked={b.checked} readOnly tabIndex={-1} />
+          // The box ticks; its text does not. The text is what a note is
+          // picked up and dragged by.
+          <div key={key} className="cv-note-check">
+            <input
+              type="checkbox"
+              className="nodrag nopan"
+              checked={b.checked}
+              tabIndex={-1}
+              aria-label={t('noteNode.tick', { text: plainLine({ kind: 'paragraph', text: b.text }).text })}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                tick(id, i, e.target.checked);
+                // The diagram's keys go on working: a field in use keeps them.
+                e.target.blur();
+              }}
+            />
             <span>{inline(b.text)}</span>
-          </label>
+          </div>
         );
       case 'bullet':
         return <li key={key}>{inline(b.text)}</li>;
@@ -83,7 +107,7 @@ export function inline(text: string) {
   });
 }
 
-function NoteNodeInner({ data, selected }: NodeProps) {
+function NoteNodeInner({ id, data, selected }: NodeProps) {
   const d = data as NoteNodeData;
   const reduceMotion = useStore((s) => s.settings.reduceMotion);
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
@@ -123,7 +147,7 @@ function NoteNodeInner({ data, selected }: NodeProps) {
         </span>
       )}
       {d.title && <div className="cv-note-title">{d.title}</div>}
-      <div className="cv-note-body">{renderBody(d.body)}</div>
+      <div className="cv-note-body">{renderBody(id, d.body)}</div>
     </div>
   );
 }

@@ -1,10 +1,10 @@
-//! A fake IOS switch on loopback, for driving the real sidecar by hand:
+//! A fake IOS switch on loopback, for driving a session engine by hand:
 //!
 //!     cargo run -p corelens-collect --example fake_switch [port]
 //!
 //! Password `correct-horse-fixture`, prompt `SW1#`, a handful of `show`
 //! answers, `% Invalid input` for the rest. The same answers as
-//! `tests/real_sidecar_against_a_fake_switch.rs`. A lab harness: kept.
+//! `tests/rust_session_against_a_fake_switch.rs`. A lab harness: kept.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
 
 /// One per connection (russh clones the handler); `pending` holds input
-/// until a newline, the way a real console does — scrapli writes the
+/// until a newline, the way a real console does: a client may write the
 /// command and the return as two packets, and answering the first would
 /// hand it the whole reply as the echo.
 #[derive(Clone, Default)]
@@ -57,7 +57,7 @@ impl server::Handler for FakeSwitch {
         _modes: &[(russh::Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // paramiko waits for the request's answer; a real device sends one.
+        // A client may wait for the request's answer; a real device sends one.
         session.channel_success(channel)?;
         Ok(())
     }

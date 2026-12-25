@@ -124,7 +124,7 @@ await settle(page);
 after = await nodesNow();
 check("every device's name is set in serif at 20", after.filter((n) => n.id.startsWith("d")).every((n) => n.data.labelStyle?.font === "serif" && n.data.labelStyle?.size === 20));
 check("and the note's text", (() => { const m = after.find((n) => n.id === "memo").data; return m.font === "serif" && m.fontSize === 20; })());
-const labelFont = await page.locator(".react-flow__node", { hasText: "SW-01" }).first().locator(".cv-node-label, .cv-glyph-label").first().evaluate((el) => getComputedStyle(el));
+const labelFont = await page.locator(".react-flow__node", { hasText: "SW-01" }).first().locator(".cv-node-label, .cv-glyph-label").first().evaluate((el) => { const s = getComputedStyle(el); return { fontFamily: s.fontFamily, fontSize: s.fontSize }; });
 check("the canvas draws the name in the face and size chosen", /Times New Roman|Liberation Serif|serif/.test(labelFont.fontFamily) && labelFont.fontSize === "20px", `${labelFont.fontFamily} ${labelFont.fontSize}`);
 check("the font now reads as one value", (await font.inputValue()) === "serif");
 await bulk.getByLabel("Bold, every selected name").click();

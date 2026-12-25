@@ -499,8 +499,9 @@ export function siteCollection(projectId = "bench-site") {
   return {
     list_collection_runs: [run],
     collection_run: { run, devices, log, tables },
-    app_info: { version: "0.0.0", dataDir: "/nowhere", documentVersion: 1, sessionEngine: "rust", sessionEngines: false },
+    app_info: { version: "0.0.0", dataDir: "/nowhere", documentVersion: 1 },
     vault_status: { exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12, keptInKeychain: false },
-    run_timeline: { runs: [], pinned: 0, maxPinned: 10, keptRuns: 0 },
+    // The run on the timeline, where it is chosen.
+    run_timeline: { runs: [{ id: run.id, startedMs: run.startedMs, finishedMs: run.finishedMs, status: run.status, source: run.source, planOnly: run.planOnly, devices: run.devices, mark: null, changes: null }], pinned: 0, maxPinned: 10, keptRuns: 0 },
   };
 }

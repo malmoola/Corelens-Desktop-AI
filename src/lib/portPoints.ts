@@ -165,14 +165,6 @@ export function nearestPort(box: Box, d: PortedDevice, point: { x: number; y: nu
   return best;
 }
 
-/** Where a link labelled with a port meets the device: that port, on the
- *  side facing the other end; null when the label names no port it has. */
-export function labelledPortAnchor(box: Box, d: PortedDevice, label: string | undefined, toward: { x: number; y: number }): Anchor | null {
-  const k = portFromLabel(d, label);
-  if (k === null) return null;
-  return portAnchor(box, d, sideToward(box, d, toward), k, portCountOf(d));
-}
-
 /** The side of the drawing an anchor sits on — the glyph's edge it is
  *  nearest, not the node box's. A port at the right-hand end of the bottom
  *  edge is on the bottom, and the link must leave downward, though the

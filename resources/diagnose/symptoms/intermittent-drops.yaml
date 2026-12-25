@@ -3,7 +3,7 @@
 # The order also sets what an automatic run asks first: a hypothesis weighs less the further down it is.
 format: 1
 id: intermittent-drops
-version: 1
+version: 2
 title: "Connections drop now and then"
 words: ["drops", "intermittent", "drops now and then", "keeps dropping", "drops every few minutes", "few seconds", "calls cut out", "disconnects", "comes and goes", "goes offline for a bit", "short outages", "connection drops", "drops and comes back"]
 hypotheses:
@@ -13,3 +13,4 @@ hypotheses:
   - { cause: recent_tcn, why: "Spanning tree keeps changing, flushing MAC tables each time." }
   - { cause: fhrp_split, why: "Both gateways think they are active, so the gateway MAC moves." }
   - { cause: physical_errors, why: "Errors on a link cause retransmissions that look like drops." }
+  - { cause: mac_flapping, why: "The switches learn the same addresses on two ports in turn, so frames go to the wrong one." }

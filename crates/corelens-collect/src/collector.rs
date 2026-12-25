@@ -1,24 +1,25 @@
-//! A run's session engine, kept across its devices. One engine (a
-//! sidecar today) serves device after device; when it stops answering — a
-//! command stuck on a device, a crash — that device ends there, the engine
-//! is dropped (a sidecar's process is killed with it), and the next device
-//! gets a fresh one, so one bad device never ends the run. Stop ends the
-//! device in progress at once and drops its engine, whatever it was waiting on.
+//! A run's session engine, kept across its devices. One engine serves
+//! device after device; when it stops answering, that device ends there,
+//! the engine is dropped, and the next device gets a fresh one, so one bad
+//! device never ends the run. Stop ends the device in progress at once and
+//! drops its engine, whatever it was waiting on; what the device had
+//! answered by then is handed back.
 
 use tokio_util::sync::CancellationToken;
 
 use corelens_catalog::Catalog;
 
-use crate::run::{collect_device, DeviceRun, RunOptions, RunSink, Target};
-use crate::session::{CollectorSession, StartSession};
-use crate::sidecar::{Auth, SidecarLocation};
+use crate::run::{collect_device_into, DeviceRun, RunOptions, RunSink, Target};
+use crate::rust_session::RustStart;
+use crate::session::{Auth, CollectorSession, StartSession, ENGINE_FAILED};
 
-/// A slot whose engine is the sidecar.
-pub type SidecarSlot = SessionSlot<SidecarLocation>;
+/// The failure a device ends with when the run was stopped while it was
+/// being read: no fault of the device's. What it had answered by then is
+/// kept, and its tables are partial.
+pub const STOPPED: &str = "stopped";
 
-/// A slot whose engine is the sidecar, or the Rust session engine where
-/// the environment chooses it (`engine::EngineLocation`).
-pub type EngineSlot = SessionSlot<crate::engine::EngineLocation>;
+/// A slot whose engine is the Rust session engine.
+pub type EngineSlot = SessionSlot<RustStart>;
 
 pub struct SessionSlot<L: StartSession> {
     location: L,
@@ -50,9 +51,11 @@ impl<L: StartSession> SessionSlot<L> {
         self.lost
     }
 
-    /// One device. `None` when the run was cancelled while it was in
-    /// progress; an engine that could not be started is the device's
-    /// failure `sidecar`, with the reason in its log.
+    /// One device. `None` when the run had been stopped before the device
+    /// was begun: nothing was sent to it. A device the run was stopped on
+    /// part-way is handed back with what it had answered by then and the
+    /// failure [`STOPPED`]; an engine that could not be started is the
+    /// device's failure [`ENGINE_FAILED`], with the reason in its log.
     pub async fn collect(
         &mut self,
         catalogs: &[Catalog],
@@ -72,7 +75,7 @@ impl<L: StartSession> SessionSlot<L> {
                     self.lost = true;
                     let mut run = DeviceRun {
                         host: target.host.clone(),
-                        failure: Some("sidecar".into()),
+                        failure: Some(ENGINE_FAILED.into()),
                         ..Default::default()
                     };
                     run.log.push(why);
@@ -81,19 +84,40 @@ impl<L: StartSession> SessionSlot<L> {
             }
         }
         let engine = self.engine.as_mut().expect("started above");
-        let run = tokio::select! {
-            run = collect_device(engine, catalogs, target, auth, options, sink) => Some(run),
-            _ = cancel.cancelled() => None,
+        // The device's run is kept here, outside the reading of it, so
+        // that Stop ends the reading at once and loses nothing it had got.
+        let mut run = DeviceRun {
+            host: target.host.clone(),
+            ..Default::default()
         };
-        match &run {
-            // Cancelled mid-device, or the engine stopped answering: it may
-            // still be busy with a command, so it is dropped (which kills a
-            // sidecar's process) rather than asked anything more.
-            None => self.engine = None,
-            Some(r) if r.failure.as_deref() == Some("sidecar") => self.engine = None,
-            _ => {}
+        let finished = tokio::select! {
+            // A device that has just finished is finished, whatever Stop says.
+            biased;
+            _ = collect_device_into(engine, catalogs, target, auth, options, sink, &mut run) => true,
+            _ = cancel.cancelled() => false,
+        };
+        if !finished {
+            // A reading that had already ended in a failure of its own
+            // keeps that failure.
+            if run.failure.is_none() {
+                run.failure = Some(STOPPED.into());
+            }
+            run.log.push(
+                if run.answered() {
+                    "the run was stopped while this device was being read; what it had answered by then is kept"
+                } else {
+                    "the run was stopped before this device had answered anything"
+                }
+                .into(),
+            );
         }
-        run
+        // Stopped mid-device, or the engine stopped answering: it may
+        // still be busy with a command, so it is dropped rather than asked
+        // anything more.
+        if !finished || run.failure.as_deref() == Some(ENGINE_FAILED) {
+            self.engine = None;
+        }
+        Some(run)
     }
 
     /// Ask the engine to quit, if one is running.
@@ -101,111 +125,5 @@ impl<L: StartSession> SessionSlot<L> {
         if let Some(s) = self.engine {
             s.quit().await;
         }
-    }
-}
-
-impl SessionSlot<crate::engine::EngineLocation> {
-    /// The engine a device of catalog `os`, reached through `via`, is
-    /// collected through on this run: the Rust engine behind a jump server,
-    /// whatever its OS's engine.
-    pub fn engine_for(&self, os: &str, via: &[crate::run::ViaHop]) -> crate::engine::Kind {
-        self.location.choice().for_session(os, via)
-    }
-
-    /// A session shadow of one device this slot has just collected: its
-    /// commands sent again, in one more session, through the engine that
-    /// did not collect it, and each reply compared (`shadow::replay`). Only
-    /// after the first session has closed, so the device never has two at
-    /// once; with the login `auth` it accepted. `None` when the run was
-    /// cancelled meanwhile.
-    #[allow(clippy::too_many_arguments)] // the device, how it was reached, and the key
-    pub async fn shadow(
-        &mut self,
-        catalogs: &[Catalog],
-        target: &Target,
-        auth: &Auth,
-        options: &RunOptions,
-        primary: &DeviceRun,
-        key: &crate::shadow::ShadowKey,
-        cancel: &CancellationToken,
-    ) -> Option<crate::shadow::DeviceShadow> {
-        if cancel.is_cancelled() {
-            return None;
-        }
-        let first = self.engine_for(primary.os.as_deref().unwrap_or("generic"), &target.via);
-        let second = first.other();
-        if self.engine.is_none() {
-            match self.location.start().await {
-                Ok(s) => self.engine = Some(s),
-                Err(_) => {
-                    return Some(crate::shadow::DeviceShadow {
-                        host: target.host.clone(),
-                        os: primary.os.clone().unwrap_or_default(),
-                        primary: first.name().into(),
-                        shadow: second.name().into(),
-                        failure: Some("engine".into()),
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        let engine = self.engine.as_mut().expect("started above");
-        let found = {
-            let mut pinned = engine.pinned(second);
-            tokio::select! {
-                found = crate::shadow::replay(&mut pinned, catalogs, target, auth, options, primary, key) => Some(found),
-                _ = cancel.cancelled() => None,
-            }
-        };
-        match found {
-            None => {
-                self.engine = None;
-                None
-            }
-            Some(mut found) => {
-                // An engine that stopped answering may still be busy; the
-                // next device gets fresh ones.
-                if found.failure.as_deref() == Some("engine") {
-                    self.engine = None;
-                }
-                found.primary = first.name().into();
-                found.shadow = second.name().into();
-                Some(found)
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::{EngineLocation, Kind};
-    use crate::run::ViaHop;
-    use std::path::PathBuf;
-
-    /// A device behind a jump server was collected through the Rust engine
-    /// whatever its OS's engine, so that is the engine the slot names for it:
-    /// the log line says so, and a comparison repeats it through the other.
-    #[test]
-    fn a_device_behind_a_jump_server_is_named_as_the_rust_engine_s() {
-        let sidecar = SidecarLocation {
-            python: PathBuf::from("/nonexistent/python"),
-            cwd: PathBuf::from("/nonexistent"),
-            templates_dir: PathBuf::from("/nonexistent"),
-        };
-        let slot = SessionSlot::new(EngineLocation::choosing(sidecar, false));
-        let jump = ViaHop::jump_server(
-            "192.0.2.5",
-            22,
-            None,
-            Auth {
-                username: "jumper".into(),
-                password: "jump-fixture".into(),
-                enable: None,
-                private_key: None,
-            },
-        );
-        assert_eq!(slot.engine_for("cisco_ios", &[]), Kind::Sidecar);
-        assert_eq!(slot.engine_for("cisco_ios", &[jump]), Kind::Rust);
     }
 }

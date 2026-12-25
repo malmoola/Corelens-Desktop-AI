@@ -18,7 +18,7 @@
  * Nothing ships in it. There are no example subnets and no default plan:
  * an empty register says what it is for and waits.
  */
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { askForText } from '../lib/ask';
@@ -28,6 +28,7 @@ import {
   ENTRY_KINDS,
   RANGE_KINDS,
   ipamModelOf,
+  writtenAddress,
   utilisation,
   type AssignmentType,
   type EntryKind,
@@ -46,7 +47,11 @@ import { asksWhenSeen, matchesFilter, parseFilter, type SeenContext } from '../l
 import { keptSightings, loadSightings } from '../lib/keptRuns';
 import { useKept } from '../lib/keptState';
 import { useStore } from '../state/store';
+import { IpamNotCounted } from './IpamNotCounted';
 import { ChromeIcon } from './chromeIcons';
+import { ContextMenu, type MenuItem } from './ContextMenu';
+import { DrawnDevice } from './ShowOnDiagram';
+import { isDevice } from '../lib/deviceKind';
 
 /** Keys built from a value, so the catalogue check cannot see them. Both
  *  halves are unions, so TypeScript still refuses one that is not in `en.ts`. */
@@ -172,7 +177,7 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
     ipam: doc.ipam,
     fields,
     devices: allNodes(doc)
-      .filter((n) => n.type === 'device')
+      .filter(isDevice)
       .map((n) => ({ id: n.id, label: String((n.data as { label?: string })?.label ?? '').trim() || n.id }))
       .sort((a, b) => a.label.localeCompare(b.label)),
     columns: visibleColumns(hidden, fields),
@@ -568,11 +573,7 @@ export function IpamPanel({ focus, focusVrf }: { focus?: string; focusVrf?: stri
         </div>
       )}
 
-      {model.skipped.length > 0 && (
-        <p className="cv-help">
-          {t('ipam.notCounted', { list: model.skipped.map((s) => `${s.label} (${s.address})`).join(', ') })}
-        </p>
-      )}
+      <IpamNotCounted skipped={model.skipped} />
     </div>
     </Meta.Provider>
   );
@@ -638,13 +639,16 @@ function inherited(from: 'own' | 'device' | 'subnet') {
 function cellFor(c: AddressColumn, a: IpamAddress) {
   if (c.startsWith('custom:')) return a.custom?.[c.slice('custom:'.length)] ?? '';
   switch (c) {
-    case 'name': return a.label;
+    // An address read off a device is named for it, and leads to it.
+    case 'name': return a.nodeId ? <DrawnDevice nodeId={a.nodeId} name={a.label} /> : a.label;
     case 'heldAs': return a.kind ? kindWord(a.kind) : '';
     case 'usedAs': return a.assignment ? assignmentWord(a.assignment) : '';
     case 'hostname': return a.hostname ?? '';
     case 'interface': return a.interfaceLabel ?? a.deviceInterface ?? '';
     case 'device':
-      return a.deviceMissing ? <span className="cv-help">{t('ipam.deviceRemoved')}</span> : (a.deviceLabel ?? '');
+      if (a.deviceMissing) return <span className="cv-help">{t('ipam.deviceRemoved')}</span>;
+      // A typed address linked to a device holds the device's id as well.
+      return a.deviceLabel ? <DrawnDevice nodeId={a.nodeId ?? a.deviceId} name={a.deviceLabel} /> : '';
     case 'mac': return a.mac ?? '';
     case 'owner': return a.owner ?? '';
     case 'purpose': return a.purpose ?? '';
@@ -882,6 +886,29 @@ function RangeFields({
   );
 }
 
+/** What can be done with a row, behind one button at its end. */
+function RowMenu({ name, items }: { name: string; items: MenuItem[] }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const label = t('ipam.rowMenu', { name });
+  return (
+    <>
+      <button ref={button} type="button" className="cv-icon-btn" title={label} aria-haspopup="menu" aria-expanded={at !== null}
+        // Pressed again it closes; the menu's own way out is any press
+        // beside it, which would have this one open it anew.
+        onMouseDown={(e) => { if (at) e.stopPropagation(); }}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt(at ? null : { x: r.left, y: r.bottom + 2 });
+        }}>
+        <ChromeIcon name="more" />
+        <span className="cv-sr">{label}</span>
+      </button>
+      {at && <ContextMenu x={at.x} y={at.y} items={items} onClose={() => { setAt(null); button.current?.focus(); }} />}
+    </>
+  );
+}
+
 function SubnetRows({
   block, columns, filter, open, onToggle, editing, addingAddress, addingRange,
   editingEntry, editingDevice, editingRange,
@@ -942,7 +969,7 @@ function SubnetRows({
           <WhereWhoseNote siteId={block.siteId} tenantId={block.tenantId} />
         </td>
         <td>{block.vlan ?? ''}</td>
-        <td>
+        <td className="cv-ipam-used">
           {/* Banded: the accent until three quarters, the warning colour to
               nine tenths, then the down colour. */}
           <span className={`cv-ipam-meter${used >= 90 ? ' is-full' : used >= 75 ? ' is-high' : ''}`} title={t('ipam.utilisation', { percent: used, usable: block.usable })}>
@@ -965,15 +992,15 @@ function SubnetRows({
             ? t('ipam.alsoDerived', { origin: t(`ipam.origin.${block.alsoDerived}`) })
             : t(`ipam.origin.${block.origin}`)}
         </td>
-        <td className="cv-ipam-actions">
-          <button type="button" className="cv-btn cv-btn-small" onClick={onEdit}>
-            {declared ? t('ipam.edit') : t('ipam.nameIt')}
-          </button>
-          <button type="button" className="cv-btn cv-btn-small" onClick={onAddAddress}>{t('ipam.addAddress')}</button>
-          <button type="button" className="cv-btn cv-btn-small" onClick={onAddRange}>{t('ipam.addRange')}</button>
-          {onRemove && (
-            <button type="button" className="cv-btn cv-btn-small" onClick={onRemove}>{t('ipam.remove')}</button>
-          )}
+        {/* One button and its menu: four of them took a quarter of the table
+            from what it says, or lay over the end of the row being read. */}
+        <td className="cv-ipam-more">
+          <RowMenu name={block.cidr} items={[
+            { label: declared ? t('ipam.edit') : t('ipam.nameIt'), onSelect: onEdit },
+            { label: t('ipam.addAddress'), onSelect: onAddAddress },
+            { label: t('ipam.addRange'), onSelect: onAddRange },
+            ...(onRemove ? [{ label: t('ipam.remove'), onSelect: onRemove, danger: true }] : []),
+          ]} />
         </td>
       </tr>
 
@@ -1085,13 +1112,16 @@ function SubnetRows({
                     );
                   }
                   return (
-                    <tr key={`${a.address}-${a.entryId ?? deviceKey}`} title={a.note ?? undefined}>
-                      <td>{a.address}</td>
+                    <tr key={`${writtenAddress(a)}-${a.entryId ?? deviceKey}`} title={a.note ?? undefined}>
+                      <td>{writtenAddress(a)}</td>
                       {addressColumns.map((c) => <td key={c}>{cellFor(c, a)}</td>)}
                       <td className="cv-ipam-actions">
-                        <button type="button" className="cv-btn cv-btn-small" onClick={() => onEditAddress(a)}>
-                          {t('ipam.edit')}
-                        </button>
+                        {/* One a run read that is nobody's own has no record to edit. */}
+                        {(a.entryId || a.nodeId) && (
+                          <button type="button" className="cv-btn cv-btn-small" onClick={() => onEditAddress(a)}>
+                            {t('ipam.edit')}
+                          </button>
+                        )}
                         {a.entryId && (
                           <button type="button" className="cv-btn cv-btn-small" onClick={() => onRemoveEntry(a.entryId!)}>
                             {t('ipam.remove')}

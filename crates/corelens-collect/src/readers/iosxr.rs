@@ -186,6 +186,170 @@ pub fn bundle(raw: &str) -> Vec<Value> {
     rows
 }
 
+/// `show route ipv6 unicast`: IOS XR's IPv6 table, each route with its
+/// paths on the lines under it, and a connected one with its age and
+/// interface there. ntc-templates' template of `show route` knows IPv4
+/// addresses only and stops at the first of these lines.
+///
+/// From Cisco's IOS XR routing command reference.
+pub fn ipv6_route(raw: &str) -> Vec<Value> {
+    // `1w2d`, `3d04h`, `00:10:31`.
+    let is_age = |w: &str| {
+        let w = w.trim_end_matches(',');
+        w.starts_with(|c: char| c.is_ascii_digit())
+            && (w.chars().all(|c| c.is_ascii_digit() || c == ':')
+                || w.chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, 'y' | 'w' | 'd' | 'h' | 'm')))
+    };
+    // `via 2001:db8::9 (nexthop in vrf default)`.
+    let bare = |line: &str| match line.split_once(" (nexthop in vrf ") {
+        Some((before, after)) => {
+            let after = after.split_once(')').map_or("", |(_, a)| a);
+            format!("{before}{after}")
+        }
+        None => line.to_string(),
+    };
+    let mut table = String::new();
+    let mut connected: Option<String> = None;
+    for line in raw.lines() {
+        let line = bare(line.trim_end());
+        if let Some(route) = connected.take() {
+            let port = line.split_whitespace().find(|w| !is_age(w)).unwrap_or("");
+            table.push_str(&format!("{route} {port}\n"));
+        } else if line.ends_with("directly connected,") {
+            connected = Some(line);
+        } else if let Some((route, rest)) = line.split_once("directly connected, ") {
+            let port = rest.split_whitespace().find(|w| !is_age(w)).unwrap_or("");
+            table.push_str(&format!("{route}directly connected, {port}\n"));
+        } else {
+            table.push_str(&format!("{line}\n"));
+        }
+    }
+    corelens_discover::routes::parse_routes(&table)
+        .into_iter()
+        .filter(|r| r.family == 6)
+        .map(|r| {
+            let mut m = Map::new();
+            m.insert("prefix".into(), json!(r.prefix));
+            m.insert("protocol".into(), json!(r.protocol));
+            if let Some(ad) = r.distance {
+                m.insert("ad".into(), json!(ad.to_string()));
+            }
+            if let Some(metric) = r.metric {
+                m.insert("metric".into(), json!(metric.to_string()));
+            }
+            if !r.next_hops.is_empty() {
+                m.insert("next_hop".into(), json!(r.next_hops.join(", ")));
+            }
+            if let Some(out) = r.interface {
+                m.insert("interface".into(), json!(out));
+            }
+            Value::Object(m)
+        })
+        .collect()
+}
+
+/// `show bgp summary`, `show bgp vrf all summary` and `show bgp vpnv4
+/// unicast summary`: under `Neighbor  Spk  AS  MsgRcvd …  Up/Down
+/// St/PfxRcd` a line for each neighbour, an IPv6 address on a line of its
+/// own with the rest under it. `VRF: <name>` opens each VRF's table. A
+/// neighbour that sends prefixes is counted in the last column and is
+/// established; another says its state there. ntc-templates' template of
+/// this name reads the BGP table, not the summary.
+///
+/// From Cisco's IOS XR BGP command reference.
+pub fn bgp_summary(raw: &str) -> Vec<Value> {
+    let mut rows = Vec::new();
+    let mut vrf: Option<String> = None;
+    let mut in_table = false;
+    let mut alone: Option<&str> = None;
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(name) = t.strip_prefix("VRF:") {
+            vrf = Some(name.trim().to_string());
+            in_table = false;
+            continue;
+        }
+        let f: Vec<&str> = t.split_whitespace().collect();
+        if f.first() == Some(&"Neighbor") && t.contains("St/PfxRcd") {
+            in_table = true;
+            continue;
+        }
+        if !in_table || f.is_empty() {
+            continue;
+        }
+        let address = f[0].parse::<std::net::IpAddr>().is_ok();
+        if address && f.len() == 1 {
+            alone = Some(f[0]);
+            continue;
+        }
+        let (neighbour, rest) = match alone.take() {
+            Some(n) if !address => (n, &f[..]),
+            _ if address => (f[0], &f[1..]),
+            _ => {
+                in_table = false;
+                continue;
+            }
+        };
+        // Spk, AS, received, sent, table version, two queues, up or down
+        // since, then the state, which may be two words (`Idle (Admin)`).
+        if rest.len() < 9 {
+            continue;
+        }
+        let said = rest[8..].join(" ");
+        let mut m = Map::new();
+        m.insert("neighbor_ip".into(), json!(neighbour));
+        m.insert("remote_as".into(), json!(rest[1]));
+        m.insert("uptime".into(), json!(rest[7]));
+        if said.chars().all(|c| c.is_ascii_digit()) {
+            m.insert("state".into(), json!("Established"));
+            m.insert("prefixes_received".into(), json!(said));
+        } else {
+            m.insert("state".into(), json!(said));
+        }
+        if let Some(v) = &vrf {
+            m.insert("vrf".into(), json!(v));
+        }
+        rows.push(Value::Object(m));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn an_ipv6_route_has_its_paths_from_the_lines_under_it() {
+        let rows = ipv6_route("Thu Dec  4 10:15:22.481 UTC\n\nCodes: C - connected, S - static, R - RIP, B - BGP, (>) - Diversion path\n       O - OSPF, IA - OSPF inter area\n\nGateway of last resort is 2001:db8::1 to network ::/0\n\nS*   ::/0\n      [1/0] via 2001:db8::1, 1w2d\nC    2001:db8::/64 is directly connected,\n      1w2d, GigabitEthernet0/0/0/0\nL    2001:db8::7/128 is directly connected,\n      1w2d, GigabitEthernet0/0/0/0\nB    2001:db8:1::/48\n      [200/0] via 2001:db8:ffff::9 (nexthop in vrf default), 3d04h\nO    2001:db8:2::/64\n      [110/2] via fe80::9, 00:10:31, GigabitEthernet0/0/0/1\n");
+        assert_eq!(
+            rows,
+            vec![
+                json!({"prefix": "::/0", "protocol": "static", "ad": "1", "metric": "0", "next_hop": "2001:db8::1"}),
+                json!({"prefix": "2001:db8::/64", "protocol": "connected", "interface": "GigabitEthernet0/0/0/0"}),
+                json!({"prefix": "2001:db8::7/128", "protocol": "local", "interface": "GigabitEthernet0/0/0/0"}),
+                json!({"prefix": "2001:db8:1::/48", "protocol": "bgp", "ad": "200", "metric": "0", "next_hop": "2001:db8:ffff::9"}),
+                json!({"prefix": "2001:db8:2::/64", "protocol": "ospf", "ad": "110", "metric": "2", "next_hop": "fe80::9", "interface": "GigabitEthernet0/0/0/1"}),
+            ]
+        );
+        assert!(ipv6_route("% No matching routes found\n").is_empty());
+    }
+
+    #[test]
+    fn each_bgp_neighbour_has_its_as_state_and_vrf() {
+        let rows = bgp_summary("Thu Dec  4 10:15:22.481 UTC\n\nVRF: default\n------------\n\nBGP router identifier 198.51.100.7, local AS number 64500\nBGP generic scan interval 60 secs\n\nProcess       RcvTblVer   bRIB/RIB   LabelVer  ImportVer  SendTblVer  StandbyVer\nSpeaker              14         14         14         14          14           0\n\nNeighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd\n192.0.2.1         0 64496  120482  120477       14    0    0    12w3d          1\n192.0.2.9         0 64497       0       0        0    0    0 00:00:00 Idle (Admin)\n2001:db8::1\n                  0 64496  120482  120477       14    0    0    12w3d          4\n\nVRF: CUST-A\n-----------\nNeighbor        Spk    AS MsgRcvd MsgSent   TblVer  InQ OutQ  Up/Down  St/PfxRcd\n203.0.113.1       0 64499     482     477       14    0    0    1d03h          2\n");
+        assert_eq!(rows.len(), 4, "{rows:#?}");
+        assert_eq!(
+            rows[0],
+            json!({"neighbor_ip": "192.0.2.1", "remote_as": "64496", "uptime": "12w3d", "state": "Established", "prefixes_received": "1", "vrf": "default"})
+        );
+        assert_eq!(rows[1]["state"], "Idle (Admin)");
+        assert_eq!(rows[2]["neighbor_ip"], "2001:db8::1");
+        assert_eq!(rows[3]["vrf"], "CUST-A");
+        assert!(bgp_summary("Thu Dec  4 10:15:22.481 UTC\n\n% None of the requested address families are configured for instance 'default'(32049)\n").is_empty());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

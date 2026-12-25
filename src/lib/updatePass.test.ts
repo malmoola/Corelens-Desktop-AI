@@ -48,7 +48,7 @@ describe('the pass a copy shows to download its updates', () => {
       'token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}',
     ]);
     expect(uses(check)).toEqual(['token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}']);
-    for (const other of ['mac-store.yml', 'mac-sandbox.yml', 'windows-signing-check.yml']) {
+    for (const other of ['notary-status.yml', 'windows-signing-check.yml']) {
       expect(read(`.github/workflows/${other}`), other).not.toContain('UPDATE_DOWNLOAD_TOKEN');
     }
   });
@@ -116,5 +116,33 @@ describe('the pass a copy shows to download its updates', () => {
     expect(publish).toContain('sha256sum --check --ignore-missing SHA256SUMS.txt');
     // The script holds no pass: the one a copy shows is in the build.
     expect(publish).not.toMatch(/UPDATE_DOWNLOAD_TOKEN|CORELENS_UPDATE_TOKEN/);
+  });
+
+  it('keeps the version before at the address in the same commit as the new one', () => {
+    const publish = read('scripts/publish-update.sh');
+    // One program decides which file goes where, and is told --older as the script was.
+    const put = 'node "$here/scripts/update-manifest.mjs" --put "$updates/corelens-desktop-ai" "$work/published.json" ${older:+"$older"}';
+    expect(publish).toContain(put);
+    // The file and the folder of what came before are added after it and
+    // before the one commit and the one push.
+    const at = (text: string) => publish.indexOf(text);
+    const order = [put, 'add corelens-desktop-ai/latest.json', 'add corelens-desktop-ai/before\n', 'commit --quiet -m "Corelens Desktop AI $version"', 'push --quiet origin main'].map(at);
+    expect(order.every((n) => n > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(publish.match(/ commit /g)?.length).toBe(1);
+    expect(publish.match(/ push /g)?.length).toBe(1);
+    // The script itself writes no file there: nothing beside that program does.
+    expect(publish).not.toMatch(/\b(cp|mv)\b[^\n]*(latest\.json|before\/)/);
+    expect(publish).not.toContain('previous.json');
+    // The application asks the same folder at the same place, one file for
+    // each version, named as the program names it.
+    const goback = read('src-tauri/src/goback.rs');
+    expect(goback).toContain('pub const BEFORE_FOLDER: &str = "corelens-desktop-ai/before";');
+    expect(goback).toContain('Some(format!("https://{host}/{BEFORE_FOLDER}/{version}.json"))');
+    expect(goback).not.toContain('previous.json');
+    const program = read('scripts/update-manifest.mjs');
+    expect(program).toContain("export const BEFORE = 'before';");
+    expect(program).toContain("return `${BEFORE}/${numbers.join('.')}.json`;");
+    expect(program).not.toContain('previous.json');
   });
 });

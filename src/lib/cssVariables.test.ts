@@ -31,9 +31,13 @@ function used(): { name: string; hasFallback: boolean }[] {
   return out;
 }
 
-/** Every `--x:` declared anywhere in the file. */
+/** Every `--x:` declared anywhere in the file, and every `@property --x`
+ *  that says what it is where nothing sets it. */
 function declared(): Set<string> {
-  return new Set(Array.from(css.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g), (m) => m[1]!));
+  return new Set([
+    ...Array.from(css.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g), (m) => m[1]!),
+    ...Array.from(css.matchAll(/@property\s+(--[a-zA-Z0-9-]+)\s*\{[^}]*\binitial-value:/g), (m) => m[1]!),
+  ]);
 }
 
 describe('the stylesheet defines every variable it reads', () => {

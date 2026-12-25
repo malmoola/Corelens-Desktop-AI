@@ -47,7 +47,7 @@ export function ruleLabel(rule: IntentRule): string {
     case 'linkEndsAgree':
       return 'Both ends of a link agree on speed and duplex';
     case 'uptimeAtLeastDays':
-      return `Every device up at least ${rule.days} days`;
+      return `Every device up at least ${rule.days} ${rule.days === 1 ? 'day' : 'days'}`;
   }
 }
 

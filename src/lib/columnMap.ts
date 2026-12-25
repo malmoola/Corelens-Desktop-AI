@@ -7,6 +7,8 @@
  * person correct it before anything is added. The same mapping reads a CSV
  * and every sheet of a workbook, because both arrive here as a grid of text.
  */
+import { keptPort } from './devicePort';
+import { typedPort } from './typedPort';
 import type { LinkCsvRow, NodeCsvRow } from './csv';
 import type { LinkHealthRuleType, ProbeKind } from '../types/domain';
 
@@ -36,8 +38,11 @@ export const DEVICE_FIELDS: ImportField[] = [
   { key: 'rackTop', label: 'Top rack unit', aliases: ['topru', 'topu', 'toprackunit', 'topunit', 'rutop', 'utop', 'topposition'] },
   { key: 'rackUnits', label: 'Height (U)', aliases: ['heightu', 'height', 'uheight', 'rackunits', 'rusize', 'usize', 'units', 'size', 'ruheight'] },
   { key: 'uplink', label: 'Connects to', aliases: ['connectsto', 'connectedto', 'uplink', 'uplinkdevice', 'uplinkto', 'managementdevice', 'mgmtdevice', 'managedby', 'upstream', 'upstreamdevice', 'parent', 'parentdevice'] },
+  { key: 'page', label: 'Page', aliases: ['page', 'pagename'] },
   { key: 'tags', label: 'Tags', aliases: ['tags', 'tag', 'labels', 'groups'] },
   { key: 'notes', label: 'Notes', aliases: ['notes', 'note', 'comments', 'comment', 'description'] },
+  { key: 'sshPort', label: 'SSH port', aliases: ['sshport'] },
+  { key: 'telnetPort', label: 'Telnet port', aliases: ['telnetport'] },
   { key: 'probeType', label: 'Probe type', aliases: ['probetype', 'check', 'checktype'] },
   { key: 'port', label: 'Probe port', aliases: ['port', 'tcpport', 'probeport'] },
 ];
@@ -53,7 +58,7 @@ export const LINK_FIELDS: ImportField[] = [
 
 export type ColumnMapping = Record<string, number | null>;
 
-export const normaliseHeader = (h: string) => h.trim().toLowerCase().replace(/[\s_-]/g, '');
+export const normaliseHeader = (h: string) => h.trim().toLowerCase().replace(/[\s_.()[\]-]/g, '');
 
 export function fieldsFor(kind: ImportKind): ImportField[] {
   return kind === 'devices' ? DEVICE_FIELDS : LINK_FIELDS;
@@ -174,6 +179,8 @@ export function mapRows(grid: readonly (readonly string[])[], mapping: ColumnMap
         model: optional('model'),
         serial: optional('serial'),
         assetTag: optional('assetTag'),
+        sshPort: keptPort(typedPort(optional('sshPort') ?? ''), 'ssh'),
+        telnetPort: keptPort(typedPort(optional('telnetPort') ?? ''), 'telnet'),
         role: optional('role'),
         site: optional('site') ?? site,
         rack: optional('rack'),
@@ -197,6 +204,7 @@ export function mapRows(grid: readonly (readonly string[])[], mapping: ColumnMap
           return out;
         })(),
         uplink: optional('uplink'),
+        page: optional('page'),
       });
     });
     return { kind, rows, errors, headings };

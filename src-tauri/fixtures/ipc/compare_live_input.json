@@ -1,0 +1,12 @@
+{
+  "device": "CORE-SW1",
+  "filename": "20260101-120000-running-config-CORE-SW1-192.0.2.10-2026-01-01.txt",
+  "address": "192.0.2.10",
+  "site": "HQ",
+  "credentialId": "cred-ssh",
+  "port": 22,
+  "telnetPort": 2323,
+  "transport": "sshThenTelnet",
+  "paging": "auto",
+  "filePattern": "{device}-{stamp}-{kind}"
+}

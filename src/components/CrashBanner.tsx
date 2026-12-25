@@ -13,6 +13,7 @@
  * project's device names replaced by placeholders. The banner's own Copy
  * and Save open the viewer rather than acting unseen.
  */
+import { useTimes } from './useTimes';
 import { useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 
@@ -22,6 +23,7 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { allNodes } from '../lib/pages';
 import { useStore } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+import { problemText, problemWhy } from '../lib/problem';
 
 /** What the person pressed to open the viewer. */
 type Intent = 'view' | 'copy' | 'save';
@@ -42,9 +44,7 @@ export function openProjectDeviceNames(): string[] | null {
   return [...out];
 }
 
-function why(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+const why = problemWhy;
 
 /** What was masked, in a few words. */
 function maskedSummary(r: TextReport): string {
@@ -221,6 +221,7 @@ let askedAtStart = false;
 
 /** Asked once, when the window opens. */
 export function CrashBanner() {
+  const times = useTimes();
   const { pending, viewing, note } = useCrash();
 
   useEffect(() => {
@@ -252,7 +253,7 @@ export function CrashBanner() {
   const name = pending.name;
   const open = (intent: Intent) => useCrash.setState({ viewing: intent, note: null });
   const remove = () => void act(() => ipc.crashReportDelete(name), t('crash.banner.deleted'));
-  const when = pending.writtenMs > 0 ? new Date(pending.writtenMs).toLocaleString() : name;
+  const when = pending.writtenMs > 0 ? times.when(pending.writtenMs, false) : name;
 
   return (
     <>
@@ -310,7 +311,9 @@ export function ProblemReportButton({ className = 'cv-btn' }: { className?: stri
 /** Help's "Open the log folder", in the system's file manager. */
 export function OpenLogFolderButton({ className = 'cv-btn' }: { className?: string }) {
   const open = () => {
-    ipc.openLogFolder().catch((e: unknown) => useStore.getState().setStatusMessage(t('textReport.openLogsFailed', { why: why(e) })));
+    // Rust's refusal is a whole sentence (where the folder is, and why it
+    // could not be shown); it is said once, as it is.
+    ipc.openLogFolder().catch((e: unknown) => useStore.getState().setStatusMessage(problemText(e, t('textReport.openLogsFailed'))));
   };
   return (
     <button type="button" className={className} data-action="open-log-folder" onClick={open}>

@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { t } from '../i18n';
+import { answerQuestion } from '../lib/ask';
 import { saveExport } from '../lib/exports';
 import { ipc } from '../lib/ipc';
 import { emptyDocument, useStore, type TopoNode } from './store';
@@ -63,6 +64,34 @@ describe('view only', () => {
     expect(s().statusMessage).toBe('Something later.');
   });
 
+  it('keeps the reason over what rearranging the page says it did', async () => {
+    const [a, b] = [device(300, 0), device(300, 300)];
+    s().addNode(a);
+    s().addNode(b);
+    s().addEdge({ id: 'e1', source: a.id, target: b.id, data: { pinnedSides: true, sourceAnchor: { x: 1, y: 0.5 } } } as never);
+    useStore.setState({ dirty: false });
+    await s().setViewOnly(true);
+    const doc = s().doc;
+    for (const [what, act] of Object.entries({
+      release: () => s().unpinLinks(),
+      reroute: () => s().rerouteAll(),
+      sides: () => s().routeLinks(),
+      layers: () => s().flowLayout(),
+      tidy: () => s().tidyLayout(),
+    })) {
+      useStore.setState({ statusMessage: null });
+      await new Promise((r) => setTimeout(r, 5));
+      act();
+      s().setStatusMessage('3 links released.');
+      expect(s().doc, what).toBe(doc);
+      // An action that found nothing to do was refused nothing.
+      if (what === 'release' || what === 'reroute' || what === 'layers') expect(s().statusMessage, what).toBe(refused);
+    }
+    await new Promise((r) => setTimeout(r, 5));
+    s().setStatusMessage('Something later.');
+    expect(s().statusMessage).toBe('Something later.');
+  });
+
   it('still selects', async () => {
     await s().setViewOnly(true);
     const id = s().doc.pages[0]!.nodes[0]!.id;
@@ -88,7 +117,7 @@ describe('view only', () => {
     await s().startValidation();
     expect(start).not.toHaveBeenCalled();
     await expect(s().createProject({ name: 'New' })).rejects.toThrow(refused);
-    await expect(saveExport('a.csv', 'x', 'text/csv')).rejects.toThrow(refused);
+    await expect(saveExport('a.csv', 'x', 'text/csv', null)).rejects.toThrow(refused);
     expect(ipc.saveProject).not.toHaveBeenCalled();
   });
 
@@ -105,8 +134,12 @@ describe('view only', () => {
     vi.spyOn(ipc, 'saveProject').mockRejectedValue(new Error('disk'));
     s().addPage('Drawn before');
     await s().setViewOnly(true);
-    // No browser storage here, so nothing can be kept aside.
-    await s().closeProject();
+    // No browser storage here, so nothing can be kept aside: closing it
+    // loses the work, which is asked first.
+    const closing = s().closeProject();
+    await new Promise((r) => setTimeout(r, 5));
+    answerQuestion(false);
+    await closing;
     expect(s().meta?.id).toBe('p-view');
     expect(s().doc.pages).toHaveLength(2);
   });

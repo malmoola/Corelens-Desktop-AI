@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { guessMapping, mapRows, type MappedDevices } from './columnMap';
 import { parseCsv } from './csv';
+import { matchLinkRows, uplinkRows } from './linkImport';
 import { asBuiltCsv, asBuiltWorkbook, portsCsv, probeResultsCsv, vlansCsv } from './tableCsv';
 import { unzipStored } from './xlsxReadBack';
 import { asBuiltView } from './reportData';
@@ -132,5 +134,110 @@ describe('table CSVs', () => {
   it('is the drawing alone without a run', () => {
     const files = unzipStored(asBuiltWorkbook(doc(), new Date(0)));
     expect([...files.get('xl/workbook.xml')!.matchAll(/<sheet name="([^"]+)"/g)]).toHaveLength(5);
+  });
+});
+
+describe('the as-built device list read back by the application', () => {
+  const dev = (id: string, label: string, over: Record<string, unknown> = {}) =>
+    ({ id, type: 'device', position: { x: 0, y: 0 }, data: { label, deviceType: 'access-switch', tags: [], addresses: [], ...over } }) as unknown as TopoNode;
+  const cable = (id: string, source: string, target: string, s = '', t = '') =>
+    ({ id, source, target, type: 'live', data: { sourcePortLabel: s, targetPortLabel: t } }) as unknown as TopoEdge;
+  const page = () => {
+    const d = emptyDocument();
+    d.pages[0]!.nodes = [
+      dev('d1', 'DIST-1', { rack: 'R1', rackU: 12, rackUnits: 2 }), dev('a1', 'ACC-1'), dev('a2', 'ACC 2 to 4'), dev('ap', 'AP-1'), dev('x', 'ALONE'),
+    ];
+    d.pages[0]!.edges = [
+      cable('e1', 'd1', 'a1', 'Gi1/0/1', 'Gi1/0/49'), cable('e2', 'd1', 'a2', 'Gi1/0/2', 'Gi1/0/49'), cable('e3', 'a1', 'ap', 'Gi1/0/1', 'eth0'),
+      // Two cables side by side, their ports not named; and one named at one end.
+      cable('e4', 'a1', 'a2'), cable('e5', 'a1', 'a2'), cable('e6', 'ap', 'a2', '', 'Gi1/0/9'),
+    ];
+    return d;
+  };
+  const read = () => {
+    const grid = parseCsv(asBuiltCsv(page()));
+    const mapping = guessMapping(grid[0]!, 'devices');
+    return { header: grid[0]!, mapping, rows: (mapRows(grid, mapping, 'devices') as MappedDevices).rows };
+  };
+
+  it('its Height (U) is the field of that name', () => {
+    const { header, mapping, rows } = read();
+    expect(mapping.rackUnits).toBe(header.indexOf('Height (U)'));
+    expect(rows.find((r) => r.name === 'DIST-1')).toMatchObject({ rack: 'R1', rackU: 12, rackUnits: 2 });
+  });
+
+  it('its Connects to column gives back every cable once, with its ports', () => {
+    const { rows } = read();
+    const out = uplinkRows(rows, []);
+    const told = out.links.map((l) => [[l.source, l.sourcePort], [l.target, l.targetPort]].map((e) => e.join(' ').trim()).sort().join(' - ')).sort();
+    expect(told).toEqual([
+      'ACC 2 to 4 - ACC-1', 'ACC 2 to 4 - ACC-1', 'ACC 2 to 4 Gi1/0/49 - DIST-1 Gi1/0/2', 'ACC 2 to 4 Gi1/0/9 - AP-1',
+      'ACC-1 Gi1/0/1 - AP-1 eth0', 'ACC-1 Gi1/0/49 - DIST-1 Gi1/0/1',
+    ]);
+    // Every device that has a cable is counted as naming one; none is left over.
+    expect([out.named, out.unnamed]).toEqual([4, 0]);
+  });
+
+  it('a cell that names nobody there is is promised no link', () => {
+    const rows = read().rows.slice(0, 1).map((r) => ({ ...r, uplink: 'Gi1/0/1 to SOMEWHERE eth0' }));
+    const out = uplinkRows(rows, ['ACC-9']);
+    expect([out.named, out.unnamed]).toEqual([0, 1]);
+    expect(out.links.map((l) => l.target)).toEqual(['Gi1/0/1 to SOMEWHERE eth0']);
+    expect(uplinkRows([{ ...rows[0]!, uplink: 'acc-9' }], ['ACC-9']).links.map((l) => l.target)).toEqual(['ACC-9']);
+  });
+
+  /** What a cell of this text on a row for FW-1 comes to, with these devices there. */
+  const cell = (uplink: string, ...there: string[]) => {
+    const row = { ...read().rows[0]!, name: 'FW-1', page: undefined };
+    const out = uplinkRows([{ ...row, uplink }], there);
+    return { links: out.links.filter((l) => there.includes(l.target)).map((l) => [l.sourcePort, l.target, l.targetPort].join('|')), left: out.links.filter((l) => !there.includes(l.target)).map((l) => l.target), counts: [out.named, out.unnamed] };
+  };
+
+  it.each(['SW-1 / SW-2', 'SW-1/SW-2', 'SW-1 and SW-2', 'SW-1, SW-2', 'SW-1 & SW-2', 'SW-1\nSW-2', 'SW-1; SW-2'])('a cell that lists two devices, %j, is a link to each', (text) => {
+    expect(cell(text, 'SW-1', 'SW-2')).toEqual({ links: ['|SW-1|', '|SW-2|'], left: [], counts: [1, 0] });
+  });
+
+  it('what a list names that is nowhere is said, and the rest linked', () => {
+    expect(cell('SW-1 and SW-9', 'SW-1')).toEqual({ links: ['|SW-1|'], left: ['SW-9'], counts: [1, 1] });
+    expect(cell('Gi1/0/1 to SW-1 Gi1/0/2; Gi1/0/3 to SW-9 Gi1/0/2', 'SW-1')).toEqual({ links: ['Gi1/0/1|SW-1|Gi1/0/2'], left: ['Gi1/0/3 to SW-9 Gi1/0/2'], counts: [1, 1] });
+  });
+
+  it('a cell that only starts with a name is no link to it, unless a port follows', () => {
+    for (const text of ['Core switch room 2', 'Core 2', 'Core and more']) expect(cell(text, 'Core').links, text).toEqual(text === 'Core and more' ? ['|Core|'] : []);
+    expect(cell('Core switch room 2', 'Core')).toMatchObject({ left: ['Core switch room 2'], counts: [0, 1] });
+    expect(cell('DIST-1 Gi1/0/1', 'DIST-1').links).toEqual(['|DIST-1|Gi1/0/1']);
+    expect(cell('DIST-1 port 3', 'DIST-1').links).toEqual(['|DIST-1|port 3']);
+  });
+
+  it('a port called what a device is called is the port', () => {
+    expect(cell('wan1 to ISP-A', 'ISP-A', 'WAN1')).toEqual({ links: ['wan1|ISP-A|'], left: [], counts: [1, 0] });
+    // A name with a word of a list in it, and a port that is a bundle's.
+    expect(cell('Gi1 to HQ and Lab Gi2', 'HQ', 'Lab', 'HQ and Lab').links).toEqual(['Gi1|HQ and Lab|Gi2']);
+    expect(cell('Po1 (Gi1, Gi2) to SW-2 Po7 (Gi3, Gi4)', 'SW-2').links).toEqual(['Po1 (Gi1, Gi2)|SW-2|Po7 (Gi3, Gi4)']);
+    expect(cell('LAN A to SW-2 HA link', 'SW-2').links).toEqual(['LAN A|SW-2|HA link']);
+  });
+
+  it('a page and its copy, with the same names, have each cable once each', () => {
+    const d = page();
+    const copy = { ...d.pages[0]!, id: 'copy', name: 'Copy of it' };
+    copy.nodes = copy.nodes.map((n) => ({ ...n, id: `c-${n.id}` }));
+    copy.edges = copy.edges.map((e) => ({ ...e, id: `c-${e.id}`, source: `c-${e.source}`, target: `c-${e.target}` }));
+    d.pages.push(copy);
+    const grid = parseCsv(asBuiltCsv(d));
+    const mapping = guessMapping(grid[0]!, 'devices');
+    const rows = (mapRows(grid, mapping, 'devices') as MappedDevices).rows;
+    const at = new Map(rows.map((r, i) => [i, r.page]));
+    const { links } = uplinkRows(rows, rows.map((r) => r.name));
+    expect(links).toHaveLength(12);
+    const ids = rows.map((_, i) => `n${i}`);
+    const { matched } = matchLinkRows(links, new Map(), ids);
+    expect(matched).toHaveLength(12);
+    for (const m of matched) expect(at.get(ids.indexOf(m.source))).toBe(at.get(ids.indexOf(m.target)));
+    expect(new Set(matched.map((m) => [m.source, m.row.sourcePort, m.target, m.row.targetPort].join())).size).toBe(10);
+
+    // Without the column, each pair of the two still has its own.
+    const plain = uplinkRows(rows.map((r) => ({ ...r, page: undefined })), []).links.filter((l) => l.sourcePort && l.targetPort);
+    expect(plain).toHaveLength(6);
+    expect(new Set(plain.flatMap((l) => [`${l.sourceRow} ${l.sourcePort}`, `${l.targetRow} ${l.targetPort}`])).size).toBe(12);
   });
 });

@@ -45,7 +45,7 @@ pub fn inventory_identity(inventory: &str) -> (Option<String>, Vec<String>) {
         for part in t.split(',') {
             if let Some((k, v)) = part.trim().split_once(':') {
                 match k.trim() {
-                    "PID" => model = Some(v.trim().to_ascii_uppercase()).filter(|m| !m.is_empty()),
+                    "PID" => model = Some(v.trim().to_string()).filter(|m| !m.is_empty()),
                     "SN" => serial = Some(v.trim().to_string()).filter(|s| !s.is_empty()),
                     _ => {}
                 }
@@ -61,7 +61,16 @@ pub fn aruba_model_of(version: &str) -> Option<String> {
     let at = version.find("(MODEL:")?;
     let rest = &version[at + "(MODEL:".len()..];
     let model = rest.split(')').next()?.trim();
-    (!model.is_empty()).then(|| model.to_ascii_uppercase())
+    (!model.is_empty()).then(|| model.to_string())
+}
+
+/// `SC Model#                       : Aruba7030-US` in an Aruba
+/// controller's `show inventory`.
+pub fn aruba_model_in_inventory(inventory: &str) -> Option<String> {
+    inventory.lines().find_map(|l| {
+        let (key, value) = l.split_once(':')?;
+        (key.trim() == "SC Model#" && !value.trim().is_empty()).then(|| value.trim().to_string())
+    })
 }
 
 /// Where each heading starts in a header row: a character preceded by two
@@ -76,9 +85,20 @@ fn heading_starts(header: &str) -> Vec<usize> {
         .collect()
 }
 
-/// `Serial#: CV0001234` or `Serial Number: …` in an Aruba controller's
+/// `System Serial#      : CV0001234 (Date:…)`, `Serial#: CV0001234` or `Serial Number: …` in an Aruba controller's
 /// `show inventory`, each once.
 pub fn aruba_serials_of(inventory: &str) -> Vec<String> {
+    // The controller's own, by the whole of its label: its cards have
+    // serials of their own.
+    let system = inventory.lines().find_map(|l| {
+        let (key, value) = l.split_once(':')?;
+        (key.trim() == "System Serial#")
+            .then(|| value.split_whitespace().next())
+            .flatten()
+    });
+    if let Some(serial) = system {
+        return vec![serial.to_string()];
+    }
     let mut out = Vec::new();
     for line in inventory.lines() {
         let t = line.trim();
@@ -199,7 +219,7 @@ mod tests {
             crate::classify::classify(model.as_deref(), &[], None),
             DeviceClass::WirelessController
         );
-        assert_eq!(aruba_model_of(ARUBA_VERSION).as_deref(), Some("ARUBA7005"));
+        assert_eq!(aruba_model_of(ARUBA_VERSION).as_deref(), Some("Aruba7005"));
         assert_eq!(aruba_serials_of("Supervisor Card\nSystem Serial#: CV0001234\nSC Serial#: CV0001234 (Date:09/26/26)\n"), ["CV0001234"]);
         assert_eq!(
             crate::dialect::family_of(ARUBA_VERSION),

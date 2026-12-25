@@ -200,7 +200,19 @@ fn impact(run: Option<&Run>, t: &Touched) -> Impact {
     }
     let mut dependents = w.out;
     dependents.sort();
-    dependents.dedup();
+    // One port is one dependent, however many spellings of it (`Po1`,
+    // `Port-channel1`) the way to it went through.
+    let mut once: Vec<Dependent> = Vec::new();
+    for d in dependents {
+        let said = |o: &Dependent| {
+            (&o.device, o.kind, o.because, &o.cite) == (&d.device, d.kind, d.because, &d.cite)
+                && same_port(&o.subject, &d.subject)
+        };
+        if !once.iter().any(said) {
+            once.push(d);
+        }
+    }
+    let dependents = once;
     let me = name_key(d);
     let reached: BTreeSet<String> = dependents
         .iter()

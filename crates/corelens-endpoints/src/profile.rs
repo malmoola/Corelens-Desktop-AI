@@ -497,6 +497,13 @@ pub fn profile(f: &Facts) -> Profile {
             );
         }
     }
+    if f.behind_phone {
+        vote(
+            Kind::Workstation,
+            2,
+            "plugged into the phone on its port, outside the voice VLAN".into(),
+        );
+    }
     let mut dot1x_seen = false;
     if let Some(a) = &f.auth {
         if a.domain.eq_ignore_ascii_case("voice") {
@@ -523,7 +530,8 @@ pub fn profile(f: &Facts) -> Profile {
     let powered = f
         .power
         .as_ref()
-        .is_some_and(|p| p.watts.is_some_and(|w| w > 0.0));
+        .is_some_and(|p| p.watts.is_some_and(|w| w > 0.0))
+        && !f.behind_phone;
     if let Some(p) = f.power.as_ref().filter(|_| powered) {
         let d = p.device.to_ascii_lowercase();
         if d.contains("phone") || p.device.to_ascii_uppercase().contains("CP-") {
@@ -635,6 +643,39 @@ mod tests {
             mac: m.into(),
             ..Facts::default()
         }
+    }
+
+    /// A phone and the computer plugged into it are two devices on one
+    /// port. The port's power, and what is known of a phone there, are the
+    /// phone's; the computer was called a phone by them.
+    #[test]
+    fn a_computer_behind_a_phone_is_no_phone() {
+        let on_the_port = |vlan: &str, behind_phone: bool| Facts {
+            vlan: Some(vlan.into()),
+            behind_phone,
+            power: Some(Power {
+                watts: Some(6.3),
+                class: "2".into(),
+                device: "IP Phone".into(),
+            }),
+            port_config: Some(PortConfig {
+                voice_vlan: Some("20".into()),
+                ..PortConfig::default()
+            }),
+            ..mac("02:00:5E:00:53:21")
+        };
+        let phone = profile(&on_the_port("20", false));
+        assert_eq!(
+            (phone.kind, phone.confidence),
+            (Kind::IpPhone, Confidence::High)
+        );
+        let computer = profile(&on_the_port("10", true));
+        assert_eq!(computer.kind, Kind::Workstation, "{computer:?}");
+        assert!(
+            !computer.suggested_auth.contains("voice")
+                && !computer.evidence.iter().any(|e| e.reason.contains("PoE")),
+            "{computer:?}"
+        );
     }
 
     #[test]

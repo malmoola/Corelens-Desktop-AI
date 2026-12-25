@@ -279,6 +279,7 @@ fn handshake() -> Handshake {
         legacy: false,
         patience: Duration::from_secs(10),
         keepalive: None,
+        banners: Vec::new(),
     }
 }
 

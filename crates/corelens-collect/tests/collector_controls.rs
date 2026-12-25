@@ -19,8 +19,7 @@ use corelens_collect::pool::{drive, Coordinator, Next};
 use corelens_collect::run::{
     collect_device, Dialer, Dialled, RunEvent, RunOptions, RunSink, Target, Transport, ViaHop,
 };
-use corelens_collect::session::{Allowed, CollectorSession, Reply, SessionError};
-use corelens_collect::sidecar::Auth;
+use corelens_collect::session::{Allowed, Auth, CollectorSession, Reply, SessionError};
 use serde_json::{json, Value};
 
 fn catalogs() -> Vec<Catalog> {
@@ -443,6 +442,15 @@ fn silent() -> Dialled {
     Dialled::Silent("no answer within 8000 ms".into())
 }
 
+/// The dialler tells a name the system finds no address for from an address
+/// nothing answers at. `.invalid` is the name reserved for having none.
+#[tokio::test]
+async fn a_name_with_no_address_is_not_a_port_that_stayed_silent() {
+    let dial = corelens_collect::run::dial_tcp();
+    let said = dial("core-9.example.invalid".into(), 22, Duration::from_secs(30)).await;
+    assert!(matches!(said, Dialled::Unknown(_)), "{said:?}");
+}
+
 /// A login port that does not answer is dialled again, 2 s then 4 s later,
 /// and the login is sent once, after it answered; a refused port and a
 /// login that timed out after the port answered are not tried again; and
@@ -526,6 +534,29 @@ async fn a_silent_port_is_tried_again_and_a_login_is_sent_once() {
     );
     assert_eq!(run.failure.as_deref(), Some("error"));
 
+    // A name with no address: there is nothing to dial again and nothing
+    // to log in to, over telnet either, and the device says which it was.
+    for transport in [Transport::Ssh, Transport::SshThenTelnet] {
+        let (dial, dials) = scripted_dial(vec![Dialled::Unknown("no such name".into())]);
+        let engine = Slow::new(10, 1);
+        let (run, _, _) = collect(
+            engine.clone(),
+            RunOptions {
+                retries: 3,
+                dial,
+                ..Default::default()
+            },
+            Target {
+                transport,
+                ..target("core-9.example.invalid")
+            },
+        )
+        .await;
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.count("open "), 0, "{:?}", engine.calls());
+        assert_eq!(run.failure.as_deref(), Some("name_unknown"));
+    }
+
     // The port answered and the login timed out: a login may have been
     // sent, so it is not sent again.
     let (dial, dials) = scripted_dial(vec![Dialled::Answered]);
@@ -543,7 +574,8 @@ async fn a_silent_port_is_tried_again_and_a_login_is_sent_once() {
     .await;
     assert_eq!(dials.load(Ordering::SeqCst), 1);
     assert_eq!(engine.count("open "), 1);
-    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    // The login ran out of time: no command was ever sent to time out.
+    assert_eq!(run.failure.as_deref(), Some("login_timeout"));
 
     // Never answers, over SSH alone: no login is sent at all.
     let (dial, dials) = scripted_dial(vec![silent(), silent(), silent()]);
@@ -560,7 +592,8 @@ async fn a_silent_port_is_tried_again_and_a_login_is_sent_once() {
     .await;
     assert_eq!(dials.load(Ordering::SeqCst), 3);
     assert_eq!(engine.count("open "), 0, "{:?}", engine.calls());
-    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    // Nothing answered on the port, and the device says so.
+    assert_eq!(run.failure.as_deref(), Some("no_answer"));
 
     // Never answers on SSH, telnet allowed: the open goes on as it always
     // has, SSH then telnet.
@@ -890,7 +923,12 @@ async fn a_login_that_timed_out_twice_is_read_with_two_retries_and_failed_with_o
         },
     )
     .await;
-    assert_eq!(run.failure.as_deref(), Some("timeout"), "{:?}", run.log);
+    assert_eq!(
+        run.failure.as_deref(),
+        Some("login_timeout"),
+        "{:?}",
+        run.log
+    );
     assert_eq!(engine.count("open "), 2);
     assert!(run
         .log
@@ -899,7 +937,7 @@ async fn a_login_that_timed_out_twice_is_read_with_two_retries_and_failed_with_o
 
     let engine = Slow::new(10, 1).opening(&["timeout"]);
     let run = one(&engine, target("192.0.2.53"), RunOptions::default()).await;
-    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    assert_eq!(run.failure.as_deref(), Some("login_timeout"));
     assert_eq!(engine.count("open "), 1, "no retries, one login");
 }
 
@@ -932,7 +970,7 @@ async fn a_refused_login_is_not_sent_again_and_a_pushed_one_is_sent_once() {
         },
     )
     .await;
-    assert_eq!(run.failure.as_deref(), Some("timeout"));
+    assert_eq!(run.failure.as_deref(), Some("login_timeout"));
     assert_eq!(engine.count("open "), 1, "{:?}", engine.calls());
     assert!(
         run.log.iter().any(|l| l.contains("behind a push factor")),
@@ -1113,8 +1151,8 @@ async fn at_once_is_never_exceeded() {
 /// Logins to one device keep the login gap (its identification, then its
 /// session), sessions begun through one jump host keep the jump gap
 /// however many devices start together, and the commands of a device keep
-/// the pause between them. Both engines are driven through the same
-/// collector, so each keeps the same pace.
+/// the pause between them. The pace is kept by the collector, above the
+/// engine, so any engine driven through it keeps the same.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn logins_and_commands_keep_the_run_s_pace() {
     let catalogs = catalogs();

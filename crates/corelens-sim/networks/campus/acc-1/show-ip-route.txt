@@ -1,0 +1,4 @@
+Default gateway is 10.255.1.254
+
+Host               Gateway           Last Use    Total Uses  Interface
+ICMP redirect cache is empty

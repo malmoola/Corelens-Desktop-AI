@@ -73,7 +73,6 @@ impl Desk {
                 provider: p,
                 max_tool_calls: how.max_tool_calls,
                 tool_output_chars: 12_000,
-                library: None,
                 copilot: None,
                 context: None,
                 resume: how.resume,
@@ -1337,7 +1336,7 @@ async fn a_model_that_goes_on_proposing_after_its_changes_failed_is_stopped() {
     let said = desk.notes();
     assert!(
         said.iter().any(|(kind, text)| kind == "notice"
-            && text.starts_with("Stopped: 3 change(s)")
+            && text.starts_with("Stopped: 3 changes")
             && text.contains("went on proposing")),
         "{said:?}"
     );

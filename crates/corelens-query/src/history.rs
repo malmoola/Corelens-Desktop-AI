@@ -21,7 +21,11 @@
 //! read the same devices that saw it last; otherwise the run simply did
 //! not look, and it says so ([`Status::NotRecollected`]). The same holds
 //! the other way: a MAC only in the newest run is "new" only when an
-//! earlier run read a device that sees it now ([`Status::FirstRead`]).
+//! earlier run read a device that sees it now ([`Status::FirstRead`]). A
+//! device a run read in part counts as not read, for what is gone and for
+//! what is unused; which runs were stopped, and are left out whole, is for
+//! whoever hands the runs over. And a MAC any of the runs read as a
+//! device's own is that device's in all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,6 +47,9 @@ pub struct HistoryRun<'a> {
     pub source: &'a str,
     pub started_ms: i64,
     pub devices: &'a [DeviceIn],
+    /// Its devices that were not read to their end, by device id: what is
+    /// not in their tables may only not have been read.
+    pub in_part: BTreeSet<String>,
 }
 
 /// A run the history covers.
@@ -154,7 +161,8 @@ pub struct PortUse {
     pub description: String,
     /// The newest runs in a row in which it learned no MAC and was not up.
     /// A run that did not read the device's MAC table or did not list the
-    /// port ends the count: it says nothing either way.
+    /// port ends the count: it says nothing either way. One that read the
+    /// device in part is passed over.
     pub unused_runs: usize,
     /// When the oldest of those runs was taken.
     pub unused_since_ms: Option<i64>,
@@ -196,14 +204,16 @@ fn says_wireless(via: &str) -> bool {
 struct RunSeen {
     /// MAC key → (the MAC as written, its sightings).
     macs: BTreeMap<String, (String, Vec<Sighting>)>,
-    /// Devices, by name key, that read a MAC table or a client list.
+    /// Devices, by name key, that read a MAC table or a client list, and
+    /// were read to their end.
     asked: BTreeSet<String>,
 }
 
-fn seen_in(ctx: &Ctx, run: &HistoryRun) -> RunSeen {
-    // The collected devices' own MACs: a switch learns its neighbours'.
+/// The collected devices' own MACs, as any of the runs read them: a switch
+/// learns its neighbours', also in a run that did not get to the neighbour.
+fn own_macs(runs: &[HistoryRun]) -> BTreeSet<String> {
     let mut own: BTreeSet<String> = BTreeSet::new();
-    for d in run.devices {
+    for d in runs.iter().flat_map(|r| r.devices) {
         for r in d.rows("interface") {
             own.extend(r.get("mac").and_then(mac_of));
         }
@@ -211,6 +221,10 @@ fn seen_in(ctx: &Ctx, run: &HistoryRun) -> RunSeen {
             own.extend(r.get("base_mac").and_then(mac_of));
         }
     }
+    own
+}
+
+fn seen_in(ctx: &Ctx, run: &HistoryRun, own: &BTreeSet<String>) -> RunSeen {
     let mut arp: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for d in run.devices {
         for r in d.rows("arp") {
@@ -235,7 +249,7 @@ fn seen_in(ctx: &Ctx, run: &HistoryRun) -> RunSeen {
     for dev in &ctx.devs {
         let fdb = dev.d.rows("mac_table");
         let clients = dev.d.rows("endpoint");
-        if !fdb.is_empty() || !clients.is_empty() {
+        if (!fdb.is_empty() || !clients.is_empty()) && !run.in_part.contains(&dev.d.device_id) {
             out.asked.insert(name_key(&dev.name));
         }
         let ports = Ports::of(ctx, dev);
@@ -246,7 +260,7 @@ fn seen_in(ctx: &Ctx, run: &HistoryRun) -> RunSeen {
             if own.contains(&key) || not_an_endpoint(raw, &key) || not_a_port(port) {
                 continue;
             }
-            let seen = if ports.leads(port).is_none() {
+            let seen = if ports.takes(port, &key) {
                 Seen::Edge
             } else {
                 Seen::Onward
@@ -335,7 +349,12 @@ pub fn history(runs: &[HistoryRun]) -> History {
         })
         .collect();
     let ctxs: Vec<Ctx> = qruns.iter().map(Ctx::new).collect();
-    let seen: Vec<RunSeen> = ctxs.iter().zip(runs).map(|(c, r)| seen_in(c, r)).collect();
+    let own = own_macs(runs);
+    let seen: Vec<RunSeen> = ctxs
+        .iter()
+        .zip(runs)
+        .map(|(c, r)| seen_in(c, r, &own))
+        .collect();
 
     // Every MAC, its sightings by run (index 0 the newest).
     let mut by_mac: BTreeMap<String, (String, Vec<Vec<Sighting>>)> = BTreeMap::new();
@@ -455,7 +474,7 @@ fn ports_unused(ctxs: &[Ctx], runs: &[HistoryRun]) -> Vec<PortUse> {
         let key = name_key(&dev.name);
         for (r, _) in now.adapted_rows(dev, "interfaces") {
             let port = r.get("port").map(String::as_str).unwrap_or("");
-            if !physical(dev.d.os.as_deref(), port) || ports.leads(port).is_some() {
+            if !physical(dev.d.os.as_deref(), port) || !ports.takes(port, "") {
                 continue;
             }
             let p = canon_port(port);
@@ -466,6 +485,11 @@ fn ports_unused(ctxs: &[Ctx], runs: &[HistoryRun]) -> Vec<PortUse> {
                 let Some(then) = ctx.devs.iter().find(|d| name_key(&d.name) == key) else {
                     break;
                 };
+                // Read in part: it says nothing either way of the port, and
+                // the runs that read it whole are still in a row.
+                if run.in_part.contains(&then.d.device_id) {
+                    continue;
+                }
                 let fdb = then.d.rows("mac_table");
                 if fdb.is_empty() {
                     break;

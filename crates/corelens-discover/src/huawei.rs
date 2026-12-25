@@ -29,19 +29,17 @@ pub fn verified_against_hardware() -> bool {
     false
 }
 
-/// `HUAWEI S5720-28X-SI-AC Routing Switch uptime is 12 weeks`: the word
-/// after `HUAWEI`.
+/// `HUAWEI S5720-28X-SI-AC Routing Switch uptime is 12 weeks`, or
+/// `Quidway` on an older one: what stands between the maker and `uptime`,
+/// without the words for the kind of box.
 pub fn model_of(version: &str) -> Option<String> {
     version.lines().find_map(|l| {
         let t = l.trim();
-        if !t.contains(" uptime is ") {
-            return None;
-        }
-        let rest = t
-            .strip_prefix("HUAWEI ")
-            .or_else(|| t.strip_prefix("Huawei "))?;
-        let model = rest.split_whitespace().next()?;
-        (!model.is_empty()).then(|| model.to_ascii_uppercase())
+        let (head, _) = t.split_once(" uptime is ")?;
+        ["HUAWEI ", "Huawei ", "Quidway "]
+            .iter()
+            .find_map(|maker| head.strip_prefix(maker))
+            .and_then(crate::model::written)
     })
 }
 

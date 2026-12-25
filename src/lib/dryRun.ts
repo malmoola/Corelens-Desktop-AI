@@ -17,7 +17,7 @@
  * offers them, its pace, and no command list, since the commands are each
  * device's catalog's and known only once the device is recognised.
  */
-import type { BindingInput } from './credentialBindings';
+import { withPort, type BindingInput } from './credentialBindings';
 import type { CrawlInput } from './ipc';
 import { isPublicRange } from './subnetReach';
 import { t } from '../i18n';
@@ -43,9 +43,6 @@ export interface DryRunPlan {
   collector?: true;
   snmp: string;
 }
-
-/** The most devices at once while any OS goes through the Python sidecar. */
-const COLLECTOR_AT_ONCE_SIDECAR = 8;
 
 const MAX_RANGE_HOSTS = 4094;
 
@@ -93,15 +90,19 @@ export function credentialOrder(
   bindings: readonly BindingInput[],
   label: (id: string) => string,
   runLogin: string,
+  port = 22,
 ): string[] {
   const ip = ipToInt(address);
   const ranked: { rank: number; index: number; text: string }[] = [];
   bindings.forEach((b, index) => {
-    if (b.scope === 'device' && b.value.toLowerCase() === address.toLowerCase()) {
-      ranked.push({ rank: 1000, index, text: label(b.credentialId) });
+    const on = withPort(b.value);
+    if (on.port !== null && on.port !== port) return;
+    const named = on.port === null ? 0 : 1;
+    if (b.scope === 'device' && on.value.toLowerCase() === address.toLowerCase()) {
+      ranked.push({ rank: 1000 + named, index, text: label(b.credentialId) });
     } else if (b.scope === 'subnet' && ip !== null) {
-      const c = parseCidr(b.value);
-      if (c && inCidr(ip, c)) ranked.push({ rank: 100 + c.prefix, index, text: `${label(b.credentialId)} (${b.value})` });
+      const c = parseCidr(on.value);
+      if (c && inCidr(ip, c)) ranked.push({ rank: 100 + 2 * c.prefix + named, index, text: `${label(b.credentialId)} (${b.value})` });
     } else if (b.scope === 'vendor') {
       ranked.push({ rank: 10, index, text: `${label(b.credentialId)} (if a neighbour reports ${b.value})` });
     }
@@ -121,15 +122,19 @@ export function collectorLoginOrder(
   label: (id: string) => string,
   runLogin: string,
   more: readonly string[],
+  port = 22,
 ): string[] {
   const ip = ipToInt(address);
   const ranked: { rank: number; index: number; id: string; text: string }[] = [];
   bindings.forEach((b, index) => {
-    if (b.scope === 'device' && b.value.trim().toLowerCase() === address.trim().toLowerCase()) {
-      ranked.push({ rank: 1000, index, id: b.credentialId, text: label(b.credentialId) });
+    const on = withPort(b.value);
+    if (on.port !== null && on.port !== port) return;
+    const named = on.port === null ? 0 : 1;
+    if (b.scope === 'device' && on.value.toLowerCase() === address.trim().toLowerCase()) {
+      ranked.push({ rank: 1000 + named, index, id: b.credentialId, text: label(b.credentialId) });
     } else if (b.scope === 'subnet' && ip !== null) {
-      const c = parseCidr(b.value.trim());
-      if (c && inCidr(ip, c)) ranked.push({ rank: 100 + c.prefix, index, id: b.credentialId, text: `${label(b.credentialId)} (${b.value.trim()})` });
+      const c = parseCidr(on.value);
+      if (c && inCidr(ip, c)) ranked.push({ rank: 100 + 2 * c.prefix + named, index, id: b.credentialId, text: `${label(b.credentialId)} (${b.value.trim()})` });
     }
   });
   ranked.sort((a, b) => b.rank - a.rank || a.index - b.index);
@@ -156,12 +161,13 @@ export function dryRun(
     moreLogins?: string[];
     /** The collector hops through the device that found the next. */
     hopThrough?: boolean;
+    /** The vault is locked and the login typed: how many logins the project
+     *  keeps the run would leave out. They are not among those given here. */
+    keptLeftOut?: number;
+    /** The vault is locked and a login chosen for the run is in it. */
+    vaultWaits?: boolean;
     /** The collector has one saved SNMP login for a device that refuses SSH. */
     snmpSaved?: boolean;
-    /** Every session of a collector run goes through the Rust session
-     *  engine, so the sidecar's limit on how many at once does not apply.
-     *  Left out, which engines are in use is not known. */
-    everyRust?: boolean;
   },
   label: (id: string) => string,
   runLogin: string,
@@ -171,6 +177,9 @@ export function dryRun(
   const bindings = input.bindings ?? [];
   const collector = input.engine === 'collector';
   const more = input.moreLogins ?? [];
+  // The port the logins are offered on first, telnet's own where only that
+  // is tried: a login kept for the box on another port is not one of them.
+  const port = input.transport === 'telnet' && input.port === 22 ? 23 : input.port;
   // A public range among the limits is permission to log in to neighbours
   // there, and even then not to the provider's router a default route
   // names: said in so many words, since the list otherwise reads as a
@@ -185,7 +194,11 @@ export function dryRun(
         t(collector ? 'dryRun.collectorPublicScan' : 'dryRun.classicPublicScan', { count: open.length, ranges: open.join(', ') }),
       ]
     : [];
-  const loginsNote = t('dryRun.rememberedLogin');
+  const loginsNote = [
+    ...(input.vaultWaits ? [t('dryRun.vaultWaits')] : []),
+    ...(input.keptLeftOut ? [t('dryRun.keptLeftOut', { count: input.keptLeftOut })] : []),
+    t('dryRun.rememberedLogin'),
+  ].join(' ');
   const seeds: DrySeed[] = [];
   for (const raw of input.seed.split(/[\s,;]+/)) {
     const seed = raw.trim();
@@ -204,18 +217,18 @@ export function dryRun(
         // narrower subnet rule inside it applies to some addresses only,
         // which is said rather than listed as if it held for all.
         const covering = bindings.filter((b) => {
-          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          const r = b.scope === 'subnet' ? parseCidr(withPort(b.value).value) : null;
           return r !== null && r.prefix <= c.prefix && inCidr(c.network, r);
         });
         const partly = bindings.some((b) => {
           if (b.scope === 'device') {
-            const ip = ipToInt(b.value.trim());
+            const ip = ipToInt(withPort(b.value).value);
             return ip !== null && inCidr(ip, c);
           }
-          const r = b.scope === 'subnet' ? parseCidr(b.value.trim()) : null;
+          const r = b.scope === 'subnet' ? parseCidr(withPort(b.value).value) : null;
           return r !== null && r.prefix > c.prefix && inCidr(r.network, c);
         });
-        const credentials = collectorLoginOrder(intToIp(c.network), covering, label, runLogin, more);
+        const credentials = collectorLoginOrder(intToIp(c.network), covering, label, runLogin, more, port);
         seeds.push({
           kind: 'range', seed, addresses: hostsOf(c), allowed: hostsOf(c), swept: true, credentials,
           ...(partly ? { note: t('dryRun.collectorRangeOwnLogins', { logins: credentials.join(', then ') }) } : {}),
@@ -225,7 +238,7 @@ export function dryRun(
         let inside = 0;
         for (let i = 0; i < hostsOf(c); i++) if (allowed(first + i)) inside++;
         const sample = `${[first >>> 24, (first >>> 16) & 255, (first >>> 8) & 255, first & 255].join('.')}`;
-        seeds.push({ kind: 'range', seed, addresses: hostsOf(c), allowed: inside, credentials: credentialOrder(sample, bindings.filter((b) => b.scope !== 'device'), label, runLogin) });
+        seeds.push({ kind: 'range', seed, addresses: hostsOf(c), allowed: inside, credentials: credentialOrder(sample, bindings.filter((b) => b.scope !== 'device'), label, runLogin, port) });
       }
     } else if (ipToInt(seed) !== null) {
       // A typed seed is always dialled; `allowed` now says only
@@ -234,7 +247,7 @@ export function dryRun(
       const inside = allowed(ipToInt(seed)!);
       seeds.push({
         kind: 'address', seed, allowed: inside,
-        credentials: collector ? collectorLoginOrder(seed, bindings, label, runLogin, more) : credentialOrder(seed, bindings, label, runLogin),
+        credentials: collector ? collectorLoginOrder(seed, bindings, label, runLogin, more, port) : credentialOrder(seed, bindings, label, runLogin, port),
         // The collector judges each neighbour against the limit, not the
         // device that named it, so a seed outside the limit still leads to
         // its neighbours inside it.
@@ -260,8 +273,7 @@ export function dryRun(
         ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
         : t('dryRun.collectorNoLimit'),
       ...publicRanges,
-      // The sidecar's limit holds only while a session goes through it.
-      atOnce > COLLECTOR_AT_ONCE_SIDECAR && !input.everyRust ? t('dryRun.collectorAtOnceCapped', { count: atOnce }) : t('dryRun.collectorAtOnce', { count: atOnce }),
+      t('dryRun.collectorAtOnce', { count: atOnce }),
       ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
       t('dryRun.collectorGiveUp', { minutes: Math.round(secs / 60), count: retries }),
       input.transport === 'telnet'
@@ -277,7 +289,7 @@ export function dryRun(
   }
 
   const limits = [
-    `Up to ${input.maxHops} hop${input.maxHops === 1 ? '' : 's'} from a seed and ${input.maxDevices} devices`,
+    `Up to ${t('plural.hop', { count: input.maxHops })} from a seed and ${t('plural.device', { count: input.maxDevices })}`,
     input.subnets.length
       ? input.followAnywhere
         ? `Inside ${input.subnets.join(', ')}, and any neighbour of a ticked kind on a private address beyond them — Discover everything is on`

@@ -1,23 +1,15 @@
 //! The session abstraction: every command reaches an engine only through
-//! `session::guarded_run`. The cases the three allowlist implementations
-//! share are sent through the sidecar's client to `examples/fake_sidecar.rs`,
-//! which reports on `close` everything it was ever sent; a scripted engine
-//! that is not the sidecar collects a device through the same path; and a
-//! host-key mismatch over SSH is never followed by telnet.
+//! `session::guarded_run` (`session.rs` runs every case the allowlist's
+//! implementations share through it). Here a scripted engine collects a
+//! device through that path, and a host-key mismatch over SSH is never
+//! followed by telnet.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target, Transport, ViaHop};
-use corelens_collect::session::{Allowed, CollectorSession, Reply, SessionError};
-use corelens_collect::sidecar::Auth;
-// The guard is driven through the fake sidecar only on Unix (see below).
-#[cfg(unix)]
-use corelens_collect::{
-    session::guarded_run,
-    sidecar::{Sidecar, SidecarLocation},
-};
+use corelens_collect::session::{Allowed, Auth, CollectorSession, Reply, SessionError};
 use serde_json::{json, Value};
 
 fn repo() -> PathBuf {
@@ -31,133 +23,6 @@ fn auth() -> Auth {
         enable: None,
         private_key: None,
     }
-}
-
-#[cfg(unix)]
-fn shared_cases() -> Vec<(String, String)> {
-    let text = std::fs::read_to_string(repo().join("resources/catalog/allowlist-cases.json"))
-        .expect("allowlist-cases.json beside the catalogs");
-    serde_json::from_str::<Vec<Value>>(&text)
-        .expect("a JSON list")
-        .into_iter()
-        .map(|c| {
-            (
-                c["command"].as_str().unwrap().to_string(),
-                c["verdict"].as_str().unwrap().to_string(),
-            )
-        })
-        .collect()
-}
-
-/// A `python`-shaped location that runs the fake sidecar with this script.
-/// The one test here that starts a process writes its wrapper before
-/// starting anything, so no other start can hold it open for writing.
-#[cfg(unix)]
-fn fake_location(script: &Value) -> SidecarLocation {
-    let name = if cfg!(windows) {
-        "fake_sidecar.exe"
-    } else {
-        "fake_sidecar"
-    };
-    let here = std::env::current_exe().unwrap();
-    let exe = here
-        .ancestors()
-        .skip(1)
-        .map(|dir| dir.join("examples").join(name))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| {
-            panic!(
-                "no fake sidecar in an examples/ folder above {}",
-                here.display()
-            )
-        });
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("corelens-guarded-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("script.json"),
-        serde_json::to_string(script).unwrap(),
-    )
-    .unwrap();
-    let wrapper = dir.join("run.sh");
-    std::fs::write(&wrapper, format!("#!/bin/sh\nhere=$(pwd -P)\nFAKE_SIDECAR_SCRIPT=\"$here/script.json\" FAKE_SIDECAR_CONTEXTS='[]' exec '{}'\n", exe.display())).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    SidecarLocation {
-        python: wrapper,
-        cwd: dir,
-        templates_dir: repo().join("resources/templates/ntc"),
-    }
-}
-
-/// Every shared case through the guard to the sidecar's process: what the
-/// allowlist refuses is answered `refused` with its reason and the process
-/// never sees it; what it passes is sent, once and unchanged.
-#[cfg(unix)]
-#[tokio::test]
-async fn every_shared_case_through_the_guard_to_the_sidecar() {
-    let cases = shared_cases();
-    let script: serde_json::Map<String, Value> = cases
-        .iter()
-        .filter(|(_, v)| v == "ok")
-        .map(|(c, _)| {
-            (
-                c.clone(),
-                json!({"status": "ok", "raw": "fixture reply", "rows": []}),
-            )
-        })
-        .collect();
-    let mut sidecar = Sidecar::spawn(&fake_location(&Value::Object(script)))
-        .await
-        .expect("the fake sidecar starts");
-    let opened = CollectorSession::open(
-        &mut sidecar,
-        "s",
-        "192.0.2.10",
-        22,
-        "cisco_ios",
-        &auth(),
-        &json!({}),
-        5000,
-        5000,
-        None,
-        "ssh",
-        &[],
-    )
-    .await
-    .unwrap();
-    assert_eq!(opened.status, "ok");
-    let mut expected_sent = Vec::new();
-    for (command, verdict) in &cases {
-        let reply = guarded_run(&mut sidecar, "s", command, "none", &[], 5000)
-            .await
-            .expect("the guard answers");
-        if verdict == "ok" {
-            assert_eq!(reply.status, "ok", "for {command:?}");
-            expected_sent.push(command.clone());
-        } else {
-            assert_eq!(reply.status, "refused", "for {command:?}");
-            assert_eq!(
-                reply.error.as_deref(),
-                Some(format!("refused by the read-only allowlist: {verdict}").as_str()),
-                "for {command:?}"
-            );
-        }
-    }
-    let closed = CollectorSession::close(&mut sidecar, "s").await.unwrap();
-    let sent: Vec<String> = closed
-        .extra
-        .get("sent")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
-    assert_eq!(
-        sent, expected_sent,
-        "the process saw what the allowlist refused"
-    );
-    CollectorSession::quit(sidecar).await;
 }
 
 /// What a scripted engine was asked, in order.
@@ -276,11 +141,11 @@ fn target(transport: Transport) -> Target {
     }
 }
 
-/// An engine that is not the sidecar collects a device through the same
-/// run: it is opened, asked the catalog's commands (each of which the
-/// allowlist passed on the way) and closed.
+/// Any engine collects a device through the same run: it is opened,
+/// asked the catalog's commands (each of which the allowlist passed on the
+/// way) and closed.
 #[tokio::test]
-async fn another_engine_collects_through_the_same_path() {
+async fn an_engine_collects_through_the_guarded_path() {
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
     let engine_script = Script {
         replies: vec![(

@@ -6,6 +6,7 @@
  * the operator saves. Pure, like every other reader here.
  */
 import type { TimelineEntry } from './ipc';
+import { csvCell } from './csv';
 import { sourceWords } from './evidence';
 import { t } from '../i18n';
 
@@ -53,11 +54,6 @@ export function changeWords(e: TimelineEntry): string {
   if (e.was != null) return `− ${e.was}`;
   return '';
 }
-
-const csvCell = (v: string) => {
-  const guarded = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
-  return /[",\n\r]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
-};
 
 export function timelineCsv(entries: readonly TimelineEntry[], when: (ms: number) => string): string {
   const lines = ['Run,Device,What,Was,Now,Source'];

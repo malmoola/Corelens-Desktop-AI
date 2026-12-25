@@ -42,11 +42,6 @@ export interface LegendOptions {
   hideManagement?: boolean;
 }
 
-/** One entry's name, the same for every kind of entry. */
-export function legendKey(e: LegendEntry): string {
-  return e.key;
-}
-
 const ROLE_LABEL: Record<LinkRole, MessageKey> = {
   fabric: 'blueprint.role.fabric',
   access: 'blueprint.role.access',

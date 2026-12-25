@@ -2,7 +2,7 @@
  * "What's new" after an update: whether to offer the release notes, and
  * which part of them.
  *
- * The notes are `docs/RELEASE-NOTES.md`, compiled into the page, so offering
+ * The notes are `docs/RELEASE-NOTES.md`, shipped with the page, so offering
  * them sends nothing anywhere. The setting `lastSeenVersion` holds the last
  * version whose notes were offered. A copy installed before the setting
  * existed and already holding projects is given `"0"` by the schema's step,

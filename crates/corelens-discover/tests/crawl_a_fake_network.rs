@@ -1166,6 +1166,12 @@ async fn crawls_two_switches_without_looping_between_them() {
         result.failures
     );
     assert!(!result.cancelled);
+    // Each says the port it was logged in to on, for whatever asks it
+    // something afterwards.
+    for d in &result.devices {
+        assert_eq!(d.details.ssh_port, Some(port), "{}", d.hostname);
+        assert_eq!(d.details.telnet_port, None, "{}", d.hostname);
+    }
 
     // SW2 advertises SW1 back. Without a visited set this never terminates,
     // and the fact that it did is the assertion.
@@ -1665,6 +1671,8 @@ async fn the_probe_target_is_the_loopback_not_the_address_dialled() {
     );
     assert_eq!(sw1.class, DeviceClass::Switch);
     assert_eq!(sw1.platform.as_deref(), Some("WS-C2960X-24TS-L"));
+    // The maker of the dialect it was recognised as, for the inventory.
+    assert_eq!(sw1.details.vendor.as_deref(), Some("Cisco"));
 }
 
 #[tokio::test]
@@ -1990,6 +1998,90 @@ async fn a_gateway_only_a_route_named_gets_one_connection_try() {
     assert_eq!(retries, 0, "one try");
 }
 
+/// The gateway of a switch is often an address its routers share (HSRP,
+/// VRRP), which none of them lists among its interfaces and which may take
+/// no login. Where the router that answers for it was read, it is no device
+/// that failed: it is said to be that router's, in the table of the run too.
+#[tokio::test]
+async fn a_shared_gateway_address_of_a_device_that_was_read_is_no_failed_device() {
+    let gateway = "100.64.7.254";
+    let run = |arp: &'static str| async move {
+        let net = Network::on(&["127.0.0.1", "127.0.0.2"], &[]).await;
+        let port = net.port;
+        default_route_of("ARP-ACC-OF-A-GROUP", gateway);
+        for (at, name, cdp, arp, loopback) in [
+            (
+                "127.0.0.1",
+                "ARP-ACC-OF-A-GROUP",
+                sw1_cdp(),
+                "",
+                "10.255.0.1",
+            ),
+            (
+                "127.0.0.2",
+                "ARP-DIST-OF-A-GROUP",
+                String::new(),
+                arp,
+                "10.255.0.2",
+            ),
+        ] {
+            net.start(
+                at,
+                FakeSwitch {
+                    port: 0,
+                    flavour: Flavour::Cisco,
+                    hostname: name.into(),
+                    cdp,
+                    lldp: String::new(),
+                    loopback: loopback.into(),
+                    arp: arp.into(),
+                    macs: String::new(),
+                },
+            )
+            .await;
+        }
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let (tx, mut rx) = mpsc::channel(1024);
+        let mut o = quick(port);
+        for inside in ["127.0.0.0/24", "100.64.7.0/24"] {
+            o.filter.subnets.push(parse_cidr(inside).unwrap());
+        }
+        let result = crawl("127.0.0.1", creds(), o, store, tx, CancellationToken::new()).await;
+        assert_eq!(result.devices.len(), 2, "{:?}", result.failures);
+        let mut last = String::new();
+        while let Ok(e) = rx.try_recv() {
+            match e {
+                CrawlEvent::Failed { failure } if failure.address == gateway => {
+                    last = "failed".into()
+                }
+                CrawlEvent::Skipped { name, reason } if name == gateway => last = reason,
+                _ => {}
+            }
+        }
+        (
+            result
+                .failures
+                .iter()
+                .map(|f| f.address.clone())
+                .collect::<Vec<_>>(),
+            last,
+        )
+    };
+    let table = "Protocol  Address          Age (min)  Hardware Addr   Type   Interface\r\n\
+                 Internet  127.0.0.2               -   0200.5e00.5311  ARPA   Vlan99\r\n\
+                 Internet  100.64.7.254            -   0000.0c07.ac63  ARPA   Vlan99\r\n";
+    let (failed, said) = run(table).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(
+        said,
+        "the gateway address ARP-DIST-OF-A-GROUP (127.0.0.2) shares with other routers"
+    );
+    // One the device merely heard of may be the address of routers nobody read.
+    let heard = "Internet  100.64.7.254            3   0000.0c07.ac63  ARPA   Vlan99\r\n";
+    let (failed, said) = run(heard).await;
+    assert_eq!((failed, said.as_str()), (vec![gateway.into()], "failed"));
+}
+
 /// A device that takes longer than the per-device limit is given up on.
 #[tokio::test]
 async fn a_device_that_takes_too_long_is_given_up_on() {
@@ -2283,7 +2375,7 @@ async fn the_debug_log_says_what_was_followed_and_why_the_rest_was_not() {
                 hostname: "admin@LOG-JUNOS-1".into(),
                 cdp: String::new(),
                 lldp: String::new(),
-                loopback: "10.255.0.8".into(),
+                loopback: "10.255.0.2".into(),
                 arp: String::new(),
                 macs: String::new(),
             },
@@ -2388,7 +2480,7 @@ async fn a_junos_answering_in_its_own_dialect_is_read() {
     assert_eq!(result.devices.len(), 1, "{:?}", result.devices);
     let j = &result.devices[0];
     assert_eq!(j.hostname, "LAB-JUNOS-1", "the host after the @");
-    assert_eq!(j.platform.as_deref(), Some("EX4300-48T"));
+    assert_eq!(j.platform.as_deref(), Some("ex4300-48t"));
     assert_eq!(j.class, DeviceClass::Switch);
     assert_eq!(
         j.serial.as_deref(),
@@ -3199,7 +3291,7 @@ async fn a_cumulus_5_switch_is_identified_and_read_through_nvue() {
     assert_eq!(c.serial.as_deref(), Some("MT0000EXMP"));
     assert_eq!(
         c.version.as_deref(),
-        Some("Cumulus Linux 5.18.0"),
+        Some("5.18.0"),
         "from nv show system version"
     );
     assert_eq!(c.class, DeviceClass::Switch);
@@ -3354,7 +3446,7 @@ async fn an_aruba_cx_6200_is_logged_into_past_its_banner_and_read_the_collectors
     assert_eq!(cx.hostname, "cx-1");
     assert_eq!(
         cx.platform.as_deref(),
-        Some("JL727A 6200F 48G CL4 4SFP+370W SWCH")
+        Some("JL727A 6200F 48G CL4 4SFP+370W Swch")
     );
     assert_eq!(cx.serial.as_deref(), Some("XX00EXAMPLE"));
     assert_eq!(cx.class, DeviceClass::Switch);
@@ -4131,13 +4223,13 @@ async fn a_fortigates_nics_are_asked_for_their_macs_which_are_its_own() {
 }
 
 /// What a FortiGate runs is what `get system status` says, and each field
-/// names the command it was read from.
+/// names the command it was read from. The release is the number alone:
+/// the status line puts the model before it and the build after.
 #[tokio::test]
 async fn a_fortigates_software_is_read_from_its_status() {
     let (result, _) = crawl_a_fortigate_site().await;
     let fgt = device(&result, "LAB-FGT-HQ");
-    let version = fgt.version.as_deref().unwrap_or("");
-    assert!(version.starts_with("FortiGate-60F v7.6.7"), "{version:?}");
+    assert_eq!(fgt.version.as_deref(), Some("7.6.7"));
     assert_eq!(fgt.evidence["class"].source, "ssh:get system status");
     assert_eq!(fgt.evidence["platform"].source, "ssh:get system status");
     assert_eq!(fgt.evidence["addresses"].source, "ssh:get system interface");
@@ -4682,7 +4774,7 @@ async fn the_lab_harness_reports_the_seed_and_why_the_rest_was_not_logged_in_to(
         "\nSW1\n",
         "  class            Switch",
         "  model            WS-C2960X-24TS-L",
-        "  version          Cisco IOS Software, C2960X Software, Version 15.2(4)E7",
+        "  version          15.2(4)E7",
         "  serial           -",
         "  address          10.255.0.1",
         "  reached          logged in",

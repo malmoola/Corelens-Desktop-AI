@@ -607,10 +607,30 @@ fn first<'a>(rows: &'a [Row], col: &str) -> Option<&'a str> {
     rows.iter().find_map(|r| r.get(col))
 }
 
+/// The default gateway a switch that does not route is set with, with the
+/// command whose reply states it.
+pub fn stated_gateway(d: &DeviceIn) -> Option<(std::net::IpAddr, &str)> {
+    ["device", "ip_address"]
+        .iter()
+        .flat_map(|t| d.rows(t))
+        .find_map(|r| {
+            let ip = r
+                .extra
+                .get(corelens_discover::defaultroute::STATED_GATEWAY)?
+                .as_str()?
+                .trim()
+                .parse()
+                .ok()?;
+            Some((ip, r.command.as_str()))
+        })
+}
+
 /// The name a device's prompt shows, where its own tables give none: enough
 /// to tell devices apart before a run's tables are read.
 pub fn prompt_name(prompt: &str) -> Option<String> {
-    let p = prompt.trim().trim_end_matches(['#', '>', '$', ' ']);
+    // An unsaved configuration is marked in front of the name (`* name #`).
+    let p = prompt.trim().trim_start_matches(['*', '!', ' ']);
+    let p = p.trim_end_matches(['#', '>', '$', ' ']);
     let p = p.rsplit('@').next().unwrap_or(p);
     let p = p
         .split([':', '(', ' '])
@@ -618,6 +638,28 @@ pub fn prompt_name(prompt: &str) -> Option<String> {
         .unwrap_or("")
         .trim_matches(['[', ']', '<', '>']);
     (!p.is_empty()).then(|| p.to_string())
+}
+
+/// The name a prompt shows on a device running `os`. ExtremeXOS counts the
+/// commands typed in the session after the name (`name.3 #`): the count is
+/// no part of the name and differs with the command the prompt was read
+/// at, so it is cut.
+pub fn prompt_name_on(os: Option<&str>, prompt: &str) -> Option<String> {
+    let name = prompt_name(prompt)?;
+    Some(match os {
+        Some("extreme_exos") => corelens_discover::cli::without_command_count(&name).to_string(),
+        _ => name,
+    })
+}
+
+/// The role a collection states for a device. `unknown` is the
+/// collector's word for a version text none of its catalog's hints read a
+/// role out of: no role was concluded, and the device's own tables and
+/// model are left to say what it is.
+fn stated_role(role: Option<&str>) -> Option<String> {
+    role.map(str::trim)
+        .filter(|r| !r.is_empty() && !r.eq_ignore_ascii_case("unknown"))
+        .map(str::to_string)
 }
 
 /// The name a prompt shows, folded as `name_key` folds a host name, for
@@ -696,7 +738,7 @@ fn reading(d: &DeviceIn) -> Reading {
     let named = first(dev, "hostname").is_some();
     let name = first(dev, "hostname")
         .map(str::to_string)
-        .or_else(|| prompt_name(&d.prompt))
+        .or_else(|| prompt_name_on(d.os.as_deref(), &d.prompt))
         .unwrap_or_else(|| d.host.clone());
     let called = if named {
         Some((name_key(&name), true)).filter(|(n, _)| !n.is_empty())
@@ -1104,16 +1146,18 @@ pub fn collected_nodes(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Ident
             name: r.name,
             kind: NodeKind::Collected,
             os: d.os.clone(),
-            role: d.role.clone(),
-            model: own_model(dev).map(|m| {
-                m.trim_matches(['[', ']', '"', '\''])
-                    .split(',')
-                    .next()
-                    .unwrap_or(m)
-                    .trim()
-                    .to_string()
-            }),
-            version: first(dev, "os_version").map(str::to_string),
+            role: stated_role(d.role.as_deref()),
+            // And one form of the model. A controller's version text
+            // shortens it, so that is read only where nothing else names it.
+            model: own_model(dev)
+                .or_else(|| {
+                    dev.iter()
+                        .find_map(|r| r.extra.get("model_code").and_then(|v| v.as_str()))
+                })
+                .and_then(corelens_discover::model::written),
+            // One form from whichever engine read it, so a run with the
+            // other finds no change in the release.
+            version: first(dev, "os_version").and_then(corelens_discover::release::normalised),
             serials: r.serials,
             macs: r.macs.into_iter().chain(r.other_macs).collect(),
             addresses: r.addresses,
@@ -1407,7 +1451,8 @@ fn routes_of(d: &DeviceIn) -> Vec<NodeRoute> {
 /// prefix a route can be read from.
 pub(crate) fn route_of(r: &Row) -> Option<NodeRoute> {
     let p = r.get("prefix")?;
-    // Iproute2 and esxcli write the default route as `default`.
+    // Iproute2 writes the default route as `default`, as did the esxcli
+    // reads of earlier versions, whose rows a stored run keeps.
     let p = if p.eq_ignore_ascii_case("default") {
         if r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false) {
             "::/0"
@@ -1434,6 +1479,11 @@ pub(crate) fn route_of(r: &Row) -> Option<NodeRoute> {
     let num = |c: &str| r.get(c).and_then(|v| v.trim().parse::<u32>().ok());
     Some(NodeRoute {
         vrf: r.get("vrf").map(str::to_string).filter(|v| v != "default"),
+        own_context: r
+            .extra
+            .get("_context")
+            .and_then(|v| v.as_str())
+            .is_some_and(|c| c.starts_with("vdom:") || c.starts_with("context:")),
         prefix,
         proto: r.get("proto").unwrap_or("").to_string(),
         next_hops: r
@@ -1949,6 +1999,10 @@ mod tests {
         assert_eq!(key("edge-fw/admin(config)# ").as_deref(), Some("edge-fw"));
         // The mark of unsaved changes is no name.
         assert_eq!(key("* X460-1.3 # ").as_deref(), Some("x460-1"));
+        // Nor is ExtremeXOS's count of the commands typed: two readings of
+        // one switch, their prompts read a command apart, are one name.
+        assert_eq!(key("EXOS-ACC-1.3 # "), key("EXOS-ACC-1.5 # "));
+        assert_eq!(key("EXOS-ACC-1.5 # ").as_deref(), Some("exos-acc-1"));
         // IOS XR's prompt begins with the route processor's location, the
         // same on every router; and a prompt with no name gives none.
         assert_eq!(key("RP/0/RSP0/CPU0:pe-1#"), None);
@@ -1990,5 +2044,33 @@ mod tests {
             prompt_name("cumulus@leaf1:mgmt:~$").as_deref(),
             Some("leaf1")
         );
+        // An unsaved configuration's mark is not the name.
+        assert_eq!(prompt_name("* SW2.4 #").as_deref(), Some("SW2.4"));
+    }
+
+    #[test]
+    fn a_count_of_commands_in_a_prompt_is_cut_only_where_the_prompt_has_one() {
+        assert_eq!(
+            prompt_name_on(Some("extreme_exos"), "SW2.4 #").as_deref(),
+            Some("SW2")
+        );
+        assert_eq!(
+            prompt_name_on(Some("extreme_exos"), "* SW2.11 #").as_deref(),
+            Some("SW2")
+        );
+        // Another system's name may end in a number after a dot.
+        assert_eq!(
+            prompt_name_on(Some("cisco_ios"), "SW2.4#").as_deref(),
+            Some("SW2.4")
+        );
+        assert_eq!(prompt_name_on(None, "SW2.4#").as_deref(), Some("SW2.4"));
+    }
+
+    #[test]
+    fn the_collector_s_word_for_no_role_is_no_role() {
+        assert_eq!(stated_role(Some("unknown")), None);
+        assert_eq!(stated_role(Some("")), None);
+        assert_eq!(stated_role(None), None);
+        assert_eq!(stated_role(Some("l3_switch")).as_deref(), Some("l3_switch"));
     }
 }

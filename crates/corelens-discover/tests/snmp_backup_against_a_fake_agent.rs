@@ -58,6 +58,7 @@ fn options(
     kinds: Vec<BackupKind>,
 ) -> BackupOptions {
     BackupOptions {
+        filed_port: None,
         root,
         kinds,
         ssh: SshOptions {
@@ -73,6 +74,8 @@ fn options(
         show: None,
         file_pattern: None,
         fallback_credentials: Vec::new(),
+        login_labels: Vec::new(),
+        words: Default::default(),
         remembered_logins: Default::default(),
         tables: false,
         snmp_copy: Some(SnmpBackup {
@@ -101,6 +104,8 @@ fn options(
 async fn run(options: BackupOptions) -> (corelens_discover::capture::BackupRun, Vec<BackupEvent>) {
     let (tx, mut rx) = mpsc::channel(256);
     let targets = vec![BackupTarget {
+        ssh_port: None,
+        telnet_port: None,
         address: "127.0.0.1".into(),
         name: "typed-name".into(),
         commands: Vec::new(),
@@ -581,6 +586,8 @@ async fn two_devices_of_one_name_send_two_files_and_each_files_its_own() {
     let targets = [first, second]
         .into_iter()
         .map(|address| BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: address.into(),
             name: "typed-name".into(),
             commands: Vec::new(),

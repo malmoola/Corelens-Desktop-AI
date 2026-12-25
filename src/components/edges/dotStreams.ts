@@ -97,9 +97,3 @@ export function pointAlong(s: MeasuredStream, fraction: number, out: { x: number
   out.y = ay + (s.pts[lo * 2 + 1]! - ay) * f;
   return true;
 }
-
-/** Test seam: the register is module state. */
-export function resetDots(): void {
-  streams.clear();
-  muted = new Set();
-}

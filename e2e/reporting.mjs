@@ -56,8 +56,8 @@ await page.addInitScript(({ p }) => {
       ]) });
       // Two backup runs, a pair to compare before and after the change.
       if (cmd === "list_backup_runs") return Promise.resolve([
-        { stamp: "20260901-110000", devices: 2, kinds: ["running", "show-commands"] },
-        { stamp: "20260901-090000", devices: 2, kinds: ["running", "show-commands"] },
+        { stamp: "20260901-110000", devices: 2, kinds: ["running", "show-commands"], previous: "20260901-090000" },
+        { stamp: "20260901-090000", devices: 2, kinds: ["running", "show-commands"], previous: null },
       ]);
       // What Rust answers when asked masked: the secret already replaced.
       if (cmd === "compare_backup_runs") return Promise.resolve([
@@ -152,6 +152,14 @@ await dialog.getByLabel("Port inventory").check();
   const pair = dialog.locator('[data-region="report-pair"]');
   check("the verification report offers a pair of backup runs, the newest two by default",
     (await pair.locator("select").nth(0).inputValue()) === "20260901-090000" && (await pair.locator("select").nth(1).inputValue()) === "20260901-110000");
+  // The older run follows none that holds a device of it: nothing is
+  // chosen to compare it with, and the dialog says why.
+  await pair.locator("select").nth(1).selectOption("20260901-090000");
+  await settle(page);
+  check("a run no earlier one shares a device with is offered no run before it",
+    (await pair.locator("select").nth(0).inputValue()) === "" && (await pair.locator('[data-region="report-pair-none"]').count()) === 1);
+  await pair.locator("select").nth(1).selectOption("20260901-110000");
+  await settle(page);
 }
 await dialog.getByRole("button", { name: "Make the PDF" }).click();
 await settle(page);

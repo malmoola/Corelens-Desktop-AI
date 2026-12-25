@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/crawling.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -237,6 +237,14 @@ await dry.getByLabel("Close the dry run").click();
 await panel.locator("label", { hasText: "At once" }).locator("select").selectOption("8");
 await panel.locator("label", { hasText: "Retries" }).locator("select").selectOption("2");
 // --------------------------------------------------------- profiles
+// A profile keeps what the remembered scan keeps: the kinds to log in to,
+// the engine and the collector's pacing among them.
+const printersChip = panel.locator(".cv-login-classes button.cv-chip", { hasText: /^Printers$/ });
+const engineSelect = panel.locator('[data-field="discover-engine"]');
+const sessionRetries = panel.locator('[data-field="pace-session-retries"]');
+const profileSelect = panel.locator("label", { hasText: /^Profile/ }).locator("select");
+await printersChip.click();
+await sessionRetries.selectOption("2");
 await panel.getByLabel("Profile name").fill("Branch sites");
 await panel.locator("button", { hasText: /^Save profile$/ }).click();
 await settle(page);
@@ -244,17 +252,39 @@ const savedProfiles = await page.evaluate(() => window.__cvStore.getState().doc.
 check("the run's settings save as a named profile", savedProfiles?.length === 1 && savedProfiles[0].name === "Branch sites" &&
   savedProfiles[0].concurrency === 8 && savedProfiles[0].retries === 2 && savedProfiles[0].details.routes === false,
   JSON.stringify(savedProfiles));
+check("with the kinds to log in to, the engine, the Scan boxes, the older SSH tick and the pacing, as the remembered scan has them",
+  savedProfiles?.[0]?.engine === "classic" && savedProfiles[0].loginKinds?.includes("printer") && savedProfiles[0].loginKinds.includes("switch") &&
+  Array.isArray(savedProfiles[0].sweep) && savedProfiles[0].forbidOlderSsh === false && savedProfiles[0].sessionRetries === 2 && savedProfiles[0].commandPauseMs === 0,
+  JSON.stringify(savedProfiles));
 check("with no password in it", !JSON.stringify(savedProfiles).includes("not-a-real-password"));
 // Change things, then load the profile back.
 await panel.locator("label", { hasText: "At once" }).locator("select").selectOption("1");
 await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().fill("203.0.113.9");
 await panel.locator(".cv-crawl-details label").filter({ hasText: /^Routing table$/ }).locator("input").check();
-await panel.locator("label", { hasText: /^Profile/ }).locator("select").selectOption({ label: "Branch sites" });
+await printersChip.click();
+await sessionRetries.selectOption("0");
+await engineSelect.selectOption("collector");
+// The port emptied, as while another is about to be typed: the form still
+// holds the port it had, which is the profile's own.
+const loginPort = panel.locator('.cv-step[data-step="logins"] label', { hasText: /^Port/ }).locator("input");
+const portBefore = await loginPort.inputValue();
+await loginPort.click();
+await loginPort.press("Control+a");
+await loginPort.press("Backspace");
 await settle(page);
+const emptied = { text: await loginPort.inputValue(), held: (await panel.locator('[data-hint="port-problem"]').count()) === 1 };
+await profileSelect.selectOption({ label: "Branch sites" });
+await settle(page);
+check("a profile whose port is the one the form already held puts it back in a field left empty, and the run is not held back",
+  emptied.text === "" && emptied.held && savedProfiles?.[0]?.port === Number(portBefore) && (await loginPort.inputValue()) === portBefore && (await panel.locator('[data-hint="port-problem"]').count()) === 0,
+  `${JSON.stringify(emptied)} profile ${savedProfiles?.[0]?.port} before ${portBefore} now ${await loginPort.inputValue()}`);
 check("choosing a profile puts its settings back",
   (await panel.locator("label", { hasText: "At once" }).locator("select").inputValue()) === "8" &&
   (await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().inputValue()) === "192.0.2.10, 192.0.2.11, 198.51.100.0/30" &&
   !(await panel.locator(".cv-crawl-details label").filter({ hasText: /^Routing table$/ }).locator("input").isChecked()));
+check("the kinds to log in to, the engine and the pacing among them, so nothing is left as the form last held it",
+  (await printersChip.getAttribute("aria-pressed")) === "true" && (await engineSelect.inputValue()) === "classic" && (await sessionRetries.inputValue()) === "2",
+  `${await printersChip.getAttribute("aria-pressed")} ${await engineSelect.inputValue()} ${await sessionRetries.inputValue()}`);
 await panel.getByLabel("Profile name").fill("Core");
 await panel.locator("button", { hasText: /^Save profile$/ }).click();
 await panel.getByLabel("Profile name").fill("core");
@@ -262,7 +292,36 @@ await panel.locator("button", { hasText: /^Save profile$/ }).click();
 const names = await page.evaluate(() => window.__cvStore.getState().doc.crawlProfiles.map((p) => p.name).join(","));
 check("saving under a name already used replaces that profile", names === "Branch sites,core", names);
 await panel.locator("button", { hasText: /^Delete profile$/ }).click();
+await settle(page);
+check("Delete profile asks first, naming the profile, and deletes nothing yet",
+  (await page.evaluate(() => window.__cvStore.getState().doc.crawlProfiles.length)) === 2 &&
+  (await panel.locator('[data-action="confirm-delete-profile"]').innerText().catch(() => "")).trim() === "Delete core",
+  await panel.locator(".cv-crawl-profiles").innerText());
+await panel.locator(".cv-crawl-profiles button", { hasText: /^Keep it$/ }).click();
+await settle(page);
+check("Keep it leaves the profile where it was", (await page.evaluate(() => window.__cvStore.getState().doc.crawlProfiles.length)) === 2 && (await panel.locator("button", { hasText: /^Delete profile$/ }).count()) === 1);
+await panel.locator("button", { hasText: /^Delete profile$/ }).click();
+await panel.locator('[data-action="confirm-delete-profile"]').click();
+await settle(page);
 check("and a profile can be deleted", await page.evaluate(() => window.__cvStore.getState().doc.crawlProfiles.length) === 1);
+// A profile saved before it kept the kinds, the engine and the pacing has
+// none of them: loading it leaves those controls as they are.
+await page.evaluate(() => window.__cvStore.getState().saveCrawlProfile({
+  id: "older", name: "Older", seed: "192.0.2.77", subnets: [], maxHops: 2, preference: "loopback", port: 22, transport: "ssh", credentialId: null, snmp: null,
+  details: { routes: true, spanningTree: true, vlans: true }, reverseDns: true, concurrency: 2, perHostTimeoutSecs: 300, retries: 1, secondFactor: false, hopThrough: false, followAnywhere: false,
+}));
+await settle(page);
+await printersChip.click();
+await profileSelect.selectOption({ label: "Older" });
+await settle(page);
+check("an older profile puts back what it holds",
+  (await panel.locator("label", { hasText: "Seed devices" }).locator("input").first().inputValue()) === "192.0.2.77" && (await panel.locator("label", { hasText: "At once" }).locator("select").inputValue()) === "2");
+check("and leaves the kinds to log in to, the engine and the pacing as they were",
+  (await printersChip.getAttribute("aria-pressed")) === "false" && (await engineSelect.inputValue()) === "classic" && (await sessionRetries.inputValue()) === "2",
+  `${await printersChip.getAttribute("aria-pressed")} ${await engineSelect.inputValue()} ${await sessionRetries.inputValue()}`);
+// Back to the profile the rest of this run is set up by.
+await profileSelect.selectOption({ label: "Branch sites" });
+await settle(page);
 
 // The classic crawler, chosen; the collector is the default.
 await panel.locator('[data-field="discover-engine"]').selectOption("classic");
@@ -386,10 +445,49 @@ const groups = await review.locator("h4").allTextContents();
 check("grouped as new and changed", groups.join("|") === "New|Changed", groups.join("|"));
 const items = await review.locator("li").evaluateAll((lis) => lis.map((li) => [li.querySelector("input").checked, li.querySelector(".cv-reconcile-title").textContent]));
 check("with additions and updates ticked", JSON.stringify(items) === JSON.stringify([[true, "CORE-SW1"], [true, "EDGE-FW"]]), JSON.stringify(items));
+// Each kind says how many of its changes are ticked, and is ticked or
+// unticked at once.
+{
+  const ticks = () => review.locator("li").evaluateAll((lis) => lis.map((li) => [li.querySelector("input").checked, li.querySelector(".cv-reconcile-title").textContent]));
+  const counts = async () => (await review.locator('[data-field="review-count"]').allTextContents()).map((x) => x.trim());
+  check("each kind says how many of its changes are ticked", JSON.stringify(await counts()) === JSON.stringify(["1 of 1 ticked", "1 of 1 ticked"]), JSON.stringify(await counts()));
+  const added = review.locator(".cv-reconcile-group.is-added");
+  check("where every change of a kind is ticked, All has nothing to do and None has", (await added.locator('[data-action="review-all"]').isDisabled()) && !(await added.locator('[data-action="review-none"]').isDisabled()));
+  await added.locator('[data-action="review-none"]').click();
+  await settle(page);
+  check("None unticks that kind's changes and no other's",
+    JSON.stringify(await ticks()) === JSON.stringify([[false, "CORE-SW1"], [true, "EDGE-FW"]]) && JSON.stringify(await counts()) === JSON.stringify(["0 of 1 ticked", "1 of 1 ticked"])
+      && (await review.locator("button", { hasText: /^Apply 1 change$/ }).count()) === 1,
+    JSON.stringify([await ticks(), await counts()]));
+  await added.locator('[data-action="review-all"]').click();
+  await settle(page);
+  check("All ticks them again", JSON.stringify(await ticks()) === JSON.stringify([[true, "CORE-SW1"], [true, "EDGE-FW"]]) && JSON.stringify(await counts()) === JSON.stringify(["1 of 1 ticked", "1 of 1 ticked"]), JSON.stringify([await ticks(), await counts()]));
+  check("a review this short has no filter box", (await review.locator('[data-region="review-filter"]').count()) === 0);
+}
 const undoDepth = await page.evaluate(() => window.__cvStore.getState().past.length);
 await review.locator("button", { hasText: /^Apply 2 changes$/ }).click();
 await settle(page);
 check("applying them is one undo step", await page.evaluate((d) => window.__cvStore.getState().past.length === d + 1, undoDepth));
+// What Apply added is placed below everything already drawn. It is selected
+// and brought into view, so that it is seen and can be arranged or moved.
+{
+  const shown = await until(() => page.evaluate(() => {
+    const st = window.__cvStore.getState();
+    const pg = st.doc.pages[0];
+    const added = pg.nodes.find((n) => n.data.label === "CORE-SW1");
+    const pane = document.querySelector(".react-flow").getBoundingClientRect();
+    const box = added ? document.querySelector(`.react-flow__node[data-id="${added.id}"]`)?.getBoundingClientRect() : null;
+    return {
+      selected: pg.nodes.filter((n) => n.selected).map((n) => n.data.label),
+      named: st.selectedNodeId === added?.id,
+      inside: Boolean(box && box.left >= pane.left && box.right <= pane.right && box.top >= pane.top && box.bottom <= pane.bottom),
+      steps: st.past.length,
+    };
+  }), (s) => s.inside && s.selected.length === 1, { timeout: 10_000 });
+  check("what Apply added is selected, and what it only updated is not", JSON.stringify(shown.selected) === JSON.stringify(["CORE-SW1"]) && shown.named, JSON.stringify(shown));
+  check("and it is brought into view", shown.inside, JSON.stringify(shown));
+  check("selecting it is no step of its own", shown.steps === undoDepth + 1, `${shown.steps} after ${undoDepth}`);
+}
 const inv = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.data.label === "CORE-SW1")?.data.inventory);
 check("the device on the diagram carries what the crawl read", inv?.ports?.length === 3 && inv.routes.length === 2 &&
   inv.uptimeSeconds === 5019180 && inv.spanningTree[0].blocked[0] === "Gi0/2", JSON.stringify(inv)?.slice(0, 200));
@@ -406,6 +504,23 @@ check("a layer-3 hop between crawled devices is drawn on the Logical view",
   // CORE-SW1's default route and EDGE-RTR1's static route point at each
   // other; EDGE-RTR1 answers on 192.0.2.1, which is the EDGE-FW already drawn.
   JSON.stringify(l3) === JSON.stringify([{ from: "CORE-SW1", to: "EDGE-FW", onLogical: true, dash: "1.5, 3" }]), JSON.stringify(l3));
+// The findings of the same run beside what is drawn now: the layer-3 link it
+// drew itself is no cable for a neighbour table to list. The same link as a
+// cable is, and neither device reports the other.
+{
+  const kinds = () => page.locator(".cv-findings li").evaluateAll((lis) => lis.map((li) => li.dataset.kind));
+  check("a layer-3 link the discovery drew is not reported as a cable nobody sees", JSON.stringify(await kinds()) === JSON.stringify(["unidentified", "orphan"]), JSON.stringify(await kinds()));
+  const asCable = (cable) => page.evaluate((on) => {
+    const s = window.__cvStore.getState();
+    const l = s.doc.pages[0].edges.find((e) => on ? e.data.layer3 : e.data.label === "L3");
+    s.updateEdgeData(l.id, { layer3: !on });
+  }, cable);
+  await asCable(true);
+  await settle(page);
+  check("the same link drawn as a cable is", (await kinds()).includes("not-seen"), JSON.stringify(await kinds()));
+  await asCable(false);
+  await settle(page);
+}
 await page.evaluate(() => {
   const s = window.__cvStore.getState();
   const n = s.doc.pages[0].nodes.find((n) => n.data.label === "CORE-SW1");
@@ -442,6 +557,8 @@ await panel.locator('[data-region="follow-anywhere"] input').check();
 // Hopping, ticked: the collector reaches each followed device through the one that found it.
 const hop = panel.locator("label.cv-check", { hasText: "Reach each device by hopping" }).locator("input");
 await hop.check();
+// The most devices the run may visit, chosen beside Hops.
+await panel.locator('[data-field="discover-max-devices"]').selectOption("1000");
 check("the hop tick is offered with the collector, and its note says both engines hop",
   (await hop.isChecked()) && !(await hop.isDisabled()) && /Both engines hop/.test(await panel.locator('[data-region="hop-note"]').textContent()));
 await panel.locator("button", { hasText: /^Discover$/ }).click();
@@ -451,7 +568,7 @@ check("and it travels with the collector's run", collected?.input?.hopThrough ==
 check("Discover everything, ticked, travels with the collector's follow limits", collected?.input?.follow?.followAnywhere === true, JSON.stringify(collected?.input?.follow));
 check("the API login chosen on the panel travels with the run", collected?.input?.apiCredentialId === "cred-api", JSON.stringify(collected?.input));
 check("the collector starts from the seed and follows neighbours within the panel's limits",
-  collected?.input?.targets === "192.0.2.10" && collected?.input?.follow?.maxHops >= 1 && collected?.input?.follow?.maxDevices === 500 && !collected?.input?.planOnly,
+  collected?.input?.targets === "192.0.2.10" && collected?.input?.follow?.maxHops >= 1 && collected?.input?.follow?.maxDevices === 1000 && !collected?.input?.planOnly,
   JSON.stringify(collected?.input));
 check("and no crawl is started beside it", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_crawl").length)) === 1);
 // The saved-login rules and each device's own login go with the collector's
@@ -479,10 +596,6 @@ check("a port dialled again says nothing answered and it is trying again", /Noth
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "step", runId: "col-9", deviceId: "dev-192-0-2-10", stepId: "show_version", cmd: "show version", status: "ok", rows: 1, durationMs: 40, context: null }));
 await settle(page);
 check("and the last command the device answered", /Collecting 192\.0\.2\.10 — last answered: show version/.test(await panel.textContent()));
-// Stop is the collector's own.
-await panel.locator("button", { hasText: /^Stop$/ }).click();
-await settle(page);
-check("Stop asks the collection to stop, not the classic crawl", (await lastCall("cancel_collection")) !== undefined || (await page.evaluate(() => window.__calls.some((c) => c.cmd === "cancel_collection"))));
 // While the collector runs, the form's controls are held, and the engine note stays.
 check("the form's controls are disabled while the collector runs", await panel.locator("label", { hasText: "At once" }).locator("select").isDisabled() && await panel.locator(".cv-login-classes button").first().isDisabled() && (await panel.locator('[data-region="discover-engine-note"]').count()) === 1);
 // The run outlives the panel — another tab, and back. (Monitored
@@ -493,6 +606,16 @@ await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "devi
 await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).first().click();
 await settle(page);
 check("after a tab change the run is still shown as running, with its latest progress", (await panel.locator("button", { hasText: /^Stop$/ }).count()) === 1 && /Collecting 192\.0\.2\.11/.test(await panel.textContent()));
+// Stop is the collector's own.
+await panel.locator("button", { hasText: /^Stop$/ }).click();
+await settle(page);
+check("Stop asks the collection to stop, not the classic crawl", (await lastCall("cancel_collection")) !== undefined || (await page.evaluate(() => window.__calls.some((c) => c.cmd === "cancel_collection"))));
+check("and the run is said to be stopping, still so after a tab change", (await panel.locator(".cv-discover-run .cv-btn-stop").innerText()).trim() === "Stopping…");
+await page.locator(".cv-panel .cv-tabs button", { hasText: "Monitored objects" }).click();
+await settle(page);
+await page.locator(".cv-panel .cv-tabs button", { hasText: "Discover devices" }).first().click();
+await settle(page);
+check("whatever the devices being read still answer", (await panel.locator(".cv-discover-run .cv-btn-stop").innerText()).trim() === "Stopping…" && !/Collecting 192\.0\.2\.11/.test(await panel.locator(".cv-discover-status").innerText()));
 // A device that failed is listed with why.
 await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "deviceDone", runId: "col-9", deviceId: "dev-192-0-2-11", host: "192.0.2.11", os: null, failure: "auth", commands: 0 }));
 await settle(page);
@@ -501,16 +624,52 @@ await settle(page);
 const topo = await lastCall("collection_topology");
 check("when it finishes, the topology of that run is built", topo?.runId === "col-9", JSON.stringify(topo));
 check("and what it found fills the table the review reads", (await panel.locator("tr", { hasText: "SW-COLLECTED" }).count()) >= 1);
-check("with a status naming the run", /Collected 2 devices, 1 failed — collection run col-9/.test(await panel.textContent()));
+// Two addresses ended and one of them failed: one device was collected.
+check("with a status naming the run, the device read counted apart from the one that failed", /Collected 1 device, 1 failed — the run of /.test(await panel.textContent()) && !/col-9/.test(await panel.textContent()));
 check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await panel.textContent()) && /login was refused/.test(await panel.textContent()));
+// The one device that failed can be made the seed of the next run. With one
+// cause there is one pair of buttons, the list's own.
+{
+  const failedList = panel.locator('[data-region="discover-failed"]');
+  await failedList.locator("summary").click();
+  const asSeed = failedList.locator('[data-action="failed-as-seeds"]');
+  check("a list with one cause offers its buttons once", (await asSeed.count()) === 1 && (await failedList.locator('[data-action="failed-copy"]').count()) === 1 && (await asSeed.innerText()).trim() === "Use this one as the seed", `${await asSeed.count()}`);
+  const seedBox = panel.locator("label", { hasText: "Seed devices" }).locator("input").first();
+  const seedsWere = await seedBox.inputValue();
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection" || c.cmd === "start_crawl").length);
+  await asSeed.click();
+  await settle(page);
+  check("pressed, the device that failed is the seed, and nothing is started", (await seedBox.inputValue()) === "192.0.2.11" && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection" || c.cmd === "start_crawl").length)) === startsBefore, await seedBox.inputValue());
+  // The seeds the rest of this run was set up with.
+  await seedBox.fill(seedsWere);
+  await settle(page);
+}
 // A run its device limit cut short says so, and lists what it did not visit by why.
 {
-  check("a run the device limit cut short says so first", /Stopped at the limit of 2 devices: 1 address was waiting and was not visited\. Collected 2 devices/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
+  check("a run the device limit cut short says so first", /Stopped at the limit of 2 devices: 1 address was waiting and was not visited\. Collected 1 device, 1 failed/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
   const left = panel.locator('[data-region="discover-left-out"]');
   check("what it did not visit is listed", (await left.count()) === 1 && /3 addresses devices named were not visited/.test(await left.locator("summary").textContent()), await left.locator("summary").textContent().catch(() => "missing"));
   check("open by itself, since a limit cut the run", await left.evaluate((el) => el.open));
   const groups = await left.locator(".cv-failure-group h5").allInnerTexts();
   check("by why, the largest group first", groups.length === 2 && /^More than 4 hop\(s\) from a seed\s*\(2\)$/.test(groups[0]) && /^The limit of 2 devices was reached\s*\(1\)$/.test(groups[1]), groups.join(" | "));
+  // The addresses the limit left waiting can be the next run's seeds, or
+  // copied, from the line that says so; nothing is started from here.
+  const limitLine = left.locator('[data-hint="discover-limit-line"]');
+  const limitSeeds = limitLine.locator('[data-action="limit-as-seeds"]');
+  check("the limit's line offers its addresses as seeds and a copy", (await limitSeeds.count()) === 1 && (await limitSeeds.innerText()).trim() === "Add this one to the seeds" && (await limitLine.locator('[data-action="limit-copy"]').count()) === 1, await limitLine.innerText().catch(() => "missing"));
+  const seedField = panel.locator("label", { hasText: "Seed devices" }).locator("input").first();
+  const seedsBefore = await seedField.inputValue();
+  const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection" || c.cmd === "start_crawl").length);
+  await limitSeeds.click();
+  await settle(page);
+  const seedsAfter = await seedField.inputValue();
+  check("pressed, the address the limit left waiting joins the seeds, and nothing is started",
+    seedsAfter.split(/,\s*/).includes("192.0.2.31") && seedsAfter.split(/,\s*/).every((a) => a !== "192.0.2.40")
+      && (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection" || c.cmd === "start_crawl").length)) === startsBefore,
+    seedsAfter);
+  check("and says so", /1 address added to the seeds/.test(await limitLine.innerText()), await limitLine.innerText());
+  await seedField.fill(seedsBefore);
+  await settle(page);
   check("with every address", ["192.0.2.31", "192.0.2.40", "192.0.2.41"].every((a) => new RegExp(a.replaceAll(".", "\\.")).test("" + left.locator("code").count())) || (await left.locator("code").allInnerTexts()).sort().join(",") === "192.0.2.31,192.0.2.40,192.0.2.41");
 }
 // A preview of the plan that finishes builds no topology: it says where its plan is.
@@ -520,7 +679,7 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   await page.evaluate(() => window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-10", devices: 1, failed: 0, cancelled: false }));
   await settle(page);
   check("a finished preview of the plan builds no topology", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "collection_topology").length)) === topologiesBefore);
-  check("and says the plan was previewed and where it is kept", /Plan previewed on 1 device, 0 failed/.test(await panel.textContent()) && /collection run col-10/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
+  check("and says the plan was previewed and where it is kept", /Plan previewed on 1 device, 0 failed/.test(await panel.textContent()) && /Its plan is in the run of .+, under Advanced/.test(await panel.textContent()) && !/col-10/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
   check("and the run is over", (await page.evaluate(() => window.__cvStore.getState().discoverRun)) === null);
 }
 
@@ -661,12 +820,12 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   await settle(page);
   {
     // A device read in part says so in the list, with what was not read.
-    const cut = panel.locator(".cv-discover-table tbody tr", { hasText: "ACCESS-SW9" }).locator('[data-hint="read-in-part"]');
+    const cut = panel.locator('.cv-discover-table tbody tr[data-note-of="ACCESS-SW9"] [data-hint="read-in-part"]');
     check("a device the run read in part says so in the list, and what was not read",
       (await cut.count()) === 1 && (await cut.innerText()).trim() === "Read in part: the time allowed for one device ran out. Not read: MAC table.", await cut.innerText().catch(() => "missing"));
     // The way out is classed a router and is no device to act on: choosing by role leaves it out.
     const out = panel.locator(".cv-discover-table tbody tr", { hasText: "203.0.113.1" });
-    check("the way out is listed as one, unticked", (await out.count()) === 1 && /The way out/.test(await out.innerText()) && !(await out.locator('input[type="checkbox"]').isChecked()));
+    check("the way out is listed as one, unticked", (await out.count()) === 1 && /Way out/.test(await out.innerText()) && /The way out: named by a default route/.test((await out.locator('[data-cell="how"]').getAttribute("title")) ?? "") && !(await out.locator('input[type="checkbox"]').isChecked()));
     const byRole = panel.locator("button").filter({ hasText: /^Infrastructure only \(\d+\)$/ }).first();
     check("Infrastructure only does not count the way out", /Infrastructure only \(1\)/.test(await byRole.innerText()), await byRole.innerText());
     await byRole.click();
@@ -734,7 +893,8 @@ check("and the device that failed, with the reason", /192\.0\.2\.11/.test(await 
   await review.locator("button", { hasText: /^Apply \d+ changes?$/ }).click();
   await settle(page);
   const id = await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.data.label === "ACCESS-SW9")?.id ?? null);
-  await page.evaluate((n) => window.__cvStore.getState().select(n, null), id);
+  // As a click does: this device and no other, whatever Apply left selected.
+  await page.evaluate((n) => window.__cvStore.getState().selectOnly(n, null), id);
   await settle(page);
   const insp = page.locator(".cv-inspector");
   const statusTab = insp.locator('.cv-inspector-tabs button[role="tab"]', { hasText: /^Status$/ });

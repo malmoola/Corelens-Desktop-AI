@@ -16,8 +16,7 @@ use std::time::Duration;
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target, Transport, ViaHop};
 use corelens_collect::rust_session::{RustSession, RustStart};
-use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
-use corelens_collect::sidecar::Auth;
+use corelens_collect::session::{guarded_run, Auth, CollectorSession, StartSession};
 use russh::server::{self, Auth as SshAuth, Msg, Session};
 use russh::Channel;
 use serde_json::Value;
@@ -365,7 +364,7 @@ fn a_jump_server_s_login_never_prints() {
     assert!(!printed.contains("jump-fixture"), "{printed}");
     assert!(printed.contains("jumper"), "{printed}");
     assert!(hop.is_jump_server());
-    // And it is never handed to the sidecar.
+    // And it is never written out with the hop.
     let sent = serde_json::to_string(&hop).unwrap();
     assert!(!sent.contains("jump-fixture"), "{sent}");
 }

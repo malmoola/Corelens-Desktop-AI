@@ -37,7 +37,10 @@ export function ScreenHead<T extends string>({
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       const el = e.target as HTMLElement | null;
       if (el && (['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable)) return;
-      if (document.querySelector('.cv-modal, [role="dialog"], details[open]')) return;
+      // A menu is a dropdown that is open; a fold that is open (the
+      // inspector's project details) is not, and must not keep the screen.
+      const over = [...document.querySelectorAll('.cv-modal, [role="dialog"], details.cv-dropdown[open]')];
+      if (over.some((el) => el.getClientRects().length > 0)) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);

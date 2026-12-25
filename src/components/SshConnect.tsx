@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 
 import { t, type MessageKey } from '../i18n';
+import { connectOffers, recentFromSetting, recentToSetting, withRecent } from '../lib/connectAddresses';
+import { ownPort, USUAL_PORT } from '../lib/devicePort';
+import { ipc } from '../lib/ipc';
+import { monitoredNodes } from '../state/chromeSelectors';
 import { planConnect, type LoginProblem } from '../lib/terminalLogin';
 import { parseTerminalPort, parseTerminalTarget, type TargetProblem } from '../lib/terminalTarget';
 import { useStore } from '../state/store';
+import type { DeviceNodeData } from '../types/domain';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { SavedCredentialSelect } from './CredentialPicker';
-import { openSshToAddress } from './sshActions';
+import { useVaultRefusal } from './VaultGate';
+import { drawnDeviceFor, openSshToAddress } from './sshActions';
 
 const PROBLEM: Record<TargetProblem, MessageKey> = {
   empty: 'ssh.connect.empty',
@@ -33,7 +39,9 @@ const LOGIN_PROBLEM: Record<LoginProblem, MessageKey> = {
  * vault's, a device's own among them): one source at a time, so typing
  * takes the saved choice away and choosing a saved login empties what was
  * typed. Telnet is offered only where the administrator has not turned it
- * off. Nothing is drawn and nothing is written into the project.
+ * off. Nothing is drawn. The address field offers the project's devices by
+ * name and address, then the addresses this project opened a session to
+ * from here before; those are kept with the project, addresses only.
  *
  * A typed password lives in this form and nowhere else. It is taken out of
  * the field the moment it is sent, whether the device then lets the
@@ -53,8 +61,21 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
   // that device's for as long as the address is still the one handed over.
   const [device, setDevice] = useState<{ nodeId: string; address: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  useVaultRefusal(problem, () => setProblem(null));
   const [busy, setBusy] = useState(false);
   const userField = useRef<HTMLInputElement>(null);
+  // The addresses opened from here before, kept with the project, and
+  // what the address field offers from them and the diagram.
+  const [recent, setRecent] = useState<string[]>([]);
+  const projectId = useStore((s) => s.meta?.id ?? null);
+  useEffect(() => {
+    let gone = false;
+    void ipc.getSettings().then((st) => { if (!gone) setRecent(recentFromSetting(st.sshRecentAddresses)); }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [projectId]);
+  const nodes = useStore(monitoredNodes);
+  const offers = useMemo(() => connectOffers(nodes, recent, t('ssh.connect.earlier')), [nodes, recent]);
+  const listId = useId();
 
   // An address handed over from a result elsewhere, a device with no saved
   // login, or an ended session whose login was typed, fills the form; the
@@ -73,6 +94,18 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
     // What is left to do is type the login.
     userField.current?.focus();
   }, [request]);
+
+  // What an empty port stands for: the port the device at the address
+  // keeps, else the protocol's own.
+  const over = telnet && !telnetOff ? 'telnet' : 'ssh';
+  const emptyPort = useMemo(() => {
+    const target = parseTerminalTarget(address);
+    if (!target.ok) return USUAL_PORT[over];
+    const handed = device && device.address === target.host ? nodes.find((n) => n.id === device.nodeId) : undefined;
+    const data = handed ? (handed.data as DeviceNodeData) : drawnDeviceFor(target.host, undefined, over === 'telnet')?.data;
+    return ownPort(data, over) ?? USUAL_PORT[over];
+    // `nodes` is what the device is read from.
+  }, [address, device, nodes, over]);
 
   // A policy that turns telnet off while it is chosen takes it away.
   const overTelnet = telnet && !telnetOff;
@@ -99,6 +132,9 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
     if (login) setPassword('');
     setProblem(null);
     setBusy(true);
+    // The project the address belongs to: a session that opens after
+    // another project was opened adds nothing to that one's list.
+    const startedIn = useStore.getState().meta?.id ?? null;
     void openSshToAddress({
       host: target.host,
       port: typedPort.port,
@@ -112,8 +148,14 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
           setProblem(why);
           return;
         }
-        // Nothing of a typed login stays behind a session that opened.
+        // Nothing of a typed login stays behind a session that opened; its
+        // address is kept to be offered again, and nothing else.
         setUsername('');
+        if (startedIn && useStore.getState().meta?.id === startedIn) {
+          const next = withRecent(recent, target.host);
+          setRecent(next);
+          void ipc.setSetting('sshRecentAddresses', recentToSetting(next), startedIn).catch(() => {});
+        }
         onDone?.();
       })
       .finally(() => setBusy(false));
@@ -125,8 +167,13 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
       <label className="cv-field">
         <span>{t('ssh.connect.address')}</span>
         <input className="cv-input cv-mono" data-field="connect-address" value={address} spellCheck={false} autoComplete="off"
-          placeholder={t('ssh.connect.addressPlaceholder')} aria-invalid={problem !== null}
+          placeholder={t('ssh.connect.addressPlaceholder')} aria-invalid={problem !== null} list={offers.length ? listId : undefined}
           onChange={(e) => { setAddress(e.target.value); setProblem(null); }} />
+        {offers.length > 0 && (
+          <datalist id={listId} data-region="connect-offers">
+            {offers.map((o) => <option key={o.address} value={o.address} label={o.label} />)}
+          </datalist>
+        )}
       </label>
       <label className="cv-field cv-field-narrow">
         <span>{t('ssh.connect.protocol')}</span>
@@ -140,7 +187,7 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
       <label className="cv-field cv-field-narrow cv-ssh-size">
         <span>{t('ssh.connect.port')}</span>
         <input className="cv-input" data-field="connect-port" inputMode="numeric" value={port}
-          placeholder={overTelnet ? '23' : '22'} onChange={(e) => { setPort(e.target.value); setProblem(null); }} />
+          placeholder={String(emptyPort)} onChange={(e) => { setPort(e.target.value); setProblem(null); }} />
       </label>
       <label className="cv-field cv-field-narrow">
         <span>{t('ssh.connect.user')}</span>

@@ -127,8 +127,10 @@ export function reportFilename(report: MerakiReport): string {
       .trim()
       .replace(/\s+/g, '-')
       .toLowerCase() || 'meraki';
-  const day = report.takenAt.slice(0, 10) || 'undated';
-  return `${slug(report.organization)}-${slug(report.network)}-health-${day}.pdf`;
+  // To the minute: a second report of one day is another report, and in an
+  // export folder nobody is asked before a file is replaced.
+  const at = report.takenAt.slice(0, 16).replace('T', '-').replace(':', '') || 'undated';
+  return `${slug(report.organization)}-${slug(report.network)}-health-${at}.pdf`;
 }
 
 /** XML-escapes a string for dropping into SVG text. */
@@ -236,7 +238,7 @@ export function reportSvg(report: MerakiReport): string {
   }
   const sections = [...new Set(report.checks.map((c) => c.section))];
   text(
-    `${sections.map((s) => SECTION_TITLE[s].replace(' Health Check', '')).join(' · ')} · ${report.checks.length} items assessed`,
+    `${sections.map((s) => SECTION_TITLE[s].replace(' Health Check', '')).join(' · ')} · ${t('plural.item', { count: report.checks.length })} assessed`,
     8,
     '600',
     '#3d4e63',

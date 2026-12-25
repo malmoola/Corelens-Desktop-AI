@@ -18,6 +18,7 @@ import { describeStamp } from './fileNames';
 import { checkLabel, orderResults, summarise, type BackupCheck, type CheckResult } from './checks';
 import type { CaptureKindSlug, ComparedDevice, ComparedPart, DiffHunk } from './ipc';
 import { esc, reportHead } from './reportPage';
+import type { TimeFormat } from './timeFormat';
 
 export interface BeforeAfterModel {
   title: string;
@@ -32,8 +33,14 @@ export interface BeforeAfterModel {
   changed: { device: string; captures: ComparedDevice[] }[];
   /** Devices whose every capture is the same in both runs. */
   unchanged: string[];
+  /** Devices in both runs, the same in what both have, with a capture of
+   *  some kind in one run only. Each device is counted once, in one of
+   *  changed, unchanged, partly, onlyBefore and onlyAfter. */
+  partly: string[];
   /** A device's capture of a kind that is in one run only. */
   missing: ComparedDevice[];
+  /** Captures in both runs: with none, nothing was compared. */
+  shared: number;
   /** Devices in one run only, wholly. */
   onlyBefore: string[];
   onlyAfter: string[];
@@ -69,6 +76,7 @@ export function beforeAfterModel(
   for (const d of comparison) byDevice.set(d.device, [...(byDevice.get(d.device) ?? []), d]);
   const changed: BeforeAfterModel['changed'] = [];
   const unchanged: string[] = [];
+  const partly: string[] = [];
   const onlyBefore: string[] = [];
   const onlyAfter: string[] = [];
   for (const [device, captures] of byDevice) {
@@ -78,6 +86,7 @@ export function beforeAfterModel(
       const differ = captures.filter((c) => !inOneRun(c) && c.changed > 0);
       if (differ.length > 0) changed.push({ device, captures: differ });
       else if (captures.every((c) => !inOneRun(c))) unchanged.push(device);
+      else partly.push(device);
     }
   }
   return {
@@ -89,7 +98,9 @@ export function beforeAfterModel(
     devices: byDevice.size,
     changed,
     unchanged,
+    partly,
     missing: comparison.filter(inOneRun),
+    shared: comparison.filter((d) => !inOneRun(d)).length,
     onlyBefore,
     onlyAfter,
   };
@@ -118,6 +129,33 @@ export function hunkText(h: DiffHunk, w: number): string[] {
   return h.lines.map((l) => `${no(l.old)} ${no(l.new)} ${MARK[l.kind]} ${l.value}`);
 }
 
+/** Whether two runs have nothing in common to compare: no device with a
+ *  capture of the same kind in both. */
+export const nothingShared = (m: BeforeAfterModel) => m.devices > 0 && m.shared === 0;
+
+/** The counts in one sentence, as the Backups tab says them over the
+ *  comparison: the same model the saved document is made from. */
+export function beforeAfterSummary(m: BeforeAfterModel, format?: TimeFormat): string {
+  if (nothingShared(m)) {
+    return t('beforeAfter.nothingShared', {
+      before: describeStamp(m.before, format),
+      after: describeStamp(m.after, format),
+      onlyBefore: t('plural.device', { count: m.onlyBefore.length + m.partly.length }),
+      onlyAfter: t('plural.device', { count: m.onlyAfter.length + m.partly.length }),
+    });
+  }
+  return t('beforeAfter.summaryLine', {
+    count: m.devices,
+    before: describeStamp(m.before, format),
+    after: describeStamp(m.after, format),
+    changed: m.changed.length,
+    unchanged: m.unchanged.length,
+    partly: m.partly.length,
+    onlyBefore: m.onlyBefore.length,
+    onlyAfter: m.onlyAfter.length,
+  });
+}
+
 export const runLine = (stamp: string) => `${describeStamp(stamp)} (${t('beforeAfter.run', { stamp })})`;
 
 export function beforeAfterMarkdown(m: BeforeAfterModel): string {
@@ -130,9 +168,9 @@ export function beforeAfterMarkdown(m: BeforeAfterModel): string {
     '',
     `## ${t('beforeAfter.summaryHead')}`,
     '',
-    `| ${t('beforeAfter.tile.compared')} | ${t('beforeAfter.tile.changed')} | ${t('beforeAfter.tile.unchanged')} | ${t('beforeAfter.tile.onlyBefore')} | ${t('beforeAfter.tile.onlyAfter')} |`,
-    '| ---: | ---: | ---: | ---: | ---: |',
-    `| ${m.devices} | ${m.changed.length} | ${m.unchanged.length} | ${m.onlyBefore.length} | ${m.onlyAfter.length} |`,
+    `| ${t('beforeAfter.tile.compared')} | ${t('beforeAfter.tile.changed')} | ${t('beforeAfter.tile.unchanged')} | ${t('beforeAfter.tile.partly')} | ${t('beforeAfter.tile.onlyBefore')} | ${t('beforeAfter.tile.onlyAfter')} |`,
+    '| ---: | ---: | ---: | ---: | ---: | ---: |',
+    `| ${m.devices} | ${m.changed.length} | ${m.unchanged.length} | ${m.partly.length} | ${m.onlyBefore.length} | ${m.onlyAfter.length} |`,
     '',
     t('beforeAfter.secretsNote'),
     '',
@@ -186,6 +224,7 @@ export function beforeAfterHtml(m: BeforeAfterModel): string {
 <div class="tile"><b>${m.devices}</b><span>${esc(t('beforeAfter.tile.compared'))}</span></div>
 <div class="tile"><b class="st down">${m.changed.length}</b><span>${esc(t('beforeAfter.tile.changed'))}</span></div>
 <div class="tile"><b class="st up">${m.unchanged.length}</b><span>${esc(t('beforeAfter.tile.unchanged'))}</span></div>
+<div class="tile"><b>${m.partly.length}</b><span>${esc(t('beforeAfter.tile.partly'))}</span></div>
 <div class="tile"><b>${m.onlyBefore.length}</b><span>${esc(t('beforeAfter.tile.onlyBefore'))}</span></div>
 <div class="tile"><b>${m.onlyAfter.length}</b><span>${esc(t('beforeAfter.tile.onlyAfter'))}</span></div></div>`);
   out.push(`<p class="note">${esc(t('beforeAfter.secretsNote'))}</p>`);

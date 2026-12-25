@@ -8,6 +8,7 @@
 //! on, and turning it off removes the endpoint and its key.
 
 pub mod audit;
+pub mod bell;
 pub mod changes;
 pub mod diagram;
 pub mod discovery;
@@ -36,6 +37,7 @@ pub(crate) mod roundtrip;
 pub mod show;
 pub mod tools;
 
+use corelens_diagnose::report::counted;
 use std::sync::Arc;
 
 use corelens_mcp::{Backend, BoxFuture, Outcome};
@@ -132,12 +134,18 @@ pub(crate) struct Raw {
     pub(crate) command: String,
 }
 
-/// The device, the address to dial, and the logins to try, in order.
-type Prepared = (
-    project::Device,
-    String,
-    Vec<(String, corelens_discover::ssh::Credentials)>,
-);
+/// The device a call reaches: the address to dial, the port on it, and the
+/// logins to try, in order.
+pub(crate) struct Prepared {
+    pub(crate) device: project::Device,
+    pub(crate) address: String,
+    /// Its SSH port, by the one rule ([`crate::device_port`]).
+    pub(crate) port: u16,
+    /// Whether that is a port the device keeps itself in the project,
+    /// rather than what a run or the protocol says of it.
+    pub(crate) port_kept: bool,
+    pub(crate) chain: Vec<(String, corelens_discover::ssh::Credentials)>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -187,7 +195,8 @@ impl Source {
 }
 
 /// What a call needs from the window: its state, where the parser
-/// templates are, the port SSH sessions dial, where to say a call has
+/// templates are, the port SSH sessions dial for a device nothing says
+/// another port of, where to say a call has
 /// started or ended (the status strip), and — for a change — the hub its
 /// decision comes through, where to tell the page about it, and who asked.
 pub struct Host<'a> {
@@ -203,19 +212,31 @@ pub struct Host<'a> {
     pub app: Option<AppHandle>,
 }
 
-/// The hostnames discovery found per address in a project, newest first:
-/// what a collection run's prompts showed, and what a crawl named each
-/// device it reached. A drawing may never have been given them.
-pub(crate) fn discovered_names(
-    conn: &rusqlite::Connection,
-    project_id: &str,
-) -> Vec<(String, String)> {
-    let mut out = Vec::new();
+/// The hostnames discovery found per address in a project, newest first,
+/// each with the port it was found on: what a collection run's prompts
+/// showed, and what a crawl named each device it reached. A drawing may
+/// never have been given them.
+pub(crate) fn discovered_names(conn: &rusqlite::Connection, project_id: &str) -> Vec<project::Met> {
+    let mut out: Vec<project::Met> = Vec::new();
+    // Nought is a device whose port the run did not know (reached through a
+    // neighbour, read over an API); a run from before the port was kept
+    // says what the whole of it was pointed at.
     if let Ok(mut st) = conn.prepare(
-        "SELECT d.host, d.prompt FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id WHERE r.project_id = ?1 ORDER BY d.collected_at DESC LIMIT 5000",
+        "SELECT d.host, d.prompt,
+                CASE WHEN d.login_port IS NOT NULL THEN d.login_port
+                     WHEN r.source != 'live' OR r.scope IS NULL THEN 0
+                     WHEN COALESCE(json_extract(r.scope, '$.transport'), 'ssh') = 'telnet' AND COALESCE(json_extract(r.scope, '$.port'), 22) = 22 THEN 23
+                     ELSE COALESCE(json_extract(r.scope, '$.port'), 22) END
+         FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id WHERE r.project_id = ?1 ORDER BY d.collected_at DESC LIMIT 5000",
     ) {
-        if let Ok(rows) = st.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-            out.extend(rows.flatten().map(|(host, prompt)| (host, project::hostname_from_prompt(&prompt))));
+        if let Ok(rows) = st.query_map([project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+        }) {
+            out.extend(rows.flatten().map(|(address, prompt, port)| project::Met {
+                address,
+                name: project::hostname_from_prompt(&prompt),
+                port: u16::try_from(port).ok().filter(|p| *p != 0),
+            }));
         }
     }
     if let Ok(mut st) = conn.prepare(
@@ -224,13 +245,77 @@ pub(crate) fn discovered_names(
         if let Ok(rows) = st.query_map([project_id], |r| r.get::<_, String>(0)) {
             for json in rows.flatten() {
                 let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-                let (host, name) = (v["address"].as_str().unwrap_or(""), v["hostname"].as_str().unwrap_or(""));
-                out.push((host.to_string(), name.to_string()));
+                let port = ["sshPort", "telnetPort"]
+                    .iter()
+                    .find_map(|k| v[*k].as_u64())
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|p| *p != 0);
+                out.push(project::Met {
+                    address: v["address"].as_str().unwrap_or("").to_string(),
+                    name: v["hostname"].as_str().unwrap_or("").to_string(),
+                    port,
+                });
             }
         }
     }
-    out.retain(|(h, n)| !h.trim().is_empty() && !n.trim().is_empty());
+    out.retain(|m| !m.address.trim().is_empty() && !m.name.trim().is_empty());
     out
+}
+
+/// What discovery met in a project, for telling what a session asked for
+/// by a name would reach before one is opened: by the same rules as
+/// [`login_for`], so an approval and the record of what was done under it
+/// name one device alike.
+pub(crate) struct Discovered<'a> {
+    conn: &'a rusqlite::Connection,
+    project_id: &'a str,
+    all: &'a [project::Device],
+    names: Vec<project::Met>,
+    usual: u16,
+}
+
+impl<'a> Discovered<'a> {
+    /// `usual`: the port of a device nothing says another of.
+    pub(crate) fn of(
+        conn: &'a rusqlite::Connection,
+        project_id: &'a str,
+        all: &'a [project::Device],
+        usual: u16,
+    ) -> Discovered<'a> {
+        Discovered {
+            conn,
+            project_id,
+            all,
+            names: discovered_names(conn, project_id),
+            usual,
+        }
+    }
+
+    /// What the device a session asked for as `asked` reaches is called,
+    /// where it is another one than `device`'s entry is managed as; none
+    /// where it is that one; the reason where which one is not known.
+    pub(crate) fn listed(
+        &self,
+        device: &project::Device,
+        asked: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(address) = project::session_address(device, asked, &self.names)
+            .filter(|a| !device.target().is_some_and(|t| t.eq_ignore_ascii_case(a)))
+        else {
+            return Ok(None);
+        };
+        let port = crate::device_port::of_device(
+            self.conn,
+            self.project_id,
+            self.all,
+            device,
+            &address,
+            self.usual,
+        );
+        let mut there = device.clone();
+        there.aliases = project::named_at(self.all, device, (&address, port), &self.names, asked)?;
+        Ok(Some(project::called(&there, &address)))
+    }
 }
 
 /// The project's devices with the hostnames discovery found at their
@@ -246,12 +331,87 @@ pub(crate) fn devices_named(
     all
 }
 
-/// The device a call names, the address to dial, and the logins to try:
-/// the device's own first, then the project's.
+/// Why no saved login can be used while the vault's key is not in memory,
+/// in words for an assistant to pass on: the vault is locked, or none was
+/// ever made, which is nothing to unlock. `so` is what follows for the call
+/// being refused and `then` how the sentence ends. Called only after the
+/// vault was found closed and its lock let go; it reads the database alone.
+pub(crate) fn vault_closed(state: &AppState, so: &str, then: &str) -> String {
+    // Where the database cannot say, "locked" stands, as it always did.
+    let made = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| db::vault_header(&conn).ok())
+        .is_none_or(|header| header.is_some());
+    if made {
+        format!("The vault in Corelens is locked, so {so}. The engineer unlocks it in the Corelens window{then}")
+    } else {
+        format!("No vault has been made in Corelens yet, so {so}: no login was ever saved on this computer, and there is nothing to unlock. The engineer saves a login in the Corelens window{then}")
+    }
+}
+
+/// The device a call names, the address and port to dial, and the logins to
+/// try: the device's own first, then the project's. `usual` is the port of
+/// a device nothing says another of ([`Host::ssh_port`]).
 pub(crate) fn login_for(
     state: &AppState,
     project_id: &str,
     target: &str,
+    usual: u16,
+) -> Result<Prepared, String> {
+    prepare(state, project_id, Wanted::Named(target), usual)
+}
+
+/// [`login_for`] for the device at one address and port, whatever it is
+/// called now: what a change was made on. Two boxes can answer on one
+/// address at two ports, and only the one on that port is given back; where
+/// none is, the reason says where the device is now.
+///
+/// `kept` is whether the device kept that port itself in the project then.
+/// Where it did not and keeps none now, the port it was read on stands,
+/// whatever a run has met at the address since: nobody has said it moved,
+/// and where it was read is better known than what a run was pointed at.
+/// Not where another device of the project keeps that port by now.
+pub(crate) fn login_at(
+    state: &AppState,
+    project_id: &str,
+    device: &str,
+    address: &str,
+    (port, kept): (u16, bool),
+    usual: u16,
+) -> Result<Prepared, String> {
+    prepare(
+        state,
+        project_id,
+        Wanted::At {
+            device,
+            address,
+            port,
+            kept,
+        },
+        usual,
+    )
+}
+
+/// The device a login is prepared for.
+enum Wanted<'a> {
+    /// By a name, an address or an id.
+    Named(&'a str),
+    /// By the address and port it was read at under the name `device`.
+    At {
+        device: &'a str,
+        address: &'a str,
+        port: u16,
+        kept: bool,
+    },
+}
+
+fn prepare(
+    state: &AppState,
+    project_id: &str,
+    wanted: Wanted<'_>,
+    usual: u16,
 ) -> Result<Prepared, String> {
     // The logins below are the open project's; a device of any other is
     // given none of them.
@@ -268,7 +428,77 @@ pub(crate) fn login_for(
         project::with_discovered_names(&mut all, &names);
         (all, names, package.document)
     };
-    let mut device = project::resolve(&all, target)?.clone();
+    let dialled = |d: &project::Device, address: &str| {
+        let conn = state.db.lock().map_err(db_err)?;
+        Ok::<u16, String>(crate::device_port::of_device(
+            &conn, project_id, &all, d, address, usual,
+        ))
+    };
+    // The port a change was read on, where it is dialled again although the
+    // project would say another.
+    let mut as_read: Option<u16> = None;
+    // What a device asked for by its address was read as.
+    let read_as = match &wanted {
+        Wanted::At { device, .. } => Some(*device),
+        Wanted::Named(_) => None,
+    };
+    let (target, device) = match wanted {
+        Wanted::Named(name) => (name, project::resolve(&all, name)?),
+        Wanted::At {
+            device,
+            address,
+            port,
+            kept,
+        } => {
+            // The devices that list the address: one, as a rule, resolved
+            // as any address is; the one on that port where several do.
+            let mut there: Vec<(&project::Device, u16)> = Vec::new();
+            for d in project::distinct(&all) {
+                if d.answers_at(address) {
+                    there.push((d, dialled(d, address)?));
+                }
+            }
+            let on_port: Vec<&project::Device> = there
+                .iter()
+                .filter(|(_, p)| *p == port)
+                .map(|(d, _)| *d)
+                .collect();
+            // The one it was read as, if it is still there: on that port, or,
+            // moved, on whatever port. Two can have the one name.
+            let named = |p: Option<u16>| {
+                there
+                    .iter()
+                    .find(|(d, on)| d.label() == device && p.is_none_or(|p| *on == p))
+            };
+            let same_name = named(Some(port)).or_else(|| named(None));
+            // Whether the port it was read on still stands for `d`.
+            let stands = |d: &project::Device| {
+                !kept
+                    && crate::device_port::kept(&all, d, address).is_none()
+                    && !crate::device_port::kept_by_another(&all, d, address, port)
+            };
+            let found = match (on_port.as_slice(), same_name) {
+                (_, Some((d, p))) if *p == port => d,
+                (_, Some((d, _))) if stands(d) => {
+                    as_read = Some(port);
+                    d
+                }
+                (_, Some((_, p))) => return Err(moved_port(device, address, *p, port)),
+                ([one], None) => one,
+                ([], None) => match there.as_slice() {
+                    [] => project::resolve(&all, address)?,
+                    [(d, _)] if stands(d) => {
+                        as_read = Some(port);
+                        d
+                    }
+                    [(_, p), ..] => return Err(moved_port(device, address, *p, port)),
+                },
+                (_, None) => project::resolve(&all, address)?,
+            };
+            (address, found)
+        }
+    };
+    let mut device = device.clone();
     // Where it is managed, or, asked for by another device's management
     // address that this entry lists, that address.
     let address = project::session_address(&device, target, &names).ok_or_else(|| {
@@ -277,6 +507,11 @@ pub(crate) fn login_for(
             device.label()
         )
     })?;
+    let port = match as_read {
+        Some(port) => port,
+        None => dialled(&device, &address)?,
+    };
+    let port_kept = crate::device_port::kept(&all, &device, &address).is_some();
     // A device the assistant drew carries an address the assistant wrote.
     // The project's logins go to it only once something other than the
     // assistant vouches for that address.
@@ -292,16 +527,22 @@ pub(crate) fn login_for(
             ));
         }
     }
-    // What discovery found at the address dialled, and nothing found at
-    // the entry's other addresses: `called` names the device by it.
-    device.aliases = names
-        .iter()
-        .filter(|(at, _)| at.trim().eq_ignore_ascii_case(&address))
-        .map(|(_, name)| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .collect();
+    // What discovery found at the address and port dialled, and nothing
+    // found at the entry's other addresses: `called` names the device by it.
+    device.aliases = match project::named_at(&all, &device, (&address, port), &names, target) {
+        Ok(names) => names,
+        // Where it was read, under the name it was read as.
+        Err(why) => match read_as {
+            Some(name) => vec![name.to_string()],
+            None => return Err(why),
+        },
+    };
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
-        return Err("The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.".into());
+        return Err(vault_closed(
+            state,
+            "no login can be used",
+            ", then ask again.",
+        ));
     }
     // The device's own login stays first. With none, the project's logins
     // are offered in their order, the one this device accepted last time,
@@ -334,10 +575,22 @@ pub(crate) fn login_for(
         Some(project_id),
         &first,
         picked,
-        &address,
+        (&address, port),
     )?
     .logins;
-    Ok((device, address, chain))
+    Ok(Prepared {
+        device,
+        address,
+        port,
+        port_kept,
+        chain,
+    })
+}
+
+/// Why a device is not dialled on the port it was read on, and where that
+/// is put right: the project says another one now.
+fn moved_port(device: &str, address: &str, now: u16, then: u16) -> String {
+    format!("{device} ({address}) is logged in to on port {now} in the project now, not on port {then}, so Corelens did not dial it. If port {then} is still this device's, set it as its SSH port in the inspector, on the Identity tab")
 }
 
 async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
@@ -373,9 +626,15 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             body,
         );
     }
-    let prepared =
-        show::precheck(&args.command).and_then(|_| login_for(state, project_id, &args.target));
-    let (device, address, chain) = match prepared {
+    let prepared = show::precheck(&args.command)
+        .and_then(|_| login_for(state, project_id, &args.target, host.ssh_port));
+    let Prepared {
+        device,
+        address,
+        port,
+        chain,
+        ..
+    } = match prepared {
         Ok(p) => p,
         Err(e) => {
             raw.result = Err(e);
@@ -385,7 +644,9 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     // The device the command reaches, which is not the entry's own name
     // where the entry lists another device's management address.
     raw.device = project::called(&device, &address);
-    raw.address = address.clone();
+    // With its port where that is not SSH's own: two boxes can answer on
+    // one address, and the record says which of them was read.
+    raw.address = crate::device_port::place(&address, port);
     let store = match crate::discovery::load_host_keys(state) {
         Ok(s) => s,
         Err(e) => {
@@ -400,13 +661,13 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             Some(project_id),
             id,
             "Claude: read-only show command",
-            &address,
+            &raw.address,
         );
     }
     let ran = show::run(
         &raw.device,
         &address,
-        host.ssh_port,
+        port,
         &logins,
         &args.command,
         Arc::clone(&store),
@@ -487,11 +748,19 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
             .get("backupFolder")
             .cloned()
             .map(std::path::PathBuf::from);
+        // A vault that was never made is neither locked nor unlocked.
+        let vault = if vault_unlocked {
+            tools::Vault::Unlocked
+        } else if db::vault_header(&conn).map_err(db_err)?.is_some() {
+            tools::Vault::Locked
+        } else {
+            tools::Vault::None
+        };
         let ctx = tools::Ctx {
             conn: &conn,
             project: &package,
             backup_root,
-            vault_unlocked,
+            vault,
         };
         tools::run(&ctx, tool, arguments)
     })();
@@ -574,17 +843,14 @@ fn investigated<'h>(
         // entry that lists two devices may be the second: that one is
         // admitted only where the investigation names it. A diagnosis
         // reads the entry where it is managed.
-        let found = if diagnosis {
-            Vec::new()
-        } else {
-            discovered_names(&conn, project_id)
-        };
+        let found = (!diagnosis).then(|| Discovered::of(&conn, project_id, &all, host.ssh_port));
         names
             .iter()
             .map(|n| {
-                project::resolve(&all, n).map(|d| investigations::Wanted::reached(d, n, &found))
+                let d = project::resolve(&all, n)?;
+                investigations::Wanted::reached(d, n, found.as_ref())
             })
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Result<Vec<_>, String>>()?
     };
     investigations::admit_devices(host, project_id, arguments, &wanted)
 }
@@ -634,10 +900,10 @@ fn diagnosis_inside(
     let share = ticket.left as usize / targets.len().max(1);
     if share < crate::diagnose::MIN_BUDGET {
         return Err(format!(
-            "The investigation has {} commands left, under {} per device for {} device(s). Its budget cannot grow: name fewer devices, or propose a new investigation.",
-            ticket.left,
+            "The investigation has {} left, under {} per device for {}. Its budget cannot grow: name fewer devices, or propose a new investigation.",
+            counted(ticket.left as usize, "command", "commands"),
             crate::diagnose::MIN_BUDGET,
-            targets.len()
+            counted(targets.len(), "device", "devices")
         ));
     }
     let asked = args
@@ -2017,7 +2283,23 @@ fn scope_chains(
     })
 }
 
-/// Checks the chains of a scope (see [`scope_chains`]) against the
+/// The chains Verify checks and signs at a scope: those of [`scope_chains`],
+/// and, at the application's, each deleted project's chain that is missing
+/// signatures. No other scope holds such a chain, and it is neither signed
+/// nor shortened by age until a person has decided about it.
+fn verified_chains(
+    state: &AppState,
+    scope: Option<&str>,
+    id: Option<String>,
+) -> CmdResult<Vec<String>> {
+    let mut chains = scope_chains(state, scope, id)?;
+    if scope == Some("app") {
+        chains.extend(ledger_sign::missing_of_deleted_projects(state)?);
+    }
+    Ok(chains)
+}
+
+/// Checks the chains of a scope (see [`verified_chains`]) against the
 /// fingerprint the person typed, or, with none, against the key this
 /// computer signs with now.
 #[tauri::command(async)]
@@ -2027,9 +2309,34 @@ pub fn audit_verify(
     scope: Option<String>,
     id: Option<String>,
 ) -> CmdResult<ledger_file::AuditCheck> {
-    let chains = scope_chains(&state, scope.as_deref(), id)?;
-    let conn = state.db.lock().map_err(db_err)?;
-    ledger_file::check(&conn, &chains, key.as_deref())
+    let chains = verified_chains(&state, scope.as_deref(), id)?;
+    ledger_file::check_own(&state, &chains, key.as_deref())
+}
+
+/// Signs the chains of a scope that are whole and that no checkpoint has
+/// signed yet, and checks the scope again. It writes a checkpoint and no
+/// record, as opening the vault does for every chain.
+#[tauri::command(async)]
+pub fn audit_sign(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+    id: Option<String>,
+) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = verified_chains(&state, scope.as_deref(), id)?;
+    ledger_file::sign_unsigned(&state, &chains)
+}
+
+/// Signs the chains of a scope that are missing signatures this computer
+/// made, from here on, because the person decided to: each gets a record that
+/// says signatures before it were missing. Checks the scope again.
+#[tauri::command(async)]
+pub fn audit_sign_from_here(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+    id: Option<String>,
+) -> CmdResult<ledger_file::AuditCheck> {
+    let chains = verified_chains(&state, scope.as_deref(), id)?;
+    ledger_file::sign_from_here(&state, &chains)
 }
 
 /// The ledger as JSON lines, for the page to save through the native
@@ -2149,6 +2456,34 @@ fn export_chains_of(state: &AppState, id: &str) -> CmdResult<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A login cannot be used while the vault is locked, and cannot be used
+    /// where no vault was ever made; the second is not called the first,
+    /// since there is nothing for the engineer to unlock.
+    #[test]
+    fn a_vault_never_made_is_not_called_locked_when_a_login_is_refused() {
+        let state = super::roundtrip::app_state_as("SW1", false);
+        let locked = login_for(&state, "p1", "SW1", 22).map(|_| ()).unwrap_err();
+        assert_eq!(locked, "The vault in Corelens is locked, so no login can be used. The engineer unlocks it in the Corelens window, then ask again.");
+        {
+            let conn = state.db.lock().unwrap();
+            conn.execute_batch("DELETE FROM credentials; DELETE FROM vault_header;")
+                .unwrap();
+        }
+        let none = login_for(&state, "p1", "SW1", 22).map(|_| ()).unwrap_err();
+        assert!(
+            none.starts_with("No vault has been made in Corelens yet")
+                && none.contains("no login can be used")
+                && !none.contains("locked")
+                && !none.contains("unlocks"),
+            "{none}"
+        );
+        // Each refusal that names the vault says the same of it.
+        assert_eq!(
+            vault_closed(&state, "nothing can be proposed", ", then ask again."),
+            "No vault has been made in Corelens yet, so nothing can be proposed: no login was ever saved on this computer, and there is nothing to unlock. The engineer saves a login in the Corelens window, then ask again."
+        );
+    }
 
     /// The activity export holds the open project's rows only, and no
     /// secret: not one the vault holds, nor one a configuration names, even
@@ -2462,6 +2797,72 @@ mod tests {
             .contains("Open the project"));
     }
 
+    /// A deleted project's chain that is missing signatures is in no
+    /// project's scope and no workspace's: the application's says so, and
+    /// is where it is signed from here on. Until then it is not pruned;
+    /// after it, it is as any other and is listed no more.
+    #[test]
+    fn a_deleted_projects_chain_missing_signatures_is_decided_with_the_applications() {
+        let state = super::roundtrip::app_state();
+        let gone = ledger::project_chain("gone");
+        let old = now_ms() - 400 * 86_400_000;
+        let live = ledger::project_chain("p1");
+        {
+            let conn = state.db.lock().unwrap();
+            for (chain, id) in [(&gone, "gone"), (&live, "p1")] {
+                for n in 0..3 {
+                    ledger::append(
+                        &conn,
+                        chain,
+                        &ledger::Record {
+                            at_ms: old + n,
+                            kind: "note".into(),
+                            project_id: Some(id.into()),
+                            actor: "test".into(),
+                            body: json!({ "n": n }),
+                        },
+                    )
+                    .unwrap();
+                }
+            }
+            ledger::forget_project(&conn, "gone", old + 5).unwrap();
+        }
+        ledger_sign::checkpoint_all(&state, "test");
+        let app = || verified_chains(&state, Some("app"), None).unwrap();
+        assert_eq!(app(), ["app"], "nothing is missing of it");
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint WHERE chain <> 'app';")
+            .unwrap();
+        assert_eq!(
+            app(),
+            ["app", "project:gone"],
+            "and the project that is here is said in its own scope"
+        );
+        assert_eq!(
+            verified_chains(&state, Some("project"), None).unwrap(),
+            ["project:p1", "app"]
+        );
+        let check = ledger_file::check_own(&state, &app(), None).unwrap();
+        assert_eq!(
+            check.chains[1].unsigned,
+            Some(ledger_file::Unsigned::Missing)
+        );
+        let pruned = || match ledger_sign::prune(&state, now_ms()).unwrap() {
+            ledger_sign::Pruning::Done(d) => d.into_iter().any(|(c, _)| c == gone),
+            other => panic!("the vault is open: {other:?}"),
+        };
+        assert!(!pruned());
+
+        let after = ledger_file::sign_from_here(&state, &app()).unwrap();
+        assert!(after.ok(), "{after:?}");
+        assert!(after.chains[1].signed_from.is_some());
+        assert_eq!(app(), ["app"]);
+        assert!(pruned());
+    }
+
     /// A login is used only for the project open in the window. A task
     /// that outlives its project — the check after a commit's confirm
     /// timer, a run still finishing — names that project's device; the
@@ -2471,7 +2872,7 @@ mod tests {
     fn a_device_of_a_project_that_is_not_open_is_offered_no_login() {
         let state = super::roundtrip::app_state();
         assert!(
-            login_for(&state, "p1", "SW1").is_ok(),
+            login_for(&state, "p1", "SW1", 22).is_ok(),
             "the open project's device has its login"
         );
         {
@@ -2485,7 +2886,7 @@ mod tests {
             db::save_credential(&conn, "p2", &theirs, 1).unwrap();
         }
         *state.open_project.lock().unwrap() = Some("p2".into());
-        let Err(err) = login_for(&state, "p1", "SW1") else {
+        let Err(err) = login_for(&state, "p1", "SW1", 22) else {
             panic!("no login for a project that is not open")
         };
         assert!(err.contains("other than the one that is open"), "{err}");
@@ -2507,7 +2908,7 @@ mod tests {
             second.label = "second reader".into();
             db::save_credential(&conn, "p1", &second, 2).unwrap();
         }
-        let (_, _, chain) = login_for(&state, "p1", "SW1").unwrap();
+        let chain = login_for(&state, "p1", "SW1", 22).unwrap().chain;
         let mut ids: Vec<&str> = chain.iter().map(|(id, _)| id.as_str()).collect();
         ids.sort();
         assert_eq!(ids, ["cred-1", "cred-3"]);
@@ -2535,7 +2936,7 @@ mod tests {
             db::upsert_project(&conn, &package).unwrap();
         };
         draw("203.0.113.50", "");
-        let Err(why) = login_for(&state, "p1", "EDGE-X") else {
+        let Err(why) = login_for(&state, "p1", "EDGE-X", 22) else {
             panic!("the project's logins were offered to an address only the assistant named")
         };
         assert!(
@@ -2543,12 +2944,12 @@ mod tests {
             "{why}"
         );
         // By its address too: the address resolves to the same drawing.
-        assert!(login_for(&state, "p1", "203.0.113.50").is_err());
+        assert!(login_for(&state, "p1", "203.0.113.50", 22).is_err());
         // A device the engineer drew is unchanged by this.
-        assert!(login_for(&state, "p1", "SW1").is_ok());
+        assert!(login_for(&state, "p1", "SW1", 22).is_ok());
         // A login of its own is the engineer's choice for it.
         draw("203.0.113.50", "cred-1");
-        let (_, address, chain) = login_for(&state, "p1", "EDGE-X").unwrap();
+        let Prepared { address, chain, .. } = login_for(&state, "p1", "EDGE-X", 22).unwrap();
         assert_eq!(address, "203.0.113.50");
         assert_eq!(chain[0].0, "cred-1");
         // So is the address written in the chat.
@@ -2565,16 +2966,16 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
+        assert!(login_for(&state, "p1", "EDGE-X", 22).is_ok());
         // And an address a run of this project reached.
         draw("10.90.0.7", "");
-        assert!(login_for(&state, "p1", "EDGE-X").is_err());
+        assert!(login_for(&state, "p1", "EDGE-X", 22).is_err());
         {
             let conn = state.db.lock().unwrap();
             crate::collection_db::open_run(&conn, "col-k", "p1", "10.90.0.7", false, None, "live")
                 .unwrap();
         }
-        assert!(login_for(&state, "p1", "EDGE-X").is_ok());
+        assert!(login_for(&state, "p1", "EDGE-X", 22).is_ok());
     }
 
     /// A project drawn while the two switches of a redundant pair were
@@ -2635,7 +3036,9 @@ mod tests {
             ("192.0.2.11", "192.0.2.11", "CORE-A"),
             ("10.10.10.3", "192.0.2.11", "CORE-A"),
         ] {
-            let (device, address, _) = login_for(&state, "p1", asked).unwrap();
+            let Prepared {
+                device, address, ..
+            } = login_for(&state, "p1", asked, 22).unwrap();
             assert_eq!(address, dialled, "{asked}");
             assert_eq!(project::called(&device, &address), called, "{asked}");
             assert_eq!(
@@ -2644,6 +3047,120 @@ mod tests {
                 "{asked}: the entry it is listed under"
             );
         }
+    }
+
+    /// Several boxes answer on another address an entry lists, each on a
+    /// port of its own. One a session would not reach is never named by the
+    /// entry, which is another device: the session is refused, for a
+    /// command and for the investigation that would cover it alike. Where
+    /// the port dialled is one a box was met on, both name that box.
+    #[test]
+    fn a_box_behind_an_entrys_other_address_is_never_called_by_the_entrys_name() {
+        let state = super::roundtrip::app_state();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+            let data = &mut package.document["pages"][0]["nodes"][0]["data"];
+            data["label"] = json!("CORE-A");
+            data["hostname"] = json!("CORE-A");
+            data["addresses"] = json!([
+                { "id": "a1", "label": "mgmt0", "address": "192.0.2.11", "isPrimary": true },
+                { "id": "a2", "label": "mgmt0", "address": "192.0.2.12", "isPrimary": false }
+            ]);
+            db::upsert_project(&conn, &package).unwrap();
+            crate::collection_db::open_run(&conn, "col-1", "p1", "192.0.2.11", false, None, "live")
+                .unwrap();
+        }
+        let met = |host: &str, prompt: &str, port: u16| {
+            let conn = state.db.lock().unwrap();
+            let id = format!("{host}-{port}");
+            crate::collection_db::write_device(
+                &conn,
+                "col-1",
+                &id,
+                host,
+                None,
+                None,
+                &[],
+                "",
+                prompt,
+                None,
+                &[],
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+            crate::collection_db::set_login_port(&conn, "col-1", &id, port, false).unwrap();
+        };
+        // What the investigation would name, and what the command reaches.
+        let both = |asked: &str| {
+            let covered = {
+                let conn = state.db.lock().unwrap();
+                let package = db::load_project(&conn, "p1").unwrap().unwrap();
+                let all = devices_named(&conn, "p1", &package.document);
+                let found = Discovered::of(&conn, "p1", &all, 22);
+                let device = project::resolve(&all, asked).unwrap();
+                investigations::Wanted::reached(device, asked, Some(&found)).map(|w| w.label)
+            };
+            let reached = login_for(&state, "p1", asked, 22).map(|p| {
+                assert_eq!(p.address, "192.0.2.12", "{asked}");
+                (
+                    project::called(&p.device, &p.address),
+                    project::name_at(&p.device, &p.address),
+                    p.port,
+                )
+            });
+            (covered, reached)
+        };
+        met("192.0.2.11", "CORE-A#", 22);
+        met("192.0.2.12", "CORE-B#", 2202);
+        // One box there: dialled where it was met.
+        for asked in ["192.0.2.12", "CORE-B"] {
+            let (covered, reached) = both(asked);
+            let called = "CORE-B (listed under CORE-A in the project)".to_string();
+            assert_eq!(covered, Ok(called.clone()), "{asked}");
+            assert_eq!(reached, Ok((called, "CORE-B".into(), 2202)), "{asked}");
+        }
+        met("192.0.2.12", "EDGE-C#", 2203);
+        let (covered, reached) = both("192.0.2.12");
+        let why = reached.unwrap_err();
+        assert_eq!(covered, Err(why.clone()));
+        assert!(
+            why.contains("192.0.2.12 is listed under CORE-A")
+                && why.contains("CORE-B on port 2202")
+                && why.contains("EDGE-C on port 2203")
+                && why.contains("Nothing was dialled"),
+            "{why}"
+        );
+        // Nor by a name: neither is the entry's.
+        for asked in ["CORE-B", "EDGE-C"] {
+            assert!(login_for(&state, "p1", asked, 22).is_err(), "{asked}");
+        }
+        // One of them on the port that is dialled is the one named; one
+        // asked for by its name is not taken for it.
+        met("192.0.2.12", "DIST-D#", 22);
+        let (covered, reached) = both("192.0.2.12");
+        let called = "DIST-D (listed under CORE-A in the project)".to_string();
+        assert_eq!(covered, Ok(called.clone()));
+        assert_eq!(reached, Ok((called, "DIST-D".into(), 22)));
+        assert!(login_for(&state, "p1", "CORE-B", 22).is_err());
+        // The entry itself, as it always was.
+        let own = login_for(&state, "p1", "CORE-A", 22).unwrap();
+        assert_eq!(
+            (
+                own.address.as_str(),
+                project::name_at(&own.device, &own.address)
+            ),
+            ("192.0.2.11", "CORE-A".to_string())
+        );
+        // A change made on the one on 2202 is taken back there, under the
+        // name it was read as.
+        let again = login_at(&state, "p1", "CORE-B", "192.0.2.12", (2202, false), 22).unwrap();
+        assert_eq!(
+            (again.port, project::name_at(&again.device, &again.address)),
+            (2202, "CORE-B".to_string())
+        );
     }
 
     /// A login kept for every project of a workspace is known to the gate
@@ -3224,5 +3741,39 @@ mod tests {
             "the call took the database and then waited for the vault"
         );
         assert!(!outcome.is_error, "{}", outcome.text);
+    }
+
+    /// What the bridge, the document tools and the chat answer with counts
+    /// in words that agree with the number: never `device(s)`.
+    #[test]
+    fn no_answer_leaves_a_noun_s_number_open() {
+        let open = regex::Regex::new(r"[A-Za-z]{2}\((?:s|es|ies)\)").unwrap();
+        // A string of one line, or its start where it goes on.
+        let string = regex::Regex::new(r#""(?:[^"\\]|\\.)*(?:"|$)"#).unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files: Vec<std::path::PathBuf> = ["mcp", "library"]
+            .iter()
+            .flat_map(|d| std::fs::read_dir(src.join(d)).unwrap().flatten())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "rs"))
+            .collect();
+        files.extend(
+            ["query.rs", "ai/chat.rs", "diagbundle.rs", "shapeconv.rs"].map(|f| src.join(f)),
+        );
+        assert!(files.len() > 25, "{files:?}");
+        let mut found = Vec::new();
+        for file in files {
+            let whole = crate::source_scan::read(&file);
+            // What a test writes is not an answer.
+            let code = whole.split("#[cfg(test)]\nmod tests {").next().unwrap();
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                // A quote in a character literal opens no string.
+                let line = line.replace("'\"'", "' '").replace("'\\\"'", "' '");
+                if string.find_iter(&line).any(|m| open.is_match(m.as_str())) {
+                    found.push(format!("{}: {line}", crate::source_scan::path(&file)));
+                }
+            }
+        }
+        assert!(found.is_empty(), "\n{}", found.join("\n"));
     }
 }

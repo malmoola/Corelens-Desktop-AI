@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { laneAmong, laneOffset, laneShift, obstaclesFor, routeAround, routePath, simplify, type Pt, type Rect } from './avoidRoute';
+import { obstaclesFor, routeAround, routePath, simplify, type Pt, type Rect } from './avoidRoute';
 
 /** Whether any run of the route passes through the inside of a box. */
 const crosses = (route: Pt[], box: Rect) =>
@@ -94,37 +94,7 @@ describe('routing round devices', () => {
   });
 });
 
-describe('lanes for parallel routed links', () => {
-  it('shifts the interior runs sideways and keeps both ends', () => {
-    // Down, right, down: a Z.
-    const route = [{ x: 0, y: 0 }, { x: 0, y: 50 }, { x: 100, y: 50 }, { x: 100, y: 100 }];
-    const shifted = laneOffset(route, 10);
-    expect(shifted[0]).toEqual({ x: 0, y: 0 });
-    expect(shifted[shifted.length - 1]).toEqual({ x: 100, y: 100 });
-    // The first run (down) moves right by 10, the middle run (to the right) moves up by 10.
-    expect(shifted[1]).toEqual({ x: 10, y: 40 });
-    expect(shifted[2]).toEqual({ x: 110, y: 40 });
-    // The other lane goes the other way, and lane 0 does not move.
-    expect(laneOffset(route, -10)[1]).toEqual({ x: -10, y: 60 });
-    expect(laneOffset(route, 0)).toEqual(route);
-    expect(laneOffset([{ x: 0, y: 0 }, { x: 5, y: 5 }], 10)).toEqual([{ x: 0, y: 0 }, { x: 5, y: 5 }]);
-  });
-
-  it('numbers the links joining one pair by id, either way round, and spreads them about the middle', () => {
-    const edges = [
-      { id: 'b', source: 'x', target: 'y' },
-      { id: 'a', source: 'y', target: 'x' },
-      { id: 'c', source: 'x', target: 'z' },
-    ];
-    expect(laneAmong(edges, 'a')).toEqual({ index: 0, count: 2 });
-    expect(laneAmong(edges, 'b')).toEqual({ index: 1, count: 2 });
-    expect(laneAmong(edges, 'c')).toEqual({ index: 0, count: 1 });
-    expect(laneShift({ index: 0, count: 2 })).toBe(-5);
-    expect(laneShift({ index: 1, count: 2 })).toBe(5);
-    expect(laneShift({ index: 1, count: 3 })).toBe(0);
-    expect(laneShift(laneAmong(edges, 'zzz'))).toBe(0);
-  });
-
+describe('what a routed link goes round', () => {
   it('treats a note as something to go round', () => {
     const rects = obstaclesFor([
       { id: 'n', type: 'note', position: { x: 10, y: 10 }, width: 100, height: 50 },

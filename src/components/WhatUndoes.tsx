@@ -1,23 +1,6 @@
 import { t } from '../i18n';
 import type { ChangeTarget } from '../lib/ipc';
-
-/** Text from the safety-net table, its `commands` shown as code. */
-function Quoted({ text }: { text: string }) {
-  const parts = text.split('`');
-  return (
-    <>
-      {parts.map((p, i) =>
-        i % 2 === 1 ? (
-          <code key={i} className="cv-mono">
-            {p}
-          </code>
-        ) : (
-          <span key={i}>{p}</span>
-        ),
-      )}
-    </>
-  );
-}
+import { Said } from './Said';
 
 /**
  * What undoes a change on this device, before it is approved: the
@@ -33,7 +16,7 @@ export function WhatUndoes({ target }: { target: ChangeTarget }) {
   if (!net) {
     return (
       <p className="cv-help" data-hint="undo-sentence">
-        <strong>{t('changes.rollback')}</strong> {target.rollbackPlan}
+        <strong>{t('changes.rollback')}</strong> <Said text={target.rollbackPlan} />
       </p>
     );
   }
@@ -49,16 +32,16 @@ export function WhatUndoes({ target }: { target: ChangeTarget }) {
     <div className="cv-change-undo" data-region="what-undoes" data-platform={net.platform} data-reverts={timer ? 'yes' : 'no'}>
       <h3>{t('changes.undo.title')}</h3>
       <p className="cv-help" data-hint="undo-sentence">
-        {target.rollbackPlan}
+        <Said text={target.rollbackPlan} />
       </p>
       <dl className="cv-change-undo-facts">
         <dt>{t('changes.undo.kept')}</dt>
         <dd data-fact="mechanism">
-          <Quoted text={net.mechanism} />
+          <Said text={net.mechanism} />
         </dd>
         <dt>{t('changes.undo.reverts')}</dt>
         <dd data-fact="reverts">
-          <Quoted text={reverts} />
+          <Said text={reverts} />
           {timer && (
             <>
               {' '}
@@ -70,21 +53,21 @@ export function WhatUndoes({ target }: { target: ChangeTarget }) {
           <>
             <dt>{t('changes.undo.atExpiry')}</dt>
             <dd data-fact="at-expiry">
-              <Quoted text={net.atExpiry} />
+              <Said text={net.atExpiry} />
             </dd>
           </>
         )}
         <dt>{t('changes.undo.rollback')}</dt>
         <dd data-fact="rollback">
-          <Quoted text={net.rollback} /> <span className="cv-help">{t('changes.undo.rollbackApproved')}</span>
+          <Said text={net.rollback} /> <span className="cv-help">{t('changes.undo.rollbackApproved')}</span>
         </dd>
         <dt>{t('changes.undo.refused')}</dt>
         <dd data-fact="refused-line">
-          <Quoted text={net.refusedLine} />
+          <Said text={net.refusedLine} />
         </dd>
         <dt>{t('changes.undo.persistence')}</dt>
         <dd data-fact="persistence">
-          <Quoted text={net.persistence} />
+          <Said text={net.persistence} />
           {net.save && (
             <>
               {' '}

@@ -131,6 +131,8 @@ export function rackElevationDxf(racks: readonly Rack[], devices: readonly Racka
   });
   // The title block, bottom right of the sheet.
   const totalW = x0 - GAP;
+  // Fixed, year first, whatever the Times setting: a CAD title block is read
+  // by other programs and other offices.
   const date = (options.date ?? new Date()).toISOString().slice(0, 10);
   const tb = { x: totalW - 360, y: -140, w: 360, h: 120 };
   ents.push(rect('TITLE', tb.x, tb.y, tb.w, tb.h));

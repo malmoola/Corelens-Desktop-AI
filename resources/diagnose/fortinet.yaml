@@ -4,7 +4,7 @@
 # FortiOS saves a change as it is made, so there is no
 # unsaved-configuration check. Not yet met on a device.
 format: 1
-version: 3
+version: 6
 platform: fortinet
 name: FortiGate (FortiOS)
 verified: docs
@@ -25,6 +25,12 @@ commands:
     command: get system ha status
     parser: { reader: fortios_ha_status }
     depth: quick
+    # The cluster's members by host name: what the pair holds together is
+    # reported by each of them, and is one thing.
+    tables:
+      - name: ha_members
+        fields: { member: member, serial: serial, kind: kind }
+        capture: { kind: '^(member)$' }
   - id: sessions
     command: diagnose sys session stat
     depth: quick
@@ -111,9 +117,20 @@ commands:
     command: get router info routing-table details {dst}
     depth: quick
     path: true
+    # A route's active next hops carry a `*`. One that is a blackhole reads
+    # `* directly connected, Null`, as Fortinet's technical tip "Blackhole
+    # routes are always checked when performing interface specific route
+    # lookups" prints it; beside it there can be a next hop that carries the
+    # traffic (`* vrf 0 198.51.100.1, via wan1`). From that document, not
+    # from a device.
     parser:
-      lines:
-        pattern: '^Routing entry for (?P<network>\S+)'
+      blocks:
+        start: '^Routing entry for (?P<network>\S+)'
+        fields:
+          best: '(?m)^\s*Known via .*\b(best)\s*$'
+          protocol: '(?m)^\s*Known via "([^"]+)"'
+          interface: '(?m)^\s*\*\s+directly connected, (Null\d*)\s*$'
+          carried_by: '(?m)^\s*\*\s.*(?:\bvia |directly connected, )((?:[^N\s]|N[^u\s]|Nu[^l\s])\S*)'
 checks:
   - id: health.recent_reload
     title: Restarted in the last day
@@ -286,6 +303,7 @@ checks:
     severity: warning
     says: "{name} on {device} is up at half duplex ({speed})."
     key: [name]
+    names: { port: "{name}" }
     evidence: [speed, duplex]
     passed: Every interface that is up runs full duplex.
   - id: fw.tcp_no_reply
@@ -333,6 +351,7 @@ checks:
     severity: critical
     says: "BGP neighbour {bgp_neigh} (AS {neigh_as}) on {device} is {state_pfxrcd}."
     key: [bgp_neigh]
+    names: { bgp_neighbor: "{bgp_neigh}", state_or_prefixes_received: "{state_pfxrcd}" }
     evidence: [up_down, state_pfxrcd]
     passed: Every BGP session is established.
   - id: path.no_route
@@ -343,3 +362,17 @@ checks:
     severity: critical
     says: "{device} has no route to the destination."
     passed: A route to the destination.
+  - id: path.null_route
+    title: The route onward is a null route
+    layer: path
+    command: route_to_dst
+    rule:
+      kind: each
+      when:
+        - { field: best, op: not_empty }
+        - { field: interface, op: not_empty }
+        - { field: carried_by, op: empty }
+    severity: critical
+    says: "{device} sends the destination to {interface}, a blackhole route: the packet is dropped there."
+    evidence: [network, protocol, interface]
+    passed: No null route to the destination.

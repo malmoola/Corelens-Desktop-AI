@@ -37,25 +37,7 @@ check the app. Then open *System Settings → Privacy & Security*, scroll to
 the message about Corelens Desktop AI and choose **Open Anyway**, then
 **Open**. From then on it opens normally.
 
-## 3. The collector
-
-The app carries the Python collector (Discover → Advanced → Engine →
-*Corelens collector*) inside it, for **Apple Silicon** Macs. On an Intel
-Mac that engine says it cannot run there; choose the *Classic crawler*,
-which needs no Python. Everything else in the app is the same on both.
-
-In a notarized build the collector's interpreter is signed and notarized
-with the rest of the app and needs nothing more. In a build that is not,
-files copied out of a downloaded `.dmg` keep macOS's quarantine mark, and
-the collector's interpreter is a program of its own inside the app: if
-Discover says the collector could not start, remove the mark from the
-installed app once, in Terminal:
-
-```sh
-xattr -dr com.apple.quarantine "/Applications/Corelens Desktop AI.app"
-```
-
-## 4. Where it keeps things
+## 3. Where it keeps things
 
 The database and the logs are under
 `~/Library/Application Support/Corelens Desktop AI/`, the window's own

@@ -30,6 +30,20 @@ export function dockSideFor(tab: DockTab, overrides: Partial<Record<DockTab, Doc
 }
 
 /**
+ * Whether a maximised dock takes the diagram's room. Maximise is for the
+ * dock open along the bottom of this window, and for nothing else: down the
+ * right the dock already has a column of its own, and a dock that is
+ * folded, in a window of its own or hidden for presenting takes nothing.
+ * The setting outlives all of those (it is kept for the bottom tab it was
+ * made on), so each has to be asked here: a maximise left over from a
+ * bottom tab once hid the diagram behind a folded dock, with nothing drawn
+ * in its place.
+ */
+export function dockTakesDiagram(dock: { max: boolean; open: boolean; detached: boolean; presenting: boolean; side: DockSide }): boolean {
+  return dock.max && dock.open && !dock.detached && !dock.presenting && dock.side === 'bottom';
+}
+
+/**
  * The width class for the right dock. The terminal wants half the window —
  * a wrapped command line is unreadable — while discovering devices is a
  * column of form steps that reads at a narrower width.
@@ -39,6 +53,11 @@ export function dockWidthClass(tab: DockTab, hasSession = true): 'is-dock-wide' 
   // more room than discovery's form until one is open.
   return (tab === 'ssh' || tab === 'console') && hasSession ? 'is-dock-wide' : 'is-dock-narrow';
 }
+
+/** The side columns as the stylesheet sizes them, px: the shape list and the
+ *  details. */
+const paletteWidth = (r: number, vw: number) => clamp(11.53846154 * r, 0.15 * vw, 16.76923077 * r);
+const inspectorWidth = (r: number, vw: number) => clamp(18.46153846 * r, 0.22 * vw, 26.15384615 * r);
 
 const clamp = (lo: number, v: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -88,8 +107,8 @@ export function fitColumns(o: {
   if (vw <= 820) return { palette: false, inspector: o.inspectorOpen && o.selection, dockBelow: true, mainMin: 0 };
   let palette = o.paletteOpen && !(vw <= 1080 && o.selection);
   let inspector = o.inspectorOpen && (vw > 1080 || o.selection);
-  const P = clamp(11.53846154 * r, 0.15 * vw, 16.76923077 * r);
-  const I = clamp(18.46153846 * r, 0.22 * vw, 26.15384615 * r);
+  const P = paletteWidth(r, vw);
+  const I = inspectorWidth(r, vw);
   // The dock narrows before anything folds, but a terminal not below two
   // fifths of the window (about 80 columns), and the form to its minimum.
   const D = o.dock === 'wide' ? Math.max(33.84615385 * r, 0.4 * vw) : 27.69230769 * r;
@@ -99,6 +118,40 @@ export function fitColumns(o: {
   if (left() < floor && !o.selection && !o.keepInspector) inspector = false;
   if (left() < floor) return { palette: o.paletteOpen && !(vw <= 1080 && o.selection), inspector: o.inspectorOpen && (vw > 1080 || o.selection), dockBelow: true, mainMin: 0 };
   return { palette, inspector, dockBelow: false, mainMin: Math.floor(floor + (palette ? P : 0) + (inspector ? I : 0)) };
+}
+
+/**
+ * Which side columns fit beside the diagram with no dock beside it.
+ *
+ * The columns are sized by the interface, not only by the window: at 150 %
+ * the three of them ask for more than a laptop's width, and the details
+ * panel ran past the window's right side. The shape list folds first, then
+ * the details unless something is selected; what was brought back by hand
+ * stays. A window of 1080 px or less has rules of its own in the stylesheet.
+ */
+export function fitSides(o: Omit<Parameters<typeof fitColumns>[0], 'dock'>): { palette: boolean; inspector: boolean } {
+  const { vw, rem: r } = o;
+  let palette = o.paletteOpen;
+  let inspector = o.inspectorOpen;
+  if (vw <= 1080) return { palette, inspector };
+  const left = () => o.body - (palette ? paletteWidth(r, vw) : 0) - (inspector ? inspectorWidth(r, vw) : 0);
+  // The canvas column's floor in the stylesheet.
+  const floor = 24.61538462 * r;
+  if (left() < floor && !o.keepPalette) palette = false;
+  if (left() < floor && !o.selection && !o.keepInspector) inspector = false;
+  return { palette, inspector };
+}
+
+/** The widths below which the workspace is laid out for less room. */
+const ROOM_STEPS = [1100, 1080, 1000, 900, 820];
+
+/**
+ * The classes that say how narrow the workspace is, `is-under-1080` where
+ * it is 1080 px wide or less. Its width is what the window leaves it beside
+ * a docked chat, which a media query cannot ask about.
+ */
+export function roomClasses(work: number): string {
+  return ROOM_STEPS.filter((w) => work <= w).map((w) => ` is-under-${w}`).join('');
 }
 
 /** The interface's size when it follows the window: smaller on a laptop,

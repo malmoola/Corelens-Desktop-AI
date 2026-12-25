@@ -4,9 +4,11 @@ import {
   DEFAULT_FILE_PATTERN,
   describeCapture,
   describeStamp,
+  shortPath,
   patternProblem,
   previewFileName,
 } from './fileNames';
+import { formatTime } from './timeFormat';
 
 // Invented names and RFC 5737 addresses only.
 const dev = { name: 'LAB-SW-A', address: '192.0.2.10', site: 'Lab Two' };
@@ -73,6 +75,14 @@ describe('capture filename patterns', () => {
   it('reads a run stamp as a date and time', () => {
     expect(describeStamp('20260828-101530')).toBe('2026-08-28 10:15:30');
     expect(describeStamp('not-a-stamp')).toBe('not-a-stamp');
+    // Written as every other time is, where the setting is given: a stamp
+    // is this computer's own time.
+    const ms = new Date(2026, 7, 28, 10, 15, 30).getTime();
+    for (const format of ['dtg-zulu', 'dtg-local', 'local-24', 'local-12'] as const) {
+      expect(describeStamp('20260828-101530', format)).toBe(formatTime(ms, format));
+      expect(describeCapture('20260828-101530-running-config.txt', format)).toBe(`${formatTime(ms, format)} · running config`);
+    }
+    expect(describeStamp('not-a-stamp', 'dtg-zulu')).toBe('not-a-stamp');
   });
 
   it('reads the date and kind back wherever the pattern put them', () => {
@@ -81,5 +91,13 @@ describe('capture filename patterns', () => {
       '2026-08-28 10:15:30 · show commands — Lab_SW_20260828-101530_show-commands.txt',
     );
     expect(describeCapture('notes.txt')).toBe('notes.txt');
+  });
+});
+
+describe('a path for a line with no room for it', () => {
+  it('is its folder and its name, and whole where it is short', () => {
+    expect(shortPath('/home/ops/customer/backups/CORE-SW1/20260828-101530-session.txt')).toBe('…/CORE-SW1/20260828-101530-session.txt');
+    expect(shortPath('C:\\Users\\ops\\backups\\CORE-SW1\\log.txt')).toBe('…\\CORE-SW1\\log.txt');
+    expect(shortPath('/backups/CORE-SW1/log.txt')).toBe('/backups/CORE-SW1/log.txt');
   });
 });

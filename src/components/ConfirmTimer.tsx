@@ -1,11 +1,14 @@
+import { timesNow } from './useTimes';
 import { t } from '../i18n';
 import { confirmTimerView, type ConfirmTimerOutcome } from '../lib/changes';
 import { clock } from '../lib/investigations';
 import type { Change, ChangeTarget } from '../lib/ipc';
 
-/** A time to the second, as the dialog shows it. */
+/** A time of day to the second, written the way the Times setting says.
+ *  The setting is the application's, changed only on the start screen, so
+ *  it is read when the dialog is drawn. */
 function at(ms: number): string {
-  return new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return timesNow().clock(ms);
 }
 
 /**

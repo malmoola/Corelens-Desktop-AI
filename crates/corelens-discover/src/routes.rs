@@ -76,7 +76,10 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
         // table for VRF=0`, or FRR's on a FortiSwitch — which this parser
         // reads too.
         &["get router info routing-table all"]
-    } else if ["aireos", "aruba controller"].iter().any(|h| p.contains(h)) {
+    } else if ["aireos", "aruba controller", "onyx"]
+        .iter()
+        .any(|h| p.contains(h))
+    {
         // The documentation-built families whose table parsers have not been written.
         &[]
     } else if p.contains("unifi") {

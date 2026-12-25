@@ -125,6 +125,7 @@ const radius = (over) => ({
       dependents: [
         { device: "CORE-1", kind: "adjacency", subject: "ospf 192.0.2.11", because: "adjacency_on_port", cite: cite("CORE-1", "show ip ospf neighbor") },
         { device: "DIST-9", kind: "neighbor", subject: hostile, because: "neighbor_on_port", cite: cite("SW1", "show lldp neighbors detail") },
+        { device: "CORE-1", kind: "trunk_peer", subject: "Po1", because: "trunk_carries_vlan", cite: cite("CORE-1", "show interfaces trunk") },
       ], reached: ["CORE-1", "DIST-9"] },
   ],
   unknownLines: [{ line: "ntp server 192.0.2.123", unknown: { reason: "not_mapped" } }],
@@ -149,11 +150,14 @@ await settle(page);
   const text = await shown.innerText().catch(() => "");
   check("the card shows the blast radius with its class", (await shown.count()) === 1 && (await shown.getAttribute("data-class")) === "high" && /high/.test(await shown.locator('[data-hint="reach-class"]').innerText()), text);
   check("it says by the text alone the class was medium, and why it was raised", /medium/.test(await shown.locator('[data-hint="reach-class"]').innerText()) && (await region("change-reach-raised").locator("li").count()) === 3 && /routing adjacency/.test(text));
-  check("the run's id, time and age are shown", /run-0001/.test(text) && /3 hours old/.test(await shown.locator('[data-hint="reach-age"]').innerText()));
+  check("the run is named by when it finished, with its age, and not by its id", /From the collection run that finished \S/.test(text) && !/run-0001/.test(text) && /3 hours old/.test(await shown.locator('[data-hint="reach-age"]').innerText()));
+  check("what the lines alone did not say is what raised it", /Raised to high because/.test(await region("change-reach-raised").innerText()));
   check("a run that differs from the device now is flagged", (await shown.locator('[data-hint="reach-stale"]').getAttribute("data-state")) === "stale" && /3 lines/.test(text));
   const deps = region("change-reach-dependents");
   const depText = await deps.innerText().catch(() => "");
-  check("each dependent cites its command, device and time", /show ip ospf neighbor/.test(depText) && /show lldp neighbors detail/.test(depText) && /CORE-1/.test(depText) && /SW1/.test(depText) && (await deps.locator('[data-hint="reach-cite"]').count()) === 2, depText);
+  check("each dependent cites its command, device and time", /show ip ospf neighbor/.test(depText) && /show lldp neighbors detail/.test(depText) && /CORE-1/.test(depText) && /SW1/.test(depText) && (await deps.locator('[data-hint="reach-cite"]').count()) === 3, depText);
+  check("the object and what depends on it are in words, with no field names", /Interface\s+GigabitEthernet1\/0\/24\s+is changed, which reaches/.test(depText) && /the far end of the trunk\s+Po1/.test(depText) && !/[{}]|trunk_peer|"kind"/.test(depText), depText);
+  check("a device two things are reached on is listed once", (await deps.locator('li[data-device="CORE-1"]').count()) === 1 && (await deps.locator('li[data-device="CORE-1"] [data-kind]').count()) === 2, depText);
   const unk = await region("change-reach-unknown").innerText().catch(() => "");
   check("a line that cannot be assessed is stated in words", /ntp server 192\.0\.2\.123/.test(unk) && /cannot say what this touches/.test(unk) && /name typed/.test(unk), unk);
   const logins = await region("change-reach-logins").innerText().catch(() => "");
@@ -192,10 +196,24 @@ await settle(page);
 
 await emit("corelens://change", card("c0ffee64", radius({ staleness: { state: "current" }, unknownLines: [], raised: [], neighbours: [], objects: [] }), { class: "medium", hardBlocks: [], summary: "" }));
 await settle(page);
+// The change board's box is drawn like the dialog's others, not with the
+// browser's own white groove.
+{
+  const box = await dialog.locator('[data-region="change-request"]').evaluate((el) => { const s = getComputedStyle(el); return { style: s.borderTopStyle, width: s.borderTopWidth }; }).catch(() => null);
+  check("the change board's box has the window's own thin border", box?.style === "solid" && box?.width === "1px", JSON.stringify(box));
+}
 check("a current run says so", (await region("change-reach").locator('[data-hint="reach-stale"]').getAttribute("data-state")) === "current");
 await emit("corelens://change", { ...card("c0ffee64", radius({})), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
 await dialog.locator('[data-action="change-close"]').click().catch(() => undefined);
 await settle(page);
+
+// The lines alone were already high: what they reach raised nothing.
+await emit("corelens://change", card("c0ffee65", radius({ staleness: { state: "current" }, unknownLines: [], raised: ["reachesDevices"], neighbours: [], classByText: "high" })));
+await settle(page);
+{
+  const said = await region("change-reach-raised").innerText().catch(() => "");
+  check("a class the lines alone gave is not said to be raised", /reaches other devices/.test(said) && !/Raised/.test(said), said);
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

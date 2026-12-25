@@ -186,19 +186,16 @@ pub fn parse_lldp_remote_devices(out: &str) -> Vec<Neighbor> {
                 return None;
             }
             let sys_name = table.cell(row, "SysName");
-            let port_id = table.cell(row, "PortId");
-            let port_descr = table.cell(row, "PortDescr");
+            let far = crate::lldp::far_port(
+                Some(table.cell(row, "PortId")),
+                Some(table.cell(row, "PortDescr")),
+            )
+            .unwrap_or_default();
             Some(neighbour_from(
                 &chassis,
                 &sys_name,
                 &local,
-                // The readable port where there is one; `PortId` is often a
-                // MAC, which is no use as a label.
-                if port_descr.is_empty() {
-                    &port_id
-                } else {
-                    &port_descr
-                },
+                &far,
                 None,
                 &[],
                 Protocol::Lldp,
@@ -302,7 +299,14 @@ pub(crate) fn neighbour_from(
         })
         .unwrap_or_default();
 
-    let class = class_from(&capabilities.iter().map(String::as_str).collect::<Vec<_>>());
+    // What it says it is, before what it says it does: a Linux server
+    // advertises bridging, routing and a wireless access point together.
+    let class = match crate::classify::classify(platform.as_deref(), &[], None) {
+        DeviceClass::Unknown => {
+            class_from(&capabilities.iter().map(String::as_str).collect::<Vec<_>>())
+        }
+        known => known,
+    };
 
     Neighbor {
         serial: None,
@@ -624,19 +628,24 @@ pub fn parse_system(out: &str) -> System {
     }
     let mut found = System::default();
     for line in out.lines() {
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        match key.trim().to_ascii_lowercase().as_str() {
-            "system name" => found.name = Some(value.to_string()),
-            "software revision" => found.software_revision = Some(value.to_string()),
-            "base mac addr" => found.base_mac = Some(value.to_string()),
-            "serial number" => found.serials.push(value.to_string()),
-            _ => {}
+        // A switch in no stack prints two columns, `Software revision  :
+        // WC.16.11.0021        Base MAC Addr      : …`: what stands beyond a
+        // gap after a value is the next column's label.
+        let mut rest = line;
+        while let Some((key, after)) = rest.split_once(':') {
+            let after = after.trim();
+            let (value, next) = after.split_once("  ").unwrap_or((after, ""));
+            rest = next;
+            if value.is_empty() {
+                continue;
+            }
+            match key.trim().to_ascii_lowercase().as_str() {
+                "system name" => found.name = Some(value.to_string()),
+                "software revision" => found.software_revision = Some(value.to_string()),
+                "base mac addr" => found.base_mac = Some(value.to_string()),
+                "serial number" => found.serials.push(value.to_string()),
+                _ => {}
+            }
         }
     }
     found
@@ -650,9 +659,41 @@ pub fn model_of(stack: &crate::stacking::StackInfo) -> Option<String> {
     stack.members.iter().find_map(|m| m.model.clone())
 }
 
+/// The model on `show modules`' chassis line, which a switch in no stack
+/// has too: `Chassis: 2930F-48G-PoE+-4SFP+  JL256A   Serial Number:   CN…`.
+/// The part number first, as the platform writes it everywhere else
+/// (`Aruba JL256A 2930F-48G-PoE+-4SFP+ Switch`).
+///
+/// From Aruba's ArubaOS-Switch management guide.
+pub fn model_in_modules(modules: &str) -> Option<String> {
+    let line = modules
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Chassis:"))?;
+    let what = line.split("Serial Number").next().unwrap_or(line);
+    let mut words: Vec<&str> = what.split_whitespace().collect();
+    let part = words.iter().position(|w| {
+        w.len() == 6 && w.starts_with('J') && w.ends_with(|c: char| c.is_ascii_uppercase())
+    });
+    if let Some(at) = part {
+        let part = words.remove(at);
+        words.insert(0, part);
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_switch_in_no_stack_names_its_model_on_its_chassis_line() {
+        assert_eq!(
+            model_in_modules("\n Status and Counters - Module Information\n\n  Chassis: 2930F-48G-PoE+-4SFP+ JL256A         Serial Number:   FAKE0001\n")
+                .as_deref(),
+            Some("JL256A 2930F-48G-PoE+-4SFP+")
+        );
+        assert_eq!(model_in_modules("Invalid input: modules\n"), None);
+    }
 
     // Invented throughout: RFC 5737 addresses, names that exist
     // nowhere, and MACs from the documentation range. Only the *shape* is
@@ -1107,6 +1148,18 @@ Serial Number    : LAB0000002
         assert_eq!(system.name.as_deref(), Some("LAB-STACK-1"));
         assert_eq!(system.software_revision.as_deref(), Some("WC.16.10.0009"));
         assert_eq!(system.base_mac.as_deref(), Some("aabbcc-000007"));
+    }
+
+    /// Two facts on a line: the second column's label was read into the
+    /// first one's value, and a switch in no stack had no serial number.
+    #[test]
+    fn a_standalone_switch_s_two_columns_are_each_read() {
+        let s = parse_system(
+            "\n Status and Counters - General System Information\n\n  System Name        : SW-1\n\n  Software revision  : WC.16.11.0021        Base MAC Addr      : 02005e-000401\n  ROM Version        : WC.16.01.0010        Serial Number      : FAKE000004\n\n  Up Time            : 41 days              Memory   - Total   : 333,316,096\n",
+        );
+        assert_eq!(s.software_revision.as_deref(), Some("WC.16.11.0021"));
+        assert_eq!(s.base_mac.as_deref(), Some("02005e-000401"));
+        assert_eq!(s.serials, ["FAKE000004"]);
     }
 
     #[test]

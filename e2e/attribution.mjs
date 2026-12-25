@@ -44,6 +44,9 @@ await page.addInitScript(({ p }) => {
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
     invoke(cmd, args = {}) {
+      // The window's own full screen, which a presentation is shown on.
+      if (cmd === "window_full_screen") return Promise.resolve(window.__full === true);
+      if (cmd === "plugin:window|set_fullscreen") { window.__full = args.value; return Promise.resolve(null); }
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       if (cmd === "open_external_url") { window.__opened.push(args.url); return Promise.resolve(null); }
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
@@ -170,12 +173,17 @@ check("the diagram is still here", (await page.locator(".react-flow__node").coun
 
 // --- presenting -----------------------------------------------------------------------
 await st(() => window.__cvStore.getState().setPresenting(true));
-// Full screen is entered asynchronously, outside what the page schedules;
+// The window is asked for full screen, which answers in its own time;
 // leaving presentation before it has been entered leaves the window full screen.
-await page.waitForFunction(() => document.fullscreenElement !== null);
+await page.waitForFunction(() => window.__full === true);
 await settle();
 b = await boxes();
 check("presenting keeps it, in the corner, alone", Boolean(b.credit) && !b.tools && b.credit.x - b.canvas.x <= 24 && b.credit.y - b.canvas.y <= 24 && (await onTop()), JSON.stringify(b));
+// Nothing is edited while presenting, and following a link edits nothing.
+await page.locator(".react-flow__attribution a").click();
+await settle();
+check("while presenting, a click on it still opens React Flow's site outside", page.url() === before && (await st(() => window.__opened.length)) === 4 && (await st(() => window.__opened.at(-1))) === "https://reactflow.dev", JSON.stringify(await st(() => window.__opened)));
+check("…and the presentation goes on", await st(() => window.__cvStore.getState().presenting));
 await st(() => window.__cvStore.getState().setPresenting(false));
 await settle();
 

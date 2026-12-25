@@ -14,6 +14,7 @@
 //! The AI never sees a secret. A saved login is named by its label, and the
 //! labels and kinds are all it is told when it names one that is not there.
 
+use corelens_diagnose::report::counted;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -759,7 +760,10 @@ fn status_now(
             let devices = crate::collection_db::list_devices(&conn, &r.id).unwrap_or_default();
             let (failed, reached): (Vec<_>, Vec<_>) =
                 devices.iter().partition(|d| d.failure.is_some());
-            out.push_str(&format!("Reached {} devices", reached.len()));
+            out.push_str(&format!(
+                "Reached {}",
+                counted(reached.len(), "device", "devices")
+            ));
             if !reached.is_empty() {
                 out.push_str(": ");
                 out.push_str(

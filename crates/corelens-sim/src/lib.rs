@@ -5,7 +5,7 @@
 //! `telnet.rs`)
 //! (all of 127.0.0.0/8 answers on Linux and Windows), answering each
 //! command from recorded text (`network.rs`), so every engine that reaches a
-//! device — the crawl, the collector through its sidecar, Diagnose, the AI's
+//! device — the crawl, the collector through its session, Diagnose, the AI's
 //! show command, the change pipeline, the terminal — reaches a simulated one
 //! the same way, by address. Nothing here opens a connection to anything:
 //! it only listens, on loopback.

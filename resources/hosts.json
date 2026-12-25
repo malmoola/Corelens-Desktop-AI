@@ -20,6 +20,12 @@
       "files": ["crates/corelens-advisories/src/kev.rs"]
     },
     {
+      "hosts": ["security.paloaltonetworks.com"],
+      "what": "Palo Alto Networks' security advisories: one search for the PAN-OS version's known vulnerabilities.",
+      "when": "Only when the person checks for known advisories with the Palo Alto Networks source turned on and has approved the request shown to them; it carries only the version.",
+      "files": ["crates/corelens-advisories/src/paloalto.rs"]
+    },
+    {
       "hosts": ["api.us.security.cisco.com", "api.eu.security.cisco.com", "api.apj.security.cisco.com", "api.au.security.cisco.com", "api.in.security.cisco.com", "api.uae.security.cisco.com"],
       "what": "A cloud-delivered Firewall Management Center's API in the region the person chooses, signed in with the API token the person saved.",
       "when": "Only when the person has added a cloud-delivered FMC in Settings and then reads it, runs Diagnose over it, or approves a change to it.",
@@ -27,15 +33,15 @@
     },
     {
       "hosts": ["updates.ritajit.com"],
-      "what": "The update check: one request for the file that names the newest release and its signatures.",
-      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default). The Mac App Store edition has no update check.",
-      "files": ["src-tauri/src/updater.rs", "src-tauri/tauri.conf.json"]
+      "what": "The update check: one request for the file that names the newest release and its signatures. Going back to the previous version: one request, which names the version running, for the file that names the release before it.",
+      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default); and when the person presses Ask for the previous version, and again on choosing to go back to it.",
+      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs", "src-tauri/tauri.conf.json"]
     },
     {
       "hosts": ["api.github.com"],
       "what": "The download of an installer, kept by the publisher as a release asset on GitHub.",
-      "when": "Only when the person chooses to install an update the check found.",
-      "files": ["src-tauri/src/updater.rs"]
+      "when": "Only when the person chooses to install an update the check found, or to go back to the version before.",
+      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs"]
     },
     {
       "hosts": ["*.githubusercontent.com"],
@@ -107,8 +113,8 @@
     },
     {
       "hosts": [],
-      "what": "The syslog server the person names for a project in Settings → Audit, which receives that project's ledger records as RFC 5424 messages over TLS (the default, the certificate always checked), TCP or UDP.",
-      "when": "Only while the person has turned forwarding on for that project; it is off by default, never while local only is on for that project's workspace or this computer (local only coming on turns forwarding off, and nothing written while local only is on is ever sent), and turning it off stops the next record.",
+      "what": "The syslog server the person names for a project in Settings → Audit, or an administrator's policy names for every project, which receives that project's ledger records as RFC 5424 messages over TLS (the default, the certificate always checked), TCP or UDP.",
+      "when": "Only while the person has turned forwarding on for that project; it is off by default, never while local only is on for that project's workspace or this computer (local only coming on turns forwarding off, and nothing written while local only is on is ever sent), and turning it off stops the next record. Where an administrator's policy names a syslog server (auditSyslog), every project's ledger goes to that server from its first record, over TCP or UDP, whether or not local only is on, and it cannot be turned off in the application.",
       "files": ["src-tauri/src/mcp/forward.rs"]
     },
     {
@@ -143,7 +149,7 @@
       "why": "The publisher's public page, shown as a link. The person's own browser opens it when the link is clicked; Corelens requests nothing from it."
     },
     {
-      "hosts": ["sec.cloudapps.cisco.com", "www.cisco.com", "www.fortiguard.com", "fortiguard.fortinet.com", "security.paloaltonetworks.com", "supportportal.juniper.net", "kb.juniper.net"],
+      "hosts": ["sec.cloudapps.cisco.com", "www.cisco.com", "www.fortiguard.com", "fortiguard.fortinet.com", "supportportal.juniper.net", "kb.juniper.net"],
       "why": "Vendors' advisory pages, printed as links in a diagnosis report, and the vendor address devices print in their own version output. Corelens requests nothing from them."
     },
     {

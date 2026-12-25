@@ -118,6 +118,8 @@ pub enum Standing {
     /// Not settled, and some device could still be asked (or could, but
     /// for the budget).
     Open,
+    /// Its check found something, which a likelier cause explains.
+    Explained,
     /// Not settled, and nothing more can be asked now.
     NotChecked,
     /// No device here can answer it.
@@ -155,6 +157,7 @@ impl View {
     pub fn status(&self) -> HypothesisStatus {
         match self.standing {
             Standing::Found => HypothesisStatus::Found,
+            Standing::Explained => HypothesisStatus::Explained,
             Standing::RuledOut => HypothesisStatus::RuledOut,
             _ => HypothesisStatus::NotChecked,
         }
@@ -241,18 +244,16 @@ fn is_playbook_check(lib: &Library, id: &str) -> bool {
 /// limited to, if any.
 pub fn check_state(ctx: &Ctx<'_>, check: &str, d: &DeviceInput, on: &[String]) -> DevState {
     if d.unreachable.is_some() {
-        let why = ctx
-            .report
-            .devices
-            .iter()
-            .find(|r| r.name == d.name)
-            .and_then(|r| r.error.clone())
-            .unwrap_or_default();
-        return DevState::NotReached(if why.is_empty() {
-            "not reached".into()
-        } else {
-            format!("not reached: {why}")
-        });
+        // Why it was not is the report's to say, once, not every
+        // hypothesis's again.
+        return DevState::NotReached(
+            if d.unreachable.as_deref() == Some(crate::model::STOPPED) {
+                "not read: the run was stopped"
+            } else {
+                "not reached"
+            }
+            .into(),
+        );
     }
     // A device the check does not apply to says nothing of it, whatever it
     // answered: what it found or passed counts only where it applies.
@@ -340,9 +341,9 @@ fn output_state(
             None => DevState::Unanswerable(o.error.clone().unwrap_or_else(|| "no answer".into())),
             Some(t) if parse::refused(t) => {
                 if spec.optional {
-                    DevState::NotApplicable(format!("this device does not have `{}`", spec.command))
+                    DevState::NotApplicable(format!("this device does not have `{}`", o.command))
                 } else {
-                    DevState::Unanswerable(format!("the device refused `{}`", spec.command))
+                    DevState::Unanswerable(format!("the device refused `{}`", o.command))
                 }
             }
             Some(_) => DevState::Unanswerable(
@@ -351,9 +352,7 @@ fn output_state(
                     .iter()
                     .find(|n| n.device == d.name && n.check == check)
                     .map(|n| n.why.clone())
-                    .unwrap_or_else(|| {
-                        format!("the output of `{}` could not be read", spec.command)
-                    }),
+                    .unwrap_or_else(|| format!("the output of `{}` could not be read", o.command)),
             ),
         },
     }
@@ -419,7 +418,12 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
     let mut want = Lines::new();
     let mut reports = false;
     let mut error: Option<String> = None;
-    for t in &a.needs {
+    for (t, main) in a
+        .needs
+        .iter()
+        .map(|t| (t, true))
+        .chain(a.with.iter().map(|t| (t, false)))
+    {
         let fillers: Vec<&CommandSpec> = pb
             .commands
             .iter()
@@ -428,7 +432,7 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
         if fillers.is_empty() {
             continue;
         }
-        reports = true;
+        reports |= main;
         if tables
             .and_then(|m| m.get(t))
             .is_some_and(|rows| !rows.is_empty())
@@ -466,13 +470,21 @@ fn analysis_state(ctx: &Ctx<'_>, a: &AnalysisSpec, pb: &Playbook, d: &DeviceInpu
     if !want.is_empty() {
         return wanting(ctx, d, want);
     }
+    // What it read there did not settle it.
+    let error = error.or_else(|| {
+        ctx.report
+            .not_checked
+            .iter()
+            .find(|n| n.device == d.name && n.check == a.id)
+            .map(|n| n.why.clone())
+    });
     match error {
         Some(e) => DevState::Unanswerable(e),
         None => DevState::Passed,
     }
 }
 
-fn check_title(lib: &Library, id: &str) -> Option<String> {
+pub(crate) fn check_title(lib: &Library, id: &str) -> Option<String> {
     lib.analyses.get(id).map(|a| a.title.clone()).or_else(|| {
         lib.playbooks
             .iter()
@@ -552,11 +564,27 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
             );
             &[]
         };
-        let states: BTreeMap<String, DevState> = ctx
+        let mut states: BTreeMap<String, DevState> = ctx
             .devices
             .iter()
             .map(|d| (d.name.clone(), check_state(ctx, &anchor, d, on)))
             .collect();
+        // What the run was about and did not ask.
+        for n in ctx.report.not_checked.iter().filter(|n| n.check == "*") {
+            states
+                .entry(n.device.clone())
+                .or_insert_with(|| DevState::NotReached("not asked".into()));
+        }
+        let missed: Vec<&str> = states
+            .iter()
+            .filter(|(_, s)| matches!(s, DevState::NotReached(_)))
+            .map(|(d, _)| d.as_str())
+            .collect();
+        let open_end = ctx
+            .report
+            .path
+            .as_ref()
+            .is_some_and(crate::model::PathResult::incomplete);
         // Open: some device could still be asked, now or with more budget.
         let pending = states
             .values()
@@ -574,7 +602,7 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
             Standing::Found
         } else if states.values().any(|s| *s == DevState::Found) {
             note = "Its check found something, which a more likely cause explains.".into();
-            Standing::NotChecked
+            Standing::Explained
         } else if !applicable {
             let mut whys: Vec<String> = Vec::new();
             for s in states.values() {
@@ -631,6 +659,28 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
         } else {
             Standing::NotChecked
         };
+        // It passed on what was looked at. On a path every device carries the
+        // traffic, and a run that was stopped looked at some and not at
+        // others: there one that was not looked at may be the one. Elsewhere
+        // it is ruled out for the devices read, and the rest are named.
+        let standing = if standing != Standing::RuledOut {
+            standing
+        } else if open_end || (!missed.is_empty() && (ctx.path || ctx.report.cancelled)) {
+            note = if missed.is_empty() {
+                "It passed on every device asked, but not every device on the path is known.".into()
+            } else {
+                "It passed on the devices that were read.".to_string()
+            };
+            Standing::NotChecked
+        } else {
+            if !missed.is_empty() {
+                note = format!(
+                    "On the devices read; not looked at on {}.",
+                    crate::report::few(&missed, 8)
+                );
+            }
+            Standing::RuledOut
+        };
         let left: Vec<HypothesisGap> = if matches!(
             standing,
             Standing::Open | Standing::NotChecked | Standing::Unanswerable
@@ -664,6 +714,23 @@ pub fn views(ctx: &Ctx<'_>) -> Vec<View> {
                     .collect();
                 for e in &spec.explains {
                     let devices: BTreeSet<String> = match e.join.get("device") {
+                        // On the far end's port: only the devices linked to
+                        // the anchor's could have it.
+                        None if e.across_link => ctx
+                            .links
+                            .iter()
+                            .filter_map(|l| {
+                                if l.a == a.device {
+                                    Some(&l.b)
+                                } else if l.b == a.device {
+                                    Some(&l.a)
+                                } else {
+                                    None
+                                }
+                            })
+                            .filter(|d| reached.contains(*d))
+                            .cloned()
+                            .collect(),
                         Some(field) if field == "device" => [a.device.clone()].into(),
                         Some(field) => a
                             .fields
@@ -1227,6 +1294,7 @@ pub fn alternatives(rest: &[Probe]) -> Vec<String> {
 fn standing_word(s: Standing) -> &'static str {
     match s {
         Standing::Found => "Found",
+        Standing::Explained => "Found, explained by a likelier cause",
         Standing::RuledOut => "Ruled out",
         Standing::Open | Standing::NotChecked => "Still open",
         Standing::Unanswerable => "Cannot be checked here",
@@ -1251,9 +1319,10 @@ pub fn outcome(before: &[View], after: &[View], bore_on: &[String]) -> String {
         }
         let order = match v.standing {
             Standing::Found => 0,
-            Standing::RuledOut => 1,
-            Standing::Open | Standing::NotChecked => 2,
-            Standing::Unanswerable => 3,
+            Standing::Explained => 1,
+            Standing::RuledOut => 2,
+            Standing::Open | Standing::NotChecked => 3,
+            Standing::Unanswerable => 4,
         };
         by.entry(order).or_default().push(v.title.as_str());
     }
@@ -1262,6 +1331,7 @@ pub fn outcome(before: &[View], after: &[View], bore_on: &[String]) -> String {
     }
     let word = [
         Standing::Found,
+        Standing::Explained,
         Standing::RuledOut,
         Standing::Open,
         Standing::Unanswerable,
@@ -1275,6 +1345,7 @@ pub fn outcome(before: &[View], after: &[View], bore_on: &[String]) -> String {
 fn status_of(s: Standing) -> HypothesisStatus {
     match s {
         Standing::Found => HypothesisStatus::Found,
+        Standing::Explained => HypothesisStatus::Explained,
         Standing::RuledOut => HypothesisStatus::RuledOut,
         _ => HypothesisStatus::NotChecked,
     }
@@ -1286,7 +1357,7 @@ pub fn unknowns(views: &[View], confident: Option<&str>) -> Vec<Unknown> {
     let mut out = Vec::new();
     for v in views {
         let (state, why) = match v.standing {
-            Standing::RuledOut => continue,
+            Standing::RuledOut | Standing::Explained => continue,
             Standing::Found if !v.uncertain => continue,
             Standing::Found => (
                 "found",
@@ -1409,6 +1480,7 @@ pub fn standing_sentence(plan: &Plan) -> String {
     for v in by_rank {
         let state = match v.standing {
             Standing::Found => format!("found ({}% confidence)", (v.confidence * 100.0).round()),
+            Standing::Explained => "found, explained by a likelier cause".into(),
             Standing::RuledOut => "ruled out".into(),
             Standing::Open => "open".into(),
             Standing::NotChecked => "not checked".into(),

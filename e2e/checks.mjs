@@ -28,9 +28,9 @@ const project = {
 };
 
 const RUNS = [
-  { stamp: "20260828-120000", devices: 2, kinds: ["running"] },
-  { stamp: "20260828-110000", devices: 2, kinds: ["running", "show-commands"] },
-  { stamp: "20260828-090000", devices: 2, kinds: ["show-commands"] },
+  { stamp: "20260828-120000", devices: 2, kinds: ["running"], previous: null },
+  { stamp: "20260828-110000", devices: 2, kinds: ["running", "show-commands"], previous: "20260828-090000" },
+  { stamp: "20260828-090000", devices: 2, kinds: ["show-commands"], previous: null },
 ];
 
 // Results the stub gives back, keyed by the check's name, per device.
@@ -52,6 +52,9 @@ await page.addInitScript(({ p, runs, answers }) => {
   if (!localStorage.getItem("corelens.projects.v1")) {
     localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   }
+  // Times on the 24-hour clock of this computer, so what is read below does
+  // not depend on the zone of whoever runs this.
+  if (!localStorage.getItem("cv.e2e.dtg")) localStorage.setItem("corelens.view.timeFormat", "local-24");
   let next = 1;
   const SKEY = "cv.e2e.checks.settings";
   window.__cvSettings = { backupFolder: "/tmp/corelens-e2e-not-a-real-folder",
@@ -179,6 +182,22 @@ await section.locator(".cv-check", { hasText: "Only what did not pass" }).locato
 await settle(page);
 check("only what did not pass hides the passes",
   (await resultRows.count()) === 3 && !(await section.locator(".cv-check-results").innerText()).includes("Pass"));
+
+// Results belong to the run they were run against. Another run chosen
+// showed the first run's results and counts under its name.
+await runSelect.selectOption("20260828-090000");
+await settle(page);
+{
+  const text = await section.innerText();
+  check("choosing another run takes the first run's results off the screen",
+    (await section.locator(".cv-check-results").count()) === 0 && (await section.locator(".cv-check-summary").count()) === 0, text.slice(-400));
+  check("and says whose they were",
+    (await section.locator('[data-region="checks-other-run"]').innerText().catch(() => "")).includes("2026-08-28 11:00:00"));
+}
+await runSelect.selectOption("20260828-110000");
+await settle(page);
+check("the run they were of chosen again shows them again, named by their run",
+  (await resultRows.count()) === 3 && (await section.locator(".cv-check-summary").innerText()).includes("The run of 2026-08-28 11:00:00"));
 
 const writes = await page.evaluate(() =>
   window.__cvCalls.filter((c) => c.cmd === "set_setting" && c.args.key === "backupChecks"));

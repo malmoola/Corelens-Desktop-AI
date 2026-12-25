@@ -36,7 +36,6 @@ export interface DraftLinkShape {
  *   repaints everything the same has thrown that away.
  */
 export function importedLinkData(style: LinkStyleDefaults, l: DraftLinkShape): LinkData {
-  const ports = [l.sourcePort, l.targetPort].filter(Boolean);
   return {
     ...style,
     pathType: 'bezier',
@@ -44,9 +43,10 @@ export function importedLinkData(style: LinkStyleDefaults, l: DraftLinkShape): L
     targetPortLabel: l.targetPort,
     // What the drawing wrote on the connector, where it wrote anything:
     // a circuit, a VLAN list, two port names the reader did not take for
-    // ports. It was read from the file and left out here. With nothing
-    // written, the pair along the line, the way a drawing writes it.
-    label: l.label?.trim() || (ports.length === 2 ? `${l.sourcePort} <> ${l.targetPort}` : (ports[0] ?? '')),
+    // ports. Not the ports a third time: each is written at its own end, and
+    // the pair again at the middle hid the short links and pushed the port
+    // labels away from their ends.
+    label: l.label?.trim() ?? '',
     ...(l.color ? { color: l.color, colorMode: 'fixed' as const } : {}),
     // A route the drawing states is kept, bend for bend, rather than replaced
     // by a curve.

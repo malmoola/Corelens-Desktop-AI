@@ -16,11 +16,7 @@ os: fortios
 name: FortiOS
 ntc_platform: fortinet
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (the Rust session engine, unless a
-# person chooses the sidecar for this OS in Settings), and whether the Rust
-# session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: get system status
@@ -428,12 +424,15 @@ commands:
     foreach: vdom
     parser: api
     api: /api/v2/cmdb/system/zone
+    # Over SSH when the run reads no FortiOS API: the same `show`, its
+    # configuration block read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     feeds:
       - fw_zone
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/system/zone); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/system/zone); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: show_firewall_policy
     cmd: show firewall policy
     gate: always
@@ -576,13 +575,16 @@ commands:
     gate: cap.sdwan
     parser: api
     api: /api/v2/cmdb/system/sdwan
-    # The SD-WAN zone and the interfaces it holds.
+    # The SD-WAN zone and the interfaces it holds, its members' gateways
+    # and its rules' route checks. Over SSH when the run reads no FortiOS
+    # API: the same `show`, read into the rows the REST reply gives.
+    cli_parser: reader:fortios_cli
     feeds:
       - fw_zone
     weight: light
     timeout: 30
     verified: docs
-    evidence: structured output (REST /api/v2/cmdb/system/sdwan); field mapping from documentation
+    evidence: structured output (REST /api/v2/cmdb/system/sdwan); field mapping from documentation. Over SSH, Corelens's fortios_cli reader, built from Fortinet's CLI reference and not yet met on hardware
   - id: diagnose_sys_sdwan_member
     cmd: diagnose sys sdwan member
     gate: cap.sdwan

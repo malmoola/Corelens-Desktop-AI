@@ -1,0 +1,73 @@
+{
+  "forward": {
+    "from": "SW1",
+    "to": "203.0.113.50",
+    "source": {
+      "starts": [
+        "SW1"
+      ],
+      "endpoint": null,
+      "how": "SW1 is a collected device."
+    },
+    "paths": [
+      {
+        "hops": [
+          {
+            "device": "SW1",
+            "inInterface": null,
+            "vrf": "default",
+            "src": "192.0.2.21",
+            "dst": "203.0.113.50",
+            "decision": "gateway",
+            "matched": null,
+            "via": [],
+            "outInterface": "Vlan9",
+            "nextHop": "192.0.2.1",
+            "nextHopMac": null,
+            "nextDevice": "R1",
+            "l2": [],
+            "firewall": null,
+            "nat": [],
+            "ecmp": 0,
+            "overlay": null,
+            "notes": [
+              "No routing table was collected from SW1, and its own gateway setting is in no table. 192.0.2.1 is taken to be its gateway: the FHRP address on its subnet 192.0.2.0/24.",
+              "The packet leaves from 192.0.2.21, SW1's address on Vlan9.",
+              "192.0.2.1 is the active FHRP router for that address."
+            ]
+          },
+          {
+            "device": "R1",
+            "inInterface": "Vlan9",
+            "vrf": "default",
+            "src": "192.0.2.21",
+            "dst": "203.0.113.50",
+            "decision": "stopped",
+            "matched": null,
+            "via": [],
+            "outInterface": null,
+            "nextHop": null,
+            "nextHopMac": null,
+            "nextDevice": null,
+            "l2": [],
+            "firewall": null,
+            "nat": [],
+            "ecmp": 0,
+            "overlay": null,
+            "notes": []
+          }
+        ],
+        "ending": {
+          "kind": "dropped",
+          "at": "R1",
+          "reason": "R1 has no route to 203.0.113.50 in the global table."
+        }
+      }
+    ],
+    "warnings": [],
+    "truncated": false
+  },
+  "reverse": null,
+  "asymmetry": null,
+  "verify": null
+}

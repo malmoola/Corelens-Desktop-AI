@@ -782,6 +782,7 @@ pub fn port_vlans(config_reply: &str) -> Vec<PortVlans> {
                 trunk_vlans: carried
                     .map(|list| crate::vlans::expand_vlan_list(&list))
                     .unwrap_or_default(),
+                carries_none: false,
                 port,
             })
         })
@@ -1184,6 +1185,7 @@ switch.vlan.3.port.3.mode=untagged
             mode: mode.into(),
             vlan: Some(vlan),
             trunk_vlans: carried.to_vec(),
+            carries_none: false,
         };
         assert_eq!(
             port_vlans(CONFIG_REPLY),

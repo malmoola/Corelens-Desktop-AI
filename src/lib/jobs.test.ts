@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyJob, jobCount, jobLine, jobName, leavesRun } from './jobs';
+import { applyJob, isStopping, jobCount, jobLine, jobName, leavesRun } from './jobs';
 import type { JobSnapshot } from './ipc';
 import { readText } from './sourceText.fixture';
 
@@ -21,6 +21,13 @@ describe('the running jobs', () => {
     expect(jobs).toEqual([]);
   });
 
+  it('says that a job is stopping of the one that runs, not of one still winding down behind it', () => {
+    const old = snap({ id: 1, kind: 'collect', state: 'stopping' });
+    expect(isStopping([old], 'collect')).toBe(true);
+    expect(isStopping([old, snap({ id: 2, kind: 'collect' })], 'collect')).toBe(false);
+    expect(isStopping([old], 'crawl')).toBe(false);
+  });
+
   it('says which job, ending, leaves a run for the lists of runs to show', () => {
     for (const kind of ['crawl', 'collect', 'backup', 'sweep'] as const) {
       expect(leavesRun(snap({ kind, state: 'complete' })), kind).toBe(true);
@@ -29,7 +36,7 @@ describe('the running jobs', () => {
       expect(leavesRun(snap({ kind, state: 'running' })), kind).toBe(false);
       expect(leavesRun(snap({ kind, state: 'stopping' })), kind).toBe(false);
     }
-    for (const kind of ['meraki', 'icon-scan', 'sweep-identify'] as const) {
+    for (const kind of ['meraki', 'icon-scan', 'sweep-identify', 'traceroute', 'trace-here', 'compare-live'] as const) {
       expect(leavesRun(snap({ kind, state: 'complete' })), kind).toBe(false);
     }
   });
@@ -51,6 +58,10 @@ describe('the running jobs', () => {
     expect(scan).toBe('Icon library · Converting EMF/WMF · 40 of 120 · 3 s');
     const snmp = jobLine(snap({ kind: 'sweep-identify', phase: 'Asking over SNMP', done: 12, total: 40, startedMs: 0 }), 9_000);
     expect(snmp).toBe('SNMP identification · Asking over SNMP · 12 of 40 · 9 s');
+    const trace = jobLine(snap({ kind: 'traceroute', phase: 'Tracing to 192.0.2.9', done: 4, total: null, startedMs: 0 }), 12_000);
+    expect(trace).toBe('Traceroute from a device · Tracing to 192.0.2.9 · 4 · 12 s');
+    const live = jobLine(snap({ kind: 'compare-live', phase: 'Asking CORE-SW1', done: 1, total: 3, startedMs: 0 }), 4_000);
+    expect(live).toBe('Comparison with a device · Asking CORE-SW1 · 1 of 3 · 4 s');
   });
 
   // The collector's header read "undefined · Collecting…".

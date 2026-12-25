@@ -13,10 +13,9 @@ use corelens_catalog::{Catalog, Command, Step};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::run::{settle, sidecar_parser, CommandOutcome, RunOptions, Target};
+use crate::run::{session_parser, settle, CommandOutcome, RunOptions, Target};
 use crate::scrub::scrub;
-use crate::session::{guarded_run, CollectorSession};
-use crate::sidecar::Auth;
+use crate::session::{guarded_run, Auth, CollectorSession, ENGINE_FAILED};
 
 /// What the device said to one command, or why it was not asked.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -42,9 +41,19 @@ pub struct LiveRun {
     pub answers: Vec<LiveAnswer>,
     pub host_key: Option<String>,
     pub host_key_first_seen: bool,
-    /// Why nothing was asked: `auth`, `host_key`, `timeout`, `sidecar`, …
+    /// Why nothing was asked: `auth`, `host_key`, `timeout`, `engine`, …
     pub failure: Option<String>,
     pub log: Vec<String>,
+}
+
+impl LiveRun {
+    /// Whether the device refused the login, or the secret its privileged
+    /// level asks for.
+    pub fn login_refused(&self) -> bool {
+        self.failure
+            .as_deref()
+            .is_some_and(crate::failure::login_refused)
+    }
 }
 
 /// A value fit for a command line: an address, a name, an interface.
@@ -65,6 +74,39 @@ pub fn placeholders(cmd: &str) -> Vec<String> {
         rest = &rest[i + j + 1..];
     }
     out
+}
+
+/// What a placeholder stands for, in words.
+fn stands_for(name: &str) -> String {
+    match name {
+        "dst" => "the destination",
+        "src" => "the source",
+        "nh" => "the next hop",
+        "mac" => "the next hop's MAC",
+        "vrf" | "ri" | "vr" => "the VRF",
+        "in_if" => "the interface it arrives on",
+        "if" | "p" => "the interface it leaves by",
+        "proto" => "the protocol",
+        "sport" | "sp" => "the source port",
+        "dport" | "dp" => "the destination port",
+        "z1" => "the zone it comes from",
+        "z2" => "the zone it goes to",
+        other => return other.replace('_', " "),
+    }
+    .to_string()
+}
+
+/// A command that is not sent, as a person reads it: with what the trace
+/// gives filled in, and what it does not named in words.
+fn unsent(cmd: &str, vars: &BTreeMap<String, String>) -> String {
+    placeholders(cmd).iter().fold(cmd.to_string(), |out, n| {
+        let v = vars
+            .get(n)
+            .filter(|v| safe(v))
+            .cloned()
+            .unwrap_or_else(|| format!("({})", stands_for(n)));
+        out.replace(&format!("{{{n}}}"), &v)
+    })
 }
 
 /// Reads a routing table, so in a VRF it must be told which one.
@@ -122,11 +164,15 @@ pub fn fill(c: &Command, vars: &BTreeMap<String, String>) -> Result<String, Stri
             other => vars.get(other).cloned(),
         };
         let Some(v) = value.filter(|v| !v.is_empty()) else {
-            return Err(format!("needs {{{n}}}, which the trace does not give"));
+            return Err(format!(
+                "needs {}, which the trace does not give",
+                stands_for(n)
+            ));
         };
         if !safe(&v) {
             return Err(format!(
-                "the value for {{{n}}} is not safe on a command line"
+                "the value for {} is not safe on a command line",
+                stands_for(n)
             ));
         }
         out = out.replace(&format!("{{{n}}}"), &v);
@@ -183,7 +229,7 @@ pub async fn ask<S: CollectorSession>(
             Ok(cmd) => planned.push((step_of(catalog, c, cmd), verified_word(c))),
             Err(reason) => run.answers.push(LiveAnswer {
                 id: c.id.clone(),
-                command: c.cmd.clone(),
+                command: unsent(&c.cmd, vars),
                 status: "skipped".into(),
                 rows: vec![],
                 raw: String::new(),
@@ -251,7 +297,7 @@ pub async fn ask<S: CollectorSession>(
     {
         Ok(r) => r,
         Err(e) => {
-            run.failure = Some("sidecar".into());
+            run.failure = Some(ENGINE_FAILED.into());
             run.log.push(e.to_string());
             return run;
         }
@@ -261,7 +307,7 @@ pub async fn ask<S: CollectorSession>(
         run.host_key_first_seen = target.known_host_key.is_none();
     }
     if opened.status != "ok" {
-        run.failure = Some(opened.status.clone());
+        run.failure = Some(crate::failure::of_open(&opened));
         run.log.push(opened.error.clone().unwrap_or_default());
         return run;
     }
@@ -278,7 +324,7 @@ pub async fn ask<S: CollectorSession>(
                 return run;
             }
             Err(e) => {
-                run.failure = Some("sidecar".into());
+                run.failure = Some(ENGINE_FAILED.into());
                 run.log.push(e.to_string());
                 return run;
             }
@@ -291,7 +337,7 @@ pub async fn ask<S: CollectorSession>(
             .find(|c| c.id == step.id)
             .map(|c| c.also.clone())
             .unwrap_or_default();
-        let parser = sidecar_parser(&step, catalog, options);
+        let parser = session_parser(&step, options);
         let reply = match guarded_run(
             conn,
             &session,
@@ -304,13 +350,13 @@ pub async fn ask<S: CollectorSession>(
         {
             Ok(r) => r,
             Err(e) => {
-                run.failure = Some("sidecar".into());
+                run.failure = Some(ENGINE_FAILED.into());
                 run.log.push(e.to_string());
                 break;
             }
         };
         let mut outcome: CommandOutcome = reply.into();
-        settle(&mut outcome, &step, catalog, &also, options);
+        settle(&mut outcome, &step, &also, options);
         run.answers.push(LiveAnswer {
             id: step.id.clone(),
             command: step.cmd.clone(),
@@ -419,7 +465,13 @@ mod tests {
         .is_err());
         assert!(fill(&cmd("b", "show ip arp {nh}"), &v)
             .unwrap_err()
-            .contains("{nh}"));
+            .contains("needs the next hop"));
+        // What was not sent is shown as a command, no placeholder in it.
+        assert_eq!(unsent("show ip arp {nh}", &v), "show ip arp (the next hop)");
+        assert_eq!(
+            unsent("traceroute {dst} source {src}", &v),
+            "traceroute 203.0.113.5 source (the source)"
+        );
         let bad = vars(&[("nh", "192.0.2.1 | include x")]);
         assert!(fill(&cmd("c", "show ip arp {nh}"), &bad)
             .unwrap_err()

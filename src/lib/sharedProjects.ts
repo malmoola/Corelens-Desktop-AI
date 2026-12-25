@@ -8,7 +8,7 @@
  * are decided here, in words the screen shows as they are.
  */
 import { t } from '../i18n';
-import type { KeptStatus, KeptWritten, LockView } from './ipc';
+import type { KeptStatus, LockView, SharedPerson } from './ipc';
 
 /** How a time is written into a notice. */
 export type Clock = (ms: number) => string;
@@ -27,8 +27,17 @@ export function folderName(name: string, fallback: string): string {
   return plain || fallback;
 }
 
-const holder = (lock: LockView | null | undefined): string =>
-  lock && !lock.mine ? ` by ${lock.engineer} on ${lock.machine}` : '';
+/** Somebody as they are named to a colleague; null for nobody. */
+export function personName(who: SharedPerson | null | undefined): string | null {
+  return who ? `${who.engineer} on ${who.machine}` : null;
+}
+
+/** Who saved the shared copy: as it says, or, from before it said, as the
+ *  lock beside it suggests. */
+const saver = (shared: KeptStatus): string => {
+  const who = personName(shared.savedBy) ?? (shared.lock && !shared.lock.mine ? personName(shared.lock) : null);
+  return who ? ` by ${who}` : '';
+};
 
 /**
  * Which copy of a kept project opens, and what to say about it.
@@ -43,6 +52,10 @@ const holder = (lock: LockView | null | undefined): string =>
  * reason opened in place of a colleague's newer work, and its next save
  * replaced that work with nothing said. The clock still decides for a
  * project kept before this was on record.
+ *
+ * Asked as well where this machine's copy is one that was set aside for the
+ * shared one: a colleague chose theirs over it, and what is in it is not in
+ * the shared copy, however much later that was saved.
  */
 export function copyToOpen(
   localUpdatedAt: number,
@@ -50,12 +63,14 @@ export function copyToOpen(
   when: Clock,
 ): { use: 'local' | 'shared' | 'ask'; notice: string | null } {
   if (!shared) return { use: 'local', notice: null };
+  if (shared.problem) return { use: 'local', notice: t('shared.notReached', { why: shared.problem }) };
   if (!shared.exists || shared.updatedAt === null) {
     return { use: 'local', notice: `The shared copy in ${shared.folder} is missing, so this is this machine's copy.` };
   }
-  const opened = { use: 'shared' as const, notice: `Opened the shared copy saved ${when(shared.updatedAt)}${holder(shared.lock)}.` };
+  const opened = { use: 'shared' as const, notice: `Opened the shared copy saved ${when(shared.updatedAt)}${saver(shared)}.` };
   const mine = { use: 'local' as const, notice: null };
   if (shared.updatedAt === localUpdatedAt) return mine;
+  if (shared.setAside?.includes(localUpdatedAt)) return { use: 'ask', notice: null };
   const seen = shared.seenAt ?? null;
   if (seen === null) return shared.updatedAt > localUpdatedAt ? opened : mine;
   if (shared.updatedAt === seen) return mine;
@@ -78,17 +93,17 @@ export function asideName(name: string, which: 'local' | 'shared' | 'window' | '
   return `${name} (${what}, ${when(at)})`;
 }
 
-/** The banner while somebody else has the project open; nothing when
- *  the lock is free, this machine's, or left behind by a session that is
+/** The banner while somebody else has the project open: who holds its lock,
+ *  or, to the one who holds it, who has come since. Nothing when nobody
+ *  else has it open, or the lock was left behind by a session that is
  *  gone. */
 export function heldBy(lock: LockView | null | undefined, when: Clock): string | null {
-  if (!lock || lock.mine || lock.stale) return null;
-  return `${lock.engineer} on ${lock.machine} has this project open since ${when(lock.sinceMs)}. If you both save, the later save wins.`;
-}
-
-/** What a save says when it replaced a shared copy newer than the one
- *  this machine last saw. */
-export function overwroteNotice(written: KeptWritten, when: Clock): string | null {
-  if (written.overwrote === null) return null;
-  return `Saved over a shared copy from ${when(written.overwrote)}${holder(written.lock)}; theirs is gone.`;
+  if (!lock || lock.stale) return null;
+  const others = lock.others ?? [];
+  const theirs = lock.mine ? others : [lock, ...others];
+  const [first, ...rest] = theirs;
+  if (!first) return null;
+  const said = t(lock.mine ? 'shared.held.also' : 'shared.held.first', { who: personName(first) ?? '', when: when(first.sinceMs) });
+  const more = rest.length ? ` ${t('shared.held.more', { who: rest.map((x) => `${personName(x)} (${when(x.sinceMs)})`).join(', ') })}` : '';
+  return `${said}${more} ${t('shared.held.rule')}`;
 }

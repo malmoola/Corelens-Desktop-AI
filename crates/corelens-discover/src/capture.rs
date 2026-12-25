@@ -36,6 +36,51 @@ pub struct BackupTarget {
     /// The device's site, for a `{site}` in the filename pattern.
     #[serde(default)]
     pub site: String,
+    /// The device's own SSH port, where it has one; without, the run's.
+    #[serde(default)]
+    pub ssh_port: Option<u16>,
+    /// The device's own telnet port, where it has one; without, the run's.
+    #[serde(default)]
+    pub telnet_port: Option<u16>,
+}
+
+impl BackupTarget {
+    /// The run's options for this device: on its own ports where it has
+    /// any, on the run's otherwise.
+    fn options(&self, run: &BackupOptions) -> BackupOptions {
+        let mut own = run.clone();
+        let given = |port: Option<u16>| port.filter(|p| *p != 0);
+        if let Some(port) = given(self.ssh_port) {
+            own.ssh.port = port;
+        }
+        if let Some(port) = given(self.telnet_port) {
+            own.telnet_port = port;
+        }
+        own
+    }
+
+    /// The port a run over `transport` logs in to it on first, the run's
+    /// own ports being `ssh` and `telnet`: telnet's where the run is over
+    /// telnet alone, SSH's otherwise.
+    pub fn login_port(&self, transport: crate::crawl::Transport, ssh: u16, telnet: u16) -> u16 {
+        let (own, run) = match transport {
+            crate::crawl::Transport::Telnet => (self.telnet_port, telnet),
+            _ => (self.ssh_port, ssh),
+        };
+        own.filter(|p| *p != 0).unwrap_or(run)
+    }
+
+    /// Where it is logged in to, as the run dials it: two boxes can answer
+    /// on one address at two ports.
+    fn place(&self, run: &BackupOptions) -> (String, Option<u16>, Option<u16>) {
+        use crate::crawl::Transport;
+        let own = |port: Option<u16>, run: u16| port.filter(|p| *p != 0).unwrap_or(run);
+        (
+            self.address.trim().to_string(),
+            (run.transport != Transport::Telnet).then(|| own(self.ssh_port, run.ssh.port)),
+            (run.transport != Transport::Ssh).then(|| own(self.telnet_port, run.telnet_port)),
+        )
+    }
 }
 
 /// Show commands to capture alongside, or instead of, the configurations.
@@ -52,6 +97,10 @@ pub struct ShowPlan {
 pub struct BackupSaved {
     pub name: String,
     pub address: String,
+    /// The port it was logged in to on, where another device of the run
+    /// shares its address: what tells the two apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     pub path: String,
     pub bytes: usize,
     pub kind: BackupKind,
@@ -63,6 +112,9 @@ pub struct BackupSaved {
     /// this capture does not reach it (`cli::missing_last_line`): filed,
     /// and said to be possibly cut short.
     pub ends_early: bool,
+    /// The show commands the device did not accept, as the capture marks
+    /// them. Empty for a configuration.
+    pub refused: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -70,6 +122,9 @@ pub struct BackupSaved {
 pub struct BackupFailed {
     pub name: String,
     pub address: String,
+    /// As [`BackupSaved::port`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     pub reason: String,
 }
 
@@ -86,6 +141,9 @@ pub enum BackupEvent {
         address: String,
         text: String,
     },
+    /// The device refused the run's own login and took another one the
+    /// project keeps: whoever is trying an account has to hear of it.
+    LoginRefused(LoginRefused),
     Saved(BackupSaved),
     Failed(BackupFailed),
     Finished {
@@ -93,6 +151,50 @@ pub enum BackupEvent {
         failed: usize,
         cancelled: bool,
     },
+}
+
+/// A login as it is called to the person: the name it is saved under, or
+/// none for one typed for the run, and the user it logs in as. Never what
+/// it is proved with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginName {
+    pub label: Option<String>,
+    pub user: String,
+}
+
+/// [`BackupEvent::LoginRefused`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginRefused {
+    pub address: String,
+    pub name: String,
+    /// The run's own login.
+    pub refused: LoginName,
+    /// The one the device took instead.
+    pub used: LoginName,
+}
+
+/// How a failure is put to the person: the application's own words for it,
+/// the ones it uses wherever a device cannot be reached. Without any, what
+/// the error says of itself.
+#[derive(Debug, Clone, Copy)]
+pub struct FailureWords {
+    /// A device that was not reached or let nobody in: its address, the
+    /// port dialled, and whether that was over telnet.
+    pub unreached: fn(&str, u16, bool, &crate::ssh::SshError) -> String,
+    /// A session that was open and failed while a command ran: the
+    /// device's address, and whether it was over telnet.
+    pub broken: fn(&str, bool, &crate::ssh::SshError) -> String,
+}
+
+impl Default for FailureWords {
+    fn default() -> Self {
+        Self {
+            unreached: |_, _, _, e| e.to_string(),
+            broken: |_, _, e| e.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,6 +218,11 @@ pub struct BackupOptions {
     pub file_pattern: Option<String>,
     /// Logins tried, in order, on a device that refuses the run's own.
     pub fallback_credentials: Vec<Credentials>,
+    /// The names the run's own login and each of `fallback_credentials`, in
+    /// that order, are saved under; none for a login typed for the run.
+    pub login_labels: Vec<Option<String>>,
+    /// How a device that fails is put to the person.
+    pub words: FailureWords,
     /// Ask each device to send its configuration over SNMP first, to the
     /// server named here, and fetch it from there. A device that cannot —
     /// no such table, a read-only credential, no answer — is backed up over
@@ -128,6 +235,10 @@ pub struct BackupOptions {
     pub transport: crate::crawl::Transport,
     /// The port telnet is tried on.
     pub telnet_port: u16,
+    /// Set by the run for a device whose address another device of the run
+    /// shares: the port that tells the two apart, for a file name the other
+    /// has taken.
+    pub filed_port: Option<u16>,
     /// The login each device accepted last time, in any job: offered to it
     /// ahead of the run's other logins, behind the one picked for the run;
     /// and where the run says which login each device accepts now.
@@ -172,9 +283,12 @@ impl Default for BackupOptions {
             tables: false,
             file_pattern: None,
             fallback_credentials: Vec::new(),
+            login_labels: Vec::new(),
+            words: FailureWords::default(),
             snmp_copy: None,
             transport: crate::crawl::Transport::Ssh,
             telnet_port: 23,
+            filed_port: None,
             remembered_logins: Default::default(),
         }
     }
@@ -213,6 +327,25 @@ pub fn write_capture_named(
     kind: BackupKind,
     contents: &str,
 ) -> Result<(PathBuf, bool), String> {
+    write_capture_at(
+        root, name, address, None, site, pattern, stamp, kind, contents,
+    )
+}
+
+/// `write_capture_named` for one of several devices of a run on one
+/// address: `port` is the one it was logged in to on.
+#[allow(clippy::too_many_arguments)]
+fn write_capture_at(
+    root: &Path,
+    name: &str,
+    address: &str,
+    port: Option<u16>,
+    site: &str,
+    pattern: Option<&str>,
+    stamp: &str,
+    kind: BackupKind,
+    contents: &str,
+) -> Result<(PathBuf, bool), String> {
     // Checked before the directory is created, so a device that returns
     // rubbish does not leave an empty folder behind suggesting it was backed
     // up at some point.
@@ -222,6 +355,7 @@ pub fn write_capture_named(
     let path = kept_apart(
         backup_path_named(root, name, address, site, stamp, kind, pattern).map_err(describe)?,
         address,
+        port,
     );
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
@@ -268,6 +402,21 @@ pub fn write_show_capture(
     stamp: &str,
     contents: &str,
 ) -> Result<BackupSaved, String> {
+    write_show_capture_at(root, name, address, None, site, pattern, stamp, contents)
+}
+
+/// `write_show_capture` for one of several devices of a run on one address.
+#[allow(clippy::too_many_arguments)]
+fn write_show_capture_at(
+    root: &Path,
+    name: &str,
+    address: &str,
+    port: Option<u16>,
+    site: &str,
+    pattern: Option<&str>,
+    stamp: &str,
+    contents: &str,
+) -> Result<BackupSaved, String> {
     if contents.trim().is_empty() {
         return Err("there was nothing to write".into());
     }
@@ -284,6 +433,7 @@ pub fn write_show_capture(
         )
         .map_err(describe)?,
         address,
+        port,
     );
     let dir = path.parent().ok_or("the backup path has no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
@@ -299,11 +449,17 @@ pub fn write_show_capture(
     Ok(BackupSaved {
         name: name.to_string(),
         address: address.to_string(),
+        port,
         path: path.to_string_lossy().to_string(),
         bytes: contents.len(),
         kind: BackupKind::ShowCommands,
         unchanged: false,
         ends_early: false,
+        refused: crate::showcmd::sections(contents)
+            .into_iter()
+            .filter(|s| s.rejected)
+            .map(|s| s.command)
+            .collect(),
     })
 }
 
@@ -328,7 +484,10 @@ fn filing() -> std::sync::MutexGuard<'static, ()> {
 /// over the first, and both were reported saved. A file already there whose
 /// name does not carry this device's address is taken to be another
 /// device's, and this one is filed beside it with the address added.
-fn kept_apart(path: PathBuf, address: &str) -> PathBuf {
+///
+/// Two devices of a run can also share the address, at two ports: `port`
+/// is then this one's, and the second is filed with it in the name.
+fn kept_apart(path: PathBuf, address: &str, port: Option<u16>) -> PathBuf {
     if !path.exists() {
         return path;
     }
@@ -339,13 +498,16 @@ fn kept_apart(path: PathBuf, address: &str) -> PathBuf {
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
-    // Its own name says whose it is: this device, captured again.
-    if file.contains(&tag) {
-        return path;
-    }
+    let more = match (file.contains(&tag), port) {
+        // Its own name says whose it is: this device, captured again.
+        (true, None) => return path,
+        (true, Some(port)) => format!("port{port}"),
+        (false, None) => tag,
+        (false, Some(port)) => format!("{tag}-port{port}"),
+    };
     let named = match file.rsplit_once('.') {
-        Some((stem, extension)) => format!("{stem}-{tag}.{extension}"),
-        None => format!("{file}-{tag}"),
+        Some((stem, extension)) => format!("{stem}-{more}.{extension}"),
+        None => format!("{file}-{more}"),
     };
     path.with_file_name(named)
 }
@@ -426,6 +588,79 @@ pub struct CaptureHistory {
     /// Whether this capture differs from `previous`. `None` for the first of
     /// its kind, which has nothing to differ from.
     pub changed: Option<bool>,
+    /// The newest capture of the same kind and the same device, where that
+    /// is another capture than this one: found by the rule `previous` is,
+    /// so the two never disagree on whose a capture is.
+    pub newest: Option<String>,
+    /// Why this capture cannot be asked of its device again; `None` where
+    /// it can ([`reread_of`]).
+    pub not_again: Option<NotAgain>,
+    /// The address the capture's own record names for its device
+    /// ([`address_of`]); `None` where it names none.
+    pub address: Option<String>,
+}
+
+/// What a capture already filed was taken with, for asking its device the
+/// same again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reread {
+    /// One configuration, by the command its kind is read with.
+    Configuration(BackupKind),
+    /// The commands a show-commands capture lists, in its order.
+    Show(Vec<String>),
+}
+
+/// Why a file in a device's folder cannot be asked of the device again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotAgain {
+    /// A terminal session's log: what a person typed, and no one command.
+    Session,
+    /// Its name says no kind of capture: a file put there by hand.
+    Unnamed,
+    /// A show-commands file that names no command.
+    NoCommands,
+    /// A show-commands file that names more commands than one device is
+    /// asked again at once ([`MAX_REREAD_COMMANDS`]).
+    TooManyCommands,
+}
+
+/// What `filename`, holding `text`, was taken with: read from the capture's
+/// own record, which is the kind in its name and, for show commands, the
+/// command over each of its sections. `text` is read for show commands only.
+pub fn reread_of(filename: &str, text: &str) -> Result<Reread, NotAgain> {
+    match kind_in(filename) {
+        Some(kind @ (BackupKind::Running | BackupKind::Startup)) => Ok(Reread::Configuration(kind)),
+        Some(BackupKind::ShowCommands) => {
+            let listed: Vec<String> = crate::showcmd::sections(text)
+                .into_iter()
+                .map(|s| s.command)
+                .collect();
+            let commands = crate::showcmd::plan_for(&listed, &[]);
+            if commands.is_empty() {
+                Err(NotAgain::NoCommands)
+            } else if commands.len() > MAX_REREAD_COMMANDS {
+                Err(NotAgain::TooManyCommands)
+            } else {
+                Ok(Reread::Show(commands))
+            }
+        }
+        Some(BackupKind::Session) => Err(NotAgain::Session),
+        None => Err(NotAgain::Unnamed),
+    }
+}
+
+/// The address a capture's own record names for its device: the one in its
+/// file name, or, for show commands whose name carries none, the one its
+/// title line gives. `None` where neither does.
+pub fn address_of(filename: &str, text: &str) -> Option<String> {
+    let named = crate::compare::owner_in(filename);
+    if !named.is_empty() {
+        return Some(named);
+    }
+    (kind_in(filename) == Some(BackupKind::ShowCommands))
+        .then(|| crate::showcmd::heading_address(text))
+        .flatten()
 }
 
 /// Every capture of one device, newest first, each flagged against the one
@@ -446,13 +681,18 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
     // Whose each is: a folder can hold the captures of two devices of one
     // name, and a capture is flagged against the same device's last.
     let owners: Vec<String> = names.iter().map(|n| crate::compare::owner_in(n)).collect();
+    // The same kind of capture of the same device. A name that carries no
+    // address is any device's of that name: a filename pattern without
+    // `{address}` writes such names, and a folder may hold both.
+    let alike = |i: usize, j: usize| {
+        kinds[j].is_some()
+            && kinds[j] == kinds[i]
+            && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty())
+    };
     let mut out = Vec::with_capacity(files.len());
     for (i, path) in files.iter().enumerate() {
-        let previous = (i + 1..files.len()).find(|&j| {
-            kinds[j].is_some()
-                && kinds[j] == kinds[i]
-                && (owners[j] == owners[i] || owners[j].is_empty() || owners[i].is_empty())
-        });
+        let previous = (i + 1..files.len()).find(|&j| alike(i, j));
+        let newest = (0..i).find(|&j| alike(i, j));
         let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         let changed = previous.map(|j| {
             let (this, that) = (std::fs::read(path).ok(), std::fs::read(&files[j]).ok());
@@ -473,6 +713,13 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
                 _ => true,
             }
         });
+        // A show-commands capture says in its own text what it was taken
+        // with and from where; every other kind says it in its name.
+        let text = if kinds[i] == Some(BackupKind::ShowCommands) {
+            std::fs::read_to_string(path).unwrap_or_default()
+        } else {
+            String::new()
+        };
         out.push(CaptureHistory {
             file: names[i].clone(),
             stamp: crate::backup::stamp_in(&names[i]).map(str::to_string),
@@ -480,6 +727,9 @@ pub fn history(root: &Path, name: &str) -> Vec<CaptureHistory> {
             bytes,
             previous: previous.map(|j| names[j].clone()),
             changed,
+            newest: newest.map(|j| names[j].clone()),
+            not_again: reread_of(&names[i], &text).err(),
+            address: address_of(&names[i], &text),
         });
     }
     out
@@ -571,15 +821,17 @@ pub async fn run_backups(
     events: mpsc::Sender<BackupEvent>,
     cancel: CancellationToken,
 ) -> BackupRun {
-    // One address is one device, logged in to once and filed once, however
-    // many times it was listed — a device drawn on two pages is listed twice.
-    // The first listing is kept, with the commands of the others added.
+    // One address and port is one device, logged in to once and filed once,
+    // however many times it was listed — a device drawn on two pages is
+    // listed twice. The first listing is kept, with the commands of the
+    // others added. Two ports of one address are two devices behind a port
+    // forward, and each is backed up.
     let targets = {
         let mut once: Vec<BackupTarget> = Vec::new();
         for t in targets {
             match once
                 .iter_mut()
-                .find(|k| k.address.trim() == t.address.trim())
+                .find(|k| k.place(&options) == t.place(&options))
             {
                 Some(kept) => {
                     for c in t.commands {
@@ -593,6 +845,22 @@ pub async fn run_backups(
         }
         once
     };
+    // The port that tells a device from another of the run at its address.
+    let told_apart: Vec<Option<u16>> = targets
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let own = t.options(&options);
+            targets
+                .iter()
+                .enumerate()
+                .any(|(j, o)| i != j && o.address.trim() == t.address.trim())
+                .then_some(match own.transport {
+                    crate::crawl::Transport::Telnet => own.telnet_port,
+                    _ => own.ssh.port,
+                })
+        })
+        .collect();
     let _ = events
         .send(BackupEvent::Started {
             devices: targets.len(),
@@ -627,7 +895,9 @@ pub async fn run_backups(
         while running.len() < at_once && next < targets.len() && !cancel.is_cancelled() {
             let target = targets[next].clone();
             let credentials = Arc::clone(&credentials);
-            let options = Arc::clone(&options);
+            let mut own = target.options(&options);
+            own.filed_port = told_apart[next];
+            let options = own;
             let store = Arc::clone(&store);
             let stamp = Arc::clone(&stamp);
             let events = events.clone();
@@ -664,6 +934,9 @@ pub async fn run_backups(
             ),
         };
         let target = &targets[index];
+        // The operating system's number for an error (`os error 13`) is
+        // nothing to act on; what it is a number for is said in words.
+        let plain = |reason: String| crate::ssh::without_os_codes(&reason).0;
         let (saved, failure) = match outcome {
             // What was asked of the device and not taken is a failure of
             // its own, whatever else was filed: a device whose show output
@@ -673,7 +946,8 @@ pub async fn run_backups(
                 let failure = (!taken.missing.is_empty()).then(|| BackupFailed {
                     name: target.name.clone(),
                     address: target.address.clone(),
-                    reason: format!("not taken: {}", taken.missing.join("; ")),
+                    port: told_apart[index],
+                    reason: plain(format!("not taken: {}", taken.missing.join("; "))),
                 });
                 (taken.saved, failure)
             }
@@ -682,7 +956,8 @@ pub async fn run_backups(
                 Some(BackupFailed {
                     name: target.name.clone(),
                     address: target.address.clone(),
-                    reason,
+                    port: told_apart[index],
+                    reason: plain(reason),
                 }),
             ),
         };
@@ -757,7 +1032,10 @@ async fn back_up_one(
                 let _ = events
                     .send(BackupEvent::Note {
                         address: target.address.clone(),
-                        text: format!("SNMP: {why} — trying SSH instead"),
+                        text: crate::ssh::without_os_codes(&format!(
+                            "SNMP: {why} — trying SSH instead"
+                        ))
+                        .0,
                     })
                     .await;
                 snmp_problem = Some(why);
@@ -794,7 +1072,10 @@ async fn back_up_one(
         let _ = events
             .send(BackupEvent::Note {
                 address: target.address.clone(),
-                text: format!("the device's tables were not read: {why}"),
+                text: crate::ssh::without_os_codes(&format!(
+                    "the device's tables were not read: {why}"
+                ))
+                .0,
             })
             .await;
         Taken {
@@ -917,10 +1198,11 @@ async fn back_up_over_snmp(
             }
         };
         let text = String::from_utf8_lossy(&bytes).to_string();
-        match write_capture_named(
+        match write_capture_at(
             &options.root,
             &name,
             &target.address,
+            options.filed_port,
             &target.site,
             options.file_pattern.as_deref(),
             stamp,
@@ -931,11 +1213,13 @@ async fn back_up_over_snmp(
             Ok((path, unchanged)) => saved.push(BackupSaved {
                 name: name.clone(),
                 address: target.address.clone(),
+                port: options.filed_port,
                 path: path.to_string_lossy().to_string(),
                 bytes: text.len(),
                 kind: *kind,
                 unchanged,
                 ends_early: ends_early(&name, *kind, &text),
+                refused: Vec::new(),
             }),
         }
     }
@@ -957,18 +1241,43 @@ async fn back_up_over_snmp(
     Ok(saved)
 }
 
+/// Why [`reach`] did not reach a device, and how it was dialled last.
+struct Unreached {
+    error: Box<crate::ssh::SshError>,
+    telnet: bool,
+    port: u16,
+}
+
+impl Unreached {
+    /// The failure in the words the run uses; where a login was refused,
+    /// that the project's others were as well.
+    fn said(&self, address: &str, options: &BackupOptions) -> String {
+        let said = (options.words.unreached)(address, self.port, self.telnet, &self.error);
+        if matches!(*self.error, crate::ssh::SshError::AuthFailed { .. })
+            && !options.fallback_credentials.is_empty()
+        {
+            format!("{said} The project's other saved logins were offered too, and refused.")
+        } else {
+            said
+        }
+    }
+}
+
+/// Reaches a device's command line the way a backup does, and says which
+/// login it accepted: the run's own first, then every other saved one,
+/// over SSH, telnet, or telnet where nothing answers on SSH, as
+/// `options.transport` says. The host key is checked before any login is
+/// sent, and what the device accepts is noted for the next job.
 #[allow(clippy::too_many_arguments)]
-async fn back_up_over_ssh(
+async fn reach(
     target: &BackupTarget,
     credentials: &Credentials,
     options: &BackupOptions,
-    kinds: &[BackupKind],
     store: Arc<std::sync::Mutex<HostKeyStore>>,
-    stamp: &str,
     events: &mpsc::Sender<BackupEvent>,
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
-) -> Result<Taken, String> {
+) -> Result<(Cli, Credentials), Unreached> {
     let (tx, mut rx) = mpsc::channel::<SshProgress>(32);
     let forward = events.clone();
     let flag = Arc::clone(&serialise);
@@ -981,110 +1290,202 @@ async fn back_up_over_ssh(
         }
     });
 
-    let (device, accepted) = {
-        let _lock = if serialise.load(std::sync::atomic::Ordering::Relaxed) {
-            Some(auth_gate.lock().await)
-        } else {
-            None
-        };
-        // The run's login first, then every other saved one, until the
-        // device accepts one. Of the others, the one this device accepted
-        // last time goes ahead of the rest, so the ones it refused are
-        // not sent to it again on every run.
-        let all: Vec<Credentials> = std::iter::once(credentials.clone())
-            .chain(options.fallback_credentials.iter().cloned())
-            .collect();
-        let mut order: Vec<&Credentials> = all.iter().collect();
-        let offer = options.remembered_logins.offer(
-            &target.address,
-            Some(target.name.as_str()),
-            &mut order,
-            1,
-        );
-        if offer.remembered_first() {
-            crate::say!(
-                crate::debuglog::Area::Ssh,
-                "{}: the login it accepted last time is offered ahead of the run's other logins",
-                target.address
-            );
-        }
-        let logins: Vec<Credentials> = order.into_iter().cloned().collect();
-        use crate::crawl::Transport;
-        let reached = match options.transport {
-            Transport::Telnet => telnet_first_accepted(&target.address, &logins, options).await,
-            Transport::Ssh | Transport::SshThenTelnet => {
-                use crate::ssh::SshError;
-                // Each login in turn, the next only after the one before was
-                // refused, as `connect_first_accepted` does; telnet only
-                // where nothing answered for SSH before any login was
-                // refused. A device that has refused one has an SSH server,
-                // and sending that login or the next one again in clear
-                // text would be worse than failing.
-                let mut refused = None;
-                let mut reached = None;
-                for (i, login) in logins.iter().enumerate() {
-                    crate::ssh::say_login_offered(&target.address, i + 1, logins.len());
-                    match crate::ssh::Device::connect(
-                        &target.address,
-                        login,
-                        options.ssh.clone(),
-                        Arc::clone(&store),
-                        Some(tx.clone()),
-                    )
-                    .await
-                    {
-                        Ok(d) => {
-                            reached = Some(Ok((Cli::Ssh(Box::new(d)), i)));
-                            break;
-                        }
-                        Err(e @ SshError::AuthFailed { .. }) => refused = Some(e),
-                        Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
-                            if options.transport == Transport::SshThenTelnet
-                                && refused.is_none() =>
-                        {
-                            let _ = events
-                                .send(BackupEvent::Note {
-                                    address: target.address.clone(),
-                                    text: "nothing answered on SSH; trying telnet, in clear text"
-                                        .into(),
-                                })
-                                .await;
-                            reached = Some(
-                                telnet_first_accepted(&target.address, &logins, options).await,
-                            );
-                            break;
-                        }
-                        Err(e) => {
-                            reached = Some(Err(e));
-                            break;
-                        }
-                    }
-                }
-                reached.unwrap_or_else(|| {
-                    Err(refused.unwrap_or(SshError::AuthFailed {
-                        host: target.address.clone(),
-                    }))
-                })
-            }
-        };
-        // What the device accepted is the first the next job offers it; a
-        // device that refused every login is no longer remembered as
-        // accepting one. One that did not answer changes nothing.
-        match &reached {
-            Ok((device, taken)) => offer.accepted(device.hostname(), &logins[*taken]),
-            Err(crate::ssh::SshError::AuthFailed { .. }) => offer.refused(),
-            Err(_) => {}
-        }
-        let (device, taken) = reached.map_err(|e| e.to_string())?;
+    let _lock = if serialise.load(std::sync::atomic::Ordering::Relaxed) {
+        Some(auth_gate.lock().await)
+    } else {
+        None
+    };
+    // The run's login first, then every other saved one, until the
+    // device accepts one. Of the others, the one this device accepted
+    // last time goes ahead of the rest, so the ones it refused are
+    // not sent to it again on every run.
+    let all: Vec<Credentials> = std::iter::once(credentials.clone())
+        .chain(options.fallback_credentials.iter().cloned())
+        .collect();
+    let mut order: Vec<&Credentials> = all.iter().collect();
+    let ports = match options.transport {
+        crate::crawl::Transport::Telnet => vec![options.telnet_port],
+        crate::crawl::Transport::Ssh => vec![options.ssh.port],
+        crate::crawl::Transport::SshThenTelnet => vec![options.ssh.port, options.telnet_port],
+    };
+    let offer = options.remembered_logins.offer(
+        (&target.address, &ports),
+        Some(target.name.as_str()),
+        &mut order,
+        1,
+    );
+    if offer.remembered_first() {
         crate::say!(
             crate::debuglog::Area::Ssh,
-            "{}: backing up over {}",
-            target.address,
-            over(&device)
+            "{}: the login it accepted last time is offered ahead of the run's other logins",
+            target.address
         );
-        (device, logins[taken].clone())
+    }
+    // Where each login offered stands among them all, for its name.
+    let places: Vec<usize> = order
+        .iter()
+        .map(|l| all.iter().position(|a| std::ptr::eq(a, *l)).unwrap_or(0))
+        .collect();
+    let logins: Vec<Credentials> = order.into_iter().cloned().collect();
+    use crate::crawl::Transport;
+    let mut telnet = options.transport == Transport::Telnet;
+    let reached = match options.transport {
+        Transport::Telnet => telnet_first_accepted(&target.address, &logins, options).await,
+        Transport::Ssh | Transport::SshThenTelnet => {
+            use crate::ssh::SshError;
+            // Each login in turn, the next only after the one before was
+            // refused, as `connect_first_accepted` does; telnet only
+            // where nothing answered for SSH before any login was
+            // refused. A device that has refused one has an SSH server,
+            // and sending that login or the next one again in clear
+            // text would be worse than failing.
+            let mut refused = None;
+            let mut reached = None;
+            for (i, login) in logins.iter().enumerate() {
+                crate::ssh::say_login_offered(&target.address, i + 1, logins.len());
+                match crate::ssh::Device::connect(
+                    &target.address,
+                    login,
+                    options.ssh.clone(),
+                    Arc::clone(&store),
+                    Some(tx.clone()),
+                )
+                .await
+                {
+                    Ok(d) => {
+                        reached = Some(Ok((Cli::Ssh(Box::new(d)), i)));
+                        break;
+                    }
+                    Err(e @ SshError::AuthFailed { .. }) => refused = Some(e),
+                    Err(SshError::Connect { .. } | SshError::ConnectTimeout { .. })
+                        if options.transport == Transport::SshThenTelnet && refused.is_none() =>
+                    {
+                        let _ = events
+                            .send(BackupEvent::Note {
+                                address: target.address.clone(),
+                                text: TRYING_TELNET.into(),
+                            })
+                            .await;
+                        telnet = true;
+                        reached =
+                            Some(telnet_first_accepted(&target.address, &logins, options).await);
+                        break;
+                    }
+                    Err(e) => {
+                        reached = Some(Err(e));
+                        break;
+                    }
+                }
+            }
+            reached.unwrap_or_else(|| {
+                Err(refused.unwrap_or(SshError::AuthFailed {
+                    host: target.address.clone(),
+                }))
+            })
+        }
     };
+    // What the device accepted is the first the next job offers it; a
+    // device that refused every login is no longer remembered as
+    // accepting one. One that did not answer changes nothing.
+    match &reached {
+        Ok((device, taken)) => {
+            let port = match device {
+                Cli::Ssh(_) => options.ssh.port,
+                Cli::Telnet(_) => options.telnet_port,
+            };
+            offer.accepted(device.hostname(), port, &logins[*taken])
+        }
+        Err(crate::ssh::SshError::AuthFailed { .. }) => offer.refused(),
+        Err(_) => {}
+    }
+    let (device, taken) = reached.map_err(|error| Unreached {
+        error: Box::new(error),
+        telnet,
+        port: if telnet {
+            options.telnet_port
+        } else {
+            options.ssh.port
+        },
+    })?;
+    // Another login than the run's own was taken: only after the device had
+    // refused that one, which is offered first.
+    if taken > 0 && !credentials.username.is_empty() {
+        let named = |at: usize| LoginName {
+            label: options.login_labels.get(at).cloned().flatten(),
+            user: all[at].username.clone(),
+        };
+        let _ = events
+            .send(BackupEvent::LoginRefused(LoginRefused {
+                address: target.address.clone(),
+                name: match device.hostname() {
+                    "" => target.name.clone(),
+                    own => own.to_string(),
+                },
+                refused: named(places[0]),
+                used: named(places[taken]),
+            }))
+            .await;
+    }
+    crate::say!(
+        crate::debuglog::Area::Ssh,
+        "{}: backing up over {}",
+        target.address,
+        over(&device)
+    );
+    Ok((device, logins[taken].clone()))
+}
+
+/// The command one kind of configuration is read with on the platform at
+/// the other end: `None` for a kind that is no configuration, and the
+/// reason where the platform keeps no such configuration.
+fn configuration_command(
+    kind: BackupKind,
+    fortios: bool,
+    ftd: bool,
+) -> Option<Result<&'static str, &'static str>> {
+    match (fortios, kind) {
+        // FortiOS has no running-config, and only the one
+        // configuration; Read whole, defaults included.
+        (true, BackupKind::Running) => Some(Ok("show full-configuration")),
+        (true, BackupKind::Startup) => Some(Err(
+            "FortiOS keeps one configuration; the running one is the backup",
+        )),
+        (false, BackupKind::Startup) if ftd => Some(Err(
+            "an FTD has no startup configuration of its own; the running one is the backup",
+        )),
+        _ => kind.command().map(Ok),
+    }
+}
+
+/// Why a configuration is not read from a device that stayed in user mode.
+const USER_MODE: &str =
+    "the device stayed in user mode; a configuration cannot be read without enable";
+
+#[allow(clippy::too_many_arguments)]
+async fn back_up_over_ssh(
+    target: &BackupTarget,
+    credentials: &Credentials,
+    options: &BackupOptions,
+    kinds: &[BackupKind],
+    store: Arc<std::sync::Mutex<HostKeyStore>>,
+    stamp: &str,
+    events: &mpsc::Sender<BackupEvent>,
+    auth_gate: Arc<Mutex<()>>,
+    serialise: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Taken, String> {
+    let (device, accepted) = reach(
+        target,
+        credentials,
+        options,
+        store,
+        events,
+        auth_gate,
+        serialise,
+    )
+    .await
+    .map_err(|e| e.said(&target.address, options))?;
     let (mut device, credentials) = (device, &accepted);
+    let telnet = matches!(device, Cli::Telnet(_));
 
     // A configuration cannot be read from user mode. Escalating first turns a
     // file full of "% Invalid input" into an honest failure. FortiOS has no
@@ -1122,9 +1523,7 @@ async fn back_up_over_ssh(
     // work here even when the configurations do not.
     if !enabled && show.is_none() {
         device.close().await;
-        return Err(
-            "the device stayed in user mode; a configuration cannot be read without enable".into(),
-        );
+        return Err(USER_MODE.into());
     }
 
     // The device's own name beats whatever the caller passed: it is what the
@@ -1144,39 +1543,29 @@ async fn back_up_over_ssh(
     let mut problems = Vec::new();
     let mut remarks = Vec::new();
     for kind in kinds {
-        // FortiOS has no running-config, and only the one
-        // configuration; Read whole, defaults included.
-        let command = match (fortios, kind) {
-            (true, BackupKind::Running) => "show full-configuration",
-            (true, BackupKind::Startup) => {
-                remarks.push(format!(
-                    "{}: FortiOS keeps one configuration; the running one is the backup",
-                    kind.slug()
-                ));
+        let command = match configuration_command(*kind, fortios, ftd) {
+            None => continue,
+            Some(Err(why)) => {
+                remarks.push(format!("{}: {why}", kind.slug()));
                 continue;
             }
-            (false, BackupKind::Startup) if ftd => {
-                remarks.push(format!("{}: an FTD has no startup configuration of its own; the running one is the backup", kind.slug()));
-                continue;
-            }
-            _ => match kind.command() {
-                Some(c) => c,
-                None => continue,
-            },
+            Some(Ok(c)) => c,
         };
         if !enabled {
-            problems.push(format!(
-                "{}: the device stayed in user mode; a configuration cannot be read without enable",
-                kind.slug()
-            ));
+            problems.push(format!("{}: {USER_MODE}", kind.slug()));
             continue;
         }
         match device.run(command).await {
-            Err(e) => problems.push(format!("{}: {e}", kind.slug())),
-            Ok(text) => match write_capture_named(
+            Err(e) => problems.push(format!(
+                "{}: {}",
+                kind.slug(),
+                (options.words.broken)(&target.address, telnet, &e)
+            )),
+            Ok(text) => match write_capture_at(
                 &options.root,
                 &name,
                 &target.address,
+                options.filed_port,
                 &target.site,
                 options.file_pattern.as_deref(),
                 stamp,
@@ -1187,11 +1576,13 @@ async fn back_up_over_ssh(
                 Ok((path, unchanged)) => saved.push(BackupSaved {
                     name: name.clone(),
                     address: target.address.clone(),
+                    port: options.filed_port,
                     path: path.to_string_lossy().to_string(),
                     bytes: text.len(),
                     kind: *kind,
                     unchanged,
                     ends_early: ends_early(&name, *kind, &text),
+                    refused: Vec::new(),
                 }),
             },
         }
@@ -1235,6 +1626,12 @@ async fn back_up_over_ssh(
         missing: problems,
     })
 }
+
+/// What a run says of a device that did not answer on SSH and is tried over
+/// telnet because the run allows it ([`BackupEvent::Note`]): said before
+/// telnet is dialled, so whoever hears it knows a login went in clear text
+/// even where the device then refused it.
+pub const TRYING_TELNET: &str = "nothing answered on SSH; trying telnet, in clear text";
 
 /// A device's command line, reached over SSH or over telnet. What is asked
 /// of it and how the answer is judged are the same either way.
@@ -1480,13 +1877,9 @@ async fn capture_show(
     paging: crate::showcmd::Paging,
     enabled: bool,
 ) -> Result<BackupSaved, String> {
-    use crate::showcmd::{check_read_only, render, Section};
+    use crate::showcmd::Section;
 
-    for setup in paging.setup_commands() {
-        // A platform that does not know its own pager command is not a reason
-        // to stop: `--More--` is still answered as it arrives.
-        let _ = device.run(setup).await;
-    }
+    set_paging(device, paging).await;
 
     let mut sections = Vec::with_capacity(commands.len());
     // The device's own tables first, each the way its platform spells it.
@@ -1527,7 +1920,40 @@ async fn capture_show(
             }
         }
     }
-    for command in commands {
+    ask_listed(device, commands, &mut sections, &|_, _| {}).await;
+    let text = show_text(name, &target.address, stamp, &sections, enabled)?;
+    write_show_capture_at(
+        &options.root,
+        name,
+        &target.address,
+        options.filed_port,
+        &target.site,
+        options.file_pattern.as_deref(),
+        stamp,
+        &text,
+    )
+}
+
+/// Sets the session's pager the way `paging` says, before a list is asked.
+async fn set_paging(device: &mut Cli, paging: crate::showcmd::Paging) {
+    for setup in paging.setup_commands() {
+        // A platform that does not know its own pager command is not a reason
+        // to stop: `--More--` is still answered as it arrives.
+        let _ = device.run(setup).await;
+    }
+}
+
+/// Asks a device each listed command in turn and adds what came back to
+/// `sections`, a command that is not a read being noted and never sent.
+/// `before` hears each command's place in the list as it is about to go.
+async fn ask_listed(
+    device: &mut Cli,
+    commands: &[String],
+    sections: &mut Vec<crate::showcmd::Section>,
+    before: &(dyn Fn(usize, &str) + Send + Sync),
+) {
+    use crate::showcmd::{check_read_only, Section};
+    for (i, command) in commands.iter().enumerate() {
         if let Err(why) = check_read_only(command) {
             sections.push(Section {
                 command: command.clone(),
@@ -1536,6 +1962,7 @@ async fn capture_show(
             });
             continue;
         }
+        before(i, command);
         match device.run(command).await {
             Ok(text) => sections.push(Section {
                 rejected: crate::stacking::command_rejected(&text),
@@ -1549,26 +1976,386 @@ async fn capture_show(
             }),
         }
     }
+}
 
+/// The text of a show-commands capture: every section under its heading,
+/// and a first line that says so where the device stayed in user mode. An
+/// error where the device accepted none of them.
+fn show_text(
+    name: &str,
+    address: &str,
+    stamp: &str,
+    sections: &[crate::showcmd::Section],
+    enabled: bool,
+) -> Result<String, String> {
     if sections.iter().all(|s| s.rejected) {
         return Err("the device accepted none of the show commands".into());
     }
-
-    let mut text = render(name, &target.address, stamp, &sections);
-    if !enabled {
-        text = format!(
+    let text = crate::showcmd::render(name, address, stamp, sections);
+    Ok(if enabled {
+        text
+    } else {
+        format!(
             "# Ran in user mode — the device refused enable, so commands that need privilege may be refused\n{text}"
-        );
+        )
+    })
+}
+
+/// What a device answered when it was asked again for what a capture
+/// holds: the text a backup would have filed, held by whoever asked and
+/// written nowhere until [`file_reading`] is called with it.
+///
+/// No `Debug`: the text is a device's configuration or its tables, and is
+/// not for a log line.
+#[derive(Clone)]
+pub struct Reading {
+    /// What the device calls itself, or the name it was asked under where
+    /// it says none: the folder a backup files it in.
+    pub name: String,
+    pub address: String,
+    pub site: String,
+    pub kind: BackupKind,
+    /// What was sent, in order.
+    pub commands: Vec<String>,
+    pub text: String,
+    /// A configuration that stops short of the line its kind closes with.
+    pub ends_early: bool,
+    /// The device was reached over telnet: the login and everything it
+    /// answered crossed the network in clear text.
+    pub telnet: bool,
+}
+
+/// Why a device could not be asked again.
+#[derive(Debug)]
+pub enum RereadError {
+    /// Stopped by the person; the session is closed.
+    Cancelled,
+    /// A command the capture names is not one that only reads. Nothing was
+    /// sent, and no connection was opened.
+    NotAllowed(Vec<(String, String)>),
+    /// The list holds this many commands, more than one device is asked
+    /// again at once. Nothing was sent, and no connection was opened.
+    TooMany(usize),
+    /// The device was not reached, refused the login, or its host key is
+    /// not the one known.
+    Connect {
+        error: Box<crate::ssh::SshError>,
+        /// The failure in the words the run uses.
+        said: String,
+    },
+    /// The device was reached and what it answered is no such capture.
+    Device(String),
+}
+
+impl std::fmt::Display for RereadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RereadError::Cancelled => write!(f, "stopped before the device had answered"),
+            RereadError::NotAllowed(refused) => {
+                let list = refused
+                    .iter()
+                    .map(|(c, why)| format!("`{c}` — {why}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                write!(
+                    f,
+                    "Nothing was run. Only commands that read are allowed: {list}"
+                )
+            }
+            RereadError::TooMany(listed) => write!(
+                f,
+                "Nothing was run. The capture lists {listed} commands, more than the {MAX_REREAD_COMMANDS} a device is asked again at once."
+            ),
+            RereadError::Connect { said, .. } => write!(f, "{said}"),
+            RereadError::Device(why) => write!(f, "{why}"),
+        }
     }
-    write_show_capture(
-        &options.root,
-        name,
-        &target.address,
-        &target.site,
-        options.file_pattern.as_deref(),
-        stamp,
-        &text,
-    )
+}
+
+/// A step of [`read_again`], for whoever shows how far it has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RereadStep<'a> {
+    Connecting,
+    /// `command` is about to be sent: the `done`-th of `total`, from 0.
+    Asking {
+        command: &'a str,
+        done: usize,
+        total: usize,
+    },
+}
+
+/// The most commands one capture is asked again for: more than any list a
+/// person writes, and a bound on what a file put in the folder by hand
+/// can have sent. A capture that lists more is not asked again at all
+/// ([`NotAgain::TooManyCommands`]), and says so in its history.
+pub const MAX_REREAD_COMMANDS: usize = 200;
+
+/// Asks one device again for what a capture holds, and returns what it
+/// answered without writing it anywhere.
+///
+/// The device is reached exactly as a backup reaches it ([`reach`]): the
+/// same logins in the same order, the same transport, the host key checked
+/// first. A configuration is read with the command a backup reads that
+/// kind with on that platform and judged as a backup judges it; listed
+/// commands are sent one by one, each only if it is a read, and the whole
+/// list is refused before any connection where one of them is not. The
+/// text is what a backup would have filed, to the byte.
+///
+/// The session is closed when this returns, however it returns: finished,
+/// failed, or cancelled through `cancel` at any point.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_again(
+    target: &BackupTarget,
+    credentials: &Credentials,
+    options: &BackupOptions,
+    what: &Reread,
+    paging: crate::showcmd::Paging,
+    stamp: &str,
+    store: Arc<std::sync::Mutex<HostKeyStore>>,
+    events: &mpsc::Sender<BackupEvent>,
+    step: &(dyn Fn(RereadStep<'_>) + Send + Sync),
+    cancel: &CancellationToken,
+) -> Result<Reading, RereadError> {
+    if let Reread::Show(commands) = what {
+        let refused = crate::showcmd::refused(commands);
+        if !refused.is_empty() {
+            return Err(RereadError::NotAllowed(refused));
+        }
+        if commands.len() > MAX_REREAD_COMMANDS {
+            return Err(RereadError::TooMany(commands.len()));
+        }
+    }
+    if cancel.is_cancelled() {
+        return Err(RereadError::Cancelled);
+    }
+    // On the device's own port, as a backup of it is.
+    let options = &target.options(options);
+    step(RereadStep::Connecting);
+    let reached = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(RereadError::Cancelled),
+        r = reach(
+            target,
+            credentials,
+            options,
+            store,
+            events,
+            Arc::new(Mutex::new(())),
+            Arc::new(std::sync::atomic::AtomicBool::new(options.second_factor)),
+        ) => r,
+    };
+    let (mut device, accepted) = reached.map_err(|e| RereadError::Connect {
+        said: e.said(&target.address, options),
+        error: e.error,
+    })?;
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(RereadError::Cancelled),
+        r = ask_again(&mut device, &accepted, target, what, paging, stamp, &options.words, step) => r,
+    };
+    device.close().await;
+    outcome
+}
+
+/// The asking in [`read_again`], on a session already open.
+#[allow(clippy::too_many_arguments)]
+async fn ask_again(
+    device: &mut Cli,
+    credentials: &Credentials,
+    target: &BackupTarget,
+    what: &Reread,
+    paging: crate::showcmd::Paging,
+    stamp: &str,
+    words: &FailureWords,
+    step: &(dyn Fn(RereadStep<'_>) + Send + Sync),
+) -> Result<Reading, RereadError> {
+    // As a backup does: see `back_up_over_ssh`.
+    let fortios = crate::cli::is_fortios_prompt(device.prompt());
+    let ftd = crate::cli::is_ftd_prompt(device.prompt());
+    let enabled = fortios
+        || ftd
+        || device
+            .enable(credentials.enable_password.as_ref())
+            .await
+            .unwrap_or(false);
+    let name = {
+        let h = device.hostname();
+        if h.is_empty() {
+            target.name.clone()
+        } else {
+            h.to_string()
+        }
+    };
+    let telnet = matches!(device, Cli::Telnet(_));
+    let reading = |kind, commands, text, ends_early| Reading {
+        name: name.clone(),
+        address: target.address.clone(),
+        site: target.site.clone(),
+        kind,
+        commands,
+        text,
+        ends_early,
+        telnet,
+    };
+    match what {
+        Reread::Configuration(kind) => {
+            let command = match configuration_command(*kind, fortios, ftd) {
+                None => {
+                    return Err(RereadError::Device(format!(
+                        "{} is not a configuration a device is asked for",
+                        kind.slug()
+                    )))
+                }
+                Some(Err(why)) => return Err(RereadError::Device(why.to_string())),
+                Some(Ok(c)) => c,
+            };
+            crate::showcmd::check_read_only(command)
+                .map_err(|why| RereadError::NotAllowed(vec![(command.to_string(), why)]))?;
+            if !enabled {
+                return Err(RereadError::Device(USER_MODE.into()));
+            }
+            step(RereadStep::Asking {
+                command,
+                done: 0,
+                total: 1,
+            });
+            let text = device
+                .run(command)
+                .await
+                .map_err(|e| RereadError::Device((words.broken)(&target.address, telnet, &e)))?;
+            crate::cli::looks_like_config(&text).map_err(RereadError::Device)?;
+            let ends_early = ends_early(&name, *kind, &text);
+            Ok(reading(*kind, vec![command.to_string()], text, ends_early))
+        }
+        Reread::Show(commands) => {
+            set_paging(device, paging).await;
+            let mut sections = Vec::with_capacity(commands.len());
+            let total = commands.len();
+            ask_listed(device, commands, &mut sections, &|done, command| {
+                step(RereadStep::Asking {
+                    command,
+                    done,
+                    total,
+                })
+            })
+            .await;
+            let text = show_text(&name, &target.address, stamp, &sections, enabled)
+                .map_err(RereadError::Device)?;
+            // What a backup leaves out of the file is left out here too.
+            let text = crate::fortigate_ipsec::mask_sa_keys(&text);
+            Ok(reading(
+                BackupKind::ShowCommands,
+                commands.clone(),
+                text,
+                false,
+            ))
+        }
+    }
+}
+
+/// Files what [`read_again`] returned as an ordinary capture: through the
+/// writers a backup uses, so the name, the folder, the checks and the
+/// *unchanged* note are a backup's own.
+///
+/// It is one more capture of its device and not a backup run: its stamp is
+/// the moment the device was asked, shared with no other device, and as a
+/// run of its own it became the run before every later backup in *Before
+/// and after*. So it is noted in its folder as kept from a comparison
+/// ([`kept_from_comparison`]), and what reads runs leaves it out.
+pub fn file_reading(
+    root: &Path,
+    pattern: Option<&str>,
+    stamp: &str,
+    reading: &Reading,
+) -> Result<BackupSaved, String> {
+    let saved = write_reading(root, pattern, stamp, reading)?;
+    let path = Path::new(&saved.path);
+    if let Err(why) = mark_kept(path) {
+        // Unmarked, it would be taken for a run: not left behind.
+        let _ = std::fs::remove_file(path);
+        return Err(why);
+    }
+    Ok(saved)
+}
+
+/// The file in a device's folder that names the captures kept from a
+/// comparison with the device, one file name a line. Not a `.txt`, so
+/// nothing that lists captures takes it for one.
+pub const KEPT_FROM_COMPARISON: &str = ".kept-from-comparison";
+
+/// Notes `capture` as kept from a comparison, in its own folder.
+fn mark_kept(capture: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let (Some(dir), Some(name)) = (capture.parent(), capture.file_name()) else {
+        return Err("the capture has no folder".into());
+    };
+    let list = dir.join(KEPT_FROM_COMPARISON);
+    let _filing = filing();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&list)
+        .map_err(|e| format!("could not note it in {}: {e}", list.display()))?;
+    writeln!(f, "{}", name.to_string_lossy())
+        .map_err(|e| format!("could not note it in {}: {e}", list.display()))?;
+    restrict_permissions(&list);
+    Ok(())
+}
+
+/// The file names in `dir` that were kept from a comparison with the
+/// device rather than taken by a backup run.
+pub fn kept_from_comparison(dir: &Path) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(dir.join(KEPT_FROM_COMPARISON))
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn write_reading(
+    root: &Path,
+    pattern: Option<&str>,
+    stamp: &str,
+    reading: &Reading,
+) -> Result<BackupSaved, String> {
+    match reading.kind {
+        BackupKind::ShowCommands => write_show_capture(
+            root,
+            &reading.name,
+            &reading.address,
+            &reading.site,
+            pattern,
+            stamp,
+            &reading.text,
+        ),
+        kind => {
+            let (path, unchanged) = write_capture_named(
+                root,
+                &reading.name,
+                &reading.address,
+                &reading.site,
+                pattern,
+                stamp,
+                kind,
+                &reading.text,
+            )?;
+            Ok(BackupSaved {
+                name: reading.name.clone(),
+                address: reading.address.clone(),
+                port: None,
+                path: path.to_string_lossy().to_string(),
+                bytes: reading.text.len(),
+                kind,
+                unchanged,
+                ends_early: reading.ends_early,
+                refused: Vec::new(),
+            })
+        }
+    }
 }
 
 /// A line-level comparison of two captures.
@@ -2261,6 +3048,335 @@ mod tests {
         );
         std::fs::remove_dir_all(&root).ok();
         std::fs::remove_dir_all(&root2).ok();
+    }
+
+    /// What a capture was taken with is read from its own record: the kind
+    /// in its name, and for show commands the heading over each section.
+    #[test]
+    fn a_capture_says_what_it_was_taken_with() {
+        let running = "20260901-090000-running-config-SW1-192.0.2.1-2026-09-01.txt";
+        assert_eq!(
+            reread_of(running, CONFIG),
+            Ok(Reread::Configuration(BackupKind::Running))
+        );
+        assert_eq!(
+            reread_of(
+                "20260901-090000-startup-config-SW1-192.0.2.1-2026-09-01.txt",
+                ""
+            ),
+            Ok(Reread::Configuration(BackupKind::Startup))
+        );
+        let section = |command: &str, rejected| crate::showcmd::Section {
+            command: command.into(),
+            output: "an answer".into(),
+            rejected,
+        };
+        let shown = crate::showcmd::render(
+            "SW1",
+            "192.0.2.1",
+            "20260901-090000",
+            &[
+                section("show version", false),
+                section("show bogus", true),
+                section("show version", false),
+            ],
+        );
+        let show = "20260901-090000-show-commands-SW1-192.0.2.1-2026-09-01.txt";
+        // In the file's order, a refused one included, each asked once.
+        assert_eq!(
+            reread_of(show, &shown),
+            Ok(Reread::Show(vec![
+                "show version".into(),
+                "show bogus".into()
+            ]))
+        );
+        // A show-commands file that names no command, a session's log, and
+        // a file whose name says no kind of capture.
+        assert_eq!(
+            reread_of(show, "pasted by hand\n"),
+            Err(NotAgain::NoCommands)
+        );
+        assert_eq!(
+            reread_of(
+                "20260901-090000-session-SW1-192.0.2.1-2026-09-01.txt",
+                &shown
+            ),
+            Err(NotAgain::Session)
+        );
+        assert_eq!(reread_of("notes.txt", CONFIG), Err(NotAgain::Unnamed));
+        assert_eq!(
+            serde_json::to_value(NotAgain::NoCommands).unwrap(),
+            serde_json::json!("noCommands")
+        );
+        // As many commands as a device is asked again at once, and one
+        // more: the second is not asked again at all, and says so.
+        let listing = |count: usize| {
+            let sections: Vec<crate::showcmd::Section> = (0..count)
+                .map(|i| section(&format!("show vlan id {}", i + 1), false))
+                .collect();
+            crate::showcmd::render("SW1", "192.0.2.1", "20260901-090000", &sections)
+        };
+        match reread_of(show, &listing(MAX_REREAD_COMMANDS)) {
+            Ok(Reread::Show(commands)) => assert_eq!(commands.len(), MAX_REREAD_COMMANDS),
+            other => panic!("the most a device is asked again: {other:?}"),
+        }
+        assert_eq!(
+            reread_of(show, &listing(MAX_REREAD_COMMANDS + 1)),
+            Err(NotAgain::TooManyCommands)
+        );
+        assert_eq!(
+            serde_json::to_value(NotAgain::TooManyCommands).unwrap(),
+            serde_json::json!("tooManyCommands")
+        );
+    }
+
+    /// The address is the one in the capture's name, and for show commands
+    /// named without one, the one its title line gives.
+    #[test]
+    fn a_capture_says_which_address_it_was_taken_from() {
+        assert_eq!(
+            address_of(
+                "20260901-090000-running-config-SW1-192.0.2.1-2026-09-01.txt",
+                CONFIG
+            )
+            .as_deref(),
+            Some("192.0.2.1")
+        );
+        let shown = crate::showcmd::render(
+            "SW1",
+            "sw1.example.test",
+            "20260901-090000",
+            &[crate::showcmd::Section {
+                command: "show clock".into(),
+                output: "12:00".into(),
+                rejected: false,
+            }],
+        );
+        assert_eq!(
+            address_of("SW1_20260901-090000_show-commands.txt", &shown).as_deref(),
+            Some("sw1.example.test")
+        );
+        // A configuration's text is never read for one: a line of it that
+        // looks like a title is the device's, not the capture's.
+        assert_eq!(
+            address_of("SW1_20260901-090000_running-config.txt", &shown),
+            None
+        );
+        assert_eq!(address_of("notes.txt", CONFIG), None);
+    }
+
+    /// The history carries both for each row, so the page can say which
+    /// captures can be asked of the device again without opening them.
+    #[test]
+    fn a_devices_history_says_which_captures_can_be_asked_again() {
+        let root = temp_root("history-again");
+        let dev = "SW1";
+        write_capture_named(
+            &root,
+            dev,
+            "192.0.2.1",
+            "",
+            None,
+            "20260901-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        let shown = crate::showcmd::render(
+            dev,
+            "192.0.2.1",
+            "20260901-090100",
+            &[crate::showcmd::Section {
+                command: "show clock".into(),
+                output: "12:00".into(),
+                rejected: false,
+            }],
+        );
+        write_show_capture(
+            &root,
+            dev,
+            "192.0.2.1",
+            "",
+            Some("{device}_{stamp}_{kind}"),
+            "20260901-090100",
+            &shown,
+        )
+        .unwrap();
+        let dir = crate::backup::device_dir(&root, dev, "192.0.2.1").unwrap();
+        std::fs::write(
+            dir.join("20260901-090200-session-SW1-192.0.2.1-2026-09-01.txt"),
+            "SW1#show clock\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("notes.txt"), "by hand\n").unwrap();
+
+        let rows = history(&root, dev);
+        let of = |part: &str| {
+            rows.iter()
+                .find(|r| r.file.contains(part))
+                .unwrap_or_else(|| panic!("no {part} among {rows:?}"))
+        };
+        assert_eq!(
+            (
+                of("running-config").not_again,
+                of("running-config").address.as_deref()
+            ),
+            (None, Some("192.0.2.1"))
+        );
+        // Named without its address, and still knows it from its title.
+        assert_eq!(
+            (
+                of("show-commands").not_again,
+                of("show-commands").address.as_deref()
+            ),
+            (None, Some("192.0.2.1"))
+        );
+        assert_eq!(of("session").not_again, Some(NotAgain::Session));
+        assert_eq!(
+            (of("notes").not_again, of("notes").address.as_deref()),
+            (Some(NotAgain::Unnamed), None)
+        );
+
+        // A capture that lists more commands than a device is asked again
+        // at once says so on its row, as a backup's own list can be longer.
+        let sections: Vec<crate::showcmd::Section> = (0..=MAX_REREAD_COMMANDS)
+            .map(|i| crate::showcmd::Section {
+                command: format!("show vlan id {}", i + 1),
+                output: "an answer".into(),
+                rejected: false,
+            })
+            .collect();
+        write_show_capture(
+            &root,
+            dev,
+            "192.0.2.1",
+            "",
+            None,
+            "20260901-090300",
+            &crate::showcmd::render(dev, "192.0.2.1", "20260901-090300", &sections),
+        )
+        .unwrap();
+        let rows = history(&root, dev);
+        let long = rows
+            .iter()
+            .find(|r| r.file.contains("20260901-090300"))
+            .expect("the long capture is listed");
+        assert_eq!(long.not_again, Some(NotAgain::TooManyCommands));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The newest of a kind is found by the rule the previous is: a name
+    /// that carries no address is the same device's, so a folder that
+    /// holds names of both shapes (the file name pattern was changed
+    /// between backups) has one newest for all of them; and another
+    /// device's capture in the same folder is never it.
+    #[test]
+    fn a_devices_history_names_the_newest_of_a_kind_by_the_rule_it_names_the_previous() {
+        let root = temp_root("history-newest");
+        let dev = "SW1";
+        let file = |row: &CaptureHistory| row.file.clone();
+        for stamp in ["20260901-090000", "20260902-090000"] {
+            write_capture(&root, dev, "192.0.2.1", stamp, BackupKind::Running, CONFIG).unwrap();
+        }
+        write_capture(
+            &root,
+            dev,
+            "192.0.2.1",
+            "20260902-090100",
+            BackupKind::Startup,
+            CONFIG,
+        )
+        .unwrap();
+        // The pattern changed: this name carries no address.
+        write_capture_named(
+            &root,
+            dev,
+            "192.0.2.1",
+            "",
+            Some("{device}_{stamp}_{kind}"),
+            "20260903-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+
+        let rows = history(&root, dev);
+        let running: Vec<&CaptureHistory> = rows
+            .iter()
+            .filter(|r| r.kind.as_deref() == Some("running-config"))
+            .collect();
+        assert_eq!(running.len(), 3, "{rows:?}");
+        let (b3, b2, b1) = (running[0], running[1], running[2]);
+        assert_eq!(
+            (b3.address.as_deref(), b2.address.as_deref()),
+            (None, Some("192.0.2.1"))
+        );
+        // The newest for both older ones is the one named without an
+        // address, which is also the one whose previous is the middle one.
+        assert_eq!(b1.newest, Some(file(b3)));
+        assert_eq!(b2.newest, Some(file(b3)));
+        assert_eq!(b3.newest, None, "the newest is not compared with itself");
+        assert_eq!(b3.previous, Some(file(b2)));
+        assert_eq!(b2.previous, Some(file(b1)));
+        // The only one of its kind has no newest but itself.
+        let startup = rows
+            .iter()
+            .find(|r| r.kind.as_deref() == Some("startup-config"))
+            .unwrap();
+        assert_eq!(startup.newest, None);
+
+        // The other way round: the pattern cleared again, so the newest
+        // carries the address and the one before it does not.
+        write_capture(
+            &root,
+            dev,
+            "192.0.2.1",
+            "20260904-090000",
+            BackupKind::Running,
+            CONFIG,
+        )
+        .unwrap();
+        let rows = history(&root, dev);
+        let running: Vec<&CaptureHistory> = rows
+            .iter()
+            .filter(|r| r.kind.as_deref() == Some("running-config"))
+            .collect();
+        assert_eq!(running.len(), 4);
+        for older in &running[1..] {
+            assert_eq!(older.newest, Some(file(running[0])), "{older:?}");
+        }
+        assert_eq!(running[0].newest, None);
+        std::fs::remove_dir_all(&root).ok();
+
+        // Two devices of one name share a folder: each one's newest is its
+        // own, never the other's, though the other's is newer.
+        let root = temp_root("history-newest-two");
+        for (address, stamp) in [
+            ("192.0.2.1", "20260901-090000"),
+            ("192.0.2.2", "20260901-100000"),
+            ("192.0.2.1", "20260902-090000"),
+            ("192.0.2.2", "20260902-100000"),
+        ] {
+            write_capture(&root, "Switch", address, stamp, BackupKind::Running, CONFIG).unwrap();
+        }
+        let rows = history(&root, "Switch");
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        let of = |stamp: &str| {
+            rows.iter()
+                .find(|r| r.stamp.as_deref() == Some(stamp))
+                .unwrap()
+        };
+        assert_eq!(
+            of("20260901-090000").newest,
+            Some(file(of("20260902-090000")))
+        );
+        assert_eq!(
+            of("20260901-100000").newest,
+            Some(file(of("20260902-100000")))
+        );
+        assert_eq!(of("20260902-090000").newest, None);
+        assert_eq!(of("20260902-100000").newest, None);
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

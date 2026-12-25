@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 
 import { nodesForBackupDevices, searchSummary } from '../lib/configSearch';
 import { describeCapture } from '../lib/fileNames';
+import { CaptureView } from './CaptureView';
 import { ipc, type ConfigSearchDevice, type ConfigSearchResult } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { t } from '../i18n';
@@ -19,6 +20,7 @@ type Opened = { device: string; folder: string; file: string; line: number | nul
  * nothing else.
  */
 export function BackupSearch() {
+  const timeFormat = useStore((s) => s.settings.timeFormat);
   const [pattern, setPattern] = useState('');
   const [regex, setRegex] = useState(false);
   const [ignoreCase, setIgnoreCase] = useState(true);
@@ -30,7 +32,6 @@ export function BackupSearch() {
   const [note, setNote] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [text, setText] = useState<string | null>(null);
-  const hitRef = useRef<HTMLSpanElement>(null);
 
   const search = () => {
     const wanted = pattern;
@@ -62,11 +63,6 @@ export function BackupSearch() {
         setProblem(e instanceof Error ? e.message : String(e));
       });
   };
-
-  // The line that was asked for, brought into view once the text is there.
-  useEffect(() => {
-    if (text !== null) hitRef.current?.scrollIntoView?.({ block: 'center' });
-  }, [text]);
 
   const select = (devices: ConfigSearchDevice[]) => {
     const st = useStore.getState();
@@ -191,7 +187,7 @@ export function BackupSearch() {
                   <li key={`${d.folder}/${d.file}`} data-device={d.device}>
                     <span>{d.device}</span>
                     {d.address && <span className="cv-mono cv-muted">{d.address}</span>}
-                    <span className="cv-muted">{describeCapture(d.file)}</span>
+                    <span className="cv-muted">{describeCapture(d.file, timeFormat)}</span>
                     <button type="button" className="cv-btn cv-btn-small" data-action="open-without"
                       onClick={() => open({ device: d.device, folder: d.folder, file: d.file, line: null })}>
                       {t('configSearch.open')}
@@ -213,32 +209,7 @@ export function BackupSearch() {
       )}
 
       {opened && (
-        <div className="cv-capture-view" data-region="capture-view">
-          <div className="cv-capture-view-head">
-            <strong>{opened.device}</strong>
-            <span className="cv-muted">{describeCapture(opened.file)}</span>
-            <button type="button" className="cv-btn cv-btn-small" data-action="close-capture" onClick={() => setOpened(null)}>
-              {t('configSearch.close')}
-            </button>
-          </div>
-          {text === null ? (
-            <p className="cv-help">{t('configSearch.reading')}</p>
-          ) : (
-            <pre className="cv-capture-view-body" tabIndex={0} aria-label={t('configSearch.captureText', { device: opened.device })}>
-              {text.split('\n').map((l, i) => {
-                const n = i + 1;
-                const hit = n === opened.line;
-                return (
-                  <span key={n} ref={hit ? hitRef : undefined} className={hit ? 'is-hit' : undefined} data-line={n}>
-                    <span className="cv-capture-view-n">{n}</span>
-                    {l.replace(/\r$/, '')}
-                    {'\n'}
-                  </span>
-                );
-              })}
-            </pre>
-          )}
-        </div>
+        <CaptureView device={opened.device} file={opened.file} text={text} line={opened.line} onClose={() => setOpened(null)} />
       )}
     </section>
   );

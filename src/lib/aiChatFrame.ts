@@ -22,6 +22,24 @@ export interface Point {
 /** The smallest the window is still usable at. */
 export const CHAT_MIN: Size = { w: 320, h: 240 };
 
+/**
+ * What the rest of the window keeps beside a docked chat, as its root font
+ * size and as pixels, whichever is more. Down to this the top bar holds one
+ * row, the strip above the diagram fits and the diagram has a column; below
+ * 820 px the window's layout is a single column with nothing beside it.
+ */
+const BESIDE_REM = 72;
+const BESIDE_PX = 840;
+
+/**
+ * The widest a chat docked to the right may be in a window this wide, or 0
+ * where the window has no room for one beside the work: it floats there.
+ */
+export function dockRoom(view: { w: number; rem: number }): number {
+  const room = Math.floor(view.w - Math.max(BESIDE_PX, BESIDE_REM * view.rem));
+  return room >= CHAT_MIN.w ? room : 0;
+}
+
 /** The room kept between the window and the screen's edge. */
 export const MARGIN = 16;
 
@@ -75,6 +93,33 @@ export function clampButton(p: Point, button: Size, view: Size): Point {
     x: Math.round(Math.min(maxX, Math.max(edge, p.x))),
     y: Math.round(Math.min(maxY, Math.max(edge, p.y))),
   };
+}
+
+/**
+ * Where the button sits until it is dragged somewhere else: the window's
+ * bottom right corner, this far from its right and bottom edges.
+ */
+export const CORNER = { right: 8, bottom: 3 };
+
+/**
+ * The room the corner keeps for a button of this size: the button and the
+ * same margin on both of its sides. Whatever reaches the corner (the strip
+ * along the dock's bottom, the folded dock, the foot under a full screen)
+ * is at least this tall and keeps this much of its right end clear, so the
+ * button lies over nothing that can be pressed.
+ */
+export function cornerRoom(button: Size): Size {
+  return { w: Math.ceil(button.w + 2 * CORNER.right), h: Math.ceil(button.h + 2 * CORNER.bottom) };
+}
+
+/**
+ * Whether a button put at `p` would reach into the corner's room. It is
+ * then the corner's: half in the room it would lie over the end of a strip
+ * that had kept clear only of the corner itself.
+ */
+export function inCorner(p: Point, button: Size, view: Size): boolean {
+  const room = cornerRoom(button);
+  return p.x + button.w > view.w - room.w && p.y + button.h > view.h - room.h;
 }
 
 /** Whether a press has moved far enough to be a drag rather than a click. */

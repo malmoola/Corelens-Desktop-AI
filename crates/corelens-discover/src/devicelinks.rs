@@ -70,10 +70,6 @@ pub struct PortMedia {
 
 /// The device's own port table, as this family spells it — asked only of
 /// the families that answer it Cisco's way.
-pub fn port_question(version: &str) -> Option<&'static str> {
-    port_question_of(dialect_for(version).as_ref())
-}
-
 fn port_question_of(dialect: &dyn Dialect) -> Option<&'static str> {
     dialect
         .reads_cisco_details()

@@ -125,7 +125,8 @@ const groupField = (i, label) =>
   groupRows.nth(i).locator(".cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input").first();
 const option = (label) => section.locator(".cv-check", { hasText: label }).locator("input");
 // The dock's own button: the inspector's diagram summary offers "Back up devices" too, which only opens this tab.
-const backUp = () => page.locator(".cv-panel button", { hasText: /^Back up/ }).first();
+// On the run bar: a run that had failures offers its own Back up above it.
+const backUp = () => page.locator('[data-region="backup-run"] button', { hasText: /^Back up/ });
 const starts = () => page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "start_backup"));
 const namesIn = (call) => (call?.args?.input?.targets ?? []).map((t) => t.name);
 const steps = () => page.locator(".cv-group-progress li").allInnerTexts();
@@ -364,7 +365,27 @@ await emit({ kind: "failed", value: { name: "LAB-SW-A", address: "192.0.2.10", r
 await emit({ kind: "saved", value: { name: "LAB-RTR-B", address: "192.0.2.20", path: "/r", bytes: 10, kind: "running", unchanged: false } });
 await emit({ kind: "failed", value: { name: "LAB-FW-C", address: "192.0.2.30", reason: "the connection timed out" } });
 check("nothing is offered again while the run is under way", (await retryButton.count()) === 0);
+const summary = async () => ((await page.locator('.cv-backup-results [data-field="backup-summary"]').innerText().catch(() => "absent")) ?? "").trim();
+check("while it runs, one line counts what is saved and what has failed so far", (await summary()) === "1 saved, 2 failed so far", await summary());
 await finishedOnly(1, 2);
+// The results are read where the run is started, not under every list of
+// the tab: one line for how it went, what failed first, what was saved after.
+{
+  check("when it ends, the line says how the run went", (await summary()) === "1 saved, 2 failed", await summary());
+  const order = await page.evaluate(() => {
+    const before = (a, b) => Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+    const results = document.querySelector(".cv-backup-results");
+    const failed = [...(results?.querySelectorAll("p.cv-discover-problem") ?? [])];
+    return {
+      underStatus: before(document.querySelector(".cv-discover-status"), results),
+      aboveLists: before(results, document.querySelector(".cv-backup-columns")),
+      failedFirst: failed.length === 2 && before(failed.at(-1), results.querySelector('[data-region="backup-saved"]')),
+      savedListed: results?.querySelector('[data-region="backup-saved"]')?.open === true,
+    };
+  });
+  check("the results are under the status line and above the lists of the tab", order.underStatus && order.aboveLists, JSON.stringify(order));
+  check("what failed is first, and the one line saved is listed after it", order.failedFirst && order.savedListed, JSON.stringify(order));
+}
 check("when it ends, the two that failed are offered again",
   (await retryButton.count()) === 1 && (await retryButton.innerText()).trim() === "Back up the 2 that failed",
   await retryButton.innerText().catch(() => "absent"));
@@ -479,6 +500,162 @@ await finishedOnly(2, 0);
   await action.click().catch(() => {});
   await settle(page);
   check("and it ticks the same two", await onlyTheTwo());
+
+  // Two selected, one of them without an address: the button and the menu
+  // say they back up the one that has one, not "this device".
+  const addressOf = await page.evaluate(() => window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes).find((n) => n.data?.label === "LAB-FW-C")?.data.addresses);
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const fw = s.doc.pages.flatMap((p) => p.nodes).find((n) => n.data?.label === "LAB-FW-C");
+    s.updateNodeData(fw.id, { addresses: [] });
+  });
+  await settle(page);
+  await page.locator("button", { hasText: "Select none" }).click();
+  await pickTwo();
+  check("the inspector of two selected devices, one without an address, offers to back up the one that has one",
+    (await action.innerText().catch(() => "absent")).trim() === "Back up the one with an address",
+    await action.innerText().catch(() => "absent"));
+  await node("LAB-FW-C").click({ button: "right" });
+  await settle(page);
+  check("and so does their menu",
+    (await page.locator(".cv-menu button", { hasText: /^Back up the one with an address$/ }).count()) === 1,
+    JSON.stringify(await page.locator(".cv-menu button").allInnerTexts()));
+  await page.keyboard.press("Escape");
+  await page.evaluate((addresses) => {
+    const s = window.__cvStore.getState();
+    const fw = s.doc.pages.flatMap((p) => p.nodes).find((n) => n.data?.label === "LAB-FW-C");
+    s.updateNodeData(fw.id, { addresses });
+  }, addressOf);
+  await settle(page);
+  // The two ticked again in the Backups tab, as the checks below expect.
+  await page.locator("button", { hasText: "Select none" }).click();
+  await pickTwo();
+  await action.click().catch(() => {});
+  await settle(page);
+  check("(with its address back, both are ticked again)", await onlyTheTwo());
+}
+
+// ------------------------------------- the form kept, and what is missing said
+
+// What is ticked and chosen stays while another tab is looked at; what was
+// typed as a login does not. A button that cannot be pressed says why.
+{
+  const field = (label) =>
+    page.locator(".cv-discover-form .cv-field", { has: page.locator(`span:text-is("${label}")`) }).locator("input").first();
+  const tick = (label) => page.locator(".cv-backup-take .cv-check", { hasText: label }).locator("input");
+  const how = page.locator('[data-field="backup-transport"]');
+  const ticked = async (name) =>
+    page.locator(".cv-discover-table tbody tr", { hasText: name }).first().locator('input[type="checkbox"]').isChecked();
+  const line = page.locator('[data-hint="backup-missing"]');
+  const missing = () => line.locator("[data-missing]").evaluateAll((els) => els.map((e) => e.dataset.missing));
+
+  await field("Username").fill("e2e-user");
+  await field("Password").fill("e2e-not-a-password");
+  await field("Port").fill("2222");
+  await tick("Startup config").check();
+  await tick("Duo").check();
+  await how.selectOption("sshThenTelnet");
+  await settle(page);
+  check("with devices ticked, a login typed and something to take, nothing is said to be missing",
+    (await line.count()) === 0 && !(await backUp().isDisabled()) && (await backUp().innerText()).trim() === "Back up 2", await backUp().innerText());
+  // The port can be emptied while another is typed, and a field with no
+  // port in it holds the backup back and says so.
+  await field("Port").fill("");
+  await settle(page);
+  check("the backup's port field can be emptied, and then a port is said to be missing",
+    (await field("Port").inputValue()) === "" && JSON.stringify(await missing()) === '["port"]' && (await backUp().isDisabled()),
+    `${await field("Port").inputValue()} ${JSON.stringify(await missing())}`);
+  await field("Port").pressSequentially("2222");
+  await settle(page);
+  check("and a port typed into it is that port, with nothing missing", (await field("Port").inputValue()) === "2222" && (await line.count()) === 0);
+  // The SNMP copy is a write to the device: it is ticked for the run in front
+  // of the person, and is off again once the tab has been left.
+  await page.locator('[data-field="snmp-copy"]').check();
+
+  await page.locator('button[role="tab"][data-tab="ssh"]').click();
+  await settle(page);
+  check("(the Backups tab is left)", (await page.locator(".cv-collection-groups").count()) === 0);
+  await page.locator('button[role="tab"][data-tab="backup"]').click();
+  await settle(page);
+  check("after a look at another tab the same devices are ticked",
+    (await ticked("LAB-SW-A")) && (await ticked("LAB-FW-C")) && !(await ticked("LAB-RTR-B")) && (await backUp().innerText()).trim() === "Back up 2",
+    await backUp().innerText());
+  check("and the choices are as they were left",
+    (await field("Port").inputValue()) === "2222" && (await tick("Startup config").isChecked()) && (await tick("Running config").isChecked())
+      && (await tick("Duo").isChecked()) && (await how.inputValue()) === "sshThenTelnet",
+    `${await field("Port").inputValue()} ${await how.inputValue()}`);
+  check("but the SNMP copy, a write to the device, is not kept: it is off again", !(await page.locator('[data-field="snmp-copy"]').isChecked()));
+  check("what was typed as a login is not kept",
+    (await field("Username").inputValue()) === "" && (await page.locator('.cv-discover-form input[type="password"]').evaluateAll((els) => els.every((e) => e.value === ""))));
+  check("so the button cannot be pressed, and the line beside it says a login is what is missing",
+    (await backUp().isDisabled()) && JSON.stringify(await missing()) === '["login"]', JSON.stringify(await missing()));
+
+  await page.locator("button", { hasText: "Select none" }).click();
+  await tick("Running config").uncheck();
+  await tick("Startup config").uncheck();
+  await tick("Interface, ARP, MAC and routing tables").uncheck();
+  await settle(page);
+  check("each thing missing is named, in the order of the form", JSON.stringify(await missing()) === '["devices","login","take"]', JSON.stringify(await missing()));
+  const said = ((await line.innerText().catch(() => "")) ?? "").replace(/\s+/g, " ");
+  check("in words a person can act on",
+    /^Before a backup can start: Tick the devices to back up\. Choose a saved login, or type a username and a password\. Tick what to take: /.test(said), said);
+  check("on the run bar, with the button it is about", await page.evaluate(() => {
+    const run = document.querySelector('[data-region="backup-run"]');
+    return Boolean(run?.querySelector('[data-hint="backup-missing"]') && run.querySelector(".cv-btn-start"));
+  }));
+
+  // A backup over SNMP is asked for with its own login and needs the server
+  // the device sends its file to; the SSH login is then not what is missing.
+  await tick("Running config").check();
+  await tick("Interface, ARP, MAC and routing tables").check();
+  await page.locator('[data-field="snmp-copy"]').check();
+  await settle(page);
+  check("over SNMP, its login and its server are what is missing", JSON.stringify(await missing()) === '["devices","snmpLogin","snmpServer"]', JSON.stringify(await missing()));
+  await page.locator('[data-field="snmp-copy"]').uncheck();
+  await tick("Startup config").check();
+  await tick("Duo").uncheck();
+  await how.selectOption("ssh");
+  await login();
+  await settle(page);
+  check("with everything there the line goes and the button can be pressed",
+    (await line.count()) === 0 && !(await backUp().isDisabled()) && (await backUp().innerText()).trim() === "Back up 3", await backUp().innerText());
+}
+
+// ------------------------------------- a run of many devices, read at a glance
+
+// Most lines of a large run say a file was saved. They are folded under
+// their count; what failed, and a file that may be incomplete, stay in sight.
+{
+  const results = page.locator(".cv-backup-results");
+  const fold = results.locator('[data-region="backup-saved"]');
+  const summary = async () => ((await results.locator('[data-field="backup-summary"]').innerText().catch(() => "absent")) ?? "").trim();
+  await backUp().click();
+  await settle(page);
+  await emit({ kind: "started", value: { devices: 12 } });
+  for (let n = 10; n >= 1; n--) {
+    const id = String(n).padStart(2, "0");
+    await page.evaluate((pl) => window.__cvEmit(pl), { kind: "saved", value: { name: `LAB-ACC-${id}`, address: `192.0.2.1${id}`, path: `/many/${id}`, bytes: 100 + n, kind: "running", unchanged: false } });
+  }
+  await emit({ kind: "saved", value: { name: "LAB-RTR-B", address: "192.0.2.20", path: "/many/rtr", bytes: 12, kind: "running", unchanged: false, endsEarly: true } });
+  await emit({ kind: "failed", value: { name: "LAB-FW-C", address: "192.0.2.30", reason: "the connection timed out" } });
+  await finishedOnly(11, 1);
+  check("a run of many devices says how it went in one line", (await summary()) === "11 saved, 1 failed", await summary());
+  check("the files saved whole are folded under their count",
+    (await fold.evaluate((el) => el.open)) === false && ((await fold.locator("summary").innerText()) ?? "").trim() === "10 files saved" && (await fold.locator("p").count()) === 0,
+    await fold.locator("summary").innerText().catch(() => "absent"));
+  const inSight = await results.locator(":scope > p").allInnerTexts();
+  check("what failed stays in sight, first, and so does the file that may be incomplete",
+    inSight.length === 2 && inSight[0].startsWith("LAB-FW-C") && /the connection timed out/.test(inSight[0]) && inSight[1].includes("LAB-RTR-B") && /may be incomplete/.test(inSight[1]),
+    JSON.stringify(inSight));
+  check("with the button that backs up again what failed beside the line", (await results.locator('.cv-backup-summary [data-action="backup-retry-failed"]').count()) === 1);
+  await fold.locator("summary").click();
+  await settle(page);
+  const listed = await fold.locator("p").allInnerTexts();
+  check("pressed, the fold lists them, by name",
+    (await fold.evaluate((el) => el.open)) === true && listed.length === 10 && listed[0].includes("LAB-ACC-01") && listed[9].includes("LAB-ACC-10"), JSON.stringify(listed.map((l) => l.slice(0, 20))));
+  await fold.locator("summary").click();
+  await settle(page);
+  check("and pressed again folds them away", (await fold.evaluate((el) => el.open)) === false && (await fold.locator("p").count()) === 0);
 }
 
 await browser.close();

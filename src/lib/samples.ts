@@ -18,7 +18,8 @@ interface Spec {
   key: string;
   label: string;
   x: number;
-  y: number;
+  /** Which row it stands in, the topmost 0. */
+  row: number;
   type: DeviceType;
   address?: string;
   probeName?: string;
@@ -33,6 +34,17 @@ interface LinkSpec {
   rule?: LinkHealthRuleType;
 }
 
+/** The square a device's symbol is drawn in. */
+const SYMBOL = 76;
+/** The box each `Spec` position is the corner of: the samples were laid out
+ *  when a device was a 176x96 card. Its symbol sits in the middle of that
+ *  box, which is where reading the document used to move it. */
+const LAID_OUT = { width: 176, height: 96 };
+/** From one row to the next: a symbol, the name and address and status under
+ *  it, and room between those and the next symbol for a link's label and the
+ *  port at either end. */
+const ROW = 200;
+
 function build(nodes: Spec[], links: LinkSpec[], noteBody: string): ProjectDocument {
   const doc = emptyDocument();
   const page = doc.pages[0]!;
@@ -44,9 +56,9 @@ function build(nodes: Spec[], links: LinkSpec[], noteBody: string): ProjectDocum
     const node: TopoNode = {
       id,
       type: 'device',
-      position: { x: s.x, y: s.y },
-      width: 176,
-      height: 96,
+      position: { x: s.x + (LAID_OUT.width - SYMBOL) / 2, y: s.row * ROW + (LAID_OUT.height - SYMBOL) / 2 },
+      width: SYMBOL,
+      height: SYMBOL,
       data: {
         label: s.label,
         deviceType: s.type,
@@ -110,7 +122,7 @@ function build(nodes: Spec[], links: LinkSpec[], noteBody: string): ProjectDocum
   page.nodes.push({
     id: uid(),
     type: 'note',
-    position: { x: 720, y: 40 },
+    position: { x: 620, y: 40 },
     width: 300,
     height: 210,
     data: {
@@ -132,15 +144,15 @@ function branchOffice(): ProjectDocument {
   return (
       build(
         [
-          { key: 'net', label: 'Internet', x: 320, y: 0, type: 'internet' },
-          { key: 'isp', label: 'ISP gateway', x: 320, y: 120, type: 'router', address: '192.0.2.1', probeName: 'WAN1' },
-          { key: 'fw', label: 'Edge firewall', x: 320, y: 250, type: 'firewall', address: '127.0.0.1', probeName: 'Management' },
-          { key: 'core', label: 'Core switch', x: 320, y: 380, type: 'core-switch', address: '192.0.2.10' },
-          { key: 'acc', label: 'Access switch 1', x: 120, y: 510, type: 'access-switch', address: '192.0.2.11' },
-          { key: 'wlc', label: 'Wireless controller', x: 520, y: 510, type: 'wireless-controller', address: '192.0.2.20' },
-          { key: 'ap1', label: 'Wireless AP 1', x: 400, y: 640, type: 'access-point', address: '192.0.2.21' },
-          { key: 'ap2', label: 'Wireless AP 2', x: 620, y: 640, type: 'access-point', address: '192.0.2.22' },
-          { key: 'app', label: 'Application server', x: 120, y: 640, type: 'server', address: '192.0.2.50' },
+          { key: 'net', label: 'Internet', x: 320, row: 0, type: 'internet' },
+          { key: 'isp', label: 'ISP gateway', x: 320, row: 1, type: 'router', address: '192.0.2.1', probeName: 'WAN1' },
+          { key: 'fw', label: 'Edge firewall', x: 320, row: 2, type: 'firewall', address: '127.0.0.1', probeName: 'Management' },
+          { key: 'core', label: 'Core switch', x: 320, row: 3, type: 'core-switch', address: '192.0.2.10' },
+          { key: 'acc', label: 'Access switch 1', x: 120, row: 4, type: 'access-switch', address: '192.0.2.11' },
+          { key: 'wlc', label: 'Wireless controller', x: 520, row: 4, type: 'wireless-controller', address: '192.0.2.20' },
+          { key: 'ap1', label: 'Wireless AP 1', x: 400, row: 5, type: 'access-point', address: '192.0.2.21' },
+          { key: 'ap2', label: 'Wireless AP 2', x: 620, row: 5, type: 'access-point', address: '192.0.2.22' },
+          { key: 'app', label: 'Application server', x: 120, row: 5, type: 'server', address: '192.0.2.50' },
         ],
         [
           { from: 'net', to: 'isp', targetPort: 'WAN1', rule: 'follow-target' },
@@ -216,14 +228,14 @@ export const SAMPLES: Array<{
     build: () =>
       build(
         [
-          { key: 'fw', label: 'Campus firewall', x: 320, y: 0, type: 'firewall', address: '127.0.0.1' },
-          { key: 'core', label: 'Core', x: 320, y: 130, type: 'core-switch', address: '198.51.100.1' },
-          { key: 'dist', label: 'Distribution', x: 320, y: 260, type: 'distribution-switch', address: '198.51.100.2' },
-          { key: 'a1', label: 'Access A', x: 140, y: 390, type: 'access-switch', address: '198.51.100.11' },
-          { key: 'a2', label: 'Access B', x: 340, y: 390, type: 'access-switch', address: '198.51.100.12' },
-          { key: 'wlc', label: 'Wireless controller', x: 560, y: 390, type: 'wireless-controller', address: '198.51.100.20' },
-          { key: 'ap1', label: 'AP 1st floor', x: 80, y: 520, type: 'access-point', address: '198.51.100.31' },
-          { key: 'ap2', label: 'AP 2nd floor', x: 280, y: 520, type: 'access-point', address: '198.51.100.32' },
+          { key: 'fw', label: 'Campus firewall', x: 320, row: 0, type: 'firewall', address: '127.0.0.1' },
+          { key: 'core', label: 'Core', x: 320, row: 1, type: 'core-switch', address: '198.51.100.1' },
+          { key: 'dist', label: 'Distribution', x: 320, row: 2, type: 'distribution-switch', address: '198.51.100.2' },
+          { key: 'a1', label: 'Access A', x: 140, row: 3, type: 'access-switch', address: '198.51.100.11' },
+          { key: 'a2', label: 'Access B', x: 340, row: 3, type: 'access-switch', address: '198.51.100.12' },
+          { key: 'wlc', label: 'Wireless controller', x: 560, row: 3, type: 'wireless-controller', address: '198.51.100.20' },
+          { key: 'ap1', label: 'AP 1st floor', x: 80, row: 4, type: 'access-point', address: '198.51.100.31' },
+          { key: 'ap2', label: 'AP 2nd floor', x: 280, row: 4, type: 'access-point', address: '198.51.100.32' },
         ],
         [
           { from: 'fw', to: 'core', sourcePort: 'port2', targetPort: 'Te1/1/1', label: 'Uplink' },
@@ -243,14 +255,14 @@ export const SAMPLES: Array<{
     build: () =>
       build(
         [
-          { key: 'isp', label: 'ISP', x: 320, y: 0, type: 'internet' },
-          { key: 'edge', label: 'Edge router', x: 320, y: 120, type: 'router', address: '203.0.113.1' },
-          { key: 'fw', label: 'Firewall HA group', x: 320, y: 250, type: 'firewall', address: '127.0.0.1' },
-          { key: 'core', label: 'Core pair', x: 320, y: 380, type: 'core-switch', address: '203.0.113.10' },
-          { key: 'esx', label: 'Hypervisor hosts', x: 140, y: 510, type: 'vm', address: '203.0.113.20' },
-          { key: 'vip', label: 'Application VIP', x: 140, y: 640, type: 'application', address: '203.0.113.30' },
-          { key: 'vpn', label: 'VPN to branch', x: 540, y: 510, type: 'vpn', address: '203.0.113.40' },
-          { key: 'saas', label: 'SaaS / cloud', x: 540, y: 640, type: 'private-cloud', address: '203.0.113.50' },
+          { key: 'isp', label: 'ISP', x: 320, row: 0, type: 'internet' },
+          { key: 'edge', label: 'Edge router', x: 320, row: 1, type: 'router', address: '203.0.113.1' },
+          { key: 'fw', label: 'Firewall HA group', x: 320, row: 2, type: 'firewall', address: '127.0.0.1' },
+          { key: 'core', label: 'Core pair', x: 320, row: 3, type: 'core-switch', address: '203.0.113.10' },
+          { key: 'esx', label: 'Hypervisor hosts', x: 140, row: 4, type: 'vm', address: '203.0.113.20' },
+          { key: 'vip', label: 'Application VIP', x: 140, row: 5, type: 'application', address: '203.0.113.30' },
+          { key: 'vpn', label: 'VPN to branch', x: 560, row: 3, type: 'vpn', address: '203.0.113.40' },
+          { key: 'saas', label: 'SaaS / cloud', x: 780, row: 3, type: 'private-cloud', address: '203.0.113.50' },
         ],
         [
           { from: 'isp', to: 'edge', targetPort: 'Gi0/0/0', rule: 'follow-target' },

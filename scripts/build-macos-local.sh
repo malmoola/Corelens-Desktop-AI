@@ -4,7 +4,7 @@
 #
 #   bash scripts/build-macos-local.sh [--no-npm-ci] [--no-sbom] [--no-tests] [--dry-run]
 #
-# Runs on an Apple Silicon Mac with macOS's own bash 3.2 or a newer one.
+# Runs on a Mac with macOS's own bash 3.2 or a newer one.
 # Before the first run, install (each is checked, and a missing one is named
 # with the command that installs it):
 #   - Xcode's command-line tools:   xcode-select --install
@@ -12,10 +12,6 @@
 #       curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 #       rustup target add aarch64-apple-darwin x86_64-apple-darwin
 #   - Node 22.15 or later:          https://nodejs.org (the 22 LTS installer), or brew install node@22
-#   - Python 3.12 with pip, the sidecar's pinned version: the python.org
-#     installer from https://www.python.org/downloads/macos/ (as CI's
-#     setup-python does), or brew install python@3.12. CORELENS_PYTHON may
-#     name the interpreter.
 #
 # The steps, in the job's order:
 #   1. prerequisites, as above; and a note on the stencil converters the
@@ -23,12 +19,12 @@
 #      libvisio's vss2xhtml/vsd2xhtml (brew install libvisio) and LibreOffice
 #      for metafiles (brew install --cask libreoffice)
 #   2. npm ci
-#   3. the Mac-only tests the job runs first: pings over the ICMP socket,
-#      the folder bookmarks, and the assistants' bridge socket
+#   3. the Mac-only tests the job runs first: pings over the ICMP socket
+#      and the assistants' bridge socket
 #   4. code signing: a "Developer ID Application" identity in your keychains
 #      (security find-identity -v -p codesigning), or the one named in
-#      APPLE_SIGNING_IDENTITY, signs the sidecar, the app under the hardened
-#      runtime and the disk image. Without one the app is signed ad hoc, as
+#      APPLE_SIGNING_IDENTITY, signs the app under the hardened runtime and
+#      the disk image. Without one the app is signed ad hoc, as
 #      a fork's CI build is, and macOS asks before it opens the first time.
 #      Notarisation: with APPLE_API_KEY (the App Store Connect key id),
 #      APPLE_API_ISSUER (its issuer id) and APPLE_API_KEY_PATH (the .p8 file)
@@ -38,37 +34,33 @@
 #      first submissions can take hours. Ctrl-C and run again without the
 #      three variables for a signed build that is not notarised.
 #      Nothing here prints a key, a password or a token, or copies a key file.
-#   5. the collector sidecar: sidecar/build/macos.sh with Python 3.12 (a
-#      pinned, checksummed relocatable CPython, arm64 only), smoke-tested
-#   6. the updater signature, when TAURI_SIGNING_PRIVATE_KEY is set or
+#   5. the updater signature, when TAURI_SIGNING_PRIVATE_KEY is set or
 #      ~/.tauri/corelens-desktop-ai.key exists (password from
 #      TAURI_SIGNING_PRIVATE_KEY_PASSWORD, empty when unset); and the update
 #      pass from CORELENS_UPDATE_TOKEN, checked against the installers'
 #      repository when it is set
-#   7. tauri build --target universal-apple-darwin with
-#      tauri.sidecar.conf.json (plus the ad hoc signing config without an
-#      identity, and tauri.updater.conf.json with the updater key), through
-#      cargo-auditable so `cargo audit bin` can read what shipped. Build
-#      paths are remapped out of the binary (CARGO_ENCODED_RUSTFLAGS, this
-#      step only). `npm run build` inside it checks the built page with
-#      scripts/check-release-bundle.mjs, which is run again after it.
-#   8. the file names a download URL can carry (scripts/asset-names.mjs),
-#      the collector smoke-tested from inside the built app, and
-#      codesign --verify of the app
-#   9. with an identity: the disk image signed (and notarised and stapled
+#   6. tauri build --target universal-apple-darwin (with the ad hoc signing
+#      config without an identity, and tauri.updater.conf.json with the
+#      updater key), through cargo-auditable so `cargo audit bin` can read
+#      what shipped. Build paths are remapped out of the binary
+#      (CARGO_ENCODED_RUSTFLAGS, this step only). `npm run build` inside it
+#      checks the built page with scripts/check-release-bundle.mjs, which
+#      is run again after it.
+#   7. the file names a download URL can carry (scripts/asset-names.mjs)
+#      and codesign --verify of the app
+#   8. with an identity: the disk image signed (and notarised and stapled
 #      with the key), then every program in the app checked for the team
 #      and the hardened runtime, and Gatekeeper asked as on a double-click
-#  10. the SBOM and audit of what shipped: cargo audit of both
+#   9. the SBOM and audit of what shipped: cargo audit of both
 #      architectures' executables (reported, not failed), cargo cyclonedx,
-#      pip-audit of the sidecar (fails on an advisory not written up in
-#      sidecar/pip-audit-ignore.txt), the npm SBOM, into bundle/dmg/sbom
-#  11. SHA256SUMS.txt beside the .dmg, and a summary
+#      the npm SBOM, into bundle/dmg/sbom
+#  10. SHA256SUMS.txt beside the .dmg, and a summary
 #
 # The first build may make macOS ask whether Terminal may control Finder:
 # that is the bundler arranging the disk image's window. Allow it.
 #
 # --no-npm-ci keeps node_modules as it is. --no-sbom skips cargo-auditable
-# and step 10 (a quicker build for trying something; not what is shipped).
+# and step 9 (a quicker build for trying something; not what is shipped).
 # --no-tests skips step 3. --dry-run checks nothing that needs a Mac, runs
 # nothing, and prints each step's commands instead.
 set -euo pipefail
@@ -117,7 +109,6 @@ run() {
 }
 
 version="$(node -p "require('./package.json').version" 2>/dev/null || sed -n 's/^  "version": "\(.*\)",$/\1/p' package.json)"
-pinned="$(tr -d '[:space:]' < sidecar/.python-version)"
 scratch="$root/target/build-macos-local"
 [ "$dry" = 1 ] && say "Dry run: nothing is installed, built or signed; the commands are printed."
 
@@ -133,10 +124,6 @@ missing() {
 
 if [ "$(uname -s)" != Darwin ]; then
   missing "this is $(uname -s), not macOS" "The .dmg is made with hdiutil and codesign, which exist only on a Mac."
-elif [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" != 1 ]; then
-  missing "an Apple Silicon Mac" \
-    "The collector sidecar carries an arm64 Python (cryptography has no Intel wheel" \
-    "at the pinned release) and is smoke-tested by running it, which an Intel Mac cannot."
 fi
 
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -171,39 +158,14 @@ else
   fi
 fi
 
-# A CPython of the sidecar's pinned version, with pip: CORELENS_PYTHON, then
-# python3.12 on PATH, then where the python.org installer and Homebrew put it.
-find_python() {
-  local c v
-  for c in "${CORELENS_PYTHON:-}" python3.12 \
-    "/Library/Frameworks/Python.framework/Versions/$pinned/bin/python$pinned" \
-    "/opt/homebrew/bin/python$pinned" "/usr/local/bin/python$pinned"; do
-    [ -n "$c" ] || continue
-    command -v "$c" >/dev/null 2>&1 || continue
-    v="$("$c" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" || continue
-    [ "$v" = "$pinned" ] || continue
-    "$c" -m pip --version >/dev/null 2>&1 || continue
-    command -v "$c"
-    return 0
-  done
-  return 1
-}
-python="$(find_python || true)"
-if [ -z "$python" ]; then
-  missing "Python $pinned with pip (the sidecar's pinned version, sidecar/.python-version)" \
-    "The python.org installer: https://www.python.org/downloads/macos/ (the latest $pinned.x)," \
-    "or: brew install python@$pinned. CORELENS_PYTHON=/path/to/python$pinned names another."
-fi
-
 if [ "$problems" -gt 0 ]; then
   if [ "$dry" = 1 ]; then
     say "(dry run: $problems prerequisite(s) missing here; carrying on to print the steps)"
-    python="${python:-python$pinned}"
   else
     fail "$problems prerequisite(s) missing; install them as above and run again"
   fi
 else
-  say "node $(node --version), $(cargo --version), $("$python" --version) at $python (pinned: $pinned)"
+  say "node $(node --version), $(cargo --version)"
 fi
 
 # Not needed to build: what the app itself looks for when stencils are
@@ -234,7 +196,6 @@ fi
 if [ "$tests" = 1 ]; then
   step "The Mac-only tests"
   run cargo test -p corelens-probe --lib icmp
-  run cargo test -p corelens-macos
   run cargo test -p corelens-mcp --lib bridge
 fi
 
@@ -291,20 +252,6 @@ else
 fi
 
 # ---------------------------------------------------------------- 5
-step "Collector sidecar (Python $pinned)"
-# sidecar/build/macos.sh installs with the Python it is given and runs its
-# smoke test with `python3`, which CI's setup-python makes the same one.
-pybin="$scratch/python-bin"
-if [ "$dry" = 1 ]; then
-  say "(python3 on PATH is made $python for this build)"
-else
-  mkdir -p "$pybin"
-  ln -sf "$python" "$pybin/python3"
-  export PATH="$pybin:$PATH"
-fi
-run bash sidecar/build/macos.sh "$python"
-
-# ---------------------------------------------------------------- 6
 step "Updater signature"
 keyfile="$HOME/.tauri/corelens-desktop-ai.key"
 updater=0
@@ -346,7 +293,7 @@ else
   say "No update pass (CORELENS_UPDATE_TOKEN): copies of this build cannot download an update and are updated by hand."
 fi
 
-# ---------------------------------------------------------------- 7
+# ---------------------------------------------------------------- 6
 runner="$root/scripts/sbom/cargo-auditable-runner"
 if [ "$sbom" = 1 ]; then
   step "SBOM tools"
@@ -361,7 +308,10 @@ if [ "$sbom" = 1 ]; then
   run "$runner" --version
 fi
 
-configs=(--config src-tauri/tauri.sidecar.conf.json)
+# Nothing with an identity, no updater key and --no-sbom: an array that may
+# be empty is expanded only through ${a[@]+...}, which macOS's bash 3.2
+# needs under `set -u`.
+configs=()
 if [ -z "$identity" ]; then
   configs+=(--config "$adhoc_config")
 fi
@@ -390,11 +340,11 @@ done
 say "(build paths remapped: \$HOME to /build/home, the cargo registry to /build/registry, this checkout to /build/src)"
 (
   export CARGO_ENCODED_RUSTFLAGS="$encoded"
-  run npm run tauri build -- --target "$tauri_target" "${configs[@]}"
+  run npm run tauri build -- --target "$tauri_target" ${configs[@]+"${configs[@]}"}
 )
 
-# ---------------------------------------------------------------- 8
-step "Asset names, the page and the collector inside the app"
+# ---------------------------------------------------------------- 7
+step "Asset names, the page and the app's signature"
 run node scripts/asset-names.mjs "$bundle/dmg" "$bundle/macos"
 run node scripts/check-release-bundle.mjs dist
 if [ "$dry" = 1 ]; then
@@ -408,10 +358,9 @@ else
   [ -n "$app" ] || fail "no .app in $bundle/macos"
   [ -n "$dmg" ] || fail "no .dmg in $bundle/dmg"
 fi
-run "$python" sidecar/build/smoke.py "$app/Contents/Resources/sidecar/bin/python" resources/templates/ntc
 run codesign --verify --deep --strict --verbose=1 "$app"
 
-# ---------------------------------------------------------------- 9
+# ---------------------------------------------------------------- 8
 app_notarized=no
 dmg_notarized=no
 if [ -n "$identity" ]; then
@@ -485,7 +434,7 @@ if [ -n "$identity" ]; then
   fi
 fi
 
-# ---------------------------------------------------------------- 10
+# ---------------------------------------------------------------- 9
 if [ "$sbom" = 1 ]; then
   step "SBOM and audit of what shipped"
   out="$bundle/dmg/sbom"
@@ -502,20 +451,10 @@ if [ "$sbom" = 1 ]; then
     run cargo cyclonedx --format json --target aarch64-apple-darwin --override-filename corelens-rust.cdx
   )
   run mv -f src-tauri/corelens-rust.cdx.json "$out/corelens-rust.cdx.json"
-  # pip-audit in a venv of its own, so nothing is installed into the Python above.
-  venv="$scratch/audit-venv"
-  [ -x "$venv/bin/python" ] || run "$python" -m venv "$venv"
-  run "$venv/bin/python" -m pip install --disable-pip-version-check -q pip-audit==2.10.1
-  ignore=()
-  while read -r first _; do
-    case "$first" in [A-Z]*) ignore+=(--ignore-vuln "$first") ;; esac
-  done < sidecar/pip-audit-ignore.txt
-  run "$venv/bin/python" -m pip_audit -r sidecar/requirements.txt --require-hashes --disable-pip \
-    ${ignore[@]+"${ignore[@]}"} --format cyclonedx-json -o "$out/sidecar-python.cdx.json"
   run npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --omit dev --output-format JSON --output-file "$out/page-npm.cdx.json"
 fi
 
-# ---------------------------------------------------------------- 11
+# ---------------------------------------------------------------- 10
 step "Checksums"
 if [ "$dry" = 1 ]; then
   say "+ (cd $bundle/dmg && shasum -a 256 $(basename "$dmg") > SHA256SUMS.txt)"
@@ -552,7 +491,7 @@ else
 fi
 say "  3. Check what macOS says of it:"
 say "     spctl --assess --type execute -vv \"/Applications/Corelens Desktop AI.app\""
-say "  4. In the app: Help, About shows version $version; Discover, Collect should find the collector."
+say "  4. In the app: Help, About shows version $version."
 say "  5. To import Visio stencils on this Mac: brew install libvisio (and brew install --cask libreoffice for metafiles)."
 if [ "$updater_sig" = yes ]; then
   say "  6. The update archive and its signature are in $root/$bundle/macos (for a release, scripts/publish-update.sh)."

@@ -31,10 +31,8 @@ mod sonic;
 mod vyatta;
 
 mod dell_os10;
-mod esxi;
 mod linux;
 mod onyx;
-mod windows;
 
 use dialect::Dialect;
 
@@ -92,12 +90,8 @@ pub enum Platform {
     Onyx,
     /// Dell SmartFabric OS10: `platform/dell_os10.rs`.
     DellOs10,
-    /// VMware ESXi's shell: `platform/esxi.rs`.
-    Esxi,
     /// A Linux host's shell, Proxmox VE among them (catalog `hosts`): `platform/linux.rs`.
     Linux,
-    /// Windows over OpenSSH with PowerShell as its shell: `platform/windows.rs`.
-    Windows,
 }
 
 /// Where in the CLI a session is.
@@ -145,9 +139,7 @@ impl Platform {
             (Sonic, _) => sonic::prompt(host, user),
             (Onyx, m) => onyx::prompt(host, m),
             (DellOs10, m) => dell_os10::prompt(host, m),
-            (Esxi, _) => esxi::prompt(host, user),
             (Linux, _) => linux::prompt(host, user),
-            (Windows, _) => windows::prompt(user),
         }
     }
 
@@ -170,7 +162,7 @@ impl Platform {
             }
             Aoscx | Aoss | CiscoIosxr | CiscoS300 | CiscoViptela | CiscoWlcAireos => None,
             MikrotikRouteros | UbiquitiEdgeos | Vyos | Cumulus | CumulusNvue | Sonic => None,
-            Onyx | DellOs10 | Esxi | Linux | Windows => None,
+            Onyx | DellOs10 | Linux => None,
             HpeComware => Some(&comware::Comware),
             HuaweiVrp => Some(&vrp::Vrp),
             RuckusIcx => Some(&icx::Icx),
@@ -219,9 +211,7 @@ impl Platform {
             Sonic => sonic::unknown(command),
             Onyx => onyx::unknown(command),
             DellOs10 => dell_os10::unknown(),
-            Esxi => esxi::unknown(command),
             Linux => linux::unknown(command),
-            Windows => windows::unknown(command),
         }
     }
 
@@ -257,7 +247,7 @@ impl Platform {
             Cumulus | CumulusNvue | Sonic => false,
             Onyx => onyx::is_session_command(&starts),
             DellOs10 => dell_os10::is_session_command(&starts),
-            Esxi | Linux | Windows => false,
+            Linux => false,
         }
     }
 
@@ -294,18 +284,13 @@ impl Platform {
         !matches!(self, Platform::Onyx)
     }
 
-    /// Whether the platform has a pager at all: a shell (ESXi, a Linux host,
-    /// Windows, Cumulus, SONiC) prints a reply whole, whatever a device's
+    /// Whether the platform has a pager at all: a shell (a Linux host,
+    /// Cumulus, SONiC) prints a reply whole, whatever a device's
     /// `page_lines` says.
     pub fn has_pager(self) -> bool {
         !matches!(
             self,
-            Platform::Esxi
-                | Platform::Linux
-                | Platform::Windows
-                | Platform::Cumulus
-                | Platform::CumulusNvue
-                | Platform::Sonic
+            Platform::Linux | Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic
         )
     }
 
@@ -342,7 +327,7 @@ impl Platform {
             Platform::Cumulus | Platform::CumulusNvue | Platform::Sonic => false,
             Platform::Onyx => onyx::enters_config(c),
             Platform::DellOs10 => dell_os10::enters_config(c),
-            Platform::Esxi | Platform::Linux | Platform::Windows => false,
+            Platform::Linux => false,
         }
     }
 
@@ -426,7 +411,7 @@ impl Platform {
             Onyx => onyx::more(from, to),
             DellOs10 => dell_os10::MORE.into(),
             // A shell has no pager.
-            Esxi | Linux | Windows => String::new(),
+            Linux => String::new(),
         }
     }
 
@@ -445,7 +430,7 @@ impl Platform {
             ),
             CiscoNxos | Panos | Onyx => "\r\x1b[K".into(),
             CiscoAsa | CiscoFtd | Fortios | Junos | CiscoS300 | CiscoViptela | CiscoWlcAireos
-            | DellOs10 | Esxi | Linux | Windows => format!("\r{}\r", " ".repeat(width)),
+            | DellOs10 | Linux => format!("\r{}\r", " ".repeat(width)),
             Aoscx => aoscx::WIPE.into(),
             Aoss => aoss::WIPE.into(),
             HpeComware | HuaweiVrp | RuckusIcx | ExtremeExos | ArubaOs | Fortiswitch => {

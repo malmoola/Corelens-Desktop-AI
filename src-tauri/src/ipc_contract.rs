@@ -126,6 +126,7 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<Check>("check");
     contract::<VisioDrawing>("visio_drawing");
     contract::<crate::applog::ClientError>("client_error");
+    contract::<crate::applog::PageNote>("page_note");
     contract::<crate::baselines::BaselineInput>("baseline_input");
     contract::<corelens_discover::baseline::DeviceKeys>("device_keys");
     contract::<crate::connected::ConnectedScope>("connected_scope");
@@ -133,6 +134,7 @@ fn every_input_reads_the_frontends_payload_and_nothing_more() {
     contract::<corelens_advisories::DeviceIn>("advisory_device");
     contract::<crate::terminal::TerminalLogin>("terminal_login");
     contract::<crate::neighbours::NeighboursInput>("neighbours_input");
+    contract::<crate::live_compare::CompareLiveInput>("compare_live_input");
 }
 
 /// Arbitrary JSON, a few levels deep.
@@ -179,10 +181,12 @@ proptest! {
         survives::<Check>(&v);
         survives::<VisioDrawing>(&v);
         survives::<crate::applog::ClientError>(&v);
+        survives::<crate::applog::PageNote>(&v);
         survives::<crate::baselines::BaselineInput>(&v);
         survives::<corelens_discover::baseline::DeviceKeys>(&v);
         survives::<crate::terminal::TerminalLogin>(&v);
         survives::<crate::neighbours::NeighboursInput>(&v);
+        survives::<crate::live_compare::CompareLiveInput>(&v);
     }
 
     /// Each fixture with one of its values replaced by something arbitrary:

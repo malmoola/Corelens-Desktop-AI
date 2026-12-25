@@ -89,7 +89,8 @@ const focused = () => page.evaluate(() => {
   check("Enter opens the one focused", (await page.locator(".cv-nav-item.is-current").innerText()) === "Discover");
 
   // Ctrl and a digit, from the canvas.
-  await page.locator(".react-flow__pane").click({ position: { x: 400, y: 300 } });
+  // Beside a dock on the right the canvas is 400 px wide: well inside it.
+  await page.locator(".react-flow__pane").click({ position: { x: 200, y: 60 } });
   await page.keyboard.down("Control");
   await settle(page);
   const digit = () => page.evaluate(() => getComputedStyle(document.querySelector(".cv-nav-item[data-key]"), "::after").content);

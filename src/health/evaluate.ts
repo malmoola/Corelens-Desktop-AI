@@ -7,11 +7,33 @@ import type {
 } from '../types/domain';
 
 /**
+ * The check a device's state is read from, and whose result is shown
+ * beside it.
+ *
+ * The primary enabled probe, or the first enabled one where none is marked.
+ * While that one answers well, another check of the device that fails (or,
+ * failing none, one that answers slowly) speaks instead: a device whose
+ * management port answers and whose service does not is not simply up.
+ */
+export function decidingProbe(probes: readonly Probe[], runtime: ReadonlyMap<string, ProbeRuntime>): Probe | undefined {
+  const enabled = probes.filter((p) => p.enabled && p.kind !== 'manual');
+  const primary = enabled.find((p) => p.isPrimary) ?? enabled[0];
+  if (!primary) return probes.find((p) => p.enabled);
+  if (primary.maintenance || runtime.get(primary.id)?.status !== 'healthy') return primary;
+  const others = enabled.filter((p) => p !== primary && !p.maintenance);
+  const saying = (status: HealthStatus) => others.find((p) => runtime.get(p.id)?.status === status);
+  return saying('down') ?? saying('warning') ?? primary;
+}
+
+/**
  * Aggregate a node's probes into one node status.
  *
- * The primary enabled probe wins. If no probe is marked primary, the first
- * enabled probe is used. A node with no enabled probes is `unknown`, not
- * `healthy` — Corelens never reports health it has not observed.
+ * The primary check decides whether the device is up or down. Where it
+ * answers and another enabled check fails or is slow, the device is a
+ * warning: never down on that account, and never plainly healthy. A check
+ * in maintenance says nothing about the device. A node with no enabled
+ * probes is `unknown`, not `healthy` — Corelens never reports health it has
+ * not observed.
  */
 export function nodeStatus(
   probes: Probe[],
@@ -30,7 +52,8 @@ export function nodeStatus(
   if (!primary) return 'unknown';
   if (primary.maintenance) return 'maintenance';
 
-  return runtime.get(primary.id)?.status ?? 'unknown';
+  const own = runtime.get(primary.id)?.status ?? 'unknown';
+  return own === 'healthy' && decidingProbe(probes, runtime) !== primary ? 'warning' : own;
 }
 
 /** Worst-of comparison used by the both-endpoints rule and the dashboard. */

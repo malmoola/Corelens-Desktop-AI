@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moveSession, nudgeSession } from './sshOrder';
+import { beganAt, moveSession, nudgeSession } from './sshOrder';
 
 const tabs = () => ['a', 'b', 'c', 'd'].map((id) => ({ id, label: id.toUpperCase() }));
 const order = (l: { id: string }[]) => l.map((t) => t.id).join('');
@@ -38,5 +38,18 @@ describe('the order of the session tabs', () => {
     expect(order(nudgeSession(had, 'b', -1))).toBe('bacd');
     expect(nudgeSession(had, 'a', -1)).toBe(had);
     expect(nudgeSession(had, 'd', 1)).toBe(had);
+  });
+});
+
+// Every session of a day to one device had one file, named 000000.
+describe('the moment a session began, which names its log', () => {
+  const at = new Date(2026, 11, 25, 4, 43, 9);
+  it('is the time, to the second', () => {
+    expect(beganAt([], '192.0.2.1', at)).toBe('20261225-044309');
+  });
+  it('is never one another session to the same address has', () => {
+    const open = [{ address: '192.0.2.1', began: '20261225-044309' }, { address: '192.0.2.1', began: '20261225-044310' }, { address: '192.0.2.2', began: '20261225-044311' }];
+    expect(beganAt(open, '192.0.2.1', at)).toBe('20261225-044311');
+    expect(beganAt(open, '192.0.2.3', at)).toBe('20261225-044309');
   });
 });

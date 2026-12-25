@@ -162,6 +162,7 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
             enabled: false,
         });
     }
+    let hostname = without_cluster_role(hostname);
     if hostname.is_empty() || hostname.len() > 64 {
         return None;
     }
@@ -246,6 +247,54 @@ pub fn prompt_from_line(line: &str) -> Option<Prompt> {
     })
 }
 
+/// The name in front of an Onyx switch's part in its cluster: `sw1
+/// [standalone: master] >`, `sw1 [my-vip: standby] (config) #`. The
+/// brackets hold the cluster and the part, `master` or `standby`, and a
+/// mode in round brackets may follow. Built from NVIDIA's Onyx User
+/// Manual. Any other text is given back as it is.
+fn without_cluster_role(head: &str) -> &str {
+    let named = || {
+        let (name, rest) = head.split_once(" [")?;
+        let (inside, mode) = rest.split_once(']')?;
+        let (cluster, role) = inside.rsplit_once(": ")?;
+        let mode = mode.trim();
+        (!cluster.trim().is_empty()
+            && ["master", "standby"].contains(&role.trim())
+            && (mode.is_empty() || (mode.starts_with('(') && mode.ends_with(')'))))
+        .then_some(name)
+    };
+    named().unwrap_or(head)
+}
+
+/// The device's own name as its version reply states it, for a prompt that
+/// states none: the header line of an FTD's (`----[ name ]----`), or the
+/// line a device gives its uptime on (`name up 87 days` on an ASA and an
+/// FTD, `name uptime is 3 weeks` on IOS).
+pub fn name_in_version(version: &str) -> Option<String> {
+    let one_word = |name: &str| {
+        let name = name.trim();
+        (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| name.to_string())
+    };
+    let header = version.lines().map(str::trim).find_map(|line| {
+        let inside = line.strip_prefix('-')?.strip_suffix('-')?;
+        let name = inside
+            .trim_start_matches('-')
+            .trim_end_matches('-')
+            .strip_prefix('[')?
+            .strip_suffix(']')?;
+        one_word(name)
+    });
+    header.or_else(|| {
+        version.lines().map(str::trim).find_map(|line| {
+            let (name, time) = line
+                .split_once(" up ")
+                .or_else(|| line.split_once(" uptime is "))?;
+            time.starts_with(|c: char| c.is_ascii_digit())
+                .then(|| one_word(name))?
+        })
+    })
+}
+
 /// Whether a prompt is an FTD's command line: `>` with no hostname. It has
 /// no `enable` and needs none — it reads its configuration as it is — and
 /// no startup configuration: an FMC-managed FTD's is kept by the FMC.
@@ -254,11 +303,14 @@ pub fn is_ftd_prompt(prompt: &Prompt) -> bool {
 }
 
 /// Whether a prompt is FortiOS's or FortiSwitchOS's: `host # `,
-/// `host $ `, `host (vdom) # ` — a space before the mark, which no other
-/// platform's prompt has. FortiOS has no `enable` and no running-config.
+/// `host $ `, `host (vdom) # ` — a space before the mark. Onyx's prompt has
+/// one too, after its part in a cluster in square brackets. FortiOS has no `enable` and no running-config.
 pub fn is_fortios_prompt(prompt: &Prompt) -> bool {
     let t = prompt.text.trim_end();
-    (t.ends_with(" #") || t.ends_with(" $")) && !t.contains('@')
+    let head = &t[..t.len() - t.chars().next_back().map_or(0, char::len_utf8)];
+    (t.ends_with(" #") || t.ends_with(" $"))
+        && !t.contains('@')
+        && without_cluster_role(head) == head
 }
 
 /// The prompt on a rendered screen, if the device has drawn one.
@@ -298,6 +350,29 @@ fn is_route_processor(text: &str) -> bool {
 
 fn is_hostname_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'
+}
+
+/// Whether a version reply is ExtremeXOS's. Its prompt shows the switch's
+/// name and then how many commands the session has typed (`name.3 #`), so
+/// the name read off it is one thing at login and another a command later.
+pub fn counts_commands_in_its_prompt(version: &str) -> bool {
+    version.to_ascii_lowercase().contains("extremexos")
+}
+
+/// The name in front of the count of commands typed: `name.3` is `name`.
+/// Only for a prompt that carries such a count; a name with no number
+/// after its last dot is left as it is.
+pub fn without_command_count(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((host, count))
+            if !host.is_empty()
+                && !count.is_empty()
+                && count.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            host
+        }
+        _ => name,
+    }
 }
 
 /// Whether the device is waiting for a keypress before showing more output.
@@ -555,6 +630,12 @@ impl WholeChars {
         self.held = bytes.split_off(cut);
         String::from_utf8_lossy(&bytes).into_owned()
     }
+
+    /// The bytes held for the next piece, given up: for a reader that goes
+    /// on in bytes where this one read text.
+    pub fn take_held(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.held)
+    }
 }
 
 /// How many bytes at the end begin a character and do not finish it.
@@ -673,7 +754,7 @@ pub fn command_was_rejected(output: &str) -> Option<String> {
             || t.contains("Invalid input detected")
             || t.contains("Incomplete command")
             || t.contains("Permission denied")
-            || t.contains("Authorization failed")
+            || lower.contains("authorization failed")
             // FortiOS and FortiSwitchOS, met in a lab.
             || lower.starts_with("command parse error")
             || lower.contains("unknown command")
@@ -1110,6 +1191,28 @@ mod tests {
         );
     }
 
+    /// An FTD names itself in its version reply and nowhere in its prompt.
+    #[test]
+    fn a_device_whose_prompt_has_no_name_is_named_by_its_version() {
+        let name = |v: &str| name_in_version(v).unwrap_or_default();
+        assert_eq!(
+            name("-------------------[ FTD-1 ]--------------------\r\nModel : Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build 172)\r\n----------------------------------------------------\r\n"),
+            "FTD-1"
+        );
+        assert_eq!(
+            name("Compiled on Mon\n\nfw-edge up 87 days 4 hours\n"),
+            "fw-edge"
+        );
+        assert_eq!(
+            name("Interface Ethernet1/1 is up 3 days\nIt has been up 4 days"),
+            ""
+        );
+        assert_eq!(
+            name("----------------------------------------------------\n"),
+            ""
+        );
+    }
+
     /// An FTD's command line: `> ` after its banner, with no hostname.
     #[test]
     fn an_ftd_prompt_is_the_mark_alone() {
@@ -1159,6 +1262,35 @@ mod tests {
         assert_eq!(p.hostname, "Lab_BranchOffice01");
         // Not super_admin, so a backup must not claim it can escalate.
         assert!(!p.enabled);
+    }
+
+    /// Onyx draws the switch's part in its cluster between the name and the
+    /// mark. The name is what stands in front, and the space before the
+    /// mark does not make it FortiOS.
+    #[test]
+    fn an_onyx_prompt_names_the_switch_in_front_of_its_role() {
+        for (drawn, name, enabled) in [
+            ("ONYX-1 [standalone: master] > ", "ONYX-1", false),
+            ("ONYX-1 [standalone: master] # ", "ONYX-1", true),
+            ("sw-2 [my-vip: standby] (config) # ", "sw-2", true),
+            (
+                "a-long-switch-name-in-row-12-rack-07 [a-long-cluster-name-of-row-12: master] # ",
+                "a-long-switch-name-in-row-12-rack-07",
+                true,
+            ),
+        ] {
+            let p = find_prompt(drawn).unwrap_or_else(|| panic!("{drawn} is a prompt"));
+            assert_eq!((p.hostname.as_str(), p.enabled), (name, enabled), "{drawn}");
+            assert!(!is_fortios_prompt(&p), "{drawn}");
+        }
+        // Brackets that hold no such role are output.
+        for output in [
+            "vlan 10 [name: STAFF] #",
+            "sw1 [standalone: master] and more #",
+            "sw1 [master] #",
+        ] {
+            assert!(find_prompt(output).is_none(), "{output}");
+        }
     }
 
     #[test]
@@ -1475,6 +1607,7 @@ SW1#";
         // Without this the error is silently saved as a backup.
         assert!(command_was_rejected("% Invalid input detected at '^' marker.").is_some());
         assert!(command_was_rejected("% Permission denied").is_some());
+        assert!(command_was_rejected("Command authorization failed.").is_some());
         assert!(command_was_rejected("^\n% Incomplete command.").is_some());
         assert!(command_was_rejected("hostname SW1\ninterface Gi0/1").is_none());
     }
@@ -1679,5 +1812,25 @@ SW1#";
             extract_output(plain, "show version"),
         );
         assert_eq!(readable("nothing to do here\n"), "nothing to do here\n");
+    }
+
+    #[test]
+    fn a_count_of_commands_after_a_prompt_s_name_is_no_part_of_the_name() {
+        assert!(counts_commands_in_its_prompt(
+            "Image   : ExtremeXOS version 31.7.1.4 by release-manager"
+        ));
+        assert!(!counts_commands_in_its_prompt(
+            "Cisco IOS XE Software, Version 17.09.04a"
+        ));
+        assert_eq!(without_command_count("ACCESS-SW.1"), "ACCESS-SW");
+        assert_eq!(without_command_count("ACCESS-SW.27"), "ACCESS-SW");
+        // A name with dots of its own keeps them.
+        assert_eq!(
+            without_command_count("sw1.lab.example.4"),
+            "sw1.lab.example"
+        );
+        assert_eq!(without_command_count("sw1.lab.example"), "sw1.lab.example");
+        assert_eq!(without_command_count("ACCESS-SW"), "ACCESS-SW");
+        assert_eq!(without_command_count(".3"), ".3");
     }
 }

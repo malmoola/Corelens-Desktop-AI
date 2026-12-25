@@ -1,6 +1,7 @@
 //! Device actions that are not an assistant's, written to the ledger.
 //!
-//! A crawl, a collection, a configuration backup, a live path check and
+//! A crawl, a collection, a configuration backup, a capture compared with
+//! its device, a live path check and
 //! the questions put to one device (a ping, a traceroute, its identity, its
 //! neighbours, a login test, a gateway's ARP table) each get a record in
 //! the chain of the project they run in before the first device is
@@ -37,6 +38,11 @@ pub const COLLECTION_ENDED: &str = "collection.ended";
 pub const BACKUP_STARTED: &str = "backup.started";
 pub const BACKUP_ENDED: &str = "backup.ended";
 pub const SNMP_BACKUP_WRITE: &str = "snmp_backup.write";
+/// One capture compared with what its device answers now: asked, ended,
+/// and the answer kept as a capture when it was.
+pub const CAPTURE_COMPARE_STARTED: &str = "capture_compare.started";
+pub const CAPTURE_COMPARE_ENDED: &str = "capture_compare.ended";
+pub const CAPTURE_COMPARE_KEPT: &str = "capture_compare.kept";
 pub const LIVE_CHECK_STARTED: &str = "live_check.started";
 pub const LIVE_CHECK_ENDED: &str = "live_check.ended";
 pub const DEVICE_ACTION: &str = "device.action";

@@ -139,7 +139,11 @@ impl Known {
     /// conversation. A table that is not there adds nothing.
     pub fn of(conn: &rusqlite::Connection, project_id: &str, document: &Value) -> Known {
         let mut k = Known::default();
-        for d in project::devices(document) {
+        // An address typed on a cloud or a box is the engineer's word too.
+        for d in project::devices(document)
+            .into_iter()
+            .chain(project::shapes(document))
+        {
             // A device the assistant drew is its own word until the
             // engineer gives it a login.
             if d.field("discoveredVia") == "Assistant" && d.field("sshCredentialId").is_empty() {

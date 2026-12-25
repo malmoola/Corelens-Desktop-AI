@@ -1,9 +1,9 @@
 /**
  * The read-only allowlist, as the reconciliation and the catalog tests
  * apply it. The Rust collector (`crates/corelens-catalog/src/allowlist.rs`)
- * and the sidecar (`sidecar/corelens_sidecar/allowlist.py`) implement the
- * same rule; `allowlist.test.ts` holds the three to one fixture,
- * `resources/catalog/allowlist-cases.json`.
+ * implements the same rule; one fixture,
+ * `resources/catalog/allowlist-cases.json`, holds the two to each other
+ * (`src/lib/catalog.test.ts` here, the crate's own tests there).
  *
  * The spec's non-negotiable, and how it is read here:
  *
@@ -71,17 +71,6 @@ const LITERALS = [
   'ip -j ', 'ip -4 ', 'ip -6 ', 'ip addr', 'ip route', 'ip neigh', 'ip link', 'ip vrf', // hosts (phase 4)
   'bridge -j fdb show', 'bridge fdb show',
   'lldpcli show ', 'lldpctl',
-  'esxcli network nic list', 'esxcli network vswitch standard list', 'vim-cmd hostsvc/net/query_networkhint',
-  'Get-NetIPConfiguration', 'Get-NetRoute', 'Get-NetNeighbor',
-  // The JSON forms of the ESXi and Windows reads.
-  'esxcli --formatter=json system version get',
-  'esxcli --formatter=json system hostname get',
-  'esxcli --formatter=json network nic list',
-  'esxcli --formatter=json network ip interface ipv4 get',
-  'esxcli --formatter=json network ip route ipv4 list',
-  'esxcli --formatter=json network ip neighbor list',
-  'Get-NetAdapter',
-  'Get-NetIPAddress',
   'net show ', 'nv show ', // Cumulus
   'pveversion', 'qm list', 'pct list', // Proxmox
   // UniFi switches, in their BusyBox shell; system.cfg only for its port and VLAN lines.
@@ -98,7 +87,7 @@ const FORBIDDEN = new Set([
 /** Pipe targets that only filter what comes back. */
 const FILTERS = new Set([
   'include', 'inc', 'i', 'exclude', 'exc', 'e', 'begin', 'b', 'section', 'sec', 'count', 'c', 'json', 'json-pretty', 'xml',
-  'display', 'no-more', 'match', 'except', 'find', 'last', 'grep', 'head', 'tail', 'ConvertTo-Json', 'format-json',
+  'display', 'no-more', 'match', 'except', 'find', 'last', 'grep', 'head', 'tail', 'format-json',
   'utility', 'refresh', 'sort', 'uniq', 'wc', 'nomore',
 ]);
 

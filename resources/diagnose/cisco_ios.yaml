@@ -8,7 +8,7 @@
 # Cisco's command references for IOS 15.2 and IOS-XE 17; the fixtures are
 # written in those shapes and have not all met a device yet.
 format: 1
-version: 3
+version: 6
 platform: cisco_ios
 name: Cisco IOS / IOS-XE
 verified: docs
@@ -49,6 +49,11 @@ commands:
     tables:
       - name: switchport
         fields: { port: interface, mode: mode, access_vlan: access_vlan, native: native_vlan, allowed: trunking_vlans }
+      # A port-channel's member says so in its operational mode: "trunk
+      # (member of bundle Po13)", "down (suspended member of bundle Po2)".
+      - name: bundles
+        fields: { bundle: mode, members: interface }
+        capture: { bundle: 'member of bundle (\S+?)\)' }
   - id: cdp
     command: show cdp neighbors detail
     parser: ntc
@@ -56,7 +61,7 @@ commands:
     optional: true
     tables:
       - name: neighbors
-        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address, platform: platform }
+        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address, platform: platform, capabilities: capabilities }
   - id: lldp
     command: show lldp neighbors detail
     parser: ntc
@@ -64,7 +69,11 @@ commands:
     optional: true
     tables:
       - name: neighbors
-        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_interface, address: mgmt_address }
+        # The template's neighbor_interface is the Port Description, which
+        # a person writes on most platforms and some makers put the port's
+        # name in; which of the two is the port is settled once every
+        # device is read.
+        fields: { local_port: local_interface, remote: neighbor_name, remote_port: neighbor_port_id, remote_port_description: neighbor_interface, address: mgmt_address, capabilities: capabilities }
   - id: vlans
     command: show vlan brief
     parser: ntc
@@ -92,6 +101,21 @@ commands:
           count: 'Number of topology changes (\d+)'
           ago: 'last change occurred (\S+) ago'
           from: 'from (\S+)'
+  # The same answer, read for what each port does in each tree: a ring of
+  # switches where none of them blocks is a loop.
+  - id: stp_ports
+    command: show spanning-tree detail
+    depth: full
+    optional: true
+    parser:
+      blocks:
+        start: '^\s*Port \d+ \((?P<port>[^)]+)\) of (?P<tree>(?:VLAN|MST)\d+) is (?P<role>\S+) (?P<state>\S+)'
+        fields:
+          # Set for a host. A "portfast network" port is one to a switch.
+          edge: 'The port is in the (portfast (?:edge )?(?:trunk )?mode)'
+    tables:
+      - name: stp_ports
+        fields: { tree: tree, port: port, role: role, state: state, edge: edge }
   - id: standby
     command: show standby brief
     parser: ntc
@@ -142,6 +166,16 @@ commands:
     tables:
       - name: arp
         fields: { ip: ip_address, mac: mac_address, interface: interface }
+  # Which port each address was learned on: with the ARP table, the switch
+  # port a host is plugged into.
+  - id: mac_table
+    command: show mac address-table
+    parser: ntc
+    depth: full
+    optional: true
+    tables:
+      - name: mac_table
+        fields: { mac: destination_address, vlan: vlan_id, port: destination_port }
   - id: environment
     command: show environment all
     depth: quick
@@ -295,6 +329,7 @@ checks:
     severity: warning
     says: "{interface} on {device} has {crc} CRC errors and {input_errors} input errors since the counters were last cleared."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [crc, input_errors, runts, giants]
     passed: No CRC errors on any interface.
   - id: l1.giants
@@ -373,6 +408,7 @@ checks:
     severity: critical
     says: "{interface} on {device} is err-disabled ({port_error})."
     key: [interface]
+    names: { port: "{interface}", reason: "{port_error}" }
     evidence: [port_error, name]
     fix: err_disabled_recover
     passed: No port is err-disabled.
@@ -386,6 +422,37 @@ checks:
     key: [vlan]
     evidence: [count, ago, from]
     passed: No spanning-tree change in the last hour.
+  # Cisco's "Troubleshoot MAC Address Flap Notification Error": the message
+  # names a host, the VLAN and the two ports it is learned on in turn.
+  - id: l2.mac_flapping
+    title: Addresses moving between two ports
+    layer: l2
+    command: logging
+    rule:
+      kind: text
+      pattern: '^\*?(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?:\d{4}\s+)?(?P<time>\d{1,2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+[A-Z]{2,5})?:\s+%SW_MATM-4-MACFLAP_NOTIF: Host \S+ in vlan (?P<vlan>\d+) is flapping between port (?P<port>\S+) and port (?P<other>[^\s.]+)'
+      within_hours: 24
+      min_count: 3
+      either_way: [port, other]
+    severity: warning
+    says: "{device} learned addresses in turn on {port} and {other}, {count} times in the last 24 hours."
+    key: [port, other]
+    passed: No address was logged moving between two ports three times or more in the last day.
+  # The two messages of the Catalyst system message guides: the port's
+  # traffic went over the storm-control level set on it.
+  - id: l2.storm
+    title: A storm on a port
+    layer: l2
+    command: logging
+    rule:
+      kind: text
+      pattern: '^\*?(?P<month>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?:\d{4}\s+)?(?P<time>\d{1,2}:\d{2}:\d{2})(?:\.\d+)?(?:\s+[A-Z]{2,5})?:\s+%STORM_CONTROL-3-(?:FILTERED|SHUTDOWN|TRAP): An? (?P<kind>\w+) storm (?:was )?detected on (?P<port>\S*[^\s.])'
+      within_hours: 24
+      min_count: 1
+    severity: critical
+    says: "A {kind} storm came in on {port} of {device}: its storm control acted {count} time(s) in the last 24 hours."
+    key: [port]
+    passed: No port's storm control acted in the last day.
   - id: l1.poe_fault
     title: PoE fault
     layer: l1
@@ -394,6 +461,7 @@ checks:
     severity: critical
     says: "PoE on {interface} of {device} is {operational_status}."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [admin_status, operational_status, device, max]
     passed: No PoE port in fault.
   - id: l1.poe_budget
@@ -415,6 +483,7 @@ checks:
     severity: warning
     says: "{interface} on {device} receives {rx_pwr} dBm, near most short-reach optics' sensitivity."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [rx_pwr, tx_pwr, temperature]
     passed: Every optic receives more than -14 dBm.
   - id: l3.ospf_not_full
@@ -517,6 +586,15 @@ checks:
     severity: critical
     says: "{device} has no route to the destination and no default."
     passed: A route to the destination.
+  - id: path.null_route
+    title: The route onward is a null route
+    layer: path
+    command: route_to_dst
+    rule: { kind: text, pattern: '^\s*\*\s*directly connected, via (?P<interface>Null\d+)' }
+    severity: critical
+    says: "{device} sends the destination to {interface}, a null route: the packet is dropped there."
+    evidence: [interface]
+    passed: No null route to the destination.
 fixes:
   - id: no_shutdown
     title: "Bring {port} on {device} back up"
@@ -536,6 +614,9 @@ fixes:
     verify: ["show interfaces {port} switchport"]
     impact: "VLAN {vlan} is carried on {port} again; its hosts and gateway on both switches can reach each other. Other VLANs on the trunk are untouched (add, not replace)."
     params: { port: interface, vlan: vlan }
+    # IOS and IOS-XE apply what is configured on a port-channel interface to
+    # every port assigned to it (Cisco's EtherChannel configuration guides).
+    bundle: "{port} is a port-channel: the switch applies these lines to its member ports ({bundle_members}) itself, so no line is written for them."
   - id: duplex_auto
     title: "Set {port} on {device} back to auto speed and duplex"
     commands: ["interface {port}", " speed auto", " duplex auto"]

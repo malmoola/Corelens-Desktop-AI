@@ -548,7 +548,7 @@ Routing Table: GUEST
 Gateway of last resort is not set
 
       172.16.0.0/16 is variably subnetted, 2 subnets, 2 masks
-C        172.16.200.0/24 is directly connected, Loopback200
+C        192.0.2.0/24 is directly connected, Loopback200
 "#;
 
     #[test]

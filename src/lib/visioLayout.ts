@@ -145,21 +145,14 @@ function separate(placed: Map<string, PlacedDevice>): void {
 }
 
 /**
- * Where every device goes, in canvas pixels.
+ * Where every device goes, in canvas pixels, and the same move from drawing
+ * inches to canvas pixels for anything else on the page — a connector's
+ * bends — so a route drawn between two devices still runs between them.
  *
  * Visio measures in inches from the bottom-left of the page; the canvas
  * measures in pixels from the top-left, so the Y axis flips. The flip is taken
  * about the top edge of the topmost shape rather than its centre, or a tall
  * shape at the top of the drawing would hang off the canvas.
- */
-export function placeDevices(devices: ImportedDevice[]): Map<string, PlacedDevice> {
-  return placeDrawing(devices).placed;
-}
-
-/**
- * The devices placed, and the same move from drawing inches to canvas pixels
- * for anything else on the page — a connector's bends — so a route
- * drawn between two devices still runs between them.
  */
 export function placeDrawing(devices: ImportedDevice[]): { placed: Map<string, PlacedDevice>; point: (x: number, y: number) => { x: number; y: number } } {
   const out = new Map<string, PlacedDevice>();

@@ -60,7 +60,7 @@ await page.addInitScript(({ p, runs, aiReady, timeline, whatChanged }) => {
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(args?.projectId ? { exportFolder: "/nowhere/exports" } : {}) });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_collection_runs") return Promise.resolve(runs);
       if (cmd === "collection_run") return Promise.resolve({ run: runs.find((r) => r.id === args.id), devices: [], log: [], tables: [] });
@@ -125,11 +125,17 @@ await choose("col-3");
 check("a run still going, chosen on the timeline, is not modelled, and the panel says why", (await chosenRun().getAttribute("data-refused")) === "col-3" && ((await chosenRun().textContent()) ?? "").includes("still running") && (await panel.locator('[data-action="whatif-go"]').isDisabled()));
 await choose("col-2");
 
-// What changed since it last worked, for the run in focus.
-const wc = panel.locator('[data-region="what-changed"]');
-await wc.locator('[data-action="what-changed"]').click();
+// What changed since it last worked is asked on the run timeline, for the
+// run in focus; the panel has no button of its own for it.
+check("the panel keeps no what-changed button of its own", (await panel.locator('[data-action="what-changed"], [data-region="what-changed"]').count()) === 0 && (await page.locator('[data-action="since-worked"]').count()) === 1);
+const wc = timelineRegion;
+await wc.locator('[data-action="since-worked"]').click();
 await wc.locator('[data-region="what-changed-answer"]').waitFor();
-check("what changed names the run it compares with, the one marked as working", (await calls("what_changed")).at(-1).args.runId === "col-2" && ((await wc.locator('[data-hint="what-changed-against"]').textContent()) ?? "").includes("compared with run col-1") && ((await wc.locator('[data-hint="what-changed-notvisited"]').textContent()) ?? "").includes("ACC-9") && (await wc.locator('li[data-kind="link"]').count()) === 1);
+/** A run as the window names it, and as a file's name carries it: by when
+ *  it began, never by the id it is kept under. */
+const nameOfRun = (ms) => page.evaluate(async (at) => (await import("/src/lib/runName.ts")).runName(at), ms);
+const inFileName = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+check("what changed names the run it compares with, the one marked as working, and lists a link lost and a device not visited", (await calls("what_changed")).at(-1).args.runId === "col-2" && ((await wc.locator('[data-hint="what-changed-against"]').textContent()) ?? "").includes(`compared with the run of ${await nameOfRun(runs[1].startedMs)}`) && ((await wc.locator('[data-hint="what-changed-notvisited"]').textContent()) ?? "").includes("ACC-9") && (await wc.locator('li[data-kind="link"]').count()) === 1);
 check("Model it needs something to take down first", (await panel.locator('[data-action="whatif-go"]').isEnabled()) && (await (async () => { await panel.locator('[data-action="whatif-go"]').click(); return (await panel.locator('[data-hint="whatif-problem"]').count()) === 1; })()));
 check("and nothing was asked of the backend", (await calls("whatif_failure")).length === 0);
 
@@ -162,7 +168,7 @@ check("failure mode has no change summary", (await panel.locator('[data-region="
 await panel.locator('[data-field="whatif-devices"]').fill("GHOST");
 await panel.locator('[data-action="whatif-go"]').click();
 await panel.locator('[data-hint="whatif-problem"]').waitFor();
-check("an invented device is refused with the names the run holds", (await panel.locator('[data-hint="whatif-problem"]').innerText()).includes("DIST-1, DIST-2, ACC-3") && (await panel.locator('[data-region="whatif-answer"]').count()) === 0);
+check("an invented device is refused with the names the run holds", (await panel.locator('[data-hint="whatif-problem"]').innerText()).includes("DIST-1, DIST-2, ACC-3") && !(await panel.locator('[data-hint="whatif-problem"]').innerText()).includes("col-2") && (await panel.locator('[data-region="whatif-answer"]').count()) === 0);
 
 // Markdown export.
 await panel.locator('[data-field="whatif-devices"]').fill("DIST-2");
@@ -172,7 +178,8 @@ await panel.locator('[data-action="whatif-export"]').click();
 await page.waitForSelector('[data-hint="whatif-note"]');
 const target = (await calls("pick_export_target")).at(-1).args;
 const md = Buffer.from((await calls("save_export")).at(-1).args.contentsB64, "base64").toString("utf8");
-check("the export is named for the run and puts the limits first", target.filename === "what-if-col-2.md" && md.indexOf("What this does not do") > 0 && md.indexOf("What this does not do") < md.indexOf("Prefixes with no way left"));
+check("the export goes to the project's export folder", target.folder === "/nowhere/exports", JSON.stringify(target));
+check("the export is named for the run and the question, and puts the limits first", target.filename === `what-if-${inFileName(await nameOfRun(runs[0].startedMs))}-failure-dist-2-dist-1-po13.md` && md.includes(`The collection run of ${await nameOfRun(runs[0].startedMs)}.`) && md.indexOf("What this does not do") > 0 && md.indexOf("What this does not do") < md.indexOf("Prefixes with no way left"));
 check("and carries the prefix with its cite", md.includes("10.30.0.0/24") && md.includes("show ip route"));
 
 // Change mode.
@@ -211,7 +218,7 @@ await settle(page);
 const chatInput = page.locator(".cv-ai-chat-input");
 const asked = (await chatInput.count()) ? await chatInput.inputValue() : "";
 check("the chat opens with the request, naming the tool and the lines, for the engineer to send", asked.includes("what_if") && asked.includes("DIST-1") && asked.includes("shutdown"), asked.slice(0, 200));
-check("and it names the run picked and the flows, not the newest", asked.includes("run_id col-1") && !asked.includes("newest") && asked.includes("10.30.0.5 -> 203.0.113.10"), asked.slice(0, 300));
+check("and it names the run picked and the flows, not the newest", asked.includes(`the collection run of ${await nameOfRun(runs[1].startedMs)} (run_id col-1)`) && !asked.includes("newest") && asked.includes("10.30.0.5 -> 203.0.113.10"), asked.slice(0, 300));
 check("nothing was sent to a provider by that alone", (await calls("ai_chat_send")).length === 0);
 
 // No agreed provider: no ask.

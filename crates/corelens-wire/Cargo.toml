@@ -1,0 +1,15 @@
+[package]
+name = "corelens-wire"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "What the app's own HTTPS clients share: the TLS handshake's signature checks and certificate fingerprint, and the reader of an HTTP/1.1 answer. No network of its own."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+# The TLS stack every client here already uses: rustls with aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+sha2 = "0.10"

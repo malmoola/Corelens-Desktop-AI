@@ -16,17 +16,28 @@ os: dell_os10
 name: OS10
 ntc_platform: dell_os10
 phase: 2
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version
   match_regex: Dell EMC Networking OS10|OS10
 session: {}
-role_hint: []
+role_hint:
+  # OS10 runs on Dell's PowerSwitch line and nothing else.
+  - match: OS10
+    role: switch
 role_defaults: {}
 caps_probe: []
-commands: []
+commands:
+  - id: show_version
+    cmd: show version
+    gate: always
+    parser: reader:dell_os10_version
+    feeds:
+      - device
+    weight: light
+    timeout: 30
+    verified: docs
+    evidence: Corelens reader; layout from Dell's SmartFabric OS10 user guide
 live_path: []
-note: "Phase-2 stub (2026-10-01): still empty on purpose — ntc-templates has dell_force10 (OS9) templates, whose layouts are not OS10's, and no OS10 set; readers from Dell's OS10 documentation or a capture are what fills this."
+note: "Only what the switch says it is, so far. ntc-templates has dell_force10 (OS9) templates, whose layouts are not OS10's, and no OS10 set; readers from Dell's OS10 documentation or a capture are what fills the rest."

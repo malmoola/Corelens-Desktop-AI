@@ -30,7 +30,7 @@ fn not_a_cable(port: &str) -> bool {
         || p == "drop"
         || p.starts_with("switch")
         || p.starts_with("stack")
-        || p.starts_with("nve")
+        || corelens_discover::mac_table::is_tunnel_port(&p)
         || p.starts_with("vpc-peer")
         || p.contains("peer-link")
 }

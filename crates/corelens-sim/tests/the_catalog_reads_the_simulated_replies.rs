@@ -1,7 +1,7 @@
 //! Each simulated reply read the way the collector reads it — the
 //! catalog's parser for that command (TextFSM through the Rust engine, a
 //! Corelens reader, JSON or XML), then the table normaliser — with no device
-//! and no sidecar. What a network says must become the facts it means.
+//! and no session. What a network says must become the facts it means.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -37,10 +37,7 @@ impl Reader {
     fn try_rows(&self, parser: &str, raw: &str) -> Result<Vec<Value>, String> {
         if let Some(t) = parser.strip_prefix("textfsm:") {
             let also = self.also.get(t).cloned().unwrap_or_default();
-            self.engine
-                .parse(t, &also, raw)
-                .map(|r| r.into_iter().map(Value::Object).collect())
-                .map_err(|e| e.to_string())
+            corelens_collect::run::parse_with_template(&self.engine, t, &also, raw)
         } else if let Some(r) = parser.strip_prefix("reader:") {
             corelens_collect::readers::read(r, raw).map_err(|e| e.to_string())
         } else if parser == "json" {
@@ -73,12 +70,8 @@ impl Reader {
         let parser = cmd.ssh_parser().to_string();
         let rows: Vec<Value> = if let Some(t) = parser.strip_prefix("textfsm:") {
             let also = self.also.get(t).cloned().unwrap_or_default();
-            self.engine
-                .parse(t, &also, raw)
+            corelens_collect::run::parse_with_template(&self.engine, t, &also, raw)
                 .unwrap_or_else(|e| panic!("{os} `{command}`: {e}"))
-                .into_iter()
-                .map(Value::Object)
-                .collect()
         } else if let Some(r) = parser.strip_prefix("reader:") {
             corelens_collect::readers::read(r, raw)
                 .unwrap_or_else(|e| panic!("{os} `{command}`: {e}"))
@@ -674,9 +667,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
         Sonic => "sonic",
         Onyx => "onyx",
         DellOs10 => "dell_os10",
-        Esxi => "esxi",
         Linux => "hosts",
-        Windows => "windows",
     }
 }
 
@@ -684,37 +675,7 @@ fn catalog_of(platform: corelens_sim::platform::Platform) -> &'static str {
 /// an open fault in a template, not in the network. An FTD's `show version`
 /// puts its model header above LINA's own lines, which ntc-templates' ASA
 /// template refuses, and ntc-templates has no FTD template for it.
-const STILL_FAILING: &[(&str, &str, &str)] = &[
-    ("FTD-1", "cisco_asa", "show version"),
-    // The AOS-CX catalog reads `show interface brief` with ntc-templates'
-    // `show interface` template, which refuses the brief table's lines.
-    ("CX-CORE-1", "aoscx", "show interface brief"),
-    // ntc-templates' ProCurve `show version` template reads an Aruba
-    // access point's `show version`, not a switch's image stamp, and its
-    // `show vlans` template refuses the Mode column `show vlans ports all
-    // detail` adds; the AOS-S catalog reads both commands with them.
-    ("SW-ACC-1", "aoss", "show version"),
-    ("SW-ACC-1", "aoss", "show vlans ports all detail"),
-    // The IOS XR catalog reads its BGP summaries with ntc-templates'
-    // `show bgp` template, which reads the BGP table, not the summary's
-    // neighbours.
-    ("XR-PE-1", "cisco_iosxr", "show bgp summary"),
-    ("XR-PE-1", "cisco_iosxr", "show bgp vrf all summary"),
-    ("XR-PE-1", "cisco_iosxr", "show bgp vpnv4 unicast summary"),
-    // ntc-templates' 300-series switchport template reads one port; the
-    // catalog asks for every port, one block after another.
-    ("SG-ACC-2", "cisco_s300", "show interfaces switchport"),
-    // The Comware catalog reads `display ip interface brief` with
-    // ntc-templates' template for `display ip interface`, whose layout the
-    // brief table is not.
-    ("CW-CORE-1", "hpe_comware", "display ip interface brief"),
-    ("CW-ACC-1", "hpe_comware", "display ip interface brief"),
-    // The ArubaOS catalog reads `show version` and `show vlan` with
-    // ntc-templates' templates for an ArubaOS-Switch's layouts; a mobility
-    // controller prints its own.
-    ("MC-1", "aruba_os", "show version"),
-    ("MC-1", "aruba_os", "show vlan"),
-];
+const STILL_FAILING: &[(&str, &str, &str)] = &[("FTD-1", "cisco_asa", "show version")];
 
 #[test]
 fn no_catalog_command_fails_to_read_a_simulated_reply() {
@@ -775,7 +736,7 @@ fn no_catalog_command_fails_to_read_a_simulated_reply() {
     );
 }
 
-/// What the sidecar hands back for a step: a JSON reply as one wrapped
+/// What a session hands back for a step: a JSON reply as one wrapped
 /// document, every other parser's rows as they are.
 fn outcome_of(reader: &Reader, parser: &str, raw: &str) -> corelens_collect::run::CommandOutcome {
     let rows = if parser == "json" {
@@ -1329,7 +1290,7 @@ fn discovery_is_scored_against_every_network_s_answer_key() {
         ("campus-flood", 5, 1, 1, 0, 2, 2, 0),
         ("office-mixed", 6, 5, 5, 0, 0, 6, 0),
         ("multivendor-campus", 7, 7, 7, 0, 0, 8, 0),
-        ("datacenter-rack", 6, 6, 6, 0, 0, 0, 0),
+        ("datacenter-rack", 4, 4, 4, 0, 0, 2, 0),
         ("edge-and-rack", 7, 6, 6, 0, 0, 5, 1),
         ("firewall-contexts", 3, 0, 0, 0, 0, 0, 0),
         ("site-ftd-eos", 2, 1, 1, 0, 0, 2, 0),
@@ -2931,4 +2892,646 @@ fn the_junos_configuration_is_asked_with_what_its_groups_apply() {
             c.cmd
         );
     }
+}
+
+/// A network as a run stores it: `collected`, with each device's answer to
+/// its catalog's fingerprint question and the role that answer hints.
+fn as_a_run_stores(reader: &Reader, net: &Network) -> Vec<corelens_topology::DeviceIn> {
+    let mut devices = collected(reader, net);
+    for (stored, sim) in devices.iter_mut().zip(&net.devices) {
+        let os = catalog_of(sim.spec.platform);
+        let catalog = reader.catalogs.iter().find(|c| c.os == os).unwrap();
+        let version = catalog
+            .fingerprint
+            .as_ref()
+            .and_then(|f| sim.reply_to(&f.probe))
+            .cloned()
+            .unwrap_or_default();
+        // As the run stores it: `unknown` where no hint read a role.
+        stored.role = Some(corelens_collect::capabilities::role_hint(catalog, &version));
+        stored.version_text = version;
+    }
+    devices
+}
+
+/// What the page is handed for a network a collection read.
+fn view_of(reader: &Reader, network: &str) -> corelens_topology::crawl_view::CrawlView {
+    let net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join(network),
+    )
+    .unwrap();
+    view_of_a_network(reader, &net)
+}
+
+fn view_of_a_network(reader: &Reader, net: &Network) -> corelens_topology::crawl_view::CrawlView {
+    let devices = as_a_run_stores(reader, net);
+    corelens_topology::crawl_view::view(&corelens_topology::build(&devices))
+}
+
+type DevicePorts = std::collections::BTreeSet<(String, String)>;
+
+/// Every port a device's spanning tree holds back, as device and port.
+fn held_back(view: &corelens_topology::crawl_view::CrawlView) -> DevicePorts {
+    let mut out = DevicePorts::new();
+    for d in &view.devices {
+        for instance in &d.details.spanning_tree {
+            for p in instance.ports.iter().filter(|p| p.is_blocked()) {
+                out.insert((d.hostname.clone(), p.port.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn device_ports(pairs: &[(&str, &str)]) -> DevicePorts {
+    pairs
+        .iter()
+        .map(|(d, p)| (d.to_string(), p.to_string()))
+        .collect()
+}
+
+/// A redundant uplink spanning tree blocks is in what a collection hands
+/// the page, on the port the device lists its neighbour on, so the cable
+/// is known as blocked and its ring is no loop: each campus access
+/// switch's second uplink (IOS-XE, rapid PVST+) and the Comware access
+/// switch's second uplink (MSTP, `ALTE DISCARDING`).
+#[test]
+fn a_collected_switch_s_blocked_uplinks_reach_the_page() {
+    let reader = Reader::new();
+    let campus = view_of(&reader, "campus");
+    assert_eq!(
+        held_back(&campus),
+        device_ports(&[
+            ("ACC-1", "Te1/1/3"),
+            ("ACC-2", "Te1/1/3"),
+            ("ACC-3", "Te1/1/3")
+        ])
+    );
+    let multi = view_of(&reader, "multivendor-campus");
+    assert_eq!(
+        held_back(&multi),
+        device_ports(&[("CW-ACC-1", "Ten-GigabitEthernet1/0/50")])
+    );
+    for (view, far) in [(&campus, "DIST-2"), (&multi, "CW-CORE-1")] {
+        for (device, port) in held_back(view) {
+            let d = view.devices.iter().find(|d| d.hostname == device).unwrap();
+            assert!(
+                d.neighbors
+                    .iter()
+                    .any(|n| n.short_name == far
+                        && n.local_interface.as_deref() == Some(port.as_str())),
+                "{device} {port} is no port it lists {far} on: {:?}",
+                d.neighbors
+            );
+        }
+    }
+}
+
+/// What a crawl of the same switch reads off its own lines, a collection
+/// hands the page too: each port's link, its mode and VLAN, the VLANs and
+/// how long the switch has been up. The page's inventory, its rules about
+/// ports and its roles read these.
+/// An ArubaOS-Switch lists each port's VLANs with how it carries them: a
+/// desk port with a phone's VLAN tagged beside the computer's is an access
+/// port, and an uplink is a trunk that names what it carries.
+#[test]
+fn an_arubaos_switch_s_desk_port_is_no_trunk_and_its_uplink_names_its_vlans() {
+    let reader = Reader::new();
+    let mut net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join("office-mixed"),
+    )
+    .unwrap();
+    let block = |port: &str, users: &str, management: &str| {
+        let mut out = format!(" Status and Counters - VLAN Information - for ports {port}\n\n  VLAN ID Name                 | Status     Voice Jumbo Mode\n  ------- -------------------- + ---------- ----- ----- --------\n  10      USERS                | Port-based No    No    {users}\n  20      VOICE                | Port-based Yes   No    Tagged\n");
+        if !management.is_empty() {
+            out.push_str(&format!(
+                "  99      MGMT                 | Port-based No    No    {management}\n"
+            ));
+        }
+        out + "\n"
+    };
+    let sw = net
+        .devices
+        .iter_mut()
+        .find(|d| d.spec.name == "SW-ACC-1")
+        .unwrap();
+    sw.replies.insert(
+        "show-vlans-ports-all-detail".into(),
+        block("3", "Untagged", "") + &block("49", "Tagged", "Untagged"),
+    );
+    let stored = as_a_run_stores(&reader, &net);
+    let view = corelens_topology::crawl_view::view(&corelens_topology::build(&stored));
+    let sw = view
+        .devices
+        .iter()
+        .find(|d| d.hostname == "SW-ACC-1")
+        .unwrap();
+    let port = |name: &str| {
+        let p = sw
+            .details
+            .port_vlans
+            .iter()
+            .find(|p| p.port == name)
+            .unwrap_or_else(|| panic!("no {name} in {:?}", sw.details.port_vlans));
+        (p.mode.as_str(), p.vlan, p.trunk_vlans.clone())
+    };
+    assert_eq!(port("3"), ("access", Some(10), vec![]));
+    assert_eq!(port("49"), ("trunk", Some(99), vec![10, 20, 99]));
+}
+
+#[test]
+fn a_collected_switch_s_ports_vlans_and_uptime_reach_the_page() {
+    let reader = Reader::new();
+    let campus = view_of(&reader, "campus");
+    let acc = campus
+        .devices
+        .iter()
+        .find(|d| d.hostname == "ACC-1")
+        .unwrap();
+    let count = |status: &str| {
+        acc.details
+            .ports
+            .iter()
+            .filter(|p| p.status == status)
+            .count()
+    };
+    assert_eq!(
+        (count("connected"), count("notconnect"), count("disabled")),
+        (10, 20, 23),
+        "{:?}",
+        acc.details.ports
+    );
+    let port = |name: &str| {
+        let p = acc
+            .details
+            .ports
+            .iter()
+            .find(|p| p.port == name)
+            .unwrap_or_else(|| panic!("no {name}"));
+        (p.status.as_str(), p.vlan.as_str())
+    };
+    assert_eq!(port("Gi1/0/1"), ("connected", "10"));
+    assert_eq!(port("Te1/1/3"), ("connected", "trunk"));
+    assert_eq!(port("Po1"), ("connected", "trunk"));
+    let mode = |name: &str| {
+        let p = acc
+            .details
+            .port_vlans
+            .iter()
+            .find(|p| p.port == name)
+            .unwrap_or_else(|| panic!("no {name}"));
+        (p.mode.as_str(), p.vlan)
+    };
+    assert_eq!(mode("Gi1/0/1"), ("access", Some(10)));
+    assert_eq!(mode("Te1/1/3").0, "trunk");
+    let ids: Vec<u16> = acc.details.vlans.iter().map(|v| v.id).collect();
+    for id in [10, 20, 30, 99] {
+        assert!(ids.contains(&id), "{ids:?}");
+    }
+    // `26 weeks, 1 day, 6 hours, 4 minutes`.
+    assert_eq!(acc.details.uptime_seconds, Some(15_833_040));
+    // `Total output drops: 38` on the first user port.
+    let counted = acc
+        .details
+        .counters
+        .iter()
+        .find(|c| c.port == "GigabitEthernet1/0/1")
+        .expect("the port's counters");
+    assert_eq!(
+        (
+            counted.input_errors,
+            counted.output_drops,
+            counted.duplex_speed.as_deref()
+        ),
+        (0, 38, Some("Full-duplex, 1000Mb/s"))
+    );
+    // The switch's own trees: the root of the access VLANs is the first
+    // distribution switch, reached through the bundle.
+    let tree = acc
+        .details
+        .spanning_tree
+        .iter()
+        .find(|i| i.vlan == Some(10))
+        .unwrap();
+    assert!(!tree.is_root);
+    assert_eq!(tree.root_port.as_deref(), Some("Port-channel1"));
+    let dist = campus
+        .devices
+        .iter()
+        .find(|d| d.hostname == "DIST-1")
+        .unwrap();
+    assert!(dist.details.spanning_tree.iter().all(|i| i.is_root));
+
+    // Another vendor's words for the same: a port that holds the switch's
+    // own address is routed, however its VLAN listing reads.
+    let multi = view_of(&reader, "multivendor-campus");
+    let fsw = multi
+        .devices
+        .iter()
+        .find(|d| d.hostname == "FSW-1")
+        .unwrap();
+    let trunks: Vec<&str> = fsw
+        .details
+        .port_vlans
+        .iter()
+        .filter(|p| p.mode == "trunk")
+        .map(|p| p.port.as_str())
+        .collect();
+    assert_eq!(trunks, ["port49"]);
+    for name in ["CW-CORE-1", "CW-ACC-1"] {
+        let d = multi.devices.iter().find(|d| d.hostname == name).unwrap();
+        assert_eq!(
+            d.class,
+            corelens_discover::types::DeviceClass::Switch,
+            "{name}"
+        );
+        assert!(!d.details.ports.is_empty(), "{name}");
+    }
+}
+
+/// The campus with one bridging loop: ACC-1's second uplink filters
+/// spanning tree's frames, so nothing holds it back and it forwards in
+/// every VLAN beside the first. Kept here and not among the network's
+/// scenarios, which are faults a diagnosis is scored on finding.
+fn campus_with_a_loop() -> Network {
+    let healthy = campus();
+    let scenario = corelens_sim::network::Scenario {
+        name: "uplink-filters-spanning-tree".into(),
+        fault: "ACC-1's Te1/1/3 filters spanning tree's frames and forwards".into(),
+        symptom: "The network slows to a stop".into(),
+        expect: Default::default(),
+        overrides: vec![corelens_sim::network::Override {
+            device: "ACC-1".into(),
+            command: Some("show spanning-tree".into()),
+            replace: vec![corelens_sim::network::Replace {
+                from: "Te1/1/3             Altn BLK".into(),
+                to: "Te1/1/3             Desg FWD".into(),
+            }],
+            ..Default::default()
+        }],
+        dir: PathBuf::new(),
+    };
+    healthy.with(&scenario).unwrap()
+}
+
+/// The name the campus with a loop has in the page's fixture.
+const LOOPED: &str = "campus-with-a-loop";
+
+/// The simulated networks whose collected view the page's own tests read:
+/// every one there is, and the campus with a loop.
+const PAGE_NETWORKS: &[&str] = &[
+    "access-junos",
+    "branch-fortigate",
+    "campus",
+    "campus-flood",
+    "campus-quiet",
+    LOOPED,
+    "chain-quiet",
+    "datacenter-rack",
+    "edge-and-rack",
+    "edge-paloalto",
+    "fabric",
+    "firewall-contexts",
+    "multivendor-campus",
+    "office-mixed",
+    "site-asa",
+    "site-ftd-eos",
+    "wireless-9800",
+];
+
+/// One device of a view as the page's fixture keeps it: whole, but for
+/// its bulk. A routing table is kept as one route of each protocol, a
+/// port list as the ports that are up, and the VLAN list and the error
+/// counters are left out.
+fn for_the_page(device: &corelens_discover::crawl::CrawledDevice) -> Value {
+    let mut v = serde_json::to_value(device).unwrap();
+    let o = v.as_object_mut().unwrap();
+    if let Some(Value::Array(routes)) = o.get_mut("routes") {
+        let mut seen = std::collections::BTreeSet::new();
+        routes.retain(|r| seen.insert(r["protocol"].as_str().unwrap_or_default().to_string()));
+    }
+    if let Some(Value::Array(ports)) = o.get_mut("ports") {
+        ports.retain(|p| p["status"] == "connected");
+    }
+    o.remove("vrfRoutes");
+    o.remove("vlans");
+    o.remove("counters");
+    v
+}
+
+/// No device of a simulated network has an address nothing can have: the
+/// first of its own subnet, which names the subnet, or the last, which is
+/// its broadcast address, by the prefix length its own replies give.
+#[test]
+fn no_simulated_device_has_its_subnet_s_own_or_broadcast_address() {
+    let reader = Reader::new();
+    let mut wrong = Vec::new();
+    let mut read = 0;
+    let folders = std::fs::read_dir(repo().join("crates/corelens-sim/networks")).unwrap();
+    for folder in folders.filter_map(|e| e.ok()).map(|e| e.path()) {
+        if !folder.join("network.yaml").is_file() {
+            continue;
+        }
+        let net = Network::load(&folder).unwrap();
+        for d in collected(&reader, &net) {
+            for r in d.rows("ip_address") {
+                let Some(ip) = r.get("ip") else { continue };
+                let (ip, len) = corelens_topology::identity::split_prefix(ip, r.get("prefixlen"));
+                let (Ok(ip), Some(len)) = (ip.parse::<std::net::Ipv4Addr>(), len) else {
+                    continue;
+                };
+                // A point-to-point pair uses both, and a host is one address.
+                if ip.is_unspecified() || !(1..=30).contains(&len) {
+                    continue;
+                }
+                read += 1;
+                let host = u32::from(ip) & (u32::MAX >> len);
+                if host == 0 || host == u32::MAX >> len {
+                    wrong.push(format!("{} {}: {ip}/{len}", net.spec.name, d.device_id));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(read > 100, "only {read} addresses were read");
+}
+
+/// The page reads this file in `src/lib/collectedNetworks.test.ts`: the
+/// findings and the roles it gives whole networks are tested on what
+/// a collection of each really hands it. One device a line. Rewritten with
+/// `UPDATE_PAGE_FIXTURE=1`; otherwise a drift fails here.
+#[test]
+fn the_page_s_fixture_of_collected_networks_is_what_a_collection_hands_it() {
+    let there_are: std::collections::BTreeSet<String> =
+        std::fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("networks"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().join("network.yaml").is_file())
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+    let kept: std::collections::BTreeSet<String> = PAGE_NETWORKS
+        .iter()
+        .filter(|n| **n != LOOPED)
+        .map(|n| n.to_string())
+        .collect();
+    assert_eq!(kept, there_are, "a network the page's tests do not read");
+
+    let reader = Reader::new();
+    let mut json = String::from("{\n");
+    for (i, name) in PAGE_NETWORKS.iter().enumerate() {
+        let view = if *name == LOOPED {
+            view_of_a_network(&reader, &campus_with_a_loop())
+        } else {
+            view_of(&reader, name)
+        };
+        json.push_str(&format!("{}: [\n", serde_json::to_string(name).unwrap()));
+        let lines: Vec<String> = view
+            .devices
+            .iter()
+            .map(|d| serde_json::to_string(&for_the_page(d)).unwrap())
+            .collect();
+        json.push_str(&lines.join(",\n"));
+        json.push_str(if i + 1 == PAGE_NETWORKS.len() {
+            "\n]\n"
+        } else {
+            "\n],\n"
+        });
+    }
+    json.push_str("}\n");
+    let path = repo().join("src/lib/fixtures/collected-networks.json");
+    if std::env::var("UPDATE_PAGE_FIXTURE").is_ok() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    // Not `assert_eq!`: a drift would print both files whole.
+    assert!(
+        std::fs::read_to_string(&path).unwrap_or_default() == json,
+        "{} is not what a collection hands the page now: rerun with UPDATE_PAGE_FIXTURE=1 and check the page's tests",
+        path.display()
+    );
+}
+
+/// The page reads this file in `src/lib/ipamDiscovered.test.ts`: what the
+/// address register makes of three networks is tested on what a collection of
+/// each hands it. Each device's addresses, its connected routes whole and
+/// what it answers for that is nobody's own, one device a line. Rewritten
+/// with `UPDATE_PAGE_FIXTURE=1`; otherwise a drift fails here.
+#[test]
+fn the_page_s_fixture_of_discovered_addresses_is_what_a_collection_hands_it() {
+    let reader = Reader::new();
+    let networks: Vec<String> = ["campus", "edge-paloalto", "fabric"]
+        .iter()
+        .map(|name| {
+            let lines: Vec<String> = view_of(&reader, name)
+                .devices
+                .iter()
+                .map(|d| {
+                    let mut v = serde_json::to_value(d).unwrap();
+                    let o = v.as_object_mut().unwrap();
+                    if let Some(Value::Array(routes)) = o.get_mut("routes") {
+                        routes.retain(|r| r["protocol"] == "connected");
+                    }
+                    for list in ["attached", "neighbors", "portChannels"] {
+                        o.insert(list.into(), serde_json::json!([]));
+                    }
+                    for left_out in [
+                        "ports",
+                        "portVlans",
+                        "spanningTree",
+                        "vlans",
+                        "vrfRoutes",
+                        "counters",
+                        "tunnels",
+                        "evidence",
+                    ] {
+                        o.remove(left_out);
+                    }
+                    serde_json::to_string(&v).unwrap()
+                })
+                .collect();
+            format!("\"{name}\": [\n{}\n]", lines.join(",\n"))
+        })
+        .collect();
+    let json = format!("{{\n{}\n}}\n", networks.join(",\n"));
+    let path = repo().join("src/lib/fixtures/discovered-addresses.json");
+    if std::env::var("UPDATE_PAGE_FIXTURE").is_ok() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).unwrap_or_default() == json,
+        "{} is not what a collection hands the page now: rerun with UPDATE_PAGE_FIXTURE=1 and check the page's tests",
+        path.display()
+    );
+}
+
+/// What a run of the campus has read when it is stopped, or when it was
+/// pointed at part of it: the devices it got to, and the tables it had of
+/// each by then (`None`: all of them).
+type Read<'a> = &'a [(&'a [&'a str], Option<&'a [&'a str]>)];
+
+/// The campus as a run that read only that much of it hands it to the
+/// page. A device with tables missing is marked as the run marks it.
+fn campus_read_so_far(
+    stored: &[corelens_topology::DeviceIn],
+    read: Read<'_>,
+) -> corelens_topology::crawl_view::CrawlView {
+    let mut devices = Vec::new();
+    let mut cut: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (names, tables) in read {
+        for name in *names {
+            let mut d = stored
+                .iter()
+                .find(|d| d.prompt.starts_with(name))
+                .unwrap_or_else(|| panic!("no {name}"))
+                .clone();
+            if let Some(tables) = tables {
+                let (kept, missing): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                    std::mem::take(&mut d.tables)
+                        .into_iter()
+                        .partition(|(t, _)| tables.contains(&t.as_str()));
+                d.tables = kept;
+                cut.insert(name.to_string(), missing.into_keys().collect());
+            }
+            devices.push(d);
+        }
+    }
+    let mut view = corelens_topology::crawl_view::view(&corelens_topology::build(&devices));
+    for d in &mut view.devices {
+        if let Some(not_read) = cut.get(&d.hostname) {
+            d.details.incomplete = Some(corelens_discover::crawl::Incomplete {
+                reason: corelens_discover::crawl::IncompleteReason::Stopped,
+                not_read: not_read.clone(),
+            });
+        }
+    }
+    view
+}
+
+/// The page reads this file in `src/lib/partialReads.test.ts`: the campus of
+/// `collected-networks.json` again, by runs that did not read all of it.
+/// Three were stopped (once one device alone had been recognised; before
+/// the port-channels had been read; and before the last switch's routes)
+/// and one was pointed at two access switches. One device a line, less the
+/// hosts and the ports. Rewritten with `UPDATE_PAGE_FIXTURE=1`; otherwise a
+/// drift fails here.
+#[test]
+fn the_page_s_fixture_of_a_campus_read_in_part_is_what_a_run_hands_it() {
+    let reader = Reader::new();
+    let net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join("campus"),
+    )
+    .unwrap();
+    let stored = as_a_run_stores(&reader, &net);
+    let light: &[&str] = &["device", "neighbor", "vlan"];
+    let unrouted: &[&str] = &[
+        "device",
+        "neighbor",
+        "interface",
+        "ip_address",
+        "vlan",
+        "trunk",
+        "lag",
+    ];
+    let runs: [(&str, bool, Read<'_>); 4] = [
+        ("stopped-at-once", true, &[(&["CORE-1"], Some(&[]))]),
+        (
+            "stopped-before-its-bundles",
+            true,
+            &[(&["CORE-1", "CORE-2", "DIST-1", "DIST-2"], Some(light))],
+        ),
+        (
+            "stopped-near-its-end",
+            true,
+            &[
+                (
+                    &["CORE-1", "DIST-1", "DIST-2", "ACC-1", "ACC-2", "ACC-3"],
+                    None,
+                ),
+                (&["CORE-2"], Some(unrouted)),
+            ],
+        ),
+        ("two-access-switches", false, &[(&["ACC-1", "ACC-2"], None)]),
+    ];
+    let mut json = String::from("{\n");
+    for (i, (name, cancelled, read)) in runs.iter().enumerate() {
+        let view = campus_read_so_far(&stored, read);
+        let line = |v: Value| serde_json::to_string(&v).unwrap();
+        let devices: Vec<String> = view
+            .devices
+            .iter()
+            .map(|d| {
+                let mut v = for_the_page(d);
+                let o = v.as_object_mut().unwrap();
+                for table in ["attached", "ports", "portVlans", "spanningTree"] {
+                    o.remove(table);
+                }
+                // The page reads it as always there.
+                o.insert("attached".into(), Value::Array(Vec::new()));
+                line(v)
+            })
+            .collect();
+        let not_visited: Vec<String> = view
+            .not_visited
+            .iter()
+            .map(|n| line(serde_json::to_value(n).unwrap()))
+            .collect();
+        json.push_str(&format!(
+            "{}: {{\"cancelled\": {cancelled}, \"devices\": [\n{}\n], \"notVisited\": [\n{}\n]}}{}\n",
+            serde_json::to_string(name).unwrap(),
+            devices.join(",\n"),
+            not_visited.join(",\n"),
+            if i + 1 == runs.len() { "" } else { "," }
+        ));
+    }
+    json.push_str("}\n");
+    let path = repo().join("src/lib/fixtures/campus-read-in-part.json");
+    if std::env::var("UPDATE_PAGE_FIXTURE").is_ok() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).unwrap_or_default() == json,
+        "{} is not what a run hands the page now: rerun with UPDATE_PAGE_FIXTURE=1 and check the page's tests",
+        path.display()
+    );
+}
+
+/// The page reads this file in `src/lib/secondRun.test.ts`: the campus of
+/// `collected-networks.json` once more, after VLAN 30 was taken off the
+/// trunk from DIST-1 to ACC-3. One device a line. Rewritten with
+/// `UPDATE_PAGE_FIXTURE=1`; otherwise a drift fails here.
+#[test]
+fn the_page_s_fixture_of_a_trunk_that_lost_a_vlan_is_what_a_run_hands_it() {
+    let reader = Reader::new();
+    let net = Network::load(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("networks")
+            .join("campus"),
+    )
+    .unwrap();
+    let after = net
+        .with(&net.scenario("vlan-missing-on-trunk").unwrap())
+        .unwrap();
+    let view = corelens_topology::crawl_view::view(&corelens_topology::build(&as_a_run_stores(
+        &reader, &after,
+    )));
+    let lines: Vec<String> = view
+        .devices
+        .iter()
+        .map(|d| serde_json::to_string(&for_the_page(d)).unwrap())
+        .collect();
+    let json = format!("[\n{}\n]\n", lines.join(",\n"));
+    let path = repo().join("src/lib/fixtures/campus-trunk-lost-a-vlan.json");
+    if std::env::var("UPDATE_PAGE_FIXTURE").is_ok() {
+        std::fs::write(&path, &json).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).unwrap_or_default() == json,
+        "{} is not what a run hands the page now: rerun with UPDATE_PAGE_FIXTURE=1 and check the page's tests",
+        path.display()
+    );
 }

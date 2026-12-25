@@ -3,7 +3,7 @@
  * exchange, CBC ciphers and SHA-1 MACs, which some older switches agree on
  * and nothing newer.
  *
- * Both session engines offer a device the newer algorithms first. A device
+ * The collector's session offers a device the newer algorithms first. A device
  * that agrees on none of them is connected to once more with the older
  * ones offered after the newer, and its log says so, unless the run
  * forbids that second connection. A device named by its address is offered

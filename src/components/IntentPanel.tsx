@@ -11,8 +11,8 @@
  * why, and nothing is checked. When a collection or an import finishes, the
  * new run is brought into focus and checked against the one before it, and
  * what passed there and fails now is said at the top. "What changed since
- * it last worked" compares the run with the newest earlier run marked as
- * working. A change opened from a row of the run timeline brings that run
+ * it last worked" is asked on the run timeline, for the same run. A change
+ * opened from a row of the run timeline brings that run
  * into focus here, checks it against the run before it, and marks the
  * assertion whose verdict changed with what it was and what it is.
  *
@@ -51,10 +51,10 @@ import {
 import { citeLabel, coverageLabel, handleChip, resolvedLabel } from '../lib/cite';
 import { ipc, type CiteResolved, type CollectionRunSummary } from '../lib/ipc';
 import { verdictWord } from '../lib/intentTransitions';
-import { checkableBefore, runForCheck } from '../lib/runChoice';
+import { finishedBefore, runForCheck } from '../lib/runChoice';
+import { runNameOf, withRunNames } from '../lib/runName';
 import { useStore } from '../state/store';
 import { ChosenRun } from './ChosenRun';
-import { WhatChangedSince } from './WhatChangedSince';
 
 type EndKind = 'device' | 'address' | 'prefix' | 'vlan';
 const END_KINDS: EndKind[] = ['device', 'address', 'prefix', 'vlan'];
@@ -129,6 +129,7 @@ const START: Fields = { kind: 'trunk_ends_agree', name: '', devices: '', table: 
 
 /** Cites as chips that say where each fact came from when opened. */
 function CiteChips({ cites, projectId }: { cites: IntentCite[]; projectId: string }) {
+  const timeFormat = useStore((s) => s.settings.timeFormat);
   const [open, setOpen] = useState<{ handle: string; resolved: CiteResolved | null; error: string | null } | null>(null);
   const toggle = async (handle: string) => {
     if (open?.handle === handle) return setOpen(null);
@@ -145,17 +146,17 @@ function CiteChips({ cites, projectId }: { cites: IntentCite[]; projectId: strin
     <div className="cv-intent-cites">
       {shown.map((c, i) =>
         c.handle ? (
-          <button key={i} type="button" className={`cv-cite-chip${open?.handle === c.handle ? ' is-open' : ''}`} data-action="cite-open" data-handle={c.handle} title={citeLabel(asCite(c))} aria-expanded={open?.handle === c.handle} onClick={() => void toggle(c.handle as string)}>
+          <button key={i} type="button" className={`cv-cite-chip${open?.handle === c.handle ? ' is-open' : ''}`} data-action="cite-open" data-handle={c.handle} title={citeLabel(asCite(c), timeFormat)} aria-expanded={open?.handle === c.handle} onClick={() => void toggle(c.handle as string)}>
             {handleChip(c.handle)}
           </button>
         ) : (
-          <span key={i} className="cv-cite-chip" data-hint="cite-unhandled">{citeLabel(asCite(c))}</span>
+          <span key={i} className="cv-cite-chip" data-hint="cite-unhandled">{citeLabel(asCite(c), timeFormat)}</span>
         ),
       )}
       {open && (
         <div className="cv-cite-detail" data-region="cite-detail" data-handle={open.handle}>
           <code className="cv-mono">{open.handle}</code>
-          {open.error !== null ? <p className="cv-help is-error">{open.error}</p> : open.resolved === null ? <p className="cv-help">{t('cite.opening')}</p> : <p data-hint="cite-label">{resolvedLabel(open.resolved)}</p>}
+          {open.error !== null ? <p className="cv-help is-error">{open.error}</p> : open.resolved === null ? <p className="cv-help">{t('cite.opening')}</p> : <p data-hint="cite-label">{resolvedLabel(open.resolved, timeFormat)}</p>}
         </div>
       )}
     </div>
@@ -163,23 +164,24 @@ function CiteChips({ cites, projectId }: { cites: IntentCite[]; projectId: strin
 }
 
 /** One verdict: what it came to, each failure or gap, and its cites. */
-function Verdict({ e, projectId }: { e: Evaluated; projectId: string }) {
+function Verdict({ e, projectId, named }: { e: Evaluated; projectId: string; /** A sentence with its runs named as the timeline names them. */ named: (line: string) => string }) {
+  const timeFormat = useStore((s) => s.settings.timeFormat);
   if (e.withheld) return <p className="cv-help is-warning" data-verdict="withheld">{t('intents.withheld')}</p>;
   return (
     <div className="cv-intent-verdict" data-verdict={e.verdict}>
       <strong className={e.verdict === 'fail' ? 'is-warning' : undefined}>{t(`intents.verdict.${e.verdict}`)}</strong>
-      {e.verdict === 'pass' && <span> — {e.says}</span>}
-      {e.verdict === 'unjudged' && <span data-field="reason"> — {e.reason}</span>}
+      {e.verdict === 'pass' && <span> — {named(e.says)}</span>}
+      {e.verdict === 'unjudged' && <span data-field="reason"> — {named(e.reason)}</span>}
       {e.verdict === 'fail' && (
         <>
           <span> — {t('intents.failures', { count: e.failures.length })}</span>
-          <ul data-region="intent-failures">{e.failures.map((f, i) => <li key={i}>{f.says}</li>)}</ul>
+          <ul data-region="intent-failures">{e.failures.map((f, i) => <li key={i}>{named(f.says)}</li>)}</ul>
         </>
       )}
-      {e.verdict === 'unjudged' && e.gaps.length > 0 && <ul data-region="intent-gaps">{e.gaps.map((g, i) => <li key={i}>{`${g.name} ${g.table}: ${coverageLabel(g.coverage)}`}</li>)}</ul>}
-      {e.notJudged && e.notJudged.length > 0 && <p className="cv-help" data-field="not-judged">{t('intents.notJudged', { gaps: e.notJudged.map((g) => `${g.name} ${g.table} (${coverageLabel(g.coverage)})`).join('; ') })}</p>}
+      {e.verdict === 'unjudged' && e.gaps.length > 0 && <ul data-region="intent-gaps">{e.gaps.map((g, i) => <li key={i}>{`${g.name} ${g.table}: ${coverageLabel(g.coverage, timeFormat)}`}</li>)}</ul>}
+      {e.notJudged && e.notJudged.length > 0 && <p className="cv-help" data-field="not-judged">{t('intents.notJudged', { gaps: e.notJudged.map((g) => `${g.name} ${g.table} (${coverageLabel(g.coverage, timeFormat)})`).join('; ') })}</p>}
       {e.representatives && e.representatives.length > 0 && <p className="cv-help" data-field="representatives">{t('intents.passedFor', { targets: e.representatives.map((r) => r.target).join(', ') })}</p>}
-      {e.notes?.map((n, i) => <p key={i} className="cv-help">{n}</p>)}
+      {e.notes?.map((n, i) => <p key={i} className="cv-help">{named(n)}</p>)}
       <CiteChips cites={citesOf(e)} projectId={projectId} />
     </div>
   );
@@ -203,6 +205,9 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
   const stored = useStore((s) => s.doc.assertions);
   const set = useMemo(() => (stored ? readSet(stored) : emptySet()), [stored]);
   const choice = useMemo(() => runForCheck(runs, selected), [runs, selected]);
+  // The runs as they are when an event comes, which the listener below outlives.
+  const runsNow = useRef(runs);
+  useEffect(() => { runsNow.current = runs; }, [runs]);
   const select = useRef(onSelect);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   select.current = onSelect;
@@ -216,6 +221,9 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
   const [aiReady, setAiReady] = useState(false);
   const projectId = meta?.id ?? '';
   const chosen = choice.run?.id ?? '';
+  /** A run as it is named everywhere: by when it began, never by its id. */
+  const named = (line: string) => withRunNames(line, runs, t('timeline.earlierRun'));
+  const runOf = (id: string | null | undefined) => runNameOf(id ?? '', runs, t('timeline.earlierRun'));
   // A verdict is shown with the run it is about, and with no other.
   const judged = lastJudged && lastJudged.run === chosen ? lastJudged : null;
   const field = <K extends keyof Fields>(k: K, v: Fields[K]) => setFields((f) => ({ ...f, [k]: v }));
@@ -256,7 +264,7 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
       .onIntentsRun((e) => {
         if (e.projectId !== projectId) return;
         select.current(e.runId);
-        setNote(e.previous ? t('intents.newRun', { run: e.runId, before: e.previous }) : t('intents.newRunFirst', { run: e.runId }));
+        setNote(e.previous ? t('intents.newRun', { before: runNameOf(e.previous, runsNow.current, t('timeline.earlierRun')) }) : t('intents.newRunFirst'));
         if ((useStore.getState().doc.assertions ? readSet(useStore.getState().doc.assertions).assertions.length : 0) > 0) void check(e.runId, e.previous);
       })
       .then((off) => (stopped ? off() : offs.push(off)));
@@ -275,7 +283,7 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
     if (!focus || focus.run !== chosen || applied.current === focus.seq) return;
     applied.current = focus.seq;
     region.current?.scrollIntoView?.({ block: 'start' });
-    void check(focus.run, checkableBefore(runs, focus.run)?.id ?? null);
+    void check(focus.run, finishedBefore(runs, focus.run)?.id ?? null);
   }, [focus, chosen, runs, check]);
   useEffect(() => {
     if (focused && judged) region.current?.querySelector('li[data-focused="yes"]')?.scrollIntoView?.({ block: 'center' });
@@ -297,7 +305,7 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
     useStore.getState().setAssertions(withAssertion(set, draftCheck));
     setFields({ ...START, kind: fields.kind });
   };
-  const previousOf = (id: string) => checkableBefore(runs, id)?.id ?? null;
+  const previousOf = (id: string) => finishedBefore(runs, id)?.id ?? null;
   const resultOf = (id: string) => judged?.results.find((r) => r.id === id);
   const failing = newlyFailing(judged?.transitions);
   const nameOf = (id: string) => assertionLabel(set, id);
@@ -310,7 +318,7 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
       {note && <p className="cv-help" data-hint="intents-new-run">{note}</p>}
       {failing.length > 0 && judged?.against && (
         <div className="cv-intent-transitions is-warning" data-region="intent-transitions">
-          <strong>{t('intents.transitions', { count: failing.length, before: judged.against, after: judged.run })}</strong>
+          <strong>{t('intents.transitions', { count: failing.length, before: runOf(judged.against), after: runOf(judged.run) })}</strong>
           <ul>{failing.map((tr) => <li key={tr.id} data-assertion={tr.id}>{t('intents.transitionOne', { name: nameOf(tr.id) })}</li>)}</ul>
         </div>
       )}
@@ -332,10 +340,10 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
                 </div>
                 {change && judged?.against && (
                   <p className="cv-help" data-field="focus-change" data-from={change.from} data-to={change.to}>
-                    {t('intents.focusChange', { before: judged.against, from: t(`timeline.intents.word.${verdictWord(change.from)}`), to: t(`timeline.intents.word.${verdictWord(change.to)}`) })}
+                    {t('intents.focusChange', { before: runOf(judged.against), from: t(`timeline.intents.word.${verdictWord(change.from)}`), to: t(`timeline.intents.word.${verdictWord(change.to)}`) })}
                   </p>
                 )}
-                {r && <Verdict e={r} projectId={projectId} />}
+                {r && <Verdict e={r} projectId={projectId} named={named} />}
               </li>
             );
           })}
@@ -348,11 +356,10 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
       </div>
       {judged && (
         <p className="cv-help" data-hint="intent-times">
-          {t('intents.times', { times: judged.times })} {judged.against ? t('intents.againstRun', { run: judged.against }) : ''} {useStore.getState().dirty ? t('intents.unsaved') : ''}
+          {t('intents.times', { times: judged.times })} {judged.against ? t('intents.againstRun', { run: runOf(judged.against) }) : ''} {useStore.getState().dirty ? t('intents.unsaved') : ''}
         </p>
       )}
-      {problem && <p className="cv-problem">{problem}</p>}
-      <WhatChangedSince projectId={projectId} runId={chosen || null} />
+      {problem && <p className="cv-problem">{named(problem)}</p>}
 
       <div className="cv-intent-builder" data-region="intent-builder">
         <h4>{t('intents.add')}</h4>
@@ -432,8 +439,8 @@ export function IntentPanel({ runs, selected, onSelect, focus = null }: IntentPa
             {drafts.map((d) => (
               <li key={d.id} data-draft={d.id}>
                 <div data-field="rendered">{renderAssertion(d.assertion)}</div>
-                <p className="cv-help">{t('intents.draftBy', { who: d.draftedBy, run: d.run })}</p>
-                <Verdict e={d.evaluated} projectId={projectId} />
+                <p className="cv-help">{t('intents.draftBy', { who: d.draftedBy, run: runOf(d.run) })}</p>
+                <Verdict e={d.evaluated} projectId={projectId} named={named} />
                 <button
                   type="button"
                   className="cv-btn cv-btn-small cv-btn-start"

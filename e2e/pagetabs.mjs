@@ -211,6 +211,38 @@ check("Alt and an arrow move the page", (await names()) === "Overview | Third | 
   await page.keyboard.press("Escape");
 }
 
+// ------------------------------------------------ the + tab names its page
+{
+  await st(() => {
+    const s = window.__cvStore.getState();
+    for (const p of s.doc.pages.slice(1)) s.removePage(p.id);
+    s.renamePage(s.doc.pages[0].id, "Page 1");
+  });
+  await settle();
+  const add = page.locator(".cv-page-tab-add");
+  for (let i = 0; i < 3; i++) { await add.click(); await settle(); }
+  check("pages added with + are numbered on from the ones there are", (await names()) === "Page 1 | Page 2 | Page 3 | Page 4", await names());
+  check("and the tabs say the same", (await shown()) === "Page 1 | Page 2 | Page 3 | Page 4", await shown());
+  check("the page just added is the one in front", (await active()) === "Page 4", await active());
+  // One taken out of the middle: the next is numbered past what is there.
+  await st(() => { const s = window.__cvStore.getState(); s.removePage(s.doc.pages[1].id); });
+  await settle();
+  await add.click();
+  await settle();
+  check("a number still on a tab is not given twice", (await names()) === "Page 1 | Page 3 | Page 4 | Page 5", await names());
+  // From the command palette too.
+  await st(() => { const s = window.__cvStore.getState(); s.renamePage(s.doc.pages[0].id, "Overview"); });
+  await settle();
+  await st(() => document.activeElement?.blur());
+  await page.keyboard.press("Control+k");
+  await settle();
+  await page.keyboard.type(">add a page");
+  await settle();
+  await page.keyboard.press("Enter");
+  await settle();
+  check("Add a page from the command palette numbers its page the same way", (await names()) === "Overview | Page 3 | Page 4 | Page 5 | Page 6", await names());
+}
+
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

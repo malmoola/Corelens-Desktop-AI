@@ -1,9 +1,9 @@
 /**
  * A discovery run the AI proposed, waiting for the engineer: what it would
  * run, where, with which saved login, how far, and why. Approving starts it
- * here, as Discover would start it, with the session engine chosen in
- * Settings; the run, or why it could not start, goes back to the AI. Every
- * engine only reads, and a sweep pings and names, never scans ports.
+ * here, as Discover would start it; the run, or why it could not start,
+ * goes back to the AI. Every engine only reads, and a sweep pings and
+ * names, never scans ports.
  *
  * A discovery the application's own chat asked for is not put to the
  * engineer where every target is one they wrote in the chat or one the
@@ -22,7 +22,6 @@ import { INFRASTRUCTURE_CLASSES } from '../lib/deviceRoles';
 import { ipc, type DiscoveryProposal } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { useStore } from '../state/store';
-import { ChromeIcon } from './chromeIcons';
 
 /** Starts the run a proposal names; its run id where the engine gives one. */
 async function start(p: DiscoveryProposal): Promise<string | undefined> {
@@ -196,7 +195,7 @@ function Dialog({ proposal: p, more }: { proposal: DiscoveryProposal; more: numb
             <>
               <dt>{t('discoveryAsk.follow')}</dt>
               <dd data-field="discovery-follow">
-                {p.maxHops > 0 ? t('discoveryAsk.followN', { hops: p.maxHops, devices: p.maxDevices }) : t('discoveryAsk.noFollow', { devices: p.maxDevices })}
+                {p.maxHops > 0 ? t('discoveryAsk.followN', { hops: t('plural.hop', { count: p.maxHops }), devices: t('plural.device', { count: p.maxDevices }) }) : t('discoveryAsk.noFollow', { devices: t('plural.device', { count: p.maxDevices }) })}
                 {p.maxHops > 0 && ' ' + (p.within.length ? t('discoveryAsk.within', { subnets: p.within.join(', ') }) : t('discoveryAsk.anywhere'))}
               </dd>
             </>
@@ -205,7 +204,6 @@ function Dialog({ proposal: p, more }: { proposal: DiscoveryProposal; more: numb
           <dd data-field="discovery-why">{p.why}</dd>
           {p.askedBy && (<><dt>{t('discoveryAsk.askedBy')}</dt><dd>{p.askedBy}</dd></>)}
         </dl>
-        <p className="cv-help"><ChromeIcon name="lock" size={12} /> {t('discoveryAsk.sessionEngine')}</p>
         <label className="cv-field">
           <span>{t('discoveryAsk.note')}</span>
           <input className="cv-input" data-field="discovery-note" value={note} autoComplete="off" onChange={(e) => setNote(e.target.value)} />

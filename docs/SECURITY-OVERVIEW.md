@@ -16,18 +16,17 @@ the reason given:
 
 | Host | What it is for | When |
 | --- | --- | --- |
-| `updates.ritajit.com` | The update check: one request for the file that names the newest release. | When you press **Check for updates**, or at start if you turned that on. Off by default. |
-| `api.github.com` and `*.githubusercontent.com` | The download of an installer, which the publisher keeps as a release asset on GitHub. | Only when you choose to install an update the check found. |
+| `updates.ritajit.com` | The update check: one request for the file that names the newest release. Going back: one request, which names the version running, for the file that names the release before it. | When you press **Check for updates**, or at start if you turned that on. Off by default. When you press **Ask for the previous version**, and again when you choose to go back to it. |
+| `api.github.com` and `*.githubusercontent.com` | The download of an installer, which the publisher keeps as a release asset on GitHub. | Only when you choose to install an update the check found, or to go back to the version before. |
 | `api.anthropic.com`, `api.openai.com` | The chat, its model list and its connection test. | Only when that provider is chosen, its key is given and you have agreed to send questions there. Never while Local only is on. |
 | `api.meraki.com` | Meraki's Dashboard API. Reading is GET only. A change is sent only after you approve its proposal in the window, typing its name; a live tool (ping, cable test) runs only after you approve that one run. | Only when you start it, with your own key, inside the organisation and networks the project is limited to. |
 | `api.us.security.cisco.com`, `api.eu.security.cisco.com`, `api.apj.security.cisco.com`, `api.au.security.cisco.com`, `api.in.security.cisco.com`, `api.uae.security.cisco.com` | A cloud-delivered Firewall Management Center's API, in the region you choose. A change is sent only after you approve it. | Only when you have added one in Settings, with your own API token, and read it, diagnose with it or approve a change. |
 | `id.cisco.com`, `apix.cisco.com` | Cisco's PSIRT openVuln API for known advisories, with your own API client. | Only when you check devices for known advisories with that source on, after approving the request; it carries only platform, model and version. |
 | `services.nvd.nist.gov` | NIST's National Vulnerability Database, for known advisories. | Only when you check for known advisories with that source on, after approving the request; it carries only product and version. |
 | `www.cisa.gov` | CISA's Known Exploited Vulnerabilities list, downloaded and matched on this computer. | Only when you check for known advisories with that source on. Nothing about your devices is sent. |
+| `security.paloaltonetworks.com` | Palo Alto Networks' security advisories, for known advisories. | Only when you check for known advisories with that source on, after approving the request; it carries only the PAN-OS version. |
 | `reactflow.dev` | The credit on the canvas. | Only when you click it; the link is handed to the system's browser. |
 | `localhost`, `127.0.0.1`, `::1` | This computer: Ollama's default address. | When Ollama is the provider at its default address. Nothing sent there leaves the machine. |
-
-The Mac App Store edition has no update check.
 
 **2. Hosts built at run time.** These come from what you type or from what a
 crawl finds, so no list could name them, and they are described instead:
@@ -42,8 +41,11 @@ receives that project's ledger records only while you have forwarding turned
 on (it is off by default, never while Local only is on for that project's
 workspace or this computer: Local only coming on turns it off, and nothing
 written while Local only is on is ever sent; over TLS its certificate is
-always checked). Each is
-reached only when you start the thing that needs it.
+always checked). An administrator's policy can name a syslog server as well
+(`auditSyslog`, see the administrator's guide): every project's ledger then
+goes to it from its first record without being turned on, whether or not
+Local only is on, over TCP or UDP. Apart from that one, each is reached only
+when you start the thing that needs it.
 
 **3. Names that appear in the source and are never contacted:** XML
 namespaces, links you open in your own browser, text from devices' output,
@@ -57,9 +59,9 @@ Corelens's, and Corelens does not control them. On Windows the WebView2
 runtime that draws the window is part of Microsoft Edge and has its own
 settings for what it sends to Microsoft, Windows Error Reporting may keep or
 report a crash, and an install on a machine without WebView2 downloads
-Microsoft's setup program from `go.microsoft.com`. On a Mac, if *Share with
-app developers* is on in the system's Analytics settings, Apple passes crash
-reports of apps from the Mac App Store to their developers.
+Microsoft's setup program from `go.microsoft.com`. A Mac keeps crash logs of
+its own and has its own Analytics settings for what it shares with Apple;
+Corelens does not read or send them.
 
 **Crash reports and problem reports are not sent.** A crash report, a problem
 report and a diagnostic bundle are written on your computer; you read one and
@@ -73,8 +75,37 @@ release is built with a pass that can only download them. The pass is the
 same in every copy of a release and says nothing of who you are. The
 application shows it only when it downloads an installer from that
 repository, never with the update check and never to any other address. A
-build made without a pass has none, and its copies are updated by hand. The
-Mac App Store edition has no update check and no pass.
+build made without a pass has none, and its copies are updated by hand.
+
+**Going back to the previous version.** Asked for in Settings, and never
+done by the application itself. The version before is named by one file at
+the update address, kept for the version running and never changed by a
+later release, and is accepted only when it is older than the version
+running. The file is read with no pass, an answer that sends the request to
+another host is not followed, and any answer but the file or "no such file"
+is reported as a failure, never as "there is no earlier version". Its
+installer is fetched as an update's is, with the same pass, and
+is installed only if its signature matches the application's key and was
+made for that very version, so a changed file cannot pair that version's
+name with another installer. An administrator who turns the update check off
+turns this off. Before a new version first opens the database, one copy of
+it is kept in the data folder, readable by the same account alone. Going
+back can put that copy back, after setting the current database aside whole
+in a file beside it. A restore is recorded in the ledger of the database it
+produced, with where each chain of the ledger stood in the data set aside,
+and never moves the trial's start or the latest time seen back. Deleting the
+copy or a file set aside is recorded in the ledger too. A going-back whose
+installer never finished is undone at the next start, before the database
+is opened, only when the database's files are byte for byte what they were
+when the installer was started; that, and data set aside being made the
+data again when asked, are recorded as well.
+The copy and any file set aside hold what the database held at that time,
+saved logins in their encrypted form included, also those of a project or a
+workspace deleted since, until you delete them in Settings under
+**Updates**. A version from before this part (2.31.0 and earlier) does not
+list them: after going back to one they stay in the folder `before-update`
+of the data folder until they are deleted there. Neither is part of an
+export or of the diagnostic bundle.
 
 ## The licence
 
@@ -102,8 +133,6 @@ jumps.
   and the trial's markers, and held in memory; no setting or database row
   says so, so editing either unlocks nothing. An offline check cannot stop a
   modified program from skipping it.
-- The Mac App Store edition has no licence file: Apple licenses that copy,
-  and the check is off there.
 
 ## Secrets
 
@@ -130,7 +159,9 @@ project open in that workspace. Each workspace's logins are sealed with a key
 of the workspace's own, itself sealed by the vault's key, so one passphrase
 opens them all. Deleting a workspace deletes its logins and that key, and the
 deleted rows are overwritten in the database; exports of the vault or of a
-project saved earlier still hold those logins, under the vault's passphrase.
+project saved earlier still hold those logins, under the vault's passphrase,
+and so do the copy of the database kept before an update and any data set
+aside by going back, until you delete them.
 Every use of a saved login is logged on this computer: which login, what for,
 on which device, when and how often, and never the secret. A workspace's
 logins have a log of their own, erased with the workspace. A user name and
@@ -203,6 +234,12 @@ system's keychain.
   fingerprint beforehand and holds an earlier copy, and it proves nothing
   against the holder of the computer, who can sign a rewritten chain. The
   whole database put back to an earlier state agrees with itself.
+- **Signatures taken out are missed.** The application lists the checkpoints
+  it signed, and keeps their number and a hash over them in the system's
+  keychain. A chain missing any is reported, on this computer and in an
+  export of it, and is not signed again unless a person asks, which leaves a
+  record in the chain saying so. Whoever can write the account's keychain
+  can defeat this.
 - **A key change after a discard is a declared break.** Discarding the vault
   destroys the key. The next key is made with a record saying which key it
   replaces, and a checker pinning the new key sees the old key's checkpoints

@@ -3,6 +3,7 @@
  * a strip of bars beneath, and availability, over the live window or a stored
  * one — the last hour, day or three days.
  */
+import { useTimes } from '../useTimes';
 import { useEffect, useState } from 'react';
 
 import { coverage, HISTORY_LIMIT } from '../../lib/historyWindow';
@@ -22,6 +23,7 @@ const WINDOWS: [string, number][] = [
 ];
 
 export function ProbeHistory({ probeId }: { probeId: string }) {
+  const times = useTimes();
   const live = useStore((s) => s.recentSamples.get(probeId));
   const [span, setSpan] = useState(0);
   const [stored, setStored] = useState<Sample[] | null>(null);
@@ -65,7 +67,7 @@ export function ProbeHistory({ probeId }: { probeId: string }) {
             ? span === 0 ? 'Nothing yet — start validation' : 'Nothing recorded in this window'
             : `${t('plural.result', { count: samples.length })}${up !== null ? ` · ${up}% up` : ''}${spark.min !== null ? ` · ${Math.round(spark.min)}–${Math.round(spark.max!)} ms` : ''}`}
           {covered.cut && covered.fromMs !== null && (
-            <span className="cv-probe-history-cut" data-hint="history-cut"> · {t('probeHistory.cut', { when: new Date(covered.fromMs).toLocaleString() })}</span>
+            <span className="cv-probe-history-cut" data-hint="history-cut"> · {t('probeHistory.cut', { when: times.when(covered.fromMs, false) })}</span>
           )}
         </span>
       </div>

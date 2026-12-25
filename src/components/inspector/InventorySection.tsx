@@ -6,20 +6,30 @@
  * re-crawl replaces it. Tables start closed, so a 48-port switch does not push
  * the rest of the inspector off the screen.
  */
+import { useTimes } from '../useTimes';
 import { incompleteNote } from '../../lib/incomplete';
 import { formatUptime } from '../../lib/inventory';
-import type { DeviceInventory, DeviceNodeData } from '../../types/domain';
+import type { DeviceInventory, DeviceNodeData, InventoryTable } from '../../types/domain';
 import { t } from '../../i18n';
 
 export function InventorySection({ inventory, uptimeWhy, readInPart }: { inventory: DeviceInventory; uptimeWhy?: string | null; readInPart?: DeviceNodeData['readInPart'] }) {
+  const times = useTimes();
   const up = inventory.ports.filter((p) => p.status === 'connected').length;
   const blocked = inventory.spanningTree.filter((i) => i.blocked.length > 0);
   const rootOf = inventory.spanningTree.filter((i) => i.isRoot).length;
+  // A table the last reading came back without is shown as an earlier
+  // one read it, and says when that was: not the time above it.
+  const readAt = (table: InventoryTable) => {
+    const at = inventory.tableAt?.[table];
+    if (at === undefined || at === inventory.collectedAt) return null;
+    const when = times.when(at, false);
+    return <> <span className="cv-help" data-table-read={table} title={t('inventorySection.tableReadAtTitle', { when })}>{t('inventorySection.tableReadAt', { when })}</span></>;
+  };
   return (
     <section className="cv-section cv-inventory" aria-label={t('inventorySection.fromTheLastCrawl')}>
       <h3>{t('inventorySection.fromTheLastCrawl')}</h3>
       <p className="cv-help">
-        Read {new Date(inventory.collectedAt).toLocaleString()}
+        Read {times.when(inventory.collectedAt, false)}
         {inventory.uptimeSeconds != null && <> · <span title={uptimeWhy ?? undefined}>up {formatUptime(inventory.uptimeSeconds)}</span></>}
       </p>
       {/* A table missing below may only not have been read. */}
@@ -28,7 +38,7 @@ export function InventorySection({ inventory, uptimeWhy, readInPart }: { invento
       {inventory.ports.length > 0 && (
         <details>
           <summary>
-            Ports <span className="cv-palette-count">{up}/{inventory.ports.length} connected</span>
+            Ports <span className="cv-palette-count">{up}/{inventory.ports.length} connected</span>{readAt('ports')}
           </summary>
           <div className="cv-table-scroll">
             <table className="cv-table cv-inventory-table">
@@ -59,7 +69,7 @@ export function InventorySection({ inventory, uptimeWhy, readInPart }: { invento
       {inventory.vlans.length > 0 && (
         <details>
           <summary>
-            VLANs <span className="cv-palette-count">{inventory.vlans.length}</span>
+            VLANs <span className="cv-palette-count">{inventory.vlans.length}</span>{readAt('vlans')}
           </summary>
           <ul className="cv-inventory-vlans">
             {inventory.vlans.map((v) => (
@@ -78,47 +88,57 @@ export function InventorySection({ inventory, uptimeWhy, readInPart }: { invento
             <span className="cv-palette-count">
               root for {rootOf} of {inventory.spanningTree.length}
               {blocked.length > 0 ? ` · ${blocked.length} with blocked ports` : ''}
-            </span>
+            </span>{readAt('spanningTree')}
           </summary>
-          <table className="cv-table cv-inventory-table">
-            <thead>
-              <tr><th>{t('inventorySection.instance')}</th><th>{t('inventorySection.root')}</th><th>{t('inventorySection.rootPort')}</th><th>{t('inventorySection.blocked')}</th></tr>
-            </thead>
-            <tbody>
-              {inventory.spanningTree.map((i) => (
-                <tr key={i.instance}>
-                  <td className="cv-mono">{i.instance}</td>
-                  <td>{i.isRoot ? 'this switch' : (i.rootBridge ?? '')}</td>
-                  <td>{i.rootPort ?? ''}</td>
-                  <td className={i.blocked.length ? 'is-warning' : ''}>{i.blocked.join(', ')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="cv-table-scroll">
+            <table className="cv-table cv-inventory-table">
+              <thead>
+                <tr><th>{t('inventorySection.instance')}</th><th>{t('inventorySection.root')}</th><th>{t('inventorySection.rootPort')}</th><th>{t('inventorySection.blocked')}</th></tr>
+              </thead>
+              <tbody>
+                {inventory.spanningTree.map((i) => (
+                  <tr key={i.instance}>
+                    <td className="cv-mono">{i.instance}</td>
+                    <td>{i.isRoot ? 'this switch' : (i.rootBridge ?? '')}</td>
+                    <td>{i.rootPort ?? ''}</td>
+                    <td className={i.blocked.length ? 'is-warning' : ''}>{i.blocked.join(', ')}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </details>
       )}
 
       {inventory.routes.length > 0 && (
         <details>
           <summary>
-            Routes <span className="cv-palette-count">{inventory.routes.length}</span>
+            Routes <span className="cv-palette-count">{inventory.routes.length}</span>{readAt('routes')}
           </summary>
-          <table className="cv-table cv-inventory-table">
-            <thead>
-              <tr><th>{t('inventorySection.prefix')}</th><th>{t('inventorySection.from')}</th><th>{t('inventorySection.nextHop')}</th><th>{t('inventorySection.interface')}</th></tr>
-            </thead>
-            <tbody>
-              {inventory.routes.map((r, i) => (
-                <tr key={`${r.prefix}-${i}`}>
-                  <td className="cv-mono">{r.prefix}</td>
-                  <td>{r.protocol}</td>
-                  <td className="cv-mono">{r.nextHops.join(', ')}</td>
-                  <td>{r.interface ?? ''}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="cv-table-scroll">
+            <table className="cv-table cv-inventory-table">
+              <thead>
+                <tr><th>{t('inventorySection.prefix')}</th><th>{t('inventorySection.from')}</th><th>{t('inventorySection.nextHop')}</th><th>{t('inventorySection.interface')}</th></tr>
+              </thead>
+              <tbody>
+                {inventory.routes.map((r, i) => (
+                  <tr key={`${r.prefix}-${i}`}>
+                    <td className="cv-mono">{r.prefix}</td>
+                    <td>{r.protocol}</td>
+                    <td className="cv-mono">{r.nextHops.join(', ')}</td>
+                    <td>{r.interface ?? ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </details>
+      )}
+      {/* A table that is not above and not here was not read. */}
+      {(inventory.none?.length ?? 0) > 0 && (
+        <p className="cv-help" data-hint="inventory-none">
+          {t('inventorySection.listsNone', { tables: inventory.none!.map((k) => t(`reconcile.tables.${k}`)).join(', ') })}
+        </p>
       )}
     </section>
   );

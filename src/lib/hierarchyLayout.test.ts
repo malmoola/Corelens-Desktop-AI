@@ -1,18 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { DeviceType } from '../types/domain';
-import {
-  hierarchicalLayout,
-  RANK_GAP,
-  SIBLING_GAP,
-  tiersFor,
-  type HierarchyEdge,
-  type HierarchyNode,
-} from './hierarchyLayout';
+import { tiersFor, type HierarchyEdge, type HierarchyNode } from './hierarchyLayout';
 
-const node = (id: string, deviceType: DeviceType, over: Partial<HierarchyNode> = {}): HierarchyNode => ({
-  id, deviceType, width: 76, height: 76, ...over,
-});
+const node = (id: string, deviceType: DeviceType): HierarchyNode => ({ id, deviceType });
 const edge = (source: string, target: string) => ({ source, target });
 
 describe('tiersFor', () => {
@@ -138,90 +129,6 @@ describe('a proven direction outranks the glyph', () => {
   });
 });
 
-describe('hierarchicalLayout', () => {
-  const chain = () => ({
-    nodes: [node('net', 'internet'), node('fw', 'firewall'), node('core', 'core-switch'),
-      node('a1', 'access-switch'), node('a2', 'access-switch')],
-    edges: [edge('net', 'fw'), edge('fw', 'core'), edge('core', 'a1'), edge('core', 'a2')],
-  });
-
-  it('runs the topology top to bottom, in flow order', () => {
-    const { nodes, edges } = chain();
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const y = (id: string) => moved.get(id)!.y;
-    expect(y('net')).toBeLessThan(y('fw'));
-    expect(y('fw')).toBeLessThan(y('core'));
-    expect(y('core')).toBeLessThan(y('a1'));
-    expect(y('a1')).toBe(y('a2'));
-  });
-
-  it('leaves no two devices on top of one another', () => {
-    const { nodes, edges } = chain();
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const seen = new Set<string>();
-    for (const [, p] of moved) {
-      expect(seen.has(`${p.x},${p.y}`)).toBe(false);
-      seen.add(`${p.x},${p.y}`);
-    }
-    // And siblings are a whole node apart, not merely not-identical.
-    expect(Math.abs(moved.get('a1')!.x - moved.get('a2')!.x)).toBeGreaterThanOrEqual(76);
-  });
-
-  it('centres each tier, so it reads as a tree rather than a left-aligned list', () => {
-    const { nodes, edges } = chain();
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const mid = (ids: string[]) => {
-      const xs = ids.map((i) => moved.get(i)!.x + 38);
-      return (Math.min(...xs) + Math.max(...xs)) / 2;
-    };
-    expect(Math.abs(mid(['core']) - mid(['a1', 'a2']))).toBeLessThan(2);
-  });
-
-  it('puts a node under the neighbours it is joined to, to keep links from crossing', () => {
-    // Two cores, two access switches each. Ordered badly, the links cross.
-    const nodes = [
-      node('c1', 'core-switch'), node('c2', 'core-switch'),
-      node('a1', 'access-switch'), node('a2', 'access-switch'),
-      node('b1', 'access-switch'), node('b2', 'access-switch'),
-    ];
-    // Declared interleaved on purpose, so only the ordering pass can fix it.
-    const edges = [edge('c1', 'a1'), edge('c2', 'b1'), edge('c1', 'a2'), edge('c2', 'b2')];
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const x = (id: string) => moved.get(id)!.x;
-    const c1Kids = [x('a1'), x('a2')];
-    const c2Kids = [x('b1'), x('b2')];
-    // Everything under c1 sits to one side of everything under c2.
-    expect(Math.max(...c1Kids)).toBeLessThan(Math.min(...c2Kids));
-  });
-
-  it('does not move a locked device, and says how many it left', () => {
-    const nodes = [node('net', 'internet'), node('fw', 'firewall', { locked: true })];
-    const { moved, locked } = hierarchicalLayout(nodes, [edge('net', 'fw')]);
-    expect(locked).toBe(1);
-    expect(moved.has('fw')).toBe(false);
-    expect(moved.has('net')).toBe(true);
-  });
-
-  it('has nothing to arrange for an empty page', () => {
-    expect(hierarchicalLayout([], []).moved.size).toBe(0);
-  });
-
-  it('still arranges a topology with no links at all', () => {
-    const nodes = [node('a', 'core-switch'), node('b', 'access-switch')];
-    const { moved } = hierarchicalLayout(nodes, []);
-    expect(moved.size).toBe(2);
-    expect(moved.get('a')!.y).toBeLessThan(moved.get('b')!.y);
-  });
-
-  it('spaces tiers by the rank gap and siblings by the sibling gap', () => {
-    const { nodes, edges } = chain();
-    const { moved } = hierarchicalLayout(nodes, edges);
-    // The next tier's top is the last tier's bottom plus the rank gap.
-    expect(moved.get('fw')!.y - (moved.get('net')!.y + 76)).toBe(RANK_GAP);
-    expect(moved.get('a2')!.x - (moved.get('a1')!.x + 76)).toBe(SIBLING_GAP);
-  });
-});
-
 describe('ranking unknowns by hops', () => {
   it('ranks a group the types say nothing about from its middle', () => {
     // A crawl that could only call everything a switch: a hub with two
@@ -243,135 +150,20 @@ describe('ranking unknowns by hops', () => {
   });
 });
 
-describe('crossings', () => {
-  it('orders a tier by its neighbours below as well as above', () => {
-    // Two cores each feeding its own pair of access switches, but declared
-    // so that the cores' order is the wrong way round for the access
-    // switches' order. Only a sweep that reads the tier *below* can fix the
-    // cores' order, since nothing is above them.
-    const nodes = [
-      node('c1', 'core-switch'), node('c2', 'core-switch'),
-      node('b1', 'access-switch'), node('b2', 'access-switch'),
-      node('a1', 'access-switch'), node('a2', 'access-switch'),
-    ];
-    const edges = [edge('c1', 'a1'), edge('c1', 'a2'), edge('c2', 'b1'), edge('c2', 'b2')];
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const x = (id: string) => moved.get(id)!.x;
-    const left = x('c1') < x('c2') ? ['a1', 'a2'] : ['b1', 'b2'];
-    const right = x('c1') < x('c2') ? ['b1', 'b2'] : ['a1', 'a2'];
-    expect(Math.max(...left.map(x))).toBeLessThan(Math.min(...right.map(x)));
-  });
-
-  it('lands on an order with no crossings where one exists', () => {
-    // A ladder: three cores, three distribution switches, each joined to
-    // the core with the same number and to the next one along, declared in
-    // a scrambled order.
-    const nodes = [
-      node('d3', 'distribution-switch'), node('c2', 'core-switch'), node('d1', 'distribution-switch'),
-      node('c3', 'core-switch'), node('d2', 'distribution-switch'), node('c1', 'core-switch'),
-    ];
-    const edges = [edge('c1', 'd1'), edge('c2', 'd2'), edge('c3', 'd3'), edge('c1', 'd2'), edge('c2', 'd3')];
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const x = (id: string) => moved.get(id)!.x;
-    const cores = ['c1', 'c2', 'c3'].sort((a, b) => x(a) - x(b));
-    const dists = ['d1', 'd2', 'd3'].sort((a, b) => x(a) - x(b));
-    // The same order on both tiers, whichever way round, has no crossings.
-    expect(dists.map((d) => `c${d.slice(1)}`)).toEqual(cores);
-  });
-});
-
-describe('fans', () => {
-  const fan = (count: number) => {
-    const nodes = [node('sw', 'access-switch')];
-    const edges: HierarchyEdge[] = [];
-    for (let i = 0; i < count; i += 1) {
-      nodes.push(node(`h${i}`, 'server'));
-      edges.push(edge('sw', `h${i}`));
-    }
-    return { nodes, edges };
-  };
-
-  it('keeps a fan of twelve on one row', () => {
-    const { nodes, edges } = fan(12);
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const ys = new Set(Array.from({ length: 12 }, (_, i) => moved.get(`h${i}`)!.y));
-    expect(ys.size).toBe(1);
-  });
-
-  it('wraps a fan of more than twelve into two rows under the switch', () => {
-    const { nodes, edges } = fan(13);
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const ys = new Set(Array.from({ length: 13 }, (_, i) => moved.get(`h${i}`)!.y));
-    expect(ys.size).toBe(2);
-    // Seven on the first row, six on the second, the rows closer than tiers.
-    const [top, bottom] = [...ys].sort((a, b) => a - b) as [number, number];
-    const onTop = Array.from({ length: 13 }, (_, i) => moved.get(`h${i}`)!.y).filter((y) => y === top).length;
-    expect(onTop).toBe(7);
-    expect(bottom - top).toBeLessThan(RANK_GAP);
-    expect(top).toBeGreaterThan(moved.get('sw')!.y);
-    // The switch is centred over the fan.
-    const xs = Array.from({ length: 13 }, (_, i) => moved.get(`h${i}`)!.x);
-    const fanMid = (Math.min(...xs) + Math.max(...xs) + 76) / 2;
-    expect(Math.abs(moved.get('sw')!.x + 38 - fanMid)).toBeLessThan(2);
-  });
-
-  it('leaves no two devices on top of one another in a fan', () => {
-    const { nodes, edges } = fan(30);
-    const { moved } = hierarchicalLayout(nodes, edges);
-    const seen = new Set<string>();
-    for (const [, p] of moved) {
-      expect(seen.has(`${p.x},${p.y}`)).toBe(false);
-      seen.add(`${p.x},${p.y}`);
+describe('unknowns among devices whose part is known', () => {
+  it('goes down both ways round a ring alike, in whatever order the page lists it', () => {
+    const ring = [1, 2, 3, 4, 5, 6, 7, 8];
+    const edges = [edge('fw', 'sw1'), ...ring.map((i) => edge(`sw${i}`, `sw${(i % 8) + 1}`))];
+    for (const order of [ring, [...ring].reverse(), [4, 7, 1, 8, 2, 6, 3, 5]]) {
+      const t = tiersFor([...order.map((i) => node(`sw${i}`, 'generic')), node('fw', 'firewall')], edges);
+      expect(ring.map((i) => t.get(`sw${i}`)! - t.get('fw')!), order.join(' ')).toEqual([1, 2, 3, 4, 5, 4, 3, 2]);
     }
   });
-});
 
-describe('what stays put', () => {
-  it('leaves a pinned device where it was moved, and says how many', () => {
-    const nodes = [node('net', 'internet'), node('fw', 'firewall', { pinned: true, x: 900, y: 40 }), node('core', 'core-switch')];
-    const { moved, pinned, locked } = hierarchicalLayout(nodes, [edge('net', 'fw'), edge('fw', 'core')]);
-    expect(pinned).toBe(1);
-    expect(locked).toBe(0);
-    expect(moved.has('fw')).toBe(false);
-  });
-
-  it('gathers what hangs off a pinned device under where it is', () => {
-    const nodes = [
-      node('core', 'core-switch', { pinned: true, x: 1000, y: 0 }),
-      node('a1', 'access-switch'), node('a2', 'access-switch'),
-    ];
-    const { moved } = hierarchicalLayout(nodes, [edge('core', 'a1'), edge('core', 'a2')]);
-    const mid = (moved.get('a1')!.x + moved.get('a2')!.x + 76) / 2;
-    expect(Math.abs(mid - (1000 + 38))).toBeLessThan(2);
-  });
-
-  it('moves a device along its row rather than laying it over a locked one', () => {
-    // The locked switch sits exactly where the arrangement would put the
-    // first access switch.
-    const first = hierarchicalLayout(
-      [node('core', 'core-switch'), node('a1', 'access-switch'), node('a2', 'access-switch')],
-      [edge('core', 'a1'), edge('core', 'a2')],
-    ).moved;
-    const spot = first.get('a1')!;
-    const nodes = [
-      node('core', 'core-switch'), node('a1', 'access-switch'), node('a2', 'access-switch'),
-      node('held', 'access-switch', { locked: true, x: spot.x, y: spot.y }),
-    ];
-    const { moved } = hierarchicalLayout(nodes, [edge('core', 'a1'), edge('core', 'a2')]);
-    for (const id of ['a1', 'a2']) {
-      const p = moved.get(id)!;
-      const apart = p.x >= spot.x + 76 || p.x + 76 <= spot.x || p.y >= spot.y + 76 || p.y + 76 <= spot.y;
-      expect(apart, `${id} laid over the locked device`).toBe(true);
-    }
-    expect(moved.get('a1')!.x).toBeLessThan(moved.get('a2')!.x);
-  });
-
-  it('is the same arrangement twice', () => {
-    const nodes = [node('net', 'internet'), node('fw', 'firewall'), node('core', 'core-switch'),
-      node('a1', 'access-switch'), node('a2', 'access-switch')];
-    const edges = [edge('net', 'fw'), edge('fw', 'core'), edge('core', 'a1'), edge('core', 'a2')];
-    const a = hierarchicalLayout(nodes, edges).moved;
-    const b = hierarchicalLayout([...nodes].reverse(), [...edges].reverse()).moved;
-    for (const [id, p] of a) expect(b.get(id)).toEqual(p);
+  it('hangs a switch from what is over it and not from the hosts plugged into it', () => {
+    const t = tiersFor([node('pc1', 'endpoint'), node('pc2', 'endpoint'), node('sw2', 'generic'), node('sw1', 'generic'), node('fw', 'firewall')], [edge('fw', 'sw1'), edge('sw1', 'sw2'), edge('sw1', 'pc1'), edge('sw2', 'pc2')]);
+    expect(t.get('sw1')! - t.get('fw')!).toBe(1);
+    expect(t.get('sw2')! - t.get('sw1')!).toBe(1);
+    expect(t.get('pc2')!).toBeGreaterThan(t.get('sw2')!);
   });
 });

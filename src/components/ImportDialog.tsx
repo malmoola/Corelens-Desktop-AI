@@ -29,7 +29,9 @@ export function ImportDialog() {
 
   if (!open) return null;
   return (
-    <div className="cv-modal-backdrop" role="presentation" onMouseDown={() => setOpen(null)}>
+    // A press beside the dialog puts away the choice of what to import, and
+    // not one under way: a file read and its columns matched went with it.
+    <div className="cv-modal-backdrop" role="presentation" onMouseDown={open === 'choose' ? () => setOpen(null) : undefined}>
       <div
         ref={keepKeyboardIn}
         className={`cv-modal cv-import-dialog${open === 'choose' ? '' : ' is-open'}`}

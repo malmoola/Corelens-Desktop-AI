@@ -9,7 +9,7 @@
  * The run is the one in focus on the Collect tab's run timeline, shared
  * with the intent checks; a run there that holds nothing to model is named
  * with why, and nothing is modelled. "What changed since it last worked"
- * compares the run with the newest earlier run marked as working.
+ * is asked on the run timeline, for the same run.
  *
  * "Ask the assistant" only fills the chat's input with a request to run the
  * same what-if through its own tool, over the same run, and only where a
@@ -19,13 +19,15 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { saveExport } from '../lib/exports';
+import { withRunNames } from '../lib/runName';
+import { saveExport, slug } from '../lib/exports';
 import { ipc, type CollectionRunSummary, type WhatIfAnswer } from '../lib/ipc';
 import { changeLines, citeText, flowEndings, parseFlows, parseLinks, resultLabel, routeCite, splitNames, whatIfAskRequest, whatIfMarkdown } from '../lib/whatif';
 import { runForCheck } from '../lib/runChoice';
+import { runNameOf } from '../lib/runName';
 import { useStore } from '../state/store';
 import { ChosenRun } from './ChosenRun';
-import { WhatChangedSince } from './WhatChangedSince';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
 
 type Mode = 'failure' | 'change';
 
@@ -46,6 +48,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [written, keepWritten] = useWrittenPath(note);
   const [aiReady, setAiReady] = useState(false);
   const projectId = meta?.id ?? '';
   const chosen = choice.run?.id ?? '';
@@ -89,12 +92,21 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
     }
   };
 
+  /** The run the answer was worked out over, by its name. */
+  const modelled = runNameOf(answer?.run.id ?? '', runs, t('timeline.earlierRun'));
+
   const exportMd = async () => {
     if (!answer || !asked) return;
     try {
-      const md = whatIfMarkdown(answer, t('whatif.exportTitle', { what: asked.what }));
-      const path = await saveExport(t('whatif.exportName', { run: answer.run.id }), md, 'text/markdown');
-      if (path) setNote(t('whatif.exported', { path }));
+      const md = whatIfMarkdown(answer, t('whatif.exportTitle', { what: asked.what }), modelled);
+      // Named for the question as well as the run: a second question over the
+      // same run is another file, not the first one replaced.
+      const path = await saveExport(t('whatif.exportName', { run: slug(modelled), what: `${asked.mode}-${slug(asked.what).slice(0, 60)}` }), md, 'text/markdown', useStore.getState().settings.exportFolder);
+      if (path) {
+        const line = t('whatif.exported', { path });
+        keepWritten(line, path);
+        setNote(line);
+      }
     } catch (e) {
       setProblem(errorText(e));
     }
@@ -105,7 +117,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
     const f = parseFlows(flows);
     if (f.bad.length) return setProblem(t('whatif.badFlows', { lines: f.bad.join('; ') }));
     const request = whatIfAskRequest({
-      mode, run: chosen, devices: splitNames(devices), links: parseLinks(links).links,
+      mode, run: chosen, runNamed: runNameOf(chosen, runs, t('timeline.earlierRun')), devices: splitNames(devices), links: parseLinks(links).links,
       device: device.trim(), lines: changeLines(lines), flows: f.flows,
     });
     useStore.getState().askAi(null, request);
@@ -141,9 +153,8 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
         <button type="button" className="cv-btn" data-action="whatif-go" disabled={!chosen || busy} onClick={() => void go()}>{busy ? t('whatif.going') : t('whatif.go')}</button>
       </div>
       {mode === 'change' && <p className="cv-help" data-hint="whatif-firewall">{t('whatif.firewallNotModelled')}</p>}
-      {problem && <p className="cv-problem" data-hint="whatif-problem">{problem}</p>}
-      {note && <p className="cv-help" data-hint="whatif-note">{note}</p>}
-      <WhatChangedSince projectId={projectId} runId={chosen || null} />
+      {problem && <p className="cv-problem" data-hint="whatif-problem">{withRunNames(problem, runs, t('timeline.earlierRun'))}</p>}
+      {note && <p className="cv-help" data-hint="whatif-note">{note}<ShowInFolder path={written} /></p>}
 
       {answer && (
         <div data-region="whatif-answer" data-op={answer.op}>
@@ -178,7 +189,7 @@ export function WhatIfPanel({ runs, selected }: { runs: CollectionRunSummary[]; 
           {!change && (
             <p className="cv-help" data-region="whatif-down">{t('whatif.down.heading')}: {[...answer.down.devices, ...answer.down.links.map((l) => `${l.device} ${l.interface}`)].join(', ')}</p>
           )}
-          <p className="cv-help" data-hint="whatif-times">{t('whatif.run', { id: answer.run.id })} {t('whatif.times', { times: answer.run.times })}</p>
+          <p className="cv-help" data-hint="whatif-times">{t('whatif.run', { run: modelled })} {t('whatif.times', { times: answer.run.times })}</p>
 
           <h4>{t('whatif.prefixes.heading')}</h4>
           {answer.prefixes.length === 0 ? (

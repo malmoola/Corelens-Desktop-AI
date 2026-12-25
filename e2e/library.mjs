@@ -355,7 +355,7 @@ if (!(await page.locator('[data-region="icon-library"]').evaluate((d) => d.open)
 }
 const vendor = await page.locator('[data-region="vendor-icon-sets"]').innerText().catch(() => "");
 check("with no folder loaded, the library says a vendor set such as Cisco's comes from your own folder as SVG, PNG or JPG, and where Visio stencils convert",
-  /Cisco/.test(vendor) && /SVG, PNG or JPG/.test(vendor) && /Visio/.test(vendor) && /Windows, macOS and Linux/.test(vendor) && /not in the App Store edition/.test(vendor), vendor);
+  /Cisco/.test(vendor) && /SVG, PNG or JPG/.test(vendor) && /Visio/.test(vendor) && /Windows, macOS and Linux/.test(vendor) && !/App Store/.test(vendor), vendor);
 
 
 if (process.argv[2]) await page.screenshot({ path: `${process.argv[2]}/library.png` });

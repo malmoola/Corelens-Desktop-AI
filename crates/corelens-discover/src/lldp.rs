@@ -155,14 +155,7 @@ fn parse_entry(block: &str) -> Option<Neighbor> {
         peer_mac = peer_mac.or(mac);
     }
 
-    // "Port id" on many platforms is a MAC address or an ifIndex, and the
-    // readable port is in "Port Description" then. Where the port id names
-    // the port it is the port: IOS-XE sends a described port's description
-    // as its Port Description, which names no port at all.
-    let remote_interface = match remote_interface {
-        Some(id) if names_a_port(&id) => Some(id),
-        id => port_description.or(id),
-    };
+    let remote_interface = far_port(remote_interface, port_description);
 
     Some(Neighbor {
         // FortiOS and LLDP do not advertise one.
@@ -203,6 +196,142 @@ fn class_from_med_device_type(device_type: &str) -> Option<DeviceClass> {
     }
 }
 
+/// The port on the far end of a cable, from the two things a neighbour
+/// says of it. "Port id" on many platforms is a MAC address or an ifIndex,
+/// and the readable port is in "Port Description" then. Where the port id
+/// names the port it is the port: a described port's Port Description is
+/// what somebody typed on it (`to CORE-1 1/1/3`), which names no port of
+/// the neighbour's at all. For the same reason a number, which is an
+/// ifIndex or a port of a switch that numbers them, gives way only to a
+/// description that reads like a port; beside free text it is no name a
+/// person can use, and the port has none. Every reader of a neighbour
+/// table reads the pair this way.
+pub(crate) fn far_port(port_id: Option<String>, description: Option<String>) -> Option<String> {
+    let said = |t: Option<String>| t.and_then(|t| non_empty(&t));
+    let (port_id, description) = (said(port_id), said(description));
+    match port_id {
+        Some(id) if names_a_port(&id) => Some(id),
+        Some(id) if id.chars().all(|c| c.is_ascii_digit()) => match description {
+            None => Some(id),
+            Some(d) => reads_like_a_port(&d).then_some(d),
+        },
+        id => description.or(id),
+    }
+}
+
+/// What the vendors begin a port's name with, before its number.
+const PORT_WORDS: &[&str] = &[
+    "ae",
+    "agg",
+    "be",
+    "bond",
+    "bridge-aggregation",
+    "bundle-ether",
+    "combo",
+    "et",
+    "eth",
+    "eth-trunk",
+    "ether",
+    "ethernet",
+    "fa",
+    "fastethernet",
+    "fi",
+    "fivegigabitethernet",
+    "fo",
+    "fortygigabitethernet",
+    "fortygige",
+    "ge",
+    "gi",
+    "gig",
+    "gigabitethernet",
+    "hu",
+    "hundredgigabitethernet",
+    "hundredgige",
+    "internal",
+    "lag",
+    "lan",
+    "ma",
+    "management",
+    "me",
+    "meth",
+    "mge",
+    "mgmt",
+    "po",
+    "port",
+    "port-channel",
+    "sfp",
+    "sfp-sfpplus",
+    "sfpplus",
+    "te",
+    "tengigabitethernet",
+    "tengige",
+    "trk",
+    "tw",
+    "twe",
+    "twentyfivegige",
+    "twogigabitethernet",
+    "wan",
+    "wlan",
+    "x",
+    "xe",
+    "xge",
+    "xgigabitethernet",
+];
+
+/// Whether a description could be a port's name, and not what somebody
+/// typed on it: a number, with its slots or without (`25`, `1/1/3`, `1:4`);
+/// a word ports are called by and a number (`ge-0/1/0`, `Port 1`, `swp1s0`,
+/// `enp3s0`); a word of any kind and a number with a slot
+/// (`10GE1/0/1`); or a module's letter and a number (`A1`). The far
+/// device's own name (`DIST-1`) and `uplink2` have a number in them too and
+/// are none of these.
+pub fn reads_like_a_port(description: &str) -> bool {
+    let t = description.trim().to_ascii_lowercase();
+    let t = match t.strip_prefix("port ") {
+        Some(rest) => rest.trim(),
+        None => t.as_str(),
+    };
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return false;
+    }
+    // `10GE1/0/1`: a speed before the word is part of the word.
+    let speed = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = &t[speed..];
+    let is_number = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_digit())
+            && n.ends_with(|c: char| c.is_ascii_digit())
+            && n.chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '/' | ':' | '.' | '-'))
+    };
+    if is_number(t) {
+        return !t.contains('.') && !t.contains('-');
+    }
+    let at = after
+        .find(|c: char| c.is_ascii_digit())
+        .unwrap_or(after.len());
+    let (word, number) = (after[..at].trim_end_matches('-'), &after[at..]);
+    if speed == 0 {
+        // The kernel's own names carry letters after the number.
+        if matches!(word, "swp" | "ens" | "enp" | "eno" | "enx" | "qsfp") && !number.is_empty() {
+            return true;
+        }
+        if word.len() == 1
+            && ('a'..='l').contains(&word.chars().next().unwrap_or_default())
+            && number.len() <= 2
+            && number.chars().all(|c| c.is_ascii_digit())
+            && !number.is_empty()
+            && !after[..at].ends_with('-')
+        {
+            return true;
+        }
+    }
+    is_number(number)
+        && ((speed == 0 && PORT_WORDS.contains(&word))
+            || (number.contains('/')
+                && word.chars().all(|c| c.is_ascii_alphabetic())
+                && !word.is_empty()))
+}
+
 /// Whether a port ID is a port's name: not a MAC, not a bare number (an
 /// ifIndex, or a port number the description spells out), and not the
 /// word `Port` a UniFi switch sends for every port. The collector's
@@ -236,8 +365,9 @@ fn banner_words(desc: Option<&str>) -> Option<String> {
 fn is_bare_mac(port_id: &str) -> bool {
     port_id
         .chars()
-        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '-'))
-        && crate::arp::normalise_mac(port_id).is_some()
+        .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '-' | ' '))
+        // An ArubaOS-Switch prints one with spaces: `aa bb cc 00 11 22`.
+        && crate::arp::normalise_mac(&port_id.trim().replace(' ', "-")).is_some()
 }
 
 fn non_empty(v: &str) -> Option<String> {
@@ -387,6 +517,60 @@ fn described(description: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port is called by its name and never by what somebody typed on
+    /// it; what says nothing a person can use is no name.
+    #[test]
+    fn the_far_port_is_a_port_s_name_and_not_its_description() {
+        let far = |id: &str, description: &str| {
+            far_port(Some(id.to_string()), Some(description.to_string()))
+        };
+        assert_eq!(
+            far("gi1/1/28", "to CX-CORE-1 1/1/3").as_deref(),
+            Some("gi1/1/28")
+        );
+        // An ifIndex, with the port's name beside it, free text or nothing.
+        assert_eq!(far("561", "ge-0/1/0").as_deref(), Some("ge-0/1/0"));
+        assert_eq!(far("561", "uplink to distribution switch"), None);
+        assert_eq!(far("561", "").as_deref(), Some("561"));
+        // One word with a number in it, and no port: the far device's own
+        // name, which is what is most often typed on an uplink.
+        for typed in ["DIST-1", "SW-MDF-01", "uplink2", "R1", "core1", "192.0.2.1"] {
+            assert_eq!(far("561", typed), None, "{typed}");
+        }
+        for port in [
+            "xe-0/0/47",
+            "Ethernet1/1",
+            "10GE1/0/1",
+            "XGigabitEthernet0/0/1",
+            "1/1/3",
+            "1:25",
+            "swp1s0",
+            "enp3s0",
+            "port24",
+            "Trk1",
+            "lag256",
+            "A1",
+            "Po10",
+            "ether1",
+            "sfp-sfpplus1",
+            "wan1",
+            "Eth-Trunk1",
+        ] {
+            assert_eq!(far("561", port).as_deref(), Some(port), "{port}");
+        }
+        // A switch that numbers its ports, and one that says so in words.
+        assert_eq!(far("49", "49").as_deref(), Some("49"));
+        assert_eq!(far("1", "Port 1").as_deref(), Some("Port 1"));
+        assert_eq!(far("Port", "Port 2").as_deref(), Some("Port 2"));
+        // A MAC names nothing: whatever else there is, is all there is.
+        assert_eq!(far("02:00:5e:00:53:01", "eth0").as_deref(), Some("eth0"));
+        assert_eq!(
+            far("aa bb cc 00 11 33", "WAN PORT").as_deref(),
+            Some("WAN PORT")
+        );
+        assert_eq!(far("", "").as_deref(), None);
+    }
 
     /// A description gives its model and its version apart, and the
     /// platform is the model alone: a word and a version, a banner with

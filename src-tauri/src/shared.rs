@@ -6,18 +6,26 @@
 //! and read back before every open; the local database stays each machine's
 //! working copy, because a database on a share has no safe locking. A
 //! `project.lock` beside the files names who has the project open. It
-//! informs rather than forbids: a second engineer is told who is in and that
-//! the later save wins, and a lock nobody has refreshed for a few minutes is
-//! treated as left behind by a session that is gone.
+//! informs rather than forbids: a second engineer is told who is in, leaves
+//! a file of their own beside it so that the first is told too, and a lock
+//! nobody has refreshed for a few minutes is treated as left behind by a
+//! session that is gone.
+//!
+//! What keeps two engineers' work apart is not the lock but the stamp: a
+//! save replaces the shared copy this machine last read or wrote and no
+//! other. Over any other it is refused, with whose it is, and the page asks
+//! which to use. A copy that was replaced by such a choice is named in the
+//! copy that replaced it, so the machine it came from asks as well.
 //!
 //! The page never names the folder a save goes to. It is read here from the
 //! project's own stored setting, so a message from the page can write into
 //! the one folder somebody chose for that project, and nowhere else.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::commands::AppState;
 use crate::db;
@@ -25,6 +33,24 @@ use crate::db;
 pub const PROJECT_FILE: &str = "project.corelens";
 pub const YAML_FILE: &str = "project.yaml";
 pub const LOCK_FILE: &str = "project.lock";
+/// What the files of engineers who have the project open beside the lock's
+/// holder start with; one each, so no two machines write the same file.
+const ALSO_OPEN: &str = "project.open-";
+/// The shared copy's own word on who saved it, and on the stamps of the
+/// copies that were set aside for it, beside its `meta`.
+const SAVED_BY_KEY: &str = "savedBy";
+const SET_ASIDE_KEY: &str = "setAside";
+/// As many of those as are worth remembering.
+const SET_ASIDE_MOST: usize = 50;
+/// A lock of one's own is written again only once it is this old. It is
+/// looked at more often than that, to see who else has come.
+const LOCK_REFRESH_MS: i64 = 45 * 1000;
+/// A file left by a session that ended this long ago is removed.
+const ALSO_OPEN_GONE_MS: i64 = 24 * 60 * 60 * 1000;
+/// The same for what an unfinished write left: this computer's own, and
+/// anybody's.
+const OWN_PART_GONE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const PART_GONE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 /// A lock not refreshed for this long belongs to a session that is gone.
 pub const LOCK_STALE_MS: i64 = 3 * 60 * 1000;
 /// The setting naming the company folder; this computer's.
@@ -66,6 +92,54 @@ fn at_the_folder() {
 pub struct Identity {
     pub engineer: String,
     pub machine: String,
+    /// What tells this computer from another of the same name with the same
+    /// account on it: see [`known_as`].
+    pub computer: Option<String>,
+}
+
+/// The setting that holds this computer's random id for the lock files.
+const COMPUTER_ID_KEY: &str = "sharedComputerId";
+static COMPUTER_ID: OnceLock<String> = OnceLock::new();
+
+/// The id this computer's lock files carry, made up once and kept with the
+/// settings. Two computers may have one name and one account name between
+/// them (a company's Macs that all have the account "admin"), and one of
+/// them must not take the other's lock for its own.
+fn computer_id(conn: &rusqlite::Connection) -> Result<String, String> {
+    if let Some(id) = db::all_settings(conn)
+        .map_err(db_err)?
+        .remove(COMPUTER_ID_KEY)
+        .filter(|id| !id.trim().is_empty())
+    {
+        return Ok(id);
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    db::set_setting(conn, COMPUTER_ID_KEY, Some(&id)).map_err(db_err)?;
+    Ok(id)
+}
+
+/// Read once, at start. Where it cannot be kept the locks go by the names
+/// alone: an id made up anew at each start would make a stranger of this
+/// computer's own lock.
+pub fn known_as(conn: &rusqlite::Connection) {
+    match computer_id(conn) {
+        Ok(id) => {
+            let _ = COMPUTER_ID.set(id);
+        }
+        Err(why) => crate::applog::warn(
+            "shared",
+            &format!("this computer's id for the shared folder could not be kept: {why}"),
+        ),
+    }
+}
+
+/// The computer's name out of what the system's sources say, in turn. A Mac
+/// adds `.local` to its own, and is `localhost` while it has none.
+fn machine_named(said: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    said.into_iter()
+        .flatten()
+        .map(|name| name.trim().trim_end_matches(".local").to_string())
+        .find(|name| !name.is_empty() && !name.eq_ignore_ascii_case("localhost"))
 }
 
 impl Identity {
@@ -76,19 +150,25 @@ impl Identity {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "someone".into());
-        let machine = ["COMPUTERNAME", "HOSTNAME"]
-            .iter()
-            .find_map(|k| std::env::var(k).ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                std::fs::read_to_string("/etc/hostname")
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
+        // Once: a network can rename a Mac while a project is open, and its
+        // own lock would then be somebody else's.
+        static MACHINE: OnceLock<String> = OnceLock::new();
+        let machine = MACHINE
+            .get_or_init(|| {
+                machine_named([
+                    std::env::var("COMPUTERNAME").ok(),
+                    std::env::var("HOSTNAME").ok(),
+                    crate::ai::machine_name(),
+                    std::fs::read_to_string("/etc/hostname").ok(),
+                ])
+                .unwrap_or_else(|| "another computer".into())
             })
-            .unwrap_or_else(|| "another computer".into());
-        Self { engineer, machine }
+            .clone();
+        Self {
+            engineer,
+            machine,
+            computer: COMPUTER_ID.get().cloned(),
+        }
     }
 }
 
@@ -98,8 +178,28 @@ impl Identity {
 pub struct Lock {
     pub engineer: String,
     pub machine: String,
+    /// [`Identity::computer`]; none in a lock from before it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
     pub since_ms: i64,
     pub seen_ms: i64,
+}
+
+/// Somebody, on some machine.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Person {
+    pub engineer: String,
+    pub machine: String,
+}
+
+/// Somebody who has the project open beside the lock's holder.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AlsoOpen {
+    pub engineer: String,
+    pub machine: String,
+    pub since_ms: i64,
 }
 
 /// A lock as the page sees it: whose it is, and whether it still counts.
@@ -112,17 +212,36 @@ pub struct LockView {
     pub seen_ms: i64,
     pub mine: bool,
     pub stale: bool,
+    /// Who else has it open, this machine left out.
+    pub others: Vec<AlsoOpen>,
+}
+
+/// Whether two are one computer and one account: the names are the same,
+/// and so are the computers' ids where both have one.
+fn same_seat(a: (&str, &str, Option<&str>), b: (&str, &str, Option<&str>)) -> bool {
+    a.0 == b.0 && a.1 == b.1 && a.2.zip(b.2).is_none_or(|(a, b)| a == b)
+}
+
+impl Identity {
+    fn seat(&self) -> (&str, &str, Option<&str>) {
+        (&self.engineer, &self.machine, self.computer.as_deref())
+    }
 }
 
 impl Lock {
+    fn seat(&self) -> (&str, &str, Option<&str>) {
+        (&self.engineer, &self.machine, self.computer.as_deref())
+    }
+
     fn view(&self, me: &Identity, now_ms: i64) -> LockView {
         LockView {
             engineer: self.engineer.clone(),
             machine: self.machine.clone(),
             since_ms: self.since_ms,
             seen_ms: self.seen_ms,
-            mine: self.engineer == me.engineer && self.machine == me.machine,
+            mine: same_seat(self.seat(), me.seat()),
             stale: now_ms - self.seen_ms > LOCK_STALE_MS,
+            others: Vec::new(),
         }
     }
 }
@@ -152,6 +271,15 @@ pub struct KeptStatus {
     pub folder: String,
     pub exists: bool,
     pub updated_at: Option<i64>,
+    /// Why there is no copy to speak of: the folder is not there, or what
+    /// is in it cannot be read. None where the folder simply holds none.
+    pub problem: Option<String>,
+    /// The project's name in that copy, and who saved it, where it says.
+    pub name: Option<String>,
+    pub saved_by: Option<Person>,
+    /// The stamps of the copies that were set aside for this one: work that
+    /// is not in it.
+    pub set_aside: Vec<i64>,
     /// The stamp of the shared copy this machine last read or wrote, when
     /// it has: which copy opens is judged against this, not the clock.
     pub seen_at: Option<i64>,
@@ -163,9 +291,14 @@ pub struct KeptStatus {
 #[serde(rename_all = "camelCase")]
 pub struct Written {
     pub folder: String,
-    /// The `updatedAt` of a shared copy that was not the one this machine
-    /// last saw, which this write replaced.
-    pub overwrote: Option<i64>,
+    /// The `updatedAt` of the shared copy that is there, when it is not the
+    /// one this machine last saw. Nothing was written then.
+    pub refused: Option<i64>,
+    /// Who saved that copy, where it says.
+    pub refused_by: Option<Person>,
+    /// The file a copy that could not be read as a project was kept in
+    /// before this one was written.
+    pub unreadable_kept: Option<String>,
     pub lock: Option<LockView>,
 }
 
@@ -186,46 +319,214 @@ fn write_lock(dir: &Path, lock: &Lock) -> Result<(), String> {
     write_whole(dir, LOCK_FILE, &body)
 }
 
-/// Written beside itself and renamed into place, so a sync client or a
-/// crash never sees half a file.
-fn write_whole(dir: &Path, file: &str, body: &str) -> Result<(), String> {
+/// Written beside its place, for `put` to rename into it, so a sync client
+/// or a crash never sees half a file. Under a name of this machine's and
+/// this process's own: two machines saving together wrote into one file.
+fn write_part(dir: &Path, file: &str, body: &str) -> Result<PathBuf, String> {
+    let part = dir.join(format!(
+        ".{file}.{}-{}.part",
+        file_safe(&Identity::here().machine),
+        std::process::id()
+    ));
+    std::fs::write(&part, body).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("Could not write {}: {e}", dir.join(file).display())
+    })?;
+    Ok(part)
+}
+
+/// Puts what `write_part` wrote in its place.
+fn put(dir: &Path, file: &str, part: &Path) -> Result<(), String> {
     let target = dir.join(file);
-    let tmp = dir.join(format!(".{file}.part"));
-    std::fs::write(&tmp, body).map_err(|e| format!("Could not write {}: {e}", target.display()))?;
-    std::fs::rename(&tmp, &target).map_err(|e| format!("Could not write {}: {e}", target.display()))
+    std::fs::rename(part, &target).map_err(|e| {
+        let _ = std::fs::remove_file(part);
+        format!("Could not write {}: {e}", target.display())
+    })
+}
+
+fn write_whole(dir: &Path, file: &str, body: &str) -> Result<(), String> {
+    let part = write_part(dir, file, body)?;
+    put(dir, file, &part)
+}
+
+/// A name as part of a file's.
+fn file_safe(name: &str) -> String {
+    name.chars()
+        .take(60)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// The file that says this engineer has the project open too.
+fn also_open_file(me: &Identity) -> String {
+    let id: String = me
+        .computer
+        .iter()
+        .flat_map(|id| id.chars())
+        .take(8)
+        .collect();
+    format!(
+        "{ALSO_OPEN}{}-{}{}{}.lock",
+        file_safe(&me.engineer),
+        file_safe(&me.machine),
+        if id.is_empty() { "" } else { "-" },
+        file_safe(&id)
+    )
+}
+
+/// Whether a file is one [`write_part`] left behind: the application ended,
+/// or was cut off, in the middle of a write. Each process names its own, so
+/// no later write goes over it, and a folder a sync client watches would
+/// carry it to everybody for good. This computer's own goes after a few
+/// minutes, a time no write takes, since a second copy of the application
+/// may be at work here; anybody else's after a day.
+fn part_left_behind(name: &str, age: Option<std::time::Duration>) -> bool {
+    let Some(of) = name
+        .strip_prefix(".project.")
+        .and_then(|n| n.strip_suffix(".part"))
+    else {
+        return false;
+    };
+    let by_this_computer = of.rsplit_once('-').is_some_and(|(who, _)| {
+        who.ends_with(&format!(".{}", file_safe(&Identity::here().machine)))
+    });
+    let after = if by_this_computer {
+        OWN_PART_GONE
+    } else {
+        PART_GONE
+    };
+    age.is_some_and(|age| age > after)
+}
+
+/// Removes them.
+fn clear_parts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".part") {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .ok()
+            .and_then(|about| about.modified().ok())
+            .and_then(|at| at.elapsed().ok());
+        if part_left_behind(&name, age) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Everybody who has the project open beside the lock's holder, as their
+/// files say, without the holder and without this machine.
+fn also_open(dir: &Path, me: &Identity, holder: &Lock, now_ms: i64) -> Vec<AlsoOpen> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<AlsoOpen> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(ALSO_OPEN) || !name.ends_with(".lock") {
+            continue;
+        }
+        let Some(lock) = std::fs::read_to_string(entry.path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Lock>(&t).ok())
+        else {
+            continue;
+        };
+        if now_ms - lock.seen_ms > ALSO_OPEN_GONE_MS {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        let view = lock.view(me, now_ms);
+        let the_holder = same_seat(lock.seat(), holder.seat());
+        if view.mine || view.stale || the_holder {
+            continue;
+        }
+        out.push(AlsoOpen {
+            engineer: lock.engineer,
+            machine: lock.machine,
+            since_ms: lock.since_ms,
+        });
+    }
+    out.sort_by(|a, b| {
+        (a.since_ms, &a.engineer, &a.machine).cmp(&(b.since_ms, &b.engineer, &b.machine))
+    });
+    out
 }
 
 /// Takes the lock when it is free, stale, or already this machine's, and
-/// refreshes it; otherwise leaves the holder's in place and says whose it is.
+/// refreshes it; otherwise leaves the holder's in place, says whose it is,
+/// and leaves a file of this machine's own beside it, so that the holder is
+/// told as well. Either way with everybody else who has the project open.
 pub fn take_lock(dir: &Path, me: &Identity, now_ms: i64) -> Result<LockView, String> {
     at_the_folder();
-    if let Some(theirs) = read_lock(dir) {
-        let view = theirs.view(me, now_ms);
-        if !view.mine && !view.stale {
-            return Ok(view);
-        }
-        let mine = Lock {
-            engineer: me.engineer.clone(),
-            machine: me.machine.clone(),
-            since_ms: if view.mine { theirs.since_ms } else { now_ms },
-            seen_ms: now_ms,
-        };
-        write_lock(dir, &mine)?;
-        return Ok(mine.view(me, now_ms));
-    }
-    let mine = Lock {
+    clear_parts(dir);
+    // Written again only when it has aged: the folder may be one a sync
+    // client watches, and it is looked at more often than it is refreshed.
+    let fresh = |lock: &Lock| (0..LOCK_REFRESH_MS).contains(&(now_ms - lock.seen_ms));
+    let refreshed = |had: Option<Lock>| Lock {
         engineer: me.engineer.clone(),
         machine: me.machine.clone(),
-        since_ms: now_ms,
+        computer: me.computer.clone(),
+        since_ms: had.map_or(now_ms, |had| had.since_ms),
         seen_ms: now_ms,
     };
-    write_lock(dir, &mine)?;
-    Ok(mine.view(me, now_ms))
+    let mine = |lock: &Lock| lock.view(me, now_ms).mine;
+    let own_file = also_open_file(me);
+    let theirs = read_lock(dir);
+    if let Some(theirs) = &theirs {
+        if !mine(theirs) && !theirs.view(me, now_ms).stale {
+            let own = std::fs::read_to_string(dir.join(&own_file))
+                .ok()
+                .and_then(|t| serde_json::from_str::<Lock>(&t).ok())
+                .filter(|own| mine(own));
+            if !own.as_ref().is_some_and(fresh) {
+                // One left by a session long gone is a new start.
+                let own = own.filter(|own| !own.view(me, now_ms).stale);
+                if let Ok(body) = serde_json::to_string_pretty(&refreshed(own)) {
+                    // A folder that cannot be written still says who holds it.
+                    let _ = write_whole(dir, &own_file, &body);
+                }
+            }
+            return Ok(LockView {
+                others: also_open(dir, me, theirs, now_ms),
+                ..theirs.view(me, now_ms)
+            });
+        }
+    }
+    let had = theirs.filter(|lock| mine(lock));
+    let lock = match had {
+        Some(lock) if fresh(&lock) => lock,
+        had => {
+            let lock = refreshed(had);
+            write_lock(dir, &lock)?;
+            lock
+        }
+    };
+    // The holder's own file, from when somebody else held it.
+    let _ = std::fs::remove_file(dir.join(&own_file));
+    Ok(LockView {
+        others: also_open(dir, me, &lock, now_ms),
+        ..lock.view(me, now_ms)
+    })
 }
 
-/// Removes the lock when it is this machine's; somebody else's is left.
+/// Removes the lock when it is this machine's, and the file that says it
+/// has the project open; somebody else's are left.
 pub fn release_lock(dir: &Path, me: &Identity) -> Result<(), String> {
     at_the_folder();
+    let _ = std::fs::remove_file(dir.join(also_open_file(me)));
     if let Some(lock) = read_lock(dir) {
         if lock.view(me, 0).mine {
             std::fs::remove_file(dir.join(LOCK_FILE))
@@ -318,18 +619,87 @@ pub fn list_shared(root: &Path, me: &Identity, now_ms: i64) -> Result<Vec<Shared
     Ok(out)
 }
 
+/// What a folder's `project.corelens` is.
+enum Copy {
+    /// The folder is there and holds none.
+    None,
+    /// The folder is not there: moved, or on a share that is away.
+    NoFolder,
+    /// A file that is a project.
+    Project(serde_json::Value),
+    /// A file that was read and is not one: cut short, or something else.
+    NotOne,
+    /// A file that could not be read just now.
+    Unread(String),
+}
+
+fn copy_in(dir: &Path) -> Copy {
+    if !dir.is_dir() {
+        return Copy::NoFolder;
+    }
+    let file = dir.join(PROJECT_FILE);
+    match file.try_exists() {
+        Ok(false) => return Copy::None,
+        Ok(true) => {}
+        Err(e) => return Copy::Unread(format!("Could not read {}: {e}", file.display())),
+    }
+    match read_capped(&file) {
+        Err(e) => Copy::Unread(e),
+        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) if value.get("meta").is_some_and(|m| m.is_object()) => Copy::Project(value),
+            _ => Copy::NotOne,
+        },
+    }
+}
+
+fn no_folder(dir: &Path) -> String {
+    format!(
+        "{} is not there: the shared folder has moved, or is not connected",
+        dir.display()
+    )
+}
+
+/// Who a shared copy says saved it; none for a copy from before it was said.
+fn saved_by(value: &serde_json::Value) -> Option<Person> {
+    serde_json::from_value(value.get(SAVED_BY_KEY)?.clone()).ok()
+}
+
+/// The stamps of the copies set aside for this one.
+fn set_aside(value: &serde_json::Value) -> Vec<i64> {
+    value
+        .get(SET_ASIDE_KEY)
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_i64()).collect())
+        .unwrap_or_default()
+}
+
 /// Where a kept project's folder stands.
 pub fn kept_status(dir: &Path, me: &Identity, now_ms: i64) -> KeptStatus {
     at_the_folder();
-    let file = dir.join(PROJECT_FILE);
-    let updated_at = read_capped(&file)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .map(|v| meta_updated_at(&v));
+    let (value, problem) = match copy_in(dir) {
+        Copy::Project(value) => (Some(value), None),
+        Copy::None => (None, None),
+        Copy::NoFolder => (None, Some(no_folder(dir))),
+        Copy::NotOne => (
+            None,
+            Some(format!(
+                "{} is not a Corelens project",
+                dir.join(PROJECT_FILE).display()
+            )),
+        ),
+        Copy::Unread(why) => (None, Some(why)),
+    };
     KeptStatus {
         folder: dir.display().to_string(),
-        exists: updated_at.is_some(),
-        updated_at,
+        exists: value.is_some(),
+        updated_at: value.as_ref().map(meta_updated_at),
+        problem,
+        name: value
+            .as_ref()
+            .map(|v| meta_field(v, "name"))
+            .filter(|n| !n.is_empty()),
+        saved_by: value.as_ref().and_then(saved_by),
+        set_aside: value.as_ref().map(set_aside).unwrap_or_default(),
         seen_at: None,
         lock: read_lock(dir).map(|l| l.view(me, now_ms)),
     }
@@ -341,36 +711,139 @@ pub fn read_kept(dir: &Path) -> Result<String, String> {
     read_capped(&dir.join(PROJECT_FILE))
 }
 
-/// Writes the shared copy, takes or refreshes the lock, and says whether
-/// a copy other than the one this machine last read or wrote
-/// (`known_updated_at`) was replaced: somebody else's save since. Other,
-/// not later: a colleague's clock may be behind this one.
+/// What a write goes over: the shared copy this machine last read or
+/// wrote, by its stamp.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Over {
+    pub known: Option<i64>,
+    /// The person chose this project's copy over that one, which has been
+    /// kept aside: what is written says so, for the machine it came from.
+    pub chosen: bool,
+}
+
+/// Writes the shared copy and takes or refreshes the lock.
+///
+/// Only over the copy this machine last read or wrote (`over`). Any other
+/// is somebody else's save since, which nobody here has seen: nothing is
+/// written then, and whose it is and its stamp come back. Other, not later:
+/// a colleague's clock may be behind this one. A folder that is not there
+/// is not made again: it is one that moved, or a share that is away, and
+/// what would be written there is not the folder everybody else opens.
 pub fn write_kept(
     dir: &Path,
-    json: &str,
+    mut project: serde_json::Value,
     yaml: &str,
     me: &Identity,
     now_ms: i64,
-    known_updated_at: Option<i64>,
+    over: Over,
 ) -> Result<Written, String> {
     at_the_folder();
     if !dir.is_absolute() {
         return Err(format!("{} is not a folder that exists.", dir.display()));
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let before = kept_status(dir, me, now_ms);
-    let overwrote = match (before.updated_at, known_updated_at) {
-        (Some(theirs), Some(known)) if theirs != known => Some(theirs),
-        _ => None,
+    let object = project
+        .as_object_mut()
+        .ok_or("That is not a Corelens project.")?;
+    object.insert(
+        SAVED_BY_KEY.into(),
+        serde_json::json!(Person {
+            engineer: me.engineer.clone(),
+            machine: me.machine.clone(),
+        }),
+    );
+    object.remove(SET_ASIDE_KEY);
+    let own_aside = |project: &mut serde_json::Value, stamps: Vec<i64>| {
+        if !stamps.is_empty() {
+            project[SET_ASIDE_KEY] = serde_json::json!(stamps);
+        }
     };
-    write_whole(dir, PROJECT_FILE, json)?;
-    write_whole(dir, YAML_FILE, yaml)?;
-    let lock = take_lock(dir, me, now_ms).ok();
-    Ok(Written {
-        folder: dir.display().to_string(),
-        overwrote,
-        lock,
-    })
+    // The copy is looked at, the new one is written beside it, and it goes
+    // into its place only if the copy is still the one looked at.
+    const TRIES: usize = 5;
+    for _ in 0..TRIES {
+        let before = file_mark(&dir.join(PROJECT_FILE));
+        let mut unreadable = false;
+        let mut body = project.clone();
+        match copy_in(dir) {
+            Copy::NoFolder => return Err(no_folder(dir)),
+            Copy::Unread(why) => return Err(why),
+            Copy::None => {}
+            Copy::NotOne => unreadable = true,
+            Copy::Project(there) => {
+                let theirs = meta_updated_at(&there);
+                if over.known != Some(theirs) {
+                    return Ok(Written {
+                        folder: dir.display().to_string(),
+                        refused: Some(theirs),
+                        refused_by: saved_by(&there),
+                        unreadable_kept: None,
+                        lock: take_lock(dir, me, now_ms).ok(),
+                    });
+                }
+                let mut stamps = set_aside(&there);
+                if over.chosen {
+                    stamps.push(theirs);
+                }
+                let from = stamps.len().saturating_sub(SET_ASIDE_MOST);
+                own_aside(&mut body, stamps.split_off(from));
+            }
+        }
+        let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
+        let part = write_part(dir, PROJECT_FILE, &text)?;
+        let readable = match write_part(dir, YAML_FILE, yaml) {
+            Ok(readable) => readable,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
+        };
+        let let_go = || {
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&readable);
+        };
+        if file_mark(&dir.join(PROJECT_FILE)) != before {
+            // Somebody saved meanwhile: looked at again.
+            let_go();
+            continue;
+        }
+        let mut unreadable_kept = None;
+        if unreadable {
+            // Whatever it is, it was somebody's.
+            let name = format!("project (could not be read, {now_ms}).corelens");
+            if let Err(e) = std::fs::rename(dir.join(PROJECT_FILE), dir.join(&name)) {
+                let_go();
+                return Err(format!(
+                    "{} cannot be read and could not be kept aside: {e}",
+                    dir.join(PROJECT_FILE).display()
+                ));
+            }
+            unreadable_kept = Some(name);
+        }
+        // The readable copy first: once the project is in its place this
+        // machine has written it, and nothing after that may fail.
+        if let Err(e) = put(dir, YAML_FILE, &readable) {
+            let_go();
+            return Err(e);
+        }
+        put(dir, PROJECT_FILE, &part)?;
+        return Ok(Written {
+            folder: dir.display().to_string(),
+            refused: None,
+            refused_by: None,
+            unreadable_kept,
+            lock: take_lock(dir, me, now_ms).ok(),
+        });
+    }
+    Err(format!(
+        "{} is being written by somebody else at this moment.",
+        dir.display()
+    ))
+}
+
+/// What tells one state of a file from another without reading it.
+fn file_mark(file: &Path) -> Option<(Option<std::time::SystemTime>, u64)> {
+    let about = std::fs::metadata(file).ok()?;
+    Some((about.modified().ok(), about.len()))
 }
 
 /// What a folder under the shared folder holds.
@@ -457,23 +930,6 @@ pub fn not_anothers(dir: &Path, project_id: &str) -> Result<(), String> {
     }
 }
 
-/// The stamp of a project as it is written to the folder, read without
-/// building the rest of it.
-pub fn stamp_of(json: &str) -> Option<i64> {
-    #[derive(serde::Deserialize)]
-    struct Meta {
-        #[serde(rename = "updatedAt")]
-        updated_at: i64,
-    }
-    #[derive(serde::Deserialize)]
-    struct Project {
-        meta: Meta,
-    }
-    serde_json::from_str::<Project>(json)
-        .ok()
-        .map(|p| p.meta.updated_at)
-}
-
 /// The stamp of the shared copy this machine last read or wrote.
 pub fn seen_at(conn: &rusqlite::Connection, project_id: &str) -> Result<Option<i64>, String> {
     Ok(db::project_settings(conn, project_id)
@@ -548,30 +1004,51 @@ fn project_folder(
         .map(PathBuf::from))
 }
 
+/// Runs what a command does in the shared folder on a thread kept for
+/// waiting. A share that has stopped answering holds a file call for as
+/// long as the system lets it. On one of the few threads every other
+/// command runs on, a handful of such calls would stop all of them, a save
+/// to this computer included.
+async fn waiting<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| format!("The shared folder could not be used: {e}"))?
+}
+
 /// Every project in the shared folder; none when no folder is chosen.
-#[tauri::command(async)]
-pub fn list_shared_projects(state: State<'_, AppState>) -> Result<Vec<SharedEntry>, String> {
-    let root = {
-        let conn = state.db.lock().map_err(db_err)?;
-        shared_root(&conn)?
-    };
-    match root {
-        Some(root) => list_shared(&root, &Identity::here(), now_ms()),
-        None => Ok(Vec::new()),
-    }
+#[tauri::command]
+pub async fn list_shared_projects(app: tauri::AppHandle) -> Result<Vec<SharedEntry>, String> {
+    waiting(move || {
+        let state = app.state::<AppState>();
+        let root = {
+            let conn = state.db.lock().map_err(db_err)?;
+            shared_root(&conn)?
+        };
+        match root {
+            Some(root) => list_shared(&root, &Identity::here(), now_ms()),
+            None => Ok(Vec::new()),
+        }
+    })
+    .await
 }
 
 /// Keeps a project in `<shared>/<name>` from now on: the folder is made
 /// and remembered as the project's. The page writes the files with
 /// `keep_project` next.
-#[tauri::command(async)]
-pub fn link_project_folder(
-    state: State<'_, AppState>,
+#[tauri::command]
+pub async fn link_project_folder(
+    app: tauri::AppHandle,
     project_id: String,
     name: String,
 ) -> Result<String, String> {
-    crate::licence::permit(&state, crate::licence::Action::Edit)?;
-    link_in(&state, &project_id, &name)
+    waiting(move || {
+        let state = app.state::<AppState>();
+        crate::licence::permit(&state, crate::licence::Action::Edit)?;
+        link_in(&state, &project_id, &name)
+    })
+    .await
 }
 
 /// [`link_project_folder`].
@@ -603,9 +1080,12 @@ pub(crate) fn link_in(state: &AppState, project_id: &str, name: &str) -> Result<
 
 /// Stops keeping a project in its folder. The files there are left;
 /// this machine's lock is released.
-#[tauri::command(async)]
-pub fn unlink_project_folder(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
-    unlink_in(&state, &project_id)
+#[tauri::command]
+pub async fn unlink_project_folder(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<(), String> {
+    waiting(move || unlink_in(&app.state::<AppState>(), &project_id)).await
 }
 
 /// [`unlink_project_folder`].
@@ -644,26 +1124,29 @@ pub struct Adopted {
 /// one the copy says it was kept from, read here from the copy itself.
 /// The folder is remembered as that project's and must be one the shared
 /// list showed.
-#[tauri::command(async)]
-pub fn adopt_shared_project(
+#[tauri::command]
+pub async fn adopt_shared_project(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     folder: String,
     workspace_id: Option<String>,
     new_name: Option<String>,
 ) -> Result<Adopted, String> {
-    crate::licence::permit(&state, crate::licence::Action::Edit)?;
-    let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
-    // Read before anything is held: the folder may be on a share that has
-    // stopped answering, and what follows is held from every project that
-    // is opened or moved and from forwarding.
-    let copy = copy_to_adopt(&state, &folder)?;
-    let _switching = crate::mcp::local_only_switching();
-    let before = crate::mcp::Scope::now(&state);
-    let adopted = crate::mcp::forward::saving_local_only(|| adopt_copy(&state, copy, &target))?;
-    let after = crate::mcp::Scope::now(&state);
-    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
-    Ok(adopted)
+    waiting(move || {
+        let state = app.state::<AppState>();
+        crate::licence::permit(&state, crate::licence::Action::Edit)?;
+        let target = crate::workspace_transfer::Target::from_args(workspace_id, new_name)?;
+        // Read before anything is held: the folder may be on a share that
+        // has stopped answering, and what follows is held from every project
+        // that is opened or moved and from forwarding.
+        let copy = copy_to_adopt(&state, &folder)?;
+        let _switching = crate::mcp::local_only_switching();
+        let before = crate::mcp::Scope::now(&state);
+        let adopted = crate::mcp::forward::saving_local_only(|| adopt_copy(&state, copy, &target))?;
+        let after = crate::mcp::Scope::now(&state);
+        crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
+        Ok(adopted)
+    })
+    .await
 }
 
 /// [`adopt_shared_project`]'s two halves, the read and what follows it,
@@ -738,12 +1221,12 @@ fn adopt_copy(
 
 /// Where a kept project's shared copy stands; `None` for a project
 /// not kept anywhere.
-#[tauri::command(async)]
-pub fn kept_project_status(
-    state: State<'_, AppState>,
+#[tauri::command]
+pub async fn kept_project_status(
+    app: tauri::AppHandle,
     project_id: String,
 ) -> Result<Option<KeptStatus>, String> {
-    kept_status_in(&state, &project_id)
+    waiting(move || kept_status_in(&app.state::<AppState>(), &project_id)).await
 }
 
 /// [`kept_project_status`].
@@ -797,24 +1280,27 @@ pub struct KeptCopy {
 /// beside it. So the workspace is first made at least as strict as the one
 /// the copy says it was kept from, read here from the copy itself, as on
 /// the way in from the shared folder; it is never opened up.
-#[tauri::command(async)]
-pub fn read_kept_project(
+#[tauri::command]
+pub async fn read_kept_project(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     project_id: String,
 ) -> Result<KeptCopy, String> {
-    // Read before anything is held: the folder may be on a share that has
-    // stopped answering, and what follows is held from every project that
-    // is opened or moved and from forwarding.
-    let copy = kept_copy(&state, &project_id);
-    let _switching = crate::mcp::local_only_switching();
-    let before = crate::mcp::Scope::now(&state);
-    let read = crate::mcp::forward::saving_local_only(|| {
-        copy.and_then(|copy| place_kept(&state, &project_id, copy))
-    });
-    let after = crate::mcp::Scope::now(&state);
-    crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
-    read
+    waiting(move || {
+        let state = app.state::<AppState>();
+        // Read before anything is held: the folder may be on a share that
+        // has stopped answering, and what follows is held from every project
+        // that is opened or moved and from forwarding.
+        let copy = kept_copy(&state, &project_id);
+        let _switching = crate::mcp::local_only_switching();
+        let before = crate::mcp::Scope::now(&state);
+        let read = crate::mcp::forward::saving_local_only(|| {
+            copy.and_then(|copy| place_kept(&state, &project_id, copy))
+        });
+        let after = crate::mcp::Scope::now(&state);
+        crate::mcp::local_only_followed(&app, crate::mcp::Cause::Workspace, &before, &after);
+        read
+    })
+    .await
 }
 
 /// [`read_kept_project`]'s two halves, the read and what follows it,
@@ -867,17 +1353,27 @@ fn place_kept(state: &AppState, project_id: &str, copy: SharedCopy) -> Result<Ke
 }
 
 /// Writes the shared copy of a kept project — into the folder stored
-/// for it, never one the page names.
-#[tauri::command(async)]
-pub fn keep_project(
-    state: State<'_, AppState>,
+/// for it, never one the page names, and only over the copy the page names
+/// (`known_updated_at`): see [`write_kept`].
+#[tauri::command]
+pub async fn keep_project(
+    app: tauri::AppHandle,
     project_id: String,
     json: String,
     yaml: String,
     known_updated_at: Option<i64>,
+    chosen: bool,
 ) -> Result<Written, String> {
-    crate::licence::permit(&state, crate::licence::Action::Save)?;
-    keep_in(&state, &project_id, json, &yaml, known_updated_at)
+    waiting(move || {
+        let state = app.state::<AppState>();
+        crate::licence::permit(&state, crate::licence::Action::Save)?;
+        let over = Over {
+            known: known_updated_at,
+            chosen,
+        };
+        keep_in(&state, &project_id, json, &yaml, over)
+    })
+    .await
 }
 
 /// [`keep_project`].
@@ -886,7 +1382,7 @@ pub(crate) fn keep_in(
     project_id: &str,
     json: String,
     yaml: &str,
-    known_updated_at: Option<i64>,
+    over: Over,
 ) -> Result<Written, String> {
     crate::policy::permit_shared()?;
     let project_id = project_id.to_string();
@@ -901,31 +1397,35 @@ pub(crate) fn keep_in(
     not_anothers(&dir, &project_id)?;
     // The copy says which workspace it is kept from, as this machine holds
     // it now, whatever the page sent.
-    let json = crate::workspace_transfer::stamped(&json, stamp.as_ref())?;
-    let written = write_kept(
-        &dir,
-        &json,
-        yaml,
-        &Identity::here(),
-        now_ms(),
-        known_updated_at,
-    )?;
-    // What was written is what this machine last saw of the folder.
-    if let Some(stamp) = stamp_of(&json) {
-        let conn = state.db.lock().map_err(db_err)?;
-        note_seen(&conn, &project_id, Some(stamp))?;
+    let project = crate::workspace_transfer::with_stamp(&json, stamp.as_ref())?;
+    let stamp = meta_updated_at(&project);
+    let written = write_kept(&dir, project, yaml, &Identity::here(), now_ms(), over)?;
+    // What was written is what this machine last saw of the folder. The
+    // write is made by now: that this could not be noted does not undo it.
+    if written.refused.is_none() {
+        let noted = state
+            .db
+            .lock()
+            .map_err(db_err)
+            .and_then(|conn| note_seen(&conn, &project_id, Some(stamp)));
+        if let Err(why) = noted {
+            crate::applog::warn(
+                "shared",
+                &format!("what was written to the shared folder could not be noted: {why}"),
+            );
+        }
     }
     Ok(written)
 }
 
 /// Takes or refreshes this machine's lock on a kept project; says whose
 /// it is when it is somebody else's.
-#[tauri::command(async)]
-pub fn keep_project_lock(
-    state: State<'_, AppState>,
+#[tauri::command]
+pub async fn keep_project_lock(
+    app: tauri::AppHandle,
     project_id: String,
 ) -> Result<Option<LockView>, String> {
-    keep_lock_in(&state, &project_id)
+    waiting(move || keep_lock_in(&app.state::<AppState>(), &project_id)).await
 }
 
 /// [`keep_project_lock`].
@@ -941,16 +1441,20 @@ pub(crate) fn keep_lock_in(state: &AppState, project_id: &str) -> Result<Option<
 }
 
 /// Releases this machine's lock on a kept project, if it holds it.
-#[tauri::command(async)]
-pub fn release_project_lock(state: State<'_, AppState>, project_id: String) -> Result<(), String> {
-    let dir = {
-        let conn = state.db.lock().map_err(db_err)?;
-        project_folder(&conn, &project_id)?
-    };
-    match dir {
-        Some(dir) if dir.is_dir() => release_lock(&dir, &Identity::here()),
-        _ => Ok(()),
-    }
+#[tauri::command]
+pub async fn release_project_lock(app: tauri::AppHandle, project_id: String) -> Result<(), String> {
+    waiting(move || {
+        let dir = {
+            let state = app.state::<AppState>();
+            let conn = state.db.lock().map_err(db_err)?;
+            project_folder(&conn, &project_id)?
+        };
+        match dir {
+            Some(dir) if dir.is_dir() => release_lock(&dir, &Identity::here()),
+            _ => Ok(()),
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -968,6 +1472,7 @@ mod tests {
         Identity {
             engineer: "sam".into(),
             machine: "laptop-1".into(),
+            computer: None,
         }
     }
 
@@ -975,6 +1480,7 @@ mod tests {
         Identity {
             engineer: "alex".into(),
             machine: "desk-7".into(),
+            computer: None,
         }
     }
 
@@ -1061,73 +1567,276 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// A write puts both files in place, takes the lock, and says when
-    /// it replaced a copy newer than the one this machine last saw.
+    /// The copy this machine last saw.
+    fn knows(stamp: i64) -> Over {
+        Over {
+            known: Some(stamp),
+            chosen: false,
+        }
+    }
+
+    fn value(id: &str, updated: i64) -> serde_json::Value {
+        serde_json::from_str(&project(id, "Kept", updated)).unwrap()
+    }
+
+    /// The files in a folder, by name.
+    fn files(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A write puts both files in place, takes the lock, says who saved,
+    /// and leaves nothing half written.
     #[test]
-    fn a_write_keeps_both_files_and_names_what_it_overwrote() {
-        let dir = scratch("write").join("kept");
+    fn a_write_keeps_both_files_and_says_who_saved() {
+        let dir = scratch("write");
         let first = write_kept(
             &dir,
-            &project("p-1", "Kept", 100),
+            value("p-1", 100),
             "a: 1\n",
             &me(),
             1_000,
-            None,
-        )
-        .unwrap();
-        assert_eq!(first.overwrote, None);
+            Over::default(),
+        );
+        let first = first.unwrap();
+        assert_eq!(first.refused, None);
         assert!(first.lock.as_ref().unwrap().mine);
         assert_eq!(
             std::fs::read_to_string(dir.join(YAML_FILE)).unwrap(),
             "a: 1\n"
         );
-        assert!(!dir.join(format!(".{PROJECT_FILE}.part")).exists());
-        let status = kept_status(&dir, &me(), 1_000);
+        assert_eq!(files(&dir), [PROJECT_FILE, LOCK_FILE, YAML_FILE]);
+        let status = kept_status(&dir, &other(), 1_000);
         assert_eq!((status.exists, status.updated_at), (true, Some(100)));
-        // Somebody else saved 200 while this machine last saw 100.
-        std::fs::write(dir.join(PROJECT_FILE), project("p-1", "Kept", 200)).unwrap();
-        let second = write_kept(
-            &dir,
-            &project("p-1", "Kept", 300),
-            "a: 3\n",
+        assert_eq!(status.name.as_deref(), Some("Kept"));
+        assert_eq!(status.saved_by.unwrap().engineer, "sam");
+        assert_eq!(status.problem, None);
+        // Seen up to date: written.
+        let next = write_kept(&dir, value("p-1", 400), "a: 4\n", &me(), 3_000, knows(100)).unwrap();
+        assert_eq!(next.refused, None);
+        assert_eq!(kept_status(&dir, &me(), 0).updated_at, Some(400));
+        assert!(write_kept(
+            Path::new("relative/kept"),
+            value("p-1", 1),
+            "",
             &me(),
+            0,
+            Over::default()
+        )
+        .is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two engineers with one project open. A save never replaces a shared
+    /// copy this machine has not read: it is refused, nothing is written,
+    /// and whose copy it is comes back.
+    #[test]
+    fn a_copy_this_machine_never_read_is_not_replaced() {
+        let dir = scratch("refuse");
+        write_kept(&dir, value("p-1", 100), "", &me(), 1_000, Over::default()).unwrap();
+        // The colleague read 100 and saves 200.
+        write_kept(
+            &dir,
+            value("p-1", 200),
+            "b: 2\n",
+            &other(),
             2_000,
-            Some(100),
+            knows(100),
         )
         .unwrap();
-        assert_eq!(second.overwrote, Some(200), "the newer copy it replaced");
-        // Seen up to date: nothing overwritten.
-        let third = write_kept(
-            &dir,
-            &project("p-1", "Kept", 400),
-            "a: 4\n",
-            &me(),
-            3_000,
-            Some(300),
-        )
-        .unwrap();
-        assert_eq!(third.overwrote, None);
-        assert_eq!(read_kept(&dir).unwrap(), project("p-1", "Kept", 400));
-        // A colleague whose clock is behind saved since: by its stamp
-        // theirs is the older copy, and it is still one this machine never
-        // read, replaced. It is said like any other.
-        std::fs::write(dir.join(PROJECT_FILE), project("p-1", "Kept", 350)).unwrap();
-        let fourth = write_kept(
-            &dir,
-            &project("p-1", "Kept", 500),
-            "a: 5\n",
-            &me(),
-            4_000,
-            Some(400),
-        )
-        .unwrap();
-        assert_eq!(
-            fourth.overwrote,
-            Some(350),
-            "a copy this machine never read was replaced without a word"
+        let as_it_was = read_kept(&dir).unwrap();
+        for (what, over) in [
+            ("an older copy known", knows(100)),
+            ("none known", Over::default()),
+        ] {
+            let refused =
+                write_kept(&dir, value("p-1", 300), "a: 3\n", &me(), 3_000, over).unwrap();
+            assert_eq!(refused.refused, Some(200), "{what}");
+            assert_eq!(
+                refused.refused_by.as_ref().unwrap().engineer,
+                "alex",
+                "{what}"
+            );
+            assert_eq!(
+                read_kept(&dir).unwrap(),
+                as_it_was,
+                "{what}: theirs was replaced"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(YAML_FILE)).unwrap(),
+                "b: 2\n",
+                "{what}"
+            );
+        }
+        // By its stamp theirs is the older copy where their clock is
+        // behind, and it is still one this machine never read.
+        write_kept(&dir, value("p-1", 150), "", &other(), 4_000, knows(200)).unwrap();
+        let refused = write_kept(&dir, value("p-1", 500), "", &me(), 5_000, knows(200)).unwrap();
+        assert_eq!(refused.refused, Some(150));
+        assert!(
+            files(&dir).iter().all(|f| !f.contains(".part")),
+            "{:?}",
+            files(&dir)
         );
-        assert!(write_kept(Path::new("relative/kept"), "{}", "", &me(), 0, None).is_err());
-        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Chosen over a colleague's, which was kept aside: the copy written
+    /// says which one it replaced, and goes on saying it, so that the
+    /// colleague's machine does not take it for a later state of its own.
+    #[test]
+    fn a_copy_chosen_over_another_names_the_one_set_aside() {
+        let dir = scratch("chosen");
+        write_kept(
+            &dir,
+            value("p-1", 200),
+            "",
+            &other(),
+            1_000,
+            Over::default(),
+        )
+        .unwrap();
+        let chosen = Over {
+            known: Some(200),
+            chosen: true,
+        };
+        write_kept(&dir, value("p-1", 300), "", &me(), 2_000, chosen).unwrap();
+        assert_eq!(kept_status(&dir, &other(), 0).set_aside, [200]);
+        write_kept(&dir, value("p-1", 400), "", &me(), 3_000, knows(300)).unwrap();
+        assert_eq!(
+            kept_status(&dir, &other(), 0).set_aside,
+            [200],
+            "forgotten at the next save"
+        );
+        // What the page sends says nothing of either.
+        let mut sent = value("p-1", 500);
+        sent[SET_ASIDE_KEY] = serde_json::json!([1, 2, 3]);
+        write_kept(&dir, sent, "", &me(), 4_000, knows(400)).unwrap();
+        assert_eq!(kept_status(&dir, &other(), 0).set_aside, [200]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A shared folder that has moved, or is not connected, is not made
+    /// again: a save there would be one nobody else opens.
+    #[test]
+    fn a_folder_that_is_away_is_not_made_again() {
+        let root = scratch("away");
+        let dir = root.join("moved").join("kept");
+        let why = write_kept(&dir, value("p-1", 5), "", &me(), 1, knows(4)).unwrap_err();
+        assert!(why.contains("is not there"), "{why}");
+        assert!(!dir.exists() && !root.join("moved").exists());
+        let status = kept_status(&dir, &me(), 1);
+        assert!(!status.exists && status.problem.unwrap().contains("is not there"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A shared copy that is not a project any more (cut short by a sync
+    /// that stopped) is kept under another name before one is written.
+    #[test]
+    fn a_copy_that_cannot_be_read_is_kept_aside_first() {
+        let dir = scratch("cut-short");
+        std::fs::write(dir.join(PROJECT_FILE), "{\"meta\": {\"id\": \"p-").unwrap();
+        assert!(kept_status(&dir, &me(), 1).problem.is_some());
+        let written = write_kept(&dir, value("p-1", 5), "", &me(), 77, knows(4)).unwrap();
+        let kept = written.unreadable_kept.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(&kept)).unwrap(),
+            "{\"meta\": {\"id\": \"p-"
+        );
+        assert_eq!(kept_status(&dir, &me(), 1).updated_at, Some(5));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The one who holds the lock is told who else has the project open,
+    /// for as long as they do, and so is everybody else.
+    #[test]
+    fn everybody_who_has_the_project_open_is_told_of_the_others() {
+        let third = Identity {
+            engineer: "robin o'dell".into(),
+            machine: "lab/2".into(),
+            computer: None,
+        };
+        let names = |v: &LockView| {
+            v.others
+                .iter()
+                .map(|o| o.engineer.clone())
+                .collect::<Vec<_>>()
+        };
+        let dir = scratch("others");
+        let t0 = 1_700_000_000_000;
+        assert!(take_lock(&dir, &me(), t0).unwrap().others.is_empty());
+        let theirs = take_lock(&dir, &other(), t0 + 1_000).unwrap();
+        assert!(!theirs.mine && theirs.others.is_empty(), "{theirs:?}");
+        let mine = take_lock(&dir, &me(), t0 + 2_000).unwrap();
+        assert!(mine.mine);
+        assert_eq!(names(&mine), ["alex"], "the holder is not told");
+        assert_eq!(mine.others[0].since_ms, t0 + 1_000);
+        take_lock(&dir, &third, t0 + 3_000).unwrap();
+        assert_eq!(
+            names(&take_lock(&dir, &me(), t0 + 4_000).unwrap()),
+            ["alex", "robin o'dell"]
+        );
+        assert_eq!(
+            names(&take_lock(&dir, &other(), t0 + 5_000).unwrap()),
+            ["robin o'dell"]
+        );
+        // Looked at often, written seldom.
+        assert_eq!(
+            read_lock(&dir).unwrap().seen_ms,
+            t0,
+            "the lock was written at every look"
+        );
+        assert_eq!(
+            take_lock(&dir, &me(), t0 + LOCK_REFRESH_MS)
+                .unwrap()
+                .seen_ms,
+            t0 + LOCK_REFRESH_MS
+        );
+        // One leaves, one is not heard from again.
+        release_lock(&dir, &other()).unwrap();
+        assert_eq!(
+            names(&take_lock(&dir, &me(), t0 + LOCK_REFRESH_MS + 1).unwrap()),
+            ["robin o'dell"]
+        );
+        let later = t0 + 3_000 + LOCK_STALE_MS + 1;
+        assert!(take_lock(&dir, &me(), later).unwrap().others.is_empty());
+        // The holder goes: the next one to look holds the lock, and is not
+        // listed beside it.
+        take_lock(&dir, &other(), later).unwrap();
+        release_lock(&dir, &me()).unwrap();
+        let taken = take_lock(&dir, &other(), later + 1).unwrap();
+        assert!(taken.mine && taken.others.is_empty(), "{taken:?}");
+        release_lock(&dir, &other()).unwrap();
+        take_lock(&dir, &me(), later + ALSO_OPEN_GONE_MS + 4_000).unwrap();
+        assert_eq!(
+            files(&dir),
+            [LOCK_FILE],
+            "files of sessions long gone are left"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The command's own half: a refused write is not noted as seen, so
+    /// the next opening asks about the two copies.
+    #[test]
+    fn a_refused_write_is_not_noted_as_read() {
+        let (root, dir, state) = a_kept_project("refused");
+        std::fs::write(dir.join(PROJECT_FILE), project("p-x", "Kept", 9)).unwrap();
+        let said = keep_in(&state, "p-x", project("p-x", "Kept", 12), "", knows(7)).unwrap();
+        assert_eq!(said.refused, Some(9));
+        let status = kept_status_in(&state, "p-x").unwrap().unwrap();
+        assert_eq!((status.updated_at, status.seen_at), (Some(9), Some(7)));
+        // And with the shared folder away, nothing is written or noted.
+        std::fs::rename(&root, root.with_extension("away")).unwrap();
+        assert!(keep_in(&state, "p-x", project("p-x", "Kept", 12), "", knows(7)).is_err());
+        assert!(!root.exists(), "the missing folder was made again");
+        assert_eq!(seen_at(&state.db.lock().unwrap(), "p-x").unwrap(), Some(7));
+        std::fs::remove_dir_all(root.with_extension("away")).unwrap();
     }
 
     /// A folder that holds a different project is never the folder of
@@ -1210,9 +1919,6 @@ mod tests {
         );
         note_seen(&conn, "p-a", None).unwrap();
         assert_eq!(seen_at(&conn, "p-a").unwrap(), None);
-        // The stamp of a project as it is written, read without the rest.
-        assert_eq!(stamp_of(&project("p-a", "A", 77)), Some(77));
-        assert_eq!(stamp_of("not a project"), None);
     }
 
     /// A kept folder is made inside the shared folder under a plain name;
@@ -1321,7 +2027,7 @@ mod tests {
             r#"{"workspace":{"name":"Elsewhere","localOnly":false,"assistants":true},"#,
             1,
         );
-        keep_in(&a, "p-x", page_json, "a: 1\n", None).unwrap();
+        keep_in(&a, "p-x", page_json, "a: 1\n", Over::default()).unwrap();
 
         let (b_ws, open_ws) = {
             let conn = b.db.lock().unwrap();
@@ -1414,7 +2120,14 @@ mod tests {
         let b_ws = crate::workspaces::workspace_of(&b.db.lock().unwrap(), "p-x")
             .unwrap()
             .unwrap();
-        keep_in(&b, "p-x", project("p-x", "Kept", 7), "a: 1\n", None).unwrap();
+        keep_in(
+            &b,
+            "p-x",
+            project("p-x", "Kept", 7),
+            "a: 1\n",
+            Over::default(),
+        )
+        .unwrap();
         {
             let conn = a.db.lock().unwrap();
             let ws = crate::workspaces::create(&conn, "Example Customer").unwrap();
@@ -1428,7 +2141,7 @@ mod tests {
             )
             .unwrap();
         }
-        keep_in(&a, "p-x", project("p-x", "Kept", 9), "a: 2\n", Some(7)).unwrap();
+        keep_in(&a, "p-x", project("p-x", "Kept", 9), "a: 2\n", knows(7)).unwrap();
 
         let read = read_kept_in(&b, "p-x").unwrap();
         assert!(
@@ -1547,7 +2260,14 @@ mod tests {
     fn a_kept_project(tag: &str) -> (PathBuf, PathBuf, std::sync::Arc<AppState>) {
         let (root, state) = a_shared_folder(tag);
         let dir = PathBuf::from(link_in(&state, "p-x", "kept").unwrap());
-        keep_in(&state, "p-x", project("p-x", "Kept", 7), "a: 1\n", None).unwrap();
+        keep_in(
+            &state,
+            "p-x",
+            project("p-x", "Kept", 7),
+            "a: 1\n",
+            Over::default(),
+        )
+        .unwrap();
         (root, dir, state)
     }
 
@@ -1652,7 +2372,7 @@ mod tests {
     fn writing_locking_and_asking_leave_the_database_free_meanwhile() {
         let (root, _dir, state) = a_kept_project("free-rest");
         let looking = Looking::at(&state);
-        keep_in(&state, "p-x", project("p-x", "Kept", 8), "a: 2\n", Some(7)).unwrap();
+        keep_in(&state, "p-x", project("p-x", "Kept", 8), "a: 2\n", knows(7)).unwrap();
         looking.free_each_time("writing the shared copy");
         assert!(keep_lock_in(&state, "p-x").unwrap().unwrap().mine);
         looking.free_each_time("taking the lock");
@@ -1673,8 +2393,8 @@ mod tests {
     fn the_shared_copy_is_read_before_the_locks_a_project_switch_takes() {
         let source = include_str!("shared.rs");
         for (head, read) in [
-            ("pub fn read_kept_project(", "kept_copy("),
-            ("pub fn adopt_shared_project(", "copy_to_adopt("),
+            ("pub async fn read_kept_project(", "kept_copy("),
+            ("pub async fn adopt_shared_project(", "copy_to_adopt("),
         ] {
             let body = &source[source.find(head).expect(head)..];
             let body = &body[..body.find("\n}\n").expect("the end of the command")];
@@ -1691,6 +2411,142 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A folder that never answers keeps one waiting thread and nothing
+    /// else: with a single thread for every command, the next still runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn a_folder_that_never_answers_holds_up_no_other_command() {
+        let (answer, silent) = std::sync::mpsc::channel::<()>();
+        let hung = tokio::spawn(waiting(move || silent.recv().map_err(|e| e.to_string())));
+        let next = tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            waiting(|| Ok(7)).await
+        });
+        let next = tokio::time::timeout(std::time::Duration::from_secs(20), next).await;
+        // Let go first, so that a failure here is one and not a test that
+        // never ends.
+        answer.send(()).unwrap();
+        assert_eq!(next.expect("the next command waited").unwrap(), Ok(7));
+        assert_eq!(hung.await.unwrap(), Ok(()));
+    }
+
+    /// And every command that touches the folder goes that way.
+    #[test]
+    fn every_command_of_the_shared_folder_waits_on_a_thread_of_its_own() {
+        let source = include_str!("shared.rs");
+        let source = &source[..source.find("\nmod tests {").expect("the tests")];
+        let mut seen = 0;
+        for command in source.split("#[tauri::command").skip(1) {
+            let body = &command[..command.find("\n}\n").expect("its end")];
+            // This one only notes a stamp in the database.
+            if body.contains("pub fn note_kept_seen(") {
+                continue;
+            }
+            seen += 1;
+            assert!(
+                body.contains("pub async fn ") && body.contains("waiting(move ||"),
+                "#[tauri::command{body}"
+            );
+        }
+        assert_eq!(seen, 9);
+    }
+
+    /// What a write cut off by the window's closing left behind goes, and
+    /// nothing else does.
+    #[test]
+    fn what_an_unfinished_write_left_is_removed() {
+        let dir = scratch("parts");
+        let this = file_safe(&Identity::here().machine);
+        let hours = |n: u64| std::time::Duration::from_secs(n * 60 * 60);
+        let file = |name: &str, age: std::time::Duration| {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+        };
+        let own = format!(".project.corelens.{this}-1.part");
+        let own_yaml = format!(".project.yaml.{this}-1.part");
+        let own_now = format!(".project.corelens.{this}-2.part");
+        file(&own, hours(1));
+        file(&own_yaml, hours(1));
+        file(&own_now, std::time::Duration::ZERO);
+        file(".project.corelens.desk-9-1.part", hours(1));
+        file(".project.corelens.desk-8-1.part", hours(25));
+        file(".project.corelens.part", hours(25));
+        file(".somebody.elses.part", hours(25));
+        file("project.corelens", hours(25));
+        take_lock(&dir, &me(), 1_000).unwrap();
+        assert_eq!(files(&dir), {
+            let mut left = vec![
+                ".project.corelens.desk-9-1.part".to_string(),
+                own_now,
+                ".somebody.elses.part".into(),
+                "project.corelens".into(),
+                LOCK_FILE.into(),
+            ];
+            left.sort();
+            left
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two computers of one name with one account name are two.
+    #[test]
+    fn two_computers_of_the_same_name_are_told_of_each_other() {
+        let dir = scratch("same-name");
+        let seat = |id: Option<&str>| Identity {
+            engineer: "admin".into(),
+            machine: "another computer".into(),
+            computer: id.map(str::to_string),
+        };
+        let (first, second, third) = (seat(Some("aaaa")), seat(Some("bbbb")), seat(Some("cccc")));
+        assert!(take_lock(&dir, &first, 1_000).unwrap().mine);
+        let told = take_lock(&dir, &second, 2_000).unwrap();
+        assert!(!told.mine, "the other's lock was taken for this one's own");
+        assert_eq!(take_lock(&dir, &third, 2_500).unwrap().others.len(), 1);
+        assert_eq!(take_lock(&dir, &first, 3_000).unwrap().others.len(), 2);
+        // Closing here leaves the lock the other relies on.
+        release_lock(&dir, &second).unwrap();
+        release_lock(&dir, &third).unwrap();
+        let left = take_lock(&dir, &first, 4_000).unwrap();
+        assert!(left.mine && left.others.is_empty(), "{left:?}");
+        // A lock from before the ids goes by the names, as it did.
+        assert!(take_lock(&dir, &seat(None), 5_000).unwrap().mine);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_computers_id_is_made_once_and_kept() {
+        let state = profile();
+        let conn = state.db.lock().unwrap();
+        let id = computer_id(&conn).unwrap();
+        assert_eq!(id.len(), 32);
+        assert_eq!(computer_id(&conn).unwrap(), id);
+    }
+
+    #[test]
+    fn a_computers_name_is_the_first_its_system_gives() {
+        let named = |said: &[Option<&str>]| {
+            machine_named(
+                said.iter()
+                    .map(|s| s.map(str::to_string))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            named(&[None, None, Some("Sams-Laptop.local")]).as_deref(),
+            Some("Sams-Laptop")
+        );
+        assert_eq!(
+            named(&[Some(" "), Some("localhost"), Some("desk-9\n")]).as_deref(),
+            Some("desk-9")
+        );
+        assert_eq!(named(&[None, Some("localhost")]), None);
+        // The system's own call is one of those asked: a Mac application
+        // has no variable that says it, and no file.
+        let source = include_str!("shared.rs");
+        let here = &source[source.find("pub fn here()").unwrap()..];
+        assert!(here[..here.find("\n    }\n").unwrap()].contains("machine_name()"));
     }
 
     /// Who this is comes from the environment, and is never empty.

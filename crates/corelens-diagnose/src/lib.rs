@@ -14,14 +14,17 @@
 pub mod advisories;
 pub mod analyses;
 pub mod correlate;
+pub mod host;
 pub mod investigate;
 pub mod model;
+mod neighbour;
 pub mod parse;
 pub mod path;
 pub mod plan;
 pub mod playbook;
 pub mod readers;
 pub mod report;
+mod rings;
 pub mod rules;
 pub mod specialists;
 pub mod symptoms;
@@ -243,24 +246,6 @@ pub struct Library {
 }
 
 impl Library {
-    /// The commands of one playbook that bear on these causes: the check
-    /// that finds each (its anchor), the findings it explains, and the checks
-    /// that lower or rule it out; with the device's clock and version, which
-    /// time rules and the known-issue check read. Ids, in the playbook's own.
-    pub fn commands_for_causes(&self, pb: &Playbook, causes: &[String]) -> BTreeSet<String> {
-        let mut checks: BTreeSet<&str> = BTreeSet::new();
-        for id in causes {
-            let Some(c) = self.causes.causes.iter().find(|c| &c.id == id) else {
-                continue;
-            };
-            checks.insert(c.anchor.as_str());
-            checks.extend(c.explains.iter().map(|e| e.check.as_str()));
-            checks.extend(c.contradicted_by.iter().map(|e| e.check.as_str()));
-            checks.extend(c.rules_out.iter().map(|e| e.passed.as_str()));
-        }
-        self.commands_for_checks(pb, checks)
-    }
-
     /// Every check this playbook and the analyses have, by id: the ones a
     /// specialist can own.
     pub fn check_ids(&self, pb: &Playbook) -> Vec<String> {
@@ -302,7 +287,11 @@ impl Library {
                 out.extend(c.with.iter().cloned());
             } else if let Some(a) = self.analyses.get(check) {
                 for cmd in &pb.commands {
-                    if cmd.tables.iter().any(|t| a.needs.contains(&t.name)) {
+                    if cmd
+                        .tables
+                        .iter()
+                        .any(|t| a.needs.contains(&t.name) || a.with.contains(&t.name))
+                    {
                         out.insert(cmd.id.clone());
                     }
                 }
@@ -480,15 +469,214 @@ fn check_symptoms(
 }
 
 /// A path run's endpoints and the devices between them.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PathPlan {
     pub src: String,
     pub dst: String,
-    pub chain: Vec<(String, String, String)>,
+    pub chain: Vec<path::Step>,
     /// The other equal-cost paths between them, each as `chain` is.
-    pub others: Vec<Vec<(String, String, String)>>,
-    /// The VLAN the source sits in, when known.
-    pub vlan: Option<u16>,
+    pub others: Vec<Vec<path::Step>>,
+    /// The VLAN the source sits in, for a path that follows the drawn
+    /// links: a modeled one names each step's own.
+    pub vlan: path::StartVlan,
+    /// The path is modeled over a collection run, which says where it stops.
+    pub modeled: bool,
+    /// Where each path stops short of the far end, `chain`'s first and then
+    /// each of `others`; `None` for one that arrives.
+    pub ends: Vec<Option<model::PathEnd>>,
+    /// The endpoints the path never comes to, which the run did not ask,
+    /// each with why.
+    pub unasked: Vec<(String, String)>,
+    /// What is not known of how an end is plugged in, as sentences.
+    pub open_ends: Vec<String>,
+    /// The ends that are hosts: what the run reads places them, or places
+    /// them again where an earlier diagnosis has.
+    pub hosts: Vec<host::HostEnd>,
+}
+
+impl PathPlan {
+    /// The devices of the paths and the endpoints, each once, that are none
+    /// of the devices the run asked, with why.
+    fn left_out(&self, asked: &[DeviceInput]) -> BTreeMap<String, String> {
+        let mut out: BTreeMap<String, String> = self.unasked.iter().cloned().collect();
+        for step in self.chain.iter().chain(self.others.iter().flatten()) {
+            if !asked.iter().any(|a| a.name == step.device) {
+                out.entry(step.device.clone()).or_insert_with(|| {
+                    "the diagram does not have it, or has no address for it".into()
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Where the modeled paths stop short, as findings, one for each device a
+/// path stops at, and each path's end as this run leaves it. A device that
+/// itself said just now that it drops the packet has said it already, and
+/// better. A path lost on the way is a fault; one that could only not be
+/// followed further is none, and is said as what is not known.
+fn path_ends(
+    lib: &Library,
+    plan: &PathPlan,
+    findings: &[model::Finding],
+    passed_on: &BTreeMap<String, BTreeSet<String>>,
+) -> (Vec<model::Finding>, Vec<Option<model::PathEnd>>) {
+    let mut out: Vec<model::Finding> = Vec::new();
+    let mut ends = plan.ends.clone();
+    for end in ends.iter_mut().flatten() {
+        // Asked now, the device does have a way on: what was collected is
+        // older than what it does. Only of a route that was not there: a
+        // device that denies the packet or sends it round in a loop has a
+        // route all the same.
+        let goes_on = end.kind == model::EndKind::NoRoute
+            && passed_on
+                .get(&end.device)
+                .is_some_and(|p| p.contains("path.no_route") && p.contains("path.null_route"));
+        if goes_on {
+            end.kind = model::EndKind::Unknown;
+            end.why.push_str(" when the network was collected, and asked now it does have a route there: collect the network again so that the path can be followed on");
+        }
+        let said = findings.iter().any(|f| {
+            f.device == end.device
+                && f.layer == playbook::Layer::Path
+                && f.severity >= playbook::Severity::Critical
+        });
+        if said || out.iter().any(|f| f.device == end.device) {
+            continue;
+        }
+        let fields: BTreeMap<String, String> = [
+            ("src", plan.src.clone()),
+            ("dst", plan.dst.clone()),
+            ("why", end.why.clone()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        let check = if end.kind == model::EndKind::Unknown {
+            path::NOT_FOLLOWED
+        } else {
+            path::ENDS
+        };
+        let Some(mut f) = analyses::make(
+            &lib.analyses,
+            check,
+            &end.device,
+            fields,
+            end.evidence.clone(),
+        ) else {
+            continue;
+        };
+        f.cited(end.cites.clone());
+        if goes_on {
+            f.severity = playbook::Severity::Warning;
+        }
+        out.push(f);
+    }
+    (out, ends)
+}
+
+/// Which reached devices are the two members of one HA pair: each names
+/// the other among its cluster's members (the `ha_members` table), by host
+/// name, a domain aside. Either naming the other makes them a pair.
+fn ha_pairs(tables: &BTreeMap<String, analyses::DeviceTables>) -> correlate::Pairs {
+    let short = |n: &str| {
+        n.trim()
+            .to_ascii_lowercase()
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut out = correlate::Pairs::new();
+    for (device, t) in tables {
+        for row in t.get("ha_members").map(Vec::as_slice).unwrap_or(&[]) {
+            let member = short(row.get("member").map(String::as_str).unwrap_or(""));
+            if member.is_empty() || member == short(device) {
+                continue;
+            }
+            if let Some(peer) = tables.keys().find(|d| short(d) == member) {
+                out.entry(device.clone()).or_default().insert(peer.clone());
+                out.entry(peer.clone()).or_default().insert(device.clone());
+            }
+        }
+    }
+    out
+}
+
+/// How the devices of a run are joined, from what they and the diagram
+/// say: what tells one fault seen from two places from two faults.
+fn known(
+    tables: &BTreeMap<String, analyses::DeviceTables>,
+    input: &analyses::Input<'_>,
+    devices: &[DeviceInput],
+    read: BTreeMap<(String, String), usize>,
+    open_rings: &BTreeMap<String, BTreeSet<correlate::Port>>,
+) -> correlate::Known {
+    // Every address a device says is its own: on its interfaces, and the
+    // router ID its BGP summary heads with.
+    static ROUTER_ID: OnceLock<regex::Regex> = OnceLock::new();
+    let router_id = ROUTER_ID.get_or_init(|| {
+        regex::Regex::new(r"(?mi)^BGP router identifier (\d+\.\d+\.\d+\.\d+)").expect("fixed")
+    });
+    let mut holds: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut add = |address: &str, device: &str| {
+        let address = address.split('/').next().unwrap_or("").trim();
+        if address
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| !a.is_unspecified())
+        {
+            holds
+                .entry(address.to_string())
+                .or_default()
+                .insert(device.to_string());
+        }
+    };
+    let mut roots = BTreeMap::new();
+    for (device, t) in tables {
+        for table in ["ip_interfaces", "interfaces"] {
+            for row in t.get(table).map(Vec::as_slice).unwrap_or(&[]) {
+                if let Some(ip) = row.get("ip") {
+                    add(ip, device);
+                }
+            }
+        }
+        for row in t.get("stp_root").map(Vec::as_slice).unwrap_or(&[]) {
+            if let (Some(vlan), Some(root)) = (row.get("vlan"), row.get("root_id")) {
+                roots.insert(
+                    (device.to_lowercase(), analyses::vlan_key(vlan)),
+                    root.to_ascii_lowercase(),
+                );
+            }
+        }
+    }
+    for d in devices.iter().filter(|d| tables.contains_key(&d.name)) {
+        for text in d.outputs.iter().filter_map(|o| o.text.as_deref()) {
+            for c in router_id.captures_iter(text) {
+                add(&c[1], &d.name);
+            }
+        }
+    }
+    let pairs = ha_pairs(tables);
+    // One device's, or a pair's together.
+    let one_owner = |on: &BTreeSet<String>| {
+        on.iter().all(|a| {
+            on.iter()
+                .all(|b| a == b || pairs.get(a).is_some_and(|p| p.contains(b)))
+        })
+    };
+    let links = correlate::Known::links_of(analyses::port_pairs(input));
+    let rings = open_rings
+        .iter()
+        .map(|(id, ring)| (id.clone(), rings::reach(tables, &links, ring)))
+        .collect();
+    correlate::Known {
+        links,
+        rings,
+        holders: holds.into_iter().filter(|(_, on)| one_owner(on)).collect(),
+        read,
+        roots,
+        pairs,
+    }
 }
 
 /// Everything one run was given.
@@ -521,6 +709,76 @@ pub struct Run<'a> {
     /// What the online advisory sources said about each device's version,
     /// by device name, where the person approved asking them for this run.
     pub online_advisories: Option<&'a BTreeMap<String, advisories::Online>>,
+    /// What an earlier diagnosis or a collection run read of devices
+    /// joined to this run's, by name. One this run read is not looked up.
+    pub beside: Option<&'a BTreeMap<String, model::Beside>>,
+}
+
+/// The faults between a device this run read and one it did not, by what
+/// was read of the second before: a trunk's two ends are compared only
+/// where both are known. What the run's own devices show among themselves
+/// is not repeated.
+fn known_before(
+    lib: &Library,
+    run: &Run<'_>,
+    tables: &BTreeMap<String, analyses::DeviceTables>,
+    roles: &BTreeMap<String, String>,
+) -> Vec<model::KnownBefore> {
+    let Some(beside) = run.beside else {
+        return Vec::new();
+    };
+    let beside: BTreeMap<&String, &model::Beside> = beside
+        .iter()
+        .filter(|(name, _)| !tables.contains_key(*name))
+        .collect();
+    if beside.is_empty() || tables.is_empty() {
+        return Vec::new();
+    }
+    let mut now = tables.clone();
+    let mut roles = roles.clone();
+    for (name, b) in &beside {
+        now.insert((*name).clone(), b.tables.clone());
+        roles.insert((*name).clone(), b.role.clone());
+    }
+    analyses::settle_neighbour_ports(&mut now);
+    let sources = BTreeMap::new();
+    let judged = analyses::judge(
+        &lib.analyses,
+        &analyses::Input {
+            now: &now,
+            before: None,
+            links: run.links,
+            roles: &roles,
+            sources: &sources,
+            before_sources: None,
+        },
+    );
+    let mut out: Vec<model::KnownBefore> = Vec::new();
+    for f in judged.findings.iter().filter(|f| plan::configured(f)) {
+        let Some(peer) = f.fields.get("peer") else {
+            continue;
+        };
+        let (device, other) = if tables.contains_key(&f.device) {
+            (&f.device, peer)
+        } else {
+            (peer, &f.device)
+        };
+        let Some((_, b)) = beside
+            .get_key_value(other)
+            .filter(|_| tables.contains_key(device))
+        else {
+            continue;
+        };
+        out.push(model::KnownBefore {
+            device: device.clone(),
+            beside: other.clone(),
+            at_ms: b.at_ms,
+            collected: b.collected,
+            check: f.check.clone(),
+            says: (run.redact)(&f.says),
+        });
+    }
+    out
 }
 
 /// The running configuration against the startup one and the last
@@ -548,7 +806,7 @@ fn drift(
         table: String::new(),
         command: o.command.clone(),
         at_ms: o.at_ms,
-        run: String::new(),
+        ..Default::default()
     };
     let mut found = Vec::new();
     let mut ran = Vec::new();
@@ -627,9 +885,12 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
     let mut passed_on: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut tables: BTreeMap<String, analyses::DeviceTables> = BTreeMap::new();
     let mut sources: BTreeMap<String, rules::Sources> = BTreeMap::new();
+    let mut read = BTreeMap::new();
     let mut results = Vec::new();
     let mut roles = BTreeMap::new();
     let mut used: BTreeSet<String> = BTreeSet::new();
+    // (Device, command as sent) → why its answer said nothing.
+    let mut unread: BTreeMap<(String, String), String> = BTreeMap::new();
     for dev in run.devices {
         roles.insert(dev.name.clone(), dev.role.clone());
         let mut res = DeviceResult {
@@ -645,6 +906,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                 device: dev.name.clone(),
                 check: "*".into(),
                 why: (run.redact)(why),
+                ..Default::default()
             });
             results.push(res);
             continue;
@@ -670,6 +932,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                         &dev.platform
                     }
                 ),
+                ..Default::default()
             });
             results.push(res);
             continue;
@@ -685,6 +948,13 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             run.redact,
         );
         findings.extend(eval.findings);
+        for check in &pb.checks {
+            if let (playbook::Rule::Each { .. }, Some(rows)) =
+                (&check.rule, eval.rows.get(&check.command))
+            {
+                read.insert((check.id.clone(), dev.name.clone()), rows.len());
+            }
+        }
         // Known issues: the version the device itself reports, against the
         // published vulnerabilities this build carries, and nothing else.
         if let Some((command, field)) = advisories::version_source(&dev.platform) {
@@ -703,7 +973,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                     let online: Vec<&advisories::OnlineHit> = match run.online_advisories.and_then(|m| m.get(&dev.name)) {
                         Some(o) if advisories::compare(&o.version, &v) == std::cmp::Ordering::Equal => {
                             for why in &o.unchecked {
-                                not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: why.clone() });
+                                not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: why.clone(), ..Default::default() });
                             }
                             o.hits
                                 .iter()
@@ -711,7 +981,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                                 .collect()
                         }
                         Some(o) => {
-                            not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: format!("the online sources were asked about version {}, but it reports {v}, so only the built-in list was used", o.version) });
+                            not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: format!("the online sources were asked about version {}, but it reports {v}, so only the built-in list was used", o.version), ..Default::default() });
                             Vec::new()
                         }
                         None => Vec::new(),
@@ -743,7 +1013,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                         .collect();
                         let evidence = vec![format!("{} reports software {v}", dev.name), format!("{}: {} says {v} is affected, fixed in {fixed}", h.id, h.source), h.url.clone()];
                         if let Some(mut f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
-                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() }).into_iter().collect());
+                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, ..Default::default() }).into_iter().collect());
                             findings.push(f);
                         }
                     }
@@ -768,12 +1038,12 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
                         let evidence = vec![format!("{} reports software {v}", dev.name), format!("{}: {range} affected, fixed in {}", a.id, r.fixed.as_deref().unwrap_or("no release of this train")), a.url.clone()];
                         if let Some(mut f) = analyses::make(&lib.analyses, "x.known_advisory", &dev.name, fields, evidence) {
                             // The version is the device's own answer to the command that reports it.
-                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, run: String::new() }).into_iter().collect());
+                            f.cited(dev.outputs.iter().find(|o| o.command_id == command).map(|o| model::Cite { device: dev.name.clone(), table: String::new(), command: o.command.clone(), at_ms: o.at_ms, ..Default::default() }).into_iter().collect());
                             findings.push(f);
                         }
                     }
                 }
-                None => not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: "its software version could not be read, so it was not matched against the advisories".into() }),
+                None => not_checked.push(NotChecked { device: dev.name.clone(), check: "x.known_advisory".into(), why: "its software version could not be read, so it was not matched against the advisories".into(), ..Default::default() }),
             }
         }
         if let Some(d) = &pb.drift {
@@ -791,6 +1061,11 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             }
         }
         not_checked.extend(eval.not_checked);
+        unread.extend(
+            eval.unread
+                .into_iter()
+                .map(|(command, why)| ((dev.name.clone(), command), (run.redact)(&why))),
+        );
         for p in eval.passed {
             passed_by_check
                 .entry(p.clone())
@@ -802,6 +1077,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         sources.insert(dev.name.clone(), eval.sources);
         results.push(res);
     }
+    analyses::settle_neighbour_ports(&mut tables);
     // Only the previous run's tables for devices also reached now are
     // compared: a device not reached this time has no "now".
     let before: Option<BTreeMap<String, analyses::DeviceTables>> =
@@ -814,9 +1090,24 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         sources: &sources,
         before_sources: run.previous.map(|p| (p.id.as_str(), &p.sources)),
     };
-    let (cross, ran) = analyses::run(&lib.analyses, &input);
+    let analyses::Judged {
+        findings: cross,
+        passed: ran,
+        gaps,
+        open_rings,
+    } = analyses::judge(&lib.analyses, &input);
     findings.extend(cross);
-    for id in ran {
+    let ends = match &run.path {
+        Some(p) => {
+            let (found, ends) = path_ends(lib, p, &findings, &passed_on);
+            findings.extend(found);
+            ends
+        }
+        None => Vec::new(),
+    };
+    let known_before = known_before(lib, run, &tables, &roles);
+    // Nothing was compared where nothing was read.
+    for id in ran.into_iter().filter(|_| !tables.is_empty()) {
         passed_by_check
             .entry(id)
             .or_insert_with(|| tables.keys().cloned().collect());
@@ -828,6 +1119,19 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             .then(a.check.cmp(&b.check))
     });
     let symptom_book = run.symptom.as_deref().and_then(|s| lib.symptom_for(s));
+    // A run that asked only what its complaint needed says what an analysis
+    // could not settle only where the complaint is about it.
+    not_checked.extend(gaps.into_iter().filter(|g| {
+        !run.targeted
+            || symptom_book.is_some_and(|b| {
+                b.hypotheses.iter().any(|h| {
+                    lib.causes
+                        .causes
+                        .iter()
+                        .any(|c| c.id == h.cause && c.anchor == g.check)
+                })
+            })
+    }));
     // A saved pattern for this kind of complaint favours its cause too.
     let remembered: Vec<&model::PatternIn> = symptom_book
         .map(|b| run.patterns.iter().filter(|p| p.playbook == b.id).collect())
@@ -849,6 +1153,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         &passed_on,
         run.symptom.as_deref(),
         &favoured,
+        &known(&tables, &input, run.devices, read, &open_rings),
     );
     // What a cause reads as the network's design is information, whatever
     // the check alone would have called it.
@@ -868,9 +1173,10 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         .iter()
         .map(|d| (d.name.clone(), d.platform.clone()))
         .collect();
-    let plan = plan::build(&ranked, &|dev: &str| {
+    let mut plan = plan::build(&ranked, &|dev: &str| {
         platform_of.get(dev).and_then(|p| lib.playbook(p))
     });
+    plan::hold_saves(&mut plan, &findings, &known_before);
     let mut passed = Vec::new();
     for (check, devices) in passed_by_check {
         let (title, layer, says) = if let Some(a) = lib.analyses.get(&check) {
@@ -898,18 +1204,63 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         });
     }
     passed.sort_by(|a, b| a.layer.cmp(&b.layer).then(a.title.cmp(&b.title)));
-    let path = run.path.as_ref().map(|p| {
+    let left_out = run
+        .path
+        .as_ref()
+        .map(|p| p.left_out(run.devices))
+        .unwrap_or_default();
+    not_checked.extend(left_out.iter().map(|(d, why)| NotChecked {
+        device: d.clone(),
+        check: "*".into(),
+        why: format!("not asked: {why}"),
+        ..Default::default()
+    }));
+    let mut plan_now = run.path.clone();
+    let placed = plan_now
+        .as_mut()
+        .map(|p| {
+            let read = host::Read {
+                tables: &tables,
+                sources: &sources,
+                links: run.links,
+            };
+            host::settle(p, &read)
+        })
+        .unwrap_or_default();
+    let path = plan_now.as_ref().map(|p| {
         let read = path::Read {
             tables: &tables,
             sources: &sources,
             findings: &findings,
             passed: &passed_on,
+            unread: &left_out,
         };
         let mut r = path::walk(&p.chain, &read, p.vlan, &p.src, &p.dst);
         r.legs
             .extend(p.others.iter().map(|c| path::leg(c, &read, p.vlan)));
+        for (leg, end) in r.legs.iter_mut().zip(&ends) {
+            let Some(end) = end else { continue };
+            let by_layer =
+                |f: &&model::Finding| f.device == end.device && f.layer == playbook::Layer::Path;
+            let id = findings
+                .iter()
+                .filter(by_layer)
+                .find(|f| path::is_end(&f.check))
+                .or_else(|| findings.iter().find(by_layer))
+                .map(|f| f.id.clone())
+                .unwrap_or_default();
+            path::stop(leg, end, &id);
+        }
+        r.hops.clone_from(&r.legs[0].hops);
+        r.first_break = r.legs[0].first_break;
+        r.modeled = p.modeled;
+        r.open_ends.clone_from(&p.open_ends);
         r.probe.clone_from(&run.probe);
-        r.note.clone_from(&run.path_note);
+        r.note = std::iter::once(run.path_note.as_str())
+            .chain(placed.iter().map(String::as_str))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         r
     });
     let path = path.or_else(|| match &run.scope {
@@ -922,6 +1273,10 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         }),
         _ => None,
     });
+    for n in &mut not_checked {
+        let id = n.check.split(" (").next().unwrap_or(&n.check);
+        n.title = investigate::check_title(lib, id).unwrap_or_default();
+    }
     let mut report = Report {
         id: run.id.clone(),
         scope: run.scope.clone(),
@@ -951,8 +1306,15 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         seen_before: Vec::new(),
         specialists: Vec::new(),
         investigation: None,
-        asked: model::Asked::of(run.devices),
+        asked: {
+            let mut asked = model::Asked::of(run.devices);
+            for a in asked.iter_mut().filter(|a| a.error.is_none()) {
+                a.error = unread.get(&(a.device.clone(), a.command.clone())).cloned();
+            }
+            asked
+        },
         inside: None,
+        known_before,
     };
     // What the symptom's playbook considered, and what became of each: ruled
     // out only where its check passed on every device reached that could
@@ -961,7 +1323,7 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
         let chain: Vec<String> = run
             .path
             .as_ref()
-            .map(|p| p.chain.iter().map(|(d, _, _)| d.clone()).collect())
+            .map(|p| p.chain.iter().map(|s| s.device.clone()).collect())
             .unwrap_or_default();
         let lost = BTreeSet::new();
         report.hypotheses = investigate::hypotheses(&investigate::Ctx {
@@ -1029,7 +1391,11 @@ pub fn diagnose(lib: &Library, run: &Run<'_>) -> Report {
             }
         })
         .collect();
-    report.diff = run.previous.map(|p| report::diff(&report, p));
+    let online = |device: &str| {
+        run.online_advisories
+            .is_some_and(|m| m.contains_key(device))
+    };
+    report.diff = run.previous.map(|p| report::diff(&report, p, &online));
     report.summary = report::summary(&report);
     report
 }
@@ -1092,6 +1458,53 @@ fn summarise_specialists(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// The address both members of an HA pair list is theirs together; one
+    /// that two devices which are no pair list is nobody's.
+    #[test]
+    fn an_address_an_ha_pair_shares_is_held_by_both_members() {
+        let row = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let lists = |address: &str, member: Option<&str>| -> analyses::DeviceTables {
+            let mut t: analyses::DeviceTables = [(
+                "ip_interfaces".to_string(),
+                vec![row(&[("interface", "wan1"), ("ip", address)])],
+            )]
+            .into();
+            if let Some(m) = member {
+                t.insert("ha_members".into(), vec![row(&[("member", m)])]);
+            }
+            t
+        };
+        let now: BTreeMap<String, analyses::DeviceTables> = [
+            ("FGT-1".to_string(), lists("203.0.113.1/24", Some("FGT-2"))),
+            ("FGT-2".to_string(), lists("203.0.113.1/24", None)),
+            ("R-A".to_string(), lists("192.0.2.9/24", None)),
+            ("R-B".to_string(), lists("192.0.2.9/24", None)),
+        ]
+        .into();
+        let input = analyses::Input {
+            now: &now,
+            before: None,
+            links: &[],
+            roles: &BTreeMap::new(),
+            sources: &BTreeMap::new(),
+            before_sources: None,
+        };
+        let k = known(&now, &input, &[], BTreeMap::new(), &BTreeMap::new());
+        let held: Vec<(&str, Vec<&str>)> = k
+            .holders
+            .iter()
+            .map(|(a, on)| (a.as_str(), on.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(held, [("203.0.113.1", vec!["FGT-1", "FGT-2"])]);
+    }
+
     /// Every file in `resources/diagnose/symptoms` is compiled in, and
     /// there are at least 25.
     /// Every table an analysis says it reads is one some playbook fills,
@@ -1107,11 +1520,15 @@ mod tests {
             .map(|t| t.name.as_str())
             .collect();
         for a in &lib.analyses.analyses {
-            if a.id == "x.known_advisory" || a.id.starts_with("drift.") {
+            // Read from a configuration, a version or a modeled path.
+            if a.id == "x.known_advisory"
+                || super::path::is_end(&a.id)
+                || a.id.starts_with("drift.")
+            {
                 continue;
             }
             assert!(!a.needs.is_empty(), "{} names no tables", a.id);
-            for t in &a.needs {
+            for t in a.needs.iter().chain(&a.with) {
                 assert!(
                     filled.contains(t.as_str()),
                     "{}: no playbook fills {t}",
@@ -1119,35 +1536,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    /// The commands chosen for a cause include what finds it and are fewer
-    /// than the whole playbook.
-    #[test]
-    fn a_cause_s_commands_are_the_ones_that_bear_on_it() {
-        let lib = super::Library::load().unwrap();
-        let ios = lib.playbook("cisco_ios").unwrap();
-        let mtu = lib.commands_for_causes(ios, &["mtu_mismatch".to_string()]);
-        let all: std::collections::BTreeSet<&str> =
-            ios.commands.iter().map(|c| c.id.as_str()).collect();
-        let counters: Vec<&str> = ios
-            .commands
-            .iter()
-            .filter(|c| c.tables.iter().any(|t| t.name == "counters"))
-            .map(|c| c.id.as_str())
-            .collect();
-        assert!(
-            !counters.is_empty() && counters.iter().all(|c| mtu.contains(*c)),
-            "{mtu:?}"
-        );
-        assert!(mtu.len() < all.len(), "{} of {}", mtu.len(), all.len());
-        let base = lib.commands_for_causes(ios, &[]);
-        assert_eq!(
-            lib.commands_for_causes(ios, &["no_such_cause".to_string()]),
-            base,
-            "an unknown cause adds nothing"
-        );
-        assert!(base.contains("version") && base.len() <= 4, "{base:?}");
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::time::Duration;
 use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
 
-use corelens_discover::hop::HopDialect;
+use corelens_discover::hop::{HopDialect, HopError};
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{
     open_shell_through, Credentials, Device, Secret, SshError, SshOptions,
@@ -30,12 +30,29 @@ enum Stage {
     AskedFingerprint,
     AskedPassword,
     AtTarget,
+    /// A target that does not take the password: asked for it once.
+    Refuses,
+    /// And asked for it again. Whatever is typed now is taken as a
+    /// password and lets the session in, so a client that types the
+    /// password a second time is seen to land.
+    RefusedOnce,
+    /// The `ssh` client said why it gave up and nothing follows: no
+    /// prompt, and no answer to anything typed.
+    Silent,
 }
 
 #[derive(Clone)]
 struct JumpHost {
     stage: Stage,
+    /// The target is the one that shows a notice before its login and
+    /// after it.
+    noticed: bool,
+    /// The name of the box a password lets the session into.
+    lands: &'static str,
 }
+
+/// A notice in words a failed `ssh` also uses.
+const NOTICE: &str = "This system is for authorised use only.\r\nAccess denied to anyone else; a connection closed without notice is logged.\r\n";
 
 impl server::Handler for JumpHost {
     type Error = russh::Error;
@@ -98,6 +115,30 @@ impl server::Handler for JumpHost {
                     self.stage = Stage::AskedFingerprint;
                     // The echo, then the fingerprint question.
                     format!("{command}\r\nThe authenticity of host '198.51.100.4' can't be established.\r\nED25519 key fingerprint is SHA256:Example.\r\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.8") {
+                    // A target with a notice before its password question.
+                    self.noticed = true;
+                    self.stage = Stage::AskedPassword;
+                    format!("{command}\r\n{NOTICE}netops@198.51.100.8's password: ")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.9") {
+                    self.stage = Stage::Refuses;
+                    format!("{command}\r\nnetops@198.51.100.9's password: ")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.10") {
+                    // Nothing listens there: the client says so, and the
+                    // jump host's own prompt is back.
+                    format!("{command}\r\nssh: connect to host 198.51.100.10 port 22: Connection refused\r\nnetops@leaf-b02:mgmt:~$ ")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.11") {
+                    self.stage = Stage::Silent;
+                    format!("{command}\r\nssh: connect to host 198.51.100.11 port 22: No route to host\r\n")
+                } else if command.starts_with("ssh ") && command.contains("198.51.100.12") {
+                    // Two boxes on one address: one on 22, one on 2222.
+                    self.stage = Stage::AskedPassword;
+                    self.lands = if command.contains(" -p 2222 ") {
+                        "inner-2222"
+                    } else {
+                        "outer-22"
+                    };
+                    format!("{command}\r\nnetops@198.51.100.12's password: ")
                 } else if command == "terminal length 0" || command == "no page" {
                     // paging attempts on the jump host before any hop
                     "\r\nnetops@leaf-b02:mgmt:~$ ".into()
@@ -110,11 +151,27 @@ impl server::Handler for JumpHost {
                 self.stage = Stage::AskedPassword;
                 "\r\nWarning: Permanently added '198.51.100.4'.\r\nnetops@198.51.100.4's password: ".into()
             }
+            Stage::AskedPassword if self.noticed => {
+                // The same notice after the login, then the target's prompt.
+                self.stage = Stage::AtTarget;
+                format!("\r\n{NOTICE}cx-1# ")
+            }
             Stage::AskedPassword => {
                 // The password line: land at the target's prompt.
                 self.stage = Stage::AtTarget;
-                "\r\nLast login: 2026-10-06 17:13:33\r\ncx-1# ".into()
+                format!("\r\nLast login: 2026-10-06 17:13:33\r\n{}# ", self.lands)
             }
+            Stage::Refuses => {
+                // Asked again, in no other words: what a network device's
+                // own `ssh` does with a password the far end did not take.
+                self.stage = Stage::RefusedOnce;
+                "\r\nnetops@198.51.100.9's password: ".into()
+            }
+            Stage::RefusedOnce => {
+                self.stage = Stage::AtTarget;
+                "\r\ncx-1# ".into()
+            }
+            Stage::Silent => return Ok(()),
             Stage::AtTarget => match command {
                 "exit" => {
                     self.stage = Stage::AtJump;
@@ -156,6 +213,8 @@ async fn start() -> u16 {
                     stream,
                     JumpHost {
                         stage: Stage::AtJump,
+                        noticed: false,
+                        lands: "cx-1",
                     },
                 )
                 .await;
@@ -297,6 +356,7 @@ async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
         "127.0.0.1",
         &logins,
         "198.51.100.4",
+        22,
         options,
         store,
         120,
@@ -313,6 +373,13 @@ async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
         "and the session is the far device's, not the jump's"
     );
 
+    // The far device drew its prompt while the login was read, and draws it
+    // no second time until something is typed: the session starts with it,
+    // and with no trace of the password.
+    let first = read_until(&mut shell, "cx-1#").await;
+    assert!(first.trim_end().ends_with("cx-1#"), "{first:?}");
+    assert!(!first.contains("correct-horse"), "{first:?}");
+
     // Raw bytes in, the far device's own answer out.
     shell
         .send(b"show version\n")
@@ -323,6 +390,45 @@ async fn a_shell_opened_through_a_jump_is_a_shell_on_the_far_device() {
         seen.contains("ArubaOS-CX") && seen.contains("ML.10.18.1002"),
         "{seen:?}"
     );
+}
+
+/// A target whose SSH answers on another port than 22 is reached on it: the
+/// command typed on the device passed through carries the port, and the box
+/// that answers on 22 at the same address is not the one landed on.
+#[tokio::test]
+async fn a_shell_through_a_neighbour_reaches_the_target_on_its_own_port() {
+    let port = start().await;
+    let logins = [Credentials {
+        username: "netops".into(),
+        password: Secret::new("correct-horse"),
+        enable_password: None,
+    }];
+    for (target_port, name) in [(2222, "inner-2222"), (22, "outer-22")] {
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let options = SshOptions {
+            port,
+            connect_timeout: Duration::from_secs(5),
+            auth_timeout: Duration::from_secs(10),
+            command_timeout: Duration::from_secs(10),
+            ..SshOptions::default()
+        };
+        let (mut shell, landed, _) = open_shell_through(
+            "127.0.0.1",
+            &logins,
+            "198.51.100.12",
+            target_port,
+            options,
+            store,
+            120,
+            40,
+            None,
+        )
+        .await
+        .expect("a shell through the jump host");
+        assert_eq!(landed, name);
+        let first = read_until(&mut shell, name).await;
+        assert!(first.contains(name), "its prompt, nothing typed: {first:?}");
+    }
 }
 
 /// The target's address is typed into the jump device's command line. One
@@ -352,13 +458,22 @@ async fn a_target_that_is_not_an_address_is_never_typed_on_the_device_passed_thr
             command_timeout: Duration::from_secs(3),
             ..SshOptions::default()
         };
-        let err =
-            match open_shell_through("127.0.0.1", &logins, target, options, store, 120, 40, None)
-                .await
-            {
-                Ok(_) => panic!("{target:?} was typed on the jump device and a session opened"),
-                Err(e) => e,
-            };
+        let err = match open_shell_through(
+            "127.0.0.1",
+            &logins,
+            target,
+            22,
+            options,
+            store,
+            120,
+            40,
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("{target:?} was typed on the jump device and a session opened"),
+            Err(e) => e,
+        };
         assert!(matches!(err, SshError::Hop { .. }), "{target:?}: {err:?}");
         assert!(
             err.to_string().contains("not an address"),
@@ -416,6 +531,7 @@ async fn a_jump_that_cannot_reach_the_target_says_which_device_it_could_not_reac
         "127.0.0.1",
         &logins,
         "10.0.0.99",
+        22,
         options,
         store,
         120,
@@ -429,4 +545,129 @@ async fn a_jump_that_cannot_reach_the_target_says_which_device_it_could_not_reac
     };
     assert!(matches!(err, SshError::Hop { .. }), "{err:?}");
     assert!(err.to_string().contains("10.0.0.99"), "{err}");
+}
+
+/// The jump host, logged in to, with the hop's own deadline far enough
+/// away that only what the hop reads can end it sooner.
+async fn at_the_jump_host() -> Device {
+    let port = start().await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let creds = Credentials {
+        username: "netops".into(),
+        password: Secret::new("correct-horse"),
+        enable_password: None,
+    };
+    let options = SshOptions {
+        port,
+        connect_timeout: Duration::from_secs(5),
+        auth_timeout: Duration::from_secs(20),
+        command_timeout: Duration::from_secs(20),
+        ..SshOptions::default()
+    };
+    Device::connect("127.0.0.1", &creds, options, store, None)
+        .await
+        .expect("login to the jump host")
+}
+
+/// Why a hop to `address` from the jump host did not land, and how long
+/// it took to say so.
+async fn refused_hop(address: &str) -> (String, Duration) {
+    let mut device = at_the_jump_host().await;
+    let started = std::time::Instant::now();
+    let err = device
+        .hop_to(
+            HopDialect::OpenSsh,
+            "netops",
+            address,
+            &Secret::new("correct-horse"),
+            None,
+        )
+        .await
+        .expect_err("the hop does not land");
+    let waited = started.elapsed();
+    match err {
+        SshError::Hop { host, reason, .. } => {
+            assert_eq!(host, address);
+            (reason, waited)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A next device whose notice says "access denied" and "connection closed",
+/// before its password question and again after the login, is hopped into:
+/// the words are a notice where its question or its prompt follows them.
+#[tokio::test]
+async fn a_notice_that_reads_as_a_failure_does_not_fail_the_hop() {
+    let mut device = at_the_jump_host().await;
+    device
+        .hop_to(
+            HopDialect::OpenSsh,
+            "netops",
+            "198.51.100.8",
+            &Secret::new("correct-horse"),
+            None,
+        )
+        .await
+        .expect("the notice is not a failure");
+    assert_eq!(device.hostname(), "cx-1");
+    let version = device.run("show version").await.expect("run on the target");
+    assert!(version.contains("ML.10.18.1002"), "{version:?}");
+}
+
+/// A next device that asks for the password again did not take it: the
+/// hop fails as a refused login at once, where it used to wait out its
+/// whole time for a prompt, and the password is not typed a second time
+/// (the jump host would have let a second one in).
+#[tokio::test]
+async fn a_password_asked_for_again_fails_the_hop_and_is_typed_once() {
+    let (reason, waited) = refused_hop("198.51.100.9").await;
+    assert_eq!(reason, HopError::Rejected.describe());
+    assert!(waited < Duration::from_secs(8), "waited {waited:?}");
+}
+
+/// A password refused on the port the hop named is not typed again on 22:
+/// something answered on that port, and what is on 22 can be another box.
+#[tokio::test]
+async fn a_login_refused_on_a_named_port_is_not_tried_on_22() {
+    let mut device = at_the_jump_host().await;
+    let err = device
+        .hop_typing(
+            HopDialect::OpenSsh
+                .ssh_command_in_run("netops", "198.51.100.9", 2222, Default::default())
+                .0,
+            2222,
+            "netops",
+            "198.51.100.9",
+            &Secret::new("correct-horse"),
+            None,
+        )
+        .await
+        .expect_err("the hop does not land");
+    match err {
+        SshError::Hop { reason, .. } => assert_eq!(reason, HopError::Rejected.describe()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What the client says when nothing listens is the failure once the jump
+/// host's own prompt is back, without waiting for the deadline.
+#[tokio::test]
+async fn a_refused_connection_fails_the_hop_when_the_prompt_is_back() {
+    let (reason, waited) = refused_hop("198.51.100.10").await;
+    assert_eq!(reason, HopError::Unreachable.describe());
+    assert!(waited < Duration::from_secs(8), "waited {waited:?}");
+}
+
+/// Where the client says why it gave up and no prompt follows, the hop is
+/// given up on as that failure after a short wait, not at its deadline
+/// forty seconds on, and not as a prompt that never came.
+#[tokio::test]
+async fn a_failure_no_prompt_follows_is_given_up_on_after_a_short_wait() {
+    let (reason, waited) = refused_hop("198.51.100.11").await;
+    assert_eq!(reason, HopError::Unreachable.describe());
+    assert!(
+        waited < corelens_discover::hop::SETTLE + Duration::from_secs(10),
+        "waited {waited:?}"
+    );
 }

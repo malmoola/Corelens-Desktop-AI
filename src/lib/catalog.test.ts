@@ -13,6 +13,7 @@ import YAML from 'yaml';
 
 import { allowlistVerdict } from '../../scripts/allowlist.mjs';
 import { expandIndexCommand, loadIndex, matchIndex } from '../../scripts/reconcile-ntc.mjs';
+import { OFFERED_PLATFORMS } from './collectAgain';
 import { readText } from './sourceText.fixture';
 
 const root = resolve(__dirname, '../..');
@@ -56,7 +57,7 @@ let loadedIndex: ReturnType<typeof loadIndex> | undefined;
 const ntcIndex = () => (loadedIndex ??= loadIndex(ntcDir));
 
 describe('the read-only allowlist (JavaScript side)', () => {
-  it('agrees with the shared fixture that Rust and Python also run', () => {
+  it('agrees with the shared fixture that Rust also runs', () => {
     const cases = JSON.parse(readText(join(catalogDir, 'allowlist-cases.json'))) as { command: string; verdict: string }[];
     expect(cases.length).toBeGreaterThanOrEqual(20);
     for (const c of cases) expect(allowlistVerdict(c.command), c.command).toBe(c.verdict);
@@ -144,6 +145,37 @@ describe('every checked-in catalog', () => {
     }
   });
 
+  // The index matches the start of a command, so it gives a longer command
+  // the template of a shorter one, whose reply is another. Each pair that is
+  // meant to be is here with why the template reads it.
+  const SAME_REPLY: Record<string, string> = {
+    'aoscx show interface vxlan 1 vni': 'the interface itself, before the VNIs',
+    'cisco_asa show running-config object-group network': 'the same lines as `show object-group network`',
+    'cisco_asa show vpn-sessiondb summary': 'the summary is what the command prints alone',
+    'cisco_ios show vlan brief': 'the first table of `show vlan`',
+    'cisco_ios show ip route static': 'the table with one protocol in it',
+    'cisco_iosxr show ipv4 interface brief': "the platform's own spelling",
+    'cisco_iosxr show route static': 'the table with one protocol in it',
+    'cisco_iosxr show hsrp brief': 'the brief table is what the template was captured from',
+    'cisco_wlc_aireos show wlan summary': 'the template is named by the short form',
+    'cisco_wlc_aireos show mobility summary': 'the template is named by the short form',
+  };
+
+  it('reads no command with the template of another, but where the reply is the same', () => {
+    const pairs: string[] = [];
+    for (const c of catalogs()) {
+      for (const cmd of c.commands) {
+        if (!cmd.parser.startsWith('textfsm:')) continue;
+        const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+        const template = new Set(words(cmd.parser));
+        // A name in braces and the word before it only narrow the reply.
+        const asked = words(cmd.cmd.split('|')[0]!.replace(/\S+ \{\w+\}/g, '')).filter((w) => w !== 'vrf' && w !== 'all');
+        if (asked.some((w) => !template.has(w))) pairs.push(`${c.os} ${cmd.cmd}`);
+      }
+    }
+    expect(pairs.sort()).toEqual(Object.keys(SAME_REPLY).sort());
+  });
+
   it('claims lab only where a fixture or a hardware-met reader exists', () => {
     for (const c of catalogs()) {
       for (const cmd of c.commands) {
@@ -163,6 +195,14 @@ describe('every checked-in catalog', () => {
         }
       }
     }
+  });
+
+  // A platform offered with no catalog behind it ends every device of the
+  // run as not recognised: the device is not asked what it is.
+  it('is behind every platform the Collect form offers, each offered once', () => {
+    const known = new Set(catalogs().map((c) => c.os));
+    for (const os of OFFERED_PLATFORMS) expect(known.has(os), `${os} is offered and no catalog has that OS`).toBe(true);
+    expect(new Set(OFFERED_PLATFORMS).size).toBe(OFFERED_PLATFORMS.length);
   });
 
   it('marks unverified exactly the commands with no template and no structured output', () => {
