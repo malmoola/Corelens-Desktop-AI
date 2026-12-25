@@ -1694,7 +1694,8 @@ fn the_worker_sleeps_while_nothing_is_forwarded_and_wakes_when_it_is_turned_on()
             got[0].record["kind"], ON_KIND,
             "the record of turning it on"
         );
-        assert!(passes(&w) > 1);
+        // The pass that sent it is counted when it ends.
+        wait_until("the pass that sent it", || passes(&w) > 1);
         note(&state, 21);
         assert_eq!(server.wait_for(2).len(), 2, "a record written is sent");
 
