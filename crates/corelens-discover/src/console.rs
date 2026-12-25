@@ -928,8 +928,10 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             for key in b"show version" {
-                let before = console.reads.begun.load(Ordering::SeqCst);
                 console.send(&[*key]).expect("typed");
+                // Counted once it is typed: reads that began before, while
+                // this thread waited for its turn, held no key up.
+                let before = console.reads.begun.load(Ordering::SeqCst);
                 let mut one = [0u8; 1];
                 device.read_exact(&mut one).expect("the device hears it");
                 assert_eq!(one[0], *key);
