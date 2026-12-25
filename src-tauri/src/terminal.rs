@@ -3546,10 +3546,26 @@ mod failure_words_tests {
     use std::io;
     use std::time::Duration;
 
-    /// The operating system's own error, as Linux words it (with its
-    /// number in brackets).
+    /// A network error as the operating system itself gives it, with its
+    /// number in brackets, by the number Linux has for it: Windows has its
+    /// own for each, and gives those numbers other meanings.
     fn os(code: i32) -> io::Error {
-        io::Error::from_raw_os_error(code)
+        io::Error::from_raw_os_error(number(code))
+    }
+
+    /// This system's number for one of Linux's.
+    fn number(linux: i32) -> i32 {
+        if !cfg!(windows) {
+            return linux;
+        }
+        match linux {
+            32 => 109,
+            104 => 10054,
+            110 => 10060,
+            111 => 10061,
+            113 => 10065,
+            other => panic!("no Windows number is given here for {other}"),
+        }
     }
 
     fn connect(source: io::Error) -> SshError {
@@ -3806,11 +3822,17 @@ mod failure_words_tests {
         }
         assert_eq!(
             logged(&connect(os(111))),
-            "no connection: ConnectionRefused (os error 111)"
+            format!(
+                "no connection: ConnectionRefused (os error {})",
+                number(111)
+            )
         );
         assert_eq!(
             logged(&protocol(russh::Error::IO(os(104)))),
-            "the connection failed: ConnectionReset (os error 104)"
+            format!(
+                "the connection failed: ConnectionReset (os error {})",
+                number(104)
+            )
         );
         assert!(logged(&connect(io::Error::other(
             "failed to lookup address information: Name or service not known"
@@ -4326,18 +4348,25 @@ mod closing_tests {
                 let _ = heard.send(bytes);
             }
         }));
-        // Far more than two sockets hold.
-        let paste = vec![b'x'; 32 * 1024 * 1024];
-        queued.fetch_add(paste.len(), Ordering::SeqCst);
-        to_device.send(Instruction::Send(paste)).await.unwrap();
-        // The device speaks once the paste is on its way to it.
+        // Far more than two sockets hold. Twice: Windows takes one write
+        // whole, however long, and nothing after it until that has gone.
+        for _ in 0..2 {
+            let paste = vec![b'x'; 32 * 1024 * 1024];
+            queued.fetch_add(paste.len(), Ordering::SeqCst);
+            to_device.send(Instruction::Send(paste)).await.unwrap();
+        }
+        // The device speaks once both are with the session and it is left
+        // holding some of them.
         tokio::time::timeout(wait, async {
-            while held.bytes() == 0 {
+            let mut still = 0;
+            while still < 20 {
+                let left = queued.load(Ordering::SeqCst) == 0 && held.bytes() > 0;
+                still = if left { still + 1 } else { 0 };
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the paste is taken up by the session");
+        .expect("the session holds what the device does not take");
         speak.send(()).await.unwrap();
         tokio::time::timeout(wait, said.recv())
             .await
