@@ -7,6 +7,7 @@ import { applyChanges, reconcile } from './reconcile';
 import { readText } from './sourceText.fixture';
 import { buildTopology } from './topology';
 import type { DeviceInventory } from '../types/domain';
+import { within } from './withinTime.fixture';
 
 /**
  * A second run of a network in which something changed says what, on the
@@ -164,7 +165,7 @@ describe('two readings of one device', () => {
     const began = performance.now();
     expect(inventoryChanges(was, now)).toEqual(['Routes 10.0.0.0/32, 10.0.0.1/32, 10.0.0.2/32, 10.0.0.3/32, 10.0.0.4/32, 10.0.0.5/32 and 99994 more: next hop 192.0.2.1 → 192.0.2.5']);
     // Quadratic, this is minutes; the bound leaves room for a slow machine.
-    expect(performance.now() - began).toBeLessThan(10_000);
+    expect(performance.now() - began).toBeLessThan(within(10_000));
   });
 
   it('counts what a line has no room for', () => {

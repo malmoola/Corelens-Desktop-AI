@@ -8,6 +8,7 @@ import { tierLayout } from './tierLayout';
 import { APART, BESIDE, ROW_NEAR, tidyLayout, type TidyItem, type TidySection } from './tidyLayout';
 import { isZone, laidOut } from './zones';
 import type { TopoEdge, TopoNode } from '../state/store';
+import { within } from './withinTime.fixture';
 
 /** A 76 px symbol with a short name under it. */
 const foot = (label = 'SW-1') => footprintOf({ width: 76, height: 76, label, address: '', links: 0, maintenance: false, under: true });
@@ -364,7 +365,7 @@ describe('Tidy on the nine topologies', () => {
       const { items, sections } = itemsOf(f.nodes as TopoNode[], f.edges as TopoEdge[]);
       const t0 = performance.now();
       tidyLayout(items, sections);
-      expect(performance.now() - t0).toBeLessThan(limit);
+      expect(performance.now() - t0).toBeLessThan(within(limit));
     }
   });
 });

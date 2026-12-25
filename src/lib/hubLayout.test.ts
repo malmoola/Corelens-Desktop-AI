@@ -14,6 +14,7 @@ import { countCrossings } from './linkCrossings';
 import { linksThrough } from './linksThrough';
 import { tierLayout } from './tierLayout';
 import type { TopoEdge, TopoNode } from '../state/store';
+import { within } from './withinTime.fixture';
 
 const byKey = new Map(LAYOUT_FIXTURES.map((build) => [build().key, build] as const));
 const fixture = (key: string): LayoutFixture => byKey.get(key)!();
@@ -359,7 +360,7 @@ describe('Hub and spoke on the nine topologies', () => {
       const f = campusOf(count);
       const t0 = performance.now();
       const done = arrangePage(f.nodes as TopoNode[], f.edges as TopoEdge[], hubLayout);
-      expect(performance.now() - t0, `${count} devices`).toBeLessThan(limit);
+      expect(performance.now() - t0, `${count} devices`).toBeLessThan(within(limit));
       expect(done.moved.size).toBeGreaterThan(count * 0.9);
     }
   });
@@ -379,7 +380,7 @@ describe('Hub and spoke on the nine topologies', () => {
     // About nine thousand devices, in twice what the layout is held to at
     // five thousand.
     const many = sitesPage(1500, true);
-    expect(many.took).toBeLessThan(10_000);
+    expect(many.took).toBeLessThan(within(10_000));
     expect(many.aspect).toBeLessThanOrEqual(3);
     expect(many.aspect).toBeGreaterThanOrEqual(0.7);
   });

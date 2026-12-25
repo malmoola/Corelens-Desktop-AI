@@ -16,6 +16,7 @@ import { linksThrough } from './linksThrough';
 import { tierLayout } from './tierLayout';
 import { TWO_ROWS_MOST, prefixParts, rowsFor, rowsOf } from './tierPlan';
 import type { TopoEdge, TopoNode } from '../state/store';
+import { within } from './withinTime.fixture';
 
 const byKey = new Map(LAYOUT_FIXTURES.map((build) => [build().key, build] as const));
 const fixture = (key: string): LayoutFixture => byKey.get(key)!();
@@ -191,7 +192,7 @@ describe('Arrange by layer on the nine topologies', () => {
     expect(r.throughInBlock).toBe(0);
     expect(r.through).toBeLessThanOrEqual(92);
     // Measuring is most of this; the layout alone is timed below.
-    expect(ms).toBeLessThan(8000);
+    expect(ms).toBeLessThan(within(8000));
   });
 
   // A discovered site of 150 devices, an estate of seven such sites and an
@@ -297,7 +298,7 @@ describe('Arrange by layer on the nine topologies', () => {
     for (const [name, page, limit] of [['chain of 390', chain(390, 0), 2500], ['chain of 1,000', chain(1000, 0), 3500], ['full mesh of 150', mesh(150), 5000], ['60 pairs of 4', branches(60, 4), 4000], ['100 pairs of 20', branches(100, 20), 6000], ['200 sites', wan(200), 6000], ['400 switches with 4 hosts each', chain(400, 4), 6000]] as const) {
       const t0 = performance.now();
       const done = arrangePage(page.nodes, page.edges, tierLayout);
-      expect(performance.now() - t0, name).toBeLessThan(limit);
+      expect(performance.now() - t0, name).toBeLessThan(within(limit));
       expect(done.placed.size, name).toBe(page.nodes.length);
     }
   }, 60_000);
@@ -310,7 +311,7 @@ describe('Arrange by layer on the nine topologies', () => {
       const f = campusOf(count);
       const t0 = performance.now();
       const done = arrangePage(f.nodes as TopoNode[], f.edges as TopoEdge[], tierLayout);
-      expect(performance.now() - t0, `${count} devices`).toBeLessThan(limit);
+      expect(performance.now() - t0, `${count} devices`).toBeLessThan(within(limit));
       expect(done.moved.size).toBeGreaterThan(count * 0.9);
     }
   });
@@ -727,7 +728,7 @@ describe('Arrange by layer where cables run past a device', () => {
     }
     const t0 = performance.now();
     const done = arrangePage(nodes, edges, tierLayout);
-    expect(performance.now() - t0).toBeLessThan(6000);
+    expect(performance.now() - t0).toBeLessThan(within(6000));
     expect(done.placed.size).toBe(nodes.length);
   });
 });

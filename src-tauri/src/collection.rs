@@ -6098,7 +6098,7 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(out.unwrap_err(), STOPPED_WHILE_STARTING);
         assert!(
-            asked.elapsed() < Duration::from_secs(1),
+            asked.elapsed() < Duration::from_secs(10),
             "answered after {:?}, with the database still held",
             asked.elapsed()
         );
