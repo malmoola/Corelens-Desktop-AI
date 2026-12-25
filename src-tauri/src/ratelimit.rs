@@ -42,9 +42,14 @@ pub enum Job {
     SweepSnmp,
     /// A diagnosis: every device of its scope is logged in to.
     Diagnose,
+    /// One capture compared with what its device answers now: a login.
+    CaptureCompare,
     /// An error the page reports to the app's log. Sends nothing, but a
     /// page failing in a loop would otherwise fill the log.
     ClientError,
+    /// What a page that ended had noted, handed to the app's log by the
+    /// page after it. Sends nothing; one a page start is all there is.
+    PageNote,
 }
 
 impl Job {
@@ -55,6 +60,8 @@ impl Job {
             Job::Crawl => (6, "A crawl"),
             Job::Sweep => (10, "A sweep"),
             Job::Backup => (30, "A backup"),
+            // One device each; a person works down a device's captures.
+            Job::CaptureCompare => (30, "A comparison with a device"),
             Job::ProbeTest => (120, "A test check"),
             Job::Traceroute => (20, "A traceroute"),
             Job::DevicePing => (30, "A ping from a device"),
@@ -82,6 +89,9 @@ impl Job {
             // A broken panel fails once a render; the first few say what
             // broke, and the rest of a loop would only push older lines out.
             Job::ClientError => (30, "An error report from the page"),
+            // One a page start; a window that starts over more often than
+            // this in a minute has said what there is to say.
+            Job::PageNote => (6, "A note from the page that ended"),
         }
     }
 }

@@ -313,7 +313,14 @@ pub fn query_value(v: &str) -> String {
 /// `/cmdb/system/sdwan` as zones — each SD-WAN zone with the member
 /// interfaces it holds, as a policy naming the zone means them. The lab's
 /// FortiGate answered `members: [{"interface": "wan2", "zone": "virtual-wan-link"}, …]`.
+/// `show system sdwan` writes a member's zone only where it is not the one
+/// every member starts in, `virtual-wan-link`.
 pub fn sdwan_zones(sdwan: &Value) -> Vec<Value> {
+    // Read from the CLI, the block is the one entry of a list.
+    let sdwan = sdwan.get(0).unwrap_or(sdwan);
+    if sdwan.get("status").and_then(Value::as_str) == Some("disable") {
+        return Vec::new();
+    }
     let mut zones: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for z in sdwan
@@ -332,15 +339,73 @@ pub fn sdwan_zones(sdwan: &Value) -> Vec<Value> {
         .into_iter()
         .flatten()
     {
-        let (Some(i), Some(z)) = (
-            m.get("interface").and_then(Value::as_str),
-            m.get("zone").and_then(Value::as_str),
-        ) else {
+        let Some(i) = m.get("interface").and_then(Value::as_str) else {
             continue;
         };
+        let z = m
+            .get("zone")
+            .and_then(Value::as_str)
+            .unwrap_or("virtual-wan-link");
         zones.entry(z.to_string()).or_default().push(i.to_string());
     }
-    zones.into_iter().filter(|(_, i)| !i.is_empty()).map(|(name, interfaces)| serde_json::json!({"name": name, "interfaces": interfaces.join(", ")})).collect()
+    let (members, rules) = (sdwan_member_gateways(sdwan), sdwan_rules(sdwan));
+    zones
+        .into_iter()
+        .filter(|(_, i)| !i.is_empty())
+        .map(|(name, interfaces)| {
+            let mut row = serde_json::json!({"name": name, "interfaces": interfaces.join(", ")});
+            row["sdwan_members"] = Value::Object(members.clone());
+            if !rules.is_empty() {
+                row["sdwan_rules"] = Value::Array(rules.clone());
+            }
+            row
+        })
+        .collect()
+}
+
+/// Every SD-WAN member's interface with the gateway set on it.
+fn sdwan_member_gateways(sdwan: &Value) -> serde_json::Map<String, Value> {
+    sdwan
+        .get("members")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let i = m.get("interface").and_then(Value::as_str)?;
+            let g = m.get("gateway").and_then(Value::as_str).unwrap_or("");
+            Some((i.to_string(), Value::from(g)))
+        })
+        .collect()
+}
+
+/// Each SD-WAN rule by its number, with how it chooses (`mode`) and the two
+/// settings that change which traffic it is asked about: `default` (asked
+/// whichever way the best route goes) and `gateway` (a member needs no route
+/// to the destination). Off where not set (FortiOS CLI reference). A rule
+/// that is off is none.
+fn sdwan_rules(sdwan: &Value) -> Vec<Value> {
+    let word = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
+    sdwan
+        .get("service")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|r| word(r, "status").as_deref() != Some("disable"))
+        .filter_map(|r| {
+            let id = match r.get("id")? {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) => s.clone(),
+                _ => return None,
+            };
+            let mut out = serde_json::json!({"id": id});
+            for k in ["name", "mode", "default", "gateway"] {
+                if let Some(v) = word(r, k) {
+                    out[k] = Value::from(v);
+                }
+            }
+            Some(out)
+        })
+        .collect()
 }
 
 /// `/monitor/switch-controller/managed-switch/status` lists other

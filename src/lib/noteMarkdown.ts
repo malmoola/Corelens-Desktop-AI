@@ -35,6 +35,15 @@ export function noteBlocks(body: string): NoteBlock[] {
   });
 }
 
+/** A note's body with the checkbox on one of its lines (`noteBlocks` gives a
+ *  block for each) ticked or cleared, and nothing else of it touched. */
+export function withCheck(body: string, line: number, checked: boolean): string {
+  return body
+    .split('\n')
+    .map((text, i) => (i === line ? text.replace(/^([-*] \[)[ xX](\] )/, `$1${checked ? 'x' : ' '}$2`) : text))
+    .join('\n');
+}
+
 export type InlinePiece =
   | { kind: 'text' | 'bold' | 'italic' | 'strike' | 'code'; text: string }
   | { kind: 'link'; text: string; url: string };

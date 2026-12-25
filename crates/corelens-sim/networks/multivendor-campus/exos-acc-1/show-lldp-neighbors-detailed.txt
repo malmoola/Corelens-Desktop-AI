@@ -1,0 +1,14 @@
+
+LLDP Port 25 detected 1 neighbor
+  Neighbor: 02:a0:62:01:00:00/Ten-GigabitEthernet1/0/5, age 24 seconds
+    - Chassis ID type: MAC address (4)
+      Chassis ID     : 02:a0:62:01:00:00
+    - Port ID type: Interface name (5)
+      Port ID     : "Ten-GigabitEthernet1/0/5"
+    - Time To Live: 121 seconds
+    - System Name: "CW-CORE-1"
+    - System Description: "HPE Comware Platform Software, Software Version 7.1.070, Release 2612"
+    - System Capabilities : "Bridge", "Router"
+      Enabled Capabilities: "Bridge", "Router"
+    - Management Address Subtype: IPv4 (1)
+      Management Address        : 10.255.62.1

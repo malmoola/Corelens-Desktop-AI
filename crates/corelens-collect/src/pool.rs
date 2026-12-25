@@ -27,8 +27,8 @@ pub trait Coordinator {
     type Job;
     type Done;
     fn next(&mut self) -> Next<Self::Job>;
-    /// A finished device. `false` ends the run (cancelled, or the sidecar
-    /// cannot be started again): nothing more is started.
+    /// A finished device. `false` ends the run (cancelled, or the session
+    /// engine cannot be started again): nothing more is started.
     fn done(&mut self, done: Self::Done) -> bool;
 }
 

@@ -1,5 +1,5 @@
 {
-  "about": "Which device a name means, for the assistant's tools and for the window alike. One device drawn on several pages is one device: the drawing with a saved login stands for it, then the one discovery read, then one with an address, then the first in page order. Two things of one name on one page, or with addresses that differ, are two. Invented names, documentation-range addresses.",
+  "about": "Which device a name means, for the assistant's tools and for the window alike. One device drawn on several pages is one device: the drawing with a saved login stands for it, then the one discovery read, then one with an address, then the first in page order. Two things of one name on one page, or with addresses or SSH ports that differ, are two: two boxes can answer on one address, each on its own port. A drawing that keeps no port is not one of a device that keeps one where its own page shows that device too. Invented names, documentation-range addresses.",
   "document": {
     "pages": [
       { "id": "p0", "name": "Overview", "nodes": [
@@ -14,7 +14,13 @@
         { "id": "n5", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
             "addresses": [{ "id": "a5", "label": "", "address": "192.0.2.21", "isPrimary": true }] } },
         { "id": "n6", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
-            "addresses": [{ "id": "a6", "label": "", "address": "192.0.2.22", "isPrimary": true }] } }
+            "addresses": [{ "id": "a6", "label": "", "address": "192.0.2.22", "isPrimary": true }] } },
+        { "id": "n11", "type": "device", "data": { "label": "FWD-SW", "deviceType": "access-switch", "tags": [], "sshPort": 2201,
+            "addresses": [{ "id": "a11", "label": "", "address": "192.0.2.30", "isPrimary": true }] } },
+        { "id": "n13", "type": "device", "data": { "label": "PAIR-SW", "deviceType": "access-switch", "tags": [],
+            "addresses": [{ "id": "a13", "label": "", "address": "192.0.2.40", "isPrimary": true }] } },
+        { "id": "n14", "type": "device", "data": { "label": "PAIR-SW", "deviceType": "access-switch", "tags": [], "sshPort": 2202,
+            "addresses": [{ "id": "a14", "label": "", "address": "192.0.2.40", "isPrimary": true }] } }
       ], "edges": [
         { "id": "e1", "source": "n1", "target": "n2", "data": { "sourcePortLabel": "Gi1/0/1", "targetPortLabel": "Gi0/0", "label": "" } }
       ] },
@@ -24,7 +30,11 @@
         { "id": "n8", "type": "device", "data": { "label": "SRV-1", "deviceType": "server", "mac": "02:00:5e:00:53:01", "tags": [],
             "addresses": [{ "id": "a8", "label": "", "address": "198.51.100.21", "isPrimary": true }] } },
         { "id": "n10", "type": "device", "data": { "label": "FW-EDGE", "deviceType": "firewall", "tags": [],
-            "addresses": [{ "id": "a10", "label": "", "address": "192.0.2.22", "isPrimary": true }] } }
+            "addresses": [{ "id": "a10", "label": "", "address": "192.0.2.22", "isPrimary": true }] } },
+        { "id": "n12", "type": "device", "data": { "label": "FWD-SW", "deviceType": "access-switch", "tags": [], "sshPort": 2202,
+            "addresses": [{ "id": "a12", "label": "", "address": "192.0.2.30", "isPrimary": true }] } },
+        { "id": "n15", "type": "device", "data": { "label": "PAIR-SW", "deviceType": "access-switch", "tags": [], "sshPort": 2202,
+            "addresses": [{ "id": "a15", "label": "", "address": "192.0.2.40", "isPrimary": true }] } }
       ], "edges": [
         { "id": "e2", "source": "n8", "target": "n7", "data": { "sourcePortLabel": "eth0", "targetPortLabel": "Gi1/0/5", "label": "" } }
       ] }
@@ -32,7 +42,7 @@
     "activePageId": "p1",
     "probes": []
   },
-  "devices": 5,
+  "devices": 9,
   "cases": [
     { "name": "SW1", "expect": "n1" },
     { "name": "sw1", "expect": "n1" },
@@ -49,6 +59,13 @@
     { "name": "192.0.2.21", "expect": "n5" },
     { "name": "SRV-1", "expect": "n8" },
     { "name": "FW-EDGE", "expect": "ambiguous" },
+    { "name": "FWD-SW", "expect": "ambiguous" },
+    { "name": "192.0.2.30", "expect": "ambiguous" },
+    { "name": "n12", "expect": "n12" },
+    { "name": "PAIR-SW", "expect": "ambiguous" },
+    { "name": "n13", "expect": "n13" },
+    { "name": "n14", "expect": "n14" },
+    { "name": "n15", "expect": "n14" },
     { "name": "203.0.113.9", "expect": "none" },
     { "name": "SW", "expect": "none" },
     { "name": "", "expect": "none" }

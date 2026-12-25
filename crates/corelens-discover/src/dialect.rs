@@ -45,6 +45,7 @@
 
 use crate::dell::DellOs;
 use crate::etherchannel::PortChannel;
+use crate::imitators::Imitator;
 use crate::interfaces::Interface;
 use crate::mac_table::MacEntry;
 use crate::overlay::OverlayDialect;
@@ -91,11 +92,37 @@ pub enum Family {
     Cumulus,
     /// SONiC, community or Enterprise.
     Sonic,
+    /// NVIDIA Onyx, once Mellanox's MLNX-OS.
+    Onyx,
     /// A UniFi switch, in the BusyBox shell it answers SSH with.
     Unifi,
     /// Nothing recognised: the Cisco commands are tried, because they are the
     /// ones most other vendors imitate, and a refusal is reported as one.
     Generic,
+}
+
+impl Family {
+    /// Who makes the platform, in the words the discovery catalogs use.
+    /// `None` where one dialect stands for several makers' platforms
+    /// (EdgeOS and VyOS, SONiC) or for none recognised.
+    pub fn vendor(self) -> Option<&'static str> {
+        Some(match self {
+            Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa | Family::AireOs => "Cisco",
+            Family::AristaEos => "Arista",
+            Family::Junos => "Juniper",
+            Family::FortiOs => "Fortinet",
+            Family::ArubaOsSwitch | Family::ArubaOsCx | Family::ArubaController => "Aruba (HPE)",
+            Family::Dell => "Dell",
+            Family::PanOs => "Palo Alto Networks",
+            Family::Gaia => "Check Point",
+            Family::Comware => "HPE",
+            Family::HuaweiVrp => "Huawei",
+            Family::RouterOs => "MikroTik",
+            Family::Cumulus | Family::Onyx => "NVIDIA",
+            Family::Unifi => "Ubiquiti",
+            Family::Vyatta | Family::Sonic | Family::Generic => return None,
+        })
+    }
 }
 
 /// The version spellings tried in order until one answers. A
@@ -217,7 +244,7 @@ impl VersionProbe {
     pub fn dialect(&self) -> Box<dyn Dialect> {
         match (&self.identified, self.shell) {
             (Some((_, banner)), _) => dialect_for(banner),
-            (None, Some(_)) => Box::new(UnrecognisedShell),
+            (None, Some(shell)) => Box::new(UnrecognisedShell(shell)),
             (None, None) => dialect_for(""),
         }
     }
@@ -245,8 +272,8 @@ pub fn describes(version: &str) -> &str {
 /// What a platform says about itself, read the platform's way.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Identity {
-    /// The model, upper-cased for the classifier; `None` where the version
-    /// text carries none and the ordinary reader should try.
+    /// The model as the device writes it; `None` where the version text
+    /// carries none and the ordinary reader should try.
     pub model: Option<String>,
     /// Chassis serials, in order; empty where the ordinary reader should try.
     pub serials: Vec<String>,
@@ -256,6 +283,9 @@ pub struct Identity {
     /// The software release, where the version text's first line is not
     /// it.
     pub software: Option<String>,
+    /// What kind of box its system runs on, where these replies say which
+    /// system it is and the version text alone did not.
+    pub class: Option<crate::types::DeviceClass>,
 }
 
 /// Whether an answer to one of [`VERSION_COMMANDS`] is the one to keep: the
@@ -347,9 +377,14 @@ pub trait Dialect: Send + Sync {
 /// with "no such program". It has no network command line, so it is asked
 /// nothing: its name is the one in its prompt and its address the one it
 /// answered on.
-struct UnrecognisedShell;
+struct UnrecognisedShell(crate::cli::Shell);
 
 impl Dialect for UnrecognisedShell {
+    /// A host with bash that is none of the platforms read through one is
+    /// a server. BusyBox is what small appliances of any kind run.
+    fn default_class(&self) -> Option<crate::types::DeviceClass> {
+        (self.0 == crate::cli::Shell::Bash).then_some(crate::types::DeviceClass::Server)
+    }
     fn family(&self) -> Family {
         Family::Generic
     }
@@ -616,6 +651,19 @@ static LLDP_COMWARE: &[Reading<Neighbor>] = &[Reading {
     command: "display lldp neighbor-information list",
     parse: crate::comware::parse_lldp_neighbor_list,
 }];
+// NVIDIA Onyx.
+static LLDP_ONYX: &[Reading<Neighbor>] = &[Reading {
+    command: "show lldp remote",
+    parse: crate::onyx::parse_lldp_remote,
+}];
+static MAC_ONYX: &[Reading<MacEntry>] = &[Reading {
+    command: "show mac-address-table",
+    parse: crate::mac_table::parse_mac_table,
+}];
+static PORT_CHANNELS_ONYX: &[Reading<PortChannel>] = &[Reading {
+    command: "show interfaces port-channel summary",
+    parse: crate::onyx::parse_port_channel_summary,
+}];
 static ARP_DISPLAY: &[&str] = &["display arp"];
 static MAC_COMWARE: &[Reading<MacEntry>] = &[Reading {
     command: "display mac-address",
@@ -811,6 +859,13 @@ struct Chosen {
     aruba_switch: bool,
     /// A Catalyst 9800 is IOS-XE with an AP table.
     wlc_9800: bool,
+    /// ArubaOS on an access point: its version text says how long the AP
+    /// has been up, a controller's how long the switch has.
+    instant_ap: bool,
+    /// Which of the platforms that imitate Cisco's commands this is.
+    imitator: Option<Imitator>,
+    /// [`class_said`] of the version text.
+    said_class: Option<crate::types::DeviceClass>,
 }
 
 impl Dialect for Chosen {
@@ -827,6 +882,10 @@ impl Dialect for Chosen {
         crate::stacking::commands_for(self.known.hint)
     }
     fn default_route_commands(&self) -> &'static [&'static str] {
+        // A small business switch lists its gateway with its addresses.
+        if self.imitator == Some(Imitator::SmallBusiness) {
+            return &["show ip interface"];
+        }
         crate::defaultroute::commands_for(self.known.hint)
     }
     fn vrf(&self) -> VrfDialect {
@@ -839,9 +898,8 @@ impl Dialect for Chosen {
         use Family::*;
         match self.known.family {
             Junos | AristaEos | PanOs | CiscoAsa | Gaia | Comware | HuaweiVrp | RouterOs
-            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx | Unifi | FortiOs => {
-                NO_NEIGHBOURS
-            }
+            | Vyatta | AireOs | ArubaController | Cumulus | Sonic | ArubaOsCx | Unifi | FortiOs
+            | Onyx => NO_NEIGHBOURS,
             _ => CDP,
         }
     }
@@ -858,6 +916,7 @@ impl Dialect for Chosen {
             Vyatta => LLDP_VYATTA,
             Cumulus => LLDP_CUMULUS,
             Sonic => LLDP_SONIC,
+            Onyx => LLDP_ONYX,
             // A UniFi switch's neighbours are in two replies that are read
             // together (`crate::unifi::neighbours`), not in one of a list.
             CiscoAsa | Gaia | AireOs | ArubaController | Unifi => NO_NEIGHBOURS,
@@ -875,7 +934,8 @@ impl Dialect for Chosen {
         use Family::*;
         match self.known.family {
             Junos => ARP_JUNOS,
-            CiscoNxOs => ARP_NXOS,
+            // Onyx takes the same option.
+            CiscoNxOs | Onyx => ARP_NXOS,
             PanOs => ARP_PANOS,
             ArubaOsCx => ARP_ARUBACX,
             CiscoAsa | Vyatta => ARP_ASA,
@@ -899,6 +959,7 @@ impl Dialect for Chosen {
             (RouterOs, _) => MAC_ROUTEROS,
             (Cumulus, _) => MAC_CUMULUS,
             (Sonic, _) => MAC_SONIC,
+            (Onyx, _) => MAC_ONYX,
             (PanOs | CiscoAsa | Gaia | Vyatta | AireOs | ArubaController | Unifi | FortiOs, _) => {
                 NO_MACS
             }
@@ -917,6 +978,7 @@ impl Dialect for Chosen {
             HuaweiVrp => PORT_CHANNELS_HUAWEI,
             Cumulus => PORT_CHANNELS_CUMULUS,
             Sonic => PORT_CHANNELS_SONIC,
+            Onyx => PORT_CHANNELS_ONYX,
             // AOS-CX's LAGs are in `show interface`.
             ArubaOsCx => PORT_CHANNELS_ARUBACX,
             PanOs | CiscoAsa | Gaia | RouterOs | Vyatta | AireOs | ArubaController | Unifi
@@ -948,6 +1010,9 @@ impl Dialect for Chosen {
             // Captured from a CX 6200F — the model and serial are
             // here and not in `show version`.
             ArubaOsCx => &["show system"],
+            // Its `show version` is an image stamp; a switch in a stack
+            // names its model there, and any switch here.
+            ArubaOsSwitch => &["show modules"],
             Gaia => &["show asset all"],
             Comware => &["display device manuinfo"],
             HuaweiVrp => &["display esn"],
@@ -959,7 +1024,8 @@ impl Dialect for Chosen {
             Cumulus => &["nv show platform", "nv show system version"],
             // The serial is in what the switch reports to its controller.
             Unifi => &[crate::unifi::DUMP],
-            _ => &[],
+            Onyx => &["show inventory"],
+            _ => self.imitator.map_or(&[], Imitator::identity_commands),
         }
     }
     fn identity(&self, version: &str, extra: &[String]) -> Identity {
@@ -976,6 +1042,10 @@ impl Dialect for Chosen {
                 serials: crate::arubacx::serials_of(first),
                 ..Identity::default()
             },
+            ArubaOsSwitch => Identity {
+                model: crate::arubasw::model_in_modules(first),
+                ..Identity::default()
+            },
             AristaEos => Identity {
                 model: crate::arista::model_of(version),
                 serials: Vec::new(),
@@ -989,6 +1059,7 @@ impl Dialect for Chosen {
             CiscoAsa => Identity {
                 model: crate::asa::model_of(version),
                 serials: Vec::new(),
+                hostname: crate::asa::threat_defense_name(version),
                 ..Identity::default()
             },
             Gaia => Identity {
@@ -1009,6 +1080,11 @@ impl Dialect for Chosen {
             RouterOs => Identity {
                 model: crate::routeros::model_of(first, version),
                 serials: crate::routeros::serials_of(first),
+                // An access point's order code says so (`RBcAPGi-…`) where
+                // its board's name is a word no rule knows.
+                class: crate::routeros::order_code_of(first)
+                    .map(|code| crate::classify::classify(Some(&code), &[], None))
+                    .filter(|c| *c != crate::types::DeviceClass::Unknown),
                 ..Identity::default()
             },
             Vyatta => Identity {
@@ -1024,8 +1100,11 @@ impl Dialect for Chosen {
                     ..Identity::default()
                 }
             }
+            // The inventory names the model in full; the version text
+            // shortens it, and is all an access point says.
             ArubaController => Identity {
-                model: crate::wlc::aruba_model_of(version),
+                model: crate::wlc::aruba_model_in_inventory(first)
+                    .or_else(|| crate::wlc::aruba_model_of(version)),
                 serials: crate::wlc::aruba_serials_of(first),
                 ..Identity::default()
             },
@@ -1042,7 +1121,7 @@ impl Dialect for Chosen {
                     replies.extend(extra.iter().map(String::as_str));
                     let id = crate::nvue::identity(&replies);
                     Identity {
-                        model: id.model.map(|m| m.to_ascii_uppercase()),
+                        model: id.model,
                         serials: id.serial.into_iter().collect(),
                         ..Identity::default()
                     }
@@ -1061,9 +1140,21 @@ impl Dialect for Chosen {
                     serials: id.serial.into_iter().collect(),
                     hostname: id.hostname,
                     software: id.version,
+                    ..Identity::default()
                 }
             }
-            _ => Identity::default(),
+            Onyx => {
+                let (model, serials) = crate::onyx::inventory_identity(first);
+                Identity {
+                    model,
+                    serials,
+                    ..Identity::default()
+                }
+            }
+            _ => self
+                .imitator
+                .map(|i| i.identity(version, extra))
+                .unwrap_or_default(),
         }
     }
     fn interface_readings(&self) -> &'static [Reading<Interface>] {
@@ -1094,13 +1185,76 @@ impl Dialect for Chosen {
         }
     }
     fn default_class(&self) -> Option<crate::types::DeviceClass> {
+        use crate::types::DeviceClass;
         match self.known.family {
             // Every one of these is a switch whatever its SKU says.
-            Family::Cumulus | Family::Sonic | Family::ArubaOsCx | Family::Unifi => {
-                Some(crate::types::DeviceClass::Switch)
-            }
-            _ => None,
+            Family::Cumulus
+            | Family::Sonic
+            | Family::ArubaOsCx
+            | Family::ArubaOsSwitch
+            | Family::Dell
+            | Family::Onyx
+            | Family::Unifi => Some(DeviceClass::Switch),
+            // And this system runs on a wireless controller and nothing
+            // else.
+            Family::AireOs => Some(DeviceClass::WirelessController),
+            // A gateway of the Vyatta line and a RouterOS board route
+            // unless the model says it is something else.
+            Family::Vyatta | Family::RouterOs => Some(DeviceClass::Router),
+            // The same system runs on the access point that conducts an
+            // Instant cluster, which says how long the AP has been up.
+            Family::ArubaController => Some(if self.instant_ap {
+                DeviceClass::AccessPoint
+            } else {
+                DeviceClass::WirelessController
+            }),
+            _ => self.said_class,
         }
+    }
+}
+
+/// What a version text says a device is where neither its family nor its
+/// model does. Comware and VRP each run on switches and on routers, and the
+/// line that says how long the box has been up says which it is (`HUAWEI
+/// S6730-H24X6C Routing Switch uptime is …`, `Huawei AR6280 Router uptime
+/// is …`) or names a product line that is one of the two. IOS XR runs on
+/// routers.
+fn class_said(version: &str) -> Option<crate::types::DeviceClass> {
+    use crate::types::DeviceClass;
+    if version
+        .to_ascii_lowercase()
+        .contains("cisco ios xr software")
+    {
+        return Some(DeviceClass::Router);
+    }
+    let family = family_of(version);
+    if !matches!(family, Family::Comware | Family::HuaweiVrp) {
+        return None;
+    }
+    let product = version
+        .lines()
+        .find_map(|l| l.trim().split_once(" uptime is ").map(|(head, _)| head))?
+        .to_ascii_lowercase();
+    let words: Vec<&str> = product.split_whitespace().collect();
+    match words.last() {
+        Some(&"switch") => return Some(DeviceClass::Switch),
+        Some(&"router") => return Some(DeviceClass::Router),
+        _ => {}
+    }
+    let line = |prefixes: &[&str]| {
+        words.iter().any(|w| {
+            prefixes.iter().any(|p| {
+                w.strip_prefix(p)
+                    .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+            })
+        })
+    };
+    if line(&["msr", "ar", "ne", "cx"]) || words.contains(&"atn") {
+        Some(DeviceClass::Router)
+    } else if family == Family::HuaweiVrp && line(&["s", "ce"]) {
+        Some(DeviceClass::Switch)
+    } else {
+        None
     }
 }
 
@@ -1264,6 +1418,15 @@ static DIALECTS: &[Known] = &[
         paging_off: Some("export PAGER=cat VTYSH_PAGER=cat"),
         interfaces: INTERFACES_SONIC,
     },
+    // Its `terminal length` takes 5 to 999, so 0 is refused.
+    Known {
+        family: Family::Onyx,
+        name: "NVIDIA Onyx",
+        hint: "onyx",
+        verified: false,
+        paging_off: Some("terminal length 999"),
+        interfaces: NO_INTERFACES,
+    },
     // Read with the commands and the readers the catalog collector reads it
     // with, written against a USW-Lite-8-PoE's replies. Its shell does not
     // page. Its neighbours, MAC table and addresses are asked in
@@ -1289,7 +1452,7 @@ static DIALECTS: &[Known] = &[
 /// A version text in lower case, without the line a device names itself
 /// on (`SW1 uptime is 8 weeks`): a name can hold any vendor's word, and
 /// `SOUTH3C-SW1` is not Comware.
-fn without_own_name(version: &str) -> String {
+pub(crate) fn without_own_name(version: &str) -> String {
     let names_itself = |line: &str| {
         let mut words = line.split_whitespace();
         words.next().is_some() && words.next() == Some("uptime") && words.next() == Some("is")
@@ -1325,6 +1488,17 @@ pub fn family_of(version: &str) -> Family {
     // known by its shape before any word is looked for.
     if crate::unifi::is_switch_info(version) {
         Family::Unifi
+    // `Product name: Onyx`, or `MLNX-OS`, whose last letters are another
+    // maker's system.
+    } else if v.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, name)| {
+            k.trim() == "product name"
+                && ["onyx", "mlnx-os"]
+                    .iter()
+                    .any(|n| name.trim().starts_with(n))
+        })
+    }) {
+        Family::Onyx
     // Then: a SONiC on Dell or Mellanox hardware names the
     // hardware maker in its SKU, and must not be taken for that maker's OS.
     } else if v.contains("sonic software version") || v.contains("sonic.") && v.contains("hwsku") {
@@ -1410,6 +1584,8 @@ pub fn hop_dialect_for(family: Family) -> Option<crate::hop::HopDialect> {
         // A wireless controller is not a transit device and has no general
         // shell client: reached past, never issued a shell command.
         AireOs | ArubaController => None,
+        // Onyx has `slogin` and no `ssh`, which is not driven here.
+        Onyx => None,
         // Every other CLI Corelens logs into — Arista, Junos, ArubaOS-CX,
         // ArubaOS-Switch, Dell, Comware, Huawei, RouterOS, PAN-OS, ASA —
         // takes the bare `ssh user@host`, and so does an unrecognised one,
@@ -1417,6 +1593,23 @@ pub fn hop_dialect_for(family: Family) -> Option<crate::hop::HopDialect> {
         // differently fails the hop cleanly and the crawl reaches the target
         // directly instead.
         _ => Some(HopDialect::UserAtHost),
+    }
+}
+
+/// Whose ssh client a device has, from its version banner, for the way it
+/// is told another port than 22.
+pub fn ssh_client_of(version: &str) -> crate::hop::SshClient {
+    use crate::hop::SshClient;
+    if names_ios(version) {
+        return SshClient::Ios;
+    }
+    if without_own_name(version).contains("cisco ios xr software") {
+        return SshClient::IosXr;
+    }
+    match family_of(version) {
+        Family::AristaEos => SshClient::Eos,
+        Family::Junos => SshClient::Junos,
+        _ => SshClient::Unread,
     }
 }
 
@@ -1432,6 +1625,11 @@ pub fn dialect_for(version: &str) -> Box<dyn Dialect> {
         dell: crate::dell::detect(version),
         aruba_switch: crate::arubasw::is_arubaos_switch(version),
         wlc_9800: family == Family::CiscoIos && version.to_ascii_lowercase().contains("c9800"),
+        instant_ap: version.to_ascii_lowercase().contains("ap uptime is"),
+        imitator: matches!(family, Family::Generic | Family::CiscoIos)
+            .then(|| Imitator::of(version).filter(|_| !names_ios(version)))
+            .flatten(),
+        said_class: class_said(version),
     })
 }
 
@@ -1443,6 +1641,9 @@ pub fn all() -> impl Iterator<Item = Box<dyn Dialect>> {
             dell: (known.family == Family::Dell).then_some(DellOs::Os10),
             aruba_switch: known.family == Family::ArubaOsSwitch,
             wlc_9800: false,
+            instant_ap: false,
+            imitator: None,
+            said_class: None,
         }) as Box<dyn Dialect>
     })
 }
@@ -1495,6 +1696,38 @@ mod tests {
             family_of("Cisco IOS XR Software, Version 7.5.2"),
             Family::CiscoIos
         );
+    }
+
+    /// The client a port is typed for is read from what the device says it
+    /// is; one whose maker documents no port for it is none of them.
+    #[test]
+    fn whose_ssh_client_a_device_has_is_read_from_its_version() {
+        use crate::hop::SshClient;
+        for (version, client) in [
+            (
+                "Cisco IOS XE Software, Version 17.09.04a\nCisco IOS Software [Cupertino], Catalyst L3 Switch Software",
+                SshClient::Ios,
+            ),
+            (
+                "Cisco IOS XR Software, Version 7.5.2\nCopyright (c) 2013-2022 by Cisco Systems, Inc.",
+                SshClient::IosXr,
+            ),
+            (
+                "Cisco Nexus Operating System (NX-OS) Software",
+                SshClient::Unread,
+            ),
+            (
+                "Arista DCS-7050SX3-48YC8\nSoftware image version: 4.31.2F",
+                SshClient::Eos,
+            ),
+            (
+                "Hostname: ACC-J1\nModel: ex3400-24p\nJunos: 21.4R3-S5.4",
+                SshClient::Junos,
+            ),
+            ("something nobody has met", SshClient::Unread),
+        ] {
+            assert_eq!(ssh_client_of(version), client, "{version}");
+        }
     }
 
     /// `names_ios` is the very test `family_of` believes IOS on before any
@@ -2038,8 +2271,80 @@ mod tests {
                 serials: vec!["025E000010A8".into()],
                 hostname: Some("LAB-CISCO-CLOSET".into()),
                 software: Some("7.6.11.17272".into()),
+                class: None,
             }
         );
+    }
+
+    /// Comware and VRP run on switches and routers alike, and the line that
+    /// says how long the box has been up says which this is; IOS XR runs on
+    /// routers. A VRP firewall is left to its model.
+    #[test]
+    fn a_system_that_runs_on_two_kinds_of_box_says_which_this_is() {
+        use crate::types::DeviceClass::{Router, Switch};
+        let huawei =
+            "Huawei Versatile Routing Platform Software\nVRP (R) software, Version 5.170\n";
+        let comware = "HPE Comware Software, Version 7.1.064, Release 0427\n";
+        for (text, kind) in [
+            (
+                format!("{huawei}HUAWEI S6730-H24X6C Routing Switch uptime is 3 days"),
+                Some(Switch),
+            ),
+            (
+                format!("{huawei}HUAWEI CE6850-48S4Q-EI uptime is 3 days"),
+                Some(Switch),
+            ),
+            (
+                format!("{huawei}Huawei AR6280 Router uptime is 60 weeks"),
+                Some(Router),
+            ),
+            (
+                format!("{huawei}HUAWEI NE40E-X2-M8A uptime is 161 days"),
+                Some(Router),
+            ),
+            (
+                format!("{huawei}HUAWEI ATN 910C-B uptime is 358 days"),
+                Some(Router),
+            ),
+            (format!("{huawei}HUAWEI USG6555E uptime is 3 days"), None),
+            (
+                format!("{comware}HPE MSR3012 Router uptime is 2 weeks"),
+                Some(Router),
+            ),
+            (
+                format!("{comware}HPE 5130 48G 4SFP+ EI Switch uptime is 2 weeks"),
+                Some(Switch),
+            ),
+            (
+                "Cisco IOS XR Software, Version 7.9.2\ncisco NCS-5500 () processor".into(),
+                Some(Router),
+            ),
+        ] {
+            assert_eq!(dialect_for(&text).default_class(), kind, "{text}");
+        }
+    }
+
+    /// NVIDIA Onyx, and the name it had before, whose last letters are
+    /// NX-OS's: read with its own commands, and told 999 lines, since it
+    /// refuses 0.
+    #[test]
+    fn an_onyx_switch_is_asked_in_its_own_words() {
+        for name in ["Onyx", "MLNX-OS"] {
+            let d = dialect_for(&format!(
+                "Product name:      {name}\nProduct release:   3.10.4504\nBuild ID:          #1-dev\n"
+            ));
+            assert_eq!(d.family(), Family::Onyx, "{name}");
+            assert_eq!(d.paging_off(), Some("terminal length 999"));
+            assert_eq!(d.lldp_readings()[0].command, "show lldp remote");
+            assert_eq!(d.default_class(), Some(crate::types::DeviceClass::Switch));
+            assert!(d.route_commands().is_empty() && !d.reads_cisco_details());
+            assert!(!d.verified_against_hardware());
+        }
+        let bundles = (dialect_for("Product name:      Onyx").port_channel_readings()[0].parse)(
+            "Group Port-      Type       Member Ports\nChannel\n----\n1 Po1(U)         LACP       Eth1/21(P) Eth1/22(P)\n",
+        );
+        assert_eq!(bundles.len(), 1, "{bundles:?}");
+        assert_eq!(bundles[0].members, ["Eth1/21", "Eth1/22"]);
     }
 
     /// The version spellings are asked in order until one answers, and a
@@ -2142,6 +2447,7 @@ mod tests {
                 "Aruba Mobility / Instant",
                 "NVIDIA Cumulus Linux",
                 "SONiC",
+                "NVIDIA Onyx",
             ]
         );
     }

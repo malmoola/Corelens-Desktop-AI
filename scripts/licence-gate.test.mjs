@@ -58,7 +58,7 @@ describe('the licence gate', () => {
     ['MPL-2.0', undefined],
     ['EPL-2.0', undefined],
     ['the Eclipse Public License 2.0', undefined],
-    // A choice of the EPL or the GPL, as elkjs offers: the EPL is taken.
+    // A choice of the EPL or the GPL: the EPL is taken.
     ['EPL-2.0 OR GPL-3.0-or-later', 'EPL-2.0'],
     ['MIT OR EPL-2.0', 'MIT'],
     ['MIT OR GPL-3.0-only', 'MIT'],

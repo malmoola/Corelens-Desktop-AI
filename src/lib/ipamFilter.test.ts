@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { IpamAddress } from './ipam';
-import { asksWhenSeen, matchesFilter, parseFilter, tagsInUse } from './ipamFilter';
+import { toValue, type IpamAddress } from './ipam';
+import { asksWhenSeen, matchesFilter, parseFilter } from './ipamFilter';
 
 const addr = (a: Partial<IpamAddress>): IpamAddress =>
   ({ address: '192.0.2.10', value: 0, label: 'CORE-SW1', source: 'typed', vrfId: 'default', ...a }) as IpamAddress;
@@ -37,6 +37,12 @@ describe('filtering the register', () => {
     expect(keep(a, 'tag:core')).toBe(false);
   });
 
+  it('finds a pool by any address in it', () => {
+    const pool = addr({ address: '203.0.112.10', value: toValue('203.0.112.10')!, to: '203.0.113.250', toValue: toValue('203.0.113.250')! });
+    for (const q of ['203.0.113.77', 'address:203.0.113.77', '203.0.113.250', '-203.0.113.251']) expect(keep(pool, q), q).toBe(true);
+    for (const q of ['203.0.113.251', 'address:203.0.112.9', '-203.0.113.77']) expect(keep(pool, q), q).toBe(false);
+  });
+
   it('a leading minus excludes', () => {
     const tagged = addr({ tags: ['decommissioned'] });
     const plain = addr({});
@@ -67,14 +73,6 @@ describe('filtering the register', () => {
   it('matching ignores case on both sides', () => {
     expect(keep(addr({ tags: ['PCI'.toLowerCase()] }), 'TAG:pci')).toBe(true);
     expect(keep(addr({ hostname: 'CORE-SW1' }), 'core-sw1')).toBe(true);
-  });
-
-  it('offers every tag in use, sorted and deduplicated', () => {
-    expect(tagsInUse([
-      addr({ tags: ['pci', 'core'] }),
-      addr({ tags: ['core'] }),
-      addr({}),
-    ])).toEqual(['core', 'pci']);
   });
 
   it('an address with no tags is not matched by any tag term', () => {

@@ -20,6 +20,9 @@ export function mapProjectName(seed: string, when: Date): string {
   const first = seed.split(/[\s,;]+/).find(Boolean) ?? '';
   const m = IPV4.exec(first);
   const where = m && m.slice(1).every((o) => Number(o) <= 255) ? `${m[1]}.${m[2]}.${m[3]}.0/24` : first;
+  // Fixed on purpose, whatever the Times setting: this is part of a name the
+  // project keeps, not a time shown, and a name that changed its form with a
+  // display setting would file two maps of one week under different patterns.
   const date = when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   return where ? `${where} — ${date}` : `New network — ${date}`;
 }
@@ -109,6 +112,24 @@ export function groupByWorkspace(projects: ProjectMeta[], tree: WorkspaceTree, k
   return tree.workspaces
     .map((workspace) => ({ workspace, projects: by.get(workspace.id) ?? [] }))
     .filter((g) => g.projects.length > 0 || keep(g.workspace));
+}
+
+/** What stands under a workspace's heading where no project of it is listed. */
+export type EmptyGroup = 'empty' | 'allArchived' | 'inFolders' | 'elsewhere' | 'noneArchived';
+
+/**
+ * Which of them is true. `held` is how many projects the workspace has that
+ * are not archived, wherever they are filed; `below`, how many of those are
+ * in folders under the one open; `shelved`, how many it has archived. Said as "no project yet", a workspace whose
+ * projects had all been filed looked empty beside a rail that counted them.
+ * A search that finds nothing says so itself.
+ */
+export function emptyGroupSays(at: { held: number; below: number; shelved: number; archived: boolean; searching: boolean }): EmptyGroup | null {
+  const none = at.shelved > 0 ? 'allArchived' : 'empty';
+  if (at.searching) return at.held === 0 && !at.archived ? none : null;
+  if (at.archived) return 'noneArchived';
+  if (at.held === 0) return none;
+  return at.below > 0 ? 'inFolders' : 'elsewhere';
 }
 
 /** How many projects each workspace holds. */

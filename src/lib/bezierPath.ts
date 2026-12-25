@@ -25,6 +25,33 @@ export interface BezierInput {
   curvature?: number;
 }
 
+const SIDE_NAME = { t: 'top', r: 'right', b: 'bottom', l: 'left' } as const satisfies Record<string, Side>;
+
+/** An end of a link as the page's link layout gives it. */
+interface CurveEnd {
+  x: number;
+  y: number;
+  side: keyof typeof SIDE_NAME;
+  n?: { x: number; y: number };
+}
+
+/** The curve drawn between two laid-out ends. */
+export function curveBetween(s: CurveEnd, t: CurveEnd, curvature?: number): BezierInput {
+  return {
+    sourceX: s.x,
+    sourceY: s.y,
+    targetX: t.x,
+    targetY: t.y,
+    sourcePosition: SIDE_NAME[s.side],
+    targetPosition: SIDE_NAME[t.side],
+    // Round a ring or on a slope a curve leaves along the outline's normal,
+    // not square to the side the end is counted on.
+    ...(s.n ? { sourceDir: s.n } : {}),
+    ...(t.n ? { targetDir: t.n } : {}),
+    curvature,
+  };
+}
+
 /** The unit vector pointing out of a node from the given side. */
 function outward(side: Side | undefined, fallbackX: number, fallbackY: number): { x: number; y: number } {
   switch (side) {

@@ -110,6 +110,8 @@ await dialog.waitFor();
 
 const offered = await dialog.locator('[data-field="migrate-run"] option').evaluateAll((os) => os.map((o) => o.value));
 check("only runs that collected are offered, newest first", JSON.stringify(offered) === '["col-2","col-1"]', JSON.stringify(offered));
+const named = await dialog.locator('[data-field="migrate-run"] option').allInnerTexts();
+check("each by when it began and what it was pointed at, not by its id", named.every((n) => /collected live from 192\.0\.2\./.test(n) && !/col-\d/.test(n)) && new Set(named).size === named.length, JSON.stringify(named));
 await dialog.locator('[data-field="migrate-source"]').waitFor();
 const sources = await dialog.locator('[data-field="migrate-source"] option').allInnerTexts();
 check("the run's firewalls are offered with vendor and rule count", sources.length === 2 && sources[0].includes("FW-1") && sources[0].includes("14 rules"), JSON.stringify(sources));

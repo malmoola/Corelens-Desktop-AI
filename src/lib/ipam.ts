@@ -21,8 +21,11 @@
  * are simply not bucketed into prefixes here.
  */
 import type { ProjectDocument, TopoNode } from '../state/store';
-import type { DeviceNodeData } from '../types/domain';
+import type { DeviceNodeData, VirtualAddress } from '../types/domain';
+import { t } from '../i18n';
+import { virtualRouterOf } from './attached';
 import { allNodes } from './pages';
+import { sharedByDesign, virtualAssignment, virtualName } from './virtualAddress';
 
 /**
  * A routing table of its own.
@@ -289,6 +292,10 @@ export interface IpamAddress {
   address: string;
   /** Sorts and compares as a number, which is the whole reason this exists. */
   value: number;
+  /** Set where the row is a span of addresses, a translation pool read off a
+   *  firewall: its last address, the first being `address`. */
+  to?: string;
+  toValue?: number;
   label: string;
   source: AddressSource;
   /** Set when `source` is 'typed' — what the register holds it as. */
@@ -329,6 +336,13 @@ export interface IpamAddress {
   deviceLabel?: string;
   deviceInterface?: string;
   deviceMissing?: boolean;
+  /** For a typed address linked to a device that is still drawn: that
+   *  device's id, so the row can lead to it. One read off a device has
+   *  `nodeId` for the same. */
+  deviceId?: string;
+  /** Set where a run read the address as nobody's own: what it is, and the
+   *  devices that answer for it. */
+  virtual?: { kind: string; name: string; on: string[] };
 }
 
 export type SubnetOrigin = 'declared' | 'connected route' | 'from addresses';
@@ -465,6 +479,19 @@ export function toValue(address: string): number | null {
   return octets.reduce((acc, o) => acc * 256 + o, 0);
 }
 
+/**
+ * The address in one written with its prefix, `10.20.30.4/24`; anything else
+ * as it is. A subnet written the same way, `10.20.30.0/24`, is no device's
+ * address and stays whole, so it is not read as one.
+ */
+export function hostOf(address: string): string {
+  const text = (address ?? '').trim();
+  const cidr = parseCidr(text);
+  if (!cidr) return text;
+  const host = text.split('/')[0]!.trim();
+  return cidr.prefix <= 30 && toValue(host) === cidr.network ? text : host;
+}
+
 export function toAddress(value: number): string {
   return [24, 16, 8, 0].map((shift) => Math.floor(value / 2 ** shift) % 256).join('.');
 }
@@ -480,6 +507,21 @@ export function parseCidr(cidr: string): { network: number; prefix: number } | n
   const size = 2 ** (32 - prefix);
   return { network: Math.floor(value / size) * size, prefix };
 }
+
+/** The IPv4 addresses a virtual address stands for, first and last: one
+ *  address, or a pool's span. */
+export function spanOf(v: Pick<VirtualAddress, 'address' | 'to'>): { from: number; to: number } | null {
+  const from = toValue(v.address);
+  const to = v.to ? toValue(v.to) : from;
+  return from === null || to === null || to < from ? null : { from, to };
+}
+
+/** Whether a row stands for an address: its own, or one inside its span. */
+export const covers = (a: Pick<IpamAddress, 'value' | 'toValue'>, value: number): boolean =>
+  value >= a.value && value <= (a.toValue ?? a.value);
+
+/** A row's address as it is written: one, or the first and the last. */
+export const writtenAddress = (a: Pick<IpamAddress, 'address' | 'to'>): string => (a.to ? `${a.address}-${a.to}` : a.address);
 
 /** The canonical form: the network address, not whatever was typed inside it. */
 export function normaliseCidr(cidr: string): string | null {
@@ -514,9 +556,13 @@ function usableOf(prefix: number): number {
   return prefix >= 31 ? size : Math.max(size - 2, 0);
 }
 
-/** The /24 an address sits in — the fallback when nothing declares its mask. */
-function twentyFourOf(value: number): { network: number; prefix: number } {
-  return { network: Math.floor(value / 256) * 256, prefix: 24 };
+/** The /24 an address sits in — the fallback when nothing declares its mask —
+ *  or, for a span that is in no one /24, the smallest network that holds it. */
+function twentyFourOf(value: number, to = value): { network: number; prefix: number } {
+  let prefix = 24;
+  while (Math.floor(value / 2 ** (32 - prefix)) !== Math.floor(to / 2 ** (32 - prefix))) prefix -= 1;
+  const size = 2 ** (32 - prefix);
+  return { network: Math.floor(value / size) * size, prefix };
 }
 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
@@ -525,7 +571,8 @@ const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : und
  * Everything the project knows about addresses, bucketed into blocks.
  *
  * Blocks come from three places, in this order of authority: what the operator
- * declared, the connected routes a crawl read off the devices themselves, and
+ * declared, the connected routes a crawl read off the devices themselves (a
+ * route to one host is a device's own address or a loopback, and no subnet), and
  * failing both, the /24 around an address that is otherwise homeless. An
  * address lands in the *most specific* block that contains it, which is what
  * the device's own routing table would do with it.
@@ -615,6 +662,11 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
 
   const addresses: IpamAddress[] = [];
   const skipped: IpamModel['skipped'] = [];
+  // What the devices answer for and none owns, by address: a gateway pair
+  // both list the one, and it is one address.
+  const virtual = new Map<number, { is: VirtualAddress; at: { id: string; label: string; interface?: string }[] }>();
+  // The same of the pools they translate to, by first and last address.
+  const pools = new Map<string, { from: number; to: number; is: VirtualAddress; at: { id: string; label: string; interface?: string }[] }>();
 
   for (const n of nodes) {
     if (n.type !== 'device') continue;
@@ -625,16 +677,36 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     for (const r of d.inventory?.routes ?? []) {
       if (r.family !== 4 || r.protocol !== 'connected') continue;
       const parsed = parseCidr(r.prefix);
-      if (parsed) add(parsed, 'connected route', { name: text(r.interface), routeInterface: text(r.interface) });
+      // A platform lists each of its own addresses as a route to that one
+      // host. As a subnet it took the address out of the subnet it is on,
+      // which then stood empty with the address offered as free.
+      if (parsed && parsed.prefix < 32) add(parsed, 'connected route', { name: text(r.interface), routeInterface: text(r.interface) });
+    }
+    for (const v of d.inventory?.virtualAddresses ?? []) {
+      const at = { id: n.id, label, ...(text(v.interface) ? { interface: text(v.interface) } : {}) };
+      const span = spanOf(v);
+      if (!span) continue;
+      if (span.to > span.from) {
+        const key = `${span.from}-${span.to}`;
+        const had = pools.get(key);
+        if (!had) pools.set(key, { ...span, is: v, at: [at] });
+        else if (!had.at.some((x) => x.id === n.id)) had.at.push(at);
+        continue;
+      }
+      const had = virtual.get(span.from);
+      // The word of a device that answers for it beats one that heard it.
+      if (!had || (v.own && !had.is.own)) virtual.set(span.from, { is: v, at: [at] });
+      else if (v.own === had.is.own && !had.at.some((x) => x.id === n.id)) had.at.push(at);
     }
     for (const a of d.addresses ?? []) {
-      const value = toValue(a.address ?? '');
+      const host = hostOf(a.address);
+      const value = toValue(host);
       if (value === null) {
         if (text(a.address)) skipped.push({ nodeId: n.id, label, address: a.address.trim() });
         continue;
       }
       addresses.push({
-        address: a.address.trim(),
+        address: host,
         value,
         label,
         // A device on the diagram is in the default routing table: nothing on
@@ -654,6 +726,37 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
         ...(text(d.site) ? { site: { name: text(d.site)!, from: 'device' as const } } : {}),
       });
     }
+  }
+
+  // On the list of a device that answers for it, the row is that device's
+  // and says what the address is; elsewhere it is a row of its own, beside
+  // whatever else is drawn on the address and should not be.
+  const onDevices = new Map<number, IpamAddress[]>();
+  if (virtual.size > 0) for (const a of addresses) if (virtual.has(a.value)) onDevices.set(a.value, [...(onDevices.get(a.value) ?? []), a]);
+  const virtualRow = (value: number, is: VirtualAddress, at: { id: string; label: string; interface?: string }[]): IpamAddress => {
+    at.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }));
+    // A device drawn on two pages is one device, and named once.
+    const said = { kind: is.kind, name: virtualName(is), on: is.own ? [...new Set(at.map((x) => x.label))] : [] };
+    const first = at[0]!;
+    return {
+      address: toAddress(value),
+      value,
+      label: said.name,
+      vrfId: DEFAULT_VRF.id,
+      source: 'crawled',
+      assignment: virtualAssignment(is.kind),
+      virtual: said,
+      note: t(is.own ? 'ipam.virtual.heldBy' : 'ipam.virtual.heardBy', { list: [...new Set(at.map((x) => [x.label, x.interface].filter(Boolean).join(' ')))].join(', ') }),
+      ...(is.own ? { deviceId: first.id, deviceLabel: first.label, ...(first.interface ? { deviceInterface: first.interface } : {}) } : {}),
+    };
+  };
+  for (const [value, { is, at }] of virtual) {
+    const holders = (onDevices.get(value) ?? []).filter((a) => at.some((x) => x.id === a.nodeId) || virtualRouterOf(a.mac));
+    // A translation to an interface's address is that interface's.
+    if (holders.length > 0 && !sharedByDesign(is.kind)) continue;
+    const row = virtualRow(value, is, at);
+    for (const a of holders) Object.assign(a, { virtual: row.virtual, assignment: row.assignment });
+    if (holders.length === 0) addresses.push(row);
   }
 
   for (const e of entriesOf(state)) {
@@ -680,7 +783,7 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
       ...(e.custom && Object.keys(e.custom).length ? { custom: e.custom } : {}),
       ...(e.deviceId
         ? labelOf.has(e.deviceId)
-          ? { deviceLabel: labelOf.get(e.deviceId), deviceInterface: text(e.deviceInterface) }
+          ? { deviceId: e.deviceId, deviceLabel: labelOf.get(e.deviceId), deviceInterface: text(e.deviceInterface) }
           : { deviceMissing: true, deviceInterface: text(e.deviceInterface) }
         : {}),
     });
@@ -713,6 +816,31 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
       continue;
     }
     add(twentyFourOf(a.value), 'from addresses', { vrfId: a.vrfId });
+  }
+
+  // A pool is one row, and not one for each of its addresses: a row in each
+  // subnet it runs through, holding the part of it that is there.
+  for (const { from, to, is, at } of pools.values()) {
+    const row = virtualRow(from, is, at);
+    // Where the subnet that holds the pool's addresses may change.
+    const edges = new Set([from]);
+    for (const b of blocks) {
+      if (b.vrfId !== DEFAULT_VRF.id) continue;
+      for (const edge of [b.network, b.network + 2 ** (32 - b.prefix)]) if (edge > from && edge <= to) edges.add(edge);
+    }
+    const starts = [...edges].sort((x, y) => x - y);
+    let last: { row: IpamAddress; holder: IpamBlock | undefined } | undefined;
+    starts.forEach((start, i) => {
+      const end = (starts[i + 1] ?? to + 1) - 1;
+      const holder = holderOf(start);
+      if (!holder) add(twentyFourOf(start, end), 'from addresses');
+      if (last && last.holder && last.holder === holder) {
+        Object.assign(last.row, { to: toAddress(end), toValue: end });
+        return;
+      }
+      last = { holder, row: { ...row, address: toAddress(start), value: start, ...(end > start ? { to: toAddress(end), toValue: end } : {}) } };
+      addresses.push(last.row);
+    });
   }
 
   // Each address's home, now that every block exists: asked once and used
@@ -776,7 +904,12 @@ export function buildIpam(nodes: readonly TopoNode[], state: IpamState | undefin
     // address taken, and an excluded address is neither used nor free.
     const excluded = new Set<number>();
     const used = new Set<number>();
-    for (const a of b.addresses) (a.kind === 'excluded' ? excluded : used).add(a.value);
+    for (const a of b.addresses) {
+      if (a.toValue === undefined) (a.kind === 'excluded' ? excluded : used).add(a.value);
+      // A pool written as a whole network holds its hosts, and neither this
+      // subnet's network address nor its broadcast one.
+      else for (let v = Math.max(a.value, firstUsable); v <= Math.min(a.toValue, lastUsable); v += 1) used.add(v);
+    }
     // An address both excluded and in use is in use; the exclusion is the
     // thing that turned out to be wrong, and hiding it would be the lie.
     for (const v of used) excluded.delete(v);
@@ -942,7 +1075,8 @@ export function vrfsOf(state: IpamState | undefined): IpamVrf[] {
  *
  * Deliberately narrow. A typed record sitting on an address a device holds is
  * not a conflict — it is somebody documenting the device — and flagging it
- * would train people to ignore the column. Two *devices* answering to the
+ * would train people to ignore the column. Nor is one a run read as shared:
+ * a gateway group's, an anycast gateway's. Two *devices* answering to the
  * same address is the fault that takes a network down, and that is what this
  * reports.
  */
@@ -956,7 +1090,7 @@ export function conflictsIn(blocks: readonly IpamBlock[]): IpamConflict[] {
     }
     for (const [value, held] of byValue) {
       const devices = [...new Set(held.map((a) => a.nodeId!))];
-      if (devices.length < 2) continue;
+      if (devices.length < 2 || held.every((a) => a.virtual)) continue;
       out.push({
         vrfId: b.vrfId,
         cidr: b.cidr,
@@ -1136,7 +1270,7 @@ export function ipamRows(model: IpamModel, fields: readonly IpamCustomField[] = 
     b?.cidr ?? '',
     b?.name ?? '',
     b?.vlan === undefined ? '' : String(b.vlan),
-    a.address,
+    writtenAddress(a),
     a.label,
     a.kind ?? '',
     a.assignment ?? '',

@@ -6,12 +6,63 @@
 import { ipc } from '../lib/ipc';
 import { fillDeviceInfo } from '../lib/deviceInfo';
 import { choosePort, shortPort } from '../lib/consolePort';
+import { drawnAt, loginPort, ownPort, USUAL_PORT } from '../lib/devicePort';
+import { knownDevices } from '../lib/deviceNames';
 import { planSsh, sshAddress, sshLabel } from '../lib/sshLaunch';
+import { MAX_SSH_AT_ONCE, sshBatch, type PickedDevice } from '../lib/selectionActions';
 import { t } from '../i18n';
 import { useStore } from '../state/store';
 import { usePolicy } from '../state/policy';
-import { dispose } from './sshFeed';
+import { dispose, endedTabFor, reopenIn } from './sshFeed';
+import type { SshTab } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+
+/**
+ * Puts a session that has just opened in front: in the tab of an ended
+ * session to the same place where there is one, its screen kept, else in a
+ * tab of its own. Connecting again leaves one tab, not a dead one beside a
+ * live one of the same name.
+ */
+function showOpened(tab: SshTab) {
+  const ended = endedTabFor({ address: tab.address, port: tab.port, telnet: tab.telnet, via: tab.via?.address });
+  if (!ended) {
+    useStore.getState().openSshTab(tab);
+    return;
+  }
+  const { id, ...opened } = tab;
+  // What the ended session was opened as goes with it.
+  const none = { nodeId: undefined, credentialId: undefined, typed: undefined, via: undefined, port: undefined, portTyped: undefined, telnet: undefined, device: undefined };
+  reopenIn(ended.id, id, { ...none, ...opened });
+}
+
+/** Starts a session's transcript, in the file named with the moment the
+ *  session of its tab began: one file to a session, whether its log is
+ *  stopped and started again or its connection is. */
+export function startSessionLog(id: string, where: { folder: string; device: string; address: string; site?: string }): Promise<string> {
+  const began = useStore.getState().sshSessions.find((tab) => tab.id === id)?.began;
+  return ipc.sshLogStart(id, { ...where, ...(began ? { began } : {}) });
+}
+
+/**
+ * The drawn device an address typed in the Connect form belongs to: the one
+ * device of the project with that address among its own, on however many
+ * pages it is drawn. Of several, which answer on it at different ports, the
+ * one on the port typed. None where no device has it, or more than one does.
+ */
+export function drawnDeviceFor(host: string, port: number | undefined, telnet: boolean): { id: string; data: DeviceNodeData } | undefined {
+  const { doc } = useStore.getState();
+  const over = telnet ? 'telnet' : 'ssh';
+  const at = new Set(drawnAt(doc.pages.flatMap((page) => page.nodes), host).map((n) => n.id));
+  if (at.size === 0) return undefined;
+  const portOf = (data: unknown) => ownPort(data as DeviceNodeData, over);
+  // Each device once, by the drawing that says its port where one does.
+  const there = knownDevices(doc)
+    .map((d) => d.drawings.map((x) => x.node).filter((n) => at.has(n.id)))
+    .filter((nodes) => nodes.length > 0)
+    .map((nodes) => nodes.find((n) => portOf(n.data) !== undefined) ?? nodes[0]!);
+  const one = there.length > 1 && port !== undefined ? there.filter((n) => (portOf(n.data) ?? USUAL_PORT[over]) === port) : there;
+  return one.length === 1 ? { id: one[0]!.id, data: one[0]!.data as DeviceNodeData } : undefined;
+}
 
 /**
  * Opens a shell on a device and puts its tab in front.
@@ -22,8 +73,10 @@ import type { DeviceNodeData } from '../types/domain';
  *
  * With `via`, the session goes through that neighbour: this machine logs in
  * to it, and it to the device, with the same login.
+ *
+ * Answers whether a tab was opened, for whoever opens several.
  */
-export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { address: string; label: string }) {
+export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { address: string; label: string; port?: number }): Promise<boolean> {
   const store = useStore.getState();
   // The project's login is what a device with none of its own uses.
   const plan = planSsh(data, store.doc.credentialDefaults?.ssh);
@@ -35,10 +88,10 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
       const name = sshLabel(data);
       store.requestTerminalConnect({ address: sshAddress(data), label: name, nodeId });
       store.setStatusMessage(t('ssh.typeLogin', { name }));
-      return;
+      return false;
     }
     store.setStatusMessage(t(plan.reason === 'noAddress' ? 'ssh.noAddress' : 'ssh.noCredential'));
-    return;
+    return false;
   }
   store.setStatusMessage(via ? t('ssh.openingThrough', { name: plan.label, via: via.label }) : t('ssh.opening', { name: plan.label }));
   store.requestPanelTab('ssh');
@@ -50,27 +103,66 @@ export async function openSsh(nodeId: string, data: DeviceNodeData, via?: { addr
     // one as soon as it has been laid out.
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, undefined, keepaliveSeconds, via?.address, keepAwake, nodeId);
+    const id = await ipc.sshOpen(plan.address, plan.credentialId, { cols: 120, rows: 30 }, plan.port, keepaliveSeconds, via?.address, keepAwake, nodeId, undefined, via?.port);
     // The login can take as long as a push takes to be approved. A project
     // closed meanwhile has no tab for it to open in: the session is closed,
     // where it used to stay logged in under whatever was opened next.
     if (useStore.getState().meta?.id !== project) {
       dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
-      return;
+      return false;
     }
-    useStore.getState().openSshTab({ id, address: plan.address, label: plan.label, nodeId, status: 'open', credentialId: plan.credentialId, ...(via ? { via } : {}) });
+    showOpened({ id, address: plan.address, label: plan.label, nodeId, status: 'open', credentialId: plan.credentialId, ...(plan.port ? { port: plan.port } : {}), ...(via ? { via } : {}) });
     useStore.getState().setStatusMessage(null);
     // Logging every session without being asked each time.
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
-      await ipc
-        .sshLogStart(id, { folder, device: plan.label, address: plan.address, site: data.site ?? '' })
+      await startSessionLog(id, { folder, device: plan.label, address: plan.address, site: data.site ?? '' })
         .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
     }
+    return true;
   } catch (e: unknown) {
     useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e));
+    return false;
   }
+}
+
+/** What the entry that opens a shell on each selected device is called:
+ *  how many it opens, and of how many where that is fewer. */
+export function sshTheseLabel(devices: readonly PickedDevice[], projectSsh = useStore.getState().doc.credentialDefaults?.ssh): string {
+  const batch = sshBatch(devices, projectSsh);
+  const total = batch.open.length + batch.over;
+  if (total === 0) return t('ssh.these', { count: devices.length });
+  return batch.over > 0 ? t('ssh.theseFirst', { count: batch.open.length, total }) : t('ssh.these', { count: total });
+}
+
+/**
+ * Opens a shell on each of the selected devices, a tab each.
+ *
+ * Only on a device with an address and a saved login, and no more than
+ * `MAX_SSH_AT_ONCE`: a login typed into the Connect form is for one device,
+ * and a selection can be a whole site. The logins run side by side, since
+ * one device that does not answer should not hold up the rest. Whatever was
+ * left out, or did not open, is said in one line when they have all ended.
+ */
+export async function openSshMany(devices: readonly PickedDevice[]) {
+  const store = useStore.getState();
+  const project = store.meta?.id;
+  const batch = sshBatch(devices, store.doc.credentialDefaults?.ssh);
+  if (batch.open.length === 0) {
+    store.setStatusMessage(t('ssh.theseNone'));
+    return;
+  }
+  const opened = await Promise.all(batch.open.map((d) => openSsh(d.id, d.data)));
+  // Closed meanwhile: the line would be about another project's devices.
+  if (useStore.getState().meta?.id !== project) return;
+  const failed = batch.open.filter((_, i) => !opened[i]).map((d) => sshLabel(d.data));
+  if (failed.length === 0 && batch.over === 0 && batch.noLogin === 0) return;
+  const said = [t('ssh.theseOpened', { count: batch.open.length - failed.length })];
+  if (failed.length) said.push(t('ssh.theseFailed', { count: failed.length, names: failed.join(', ') }));
+  if (batch.noLogin) said.push(t('ssh.theseNoLogin', { count: batch.noLogin }));
+  if (batch.over) said.push(t('ssh.theseOver', { count: batch.over, limit: MAX_SSH_AT_ONCE }));
+  useStore.getState().setStatusMessage(said.join(' '));
 }
 
 /**
@@ -95,26 +187,27 @@ export async function openTelnet(nodeId: string, data: DeviceNodeData) {
   const address = sshAddress(data);
   const name = sshLabel(data);
   const credentialId = plan.ok ? plan.credentialId : undefined;
+  const port = ownPort(data, 'telnet');
   store.setStatusMessage(t('telnet.opening', { name }));
   store.requestPanelTab('ssh');
   try {
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, nodeId);
+    const id = await ipc.telnetOpen(address, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, nodeId, port);
     if (useStore.getState().meta?.id !== project) {
       dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }
-    useStore.getState().openSshTab({
+    showOpened({
       id, address, label: t('telnet.tab', { name }), device: name, nodeId, status: 'open', telnet: true,
       ...(credentialId ? { credentialId } : {}),
+      ...(port ? { port } : {}),
     });
     useStore.getState().setStatusMessage(t(credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }));
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
-      await ipc
-        .sshLogStart(id, { folder, device: name, address, site: data.site ?? '' })
+      await startSessionLog(id, { folder, device: name, address, site: data.site ?? '' })
         .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
     }
   } catch (e: unknown) {
@@ -149,12 +242,16 @@ export async function openSshToAddress(o: {
 }): Promise<string | null> {
   const store = useStore.getState();
   if (!o.telnet && !o.credentialId && !o.login) return t('ssh.connect.needLogin');
-  // The device the address was handed over from, if it is still drawn.
-  const node = o.nodeId
-    ? store.doc.pages.flatMap((page) => page.nodes).find((n) => n.id === o.nodeId && n.type === 'device')
+  // The device the address was handed over from, if it is still drawn;
+  // else the drawn device the address typed is of.
+  const nodeId = o.nodeId ?? drawnDeviceFor(o.host, o.port, o.telnet)?.id;
+  const node = nodeId
+    ? store.doc.pages.flatMap((page) => page.nodes).find((n) => n.id === nodeId && n.type === 'device')
     : undefined;
   const data = node?.data as DeviceNodeData | undefined;
   const at = o.port ? `${o.host}:${o.port}` : o.host;
+  // The port typed, else the device's own.
+  const port = loginPort(o.port, data && ownPort(data, o.telnet ? 'telnet' : 'ssh'));
   const name = data ? sshLabel(data) : at;
   // One source: a typed login is sent without a saved one's id.
   const credentialId = o.login ? undefined : o.credentialId;
@@ -163,28 +260,28 @@ export async function openSshToAddress(o: {
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
     const id = o.telnet
-      ? await ipc.telnetOpen(o.host, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, node?.id, o.port, o.login)
-      : await ipc.sshOpen(o.host, credentialId, { cols: 120, rows: 30 }, o.port, keepaliveSeconds, undefined, keepAwake, node?.id, o.login);
+      ? await ipc.telnetOpen(o.host, credentialId, { cols: 120, rows: 30 }, keepaliveSeconds, keepAwake, node?.id, port, o.login)
+      : await ipc.sshOpen(o.host, credentialId, { cols: 120, rows: 30 }, port, keepaliveSeconds, undefined, keepAwake, node?.id, o.login);
     if (useStore.getState().meta?.id !== project) {
       dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return null;
     }
-    useStore.getState().openSshTab({
+    showOpened({
       id, address: o.host, label: o.telnet ? t('telnet.tab', { name }) : name, device: name, status: 'open',
       ...(node ? { nodeId: node.id } : {}),
       ...(credentialId ? { credentialId } : {}),
       ...(o.login ? { typed: true } : {}),
       ...(o.telnet ? { telnet: true } : {}),
-      ...(o.port ? { port: o.port } : {}),
+      ...(port ? { port } : {}),
+      ...(o.port ? { portTyped: true } : {}),
     });
     useStore.getState().setStatusMessage(
       o.telnet ? t(o.login ? 'telnet.openedTyped' : credentialId ? 'telnet.opened' : 'telnet.openedNoLogin', { name }) : null,
     );
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
-      await ipc
-        .sshLogStart(id, { folder, device: data ? name : o.host, address: o.host, site: data?.site ?? '' })
+      await startSessionLog(id, { folder, device: data ? name : o.host, address: o.host, site: data?.site ?? '' })
         .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
     }
     return null;
@@ -211,7 +308,7 @@ export async function openSshElsewhere(data: DeviceNodeData) {
     return;
   }
   try {
-    const argv = await ipc.sshExternal(address, await sshUsername(data), undefined, store.settings.terminal.externalCommand);
+    const argv = await ipc.sshExternal(address, await sshUsername(data), ownPort(data), store.settings.terminal.externalCommand);
     store.setStatusMessage(t('ssh.externalRan', { command: argv[0] ?? '' }));
   } catch (e: unknown) {
     store.setStatusMessage(e instanceof Error ? e.message : String(e));
@@ -251,7 +348,7 @@ export async function getDeviceInfo(nodeId: string, data: DeviceNodeData) {
   }
   store.setStatusMessage(t('deviceInfo.asking', { name: plan.label }));
   try {
-    const info = await ipc.getDeviceInfo(plan.address, plan.credentialId);
+    const info = await ipc.getDeviceInfo(plan.address, plan.credentialId, plan.port);
     // The project as it is now: the device may have been edited while this
     // ran, and the page in front may be another one. Every drawing of the
     // device is filled, on whatever page it is.
@@ -316,8 +413,7 @@ export async function openConsole(wanted = '', from?: { nodeId: string; data: De
     const { logByDefault } = useStore.getState().settings.terminal;
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
-      await ipc
-        .sshLogStart(id, { folder, device: label, address: port, site: from?.data.site ?? '' })
+      await startSessionLog(id, { folder, device: label, address: port, site: from?.data.site ?? '' })
         .catch((e: unknown) => useStore.getState().setStatusMessage(e instanceof Error ? e.message : String(e)));
     }
     return found.ports;

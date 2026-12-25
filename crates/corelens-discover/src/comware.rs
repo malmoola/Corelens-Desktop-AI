@@ -7,7 +7,8 @@
 //!
 //! - `display version` — `HPE Comware Software, Version 7.1.070`, then
 //!   `HPE 5130 48G 4SFP+ EI Switch uptime is …`, whose head is the model.
-//! - `display device manuinfo` — `DEVICE_SERIAL_NUMBER : CN12345678`.
+//! - `display device manuinfo` — `DEVICE_SERIAL_NUMBER : CN12345678`, or
+//!   `MANU SERIAL NUMBER : CN12345678`.
 //! - `display ip interface brief` — Interface, Physical, Protocol, IP Address.
 //! - `display lldp neighbor-information list` — System Name, Local
 //!   Interface, Chassis ID, Port ID.
@@ -36,7 +37,8 @@ pub fn verified_against_hardware() -> bool {
 }
 
 /// `HPE 5130 48G 4SFP+ EI Switch uptime is 12 weeks, 3 days`: the head of
-/// the uptime line, without the vendor's word.
+/// the uptime line, without the vendor's word or the word for the kind of
+/// box.
 pub fn model_of(version: &str) -> Option<String> {
     version.lines().find_map(|l| {
         let (head, _) = l.trim().split_once(" uptime is ")?;
@@ -47,24 +49,64 @@ pub fn model_of(version: &str) -> Option<String> {
             .or_else(|| head.strip_prefix("HP "))
             .unwrap_or(head)
             .trim();
-        (!model.is_empty()).then(|| model.to_ascii_uppercase())
+        crate::model::written(model)
     })
 }
 
-/// `DEVICE_SERIAL_NUMBER : CN12345678`, once per slot, in order.
+/// `DEVICE_SERIAL_NUMBER : CN12345678` (`MANU SERIAL NUMBER` on some
+/// releases) under each `Slot 1 CPU 0:` heading,
+/// in order: the boxes of a stack, each once. On a modular switch the
+/// chassis has a heading of its own (`Chassis self:`) and that one alone is
+/// the switch's. A card in a slot, a fan and a power supply have serial
+/// numbers under headings too, and are parts.
 pub fn serials_of(manuinfo: &str) -> Vec<String> {
-    let mut out = Vec::new();
+    let mut heading = String::from("slot");
+    let mut chassis: Vec<String> = Vec::new();
+    let mut slots: Vec<String> = Vec::new();
     for l in manuinfo.lines() {
-        if let Some((k, v)) = l.trim().split_once(':') {
-            if k.trim().eq_ignore_ascii_case("DEVICE_SERIAL_NUMBER")
-                && !v.trim().is_empty()
-                && !out.contains(&v.trim().to_string())
-            {
-                out.push(v.trim().to_string());
+        let t = l.trim();
+        let low = t.to_ascii_lowercase();
+        if let Some(word) = low.split_whitespace().next() {
+            if ["slot", "subslot", "fan", "power", "chassis"].contains(&word) {
+                heading = if low.starts_with("chassis self") {
+                    "self".into()
+                } else {
+                    word.into()
+                };
+                continue;
             }
         }
+        let Some((k, v)) = t.split_once(':') else {
+            continue;
+        };
+        let serial = v.trim().to_string();
+        let label = k
+            .split(|c: char| c == '_' || c.is_whitespace())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_ascii_uppercase();
+        if !matches!(
+            label.as_str(),
+            "DEVICE SERIAL NUMBER" | "MANU SERIAL NUMBER"
+        ) || serial.is_empty()
+        {
+            continue;
+        }
+        let kept = match heading.as_str() {
+            "self" => &mut chassis,
+            "slot" => &mut slots,
+            _ => continue,
+        };
+        if !kept.contains(&serial) {
+            kept.push(serial);
+        }
     }
-    out
+    if chassis.is_empty() {
+        slots
+    } else {
+        chassis
+    }
 }
 
 /// `display ip interface brief`.
@@ -329,17 +371,44 @@ mod tests {
     const HUAWEI_ROUTES: &str = "Route Flags: R - relay, D - download to fib\n------------------------------------------------------------------------------\nRouting Tables: Public\n         Destinations : 3        Routes : 3\n\nDestination/Mask    Proto   Pre  Cost      Flags NextHop         Interface\n\n        0.0.0.0/0   Static  60   0          RD   203.0.113.1     GigabitEthernet0/0/1\n       10.0.0.0/24  Direct  0    0          D    10.0.0.1        Vlanif10\n   192.168.50.0/24  OSPF    10   2          D    10.0.0.9        Vlanif10\n";
     const LAG: &str = "Aggregate Interface: Bridge-Aggregation1\nAggregation Mode: Dynamic\nLoadsharing Type: Shar\nManagement VLANs: None\nSystem ID: 0x8000, 0000-5e00-0101\nLocal:\n  Port                Status  Priority Oper-Key  Flag\n  GE1/0/47            S       32768    1         {ACDEF}\n  GE1/0/48            S       32768    1         {ACDEF}\nRemote:\n  Actor               Partner Priority Oper-Key  SystemID              Flag\n  GE1/0/47            1       32768    1         0x8000, 001c-73aa-bbcc {ACDEF}\n";
 
+    /// A stack's boxes are each a slot; what is in a slot and what powers
+    /// and cools it are parts, and a modular switch is its chassis.
+    #[test]
+    fn a_fan_a_power_supply_and_a_card_are_no_serial_of_the_switch() {
+        let of = |heading: &str, serial: &str| {
+            format!("{heading}\nDEVICE_NAME          : EXAMPLE\nDEVICE_SERIAL_NUMBER : {serial}\nVENDOR_NAME          : HPE\n")
+        };
+        let stack = [
+            of("Slot 1 CPU 0:", "FAKE0001"),
+            of("Subslot 1:", "FAKE0002"),
+            "Fan 1:\nThe operation is not supported on the specified fan.\n".into(),
+            of("Power 1:", "FAKE0003"),
+            of("Slot 2 CPU 0:", "FAKE0004"),
+        ]
+        .concat();
+        assert_eq!(serials_of(&stack), ["FAKE0001", "FAKE0004"]);
+        let modular = [
+            of("Chassis self:", "FAKE0010"),
+            of("Slot 0 CPU 0:", "FAKE0011"),
+            of("Slot 1 CPU 0:", "FAKE0012"),
+        ]
+        .concat();
+        assert_eq!(serials_of(&modular), ["FAKE0010"]);
+    }
+
     #[test]
     fn identity_comes_off_the_uptime_line_and_the_manuinfo() {
         assert_eq!(
             crate::dialect::family_of(VERSION),
             crate::dialect::Family::Comware
         );
-        assert_eq!(
-            model_of(VERSION).as_deref(),
-            Some("5130 48G 4SFP+ EI SWITCH")
-        );
+        assert_eq!(model_of(VERSION).as_deref(), Some("5130 48G 4SFP+ EI"));
         assert_eq!(serials_of(MANUINFO), ["CN12345678"]);
+        // The other label of the same field.
+        assert_eq!(
+            serials_of("Slot 1 CPU 0:\nDEVICE_NAME : 5130 48G\nMANU SERIAL NUMBER : FAKE0011\nVENDOR_NAME : HPE\n"),
+            ["FAKE0011"]
+        );
         assert!(!verified_against_hardware());
     }
 

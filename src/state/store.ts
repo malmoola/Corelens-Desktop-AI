@@ -1,4 +1,4 @@
-import { moveSession, nudgeSession } from '../lib/sshOrder';
+import { beganAt, moveSession, nudgeSession } from '../lib/sshOrder';
 import { planLinkText, planPasteStyle, planResize, planText, sampleStyle, type ResizeOp, type StyleSample, type TextPatch } from '../lib/bulkEdit';
 import { BASE_MINOR } from '../lib/gridScale';
 import { consoleSpeed, DEFAULT_CONSOLE_SPEED } from '../lib/consolePort';
@@ -7,31 +7,38 @@ import { usePolicy } from './policy';
 import { projectLeft } from '../lib/projectLeft';
 import { EMPTY_TREE, type FolderTree } from '../lib/projectFolders';
 import { mapProjectName } from '../lib/startScreen';
-import { EMPTY_WORKSPACES, privacyChanged, type WorkspaceTree } from '../lib/workspaces';
+import { EMPTY_WORKSPACES, privacyChanged, UNASSIGNED, type WorkspaceTree } from '../lib/workspaces';
 import { create, type StateCreator } from 'zustand';
+import type { HandedTarget } from '../lib/backupTargets';
 import type { Edge, Node } from '@xyflow/react';
 import { applyEdgeChanges, applyNodeChanges, type EdgeChange, type NodeChange } from '@xyflow/react';
 
 import { applyChange as applyInvestigationChangeTo } from '../lib/investigations';
-import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
+import { ipc, isDesktop, type ProbeResultDto, type IconLibEntry, type StoredSettings, type JobSnapshot, type CrawledDevice, type Neighbor, type LeftOut, type ProjectPackage, type SharedEntry, type ImportTarget, type KeptStatus, type Change as ConfigChange, type DiagnoseArgs, type DiagnoseReport, type InvestigationsChanged, type InvestigationsView, NO_INVESTIGATIONS, setCurrentProject } from '../lib/ipc';
 import type { DiscoverDevices } from '../lib/discoverDevices';
 import { projectFolderFiles } from '../lib/projectFolder';
-import { asideName, copyToOpen, folderName, heldBy, overwroteNotice, refusedBy } from '../lib/sharedProjects';
-import { describeRejection, reportBoundaryError } from '../lib/unhandled';
+import { carryFolded, counted, foldedAmong, foldsOfPage, withFolded, type PageFolds } from '../lib/folds';
+import { asideName, copyToOpen, folderName, heldBy, personName, refusedBy } from '../lib/sharedProjects';
+import { namesSaid, stepShows } from '../lib/stepSaid';
+import { describeRejection, reportSaveFailure } from '../lib/unhandled';
 import { applyJob, leavesRun } from '../lib/jobs';
 import { libraryReport } from '../lib/iconLibraryReport';
-import { forgetSummary, rememberSummary, summarise } from '../lib/projectSummary';
-import { staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
+import { forgetQuestion, keptQuestion } from '../lib/unsentQuestion';
+import { forgetSummary, rememberSummary, rememberUnchecked, summarise } from '../lib/projectSummary';
+import { carriesLogins, staleCredentials, withCredentialIds, withoutStaleCredentials } from '../lib/credentialScope';
 import { uid } from '../lib/id';
 import { newProbe } from '../lib/probes';
-import { migrateDocument } from '../lib/migrate';
+import { migrateDocument, pagesAsRead } from '../lib/migrate';
+import { withoutViewState } from '../lib/storedDocument';
+import { changeOf, withChange, type DocumentChange } from '../lib/recoveryChange';
+import { listedForRacks } from '../lib/deviceKind';
 import { withImportedPages } from '../lib/importPages';
-import type { TimeFormat } from '../lib/timeFormat';
+import { formatTime, type TimeFormat } from '../lib/timeFormat';
 import { linkStyleDefaults, type LinkStyleDefaults } from '../lib/linkDefaults';
 import { groupBySubnet as bucketBySubnet } from '../lib/subnetGroups';
 import {
   DEFAULT_VRF, entriesOf, ipamModelOf, normaliseCidr, parseCidr as parseCidrOf, rangeProblem, subnetProblem,
-  toAddress as addressOf, toValue,
+  hostOf, toAddress as addressOf, toValue,
   type IpamContainer, type IpamEntry, type IpamRange, type IpamState, type IpamVrf,
 } from '../lib/ipam';
 import { diffOf, noteChange } from '../lib/ipamAudit';
@@ -39,24 +46,29 @@ import {
   agreedBy, auditView, carriedBy, customFieldProblem, nameProblem, withoutField, withoutReference,
   type CustomFieldDraft,
 } from '../lib/ipamMeta';
-import { tidyLayout as evenOutSpacing } from '../lib/tidyLayout';
+import { tidyLayout as tidyDevices } from '../lib/tidyLayout';
 import { t } from '../i18n';
+import { Refusal, problemText } from '../lib/problem';
+import { confirmInApp } from '../lib/ask';
 import { readDockPlacements } from '../lib/dockPlacement';
-import { hierarchicalLayout } from '../lib/hierarchyLayout';
 import { routeLinks as chooseLinkSides } from '../lib/routeLinks';
-import { isZone, laidOut, refitZones, standingFree, zoneDeltas } from '../lib/zones';
+import { contentsOf, isZone, laidOut, refitZones, zoneDeltas } from '../lib/zones';
 import { isCollapsed } from '../lib/collapse';
 import { alignTo, distribute } from '../lib/alignment';
 import { copySelection, pasteClipping, type Clipping } from '../lib/clipboard';
 import { layersOf, standardLayers, withNewLayer, withoutLayer, withStandardLayers, type Layer } from '../lib/layers';
 import { svgForDevice } from '../lib/customShapes';
 import { deleteHistory, loadHistory, saveHistory } from '../lib/historyStore';
+import { forgetReopening } from '../lib/reopenMark';
+import { within } from '../lib/within';
 import { keptJson, parseKept } from '../lib/longStrings';
-import { RECOVERY_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
-import { arrangementMark, forceLayout, orthogonalLayout, radialLayout } from '../lib/autoLayout';
+import { RECOVERY_REST, RECOVERY_TIMES, whenQuiet, windowHands, type Hands } from '../lib/quietSave';
+import { arrangementMark } from '../lib/autoLayout';
+import { meshLayout } from '../lib/meshLayout';
+import { arrangePage, footprintsOf } from '../lib/layoutScope';
+import { tierLayout } from '../lib/tierLayout';
+import { hubLayout } from '../lib/hubLayout';
 import { distinctLinks } from '../lib/sameLinks';
-import { ELK_LIMIT, ELK_TIMEOUT_MS, elkArrangement, type ElkLayoutInput } from '../lib/elkLayout';
-import { ElkStopped, runElk } from '../lib/elkRunner';
 import type { CredentialRule } from '../lib/credentialBindings';
 import { readProfile, withProfile, type CrawlProfile } from '../lib/crawlProfiles';
 import type { IntentRule } from '../lib/intentChecks';
@@ -71,7 +83,8 @@ import type { Sample } from '../lib/sparkline';
 import type { CanvasFilter } from '../lib/canvasFilter';
 import type { InkStroke } from '../lib/ink';
 import type { CommentThread } from '../lib/comments';
-import { MAX_RACK_UNITS, furnitureRackables, placementProblem, rackableOf, racksFromDevices, spanOf, type Airflow, type Rack, type RackFace, type RackFurniture, type Rackable } from '../lib/rack';
+import type { BuiltRacks } from '../lib/rackBuild';
+import { MAX_RACK_UNITS, furnitureRackables, placementProblem, rackableOf, racksWithHeights, spanOf, takesSpace, usualUnits, type Airflow, type Rack, type RackFace, type RackFurniture, type Rackable } from '../lib/rack';
 import { furnitureProblem, newFurniture, type FurnitureKind } from '../lib/rackFurniture';
 import { closeGapsPlan, pastePlan, shiftPlan, type RackLayout } from '../lib/rackLayout';
 import { stackPreset, stackProblem, type Stack } from '../lib/stacking';
@@ -79,10 +92,10 @@ import { deviceFieldsFrom, planTemplateFill, type DeviceTemplate } from '../lib/
 import { deviceColor as computeDeviceColor } from '../theme';
 import { activePage, allEdges, allNodes, duplicatePage as duplicatePageIn, newPage, renamePage as renamePageIn, reorderPages as reorderPagesIn, setActivePage as setActivePageIn, withNewPage, withoutPage, withPage, nodeById, edgeById } from '../lib/pages';
 import { pageForContent } from '../lib/pageRect';
+import { linkLayoutOf } from './linkLayoutStore';
 import { answered, missesAfter, wasCarriedOut } from '../lib/probeOutcome';
 import { maintenanceKey, probesForEngine } from '../lib/enginePlan';
 import { guideSteps, type GuideKind } from '../lib/guide';
-import { hangsOffLinks } from '../lib/hangsOff';
 import type { ColourBy } from '../lib/tinting';
 import type { PortLabelMode } from '../lib/portLabels';
 import type { TerminalAttachment } from '../lib/copilot';
@@ -90,7 +103,9 @@ import {
   linkStatus as computeLinkStatus,
   nodeStatus as computeNodeStatus,
 } from '../health/evaluate';
+import { roleOf } from '../lib/clusters';
 import { setExportGuard } from '../lib/exports';
+import type { LinkWays } from '../lib/litPath';
 import { iconArtwork, parseIconClasses } from '../lib/paletteDrop';
 import { readCanvasTheme, readTitleBlock, THEME_KEY, type CanvasTheme } from '../themes/blueprint-classic';
 import type {
@@ -134,7 +149,6 @@ export interface ProjectPage {
   canvas: {
     gridEnabled: boolean;
     snapEnabled: boolean;
-    minimap: boolean;
     /** What a link looks like unless it has been given a look of its own.
      *  On the page, so the choice travels with the diagram. */
     linkStyle?: Partial<LinkStyleDefaults>;
@@ -162,6 +176,11 @@ export interface ProjectPage {
      *  of the page as that layout left it (`arrangementMark`). Asked for
      *  the same layout while the page still has that mark, nothing moves. */
     arranged?: { kind: 'radial' | 'force' | 'orthogonal'; mark: string };
+    /** A page Tidy opened up where it stood as a mesh or a star left it: a
+     *  mark of the page as Tidy left it. It tells Tidy the page is still
+     *  that drawing and not rows; the layout's own mark is not touched, so
+     *  asked for again that layout runs. */
+    tidied?: { kind: 'radial' | 'force'; mark: string };
     /** The views this page is drawn in. A network is documented more than
      *  once — physical, logical, the change on Saturday — and three files that
      *  disagree within a fortnight is what this exists to avoid. */
@@ -225,12 +244,19 @@ export interface SshTab {
   reason?: string;
   /** Where this session's transcript is being appended, if it is. */
   logPath?: string | null;
+  /** When the session began, as a capture is stamped: its transcript is
+   *  named with it, and stays that one file when an ended session is opened
+   *  again in this tab. */
+  began?: string;
   /** When the device last took a keepalive, so "is it still up" is
    *  answered by looking rather than by typing into somebody's command line. */
   lastAlive?: number;
   /** The tab's own identity, fixed when it is first opened. `id` is
    *  the session's and changes when an ended session is reopened here. */
   tabKey?: string;
+  /** The port was typed for the session rather than the device's own, so
+   *  opening it again goes there whatever the device keeps by then. */
+  portTyped?: boolean;
   /** The saved login it was opened with — its id, never a secret —
    *  so an ended session can be opened again from its own tab. */
   credentialId?: string;
@@ -239,16 +265,17 @@ export interface SshTab {
    *  the login again. */
   typed?: boolean;
   /** The neighbour it was reached through, when it was not reached
-   *  directly: that device's address and name. Reopening goes the same way. */
-  via?: { address: string; label: string };
+   *  directly: that device's address, its own SSH port where it keeps one,
+   *  and its name. Reopening goes the same way. */
+  via?: { address: string; label: string; port?: number };
   /** A serial console rather than an SSH session: the port and the speed
    *  it was opened at, so an ended one can be opened again the same way. */
   console?: { port: string; baud: number };
   /** A telnet session rather than SSH: reopened over telnet, with the
    *  same saved login or, where it had none, none. */
   telnet?: boolean;
-  /** A port typed in the Connect form, where it was not the protocol's
-   *  own, so reopening goes to the same one. */
+  /** The port it was opened to, where one was typed in the Connect form
+   *  or the device keeps one of its own. */
   port?: number;
   /** The device's name as its transcript is filed, where the tab's label
    *  says more than the name (a telnet tab). */
@@ -282,9 +309,18 @@ export type ProjectPackageFile = {
 
 /** Reads a `.corelens` file's text, refusing what is not a project. */
 export function parseProjectPackage(text: string): ProjectPackageFile {
-  // A file may begin with a byte-order mark, which is not JSON.
-  const pkg = JSON.parse(text.replace(/^\uFEFF/, '')) as ProjectPackageFile;
-  if (!pkg?.meta?.name || !pkg.document) throw new Error('missing project metadata');
+  // A file may begin with a byte-order mark, which is not JSON. Why a file
+  // is not a project is said in words, never in the parser's.
+  let pkg: ProjectPackageFile;
+  try {
+    pkg = JSON.parse(text.replace(/^\uFEFF/, '')) as ProjectPackageFile;
+  } catch {
+    throw new Refusal(t('problem.notAProjectFile'));
+  }
+  if (!pkg?.meta?.name || !pkg.document) throw new Refusal(t('problem.noProjectName'));
+  // Sealed credentials with nothing in them are none: whoever reads the
+  // package asks only whether it has any.
+  if (!carriesLogins(pkg.vault)) delete pkg.vault;
   return pkg;
 }
 
@@ -309,6 +345,9 @@ export interface ProjectDocument {
    *  never. A view of the project, kept with it and outside undo; exports
    *  follow it. */
   portLabels?: PortLabelMode;
+  /** The page's ground when it is not the dark one: chosen on the canvas
+   *  strip, a view of the project, kept with it and outside undo. */
+  ground?: 'light';
   /** The project's racks. A device is in one when its `rack` names
    *  it; where, is its `rackU`. Absent on projects saved before racks. */
   racks?: Rack[];
@@ -369,6 +408,28 @@ export interface TracertRun {
   problem: string | null;
   hadPrevious: boolean;
   changed: number[];
+  /** The last hop compared with the trace before, where one of the two was
+   *  cut short; and whether that one was the trace before. */
+  comparedUpTo?: { hop: number; lastWasCut: boolean } | null;
+  /** What cut it short, where it was: its time limit, a Stop (here or in
+   *  the job strip), or a failure. */
+  cut: 'limit' | 'stopped' | 'failed';
+  /** What was traced: the hops are of this question, whatever the form
+   *  says by now. */
+  from: string;
+  to: string;
+  /** The address `to` was found under, where the trace said. */
+  address: string | null;
+}
+
+/** Path-Trace's measured path, from the source device's own traceroute,
+ *  kept outside its panel so leaving the tab neither loses it nor the
+ *  answer to one still running. Shown for the question it answered. */
+export interface PathMeasure {
+  busy: boolean;
+  from: string;
+  to: string;
+  measured: import('../lib/ipc').MeasuredTrace | null;
 }
 
 /** A collection's state, kept outside the Collect panel. */
@@ -413,10 +474,16 @@ export interface AppSettings {
    *  it is drawn as devices and links at every zoom, as a small page is. A
    *  view preference for this machine. */
   farView: boolean;
-  /** Paper for exports and printing. 'fit' sizes the file to the diagram. */
+  /** The paper chosen in the Export menu, for this session: what a page
+   *  with no size of its own is exported and printed on. 'fit' sizes the
+   *  file to the diagram. A page given a size on the canvas
+   *  (`canvas.pageSize`) is exported and printed at that size instead
+   *  (lib/paper.ts, `paperFor`). */
   paper: string;
   orientation: 'portrait' | 'landscape';
-  /** 'light' draws the diagram on white, for a document or a projector. */
+  /** 'light' draws the diagram on white, for a document or a projector.
+   *  The open project's own choice (`doc.ground`), except while it is
+   *  printed, which is on white. */
   ground: 'dark' | 'light';
   /** How the canvas is drawn: the standard look, or Blueprint Classic (a
    *  printed network drawing on white, whatever the ground says).
@@ -585,6 +652,40 @@ export interface HistoryEntry {
   lifecycle?: LifecycleRow[];
 }
 
+/** What a person says about a kept project's two copies. */
+export type CopyAnswer = 'local' | 'shared' | 'later';
+
+/** The question about them. */
+export interface CopyQuestionAsked {
+  /** What it stands in the way of: opening the project, keeping it in the
+   *  folder, or (the project open) saving it there. */
+  kind?: 'opening' | 'keeping' | 'saving';
+  id: string;
+  name: string;
+  /** The project's name in the shared copy, where that is another. */
+  sharedName?: string | null;
+  localAt: number;
+  sharedAt: number;
+  /** Who saved the shared copy, where it says. */
+  savedBy?: string | null;
+  /** Who has the project open, where somebody else has. */
+  by: string | null;
+}
+
+/** What kept a project's work from being saved before it was let go of. */
+export type NotSaved =
+  | { why: 'failed'; reason: string }
+  /** The save had not ended in its time. */
+  | { why: 'late' }
+  /** Another window of the application saved this project since. */
+  | { why: 'conflict'; at: number };
+
+/** What the window is about to go for. */
+export type LeavingWhy = 'close' | 'quit' | 'update' | 'goBack';
+
+/** How long the last save of a project about to be let go of is waited for. */
+export const SAVE_LIMIT_MS = 5000;
+
 interface Store {
   // --- project
   projects: ProjectMeta[];
@@ -599,6 +700,13 @@ interface Store {
   pickAllProjects: () => void;
   /** Archived chosen: the folder group's choice is no longer All projects. */
   unpickAllProjects: () => void;
+  /** The workspace the list is narrowed to, null for every one, and whether
+   *  All workspaces was chosen by hand: kept as the folder is, so closing a
+   *  project comes back to the list it was opened from. */
+  projectWorkspaceId: string | null;
+  projectAllWorkspacesPicked: boolean;
+  setProjectWorkspace: (id: string | null) => void;
+  pickAllWorkspaces: () => void;
   /** The customer workspaces and which one each project is in. */
   workspaceTree: WorkspaceTree;
   /** Deletes a workspace with every project in it; how many went. */
@@ -634,22 +742,24 @@ interface Store {
    *  choice for every export of the window, the diagram's and a diagnosis's
    *  map page alike; window state, never the document. */
   exportVendorSafe: boolean;
-  /** The devices of a traced path in the order a packet meets them, so the
-   *  links along it can carry arrows the way it goes. */
-  canvasPath: string[] | null;
+  /** The links a traced path crosses, each with the way the packet goes
+   *  along it, so they can carry its arrows and the rest step back. */
+  canvasPath: LinkWays | null;
   /** Bumped to ask the canvas to fit what is on the page. A counter
    *  rather than a flag, so two requests in a row both take effect. Landing on
    *  a generated page showing one corner of it is a poor way to arrive. */
   fitRequest: number;
+  /** What a result just added, for the canvas to select and bring into
+   *  view: `seq` is bumped on every request, as `fitRequest` is. The canvas
+   *  answers it with `selectShown` and the set it draws. `look`: the view
+   *  goes to them where some are out of sight, and nothing is selected. */
+  showRequest: { seq: number; ids: readonly string[]; look?: boolean };
   /** Unsaved work recovered from a previous session that ended badly. */
   recovery: { savedAt: number } | null;
   selectedEdgeId: string | null;
   settings: AppSettings;
   /** The check for a newer release, as far as it has got. */
   update: UpdateState;
-  /** Which build this is: the direct download, which checks for updates
-   *  when asked, or the Mac App Store's, which the store updates. */
-  edition: 'direct' | 'store';
   /** The welcome shown once per install, and again from Help. */
   welcomeOpen: boolean;
   /** Runtime-indexed icon library. Never persisted with the project — the
@@ -700,8 +810,8 @@ interface Store {
   setInspectorTab: (tab: InspectorTab) => void;
   /** Devices handed to the Backups tab by something other than a
    *  crawl — the inspector's Backup button. The panel takes them and clears it. */
-  backupHandover: { address: string; name: string }[] | null;
-  requestBackup: (targets: { address: string; name: string }[] | null) => void;
+  backupHandover: HandedTarget[] | null;
+  requestBackup: (targets: HandedTarget[] | null) => void;
   /** Whether Discover's Advanced step is unfolded. The Collect view
    *  lives under it, so a request for that view opens it. */
   discoverAdvanced: boolean;
@@ -714,6 +824,16 @@ interface Store {
   setPathQuestion: (patch: Partial<PathQuestion>) => void;
   /** A question for Where is, asked from the inspector. */
   whereIsRequest: string | null;
+  /** A trace asked for from a device's menu: the address to trace to from
+   *  this machine. Handed to the Tracert tab once and then cleared; one
+   *  asked for while a trace is running waits for it to end. */
+  tracertRequest: string | null;
+  requestTracert: (target: string | null) => void;
+  /** The Tracert tab's own destination, when a device's menu gave it one:
+   *  shown in To in place of the shared question's, which it leaves as it
+   *  was, until the person types there. */
+  tracertTo: string | null;
+  setTracertTo: (to: string | null) => void;
   requestWhereIs: (query: string | null) => void;
   /** An address handed to the terminal's Connect form, for a device that
    *  is not drawn: the form is filled in and the login is chosen there. */
@@ -740,8 +860,23 @@ interface Store {
   recentSamples: Map<string, Sample[]>;
   events: EventRow[];
   statusMessage: string | null;
-  /** A layered (ELK) layout is running in its worker. */
-  elkBusy: boolean;
+  /** How many times the status line has been said, the same words again
+   *  included: what times the line starts over on this, since a line said
+   *  again in the same words is a new line to whoever pressed for it.
+   *  Counted where the store is written, whichever way a line is set. */
+  statusSaid: number;
+  /** The file or folder the status message says was written, kept with the
+   *  message it belongs to: a message set later, from anywhere, does not
+   *  inherit it. Read through `statusWrittenPath`. */
+  statusWritten: { message: string; path: string } | null;
+  /** The status message, where it is about the diagram on the page and goes
+   *  when that moves on; kept as the words themselves, so that a message
+   *  set later, from anywhere, is not taken for one. Read through
+   *  `statusOfDiagram`. */
+  statusOfPage: string | null;
+  /** The same, where what it says is what is selected, and holds only
+   *  while that is. Read through `statusOfSelection`. */
+  statusOfChosen: string | null;
 
   // --- history
   past: HistoryEntry[];
@@ -752,13 +887,21 @@ interface Store {
   createProject: (meta: Partial<ProjectMeta>, doc?: ProjectDocument, opts?: { keepShared?: boolean; workspaceId?: string | null }) => Promise<void>;
   /** Projects found in the company folder, for the start screen. */
   sharedProjects: SharedEntry[];
+  /** Why the company folder could not be listed; null where it was. */
+  sharedProblem: string | null;
   /** The banner while somebody else has the open project open. */
   sharedNotice: string | null;
+  /** The shared copy of the open project is one this machine never read: a
+   *  colleague has saved since. Saves stay on this computer until it is
+   *  answered which copy to use. `by` is who saved it, where it says. */
+  sharedAhead: { at: number; by: string | null } | null;
+  /** Asks which of the two copies to use, and carries the answer out. */
+  askSharedAhead: () => Promise<void>;
   refreshSharedProjects: () => Promise<void>;
   chooseSharedFolder: () => Promise<string | null>;
   clearSharedFolder: () => Promise<void>;
   /** Keeps the open project in the shared folder from now on. */
-  keepInSharedFolder: () => Promise<string>;
+  keepInSharedFolder: () => Promise<string | null>;
   stopKeepingShared: () => Promise<void>;
   /** Opens a project from the shared folder, bringing it onto this
    *  machine first when it is not here yet. */
@@ -768,12 +911,23 @@ interface Store {
   openProject: (id: string) => Promise<void>;
   closeProject: () => Promise<void>;
   /** `over`: the stamp of a stored copy this save may replace, when that
-   *  is not the one the window read: the answer to a refused save. */
-  saveProject: (opts?: { auto?: boolean; over?: number }) => Promise<void>;
+   *  is not the one the window read: the answer to a refused save.
+   *  `leaving`: the project is being let go, so a save asks nothing. */
+  saveProject: (opts?: { auto?: boolean; over?: number; leaving?: boolean }) => Promise<void>;
+  /** Saves what is not saved, for a project about to be let go of, within
+   *  `SAVE_LIMIT_MS`; resolves to what kept it from being saved, if
+   *  anything did. The copy for recovery is written before anything else.
+   *  `quick`: view only, that copy is all there is to it. */
+  settleWork: (opts?: { quick?: boolean }) => Promise<NotSaved | null>;
+  /** The window is about to go, for an ending the backend named: what is
+   *  not saved is being saved, or the update after that is being installed. */
+  leaving: LeavingWhy | 'installing' | null;
   /** A kept project's two copies have both moved on since they last
-   *  matched: which to open is asked, and opening waits for the answer. */
-  copyQuestion: { id: string; name: string; localAt: number; sharedAt: number; by: string | null } | null;
-  answerCopyQuestion: (use: 'local' | 'shared') => void;
+   *  matched: which to use is asked, and whatever asked waits for the
+   *  answer. */
+  copyQuestion: CopyQuestionAsked | null;
+  /** `later`: neither, and nothing is changed. */
+  answerCopyQuestion: (use: CopyAnswer) => void;
   /** A save was refused: the project as stored is not the one this window
    *  last read or wrote, another window having saved it since. */
   saveConflict: { theirs: number } | null;
@@ -786,8 +940,9 @@ interface Store {
   updateMeta: (patch: Partial<ProjectMeta>) => void;
 
   // --- pages
-  /** Adds a page and makes it the active one. */
-  addPage: (name: string) => void;
+  /** Adds a page and makes it the active one. Without a name it is
+   *  numbered on from the pages there are. */
+  addPage: (name?: string) => void;
   /** A page that arrives with a diagram already on it, for Path
    *  Intelligence. The same Pages machinery as `addPage` — unique name, link
    *  style inherited, made active — so a generated page renames, saves,
@@ -815,35 +970,39 @@ interface Store {
   groupMembers: (nodeId: string) => string[];
   /** Binds each subnet's devices together. Returns how many groups were made. */
   groupBySubnet: () => { groups: number; ungrouped: number };
-  tidyLayout: () => { moved: number; rows: number; locked: number };
+  tidyLayout: () => { moved: number; rows: number; locked: number; noRows: boolean };
   /** Rearranges the page as a top-to-bottom flow. Unlike `tidyLayout`, this
    *  deliberately moves things: it is for a topology that arrived without an
    *  arrangement worth keeping. */
-  flowLayout: () => { moved: number; tiers: number; locked: number; pinned: number };
-  /** The layered layout from the Eclipse Layout Kernel, run in a worker: on
-   *  the selection when two or more devices are selected, otherwise the
-   *  page. Applied as one undo step when it finishes, unless the page was
-   *  changed meanwhile. */
-  elkLayout: () => Promise<ElkLayoutOutcome>;
-  /** Stops a running ELK layout; nothing is moved. */
-  stopElkLayout: () => void;
+  /** `wayOut`: what was laid out has a way out of the network drawn in it. */
+  flowLayout: () => { moved: number; tiers: number; locked: number; pinned: number; scope: 'selection' | 'page'; already?: boolean; wayOut: boolean };
   /** Releases the devices somebody moved by hand after an arrangement, so
    *  the next arrangement moves them again. Returns how many there were. */
   unpinMoved: () => number;
-  /** Radial, force-directed or orthogonal — on the selection when
+  /** Hub and spoke (`radial`) or the mesh (`force`): on the selection when
    *  two or more devices are selected, otherwise the page. One undo step. */
-  autoLayout: (kind: 'radial' | 'force' | 'orthogonal') => { moved: number; scope: 'selection' | 'page'; locked: number; pinned: number; tooMany?: number; already?: boolean };
+  autoLayout: (kind: 'radial' | 'force') => { moved: number; scope: 'selection' | 'page'; locked: number; pinned: number; tooMany?: number; already?: boolean };
   routeLinks: () => number;
   addLayer: (name: string) => void;
   removeLayer: (id: string) => void;
   setLayer: (id: string, patch: Partial<Layer>) => void;
   /** Adds Physical, Logical, Overlay and Annotations where missing. */
   addStandardLayers: () => number;
-  /** Releases every link somebody pinned, so they all follow again. */
+  /** Releases every link held to a side or with an end placed by hand, so
+   *  that they all face their devices, now and after a move. Returns how
+   *  many there were. */
   unpinLinks: () => number;
+  /** Holds a link to the sides it is drawn on now, or lets it follow its
+   *  devices again, any end placed by hand included. One step. */
+  holdLinkSides: (id: string, on: boolean) => void;
   /** Lines a selection up on one edge, or evens the gaps between them. */
   copySelection: () => number;
   paste: () => number;
+  /** Copies what is selected on the page, or the objects named, a grid
+   *  step over: every one of them and the links between them, as copy and
+   *  paste would, in one step, without touching what was copied for Paste.
+   *  The copies take the selection. Returns how many objects were copied. */
+  duplicate: (ids?: readonly string[]) => number;
   /** Pastes at the coordinates the objects were copied from — onto
    *  whichever page is open, so a copy can land in the same place on another. */
   pasteInPlace: () => number;
@@ -869,6 +1028,18 @@ interface Store {
    *  one undo step. Locked shapes keep their size and are counted. */
   pasteStyle: (ids: string[], withSize: boolean) => { changed: number; skipped: number };
   selectAll: (only?: ReadonlySet<string>) => void;
+  /** Selects what is folded away behind these (devices that hold a folded
+   *  fan, folded sites' boxes), beside what is selected already; `within` is
+   *  what can be selected on the page now. Returns how many that was. */
+  selectFolded: (ids: Iterable<string>, within: ReadonlySet<string>) => number;
+  /** Lets go of what is selected behind chips: a selection begun anew on
+   *  the canvas cannot say so itself, since nothing there is drawn. */
+  dropFolded: () => void;
+  /** Lets go of what is behind one chip or in one box, and of every link
+   *  that ends there, whatever else is selected. */
+  unselectFolded: (id: string) => void;
+  /** Says how much of the selection is folded away, where any of it is. */
+  sayFolded: (key: 'fold.selected' | 'fold.copied') => boolean;
   selectNone: () => void;
   beginEditing: (id: string | null) => void;
   /** Lights `ids` and dims the rest, for `owner` (a filter where none is
@@ -886,12 +1057,34 @@ interface Store {
   setExportVendorSafe: (on: boolean) => void;
   /** The hop a pointer is on in the report, lit on the map. */
   setDiagnosisHover: (at: HopAt | null) => void;
-  setCanvasPath: (ids: string[] | null) => void;
+  setCanvasPath: (links: LinkWays | null) => void;
   requestFit: () => void;
+  /** Asks the canvas to bring these objects into view where some of them are
+   *  out of it. */
+  lookAt: (ids: readonly string[]) => void;
+  /** Asks the canvas to select and show these objects of the open page:
+   *  what a result just added, which is placed below everything already
+   *  drawn and so, on a page that has a diagram, off the screen. The canvas
+   *  answers with `selectShown`, since only it knows what it draws. */
+  showAdded: (ids: readonly string[]) => void;
+  /** The devices selected to show what a result just added, while they are
+   *  what is selected and nobody has touched the selection: the layouts
+   *  arrange the page then, not those few. Null otherwise. */
+  shownSelection: ReadonlySet<string> | null;
+  /** Selects those of `ids` on the open page that `drawn` holds, and
+   *  nothing else: what a view, a layer or a fold keeps off the canvas is
+   *  never selected unseen. Says what to bring into view: the whole page
+   *  where what is selected is all that is drawn, otherwise the selection,
+   *  so that an arrangement or a move can follow at once; null, selecting
+   *  nothing and leaving the selection as it was, where none is drawn.
+   *  Selection is no step to undo. */
+  selectShown: (ids: readonly string[], drawn: ReadonlySet<string>) => 'page' | 'selection' | null;
   /** Presentation mode: the chrome hidden, the diagram alone. A way
    *  of looking, not part of the project, so never saved. */
   presenting: boolean;
   setPresenting: (on: boolean) => void;
+  /** What was selected when presenting began, selected again after it. */
+  presentKept: PresentKept | null;
   /** The address register has a screen of its own, reached from the
    *  toolbar. The diagram stays mounted behind it — leaving comes back to the
    *  same selection and the same viewport. */
@@ -904,12 +1097,22 @@ interface Store {
    *  inspector or a finding is about. Window state, never the document. */
   aiChatOpen: boolean;
   aiChatContext: string | null;
+  /** How wide a column of the window the chat takes, px: 0 unless it is
+   *  open and docked to the right with room for it there. */
+  aiChatBeside: number;
   setAiChatOpen: (on: boolean) => void;
   /** Opens the chat with `context` (a device, a link, a finding) ready to
    *  ask about. */
   /** Opens the chat, about `context` when given, with `draft` in its box. */
   askAi: (context: string | null, draft?: string) => void;
   aiChatDraft: string | null;
+  /** The project the chat itself sent the person away from, to the
+   *  application's Settings: opened again next, it opens with its chat. */
+  aiChatReturn: string | null;
+  /** Called when a project has opened: what its unsent question was about is
+   *  in hand again (`lib/unsentQuestion`), and the text that goes back in the
+   *  chat's box is handed over. Something asked about since stays. */
+  takeUnsentQuestion: (projectId: string) => string;
   /** A terminal copilot question for the chat to send: its words, the
    *  session's lines it is about by their numbers, and what they are called
    *  where the chat shows it. Window state, never the document. */
@@ -921,6 +1124,10 @@ interface Store {
   applyAiChange: (c: ConfigChange) => void;
   approvalOpen: string | null;
   openApproval: (id: string | null) => void;
+  /** The proposals of the fix plan on screen, in the plan's order: what a
+   *  review of it goes through, whichever proposal was made first. */
+  planOrder: string[];
+  setPlanOrder: (ids: string[]) => void;
   /** The open project's investigations, its live session and the
    *  proposals waiting for a decision, as Rust last reported them. */
   investigations: InvestigationsView;
@@ -964,8 +1171,10 @@ interface Store {
   /** The session ended — at the device's end or ours. The tab stays, with
    *  what it said, until it is closed by hand: a shell that vanishes the
    *  moment it drops takes the error message with it. */
-  /** An ended session's tab takes its new session's id. */
-  reopenSshTab: (oldId: string, newId: string) => void;
+  /** An ended session's tab takes its new session's id. With `opened`,
+   *  the tab takes what the new session was opened as and comes to the
+   *  front, as a tab just opened does. */
+  reopenSshTab: (oldId: string, newId: string, opened?: Partial<SshTab>) => void;
   endSshTab: (id: string, reason: string) => void;
   /** Takes the tab away. The backend is told separately. */
   forgetSshTab: (id: string) => void;
@@ -992,6 +1201,10 @@ interface Store {
    *  go where they live now: Compare to the dock's Monitor group, the two
    *  imports to the Import dialog. */
   setToolsOpen: (on: boolean, view?: 'compare' | 'racks' | 'csv' | 'visio' | 'lifecycle' | 'settings') => void;
+  /** The section a button elsewhere opened the project's settings at;
+   *  null where they open at the one last chosen. */
+  settingsAt: string | null;
+  openProjectSettings: (section: string) => void;
   /** The Import dialog: choosing a source, or one of the two open. */
   importOpen: 'choose' | 'csv' | 'visio' | 'project' | null;
   /** Another project's pages added to this one: fresh ids throughout,
@@ -1008,9 +1221,17 @@ interface Store {
    *  with no project open. */
   appSettings: string | null;
   setAppSettings: (section: string | null) => void;
-  /** A newer release, from inside a project: the project is saved and
-   *  closed, and the start screen's Settings opens at Updates. */
-  openUpdateFromProject: () => Promise<void>;
+  /** The application's settings at a section, from wherever it is asked:
+   *  an open project is saved and closed first, since those settings live
+   *  on the start screen. A save that fails keeps the project open and
+   *  says why, and Settings is not opened. `fromChat`: the chat is what
+   *  sends the person there, and is open when this project is opened again.
+   *  `part`: the part of the section to bring into view, by its
+   *  `data-region`. */
+  openAppSettingsFromProject: (section: string, fromChat?: boolean, part?: string) => Promise<void>;
+  /** The part of the settings section just opened that is to be brought
+   *  into view; the part clears it once it has been. */
+  appSettingsPart: string | null;
   setImportOpen: (open: 'choose' | 'csv' | 'visio' | 'project' | null) => void;
   setToolsView: (view: 'compare' | 'racks' | 'csv' | 'visio' | 'lifecycle' | 'settings') => void;
   /** True while the canvas is being printed, so views set not to
@@ -1023,11 +1244,17 @@ interface Store {
   /** A topology built from a collection run, waiting for the Discover
    *  panel to open it in its review — as it opens SNMP walk files. */
   /** `leftOut`: what a collection run did not visit, and why. */
-  pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[]; leftOut?: LeftOut } | null;
+  /** `cancelled`: the run was stopped before it finished; `planOnly`: it
+   *  only planned, and read nothing to judge; `readAt`: when the run read
+   *  its tables, which is when it ended as it is kept: the same for one
+   *  run whether its result comes as it ends or is opened again later;
+   *  `reveal`: a press asked to see it, so the panel goes to it. */
+  pendingCrawlResult: { devices: CrawledDevice[]; notVisited: Neighbor[]; label: string; failures?: { address: string; reason: string }[]; leftOut?: LeftOut; cancelled?: boolean; planOnly?: boolean; readAt?: number; within?: string[]; reveal?: boolean } | null;
   setPendingCrawlResult: (r: Store['pendingCrawlResult']) => void;
   /** A Discover run on the collector, which outlives the panel. */
   /** `planOnly`: a preview of the run's plan, which draws nothing. */
-  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean } | null;
+  /** `keepDiagnostic`: the run keeps every reply, and names their folder when it ends. */
+  discoverRun: { runId: string; status: string; failures: { address: string; reason: string }[]; planOnly?: boolean; keepDiagnostic?: boolean; startedMs?: number; stopping?: boolean; within?: string[] } | null;
   setDiscoverRun: (r: Store['discoverRun']) => void;
   /** The devices of the collection run being followed, live: one row a
    *  device. Outlives the panel as the run does. */
@@ -1038,6 +1265,8 @@ interface Store {
    *  found stay here, so a tab change loses nothing. */
   tracertRun: TracertRun;
   setTracertRun: (patch: Partial<TracertRun>) => void;
+  pathMeasure: PathMeasure;
+  setPathMeasure: (patch: Partial<PathMeasure>) => void;
   collectionRun: CollectionRun;
   setCollectionRun: (patch: Partial<CollectionRun>) => void;
   /** What is dimmed. View state, not saved with the project. */
@@ -1071,7 +1300,9 @@ interface Store {
   addInkStroke: (s: InkStroke) => void;
   /** The stroke being drawn, before it is kept. */
   inkDraft: InkStroke | null;
-  removeInkStroke: (id: string) => void;
+  /** `sameStep`: the eraser is still down, and has rubbed out another
+   *  already: one drag of it is one step. */
+  removeInkStroke: (id: string, sameStep?: boolean) => void;
   setFocus: (f: { ids: string[]; hops: number } | null) => void;
   requestPanelTab: (tab: string | null) => void;
   /** A seed for Discover to start from, handed over once and then cleared. */
@@ -1086,6 +1317,8 @@ interface Store {
   requestDockFilter: (f: 'all' | 'problems' | 'down' | null) => void;
   setGridSnap: (on: boolean) => void;
   setPortLabels: (mode: PortLabelMode) => void;
+  /** The ground the diagram is drawn on, kept with the project. */
+  setGround: (ground: 'dark' | 'light') => void;
   /** The project's credential rules by subnet or vendor. */
   setCredentialRules: (rules: CredentialRule[]) => void;
   /** Records guided-tour steps as done, or hides the tour. No-ops on
@@ -1234,7 +1467,7 @@ interface Store {
   addStack: (stack: Omit<Stack, 'id'>) => string | null;
   updateStack: (id: string, patch: Partial<Omit<Stack, 'id'>>) => string | null;
   removeStack: (id: string) => void;
-  buildRacksFromDevices: () => { racks: number; placed: number; full: string[] };
+  buildRacksFromDevices: () => BuiltRacks;
   restoreRecovery: () => void;
   discardRecovery: () => void;
   arrange: (
@@ -1291,6 +1524,11 @@ interface Store {
   linkStatus: (edgeId: string) => HealthStatus;
 
   commit: (label?: string) => void;
+  /** Runs `edit` as one step to undo, whatever it does and however many
+   *  things it changes: the step is taken before it, and what it calls takes
+   *  none of its own. Changing nothing, it leaves no step. For work done in
+   *  one go: nothing awaited inside is part of it. */
+  asOneStep: <T>(edit: () => T) => T;
   /** A step for an edit made by hand to one thing (`key` names it). Edits
    *  to the same thing in quick succession are one step. */
   commitEdit: (key: string) => void;
@@ -1358,6 +1596,11 @@ interface Store {
    *  stencil pack, since nothing was deleted from disk. */
   removeCustomShape: (id: string) => void;
   setCanvas: (patch: Partial<ProjectPage['canvas']>) => void;
+  /** Keeps with the open page the size its sheet has grown to. That size
+   *  follows from where the devices stand, so it is no change of anybody's:
+   *  the project is not marked changed for it, and it is written at the
+   *  next save. */
+  keepSheet: (rect: NonNullable<ProjectPage['canvas']['sheetRect']>) => void;
   /** One page's links replaced as one undo step — the page named, not the
    *  one in front, because what replaces them may have taken a while. */
   setPageEdges: (pageId: string, edges: TopoEdge[], label: string) => void;
@@ -1367,8 +1610,28 @@ interface Store {
   setPanelOpen: (open: boolean) => void;
   setPaletteOpen: (open: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
-  setStatusMessage: (msg: string | null) => void;
+  /** `written` is the file or folder the message says was written, for
+   *  "Show in folder" beside it. */
+  setStatusMessage: (msg: string | null, written?: string | null) => void;
+  /** Says something about the diagram that no step on it goes with: what is
+   *  chosen, folded, or already arranged. What a step did needs no telling
+   *  apart, and is said with `setStatusMessage`. `about`: what it says is
+   *  what is selected now, and it goes when that changes. */
+  sayOfDiagram: (msg: string, about?: 'selection') => void;
 }
+
+/** The path to show in its folder beside the status message: set only
+ *  while the message on screen is the one that named it. */
+export const statusWrittenPath = (s: Pick<Store, 'statusMessage' | 'statusWritten'>): string | null =>
+  s.statusWritten && s.statusWritten.message === s.statusMessage ? s.statusWritten.path : null;
+
+/** Whether the status line was said to be about the diagram. */
+export const statusOfDiagram = (s: Pick<Store, 'statusMessage' | 'statusOfPage'>): boolean =>
+  s.statusMessage !== null && s.statusOfPage === s.statusMessage;
+
+/** Whether the status line says what is selected. */
+export const statusOfSelection = (s: Pick<Store, 'statusMessage' | 'statusOfChosen'>): boolean =>
+  s.statusMessage !== null && s.statusOfChosen === s.statusMessage;
 
 /** How many results the live sparkline shows. */
 const RECENT_SAMPLES = 120;
@@ -1453,6 +1716,20 @@ function groupOf(node: TopoNode | undefined): string | undefined {
   return (node?.data as { groupId?: string } | undefined)?.groupId;
 }
 
+/** The devices of a page that are selected. */
+const selectedIds = (page: { nodes: readonly TopoNode[] }): Set<string> => new Set(page.nodes.filter((n) => n.selected).map((n) => n.id));
+
+/**
+ * The open page's objects as a layout is given them. A selection made by a
+ * person is what they want arranged. One the application made, to show what
+ * a discovery just added, is not: it goes in as none, and the page is
+ * arranged with the new devices in it.
+ */
+function forArranging(s: Pick<Store, 'doc' | 'shownSelection'>): TopoNode[] {
+  const { nodes } = activePage(s.doc);
+  return s.shownSelection ? nodes.map((n) => (n.selected ? { ...n, selected: false } : n)) : nodes;
+}
+
 /**
  * Applies React Flow's changes, then carries the rest of a group along.
  *
@@ -1517,6 +1794,26 @@ export function moveGroups(changes: NodeChange<TopoNode>[], before: TopoNode[]):
   });
 }
 
+/** What of the open page is folded away now, and behind what. */
+export function foldsNow(s: Pick<Store, 'doc' | 'collapsed' | 'autoCollapsed' | 'foldedGroups' | 'printing'>): PageFolds {
+  return foldsOfPage(activePage(s.doc), s);
+}
+
+/**
+ * React Flow's changes, or the arrow keys', applied to the page: groups and
+ * sections carried as `moveGroups` carries them, and with each device that
+ * holds a folded fan its fan, and with a selection what of it is folded
+ * away. What stands on the canvas is what the changes name; what stands
+ * behind a chip they cannot name.
+ */
+export function moveNodes(changes: NodeChange<TopoNode>[], before: TopoNode[], folds: PageFolds, layers: ProjectPage['canvas']['layers']): TopoNode[] {
+  const after = moveGroups(changes, before);
+  if (folds.holderOf.size === 0) return after;
+  const pulled = new Set<string>();
+  for (const c of changes) if (c.type === 'dimensions' && c.resizing) pulled.add(c.id);
+  return carryFolded(before, after, folds, { layers, selection: true, not: pulled });
+}
+
 /** What was copied. Kept while the project is open and dropped when it is
  *  closed: a copy is one project's devices, with their names and addresses,
  *  and nothing of one project is carried into another. */
@@ -1544,15 +1841,20 @@ const LEFT_WITH_THE_PROJECT = () => ({
   exportVendorSafe: false,
   canvasPath: null,
   requestedSeed: null,
-  tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
+  tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [], cut: 'limit' as const, from: '', to: '', address: null },
+  pathMeasure: { busy: false, from: '', to: '', measured: null },
   collectionRun: { busy: false, live: [], finished: null },
   backupHandover: null,
   pathQuestion: { to: '', app: '', protocol: 'tcp' as const, port: '', vrf: '' },
   whereIsRequest: null,
+  tracertRequest: null,
+  tracertTo: null,
   terminalConnectRequest: null,
   revealRequest: null,
   statusMessage: null,
-  elkBusy: false,
+  statusWritten: null,
+  statusOfPage: null,
+  statusOfChosen: null,
   panelRequest: null,
   dockFilterRequest: null,
   pendingCrawlResult: null,
@@ -1576,15 +1878,35 @@ const LEFT_WITH_THE_PROJECT = () => ({
   aiChatAsk: null,
   aiChanges: {},
   approvalOpen: null,
+  planOrder: [],
   investigations: NO_INVESTIGATIONS,
   // A save refused in this project is this project's question.
   saveConflict: null,
 });
 
+/**
+ * Where a project opens: on its diagram. Which full screen is in front, which
+ * of the dock's tabs shows and whether the dock has the canvas's room are the
+ * window's, not the project's, and nothing keeps them per project; left as
+ * the project before had them, the next one opened on that one's screen. The
+ * dock is on its first tab and folded, unless the person opened it here and
+ * left it so: open from the first start, it took the lower part of the window
+ * and the rail marked Monitor in place of Diagram.
+ */
+const FIRST_SCREEN = () => ({
+  registerOpen: false,
+  toolsOpen: false,
+  helpOpen: false,
+  importOpen: null,
+  dockTab: 'objects' as const,
+  dockMax: false,
+  panelOpen: viewPref('panelOpen', false),
+});
+
 /** Every device on every page, as a rack sees it. */
 function rackables(doc: ProjectDocument): Rackable[] {
   return allNodes(doc)
-    .filter((n) => n.type === 'device')
+    .filter(listedForRacks)
     .map((n) => rackableOf(n.id, n.data as DeviceNodeData));
 }
 
@@ -1676,6 +1998,19 @@ function namedFromMarks(doc: ProjectDocument, s: { selectedNodeId: string | null
   return { selectedNodeId: null, selectedEdgeId: null };
 }
 
+/** The page with these of its marks let go, and the name following them; the
+ *  state as it is where none of them is marked. */
+function withoutMarks(s: Store, page: ProjectPage, node: (n: TopoNode) => boolean, edge: (e: TopoEdge) => boolean) {
+  const nodeGoes = (n: TopoNode) => Boolean(n.selected) && node(n);
+  const edgeGoes = (e: TopoEdge) => Boolean(e.selected) && edge(e);
+  if (!page.nodes.some(nodeGoes) && !page.edges.some(edgeGoes)) return s;
+  const doc = withPage(s.doc, {
+    nodes: page.nodes.map((n) => (nodeGoes(n) ? { ...n, selected: false } : n)),
+    edges: page.edges.map((e) => (edgeGoes(e) ? { ...e, selected: false } : e)),
+  });
+  return { doc, ...namedFromMarks(doc, s) };
+}
+
 /**
  * The named object after a step back or forward. The pages come back with
  * the marks they had, so where the step moved the marks, changed the page
@@ -1694,6 +2029,19 @@ function namedAfterStep(before: ProjectDocument, after: ProjectDocument, s: { se
     (s.selectedEdgeId !== null && !page.edges.some((e) => e.id === s.selectedEdgeId));
   if (!gone && before.activePageId === after.activePageId && marks(before) === marks(after)) return {};
   return namedFromMarks(after, s);
+}
+
+/** Says what a step undone or done again was, where the screen that shows it
+ *  is not the one in front. */
+function sayStep(which: 'undo' | 'redo', before: HistoryEntry, after: HistoryEntry, s: Pick<Store, 'toolsOpen' | 'toolsView' | 'registerOpen' | 'setStatusMessage'>): void {
+  const seen = stepShows(before, after);
+  if (!seen) return;
+  if (seen.where === 'racks' && s.toolsOpen && s.toolsView === 'racks') return;
+  if (seen.where === 'lifecycle' && s.toolsOpen && s.toolsView === 'lifecycle') return;
+  if (seen.where === 'register' && s.registerOpen) return;
+  const where = t(`step.where.${seen.where}`);
+  const names = namesSaid(seen.names, (count) => t('step.more', { count }));
+  s.setStatusMessage(names ? t(`step.${which}.named`, { where, names }) : t(`step.${which}`, { where }));
 }
 
 /** A section given the place and size a layout's refit worked out for it. */
@@ -1725,24 +2073,53 @@ function placePaste(set: (fn: (s: Store) => Partial<Store>) => void, fresh: Clip
  * Crash recovery.
  *
  * Edits are already saved for real 2.5 seconds after they stop, so the slot
- * here covers only the window that save can miss: the app dying mid-edit, or
- * the machine going down before the debounce fires. Written every minute, on
- * the way out, and before a rearrangement of the whole page is drawn (see
+ * here covers only the window that save can miss: the app dying mid-edit, the
+ * machine going down before the debounce fires, or the system ending the app
+ * without the page being asked (macOS does so for Quit from the Dock and for
+ * logging out). Written about two seconds after a change, on the way out, and before a rearrangement of the whole page is drawn (see
  * `applyRearranged`); offered back only when it is newer than the last real
  * save — an old slot is stale, not a recovery.
  */
 const recoveryKey = (id: string) => `corelens.recovery.${id}`;
-let recoveryTimer: ReturnType<typeof setInterval> | null = null;
+/** Stops the watch that writes the slot after a change. */
+let recoveryWatch: (() => void) | null = null;
 let recoveryUnload: (() => void) | null = null;
-/** The document the slot was last written with, so the same one is not
- *  written out again minute after minute. */
-let recoveryHolds: { id: string; document: ProjectDocument } | null = null;
-/** Calls off a write of the slot that is waiting for a pause. */
-let recoveryWaiting: (() => void) | null = null;
+/** The document and the project details the slot was last written with, so
+ *  the same ones are not written out again minute after minute; when, and
+ *  whether it was written whole. */
+let recoveryHolds: { id: string; document: ProjectDocument; meta: ProjectMeta; savedAt: number; whole: boolean } | null = null;
+/** What a person types about a project, which is unsaved work like the
+ *  drawing: the slot holds these with it. */
+const DETAILS = ['name', 'customer', 'site', 'ticket', 'engineer', 'description'] as const;
+type Details = Pick<ProjectMeta, (typeof DETAILS)[number]>;
+const detailsOf = (from: Partial<Details> | undefined): Partial<Details> =>
+  Object.fromEntries(DETAILS.flatMap((k) => (typeof from?.[k] === 'string' ? [[k, from[k]]] : [])));
 
 // A project kept in the company folder: the shared copy's `updatedAt`
 // this machine last saw, and the minute-by-minute refresh of its lock.
 let keptSeenAt: number | null = null;
+/** The shared copy, by its stamp, that the person chose this machine's over
+ *  and that has been kept aside: the write that replaces it says so, for the
+ *  machine it came from. */
+let replacing: number | null = null;
+/** What of the open project is in this machine's database: the document
+ *  object that was written, and the details with it. A project kept in a folder counts as unsaved
+ *  until the folder has it too; its work is safe from here on. */
+let inDatabase: { id: string; doc: ProjectDocument; meta: ProjectMeta } | null = null;
+/** The open project as the database gave it or last took it, with the stamp
+ *  it has there: what the slot's changes are changes to. Null where the
+ *  opening gave the document another shape than the stored one, until the
+ *  first save. */
+let asSaved: { id: string; at: number; doc: ProjectDocument } | null = null;
+/** The unsaved work on offer, whole: what it was a change to is saved over
+ *  by the next autosave, before the offer has to be answered. */
+let onOffer: { id: string; slot: Slot } | null = null;
+/** The same project details, whatever the time of their last save: a save
+ *  that comes back while another is under way changes that and no more. */
+const sameDetails = (a: ProjectMeta | null, b: ProjectMeta | null): boolean =>
+  a === b || (a !== null && b !== null && (Object.keys({ ...a, ...b }) as (keyof ProjectMeta)[]).every((k) => k === 'updatedAt' || a[k] === b[k]));
+/** The last write of the undo history, which a save does not wait for. */
+let historyWrite: Promise<void> = Promise.resolve();
 /** The stamp of the open project as it is stored on this machine: what
  *  this window last read or wrote, and the only copy its saves may replace.
  *  Kept apart from `meta.updatedAt`, which takes a save's stamp only when
@@ -1757,6 +2134,9 @@ let writing: Promise<void> | null = null;
  *  never waits on a share. Two sent together both named the copy from
  *  before either, and the second was told it had replaced a colleague's. */
 let keeping: Promise<void> | null = null;
+/** The project whose last write to the shared folder failed, which the
+ *  app's log has been told of. */
+let sharedWriteFailed: string | null = null;
 /** The second try of an autosave that could not be written. */
 let autosaveRetry: ReturnType<typeof setTimeout> | null = null;
 const AUTOSAVE_RETRY_MS = 10_000;
@@ -1765,6 +2145,16 @@ const AUTOSAVE_RETRY_MS = 10_000;
  *  owed a second try; and how many in a row have failed. */
 let autosaveSaid: { reason: unknown } | null = null;
 let autosaveFailures = 0;
+
+/** What the status line said last of work that is not saved. Untrue once a
+ *  save goes through, and taken away then. */
+let unsavedSaid: string | null = null;
+/** Says in the status line that the project's work is not saved, or that it
+ *  was kept open because of it. */
+export function sayUnsaved(message: string): void {
+  unsavedSaid = message;
+  useStore.setState({ statusMessage: message });
+}
 
 function stopAutosaveRetry(): void {
   if (autosaveRetry) clearTimeout(autosaveRetry);
@@ -1792,9 +2182,7 @@ export function autosaveFailureSaid(reason: unknown): boolean {
 function retryAutosave(get: () => Store, id: string, reason: unknown): void {
   if (autosaveRetry) clearTimeout(autosaveRetry);
   autosaveSaid = { reason };
-  // The app's log is told of the first in a row, not of every try.
   autosaveFailures += 1;
-  if (autosaveFailures === 1) reportBoundaryError('autosave', reason);
   autosaveRetry = setTimeout(() => {
     autosaveRetry = null;
     const now = get();
@@ -1808,15 +2196,85 @@ function retryAutosave(get: () => Store, id: string, reason: unknown): void {
   }, AUTOSAVE_RETRY_MS);
 }
 /** Whoever is waiting on the answer to `copyQuestion`. */
-let answerCopy: ((use: 'local' | 'shared') => void) | null = null;
+let answerCopy: ((use: CopyAnswer) => void) | null = null;
 
 /** Asks which of a kept project's two copies to open, and waits. */
-function askWhichCopy(set: (patch: Partial<Store>) => void, question: NonNullable<Store['copyQuestion']>): Promise<'local' | 'shared'> {
+/**
+ * Which opening of a project is the one in progress, and which was started
+ * last. An opening waits on the backend at every step. One that was given
+ * up on, or that a later one has overtaken, finds the first number moved on
+ * when its next answer arrives and does nothing more: it must not open a
+ * project behind a screen that has moved on, or leave the backend
+ * answering for one.
+ */
+let openingTurn = 0;
+let openingStarted = 0;
+/**
+ * The opening a closing is part of: handed over by `openProject` as it
+ * calls `closeProject`, which reads it before it waits for anything. An
+ * opening lets go of the project before it first, and that closing ends
+ * with the opening: one given up on, or overtaken, must not go on to empty
+ * the window when its answer arrives, over the start screen's words or
+ * over a project opened since.
+ */
+let closingForTurn: number | null = null;
+/** Which reading of the settings was asked for last: see `loadSettings`. */
+let settingsAsked = 0;
+
+/** Gives up on the opening in progress: whatever it is waiting for, it
+ *  stops at when that arrives. For a caller that has stopped waiting and
+ *  shown another screen. */
+export function abandonOpening(): void {
+  openingTurn += 1;
+  // The settings it may be reading are the project's, which is not open.
+  settingsAsked += 1;
+}
+
+/**
+ * How long each thing asked of the backend as a project is let go is
+ * given: its monitoring stopped, its jobs cancelled, its lock released,
+ * its shells closed, the backend told that no project is open. Each is
+ * asked for what it stops. None decides whether the project closes or the
+ * next one opens, so one that never answers is passed over: waited for
+ * without a limit, a shell that had stopped listening left Close project
+ * doing nothing and the project list opening nothing.
+ */
+export const LET_GO_MS = 4000;
+const letGo = <T>(asked: Promise<T>, otherwise: T): Promise<T> => within(asked, LET_GO_MS, otherwise).catch(() => otherwise);
+
+/**
+ * Which of a kept project's two copies the person chose to open, and the
+ * name the other was kept aside under, from the moment that copy is kept
+ * until an opening has gone on to open what was chosen. An opening given
+ * up in between leaves it here, and the next opening of the same two
+ * copies neither asks again nor keeps the other copy aside a second time.
+ */
+let chosenCopy: { id: string; localAt: number; sharedAt: number; use: 'local' | 'shared'; aside: string } | null = null;
+
+function askWhichCopy(set: (patch: Partial<Store>) => void, question: CopyQuestionAsked): Promise<CopyAnswer> {
   return new Promise((resolve) => {
+    // One question at a time: one it takes the place of is put off.
+    answerCopy?.('later');
     answerCopy = resolve;
     set({ copyQuestion: question });
   });
 }
+
+/** The question about a kept project's two copies, from where its folder
+ *  stands. */
+const copyQuestionOf = (kind: NonNullable<CopyQuestionAsked['kind']>, meta: ProjectMeta, localAt: number, sharedAt: number, status: KeptStatus | null): CopyQuestionAsked => ({
+  kind,
+  id: meta.id,
+  name: meta.name,
+  sharedName: status?.name && status.name !== meta.name ? status.name : null,
+  localAt,
+  sharedAt,
+  savedBy: personName(status?.savedBy),
+  by: status?.lock && !status.lock.mine && !status.lock.stale ? personName(status.lock) : null,
+});
+
+/** How often the folder is looked at for who has the project open. */
+const LOCK_LOOK_MS = 20_000;
 
 /**
  * The shared copy of a kept project, read as this project and no other,
@@ -1852,16 +2310,18 @@ const andThen = (first: string | null, then: string | null): string | null => (f
 async function keepAside(get: () => Store, pkg: ProjectPackage, which: 'local' | 'shared' | 'window' | 'unsaved', workspaceId?: string): Promise<string> {
   const now = Date.now();
   const meta: ProjectMeta = { ...pkg.meta, id: uid(), name: asideName(pkg.meta.name, which, when, pkg.meta.updatedAt), createdAt: now, updatedAt: now, archived: false };
-  const copy = JSON.parse(JSON.stringify(pkg.document)) as ProjectDocument;
+  const copy = JSON.parse(JSON.stringify(withoutViewState(pkg.document as ProjectDocument))) as ProjectDocument;
   if (Array.isArray(copy.probes)) copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
   // Beside the project it is a copy of, in its workspace and its folder.
   await ipc.saveProject({ meta, documentVersion: pkg.documentVersion ?? 1, document: copy }, null, workspaceId ?? get().workspaceTree.placement[pkg.meta.id] ?? null);
+  rememberUnchecked(meta.id, copy, now);
   const folder = get().folderTree.placement[pkg.meta.id];
   if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
   return meta.name;
 }
 let lockTimer: ReturnType<typeof setInterval> | null = null;
-const when = (ms: number) => new Date(ms).toLocaleString();
+/** An instant in a line this window says, written the way the Times setting says. */
+const when = (ms: number) => formatTime(ms, useStore.getState().settings.timeFormat);
 
 function stopWatchingLock(): void {
   if (lockTimer) clearInterval(lockTimer);
@@ -1869,39 +2329,197 @@ function stopWatchingLock(): void {
 }
 
 /** Takes or refreshes this machine's lock, and keeps the banner honest
- *  about whose it is; then again every minute while the project is open. */
+ *  about whose it is and who else has come; then again every twenty seconds
+ *  while the project is open. */
 async function watchLock(get: () => Store, set: (patch: Partial<Store>) => void, id: string): Promise<void> {
   stopWatchingLock();
+  const kept = () => get().meta?.id === id && Boolean(get().settings.projectFolder);
+  // A folder that has stopped answering is asked once and waited for: each
+  // look sent after it would only wait beside it.
+  let looking = false;
   const refresh = async () => {
-    if (get().meta?.id !== id || !get().settings.projectFolder) return;
+    if (looking || !kept()) return;
+    looking = true;
     const lock = await ipc.keepProjectLock(id).catch(() => null);
-    set({ sharedNotice: heldBy(lock, when) });
+    looking = false;
+    // Answered late, it says nothing of a project opened since.
+    if (kept()) set({ sharedNotice: heldBy(lock, when) });
   };
   await refresh();
-  lockTimer = setInterval(() => void refresh(), 60_000);
+  if (!kept()) return;
+  stopWatchingLock();
+  lockTimer = setInterval(() => void refresh(), LOCK_LOOK_MS);
 }
 
-/** Writes the slot: the open document while it has unsaved work or, given
- *  one, a document that is about to become the open one. Returns whether it
- *  was written. */
-function writeRecovery(get: () => Store, about?: ProjectDocument): boolean {
-  const { meta, doc, dirty, recovery } = get();
+/**
+ * Writes the open project's shared copy, where it is kept in the company
+ * folder: the same files the folder export writes, never the vault.
+ *
+ * Over the copy this machine last read or wrote and no other: a colleague's
+ * save since is left as it is. Resolves to whether the person is to be asked
+ * which of the two to use. Until that is answered nothing more goes to the
+ * folder, and only a save by hand (`auto` false) asks again.
+ */
+async function writeSharedCopy(get: () => Store, set: (patch: Partial<Store>) => void, meta: ProjectMeta, document: ProjectDocument, auto: boolean): Promise<boolean> {
+  const stillOpen = () => get().meta?.id === meta.id;
+  const toFolder = () => stillOpen() && Boolean(get().settings.projectFolder);
+  if (toFolder()) {
+    // One write of the shared copy at a time, each in its turn: the
+    // stamp it names is then the one the write before it left there.
+    while (keeping) await keeping;
+  }
+  // Asked again: the project may have been closed, or let go from the
+  // folder, while this write waited its turn.
+  if (!toFolder()) return false;
+  if (get().sharedAhead) return !auto;
+  // Saved again while this waited its turn: that save writes the folder
+  // too, and what is older must not go there after it.
+  if (storedAt?.id === meta.id && storedAt.at !== meta.updatedAt) return false;
+  let done: () => void = () => undefined;
+  keeping = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  try {
+    const { json, yaml } = await projectFolderFiles({ meta, documentVersion: 1, document } as unknown as Record<string, unknown>);
+    const over = keptSeenAt;
+    const written = await ipc.keepProject(meta.id, json, yaml, over, replacing !== null && replacing === over);
+    if (!stillOpen()) return false;
+    const ahead = refusedBy(written.refused);
+    if (ahead !== null) {
+      set({ sharedNotice: heldBy(written.lock, when), sharedAhead: { at: ahead, by: personName(written.refusedBy) } });
+      return true;
+    }
+    keptSeenAt = meta.updatedAt;
+    replacing = null;
+    sharedWriteFailed = null;
+    set({
+      sharedNotice: heldBy(written.lock, when),
+      ...(written.unreadableKept ? { statusMessage: t('shared.unreadableKept', { file: written.unreadableKept }) } : {}),
+    });
+  } catch (err) {
+    // Tried again at every save, and logged once for as long as it fails.
+    if (sharedWriteFailed !== meta.id) reportSaveFailure('shared folder', err, [get().settings.projectFolder, get().settings.sharedProjectsFolder]);
+    sharedWriteFailed = meta.id;
+    if (stillOpen()) set({ statusMessage: `Saved on this machine, but not to the shared folder: ${problemText(err)}` });
+  } finally {
+    keeping = null;
+    done();
+  }
+  return false;
+}
+
+/**
+ * Writes the slot: the open document while it has unsaved work or, given
+ * one, a document that is about to become the open one. Returns whether the
+ * work is kept: there, or in the database already.
+ *
+ * It holds the changes to the copy in the database, or the whole document:
+ * where that copy is not known to be the one the work was drawn on, and
+ * where the window may go without a save (`whole`), after which nothing
+ * here can write the slot again.
+ */
+function writeRecovery(get: () => Store, about?: ProjectDocument, whole = false): boolean {
+  const { meta, doc, dirty, recovery, saveConflict } = get();
   // Unsaved work from before a crash is on offer and not yet answered:
   // the slot holds it, and is not written over until it is.
   if (!meta || (!dirty && !about) || recovery) return false;
   const document = about ?? doc;
-  // The slot holds this very document already: not written out again.
-  if (recoveryHolds?.id === meta.id && recoveryHolds.document === document) return true;
-  try {
-    // A picture many devices carry is written once (`keptJson`): written
-    // once per device, a page of devices drawn with stencils did not fit.
-    localStorage.setItem(recoveryKey(meta.id), keptJson({ savedAt: Date.now(), document }));
-    recoveryHolds = { id: meta.id, document };
+  // It is in this machine's database, and only the shared folder is still
+  // to have it: a slot written now would be offered back at the next
+  // opening as work the save had missed.
+  if (!saveConflict && inDatabase?.id === meta.id && inDatabase.doc === document && sameDetails(inDatabase.meta, meta)) {
+    clearRecovery(meta.id);
     return true;
-  } catch {
-    /* storage full or blocked — the debounced real save still runs */
-    return false;
   }
+  // The slot holds this very document already: not written out again.
+  const held = recoveryHolds?.id === meta.id && recoveryHolds.document === document && sameDetails(recoveryHolds.meta, meta) ? recoveryHolds : null;
+  if (held && (held.whole || !whole)) return true;
+  // What differs from the copy in the database is written, as changes to
+  // it by its stamp: a few objects, where the whole of a large page holds
+  // the window up each time and past a size is refused by the engine.
+  // While a save is on its way that copy is one of two, so the whole is
+  // written; so it is where the change cannot be said.
+  const saved = !writing && asSaved?.id === meta.id && asSaved.at === storedAt?.at ? asSaved : null;
+  const change = saved ? changeOf(saved.doc, document) : null;
+  // The same work written again is as old as it was: a save on its way
+  // that arrives after all has it.
+  const savedAt = held?.savedAt ?? Date.now();
+  const put = (what: object, all: boolean): boolean => {
+    try {
+      // A picture many devices carry is written once (`keptJson`): written
+      // once per device, a page of devices drawn with stencils did not fit.
+      localStorage.setItem(recoveryKey(meta.id), keptJson({ savedAt, details: detailsOf(meta), ...what }));
+      recoveryHolds = { id: meta.id, document, meta, savedAt, whole: all };
+      return true;
+    } catch {
+      /* storage full or blocked — the debounced real save still runs */
+      return false;
+    }
+  };
+  const asChange = () => saved !== null && change !== null && put({ since: saved.at, change }, false);
+  const asWhole = () => put({ ...(saveConflict ? { apart: true } : {}), document: withoutViewState(document) }, true);
+  // Whole it may not fit where its changes do.
+  return whole || !change ? asWhole() || held !== null || asChange() : asChange();
+}
+
+/** Keeps unsaved work that is on offer whole in the slot, to be offered
+ *  until it is answered: the copy it was drawn on is about to be replaced,
+ *  by the shared folder's or by the next autosave. */
+function keepOnOffer(id: string, slot: Slot): void {
+  if (slot.apart) return;
+  try {
+    localStorage.setItem(recoveryKey(id), keptJson({ savedAt: slot.savedAt, details: slot.details, apart: true, document: withoutViewState(slot.document) }));
+    slot.apart = true;
+  } catch {
+    /* it does not fit, or storage is blocked: on offer in this window only */
+  }
+}
+
+/** How soon the slot's write looks again at a save that is on its way, and
+ *  how long it waits for one in all. */
+const SAVE_LOOK_MS = 250;
+const SAVE_WAIT_MS = 2000;
+
+/**
+ * Writes the slot a couple of seconds after each change that is not saved,
+ * until what it returns is called.
+ *
+ * The first change after a write arms the next one, and what is drawn until
+ * then goes with it, so changes that never pause are written every two
+ * seconds and no oftener. Nothing is written while the project is view only:
+ * nothing can be drawn there, and what was unsaved when it became so was
+ * saved or kept then.
+ */
+export function watchRecovery(get: () => Store, hands: Hands = windowHands()): () => void {
+  let off: (() => void) | null = null;
+  let took = 0;
+  let savingSince: number | null = null;
+  const write = () => {
+    off = null;
+    if (get().viewOnly) return;
+    // A save is on its way: it ends in a moment, and what it did not take
+    // is then a change to what it wrote. One that does not end is not
+    // waited for: then above all the copy is wanted.
+    if (!writing) savingSince = null;
+    else if (Date.now() - (savingSince ??= Date.now()) < SAVE_WAIT_MS) {
+      off = whenQuiet(write, { ...RECOVERY_TIMES, after: SAVE_LOOK_MS }, hands);
+      return;
+    }
+    const from = performance.now();
+    writeRecovery(get);
+    took = performance.now() - from;
+  };
+  const stop = useStore.subscribe((s, was) => {
+    if (s.doc === was.doc && s.meta === was.meta && s.dirty === was.dirty && s.recovery === was.recovery) return;
+    if (off || !s.meta || !s.dirty || s.viewOnly || s.recovery) return;
+    const after = Math.max(RECOVERY_TIMES.after, took * RECOVERY_REST);
+    off = whenQuiet(write, { ...RECOVERY_TIMES, after }, hands);
+  });
+  return () => {
+    stop();
+    off?.();
+    off = null;
+  };
 }
 
 /**
@@ -1911,19 +2529,27 @@ function writeRecovery(get: () => Store, about?: ProjectDocument): boolean {
  * Drawing one is the heaviest thing the window does, every device and
  * every link at once, and a window that does not survive it (the system
  * ends a page that takes more memory than it allows) loses whatever was
- * not yet saved; the slot's own timer can be a minute behind. So the
+ * not yet saved; the slot's own watch can be seconds behind. So the
  * result is in the slot before the page is told of it, whatever is
  * driving the page: a later save clears it as it clears any other.
  */
-function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void, rearranged: (state: Store) => ProjectDocument): void {
+function applyRearranged(get: () => Store, set: (patch: Partial<Store>) => void, rearranged: (state: Store) => ProjectDocument, chosen?: ReadonlySet<string>): void {
   if (get().refuseViewOnly()) return;
-  const doc = rearranged(get());
+  let doc = rearranged(get());
+  // A selection rearranged (`chosen`): a fan folded away behind one of its
+  // devices, and not of the selection itself, goes where its device went.
+  if (chosen) {
+    const placed = activePage(doc);
+    const nodes = carryFolded(activePage(get().doc).nodes, placed.nodes, foldsNow(get()), { layers: placed.canvas.layers, stay: chosen });
+    if (nodes !== placed.nodes) doc = withPage(doc, { nodes, canvas: { ...placed.canvas, sheetRect: pageForContent(nodes) } });
+  }
   writeRecovery(get, doc);
   set({ doc, dirty: true });
 }
 
 function clearRecovery(id: string): void {
   if (recoveryHolds?.id === id) recoveryHolds = null;
+  if (onOffer?.id === id) onOffer = null;
   try {
     localStorage.removeItem(recoveryKey(id));
   } catch {
@@ -1931,21 +2557,108 @@ function clearRecovery(id: string): void {
   }
 }
 
-function readRecovery(id: string): { savedAt: number; document: ProjectDocument } | null {
+/** Whether the slot holds the open project as it is, its details with it. */
+const keptForRecovery = (get: () => Store): boolean => {
+  const { meta, doc } = get();
+  return meta !== null && recoveryHolds?.id === meta.id && recoveryHolds.document === doc && sameDetails(recoveryHolds.meta, meta);
+};
+
+/** How long the undo history of the last save is waited for: it is worth a
+ *  moment, and never holds a closing up. */
+const HISTORY_LIMIT_MS = 1000;
+
+/** What is said of a project kept open because its work is not saved. */
+export const stayedOpen = (notSaved: NotSaved): string =>
+  notSaved.why === 'failed' ? t('leaving.stayedWhy', { reason: notSaved.reason }) : t('leaving.stayed');
+
+/** Asks whether to go without the work that could not be saved. */
+export async function closeWithoutSaving(get: () => Store, notSaved: NotSaved, what: 'project' | LeavingWhy): Promise<boolean> {
+  const why =
+    notSaved.why === 'failed' ? t('leaving.failed', { reason: notSaved.reason.replace(/[.!?]+$/, '') })
+    : notSaved.why === 'late' ? t('leaving.late', { seconds: SAVE_LIMIT_MS / 1000 })
+    : t('leaving.conflict', { when: when(notSaved.at) });
+  const after = keptForRecovery(get) ? t('leaving.offered') : t('leaving.lost');
+  const yes = what === 'update' ? t('leaving.yesUpdate') : what === 'goBack' ? t('leaving.yesGoBack') : t('leaving.yes');
+  // A save that was only slow, or an autosave tried again, may go through
+  // while the question stands: nothing is unsaved then, and what was asked
+  // for goes ahead.
+  const id = get().meta?.id;
+  const untilTrue = (goAhead: () => void) => useStore.subscribe((now) => {
+    if (now.meta?.id === id && !now.dirty) goAhead();
+  });
+  return confirmInApp(`${why} ${after}`, { yes, no: t('leaving.no'), danger: true, untilTrue });
+}
+
+interface Slot {
+  savedAt: number;
+  document: ProjectDocument;
+  details: Partial<Details>;
+  /** It is in no saved copy, whatever their stamps say: work refused
+   *  because another window had saved, or an offer not yet answered. */
+  apart?: boolean;
+}
+
+/** The slot, whole. `saved` gives the copy in the database, asked for only
+ *  where the slot holds changes to it: the open project's own unless the
+ *  project is just being read. */
+function readRecovery(id: string, saved: () => { at: number; doc: ProjectDocument } | null = () => (asSaved?.id === id ? asSaved : null)): Slot | null {
+  if (onOffer?.id === id) return onOffer.slot;
   try {
     const raw = localStorage.getItem(recoveryKey(id));
     if (!raw) return null;
-    const slot = parseKept(raw) as { savedAt?: number; document?: ProjectDocument };
+    const slot = parseKept(raw) as { savedAt?: number; document?: ProjectDocument; details?: Partial<Details>; since?: number; change?: DocumentChange; apart?: boolean };
+    if (typeof slot.savedAt === 'number' && slot.change) {
+      // Of use only with the very copy it was taken from: a later save has
+      // it all already, and an earlier one is not what was drawn on.
+      const base = saved();
+      const document = base && base.at === slot.since ? withChange(base.doc, slot.change) : null;
+      return document ? { savedAt: slot.savedAt, document, details: detailsOf(slot.details) } : null;
+    }
     // A slot written has no `pages` — pre-migration shape, and
     // restoreRecovery merges this straight onto emptyDocument() without
     // running migrateDocument. Discarding it here is the same "old slot is
     // stale" rule this function already applies to time, applied to shape.
     if (typeof slot.savedAt !== 'number' || !slot.document?.pages) return null;
-    return { savedAt: slot.savedAt, document: slot.document };
+    // One from before the details were kept has none, and changes none.
+    return { savedAt: slot.savedAt, document: slot.document, details: detailsOf(slot.details), ...(slot.apart ? { apart: true } : {}) };
   } catch {
     return null;
   }
 }
+
+/** When the changes in the slot were kept, where they are newer than the
+ *  copy in the database and that is not the copy they are changes to:
+ *  another window saved it, and they can no longer be made whole. */
+function changesWithoutTheirCopy(id: string, at: number): number | null {
+  try {
+    const slot = parseKept(localStorage.getItem(recoveryKey(id)) ?? 'null') as { savedAt?: number; since?: number; change?: unknown } | null;
+    return slot?.change && slot.since !== at && typeof slot.savedAt === 'number' && slot.savedAt > at ? slot.savedAt : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Unsaved work from before a crash that is on offer and not yet answered,
+ * kept as a project of its own: the project is about to be opened from
+ * another copy, over which that work can no longer be offered. Gives back
+ * the name it was kept under, or null where nothing is on offer. Where it
+ * cannot be kept this throws, and the slot, the only copy, is left.
+ */
+async function keepOfferedAside(get: () => Store, set: (patch: Partial<Store>) => void, workspaceId?: string): Promise<string | null> {
+  const { meta, recovery } = get();
+  const slot = meta && recovery ? readRecovery(meta.id) : null;
+  if (!meta || !slot) return null;
+  const aside = await keepAside(get, { meta: { ...meta, ...slot.details, updatedAt: slot.savedAt }, documentVersion: 1, document: slot.document }, 'unsaved', workspaceId);
+  clearRecovery(meta.id);
+  if (get().meta?.id === meta.id) set({ recovery: null });
+  return t('recovery.keptAside', { name: aside });
+}
+
+/** An edit that writes a role without a run's reasons for it is a person's:
+ *  the reasons of the one before it no longer describe it, and a later run
+ *  tells by them whose the role is. */
+const ownRole = <T extends object>(patch: T): T => ('role' in patch && !('roleEvidence' in patch) ? { ...patch, roleEvidence: undefined } : patch);
 
 /**
  * One undo step: the document's parts as they are, shared rather than
@@ -1990,6 +2703,12 @@ function clean<T extends Record<string, unknown>>(patch: T | undefined): Partial
   return out as Partial<T>;
 }
 
+/** A kept undo step, read the way a stored document is. */
+function stepAsRead(step: HistoryEntry): HistoryEntry {
+  const { pages } = pagesAsRead(step.pages);
+  return pages === step.pages ? step : { ...step, pages };
+}
+
 function snapshot(doc: ProjectDocument): HistoryEntry {
   const entry: HistoryEntry = {
     pages: doc.pages,
@@ -2008,6 +2727,50 @@ function snapshot(doc: ProjectDocument): HistoryEntry {
   return entry;
 }
 
+/** Set while `asOneStep` runs: its step is taken, and nothing done inside
+ *  takes another. */
+let oneStep = false;
+
+/**
+ * The step that leads back to `doc` from `other`, the state on the far side
+ * of an undo or a redo, opening on the page the step changes.
+ *
+ * A step holds which page was in front, and undo goes there. One taken by
+ * undo itself held whichever page happened to be in front when Undo was
+ * pressed: two pastes on two pages, both undone, were redone each with the
+ * other's page in front, so Redo looked as if it did nothing.
+ */
+function stepShown(doc: ProjectDocument, other: HistoryEntry): HistoryEntry {
+  const there = new Map(other.pages.map((p) => [p.id, p]));
+  const changed = doc.pages.filter((p) => !samePageDrawn(p, there.get(p.id))).map((p) => p.id);
+  const front = [other.activePageId, doc.activePageId].find((id) => changed.includes(id))
+    ?? changed[0]
+    // No page of it changed (a check, a rack): the page the step was taken on.
+    ?? (doc.pages.some((p) => p.id === other.activePageId) ? other.activePageId : doc.activePageId);
+  return { ...snapshot(doc), activePageId: front };
+}
+
+/** Whether two states of a page are the same drawing: what is selected and
+ *  what the canvas measured or grew by itself are no edit of it. */
+function samePageDrawn(a: ProjectPage, b: ProjectPage | undefined): boolean {
+  if (a === b) return true;
+  if (!b) return false;
+  return sameFields(a, b, (k) => {
+    if (k === 'canvas') return sameFields(a.canvas, b.canvas, (c) => c === 'sheetRect');
+    if (k !== 'nodes' && k !== 'edges') return false;
+    const x: readonly object[] = a[k];
+    const y: readonly object[] = b[k];
+    return x.length === y.length && x.every((o, i) => o === y[i] || sameFields(o, y[i]!, (f) => VIEW_FIELDS.has(f)));
+  });
+}
+const VIEW_FIELDS: ReadonlySet<string> = new Set(['selected', 'measured', 'dragging', 'resizing']);
+/** Whether two objects hold the same in every field, those `ignored` aside. */
+function sameFields(a: object, b: object, ignored: (key: string) => boolean): boolean {
+  const x = a as Record<string, unknown>;
+  const y = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => x[k] === y[k] || ignored(k));
+}
+
 function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
   if (!value || typeof value !== 'object' || seen.has(value)) return;
   seen.add(value);
@@ -2015,59 +2778,6 @@ function deepFreeze(value: unknown, seen = new WeakSet<object>()): void {
   for (const v of Object.values(value)) deepFreeze(v, seen);
 }
 
-
-/** The ELK layout running now, so it can be stopped. */
-let elkStop: AbortController | null = null;
-
-/** How an ELK layout ended, for the status line. */
-export interface ElkLayoutOutcome {
-  outcome: 'done' | 'busy' | 'tooMany' | 'stopped' | 'timeout' | 'changed' | 'failed' | 'noRoom';
-  moved: number;
-  tiers: number;
-  locked: number;
-  pinned: number;
-  scope: 'selection' | 'page';
-  sections?: number;
-  sites?: number;
-  limit?: number;
-  count?: number;
-  seconds?: number;
-  error?: string;
-  /** Links crossing in the result, and in what Arrange by layer would have
-   *  made of the same devices. */
-  crossings?: number;
-  layerCrossings?: number;
-  /** ELK's own order crossed more links than Arrange by layer's, and ELK
-   *  run again in that order did better. */
-  reordered?: boolean;
-}
-
-/** Whether two versions of a page have the same nodes in the same places
- *  and the same links: selecting something does not count as a change. */
-function samePlaces(a: ProjectPage, b: ProjectPage): boolean {
-  if (a === b) return true;
-  if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return false;
-  for (let i = 0; i < a.nodes.length; i += 1) {
-    const x = a.nodes[i]!;
-    const y = b.nodes[i]!;
-    if (x.id !== y.id || x.position.x !== y.position.x || x.position.y !== y.position.y || x.width !== y.width || x.height !== y.height) return false;
-    if (x.data !== y.data && (x.data as DeviceNodeData).locked !== (y.data as DeviceNodeData).locked) return false;
-  }
-  for (let i = 0; i < a.edges.length; i += 1) {
-    const x = a.edges[i]!;
-    const y = b.edges[i]!;
-    if (x.id !== y.id || x.source !== y.source || x.target !== y.target) return false;
-  }
-  return true;
-}
-
-/** Whether something of a size, at a place, has its middle inside a box:
- *  what makes it stand in a section. */
-function standsIn(at: { x: number; y: number }, size: { width: number; height: number }, box: { x: number; y: number; width: number; height: number }): boolean {
-  const cx = at.x + size.width / 2;
-  const cy = at.y + size.height / 2;
-  return cx >= box.x && cx <= box.x + box.width && cy >= box.y && cy <= box.y + box.height;
-}
 
 /** A project's probes by the device or link they watch, and by their own
  *  id. Asked for by every device and every link on every store update, and a
@@ -2199,6 +2909,14 @@ function replaceNodesAsOneStep(changed: TopoNode[], label: string, burst?: strin
   }));
 }
 
+/** What was selected on the page a presentation began on. */
+export interface PresentKept {
+  pageId: string;
+  ids: ReadonlySet<string>;
+  selectedNodeId: string | null;
+  selectedEdgeId: string | null;
+}
+
 /** What of a page's settings is only how it is looked at. */
 const LOOKS: ReadonlySet<string> = new Set([
   'colourBy', 'legendHidden', 'gridEnabled', 'gridStyle', 'inkHidden', 'hideManagement', 'foldParallel', 'showMargins', 'rulers', 'minimapHealth',
@@ -2210,20 +2928,34 @@ const LOOKS: ReadonlySet<string> = new Set([
  * Every change marks the project unsaved in the same step, and what only
  * looks (selecting, another page, zooming, measuring) never does, so that
  * mark is what is refused, wherever the change came from. What an action
- * says it did, right after its change was refused, is not shown over the
- * reason.
+ * says it did, right after its change was refused, here or by the action's
+ * own question (`refuseViewOnly`), is not shown over the reason.
+ *
+ * Every write to the store passes here, so it is also where each saying of
+ * the status line is counted (`statusSaid`).
  */
 function viewOnlyGuard(creator: StateCreator<Store>): StateCreator<Store> {
   return (_set, get, api) => {
     const raw = api.setState;
     let refusing = false;
+    const refuse = () => {
+      refusing = true;
+      setTimeout(() => { refusing = false; }, 0);
+    };
     const guarded = (partial: Store | Partial<Store> | ((s: Store) => Store | Partial<Store>)): void => {
       const state = get() as Store | undefined;
-      if (!state?.viewOnly) {
+      if (!state) {
         raw(partial);
         return;
       }
-      const next = typeof partial === 'function' ? partial(state) : partial;
+      const given = typeof partial === 'function' ? partial(state) : partial;
+      // Each time the status line is said counts, the same words included,
+      // whichever of the many places that set it did.
+      const next = typeof given.statusMessage === 'string' ? { ...given, statusSaid: state.statusSaid + 1 } : given;
+      if (!state.viewOnly) {
+        raw(next);
+        return;
+      }
       // A save under way when the app became view only says what it left
       // unsaved, which is saved next.
       const saved = next.lastSavedAt !== undefined && next.doc === undefined;
@@ -2233,14 +2965,19 @@ function viewOnlyGuard(creator: StateCreator<Store>): StateCreator<Store> {
           raw({ ...next, dirty: false });
           return;
         }
-        refusing = true;
-        setTimeout(() => { refusing = false; }, 0);
-        raw({ statusMessage: t('licence.viewOnly.refused') });
+        refuse();
+        raw({ statusMessage: t('licence.viewOnly.refused'), statusSaid: state.statusSaid + 1 });
+        return;
+      }
+      if (next.statusMessage === t('licence.viewOnly.refused')) {
+        refuse();
+        raw(next);
         return;
       }
       if (refusing && 'statusMessage' in next) {
         const rest = { ...next };
         delete rest.statusMessage;
+        delete rest.statusSaid;
         raw(rest);
         return;
       }
@@ -2259,6 +2996,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   projectAllPicked: false,
   pickAllProjects: () => set({ projectFolderId: null, projectAllPicked: true }),
   unpickAllProjects: () => set({ projectAllPicked: false }),
+  projectWorkspaceId: null,
+  projectAllWorkspacesPicked: false,
+  setProjectWorkspace: (id) => set({ projectWorkspaceId: id, projectAllWorkspacesPicked: false }),
+  pickAllWorkspaces: () => set({ projectWorkspaceId: null, projectAllWorkspacesPicked: true }),
   workspaceTree: EMPTY_WORKSPACES,
   async deleteWorkspace(id) {
     const ids = Object.entries(get().workspaceTree.placement).filter(([, w]) => w === id).map(([p]) => p);
@@ -2275,6 +3016,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // project deleted on its own.
     for (const p of ids) {
       forgetSummary(p);
+      forgetQuestion(p);
       clearRecovery(p);
       await deleteHistory(p);
     }
@@ -2282,23 +3024,29 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return gone;
   },
   meta: null,
+  shownSelection: null,
   vaultRevision: 0,
   registerOpen: false,
   helpOpen: false,
   aiChatOpen: false,
   aiChatContext: null,
+  aiChatBeside: 0,
   aiChanges: {},
   approvalOpen: null,
+  planOrder: [],
   investigations: NO_INVESTIGATIONS,
   diagnoseOpen: false,
   diagnoseRequest: null,
   aiChatDraft: null,
+  aiChatReturn: null,
   aiChatAsk: null,
   toolsOpen: false,
   toolsView: 'settings',
+  settingsAt: null,
   importOpen: null,
   pendingImport: null,
   appSettings: null,
+  appSettingsPart: null,
   sshSessions: [],
   sshActive: null,
   jobs: [],
@@ -2318,6 +3066,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   canvasPath: null,
   requestedSeed: null,
   fitRequest: 0,
+  showRequest: { seq: 0, ids: [] },
   recovery: null,
   selectedEdgeId: null,
   iconLibrary: [],
@@ -2329,9 +3078,15 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   bundledIcons: [],
   stencilPacks: [],
   settings: {
-    reduceMotion:
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches,
+    // The system's own "reduce motion" setting until one is chosen here;
+    // what is chosen here is kept for this computer, as high contrast is.
+    reduceMotion: viewPref('reduceMotion', (() => {
+      try {
+        return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      } catch {
+        return false;
+      }
+    })()),
     // The system's own "more contrast" setting until one is chosen here.
     highContrast: viewPref('highContrast', (() => {
       try {
@@ -2387,11 +3142,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
   update: UPDATE_IDLE,
   viewOnly: false,
-  edition: 'direct',
   welcomeOpen: false,
-  tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [] },
+  tracertRun: { busy: false, began: null, fromDevice: false, hops: null, complete: true, ran: null, problem: null, hadPrevious: false, changed: [], cut: 'limit' as const, from: '', to: '', address: null },
+  pathMeasure: { busy: false, from: '', to: '', measured: null },
   collectionRun: { busy: false, live: [], finished: null },
-  panelOpen: viewPref('panelOpen'),
+  panelOpen: viewPref('panelOpen', false),
   dockTab: 'objects',
   dockMax: false,
   dockDetached: false,
@@ -2402,6 +3157,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   discoverAdvanced: false,
   pathQuestion: { to: '', app: '', protocol: 'tcp', port: '', vrf: '' },
   whereIsRequest: null,
+  tracertRequest: null,
+  tracertTo: null,
   terminalConnectRequest: null,
   revealRequest: null,
   commandPaletteRequest: false,
@@ -2415,8 +3172,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   recentSamples: new Map(),
   events: [],
   statusMessage: null,
-  elkBusy: false,
+  statusSaid: 0,
+  statusWritten: null,
+  statusOfPage: null,
+  statusOfChosen: null,
   presenting: false,
+  presentKept: null,
   printing: false,
   panelRequest: null,
   dockFilterRequest: null,
@@ -2443,14 +3204,19 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // Likewise every project in Unassigned.
       ipc.listWorkspaces().catch(() => EMPTY_WORKSPACES),
     ]);
-    // An open folder that is gone falls back to the top.
-    const open = get().projectFolderId;
+    // An open folder that is gone falls back to the top, and a workspace
+    // that is gone to every one.
+    const { projectFolderId: open, projectWorkspaceId: chosen } = get();
     const still = open === null || folderTree.folders.some((f) => f.id === open);
-    set({ projects, folderTree, workspaceTree, ...(still ? {} : { projectFolderId: null }) });
+    const there = chosen === null || workspaceTree.workspaces.some((w) => w.id === chosen);
+    set({ projects, folderTree, workspaceTree, ...(still ? {} : { projectFolderId: null }), ...(there ? {} : { projectWorkspaceId: null }) });
   },
 
   sharedProjects: [],
   sharedNotice: null,
+  sharedProblem: null,
+  sharedAhead: null,
+  leaving: null,
   copyQuestion: null,
   saveConflict: null,
 
@@ -2478,7 +3244,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // Made inside a folder, it lives in that folder.
     const folder = get().projectFolderId;
     if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
-    set({ meta, doc: document, dirty: false, lastSavedAt: now, savedAck: null, past: [], future: [] });
+    // Made in another workspace than the list is narrowed to, it would not be
+    // in the list it is closed to.
+    if (get().projectWorkspaceId !== null && get().projectWorkspaceId !== (opts?.workspaceId ?? UNASSIGNED)) set({ projectWorkspaceId: null });
+    set({ meta, doc: document, dirty: false, lastSavedAt: now, savedAck: null, past: [], future: [], ...FIRST_SCREEN() });
     // A project made here is open, exactly as one opened from the
     // list is — told to the layer that scopes settings and backups, and its
     // (empty) settings read, so a folder chosen in it is kept.
@@ -2493,36 +3262,72 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   async openProject(id) {
+    const turn = ++openingTurn;
+    openingStarted = turn;
+    /** Given up on, or overtaken by a later opening: see `openingTurn`. */
+    const gone = () => turn !== openingTurn;
     // Known before the project is read: what opening one may write depends on it.
     const licence = await ipc.licenceStatus().catch(() => null);
+    if (gone()) return;
     if (licence && typeof licence.readOnly === 'boolean') await get().setViewOnly(licence.readOnly);
-    await get().closeProject();
+    // The open project read again (its folder's copy taken, a save from
+    // another window opened) stays on the screen it is on.
+    const again = get().meta?.id === id;
+    if (gone()) return;
+    // The project before it is let go as part of this opening: read by
+    // `closeProject` as it starts, and taken back before anything waits.
+    closingForTurn = turn;
+    const closing = get().closeProject();
+    closingForTurn = null;
+    await closing;
+    if (gone()) return;
+    // Still open: its work could not be saved, and it was said. Opening
+    // another over it would lose that work.
+    if (get().meta) return;
     const local = await ipc.loadProject(id);
+    if (gone()) return;
     if (!local) {
       set({ statusMessage: 'That project could not be found in local storage.' });
       return;
     }
+    // Anything left behind by a session that ended badly, read while this
+    // machine's copy, the one it was drawn on, is still the one stored:
+    // the shared copy may be about to replace it. Offered only when it is
+    // newer than that copy, or known to be in none; an older slot is stale.
+    const slot = readRecovery(id, () => ({ at: local.meta.updatedAt, doc: migrateDocument(local.document).doc }));
+    const unsaved = slot && (slot.apart || slot.savedAt > local.meta.updatedAt) ? slot : null;
+    const unreadable = slot ? null : changesWithoutTheirCopy(id, local.meta.updatedAt);
     // From here on, settings and backups are this project's.
     // Set before anything reads them, and cleared by `closeProject`.
     await setCurrentProject(id);
+    if (gone()) {
+      // Given up on while the backend was being told. It is told that none
+      // is open, unless a later opening has since said which one is.
+      if (openingStarted === turn) await setCurrentProject(null).catch(() => undefined);
+      return;
+    }
     // And read again, because the first read happened on the project list
     // where there was no project — so it saw this computer's preferences and
     // none of this project's.
     await get().loadSettings();
+    if (gone()) return;
     // A project kept in the company folder opens from the shared copy
     // when another engineer has saved since this machine last did; the
-    // local copy is replaced by it. Then this machine's lock, refreshed
-    // every minute while the project is open.
+    // local copy is replaced by it.
     let pkg = local;
     // This computer's copy chosen over a different one in the folder: the
     // folder is written once the project is open.
     let writeFolder = false;
+    /** The folder is written what it missed while it was away: this
+     *  computer's copy as it was saved then, which is not a new save. */
+    let missed = false;
     // The project's workspace, as the backend gave it with the shared copy.
     let sharedWs: string | undefined;
     // View only, this machine's copy is shown as it is: taking the
     // folder's would write it here.
     if (get().settings.projectFolder && !get().viewOnly) {
       const status = await ipc.keptProjectStatus(id).catch(() => null);
+      if (gone()) return;
       const choice = copyToOpen(local.meta.updatedAt, status, when);
       let notice = choice.notice;
       const theirsAt = status?.updatedAt ?? null;
@@ -2536,51 +3341,86 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         } catch (err) {
           notice = `The shared copy could not be read (${err instanceof Error ? err.message : String(err)}), so this is this machine's copy.`;
         }
+        if (gone()) return;
       }
       /** The shared copy becomes this machine's, and is noted as read. */
       const takeShared = async (copy: ProjectPackage) => {
         pkg = copy;
+        if (unsaved) keepOnOffer(id, unsaved);
         await ipc.saveProject(copy);
         if (theirsAt !== null) await ipc.noteKeptSeen(id, theirsAt).catch(() => undefined);
-        keptSeenAt = theirsAt;
+        // Not by an opening that is no longer the one in progress: what
+        // the open project last saw of the folder is not its to say.
+        if (!gone()) keptSeenAt = theirsAt;
       };
       if (!shared) {
         // This machine's copy. What it last saw of the folder is what the
         // folder holds, unless that could not be read: then it has seen
         // only what is on record, and a save over it says so.
-        keptSeenAt = choice.use === 'local' ? (theirsAt ?? pkg.meta.updatedAt) : (status?.seenAt ?? null);
+        // A folder that is away is judged by what is on record too: when
+        // it is back, a copy nobody here has read is not taken for it.
+        keptSeenAt = choice.use === 'local' ? (theirsAt ?? status?.seenAt ?? null) : (status?.seenAt ?? null);
+        // Saved here while the folder was away, with nothing new in it
+        // since: it is written what it missed.
+        const seen = status?.seenAt ?? null;
+        missed = choice.use === 'local' && theirsAt !== null && theirsAt === seen && local.meta.updatedAt !== theirsAt;
       } else if (choice.use === 'shared') {
         await takeShared(shared);
       } else {
         // Both have moved on since they last matched. Neither is picked
         // by its clock: the engineer says, and the other is kept.
-        const by = status?.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
-        const answer = await askWhichCopy(set, { id, name: local.meta.name, localAt: local.meta.updatedAt, sharedAt: theirsAt ?? shared.meta.updatedAt, by });
+        const sharedAt = theirsAt ?? shared.meta.updatedAt;
+        // Answered already, for these two copies, in an opening that was
+        // given up before it opened what was chosen: see `chosenCopy`.
+        const before = chosenCopy?.id === id && chosenCopy.localAt === local.meta.updatedAt && chosenCopy.sharedAt === sharedAt ? chosenCopy : null;
+        const answer = before?.use ?? (await askWhichCopy(set, copyQuestionOf('opening', local.meta, local.meta.updatedAt, sharedAt, status)));
+        // Given up or overtaken while the question stood: nothing is done
+        // about an answer to it.
+        if (gone()) return;
+        if (answer === 'later') {
+          // Neither: the project stays closed, both copies as they were.
+          await get().closeProject();
+          if (gone()) return;
+          set({ statusMessage: t('shared.copyQuestion.notOpened', { name: local.meta.name }) });
+          await get().refreshProjects();
+          return;
+        }
+        const aside = before?.aside ?? (await keepAside(get, answer === 'shared' ? local : shared, answer === 'shared' ? 'local' : 'shared', sharedWs));
+        chosenCopy = { id, localAt: local.meta.updatedAt, sharedAt, use: answer, aside };
         if (answer === 'shared') {
-          const aside = await keepAside(get, local, 'local', sharedWs);
           await takeShared(shared);
           notice = `Opened the shared copy. This computer's copy is now the project “${aside}”.`;
         } else {
-          const aside = await keepAside(get, shared, 'shared', sharedWs);
+          if (gone()) return;
           keptSeenAt = theirsAt;
+          replacing = theirsAt;
           writeFolder = true;
           notice = `Opened this computer's copy and wrote it to the shared folder. The copy that was there is now the project “${aside}”.`;
         }
       }
+      if (gone()) return;
+      // From here the project opens, with what was chosen.
+      chosenCopy = null;
       notice = andThen(notice, stricter);
       if (notice) set({ statusMessage: notice });
     }
     storedAt = { id, at: pkg.meta.updatedAt };
-    // Wraps a pre-LT-094 document into a single page, then brings an
-    // old document's device glyphs onto square bounds so the selection ring
-    // and corners hug them. Marks the doc dirty only when it actually
-    // changed something, so opening a current project is read-only.
-    const { doc, changed } = migrateDocument(pkg.document);
+    asSaved = null;
+    onOffer = null;
+    // Read into the shape this build draws: an older document wrapped into
+    // a page, every symbol in its square, nothing of the view it was saved
+    // from. None of that is a change somebody made, so the project opens
+    // saved whatever it took to read it, and is written in today's shape by
+    // the next save its owner causes. Marked changed, a project was written
+    // out again a few seconds after being opened by whoever only looked at
+    // it, which in a shared folder is everybody.
+    const { doc, reshaped } = migrateDocument(pkg.document);
+    if (reshaped === 0) asSaved = { id, at: pkg.meta.updatedAt, doc };
     dropPendingSamples();
     set({
       meta: pkg.meta,
       doc,
-      dirty: changed > 0,
+      dirty: false,
       lastSavedAt: pkg.meta.updatedAt,
       savedAck: null,
       past: [],
@@ -2590,67 +3430,70 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       events: [],
       selectedNodeId: null,
       selectedEdgeId: null,
+      ...(again ? {} : FIRST_SCREEN()),
     });
-    // The lock, once the project counts as open on this machine.
-    if (get().settings.projectFolder && !get().viewOnly) await watchLock(get, set, id);
     // The undo history of the save being opened, if it is still that
-    // save. A document that had to be migrated is not the one its history was
-    // taken from, so it starts fresh.
-    if (changed === 0) {
+    // save. A document that had to be given another shape is not the one
+    // its history was taken from, so it starts fresh. Each step is read the
+    // way the document was: undone into a step as it was stored, every
+    // symbol the opening had squared went back to the box it was stored at.
+    if (reshaped === 0) {
       const kept = await loadHistory(pkg.meta.id, pkg.meta.updatedAt);
       if (kept && get().meta?.id === pkg.meta.id && get().meta?.updatedAt === pkg.meta.updatedAt) {
-        set({ past: kept.past.slice(-HISTORY_LIMIT), future: kept.future.slice(0, HISTORY_LIMIT) });
+        set({ past: kept.past.slice(-HISTORY_LIMIT).map(stepAsRead), future: kept.future.slice(0, HISTORY_LIMIT).map(stepAsRead) });
       }
     }
     await get().loadEvents();
 
-    // Anything left behind by a session that ended badly. Only offered when
-    // it is newer than the last real save; an older slot is stale.
-    const slot = readRecovery(pkg.meta.id);
-    if (pkg !== local) {
-      // The shared copy opened in place of this machine's. The slot is
-      // judged against this machine's own last save, the copy its work was
-      // done on: a colleague's later save does not make it stale. Restoring
-      // it here would put that work over the colleague's, so it is kept as
-      // a project of its own, and said.
-      let offered: { savedAt: number } | null = null;
-      if (slot && slot.savedAt > local.meta.updatedAt) {
-        try {
-          const aside = await keepAside(get, { meta: { ...local.meta, updatedAt: slot.savedAt }, documentVersion: 1, document: slot.document }, 'unsaved', sharedWs);
-          set({ statusMessage: andThen(get().statusMessage, t('shared.unsavedKeptAside', { name: aside })) });
-        } catch {
-          // Not kept: it is the only copy, so it stays where it is, on offer.
-          offered = { savedAt: slot.savedAt };
-        }
+    let offered = unsaved;
+    if (unsaved && pkg !== local) {
+      // The shared copy opened in place of this machine's. Restoring the
+      // work here would put it over the colleague's, so it is kept as a
+      // project of its own, and said.
+      try {
+        const aside = await keepAside(get, { meta: { ...local.meta, ...unsaved.details, updatedAt: unsaved.savedAt }, documentVersion: 1, document: unsaved.document }, 'unsaved', sharedWs);
+        set({ statusMessage: andThen(get().statusMessage, t('shared.unsavedKeptAside', { name: aside })) });
+        offered = null;
+      } catch {
+        // Not kept: it is the only copy, so it stays where it is, on offer.
       }
-      set({ recovery: offered });
-      if (slot && !offered) clearRecovery(pkg.meta.id);
-    } else {
-      set({ recovery: slot && slot.savedAt > pkg.meta.updatedAt ? { savedAt: slot.savedAt } : null });
-      if (slot && slot.savedAt <= pkg.meta.updatedAt) clearRecovery(pkg.meta.id);
     }
+    if (offered) {
+      onOffer = { id: pkg.meta.id, slot: offered };
+      keepOnOffer(pkg.meta.id, offered);
+    } else {
+      clearRecovery(pkg.meta.id);
+      if (unreadable !== null) set({ statusMessage: andThen(get().statusMessage, t('recovery.copyReplaced', { when: when(unreadable) })) });
+    }
+    set({ recovery: offered ? { savedAt: offered.savedAt } : null });
 
-    if (recoveryTimer) clearInterval(recoveryTimer);
+    recoveryWatch?.();
+    recoveryWatch = null;
     // Not under automation: the Playwright harness suffers occasional
     // environmental page reloads mid-run, and the writer then arms a
     // perfectly correct recovery banner whose 34px shifts every screen
     // measurement taken after it. The harness tests recovery by planting
     // slots directly, so it loses no coverage; real sessions are unaffected.
     if (!navigator.webdriver) {
-      // Each minute, at the next pause: never in the middle of a drag.
-      recoveryTimer = setInterval(() => {
-        recoveryWaiting?.();
-        recoveryWaiting = whenQuiet(() => writeRecovery(get), RECOVERY_TIMES, windowHands());
-      }, 60_000);
+      recoveryWatch = watchRecovery(get);
       const onUnload = () => writeRecovery(get);
       window.addEventListener('beforeunload', onUnload);
       recoveryUnload = () => window.removeEventListener('beforeunload', onUnload);
     }
+    // The lock, now that the project is open on this machine. After what was
+    // left unsaved is on offer: the folder may be slow to answer, and a save
+    // made meanwhile would have cleared that work away unseen.
+    if (get().meta?.id === id && get().settings.projectFolder && !get().viewOnly) await watchLock(get, set, id);
     // The folder holds what was chosen from now, not from the next edit.
     if (writeFolder) {
       const said = get().statusMessage;
       await get().saveProject({ auto: true });
       if (said && !get().statusMessage) set({ statusMessage: said });
+    }
+    if (missed) {
+      const ask = await writeSharedCopy(get, set, pkg.meta, withoutViewState(pkg.document as ProjectDocument), true);
+      if (get().meta?.id === id && keptSeenAt === pkg.meta.updatedAt) set({ statusMessage: andThen(get().statusMessage, t('shared.missedWritten')) });
+      if (ask) void get().askSharedAhead();
     }
     if (pkg !== local || writeFolder) await get().refreshProjects();
   },
@@ -2660,6 +3503,63 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     answerCopy = null;
     set({ copyQuestion: null });
     answer?.(use);
+  },
+
+  async askSharedAhead() {
+    const meta = get().meta;
+    if (!meta || !get().sharedAhead || get().copyQuestion || get().refuseViewOnly()) return;
+    const id = meta.id;
+    /** The project is still open, and still kept in the folder. */
+    const kept = () => get().meta?.id === id && Boolean(get().settings.projectFolder) && get().sharedAhead !== null;
+    const status = await ipc.keptProjectStatus(id).catch(() => null);
+    if (!kept() || get().copyQuestion) return;
+    if (!status || status.problem) {
+      set({ statusMessage: t('shared.ahead.unread', { why: status?.problem ?? t('problem.unexpectedWhy') }) });
+      return;
+    }
+    if (status.updatedAt === null || status.updatedAt === (status.seenAt ?? null)) {
+      // Taken away since, or the one this machine wrote after all: there
+      // are not two copies, and the folder is written as ever.
+      keptSeenAt = status.updatedAt;
+      set({ sharedAhead: null });
+      await get().saveProject({ auto: true });
+      return;
+    }
+    const answer = await askWhichCopy(set, copyQuestionOf('saving', get().meta!, get().lastSavedAt ?? meta.updatedAt, status.updatedAt, status));
+    if (!kept() || answer === 'later') return;
+    let offered: string | null = null;
+    try {
+      const { pkg: shared, stricter, workspaceId } = await readSharedCopy(get, id);
+      if (!kept()) return;
+      if (answer === 'shared') {
+        offered = await keepOfferedAside(get, set, workspaceId);
+        if (!kept()) return;
+        // What is open here, the unsaved included, is kept as a project of
+        // its own, and the folder's copy becomes this one.
+        const { meta: now, doc, dirty } = get();
+        const aside = await keepAside(get, { meta: { ...now!, updatedAt: dirty ? Date.now() : now!.updatedAt }, documentVersion: 1, document: doc }, 'local', workspaceId);
+        while (writing) await writing;
+        if (!kept()) return;
+        await ipc.saveProject(shared);
+        await ipc.noteKeptSeen(id, shared.meta.updatedAt).catch(() => undefined);
+        clearRecovery(id);
+        set({ dirty: false });
+        await get().openProject(id);
+        set({ statusMessage: andThen(andThen(t('shared.ahead.openedShared', { name: aside }), offered), stricter) });
+        return;
+      }
+      const aside = await keepAside(get, shared, 'shared', workspaceId);
+      if (!kept()) return;
+      keptSeenAt = shared.meta.updatedAt;
+      replacing = keptSeenAt;
+      set({ sharedAhead: null });
+      await get().saveProject({ auto: true });
+      // Said only where the folder holds it: another colleague may have
+      // saved in the meantime, which asks again.
+      if (get().meta?.id === id && !get().sharedAhead && replacing === null) set({ statusMessage: andThen(t('shared.ahead.keptMine', { name: aside }), stricter) });
+    } catch (err) {
+      if (get().meta?.id === id) set({ statusMessage: andThen(t('shared.ahead.unread', { why: problemText(err) }), offered) });
+    }
   },
 
   async resolveSaveConflict(keep) {
@@ -2672,11 +3572,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     }
     // What is stored is opened; what is in this window is kept first, as
     // a project of its own, so neither window's work is lost.
+    const offered = await keepOfferedAside(get, set);
     const aside = await keepAside(get, { meta, documentVersion: 1, document: doc }, 'window');
     clearRecovery(meta.id);
     set({ saveConflict: null, dirty: false });
     await get().openProject(meta.id);
-    set({ statusMessage: `Opened the project as it was saved from the other window. What was in this window is now the project “${aside}”.` });
+    set({ statusMessage: andThen(`Opened the project as it was saved from the other window. What was in this window is now the project “${aside}”.`, offered) });
   },
 
   restoreRecovery() {
@@ -2693,6 +3594,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // take it back and the debounced save will make it real.
     get().commit('Restore unsaved work');
     set({
+      meta: { ...meta, ...slot.details },
       doc: { ...emptyDocument(), ...slot.document },
       dirty: true,
       recovery: null,
@@ -2709,40 +3611,70 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   async closeProject() {
-    // A layout still being worked out was for this project's page: stopped
-    // before anything below waits, so its answer cannot land while the
-    // project is being saved and let go.
-    elkStop?.abort();
+    // Part of an opening, it ends when that opening is given up on or
+    // overtaken; asked for by itself, when an opening begins meanwhile,
+    // which lets go of the project in its own turn. What is still waited
+    // for here then changes nothing when it arrives: the window may be on
+    // the start screen saying why, or in a project opened since.
+    const forTurn = closingForTurn;
+    const begun = openingStarted;
+    const overtaken = () => (forTurn !== null ? forTurn !== openingTurn : begun !== openingStarted);
+    // A project closed by hand is not one a page that starts next was
+    // thrown out of: the mark of its last reopening goes with it. Not when
+    // nothing is open, which is how an opening begins.
+    if (get().meta) forgetReopening();
     // Closing always stops probing first (test cases 14, 15). Now
     // this cannot throw: a stop that met an error is still a stop.
-    if (get().session.state !== 'stopped') await get().stopValidation();
-    // Unsaved work is saved before anything is let go. A save that
-    // fails keeps the project open and says why — closing would lose it —
-    // where before it threw half-way and the screen simply stayed put.
+    if (get().session.state !== 'stopped') {
+      await letGo(get().stopValidation(), undefined);
+      if (overtaken()) return;
+      // Asked to stop and not heard from: the page stops showing a session
+      // all the same, as it does when the stop is answered.
+      if (get().session.state !== 'stopped') {
+        dropPendingSamples();
+        set({ session: { id: null, state: 'stopped', startedAt: null }, runtime: new Map(), recentSamples: new Map() });
+      }
+    }
+    // Unsaved work is saved before anything is let go. Where that fails or
+    // does not end the project stays open, unless the person says to close
+    // it without: closing would lose it.
     if (get().meta && get().dirty) {
-      try {
-        await get().saveProject();
-        // Refused, not failed: another window saved this project. Closing
-        // now would lose what is in this one.
-        if (get().saveConflict) {
-          set({ statusMessage: 'Not closed: this project was saved from another window, and what is in this one is not saved. Choose on the banner which to keep.' });
+      const notSaved = await get().settleWork();
+      if (overtaken()) return;
+      if (notSaved?.why === 'conflict') {
+        // Refused, not failed: another window saved this project. The
+        // banner asks which of the two to keep.
+        sayUnsaved('Not closed: this project was saved from another window, and what is in this one is not saved. Choose on the banner which to keep.');
+        return;
+      }
+      // View only, nothing can be put right here to save it: the work is
+      // kept aside, and offered when the project is next opened.
+      if (notSaved && !(get().viewOnly && keptForRecovery(get))) {
+        if (!(await closeWithoutSaving(get, notSaved, 'project'))) {
+          if (!overtaken()) sayUnsaved(stayedOpen(notSaved));
           return;
         }
-      } catch (err) {
-        // View only, nothing can be put right here to save it: the work is
-        // kept aside, and offered when the project is next opened.
-        if (!get().viewOnly || !writeRecovery(get)) {
-        set({ statusMessage: `Not closed: this project's changes could not be saved (${err instanceof Error ? err.message : String(err)}). Fix that, or export the project, then close it again.` });
-        return;
-        }
+        if (overtaken()) return;
       }
     }
     // This machine's lock on a kept project goes with the project.
     stopWatchingLock();
-    if (get().meta && get().settings.projectFolder) await ipc.releaseProjectLock(get().meta!.id).catch(() => undefined);
+    if (get().meta && get().settings.projectFolder) {
+      await letGo(ipc.releaseProjectLock(get().meta!.id), undefined);
+      if (overtaken()) return;
+    }
     keptSeenAt = null;
+    replacing = null;
+    sharedWriteFailed = null;
     storedAt = null;
+    asSaved = null;
+    onOffer = null;
+    inDatabase = null;
     stopAutosaveRetry();
+    // A question about this project's copies goes with it: both are as they
+    // were, and its next opening asks.
+    if (get().copyQuestion?.kind === 'saving') get().answerCopyQuestion('later');
+    set({ sharedAhead: null });
     // Nothing that follows may read another project's settings or backups —
     // and what this one chose is dropped rather than left in the form for the
     // next project to inherit, which is the whole.
@@ -2750,23 +3682,22 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // the project changes whatever the page does; asking here as well means
     // they are already stopping before the screen moves on.
     if (get().jobs.some((j) => j.state === 'running')) {
-      await Promise.all([ipc.cancelCrawl(), ipc.cancelCollection(), ipc.cancelBackup()].map((p) => p.catch(() => undefined)));
+      await letGo(Promise.all([ipc.cancelCrawl(), ipc.cancelCollection(), ipc.cancelBackup()].map((p) => p.catch(() => undefined))), []);
+      if (overtaken()) return;
     }
-    await setCurrentProject(null).catch(() => undefined);
+    await letGo(setCurrentProject(null), undefined);
+    if (overtaken()) return;
     set((s) => ({ settings: { ...s.settings, backupFolder: null, exportFolder: null, projectFolder: null, sftpHost: '', sftpPort: '', sftpFolder: '', sftpCredentialId: '' }, sharedNotice: null }));
-    recoveryWaiting?.();
-    recoveryWaiting = null;
-    if (recoveryTimer) {
-      clearInterval(recoveryTimer);
-      recoveryTimer = null;
-    }
+    recoveryWatch?.();
+    recoveryWatch = null;
     recoveryUnload?.();
     recoveryUnload = null;
     // And every shell. Leaving a project must not leave a login open
     // on somebody's core switch.
     // Asked whether or not a tab is drawn: a session the page has no tab
     // for is the one nothing else would ever end.
-    await ipc.sshCloseAll().catch(() => 0);
+    await letGo(ipc.sshCloseAll(), 0);
+    if (overtaken()) return;
     dropPendingSamples();
     // What was copied, and what each panel keeps of its own.
     clipboard = null;
@@ -2789,6 +3720,39 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     });
   },
 
+  async settleWork(opts) {
+    const meta = get().meta;
+    if (!meta) return null;
+    // First of all, so that whatever ends the application from here on
+    // finds the work where the next opening offers it.
+    const slot = writeRecovery(get);
+    if (opts?.quick && get().viewOnly && (slot || !get().dirty)) return null;
+    /** It is in this machine's database, whatever the folder does. */
+    const here = () => inDatabase?.id === meta.id && inDatabase.doc === get().doc && sameDetails(inDatabase.meta, get().meta);
+    const until = Date.now() + SAVE_LIMIT_MS;
+    // Once more where something was drawn or typed during the save.
+    while (get().meta?.id === meta.id && get().dirty) {
+      const left = until - Date.now();
+      if (left <= 0) {
+        // A folder that does not answer has not lost anything: it is
+        // written what it missed when the project next opens.
+        if (here()) break;
+        writeRecovery(get, undefined, true);
+        return { why: 'late' };
+      }
+      try {
+        await within(get().saveProject({ leaving: true }), left, undefined);
+      } catch (err) {
+        writeRecovery(get, undefined, true);
+        return { why: 'failed', reason: describeRejection(err) };
+      }
+      const conflict = get().saveConflict;
+      if (conflict) return { why: 'conflict', at: conflict.theirs };
+    }
+    await within(historyWrite, HISTORY_LIMIT_MS, undefined);
+    return null;
+  },
+
   async saveProject(opts) {
     // What is written is what there is now. The write takes time, more of
     // it for a project kept in a company folder, and work goes on meanwhile:
@@ -2804,9 +3768,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // with what there is now; behind another, with what there is when its
     // turn comes.
     while (writing) await writing;
-    const { meta, doc, past, future, viewOnly } = get();
+    const { meta, doc, past, future, viewOnly, recovery: offeredThen } = get();
     if (!meta) return;
     const updated = { ...meta, updatedAt: Date.now() };
+    // What is written: the document, without what is selected in this
+    // window or what its canvas measured.
+    const stored = withoutViewState(doc);
     let theirs: number | null;
     let done: () => void = () => undefined;
     writing = new Promise<void>((resolve) => {
@@ -2815,16 +3782,23 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     try {
       // Over the copy this window last read or wrote, and no other.
       const known = opts?.over ?? (storedAt?.id === meta.id ? storedAt.at : meta.updatedAt);
-      theirs = refusedBy(await ipc.saveProject({ meta: updated, documentVersion: 1, document: doc }, known));
-      if (theirs === null) storedAt = { id: meta.id, at: updated.updatedAt };
+      theirs = refusedBy(await ipc.saveProject({ meta: updated, documentVersion: 1, document: stored }, known));
+      if (theirs === null) {
+        storedAt = { id: meta.id, at: updated.updatedAt };
+        inDatabase = { id: meta.id, doc, meta };
+        asSaved = { id: meta.id, at: updated.updatedAt, doc };
+      }
       // Written, or refused and answered on the banner: no second try is owed.
       stopAutosaveRetry();
     } catch (err) {
+      // The app's log is told why, of the first in a row and not of every
+      // try.
+      if (autosaveFailures === 0) reportSaveFailure(opts?.auto ? 'autosave' : 'save', err);
       // An autosave nobody pressed for says why it was not made, and is
       // tried again. View only, a refusal is not something a second try
       // gets past.
       if (opts?.auto && !viewOnly && get().meta?.id === meta.id) {
-        set({ statusMessage: t('save.autoFailed', { reason: describeRejection(err) }) });
+        sayUnsaved(t('save.autoFailed', { reason: describeRejection(err) }));
         retryAutosave(get, meta.id, err);
       }
       throw err;
@@ -2837,60 +3811,41 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // application on the same data. Nothing was written; the work here
       // stays unsaved, and the banner offers the two ways on.
       if (get().meta?.id === meta.id) {
-        set({ saveConflict: { theirs }, statusMessage: `Not saved: this project was saved from another window at ${when(theirs)}. Choose on the banner which to keep.` });
+        set({ saveConflict: { theirs } });
+        sayUnsaved(`Not saved: this project was saved from another window at ${when(theirs)}. Choose on the banner which to keep.`);
+        // What the slot holds as changes is a change to a copy that is there
+        // no more: the work is kept whole, and offered whatever is saved.
+        asSaved = null;
+        recoveryHolds = null;
+        writeRecovery(get, undefined, true);
       }
       return;
     }
     if (get().saveConflict && get().meta?.id === meta.id) set({ saveConflict: null });
+    if (unsavedSaid !== null && get().statusMessage === unsavedSaid) set({ statusMessage: null });
+    unsavedSaid = null;
     /** The same project is still the one open. A save can come back after
      *  its project was closed or another opened, and must then leave what
      *  is open alone: its details written over the open project's would
      *  file one project's drawing under another's name at the next save. */
     const stillOpen = () => get().meta?.id === meta.id;
     /** Nothing was drawn or typed while the write was away. */
-    const untouched = () => viewOnly || (get().doc === doc && get().meta === meta);
+    const untouched = () => viewOnly || (get().doc === doc && sameDetails(get().meta, meta));
     // The save is real, so the crash slot for it is stale; unless work went
     // on during the save, when the slot may hold exactly that work, or the
     // slot is unsaved work from before a crash still on offer: a save made
     // before the offer was answered used to throw it away, and Restore
     // then restored nothing.
-    if (!stillOpen() || (untouched() && !get().recovery)) clearRecovery(meta.id);
-    // And the shared copy, for a project kept in the company folder —
-    // the same files the folder export writes, never the vault. A save that
-    // replaced somebody's newer copy says so.
-    const toFolder = () => stillOpen() && Boolean(get().settings.projectFolder);
-    if (toFolder()) {
-      // One write of the shared copy at a time, each in its turn: the
-      // stamp it names is then the one the write before it left there.
-      while (keeping) await keeping;
-    }
-    // Asked again: the project may have been closed, or let go from the
-    // folder, while this save waited its turn.
-    if (toFolder()) {
-      let kept: () => void = () => undefined;
-      keeping = new Promise<void>((resolve) => {
-        kept = resolve;
-      });
-      const { json, yaml } = projectFolderFiles({ meta: updated, documentVersion: 1, document: doc } as unknown as Record<string, unknown>);
-      try {
-        const written = await ipc.keepProject(meta.id, json, yaml, keptSeenAt);
-        if (stillOpen()) {
-          keptSeenAt = updated.updatedAt;
-          const note = overwroteNotice(written, when);
-          set({ sharedNotice: heldBy(written.lock, when), ...(note ? { statusMessage: note } : {}) });
-        }
-      } catch (err) {
-        if (stillOpen()) set({ statusMessage: `Saved on this machine, but not to the shared folder: ${err instanceof Error ? err.message : String(err)}` });
-      } finally {
-        keeping = null;
-        kept();
-      }
-    }
+    // Closed meanwhile without waiting for it, the slot is stale only where
+    // it holds what this save wrote.
+    if (stillOpen() ? untouched() && !get().recovery : !offeredThen && (!recoveryHolds || recoveryHolds.id !== meta.id || (recoveryHolds.document === doc && sameDetails(recoveryHolds.meta, meta)))) clearRecovery(meta.id);
+    // And the shared copy, for a project kept in the company folder.
+    const askAhead = await writeSharedCopy(get, set, updated, stored, Boolean(opts?.auto));
     // What the project card says about it, as of now, on this machine.
     rememberSummary(meta.id, summarise(doc, get().nodeStatus, updated.updatedAt));
     // This save's undo history, kept on this machine only: the steps that
     // led to what was written, not the ones taken since.
-    void saveHistory(meta.id, updated.updatedAt, past, future);
+    historyWrite = saveHistory(meta.id, updated.updatedAt, past, future).catch(() => undefined);
     if (stillOpen()) {
       const now = get();
       // An explicit save says so; autosave stays quiet, because a
@@ -2906,15 +3861,35 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         savedAck: opts?.auto ? now.savedAck : updated.updatedAt,
       });
     }
-    await get().refreshProjects();
+    // An autosave changes one row of the list: this project's details as
+    // they were written, and its time, which moves it to the top as the
+    // backend's newest-first order does. Listing every project, folder and
+    // workspace again for it read through every stored drawing. A save by
+    // hand, a project not listed yet and a name changed since the list was
+    // read still list everything.
+    const listed = get().projects;
+    const entry = listed.find((p) => p.id === meta.id);
+    if (opts?.auto && entry && entry.name === updated.name) {
+      set({ projects: [updated, ...listed.filter((p) => p.id !== meta.id)].sort((a, b) => b.updatedAt - a.updatedAt) });
+    } else {
+      await get().refreshProjects();
+    }
+    // Not waited for: the save is made, and the person may take their time.
+    // A project being let go of asks at its next opening instead.
+    if (askAhead && !opts?.leaving && stillOpen()) void get().askSharedAhead();
   },
 
   async refreshSharedProjects() {
     if (!get().settings.sharedProjectsFolder) {
-      set({ sharedProjects: [] });
+      set({ sharedProjects: [], sharedProblem: null });
       return;
     }
-    set({ sharedProjects: await ipc.listSharedProjects().catch(() => []) });
+    // A folder that cannot be read is not an empty one, and is said.
+    try {
+      set({ sharedProjects: await ipc.listSharedProjects(), sharedProblem: null });
+    } catch (err) {
+      set({ sharedProjects: [], sharedProblem: problemText(err) });
+    }
   },
 
   async chooseSharedFolder() {
@@ -2929,7 +3904,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   async clearSharedFolder() {
     await ipc.setSetting('sharedProjectsFolder', null);
-    set((s) => ({ settings: { ...s.settings, sharedProjectsFolder: null }, sharedProjects: [] }));
+    set((s) => ({ settings: { ...s.settings, sharedProjectsFolder: null }, sharedProjects: [], sharedProblem: null }));
   },
 
   async keepInSharedFolder() {
@@ -2959,22 +3934,29 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
           set((s) => ({ settings: { ...s.settings, projectFolder: null } }));
           throw new Error(`${dir} already holds a copy of this project that could not be read (${err instanceof Error ? err.message : String(err)}). Nothing was written.`, { cause: err });
         }
-        const by = status.lock && !status.lock.mine ? `${status.lock.engineer} on ${status.lock.machine}` : null;
-        const answer = await askWhichCopy(set, { id: meta.id, name: meta.name, localAt: meta.updatedAt, sharedAt: status.updatedAt, by });
+        const answer = await askWhichCopy(set, copyQuestionOf('keeping', meta, meta.updatedAt, status.updatedAt, status));
+        if (answer === 'later') {
+          // Not kept there after all, and nothing written.
+          await ipc.unlinkProjectFolder(meta.id).catch(() => undefined);
+          set({ statusMessage: t('shared.copyQuestion.notKept') });
+          return null;
+        }
         if (answer === 'shared') {
           // What is open here is kept as a project of its own, and the
           // folder's copy becomes this project.
+          const offered = await keepOfferedAside(get, set, sharedWs);
           const aside = await keepAside(get, { meta, documentVersion: 1, document: get().doc }, 'local', sharedWs);
           await ipc.saveProject(shared);
           await ipc.noteKeptSeen(meta.id, status.updatedAt).catch(() => undefined);
           clearRecovery(meta.id);
           set({ dirty: false });
           await get().openProject(meta.id);
-          set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, stricter) });
+          set({ statusMessage: andThen(`Opened the copy that was in the shared folder. What was open here is now the project “${aside}”.`, andThen(offered, stricter)) });
           return dir;
         }
         const aside = await keepAside(get, shared, 'shared', sharedWs);
         keptSeenAt = status.updatedAt;
+        replacing = keptSeenAt;
         set({ statusMessage: andThen(`Kept in the shared folder. The copy that was there is now the project “${aside}”.`, stricter) });
       }
     }
@@ -2995,7 +3977,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     stopWatchingLock();
     await ipc.unlinkProjectFolder(meta.id);
     keptSeenAt = null;
-    set((s) => ({ settings: { ...s.settings, projectFolder: null }, sharedNotice: null }));
+    replacing = null;
+    set((s) => ({ settings: { ...s.settings, projectFolder: null }, sharedNotice: null, sharedAhead: null }));
   },
 
   async openSharedProject(entry, target) {
@@ -3035,6 +4018,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     copy.probes = copy.probes.map((p) => ({ ...p, projectId: meta.id }));
     // A copy sits beside its original, in its workspace and its folder.
     await ipc.saveProject({ meta, documentVersion: 1, document: copy }, null, get().workspaceTree.placement[id] ?? null);
+    // Its card has its line before it is first opened.
+    rememberUnchecked(meta.id, copy, now);
     const folder = get().folderTree.placement[id];
     if (folder) await ipc.moveProjectToFolder(meta.id, folder).catch(() => undefined);
     await get().refreshProjects();
@@ -3042,6 +4027,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   async deleteProject(id) {
     forgetSummary(id);
+    forgetQuestion(id);
     // The crash-recovery copy is the whole document; it goes too.
     clearRecovery(id);
     if (get().meta?.id === id) await get().closeProject();
@@ -3063,7 +4049,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set({ meta: { ...meta, ...patch }, dirty: true });
   },
 
-  addPage(name) {
+  addPage(name = '') {
     get().commit('Add a page');
     set((s) => ({ doc: withNewPage(s.doc, name, uid()), dirty: true }));
   },
@@ -3115,10 +4101,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     });
   },
 
-  removeInkStroke(id) {
+  removeInkStroke(id, sameStep) {
     const page = activePage(get().doc);
     if (!(page.canvas.ink ?? []).some((x) => x.id === id)) return;
-    get().commit('Erase');
+    if (!sameStep) get().commit('Erase');
     set((s) => {
       const p = activePage(s.doc);
       return { doc: withPage(s.doc, { canvas: { ...p.canvas, ink: (p.canvas.ink ?? []).filter((x) => x.id !== id) } }), dirty: true };
@@ -3172,7 +4158,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set({ discoverDevices: d });
   },
   requestDockFilter(f) {
-    set({ dockFilterRequest: f });
+    set({ dockFilterRequest: f, ...(f ? { panelOpen: true } : {}) });
   },
 
   requestSeed(seed) {
@@ -3210,11 +4196,27 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set({ whereIsRequest: query });
     if (query !== null) get().requestPanelTab('whereis');
   },
+  requestTracert(target) {
+    if (target === null) {
+      set({ tracertRequest: null });
+      return;
+    }
+    // The shared question is left alone: the tab shows the address as its
+    // own destination when it takes the request.
+    set({ tracertRequest: target });
+    get().requestPanelTab('tracert');
+  },
+  setTracertTo(to) {
+    set({ tracertTo: to });
+  },
   requestTerminalConnect(req) {
     set({ terminalConnectRequest: req });
     if (req !== null) get().requestPanelTab('ssh');
   },
   revealOnCanvas(pageId, nodeId, edgeId) {
+    // A full screen in front (the register, the inventory, the guide)
+    // covers the diagram: it closes, so what was asked for is what is seen.
+    if (get().registerOpen || get().toolsOpen || get().helpOpen) set({ registerOpen: false, toolsOpen: false, helpOpen: false });
     if (get().doc.activePageId !== pageId) get().setActivePage(pageId);
     get().selectOnly(nodeId, edgeId);
     set((s) => ({ revealRequest: { n: (s.revealRequest?.n ?? 0) + 1, nodeId, edgeId } }));
@@ -3250,6 +4252,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set((s) => ({ tracertRun: { ...s.tracertRun, ...patch } }));
   },
 
+  setPathMeasure(patch) {
+    set((s) => ({ pathMeasure: { ...s.pathMeasure, ...patch } }));
+  },
+
   setCollectionRun(patch) {
     set((s) => ({ collectionRun: { ...s.collectionRun, ...patch } }));
   },
@@ -3280,7 +4286,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   openSshTab(tab) {
     set((s) => ({
-      sshSessions: [...s.sshSessions.filter((t) => t.id !== tab.id), { ...tab, tabKey: tab.tabKey ?? tab.id }],
+      sshSessions: [...s.sshSessions.filter((t) => t.id !== tab.id), { ...tab, tabKey: tab.tabKey ?? tab.id, began: tab.began ?? beganAt(s.sshSessions, tab.address, new Date()) }],
       sshActive: tab.id,
       panelOpen: true,
     }));
@@ -3296,10 +4302,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     }));
   },
 
-  reopenSshTab(oldId, newId) {
+  reopenSshTab(oldId, newId, opened) {
     set((s) => ({
-      sshSessions: s.sshSessions.map((t) => (t.id === oldId ? { ...t, id: newId, status: 'open' as const, reason: undefined, logPath: null } : t)),
-      sshActive: s.sshActive === oldId ? newId : s.sshActive,
+      sshSessions: s.sshSessions.map((t) => (t.id === oldId ? { ...t, ...opened, id: newId, tabKey: t.tabKey, status: 'open' as const, reason: undefined, logPath: null } : t)),
+      sshActive: opened || s.sshActive === oldId ? newId : s.sshActive,
+      ...(opened ? { panelOpen: true } : {}),
     }));
   },
 
@@ -3366,17 +4373,26 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       set({ toolsOpen: false, importOpen: view });
       return;
     }
-    set({ toolsOpen: on, ...(view ? { toolsView: view } : {}), ...(on ? { registerOpen: false, helpOpen: false } : {}) });
+    set({ toolsOpen: on, settingsAt: null, ...(view ? { toolsView: view } : {}), ...(on ? { registerOpen: false, helpOpen: false } : {}) });
+  },
+
+  openProjectSettings(section) {
+    get().setToolsOpen(true, 'settings');
+    set({ settingsAt: section });
   },
 
   setAppSettings(section) {
     set({ appSettings: section });
   },
-  async openUpdateFromProject() {
-    await get().closeProject();
-    // A save that failed keeps the project open, and says why.
-    if (get().meta) return;
-    set({ appSettings: 'updates' });
+  async openAppSettingsFromProject(section, fromChat, part) {
+    const leaving = get().meta;
+    if (leaving) {
+      await get().closeProject();
+      // A save that failed keeps the project open, and says why.
+      if (get().meta) return;
+      set({ aiChatReturn: fromChat ? leaving.id : null });
+    }
+    set({ appSettings: section, appSettingsPart: part ?? null });
   },
   setImportOpen(open) {
     set({ importOpen: open });
@@ -3428,6 +4444,17 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set({ aiChatOpen: true, aiChatContext: context, aiChatDraft: draft ?? null });
   },
 
+  takeUnsentQuestion(projectId) {
+    const kept = keptQuestion(projectId);
+    const { aiChatReturn, aiChatContext } = get();
+    set({
+      aiChatReturn: null,
+      ...(aiChatReturn === projectId ? { aiChatOpen: true } : {}),
+      ...(kept?.context && aiChatContext === null ? { aiChatContext: kept.context } : {}),
+    });
+    return kept?.text ?? '';
+  },
+
   askAboutTerminal(text, attachment, label) {
     set({ aiChatOpen: true, aiChatAsk: { text, attachment, label } });
   },
@@ -3438,6 +4465,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   openApproval(id) {
     set({ approvalOpen: id });
+  },
+
+  setPlanOrder(ids) {
+    // The same order again changes nothing, so nothing is drawn again.
+    set((st) => (st.planOrder.length === ids.length && st.planOrder.every((id, i) => id === ids[i]) ? st : { planOrder: ids }));
   },
 
   setInvestigations(v) {
@@ -3457,7 +4489,35 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   setPresenting(on) {
-    set({ presenting: on });
+    const now = get();
+    if (now.presenting === on) return;
+    if (on) {
+      // The page alone is shown: what is selected on it is let go for as
+      // long as it is, with its rings, its handles and its heavier links.
+      const page = activePage(now.doc);
+      const kept: PresentKept = {
+        pageId: page.id,
+        ids: new Set([...page.nodes, ...page.edges].filter((o) => o.selected).map((o) => o.id)),
+        selectedNodeId: now.selectedNodeId,
+        selectedEdgeId: now.selectedEdgeId,
+      };
+      now.selectNone();
+      set({ presenting: true, presentKept: kept, editingNodeId: null });
+      return;
+    }
+    const kept = now.presentKept;
+    set((s) => {
+      const page = activePage(s.doc);
+      if (!kept || kept.pageId !== page.id) return { presenting: false, presentKept: null };
+      const again = <T extends { id: string; selected?: boolean }>(o: T): T => (kept.ids.has(o.id) ? { ...o, selected: true } : o);
+      return {
+        presenting: false,
+        presentKept: null,
+        selectedNodeId: kept.selectedNodeId,
+        selectedEdgeId: kept.selectedEdgeId,
+        ...(kept.ids.size > 0 ? { doc: withPage(s.doc, { nodes: page.nodes.map(again), edges: page.edges.map(again) }) } : {}),
+      };
+    });
   },
 
   addIpamSubnet(cidr, patch) {
@@ -3819,7 +4879,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
           audit: noteChange(s.doc.ipam, {
             action: 'edited',
             object: 'address',
-            label: `${changed} addresses`,
+            label: t('plural.address', { count: changed }),
             changes: [{ field: what }],
           }),
         },
@@ -3943,7 +5003,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
                       ? a
                       : {
                           ...a,
-                          ...(patch.address !== undefined ? { address: patch.address.trim() } : {}),
+                          // Written with its prefix and left as the
+                          // register shows it, it keeps the prefix.
+                          ...(patch.address !== undefined && patch.address.trim() !== hostOf(a.address) ? { address: patch.address.trim() } : {}),
                           ...(patch.interfaceLabel !== undefined ? { label: patch.interfaceLabel.trim() } : {}),
                         },
                   );
@@ -4510,7 +5572,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   fillHeightsFromTemplates() {
     const doc = get().doc;
-    const devices = allNodes(doc).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData }));
+    const devices = allNodes(doc).filter(listedForRacks).map((n) => ({ id: n.id, data: n.data as DeviceNodeData }));
     const plan = planTemplateFill(devices, doc.deviceTemplates ?? []);
     // A device that already has a U (a sheet can give one without a height)
     // must still fit there at the template's height, as when one template is
@@ -4573,13 +5635,38 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   buildRacksFromDevices() {
     const doc = get().doc;
     const before = doc.racks ?? [];
-    const got = racksFromDevices(before, rackables(doc), uid);
-    const added = got.racks.length - before.length;
-    if (added === 0 && got.placed.size === 0) return { racks: 0, placed: 0, full: got.full.map((d) => d.label) };
+    const devices = rackables(doc);
+    const named = devices.filter((d) => d.rack?.trim());
+    // A height for each that says none: the one its template gives, or what
+    // is usual for what it is. No discovery reads a height off a device.
+    const data = new Map(allNodes(doc).filter(listedForRacks).map((n) => [n.id, n.data as DeviceNodeData]));
+    const without = named.filter((d) => d.rackUnits === undefined);
+    const filled = planTemplateFill(without.map((d) => ({ id: d.id, data: data.get(d.id)! })), doc.deviceTemplates ?? []).patches;
+    const usual = new Map<string, number>();
+    for (const d of without) {
+      const units = filled.has(d.id) ? null : usualUnits(data.get(d.id)!);
+      if (units !== null) usual.set(d.id, units);
+    }
+    const heights = new Map<string, Partial<DeviceNodeData>>([...filled, ...[...usual].map(([id, rackUnits]) => [id, { rackUnits }] as const)]);
+    const got = racksWithHeights(before, devices, new Map([...heights].map(([id, h]) => [id, { rackUnits: h.rackUnits, ...(h.rackDepth ? { rackDepth: h.rackDepth } : {}) }])), uid);
+    const label = (id: string) => data.get(id)!.label;
+    const given = [...usual].filter(([id]) => got.given.has(id));
+    const patches = new Map<string, Partial<DeviceNodeData>>([...got.given].map((id) => [id, heights.get(id)!]));
+    for (const [id, u] of got.placed) patches.set(id, { ...patches.get(id), rackU: u });
+    const said: BuiltRacks = {
+      racks: got.racks.length - before.length,
+      placed: new Set([...got.placed.keys(), ...[...got.given].filter((id) => heights.get(id)!.rackUnits !== 0)]).size,
+      full: got.full.map((d) => d.label),
+      assumed: given.filter(([, units]) => units === 1).map(([id]) => label(id)),
+      stacked: given.filter(([, units]) => units > 1).map(([id, units]) => ({ label: label(id), units })),
+      unsaid: named.filter((d) => !heights.has(d.id) && d.rackUnits !== 0 && !takesSpace(d)).map((d) => d.label),
+      blocked: got.blocked.map((b) => ({ label: b.device.label, problem: b.problem })),
+      named: named.length,
+    };
+    if (said.racks === 0 && patches.size === 0) return said;
     get().commit('Build racks from devices');
-    const patches = new Map([...got.placed].map(([id, u]) => [id, { rackU: u }]));
     set((s) => ({ doc: { ...patchDevices(s.doc, patches), racks: got.racks }, dirty: true }));
-    return { racks: added, placed: got.placed.size, full: got.full.map((d) => d.label) };
+    return said;
   },
 
   saveProbeTemplate(t) {
@@ -4759,6 +5846,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set((s) => ({ doc: { ...s.doc, portLabels: mode === 'always' ? undefined : mode }, dirty: true }));
   },
 
+  setGround(ground) {
+    // View only, the diagram can still be looked at on white; it is not saved.
+    if (!get().viewOnly) set((s) => ({ doc: { ...s.doc, ground: ground === 'light' ? ground : undefined }, dirty: true }));
+    get().setSettings({ ground });
+  },
+
   setActivePage(id) {
     set((s) => ({ doc: setActivePageIn(s.doc, id) }));
   },
@@ -4794,7 +5887,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     const substantive = changes.some((c) => c.type !== 'select' && !measuredOnly(c));
     set((s) => {
       const before = activePage(s.doc).nodes;
-      let nodes = moveGroups(changes, before);
+      const folds = foldsNow(s);
+      let nodes = moveNodes(changes, before, folds, activePage(s.doc).canvas.layers);
+      let said: Partial<Store> = {};
       // A device an arrangement placed and somebody then moved is pinned:
       // the next arrangement leaves it where it was put.
       if (changes.some((c) => c.type === 'position')) {
@@ -4805,10 +5900,25 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
           if (from.x === n.position.x && from.y === n.position.y) return n;
           return { ...n, data: { ...n.data, placedBy: 'hand' } } as TopoNode;
         });
+        // What went along unseen is said.
+        if (folds.holderOf.size > 0) {
+          const went = nodes.filter((n) => {
+            const from = was.get(n.id);
+            return from && (from.x !== n.position.x || from.y !== n.position.y);
+          });
+          const away = foldedAmong(went.map((n) => n.id), folds);
+          // About the page: the step it tells of was taken as the drag
+          // began, long before the line that says how much went.
+          if (away > 0) {
+            const what = t('fold.moved', { what: withFolded(counted(went), away) });
+            said = { statusMessage: what, statusWritten: null, statusOfPage: what, statusOfChosen: null };
+          }
+        }
       }
       const doc = withPage(s.doc, { nodes });
       return {
         doc,
+        ...said,
         ...(substantive ? { dirty: true } : {}),
         ...(changes.some((c) => c.type === 'select') ? namedFromMarks(doc, s) : {}),
       };
@@ -4872,14 +5982,71 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   tidyLayout() {
-    // Everything that stands free, notes and text with the devices, so
-    // the order things were in is kept. Not a section or a box drawn
-    // round other things: evened out as one of a row, it came away from
-    // what it held. A section is put back round its devices after.
-    const nodes = standingFree(activePage(get().doc).nodes);
-    const { moved, rows } = evenOutSpacing(nodes);
-    const locked = nodes.filter((n) => (n.data as { locked?: boolean }).locked).length;
-    if (moved.size === 0) return { moved: 0, rows, locked };
+    const page = activePage(get().doc);
+    // The devices, and the boxes drawn on the page that are things of it.
+    // On the selection when two or more are selected, otherwise the page.
+    const all = laidOut(forArranging(get()));
+    const selected = all.filter((n) => n.selected);
+    const chosen = selected.length >= 2 ? selected : all;
+    const feet = footprintsOf(chosen, page.edges, page.canvas.nodeStyle ?? 'glyph');
+    const zones = page.nodes.filter((n) => isZone(n));
+    // The sections each device stands in, and the innermost of them.
+    const within = new Map<string, TopoNode[]>();
+    for (const z of zones) for (const n of contentsOf(z, page.nodes)) within.set(n.id, [...(within.get(n.id) ?? []), z]);
+    const area = (z: TopoNode) => (z.width ?? z.measured?.width ?? 320) * (z.height ?? z.measured?.height ?? 220);
+    // Sections one inside another: a device standing in two is in both.
+    const nesting = new Set<string>();
+    for (const held of within.values()) if (held.length > 1) for (const z of held) nesting.add(z.id);
+    // A page that stands exactly as a mesh or a star left it is not rows:
+    // only what lies on something else is moved there.
+    const was = page.canvas.arranged;
+    const given = chosen.map((n) => ({
+      id: n.id,
+      x: n.position.x,
+      y: n.position.y,
+      width: n.width ?? n.measured?.width ?? 76,
+      height: n.height ?? n.measured?.height ?? 76,
+      locked: Boolean((n.data as DeviceNodeData).locked) || (n.data as DeviceNodeData).placedBy === 'hand',
+    }));
+    const links = distinctLinks(page.edges).map((e) => ({ source: e.source, target: e.target }));
+    const mark = arrangementMark(given, links);
+    const tidiedAs = page.canvas.tidied;
+    const asLeft =
+      (was !== undefined && was.kind !== 'orthogonal' && was.mark === mark) ||
+      (tidiedAs !== undefined && was !== undefined && was.kind === tidiedAs.kind && tidiedAs.mark === mark);
+    const items = chosen.map((n) => {
+      const held = within.get(n.id) ?? [];
+      const inner = [...held].sort((a, b) => area(a) - area(b))[0];
+      return {
+        id: n.id,
+        x: n.position.x,
+        y: n.position.y,
+        foot: feet.get(n.id)!,
+        // Locked, or standing in a locked section: it stays. A device put
+        // where it is by hand is tidied like any other, and stays one put
+        // there by hand.
+        locked: Boolean((n.data as DeviceNodeData).locked) || held.some((z) => (z.data as DeviceNodeData).locked),
+        section: inner?.id,
+        nested: inner !== undefined && nesting.has(inner.id),
+        // Where a layout put it and nobody has moved it since: its row is
+        // the layout's, and is not made again.
+        asLaid: (n.data as DeviceNodeData).placedBy === 'layout',
+        free: asLeft && (n.data as DeviceNodeData).placedBy === 'layout',
+      };
+    });
+    const { moved, rows, noRows } = tidyDevices(
+      items,
+      zones.map((z) => ({
+        id: z.id,
+        x: z.position.x,
+        y: z.position.y,
+        w: z.width ?? z.measured?.width ?? 320,
+        h: z.height ?? z.measured?.height ?? 220,
+        locked: Boolean((z.data as DeviceNodeData).locked),
+      })),
+    );
+    const locked = chosen.filter((n) => (n.data as DeviceNodeData).locked).length;
+    if (moved.size === 0) return { moved: 0, rows, locked, noRows };
     get().commit('Tidy layout');
     applyRearranged(get, set, (state) => {
       const frames = refitZones(activePage(state.doc).nodes, moved);
@@ -4887,10 +6054,17 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         const at = moved.get(n.id);
         return at ? ({ ...n, position: at } as TopoNode) : withFrame(n, frames);
       });
-      // The sheet follows, for the same reason it does after Arrange.
-      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
-    });
-    return { moved: moved.size, rows, locked };
+      // The sheet follows, for the same reason it does after Arrange. A
+      // page tidied as a mesh or a star left it is still that drawing to
+      // Tidy, so a second press finds nothing to do; the layout's own mark
+      // stays as it was, and asked for again the layout runs again.
+      const canvas = { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) };
+      if (asLeft && was && was.kind !== 'orthogonal') {
+        canvas.tidied = { kind: was.kind, mark: arrangementMark(given.map((n) => ({ ...n, ...(moved.get(n.id) ?? {}) })), links) };
+      } else delete canvas.tidied;
+      return withPage(state.doc, { nodes, canvas });
+    }, chosen === selected ? new Set(chosen.map((n) => n.id)) : undefined);
+    return { moved: moved.size, rows, locked, noRows };
   },
 
   autoLayout(kind) {
@@ -4898,10 +6072,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     // What is on the diagram, as Arrange by layer: only sections were left
     // out, and text and the boxes drawn round things were laid out as
     // devices with no links.
-    const devices = laidOut(page.nodes);
+    const devices = laidOut(forArranging(get()));
     const selected = devices.filter((n) => n.selected);
     const scope = selected.length >= 2 ? 'selection' : 'page';
     const chosen = scope === 'selection' ? selected : devices;
+    const scoped = scope === 'selection' ? new Set(selected.map((n) => n.id)) : undefined;
     const input = chosen.map((n) => ({
       id: n.id,
       x: n.position.x,
@@ -4929,88 +6104,73 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (was?.kind === kind && was.mark === arrangementMark(input, links)) {
       return { moved: 0, scope, locked: 0, pinned: 0, already: true };
     }
-    const moved = kind === 'radial' ? radialLayout(input, links) : kind === 'force' ? forceLayout(input, links) : orthogonalLayout(input, links);
+    if (kind === 'radial') {
+      // Hub and spoke. The one device selected, where exactly one is, is
+      // the hub of its star.
+      const one = selected.length === 1 ? selected[0]!.id : undefined;
+      const done = arrangePage(forArranging(get()), page.edges, (given) => hubLayout({ ...given, centre: one }), { nodeStyle: page.canvas.nodeStyle ?? 'glyph' });
+      // Everything that may move stands where this would put it.
+      if (done.moved.size === 0) return { moved: 0, scope, locked, pinned, already: done.placed.size > 0 };
+      const signed = new Set(done.placed.keys());
+      const after = input.map((n) => ({ ...n, ...(done.moved.get(n.id) ?? {}) }));
+      get().commit('Lay out');
+      applyRearranged(get, set, (state) => {
+        const nodes = activePage(state.doc).nodes.map((n) => {
+          const at = done.moved.get(n.id);
+          if (at) return { ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+          // Placed where it stood already: signed all the same.
+          if (signed.has(n.id) && (n.data as DeviceNodeData).placedBy !== 'layout') return { ...n, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+          return withFrame(n, done.frames);
+        });
+        return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes), arranged: { kind, mark: arrangementMark(after, links) } } });
+      }, scoped);
+      return { moved: done.moved.size, scope, locked, pinned };
+    }
+    const done = arrangePage(forArranging(get()), page.edges, (given) => meshLayout(given, links), { nodeStyle: page.canvas.nodeStyle ?? 'glyph', whereItStands: true });
+    const moved = done.moved;
     const arranged = { kind, mark: arrangementMark(input.map((n) => ({ ...n, ...(moved.get(n.id) ?? {}) })), links) };
-    const changed = [...moved].filter(([id, at]) => {
-      const n = chosen.find((c) => c.id === id)!;
-      return n.position.x !== at.x || n.position.y !== at.y;
-    });
-    if (changed.length === 0) return { moved: 0, scope, locked, pinned };
+    if (moved.size === 0) return { moved: 0, scope, locked, pinned };
     get().commit('Lay out');
     applyRearranged(get, set, (state) => {
-      const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
         const at = moved.get(n.id);
         // Signed by the layout, so a later hand move pins the device.
-        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+        if (at) return { ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+        if (done.placed.has(n.id) && (n.data as DeviceNodeData).placedBy !== 'layout') return { ...n, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+        return withFrame(n, done.frames);
       });
       // The sheet follows, as after Arrange by layer: left alone it only
       // ever grows, and stays the size of the widest arrangement tried,
       // which is then what Fit view shows and what is printed.
       return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes), arranged } });
-    });
-    return { moved: changed.length, scope, locked, pinned };
+    }, scoped);
+    return { moved: moved.size, scope, locked, pinned };
   },
 
   flowLayout() {
     const page = activePage(get().doc);
-    // Devices only. A note is an annotation about a place on the diagram, and
-    // sweeping notes into the hierarchy would file each one under a tier it
-    // has no business being in.
-    // Nor the shapes drawn about the diagram: a section, a title, a box
-    // round other things. They are `device` nodes too, with no links and
-    // no tier, and each was filed as an unlinked device in a row under
-    // everything, away from what it framed. A drawn box that is itself a
-    // thing on the diagram is placed like any device.
-    const allDevices = laidOut(page.nodes);
-    // On the selection when two or more devices are selected,
-    // otherwise the page — the same rule `autoLayout` has had.
-    // Arranging a chosen corner of a large diagram is a different and equally
-    // reasonable request from arranging all of it, and it was only the
-    // hierarchical layout that could not do it.
-    const selected = allDevices.filter((n) => n.selected);
-    const devices = selected.length >= 2 ? selected : allDevices;
-    const { moved, tiers, locked, pinned } = hierarchicalLayout(
-      devices.map((n) => ({
-        id: n.id,
-        deviceType: (n.data as DeviceNodeData).deviceType,
-        width: n.width ?? 76,
-        height: n.height ?? 76,
-        locked: (n.data as DeviceNodeData).locked,
-        // Moved by hand since the last arrangement: it stays where it was put.
-        pinned: (n.data as DeviceNodeData).placedBy === 'hand',
-        x: n.position.x,
-        y: n.position.y,
-      })),
-      // The proven direction goes with the link. Without it the
-      // layout falls back to guessing tiers from the glyph, which is what put
-      // an access switch at the top of a diagram crawled from one.
-      // Plus evidence the links do not carry: a device whose `switchPort`
-      // names a switch on this page hangs off it, and a switch sits
-      // above what is plugged into it. That comes from a MAC table, so it is
-      // proof — and unlike a drawn arrow it is not something anyone wants on
-      // every access port.
-      [
-        // Each cable once, however many times the page holds it.
-        ...distinctLinks(page.edges).map((e) => ({
-          source: e.source,
-          target: e.target,
-          direction: (e.data as LinkData | undefined)?.direction,
-        })),
-        ...hangsOffLinks(devices),
-      ],
-      { originX: 80, originY: 80 },
-    );
-    if (moved.size === 0) return { moved: 0, tiers, locked, pinned };
+    // Devices only, and the drawn boxes that are themselves things on the
+    // page: a note is an annotation about a place on the diagram, and a
+    // section, a title or a box round other things is drawn about it. On
+    // the selection when two or more devices are selected, otherwise the
+    // page. The links carry the direction a device proved, and what a MAC
+    // table says hangs off which switch is read as well.
+    const done = arrangePage(forArranging(get()), page.edges, tierLayout, { nodeStyle: page.canvas.nodeStyle ?? 'glyph' });
+    const { tiers, locked, pinned, scope } = done;
+    // Everything that may move stands where this would put it.
+    const wayOut = page.nodes.some((n) => done.placed.has(n.id) && n.type === 'device' && roleOf(n.data as DeviceNodeData) === 'wan');
+    if (done.moved.size === 0) return { moved: 0, tiers, locked, pinned, scope, already: done.placed.size > 0, wayOut };
+    const signed = new Set(done.placed.keys());
     get().commit('Arrange by layer');
     applyRearranged(get, set, (state) => {
-      // Each section back round the devices that stood in it.
-      const frames = refitZones(activePage(state.doc).nodes, moved);
       const nodes = activePage(state.doc).nodes.map((n) => {
-        const at = moved.get(n.id);
+        const at = done.moved.get(n.id);
         // The arrangement signs what it placed, so a later hand move is
         // recognised as one and pins the device.
-        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
+        if (at) return { ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+        if (signed.has(n.id) && (n.data as DeviceNodeData).placedBy !== 'layout') return { ...n, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
+        // Each section back round the devices that stood in it.
+        return withFrame(n, done.frames);
       });
       // The sheet follows the drawing it holds.
       //
@@ -5022,123 +6182,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // left far larger than the drawing, so the boundary means nothing and
       // an export crops.
       return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
-    });
-    return { moved: moved.size, tiers, locked, pinned };
-  },
-
-  async elkLayout() {
-    if (get().elkBusy) return { outcome: 'busy', moved: 0, tiers: 0, locked: 0, pinned: 0, scope: 'page' };
-    const doc = get().doc;
-    const page = activePage(doc);
-    // What Arrange by layer places, and on the same rule: the selection when
-    // two or more are selected, otherwise the page.
-    const all = laidOut(page.nodes);
-    const selected = all.filter((n) => n.selected);
-    const scope: 'selection' | 'page' = selected.length >= 2 ? 'selection' : 'page';
-    const devices = scope === 'selection' ? selected : all;
-    const base = { moved: 0, tiers: 0, locked: 0, pinned: 0, scope };
-    if (devices.length === 0) return { ...base, outcome: 'done' };
-    if (devices.length > ELK_LIMIT) return { ...base, outcome: 'tooMany', limit: ELK_LIMIT, count: devices.length };
-    const chosen = new Set(devices.map((n) => n.id));
-    const size = (n: TopoNode) => ({ width: n.width ?? n.measured?.width ?? 76, height: n.height ?? n.measured?.height ?? 76 });
-    const zones = page.nodes.filter((n) => isZone(n)).map((n) => ({
-      id: n.id,
-      locked: Boolean((n.data as DeviceNodeData).locked),
-      rect: { x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 320, height: n.height ?? n.measured?.height ?? 220 },
-    }));
-    // A section the selection takes only some of is not the selection's to
-    // move or redraw: the devices of it that are selected are laid out, and
-    // it stays as it is.
-    const partial = new Set(
-      scope === 'selection'
-        ? zones.filter((z) => {
-            const held = all.filter((n) => standsIn(n.position, size(n), z.rect));
-            return held.some((n) => chosen.has(n.id)) && held.some((n) => !chosen.has(n.id));
-          }).map((z) => z.id)
-        : [],
-    );
-    const input: ElkLayoutInput = {
-      devices: devices.map((n) => {
-        const d = n.data as DeviceNodeData;
-        return { id: n.id, deviceType: d.deviceType, ...size(n), x: n.position.x, y: n.position.y, locked: d.locked, pinned: d.placedBy === 'hand', site: d.site };
-      }),
-      links: [
-        // Each cable once, however many times the page holds it.
-        ...distinctLinks(page.edges)
-          // A leader points a note at something; it is not a cable.
-          .filter((e) => chosen.has(e.source) && chosen.has(e.target) && (e.data as LinkData | undefined)?.kind !== 'leader')
-          .map((e) => {
-            const l = e.data as LinkData | undefined;
-            return { id: e.id, source: e.source, target: e.target, sourcePort: l?.sourcePortLabel, targetPort: l?.targetPortLabel, direction: l?.direction };
-          }),
-        // The same evidence Arrange by layer reads: what a MAC table says
-        // hangs off which switch.
-        ...hangsOffLinks(devices).map((l, i) => ({ id: `~hangs:${i}`, ...l })),
-      ],
-      sections: zones.map((z) => ({ ...z.rect, id: z.id, locked: z.locked, partial: partial.has(z.id) })),
-      // What a selection leaves out stays, and nothing is put on it.
-      obstacles: scope === 'selection' ? all.filter((n) => !chosen.has(n.id)).map((n) => ({ x: n.position.x, y: n.position.y, ...size(n) })) : [],
-      origin: scope === 'selection'
-        ? { x: Math.min(...devices.map((n) => n.position.x)), y: Math.min(...devices.map((n) => n.position.y)) }
-        : { x: 80, y: 80 },
-    };
-    const stop = new AbortController();
-    elkStop = stop;
-    set({ elkBusy: true });
-    // One time limit for the whole layout, a second run included.
-    const deadline = Date.now() + ELK_TIMEOUT_MS;
-    let arranged;
-    try {
-      arranged = await elkArrangement(input, (graph) => runElk(graph, { signal: stop.signal, timeoutMs: Math.max(0, deadline - Date.now()) }));
-    } catch (err) {
-      if (err instanceof ElkStopped) return { ...base, outcome: err.reason, seconds: Math.round(ELK_TIMEOUT_MS / 1000) };
-      return { ...base, outcome: 'failed', error: err instanceof Error ? err.message : String(err) };
-    } finally {
-      if (elkStop === stop) elkStop = null;
-      set({ elkBusy: false });
-    }
-    // The page as it was when the layout began, or nothing is applied: a
-    // device moved, added or deleted meanwhile would be put back by an
-    // answer worked out without it.
-    if (get().doc.activePageId !== doc.activePageId || !samePlaces(activePage(get().doc), page)) return { ...base, outcome: 'changed' };
-    const { plan, placed } = arranged;
-    const moved = new Map([...placed.moved].filter(([id, at]) => {
-      const n = devices.find((d) => d.id === id)!;
-      return n.position.x !== at.x || n.position.y !== at.y;
-    }));
-    const kept = {
-      tiers: placed.tiers, locked: placed.locked, pinned: placed.pinned, scope, sections: plan.sections.length, sites: plan.sites.length,
-      crossings: arranged.crossings, layerCrossings: arranged.layerCrossings, reordered: arranged.reordered,
-    };
-    if (moved.size === 0) return { ...kept, moved: 0, outcome: 'done' };
-    // Every device stands in the sections it stood in before, by where its
-    // middle is, or nothing is applied: one that came to stand in another
-    // section would move with it from then on.
-    const frames = refitZones(page.nodes, moved);
-    for (const id of partial) frames.delete(id);
-    const zoneAt = (z: (typeof zones)[number]) => {
-      const f = frames.get(z.id);
-      return f ? { x: f.x, y: f.y, width: f.width, height: f.height } : z.rect;
-    };
-    const holders = (n: TopoNode, at: { x: number; y: number }, rect: (z: (typeof zones)[number]) => typeof zones[number]['rect']) =>
-      zones.filter((z) => standsIn(at, size(n), rect(z))).map((z) => z.id).join('|');
-    if (all.some((n) => holders(n, n.position, (z) => z.rect) !== holders(n, moved.get(n.id) ?? n.position, zoneAt))) {
-      return { ...kept, moved: 0, outcome: 'noRoom' };
-    }
-    get().commit('Layered layout (ELK)');
-    applyRearranged(get, set, (state) => {
-      const nodes = activePage(state.doc).nodes.map((n) => {
-        const at = moved.get(n.id);
-        // Signed by the layout, so a later hand move pins the device.
-        return at ? ({ ...n, position: at, data: { ...n.data, placedBy: 'layout' } } as TopoNode) : withFrame(n, frames);
-      });
-      return withPage(state.doc, { nodes, canvas: { ...activePage(state.doc).canvas, sheetRect: pageForContent(nodes) } });
-    });
-    return { ...kept, moved: moved.size, outcome: 'done' };
-  },
-
-  stopElkLayout() {
-    elkStop?.abort();
+    }, scope === 'selection' ? new Set(done.placed.keys()) : undefined);
+    return { moved: done.moved.size, tiers, locked, pinned, scope, wayOut };
   },
 
   unpinMoved() {
@@ -5339,6 +6384,20 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     return fresh.nodes.length;
   },
 
+  duplicate(ids) {
+    const { nodes, edges } = activePage(get().doc);
+    const wanted = ids ? new Set(ids) : null;
+    const taken = copySelection(wanted ? nodes.map((n) => ({ ...n, selected: wanted.has(n.id) })) : nodes, edges);
+    if (taken.nodes.length === 0) return 0;
+    // One grid step over, the step Shift and an arrow nudge by.
+    const away = foldedAmong(taken.nodes.map((n) => n.id), foldsNow(get()));
+    const fresh = pasteClipping(taken, { x: 60, y: 60 }, uid);
+    get().commit('Duplicate');
+    placePaste(set, fresh);
+    if (away > 0) get().sayOfDiagram(t('fold.duplicated', { what: withFolded(counted(taken.nodes), away) }));
+    return fresh.nodes.length;
+  },
+
   selectNone() {
     set((state) => ({
       doc: withPage(state.doc, {
@@ -5352,6 +6411,33 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   requestFit() {
     set((s) => ({ fitRequest: s.fitRequest + 1 }));
+  },
+
+  showAdded(ids) {
+    if (ids.length === 0) return;
+    set((s) => ({ showRequest: { seq: s.showRequest.seq + 1, ids: [...ids] } }));
+  },
+
+  lookAt(ids) {
+    if (ids.length === 0) return;
+    set((s) => ({ showRequest: { seq: s.showRequest.seq + 1, ids: [...ids], look: true } }));
+  },
+
+  selectShown(ids, drawn) {
+    const page = activePage(get().doc);
+    const wanted = new Set(ids);
+    const there = new Set(page.nodes.filter((n) => wanted.has(n.id) && drawn.has(n.id)).map((n) => n.id));
+    if (there.size === 0) return null;
+    // These and nothing else: a link or a device selected before is let go.
+    // One device alone is also the one the inspector shows, as after a click.
+    if (there.size === 1) get().selectOnly([...there][0]!, null);
+    else {
+      get().selectNone();
+      get().selectAll(there);
+      set({ shownSelection: selectedIds(activePage(get().doc)) });
+    }
+    // Nothing else drawn: the whole page is what was added.
+    return page.nodes.every((n) => there.has(n.id) || !drawn.has(n.id)) ? 'page' : 'selection';
   },
 
   setCanvasHighlight(ids, owner = 'filter', opts) {
@@ -5394,20 +6480,65 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set((s) => (s.diagnosis ? { diagnosis: { ...s.diagnosis, hover: at } } : s));
   },
 
-  setCanvasPath(ids) {
-    set({ canvasPath: ids && ids.length > 1 ? ids : null });
+  setCanvasPath(links) {
+    set({ canvasPath: links && links.size > 0 ? links : null });
   },
 
   beginEditing(id) {
     set({ editingNodeId: id });
   },
 
+  selectFolded(ids, within) {
+    const folds = foldsNow(get());
+    const page = activePage(get().doc);
+    const add = new Set<string>();
+    for (const id of ids) for (const h of folds.behind.get(id) ?? []) if (within.has(h)) add.add(h);
+    if (add.size === 0) return 0;
+    // The links among them too, as a box marks the links of what it catches.
+    const drawable = new Set(folds.open.edges.filter((e) => (add.has(e.source) || add.has(e.target)) && within.has(e.source) && within.has(e.target)).map((e) => e.id));
+    set((s) => {
+      const doc = withPage(s.doc, {
+        nodes: page.nodes.map((n) => (add.has(n.id) && !n.selected ? { ...n, selected: true } : n)),
+        edges: page.edges.map((e) => (drawable.has(e.id) && !e.selected ? { ...e, selected: true } : e)),
+      });
+      return { doc, ...namedFromMarks(doc, s) };
+    });
+    return add.size;
+  },
+
+  dropFolded() {
+    const folds = foldsNow(get());
+    if (folds.holderOf.size === 0) return;
+    const page = activePage(get().doc);
+    // A folded site's box says itself whether it is selected; what is behind
+    // a chip has no element that could, and neither has a link that ends
+    // behind either: one into a box is drawn as a line of the box's own.
+    const away = (id: string) => {
+      const holder = folds.holderOf.get(id);
+      return holder !== undefined && !folds.boxes.has(holder);
+    };
+    set((s) => withoutMarks(s, page, (n) => away(n.id), (e) => folds.holderOf.has(e.source) || folds.holderOf.has(e.target)));
+  },
+
+  unselectFolded(id) {
+    const held = new Set(foldsNow(get()).behind.get(id) ?? []);
+    if (held.size === 0) return;
+    set((s) => withoutMarks(s, activePage(s.doc), (n) => held.has(n.id), (e) => held.has(e.source) || held.has(e.target)));
+  },
+
+  sayFolded(key) {
+    const chosen = activePage(get().doc).nodes.filter((n) => n.selected);
+    const away = foldedAmong(chosen.map((n) => n.id), foldsNow(get()));
+    if (away > 0) get().sayOfDiagram(t(key, { what: withFolded(counted(chosen), away) }), key === 'fold.selected' ? 'selection' : undefined);
+    return away > 0;
+  },
+
   selectAll(only) {
     set((state) => ({
       doc: withPage(state.doc, {
         // Every object, or only those named: the canvas names what it
-        // draws, so that what a view, a fold or a filter has taken off the
-        // page is not selected unseen.
+        // draws and what is folded away behind it, so that what a view or a
+        // filter has taken off the page is not selected unseen.
         nodes: activePage(state.doc).nodes.map((n) => {
           const on = only ? only.has(n.id) : true;
           return Boolean(n.selected) === on ? n : { ...n, selected: on };
@@ -5420,8 +6551,20 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   arrange(ids, how) {
     const wanted = new Set(ids);
-    const boxes = activePage(get().doc)
-      .nodes.filter((n) => wanted.has(n.id) && !(n.data as { locked?: boolean }).locked)
+    const page = activePage(get().doc);
+    const folds = foldsNow(get());
+    // What is folded away behind something that is lined up goes with it
+    // rather than being lined up itself, unseen: a device and its fan, a
+    // folded site as the box it is drawn as.
+    const sites = new Set<string>();
+    const carried = (id: string): boolean => {
+      const holder = folds.holderOf.get(id);
+      if (holder === undefined) return false;
+      if (folds.boxes.has(holder)) sites.add(holder);
+      return folds.boxes.has(holder) || wanted.has(holder);
+    };
+    const boxes = page.nodes
+      .filter((n) => wanted.has(n.id) && !(n.data as { locked?: boolean }).locked && !carried(n.id))
       .map((n) => ({
         id: n.id,
         x: n.position.x,
@@ -5429,6 +6572,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         w: n.width ?? n.measured?.width ?? 168,
         h: n.height ?? n.measured?.height ?? 92,
       }));
+    for (const id of sites) boxes.push({ id, ...folds.boxes.get(id)! });
     const moved =
       how === 'across'
         ? distribute(boxes, 'x')
@@ -5436,35 +6580,72 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
           ? distribute(boxes, 'y')
           : alignTo(boxes, how);
     if (moved.size === 0) return 0;
+    const placed = page.nodes.map((n) => {
+      const at = moved.get(n.id);
+      if (at) return { ...n, position: at } as TopoNode;
+      const box = folds.holderOf.get(n.id);
+      const to = box === undefined ? undefined : moved.get(box);
+      const from = box === undefined ? undefined : folds.boxes.get(box);
+      if (!to || !from || (n.data as { locked?: boolean }).locked) return n;
+      return { ...n, position: { x: n.position.x + to.x - from.x, y: n.position.y + to.y - from.y } } as TopoNode;
+    });
+    const nodes = carryFolded(page.nodes, placed, folds, { layers: page.canvas.layers });
     get().commit('Arrange');
-    set((state) => ({
-      doc: withPage(state.doc, {
-        nodes: activePage(state.doc).nodes.map((n) => {
-          const at = moved.get(n.id);
-          return at ? ({ ...n, position: at } as TopoNode) : n;
+    set((state) => ({ doc: withPage(state.doc, { nodes }), dirty: true }));
+    return nodes.filter((n, i) => n !== page.nodes[i]).length;
+  },
+
+  unpinLinks() {
+    const held = (e: TopoEdge) => {
+      const d = e.data as LinkData | undefined;
+      return Boolean(d?.pinnedSides || d?.sourceAnchor || d?.targetAnchor);
+    };
+    const count = activePage(get().doc).edges.filter(held).length;
+    if (count === 0) return 0;
+    get().commit('Release links');
+    applyRearranged(get, set, (state) =>
+      withPage(state.doc, {
+        edges: activePage(state.doc).edges.map((e) => {
+          if (!held(e)) return e;
+          // The points its ends were placed at go with the hold on its
+          // sides. Left behind, they went on holding the link on their own,
+          // and a link said to be released stayed where it was.
+          const data = { ...(e.data as LinkData) };
+          delete data.pinnedSides;
+          delete data.sourceAnchor;
+          delete data.targetAnchor;
+          return { ...e, data } as TopoEdge;
+        }),
+      }),
+    );
+    return count;
+  },
+
+  holdLinkSides(id, on) {
+    const page = activePage(get().doc);
+    if (!page.edges.some((e) => e.id === id)) return;
+    const drawn = linkLayoutOf(id);
+    get().commit(on ? 'Hold a link' : 'Release a link');
+    set((s) => ({
+      doc: withPage(s.doc, {
+        edges: activePage(s.doc).edges.map((e) => {
+          if (e.id !== id) return e;
+          const data = { ...(e.data as LinkData) };
+          if (on) {
+            data.pinnedSides = true;
+            // The sides it is on now, which only the drawing knows: a link
+            // drawn by hand has none stored, and was held to the right of
+            // one device and the left of the other wherever it ran.
+            return { ...e, ...(drawn ? { sourceHandle: drawn.s.side, targetHandle: drawn.t.side } : {}), data } as TopoEdge;
+          }
+          delete data.pinnedSides;
+          delete data.sourceAnchor;
+          delete data.targetAnchor;
+          return { ...e, data } as TopoEdge;
         }),
       }),
       dirty: true,
     }));
-    return moved.size;
-  },
-
-  unpinLinks() {
-    const pinned = activePage(get().doc).edges.filter(
-      (e) => (e.data as { pinnedSides?: boolean } | undefined)?.pinnedSides,
-    );
-    if (pinned.length === 0) return 0;
-    const ids = new Set(pinned.map((e) => e.id));
-    get().commit('Release links');
-    set((state) => ({
-      doc: withPage(state.doc, {
-        edges: activePage(state.doc).edges.map((e) =>
-          ids.has(e.id) ? ({ ...e, data: { ...e.data, pinnedSides: false } } as TopoEdge) : e,
-        ),
-      }),
-      dirty: true,
-    }));
-    return pinned.length;
   },
 
   groupMembers(nodeId) {
@@ -5513,10 +6694,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   updateNodeData(id, patch) {
+    const change = ownRole(patch);
     set((s) => ({
       doc: withPage(s.doc, {
         nodes: activePage(s.doc).nodes.map((n) =>
-          n.id === id ? ({ ...n, data: { ...n.data, ...patch } } as TopoNode) : n,
+          n.id === id ? ({ ...n, data: { ...n.data, ...change } } as TopoNode) : n,
         ),
       }),
       dirty: true,
@@ -5586,10 +6768,11 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (ids.length === 0) return;
     const wanted = new Set(ids);
     get().commit(label ?? 'Edit devices');
+    const change = ownRole(patch);
     set((s) => ({
       doc: withPage(s.doc, {
         nodes: activePage(s.doc).nodes.map((n) =>
-          wanted.has(n.id) ? ({ ...n, data: { ...n.data, ...patch } } as TopoNode) : n,
+          wanted.has(n.id) ? ({ ...n, data: { ...n.data, ...change } } as TopoNode) : n,
         ),
       }),
       dirty: true,
@@ -5641,6 +6824,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
         edges: activePage(s.doc).edges.map((e) => {
           if (e.id !== id) return e;
           const data = { ...(e.data as LinkData) };
+          const placed = Boolean(data.sourceAnchor || data.targetAnchor);
           if (which === 'source') {
             data.sourcePortLabel = '';
             data.sourceAnchor = anchor;
@@ -5651,8 +6835,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
             data.targetPortAt = undefined;
           }
           // Dropped on one of the new device's connection points, the
-          // end stays exactly there.
+          // end stays exactly there. Left to be placed, with the other end
+          // not placed either, the link is the layout's again: the pin that
+          // came with a placed end goes with the last of them, or it would
+          // hold both ends to the sides they were first drawn from.
           if (anchor) data.pinnedSides = true;
+          else if (placed && !data.sourceAnchor && !data.targetAnchor) data.pinnedSides = undefined;
           return { ...e, [which]: nodeId, data } as TopoEdge;
         }),
       }),
@@ -5683,6 +6871,16 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     );
     // Only a selection of locked devices: they stay, and so does the rest.
     if (nodes.length === page.nodes.length && edges.length === page.edges.length) return;
+    // What went from behind a chip went unseen: the message counts it.
+    const goneNodes = page.nodes.filter((n) => !keptNodeIds.has(n.id));
+    const folds = foldsNow(get());
+    const away = foldedAmong(goneNodes.map((n) => n.id), folds);
+    // And so did a link selected for itself, between devices that stay.
+    const goneLinks = page.edges.filter((e) => selectedEdges.has(e.id) && keptNodeIds.has(e.source) && keptNodeIds.has(e.target));
+    const linksAway = goneLinks.filter((e) => folds.holderOf.has(e.source) || folds.holderOf.has(e.target)).length;
+    const links = withFolded(t('plural.link', { count: goneLinks.length }), linksAway);
+    const devices = withFolded(counted(goneNodes), away);
+    const went = goneNodes.length === 0 ? links : linksAway === 0 ? devices : t('fold.andLinks', { what: devices, links });
     get().commit();
     // The checks that go are those of what went: a locked device kept in
     // place keeps its own, and a link removed with its device takes its
@@ -5701,6 +6899,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       selectedNodeId: null,
       selectedEdgeId: null,
       dirty: true,
+      ...(away + linksAway > 0 ? { statusMessage: t('fold.deleted', { what: went }), statusWritten: null } : {}),
     });
   },
 
@@ -5799,6 +6998,8 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   },
 
   commit() {
+    // Part of a step already taken: see `asOneStep`.
+    if (oneStep) return;
     if (get().viewOnly) return;
     set((s) => {
       const entry = snapshot(s.doc);
@@ -5811,7 +7012,23 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     });
   },
 
+  asOneStep(edit) {
+    if (oneStep) return edit();
+    const { past, future, doc } = get();
+    get().commit();
+    const before = snapshot(doc);
+    oneStep = true;
+    try {
+      return edit();
+    } finally {
+      oneStep = false;
+      const after = snapshot(get().doc);
+      if ((Object.keys(before) as (keyof HistoryEntry)[]).every((k) => before[k] === after[k])) set({ past, future });
+    }
+  },
+
   commitEdit(key) {
+    if (oneStep) return;
     const now = Date.now();
     const top = get().past[get().past.length - 1];
     // Typing in one field is one edit: while the same thing is being
@@ -5848,32 +7065,36 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   undo() {
     const { past, doc } = get();
+    const from = snapshot(doc);
     const prev = past[past.length - 1];
     if (!prev) return;
     const back = { ...doc, ...prev };
     set({
       doc: back,
       past: past.slice(0, -1),
-      future: [snapshot(doc), ...get().future].slice(0, HISTORY_LIMIT),
+      future: [stepShown(doc, prev), ...get().future].slice(0, HISTORY_LIMIT),
       dirty: true,
       // The pages come back with the marks they had; the object the
       // inspector is on follows them, or is nobody when it is gone.
       ...namedAfterStep(doc, back, get()),
     });
+    sayStep('undo', from, snapshot(back), get());
   },
 
   redo() {
     const { future, doc } = get();
     const next = future[0];
     if (!next) return;
+    const from = snapshot(doc);
     const forward = { ...doc, ...next };
     set({
       doc: forward,
       future: future.slice(1),
-      past: [...get().past, snapshot(doc)].slice(-HISTORY_LIMIT),
+      past: [...get().past, stepShown(doc, next)].slice(-HISTORY_LIMIT),
       dirty: true,
       ...namedAfterStep(doc, forward, get()),
     });
+    sayStep('redo', from, snapshot(forward), get());
   },
 
   async startValidation() {
@@ -5918,12 +7139,17 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       // way, so it is said, not thrown at whoever pressed Stop or Close.
       set({ statusMessage: `Validation stopped, but: ${err instanceof Error ? err.message : String(err)}` });
     } finally {
-      dropPendingSamples();
-      set({
-        session: { id: null, state: 'stopped', startedAt: null },
-        runtime: new Map(),
-        recentSamples: new Map(),
-      });
+      // Still the stop that was asked for: a closing that stopped waiting
+      // for it has said so already, and a session started since is not
+      // this one's to end.
+      if (get().session.state === 'stopping') {
+        dropPendingSamples();
+        set({
+          session: { id: null, state: 'stopped', startedAt: null },
+          runtime: new Map(),
+          recentSamples: new Map(),
+        });
+      }
     }
   },
 
@@ -6116,6 +7342,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
       set((s) => ({ update: { ...s.update, state: 'problem', problem: why, failed: 'install' } }));
     } finally {
       un();
+      set({ leaving: null });
     }
   },
 
@@ -6126,15 +7353,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
 
   async startupUpdateCheck() {
     if (!isDesktop) return;
-    // The administrator's policy is read at start in every edition: what it
-    // turns off (telnet on the canvas, the update check) holds before
-    // Settings has ever been opened.
+    // The administrator's policy is read at start: what it turns off
+    // (telnet on the canvas, the update check) holds before Settings has
+    // ever been opened.
     const policy = await usePolicy.getState().load();
-    // The App Store updates its own copy; a tick stored by an earlier
-    // install of the direct download is not a reason to ask the update address.
-    const edition = (await ipc.appInfo()).edition === 'store' ? 'store' : 'direct';
-    set({ edition });
-    if (edition === 'store') return;
     // An administrator's policy that turns the check off holds at start too.
     if (policy?.updateCheckOff) return;
     const stored = await ipc.getSettings();
@@ -6169,6 +7391,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     if (patch.farView !== undefined) rememberView('farView', patch.farView);
     // A machine preference, kept like the others.
     if (patch.highContrast !== undefined) rememberView('highContrast', patch.highContrast);
+    if (patch.reduceMotion !== undefined) rememberView('reduceMotion', patch.reduceMotion);
     if (patch.uiScale !== undefined) {
       try {
         localStorage.setItem('corelens.view.uiScale', String(patch.uiScale));
@@ -6219,7 +7442,13 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
    *  would have to be re-picked every session, which is the whole point of
    *  storing them. */
   async loadSettings() {
+    // The backend answers for the project it has open, or for none. A
+    // reading asked for before a later one, or for an opening since given
+    // up, is of a state the window has left: put in the store when it
+    // arrived, it showed a closed project's folders on the start screen.
+    const asked = ++settingsAsked;
     const stored = await ipc.getSettings();
+    if (asked !== settingsAsked) return;
     set((s) => ({
       settings: {
         ...s.settings,
@@ -6473,6 +7702,10 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     }));
   },
 
+  keepSheet(rect) {
+    set((s) => ({ doc: withPage(s.doc, { canvas: { ...activePage(s.doc).canvas, sheetRect: rect } }) }));
+  },
+
   setPanelOpen(open) {
     rememberView('panelOpen', open);
     set({ panelOpen: open });
@@ -6488,8 +7721,12 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
     set({ inspectorOpen: open });
   },
 
-  setStatusMessage(msg) {
-    set({ statusMessage: msg });
+  setStatusMessage(msg, written) {
+    set({ statusMessage: msg, statusWritten: msg && written ? { message: msg, path: written } : null, statusOfPage: null, statusOfChosen: null });
+  },
+
+  sayOfDiagram(msg, about) {
+    set({ statusMessage: msg, statusWritten: null, statusOfPage: msg, statusOfChosen: about === 'selection' ? msg : null });
   },
 
   async setViewOnly(on) {
@@ -6569,6 +7806,22 @@ useStore.subscribe((s) => {
         });
       });
   }, 400);
+});
+
+// What was selected to be shown is a person's selection as soon as they
+// change it: added to, taken from, let go of, or on another page.
+useStore.subscribe((s, prev) => {
+  if (!s.shownSelection || s.doc === prev.doc) return;
+  const now = selectedIds(activePage(s.doc));
+  if (now.size !== s.shownSelection.size || [...now].some((id) => !s.shownSelection!.has(id))) useStore.setState({ shownSelection: null });
+});
+
+// The ground is the open project's: another project opened, or this one read
+// again from its file, is drawn on its own.
+useStore.subscribe((s, prev) => {
+  if (s.doc.ground === prev.doc.ground && s.meta?.id === prev.meta?.id) return;
+  const ground = s.doc.ground ?? 'dark';
+  if (s.settings.ground !== ground) useStore.setState((now) => ({ settings: { ...now.settings, ground } }));
 });
 
 // The Playwright harness cannot start a real validation session — that needs

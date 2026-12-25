@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/credentials.mjs
-import { chromium, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -221,9 +221,14 @@ check("and says so when the two do not match, before anything is created",
   (await create.isDisabled()) && /do not match/.test(await ssh.textContent()),
   (await ssh.textContent()).slice(0, 200));
 
+const placeOf = (button) => button.evaluate((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
+const cancel = ssh.locator(".cv-keep-cred-form button", { hasText: "Cancel" });
+const wasAt = [await placeOf(create), await placeOf(cancel)];
 await field(ssh, "Again").fill("not-a-real-passphrase");
 await settle(page);
 check("with both right, it is offered", !(await create.isDisabled()));
+const isAt = [await placeOf(create), await placeOf(cancel)];
+check("and neither button moved as the reason went, with the two side by side", JSON.stringify(wasAt) === JSON.stringify(isAt) && Math.abs(isAt[0][1] - isAt[1][1]) <= 4, JSON.stringify({ wasAt, isAt }));
 await create.click();
 await settle(page);
 
@@ -289,10 +294,19 @@ check("and the vault did not have to be made a second time",
 
 await ssh.locator("button", { hasText: /^Clear$/ }).first().click();
 await settle(page);
-check("clearing asks first, because the password goes with it",
-  (await ssh.locator("button", { hasText: "Clear it" }).count()) === 1);
-await ssh.locator("button", { hasText: "Clear it" }).first().click();
-await settle(page);
+// In the window's own question, as every other delete of a saved login asks.
+{
+  const ask = page.locator('[data-region="ask"]');
+  check("clearing asks first, in the window's question, because the password goes with it",
+    (await ask.count()) === 1 && /password/i.test(await ask.innerText().catch(() => "")) && (await page.evaluate(() => window.__deleted)).length === 0,
+    await ask.innerText().catch(() => "no question"));
+  check("and no second way of asking stands beside the field", (await ssh.locator("button", { hasText: "Clear it" }).count()) === 0);
+  await answerAsk(page, false);
+  check("kept: nothing was deleted", (await page.evaluate(() => window.__deleted)).length === 0);
+  await ssh.locator("button", { hasText: /^Clear$/ }).first().click();
+  await settle(page);
+  await answerAsk(page, true);
+}
 
 check("the credential was deleted from the vault",
   (await page.evaluate(() => window.__deleted)).includes("cred-1"));

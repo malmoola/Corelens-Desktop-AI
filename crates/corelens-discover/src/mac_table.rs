@@ -24,6 +24,16 @@ pub struct MacEntry {
     pub vlan: Option<String>,
 }
 
+/// Whether a port a MAC table names is a VXLAN tunnel, where a host is
+/// learned from the far end: `nve1(10.0.1.11)` on NX-OS and IOS-XE, `Vx1` on
+/// EOS, `vtep.32769` on Junos. It is plugged into the switch at that end.
+pub fn is_tunnel_port(port: &str) -> bool {
+    let p = port.trim().to_ascii_lowercase();
+    ["nve", "vxlan", "vtep"].iter().any(|w| p.starts_with(w))
+        || p.strip_prefix("vx")
+            .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 /// Ports that are not a physical interface, and entries that are not a device.
 fn is_real_port(port: &str) -> bool {
     let p = port.trim();
@@ -35,6 +45,7 @@ fn is_real_port(port: &str) -> bool {
         // A FortiSwitch's CPU port. It carries the switch's own
         // address once per VLAN and nothing that is plugged into anything.
         && !p.eq_ignore_ascii_case("internal")
+        && !is_tunnel_port(p)
         && !p.starts_with("Drop")
 }
 
@@ -208,6 +219,24 @@ mod tests {
             "a row whose last move was days ago has more words still"
         );
         assert!(entries.iter().all(|e| e.port != "ago"), "{entries:?}");
+    }
+
+    /// A host behind another switch of a VXLAN fabric is on no port of this
+    /// one, however the tunnel is called.
+    #[test]
+    fn a_host_learned_over_a_vxlan_tunnel_is_on_no_port() {
+        let table = " 110    0210.0110.0021    DYNAMIC     Et5        1       0:02:11 ago\n 110    0210.0110.0022    DYNAMIC     Vx1        1       0:00:05 ago\n*  110     0210.0110.0023   dynamic  0         F      F    nve1(10.0.1.11)\n";
+        let on: Vec<String> = parse_mac_table(table).into_iter().map(|e| e.port).collect();
+        assert_eq!(on, vec!["Et5"]);
+        for (port, tunnel) in [
+            ("Vxlan1", true),
+            ("vtep.32769", true),
+            ("nve1", true),
+            ("xe-0/0/1", false),
+            ("vxr", false),
+        ] {
+            assert_eq!(is_tunnel_port(port), tunnel, "{port}");
+        }
     }
 
     /// Verbatim from a Catalyst 2960CX, trimmed to the interesting rows.

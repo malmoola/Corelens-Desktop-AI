@@ -18,6 +18,7 @@ import { uid } from './id';
 import { ipc, type DiagramRequest } from './ipc';
 import { useStore } from '../state/store';
 import type { TopologySource } from './topology';
+import { runTime } from './lastRun';
 
 export interface DiagramAnswer {
   ok: boolean;
@@ -26,14 +27,19 @@ export interface DiagramAnswer {
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The run a drawing is made from, as the review of a run reads it. */
-async function sourceOf(args: DrawArgs): Promise<TopologySource> {
+/** The run a drawing is made from, as the review of a run reads it, with
+ *  the time the run read its devices: what it read is as old as the run
+ *  however often it is drawn, so drawing it again is no newer reading. */
+async function sourceOf(args: DrawArgs, projectId: string): Promise<TopologySource & { readAt?: number }> {
   if (args.runKind === 'crawl') {
-    const r = await ipc.crawlRunResult(args.run);
-    return { devices: r.devices, notVisited: r.notVisited };
+    const [r, listed] = await Promise.all([ipc.crawlRunResult(args.run), ipc.listCrawlRuns(projectId).catch(() => [])]);
+    return { devices: r.devices, notVisited: r.notVisited, readAt: listed.find((x) => x.id === args.run)?.takenAt };
   }
-  const built = await ipc.collectionTopology(args.run, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 });
-  return { devices: built.devices, notVisited: built.notVisited };
+  const [built, detail] = await Promise.all([
+    ipc.collectionTopology(args.run, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 }),
+    ipc.collectionRun(args.run).catch(() => null),
+  ]);
+  return { devices: built.devices, notVisited: built.notVisited, readAt: detail?.run ? runTime(detail.run) : undefined };
 }
 
 export async function carryOut(req: DiagramRequest): Promise<DiagramAnswer> {
@@ -50,9 +56,9 @@ export async function carryOut(req: DiagramRequest): Promise<DiagramAnswer> {
     plan = planEdit(useStore.getState().doc, req.args as EditArgs, req.known, uid);
   } else {
     const args = req.args as unknown as DrawArgs;
-    let source: TopologySource;
+    let source: TopologySource & { readAt?: number };
     try {
-      source = await sourceOf(args);
+      source = await sourceOf(args, req.projectId);
     } catch (e) {
       return refuse(`Run ${args.run} could not be read: ${said(e)}`);
     }
@@ -69,8 +75,8 @@ export async function carryOut(req: DiagramRequest): Promise<DiagramAnswer> {
   if (!store.applyAssistantEdit(plan.doc)) return { ok: false, text: t('licence.viewOnly.refused') };
   store.setStatusMessage(
     'placed' in plan.counts
-      ? t('assistantDiagram.edited', { page: plan.pageName, placed: plan.counts.placed, added: plan.counts.added, links: plan.counts.links, removed: plan.counts.removed })
-      : t('assistantDiagram.drew', { page: plan.pageName, devices: plan.counts.devices, links: plan.counts.links }),
+      ? t('assistantDiagram.edited', { page: plan.pageName, placed: plan.counts.placed, added: plan.counts.added, links: t('plural.link', { count: plan.counts.links }), removed: plan.counts.removed })
+      : t('assistantDiagram.drew', { page: plan.pageName, devices: t('plural.device', { count: plan.counts.devices }), links: t('plural.link', { count: plan.counts.links }) }),
   );
   // A page just made, or just filled, is brought into view.
   store.requestFit();

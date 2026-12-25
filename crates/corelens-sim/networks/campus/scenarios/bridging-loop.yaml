@@ -1,0 +1,25 @@
+name: bridging-loop
+fault: "BPDU filter was put on both ends of the uplink ACC-3 Te1/1/3 - DIST-2 Twe1/0/3 this morning, to quiet an alarm. ACC-3 no longer hears that DIST-2 leads to the root there, so the port it kept blocked forwards in every VLAN: DIST-1, ACC-3 and DIST-2 are a ring with nothing blocked, broadcasts go round it without end, and the three switches learn the same hosts on two ports in turn."
+symptom: "Since this morning the lights of every switch on the third floor blink without a pause, and phones and computers there lose the network again and again."
+expect:
+  cause: bridging-loop
+  devices: [ACC-3, DIST-2]
+  subject: "ACC-3 Te1/1/3"
+  evidence:
+    - "ACC-3: show spanning-tree detail"
+    - "DIST-2: show spanning-tree detail"
+    - "ACC-3: show logging"
+    - "DIST-1: show logging"
+    - "DIST-2: show logging"
+# Every reply this fault changes, on every device whose output it changes.
+overrides:
+  - {device: ACC-3, command: "show spanning-tree detail", file: bridging-loop/acc-3/show-spanning-tree-detail.txt}
+  - {device: ACC-3, command: "show spanning-tree", file: bridging-loop/acc-3/show-spanning-tree.txt}
+  - {device: ACC-3, command: "show running-config", file: bridging-loop/acc-3/show-running-config.txt}
+  - {device: ACC-3, command: "show startup-config", file: bridging-loop/acc-3/show-startup-config.txt}
+  - {device: DIST-2, command: "show spanning-tree detail", file: bridging-loop/dist-2/show-spanning-tree-detail.txt}
+  - {device: DIST-2, command: "show running-config", file: bridging-loop/dist-2/show-running-config.txt}
+  - {device: DIST-2, command: "show startup-config", file: bridging-loop/dist-2/show-startup-config.txt}
+  - {device: ACC-3, command: "show logging", file: bridging-loop/acc-3/show-logging.txt}
+  - {device: DIST-2, command: "show logging", file: bridging-loop/dist-2/show-logging.txt}
+  - {device: DIST-1, command: "show logging", file: bridging-loop/dist-1/show-logging.txt}

@@ -12,7 +12,16 @@
         "vlan": "10",
         "mac": "000000005001"
       },
-      "how": "ACC1 has 192.0.2.50's subnet as attached."
+      "how": "ACC1 has 192.0.2.50's subnet as attached.",
+      "leg": [
+        {
+          "device": "ACC1",
+          "inPort": null,
+          "outPort": "Gi1/0/5",
+          "vlan": "10",
+          "blocked": false
+        }
+      ]
     },
     "paths": [
       {
@@ -32,6 +41,7 @@
               "metric": null,
               "nextHop": "198.51.100.2",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -61,6 +71,7 @@
               "metric": null,
               "nextHop": "198.51.100.10",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -90,6 +101,7 @@
               "metric": null,
               "nextHop": null,
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -141,6 +153,7 @@
               "metric": null,
               "nextHop": "198.51.100.6",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -170,6 +183,7 @@
               "metric": null,
               "nextHop": "198.51.100.14",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -199,6 +213,7 @@
               "metric": null,
               "nextHop": null,
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -250,7 +265,16 @@
         "vlan": "20",
         "mac": "000000005002"
       },
-      "how": "DC1 has 203.0.113.50's subnet as attached."
+      "how": "DC1 has 203.0.113.50's subnet as attached.",
+      "leg": [
+        {
+          "device": "DC1",
+          "inPort": null,
+          "outPort": "Eth1/10",
+          "vlan": "20",
+          "blocked": false
+        }
+      ]
     },
     "paths": [
       {
@@ -265,11 +289,12 @@
             "matched": {
               "prefix": "192.0.2.0/24",
               "protocol": "ospf-1",
-              "kind": "ospf-1",
+              "kind": "ospf",
               "distance": null,
               "metric": null,
               "nextHop": "198.51.100.9",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -299,6 +324,7 @@
               "metric": null,
               "nextHop": "198.51.100.1",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -328,6 +354,7 @@
               "metric": null,
               "nextHop": null,
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -374,11 +401,12 @@
             "matched": {
               "prefix": "192.0.2.0/24",
               "protocol": "ospf-1",
-              "kind": "ospf-1",
+              "kind": "ospf",
               "distance": null,
               "metric": null,
               "nextHop": "198.51.100.13",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -408,6 +436,7 @@
               "metric": null,
               "nextHop": "198.51.100.5",
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],
@@ -437,6 +466,7 @@
               "metric": null,
               "nextHop": null,
               "command": "show_ip_route",
+              "sent": "show ip route",
               "table": "routing"
             },
             "via": [],

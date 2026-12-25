@@ -10,10 +10,16 @@
  *   something is connected that did not say what it is. Not a port with one
  *   host alone on it, and on a switch whose every port is a trunk only a
  *   port with a crowd learned on it.
- * - **Loops** — links forming a cycle with no port on it blocked by spanning
- *   tree. A cycle that *is* broken by a blocked port is a redundant path, not a
- *   loop, and is reported as a blocked link instead.
- * - **Blocked links** — a link whose port spanning tree has blocked.
+ * - **Loops** — bridging links in a ring, every port on it read as
+ *   forwarding in one VLAN by its own device's spanning tree. A ring that
+ *   *is* broken by a blocked port is a redundant path, not a loop, and is
+ *   reported as a blocked link instead. What makes a ring is in rings.ts.
+ * - **Spanning tree not read** — switches cabled in a ring, and one of them
+ *   gave no spanning tree: whether anything blocks the ring is not known.
+ * - **Port outside spanning tree** — a ring nothing blocks, one port of which
+ *   carries VLANs and is not in its own switch's spanning tree.
+ * - **Blocked links** — a link whose port spanning tree has blocked, in
+ *   every VLAN or in some: which, and which it forwards all the same.
  * - **Orphans** — a device reached with no link to anything.
  * - **Duplicate MACs** — one MAC learned as the only device on two different
  *   switch ports: a cloned VM, a MAC someone typed, or a bridge loop.
@@ -31,19 +37,26 @@
  *
  * A device whose reading was cut short gives no finding that rests on
  * something missing from its tables: a link only the other end reports, a
- * drawn link not seen, a trunk with no neighbour, an orphan. What it did
- * report is judged like anything else.
+ * drawn link not seen, a trunk with no neighbour, an orphan. Nor does one
+ * whose neighbour tables were not read. What it did report is judged like
+ * anything else.
  */
 import { t } from '../i18n';
 import type { CrawledDevice, CrawlResult } from './ipc';
 import { placeOf } from './attached';
 import { readInPart } from './incomplete';
+import { compressVlans } from './inventory';
 import { knownMatch, type KnownEntry } from './knownEndpoints';
-import { cabledNeighbours, isWayOut, namedBy } from './neighbourKinds';
+import { isCableLink } from './managedLine';
+import { cabledNeighbours, hearsNeighbours, isWayOut, namedBy } from './neighbourKinds';
+import { bundleOf, cablingOf, linksOf, portKey as port, deviceKey as key, type Ring } from './rings';
 import { macKey, shortInterface } from './topology';
+import { kindOf } from './linkStyle';
+import type { TopoEdge, TopoNode } from '../state/store';
+import type { DeviceNodeData, LinkData } from '../types/domain';
 
 export type FindingKind =
-  | 'one-way' | 'not-seen' | 'unidentified' | 'loop' | 'blocked' | 'orphan'
+  | 'one-way' | 'not-seen' | 'unidentified' | 'loop' | 'loop-unread' | 'loop-outside' | 'blocked' | 'orphan'
   | 'duplicate-mac' | 'duplicate-ip'
   /** On an access port and on none of the project's known-device list. */
   | 'unknown-endpoint'
@@ -60,10 +73,35 @@ export interface Finding {
   devices: string[];
 }
 
-/** A link drawn on the diagram, by device hostname and port. */
+/** A cable drawn on the diagram, by the names of the devices it joins. */
 export interface DrawnLink {
   a: string;
   b: string;
+}
+
+/**
+ * The cables drawn between devices, for {@link crawlFindings} to compare
+ * with what the devices report. A tunnel, a layer-3 hop, a way out and a
+ * relation between a controller and what it manages are drawn as links too,
+ * by a discovery or by hand, and no neighbour table is where one is seen.
+ */
+export function drawnCables(
+  nodes: readonly Pick<TopoNode, 'id' | 'type' | 'data'>[],
+  edges: readonly Pick<TopoEdge, 'source' | 'target' | 'data'>[],
+): DrawnLink[] {
+  const names = new Map<string, string>();
+  for (const n of nodes) {
+    if (n.type !== 'device') continue;
+    const d = n.data as DeviceNodeData;
+    names.set(n.id, d.hostname || d.label);
+  }
+  return edges
+    .filter((e) => {
+      const d = (e.data ?? {}) as Partial<LinkData>;
+      return isCableLink(d) && ['cable', 'bundle'].includes(kindOf(d));
+    })
+    .map((e) => ({ a: names.get(e.source) ?? '', b: names.get(e.target) ?? '' }))
+    .filter((l) => l.a && l.b);
 }
 
 export const FINDING_LABEL: Record<FindingKind, string> = {
@@ -71,6 +109,12 @@ export const FINDING_LABEL: Record<FindingKind, string> = {
   'not-seen': 'Link not seen',
   unidentified: 'Unidentified link',
   loop: 'Loop',
+  get 'loop-unread'() {
+    return t('findings.loopUnread');
+  },
+  get 'loop-outside'() {
+    return t('findings.loopOutside');
+  },
   blocked: 'Blocked by spanning tree',
   orphan: 'Orphan',
   'duplicate-mac': 'Duplicate MAC',
@@ -92,40 +136,8 @@ export function firstSeenKeyFindings(keys: readonly { host: string; port: number
   }));
 }
 
-const key = (name: string) => name.trim().toLowerCase();
-const port = (name: string | null | undefined) => (name ? shortInterface(name).toLowerCase() : '');
-
-/** The bundle a port belongs to on a device, or the port itself. */
-function bundleOf(d: CrawledDevice, p: string): string {
-  const pc = (d.portChannels ?? []).find((c) => c.members.some((m) => port(m) === p));
-  return pc ? port(pc.name) : p;
-}
-
-/** The same, as a diagram writes it: `Po1`, `Gi0/2`. */
-function bundleShown(d: CrawledDevice | undefined, raw: string | null | undefined): string {
-  const p = port(raw);
-  const pc = d && (d.portChannels ?? []).find((c) => c.members.some((m) => port(m) === p));
-  return pc ? shortInterface(pc.name) : shortInterface(raw ?? '');
-}
-
-function blockedPorts(d: CrawledDevice): Set<string> {
-  const out = new Set<string>();
-  for (const i of d.spanningTree ?? []) {
-    for (const p of i.ports) {
-      if (['BLK', 'DIS', 'BKN'].includes(p.state) || ['Altn', 'Back'].includes(p.role)) out.add(port(p.port));
-    }
-  }
-  return out;
-}
-
-interface Link {
-  a: string;
-  b: string;
-  aPort: string;
-  bPort: string;
-  aShown: string;
-  bShown: string;
-}
+/** How many of a ring's cables a finding names. */
+const CABLES_NAMED = 8;
 
 export function crawlFindings(
   result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'>,
@@ -137,42 +149,40 @@ export function crawlFindings(
   for (const d of result.devices) if (d.reachedBy !== 'reported') reached.set(key(d.hostname), d);
   const all = new Map<string, CrawledDevice>();
   for (const d of result.devices) all.set(key(d.hostname), d);
-
-  // Every reported adjacency, and the physical links they make, once each.
-  const links = new Map<string, Link>();
-  const reports = new Set<string>();
+  // A device as a finding writes it: its own name, and for one the run
+  // only heard of, the name its neighbours give it. Never the key, which
+  // is in lower case to compare by.
+  const written = new Map<string, string>();
+  for (const d of result.devices) written.set(key(d.hostname), d.hostname);
   for (const d of result.devices) {
-    const self = key(d.hostname);
-    // Cables only. The next hop of a default route is no cable: two
-    // firewalls that share a provider are not thereby joined in a loop.
-    for (const n of cabledNeighbours(d)) {
-      const other = key(n.shortName || n.deviceId);
-      if (!other || other === self) continue;
-      reports.add(`${self}>${other}`);
-      const aPort = bundleOf(d, port(n.localInterface));
-      const peer = all.get(other);
-      const bPort = peer ? bundleOf(peer, port(n.remoteInterface)) : port(n.remoteInterface);
-      const [x, y] = [`${self}|${aPort}`, `${other}|${bPort}`].sort();
-      const k = `${x}::${y}`;
-      const aShown = bundleShown(d, n.localInterface);
-      const bShown = bundleShown(peer, n.remoteInterface);
-      if (!links.has(k)) {
-        links.set(k, self < other
-          ? { a: self, b: other, aPort, bPort, aShown, bShown }
-          : { a: other, b: self, aPort: bPort, bPort: aPort, aShown: bShown, bShown: aShown });
-      }
+    for (const n of d.neighbors) {
+      const name = (n.shortName || n.deviceId).trim();
+      if (name && !written.has(key(name))) written.set(key(name), name);
     }
   }
+  const nameOf = (k: string) => written.get(k) ?? k;
 
-  // One-way links.
+  // Every cable, once each. The next hop of a default route is none: two
+  // firewalls that share a provider are not thereby joined.
+  const { cables, trees, loops, unread, outside } = cablingOf(result.devices);
+  const reports = new Set<string>();
+  for (const d of result.devices) {
+    for (const n of cabledNeighbours(d)) reports.add(`${key(d.hostname)}>${key(n.shortName || n.deviceId)}`);
+  }
+
+  // One-way links. Only what a neighbour protocol heard: a cable read from
+  // a description, or two ends of one subnet, is no device seeing another.
   for (const d of reached.values()) {
     const self = key(d.hostname);
     for (const n of cabledNeighbours(d)) {
+      if (n.discoveredBy !== 'cdp' && n.discoveredBy !== 'lldp') continue;
       const other = key(n.shortName || n.deviceId);
       const peer = reached.get(other);
       if (!peer || peer.reachedBy === 'snmp' || d.reachedBy === 'snmp') continue;
-      // A peer read in part may only not have been asked for its neighbours.
-      if (readInPart(peer)) continue;
+      // A peer read in part may only not have been asked for its
+      // neighbours, and a peer whose table of this protocol was not read
+      // has nothing to see this device in.
+      if (readInPart(peer) || !hearsNeighbours(peer, n.discoveredBy)) continue;
       if (!reports.has(`${other}>${self}`)) {
         findings.push({
           kind: 'one-way',
@@ -185,12 +195,19 @@ export function crawlFindings(
   }
 
   // Links on the diagram that neither end reported.
-  const linked = new Set([...links.values()].map((l) => [l.a, l.b].sort().join('|')));
+  const linked = new Set(cables.map((c) => [c.a.device, c.b.device].sort().join('|')));
+  // A device placed on a port by its address is drawn there with a cable.
+  for (const d of result.devices) {
+    for (const a of d.attached ?? []) if (a.hostname) linked.add([key(d.hostname), key(a.hostname)].sort().join('|'));
+  }
   for (const l of drawn) {
     const a = reached.get(key(l.a));
     const b = reached.get(key(l.b));
     if (!a || !b || a === b) continue;
     if (readInPart(a) || readInPart(b)) continue;
+    // Neither can say it sees the other where one was not asked, or has no
+    // table to be asked for.
+    if (!hearsNeighbours(a) || !hearsNeighbours(b)) continue;
     if (!linked.has([key(l.a), key(l.b)].sort().join('|'))) {
       findings.push({
         kind: 'not-seen',
@@ -215,7 +232,7 @@ export function crawlFindings(
   // the mode says nothing of the far end: such a port is reported only
   // for a crowd.
   for (const d of reached.values()) {
-    if (readInPart(d)) continue;
+    if (readInPart(d) || !hearsNeighbours(d)) continue;
     const withNeighbour = new Set(cabledNeighbours(d).map((n) => bundleOf(d, port(n.localInterface))));
     const leavesBy = new Map<string, string>();
     for (const n of d.neighbors) {
@@ -251,33 +268,73 @@ export function crawlFindings(
     }
   }
 
-  // Blocked links, and loops nothing blocks.
-  const blocked = new Map([...all.values()].map((d) => [key(d.hostname), blockedPorts(d)]));
-  const isBlocked = (l: Link) => blocked.get(l.a)?.has(l.aPort) || blocked.get(l.b)?.has(l.bPort);
-  const list = [...links.values()];
-  for (const l of list) {
-    if (!isBlocked(l)) continue;
+  // Blocked links, the loops nothing blocks, and the rings nobody can say
+  // that of.
+  const treeOf = (e: { device: string; port: string }) => (e.port !== '' ? trees.get(e.device)?.get(e.port) : undefined);
+  /** The trees of a list as a sentence has them: VLANs, or trees by name. */
+  const treesSaid = (names: string[]) =>
+    names.every((n) => /^\d+$/.test(n))
+      ? t('crawl.finding.vlans', { count: names.length, vlans: compressVlans(names.map(Number)).replaceAll(',', ', ') })
+      : names.join(', ');
+  const cableShown = (c: Ring['cables'][number]) => `${`${nameOf(c.a.device)} ${c.a.shown}`.trim()} – ${`${nameOf(c.b.device)} ${c.b.shown}`.trim()}`;
+  for (const c of linksOf(cables)) {
+    const ends = [treeOf(c.a), treeOf(c.b)].filter((e) => e?.blocked).map((e) => e!);
+    if (ends.length === 0) continue;
+    // One VLAN's tree can block the port that another's has for its way to
+    // the root: the link carries what neither end blocks.
+    const blocked = [...new Set(ends.flatMap((e) => e.blockedIn))];
+    const forwards = [...new Set(ends.flatMap((e) => e.forwardsIn))].filter((v) => !blocked.includes(v));
     findings.push({
       kind: 'blocked',
       severity: 'info',
-      message: `${all.get(l.a)?.hostname ?? l.a} ${l.aShown} – ${all.get(l.b)?.hostname ?? l.b} ${l.bShown} is blocked by spanning tree: a redundant path, not carrying traffic.`,
-      devices: [all.get(l.a)?.hostname ?? l.a, all.get(l.b)?.hostname ?? l.b],
+      message: forwards.length
+        ? t('crawl.finding.blockedInPart', { link: cableShown(c), blocked: treesSaid(blocked), forwards: treesSaid(forwards) })
+        : t('crawl.finding.blocked', { link: cableShown(c) }),
+      devices: [nameOf(c.a.device), nameOf(c.b.device)],
     });
   }
-  for (const cycle of cycles(list)) {
-    if (cycle.some(isBlocked)) continue;
-    const names = [...new Set(cycle.flatMap((l) => [l.a, l.b]))].map((n) => all.get(n)?.hostname ?? n);
+  const cablesShown = (r: Ring) => {
+    const shown = r.cables.slice(0, CABLES_NAMED).map(cableShown).join('; ');
+    const more = r.cables.length - CABLES_NAMED;
+    return more > 0 ? `${shown}; ${t('crawl.finding.loopCablesMore', { count: more })}` : shown;
+  };
+  for (const loop of loops) {
+    const names = loop.devices.map(nameOf);
     findings.push({
       kind: 'loop',
       severity: 'warning',
-      message: `${names.join(', ')} are joined in a loop, and no port on it is blocked by spanning tree.`,
+      message: [
+        t('crawl.finding.loop', { devices: names.join(', ') }),
+        t('crawl.finding.loopCables', { cables: cablesShown(loop) }),
+        ...(loop.off.length ? [t('crawl.finding.loopOff', { devices: loop.off.map(nameOf).join(', ') })] : []),
+        ...(loop.vlans.length ? [t('crawl.finding.loopVlans', { count: loop.vlans.length, vlans: loop.vlans.join(', ') })] : []),
+      ].join(' '),
+      devices: names,
+    });
+  }
+  for (const ring of unread) {
+    const names = ring.devices.map(nameOf);
+    findings.push({
+      kind: 'loop-unread',
+      severity: 'info',
+      message: `${t('crawl.finding.loopUnread', { devices: names.join(', '), unread: ring.unread.map(nameOf).join(', ') })} ${t('crawl.finding.loopCables', { cables: cablesShown(ring) })}`,
+      devices: names,
+    });
+  }
+  for (const ring of outside) {
+    const names = ring.devices.map(nameOf);
+    const ports = ring.ports.map((p) => `${nameOf(p.device)} ${p.shown}`.trim());
+    findings.push({
+      kind: 'loop-outside',
+      severity: 'info',
+      message: `${t('crawl.finding.loopOutside', { count: ports.length, devices: names.join(', '), ports: ports.join(', ') })} ${t('crawl.finding.loopCables', { cables: cablesShown(ring) })}`,
       devices: names,
     });
   }
 
   // Orphans. A device that manages another, is managed by one, or names its
   // way out is joined to something the crawl found, cable or not.
-  const touched = new Set(list.flatMap((l) => [l.a, l.b]));
+  const touched = new Set(cables.flatMap((c) => [c.a.device, c.b.device]));
   for (const d of result.devices) {
     const names = namedBy(d).map((n) => key(n.shortName || n.deviceId)).filter(Boolean);
     if (names.length === 0) continue;
@@ -285,7 +342,7 @@ export function crawlFindings(
     for (const name of names) touched.add(name);
   }
   for (const d of reached.values()) {
-    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0 || readInPart(d)) continue;
+    if (touched.has(key(d.hostname)) || (d.attached ?? []).length > 0 || readInPart(d) || !hearsNeighbours(d)) continue;
     findings.push({
       kind: 'orphan',
       severity: 'info',
@@ -373,61 +430,8 @@ export function crawlFindings(
     }
   }
 
-  const order: FindingKind[] = ['loop', 'duplicate-ip', 'duplicate-mac', 'unknown-endpoint', 'one-way', 'not-seen', 'blocked', 'unidentified', 'orphan', 'host-key-new'];
+  const order: FindingKind[] = ['loop', 'duplicate-ip', 'duplicate-mac', 'unknown-endpoint', 'one-way', 'not-seen', 'loop-outside', 'blocked', 'loop-unread', 'unidentified', 'orphan', 'host-key-new'];
   // First contact is information, listed after everything that is wrong.
   findings.push(...firstSeenKeyFindings(result.firstSeenKeys));
   return findings.sort((x, y) => order.indexOf(x.kind) - order.indexOf(y.kind));
-}
-
-/**
- * The groups of links that lie on a cycle: every link that is not a bridge,
- * grouped by the component those links form. Parallel links between the same
- * two devices on different ports are a cycle too — two cables not bundled.
- */
-function cycles(links: readonly Link[]): Link[][] {
-  const adj = new Map<string, { to: string; id: number }[]>();
-  links.forEach((l, id) => {
-    adj.set(l.a, [...(adj.get(l.a) ?? []), { to: l.b, id }]);
-    adj.set(l.b, [...(adj.get(l.b) ?? []), { to: l.a, id }]);
-  });
-  const disc = new Map<string, number>();
-  const low = new Map<string, number>();
-  const bridges = new Set<number>();
-  let time = 0;
-  const visit = (u: string, viaEdge: number) => {
-    disc.set(u, time);
-    low.set(u, time);
-    time++;
-    for (const { to, id } of adj.get(u) ?? []) {
-      if (id === viaEdge) continue;
-      if (!disc.has(to)) {
-        visit(to, id);
-        low.set(u, Math.min(low.get(u)!, low.get(to)!));
-        if (low.get(to)! > disc.get(u)!) bridges.add(id);
-      } else {
-        low.set(u, Math.min(low.get(u)!, disc.get(to)!));
-      }
-    }
-  };
-  for (const node of adj.keys()) if (!disc.has(node)) visit(node, -1);
-
-  // Components of the non-bridge links.
-  const inCycle = links.map((_, id) => id).filter((id) => !bridges.has(id));
-  const parent = new Map<string, string>();
-  const find = (x: string): string => {
-    while (parent.get(x) !== undefined && parent.get(x) !== x) x = parent.get(x)!;
-    return x;
-  };
-  for (const id of inCycle) {
-    const { a, b } = links[id]!;
-    if (!parent.has(a)) parent.set(a, a);
-    if (!parent.has(b)) parent.set(b, b);
-    parent.set(find(a), find(b));
-  }
-  const groups = new Map<string, Link[]>();
-  for (const id of inCycle) {
-    const root = find(links[id]!.a);
-    groups.set(root, [...(groups.get(root) ?? []), links[id]!]);
-  }
-  return [...groups.values()];
 }

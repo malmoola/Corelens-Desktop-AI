@@ -13,6 +13,7 @@
 import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type LinkData, type NoteNodeData, type TextFont } from '../types/domain';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { isTextFont, MAX_TEXT_SIZE, MIN_TEXT_SIZE, NOTE_DEFAULT_SIZE, safeColour, type TextAlign, type TextStyle } from './textStyle';
+import { isDevice } from './deviceKind';
 
 export type Shared<T> = { kind: 'same'; value: T } | { kind: 'mixed' } | { kind: 'none' };
 
@@ -25,7 +26,11 @@ export function shared<T>(values: T[]): Shared<T> {
 
 export interface Selection {
   /** Only device nodes: a note has no device type and no tags. */
+  /** Everything drawn as a device is, shapes included: what is styled. */
   devices: TopoNode[];
+  /** Of those, how many are devices, and how many shapes. */
+  deviceCount: number;
+  shapeCount: number;
   notes: TopoNode[];
   deviceType: Shared<DeviceType>;
   /** The text fields a crawl or an estate shares across devices. An
@@ -105,8 +110,11 @@ export function describeSelection(nodes: TopoNode[]): Selection {
     }
   }
 
+  const deviceCount = devices.filter(isDevice).length;
   return {
     devices,
+    deviceCount,
+    shapeCount: devices.length - deviceCount,
     notes,
     commonLayers: [...everyLayer].sort(),
     someLayers: [...someLayer].sort(),

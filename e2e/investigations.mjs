@@ -165,6 +165,13 @@ await propose(proposal("i2", { symptom: "slow file transfers", devices: ["SW2"],
 await settle(page);
 check("the next proposal opens the dialog with its own devices and budget",
   (await dialog.getAttribute("data-investigation")) === "i2" && (await dialog.locator('[data-field="investigation-devices"] li').count()) === 1 && (await dialog.locator('[data-field="investigation-budget"]').innerText()) === "5 commands");
+{
+  const before = (await sent("investigation_decide")).length;
+  await page.keyboard.press("Escape");
+  await settle(page);
+  check("Escape decides nothing on an investigation that waits for a decision",
+    (await sent("investigation_decide")).length === before && (await dialog.getAttribute("data-investigation")) === "i2");
+}
 await dialog.locator('[data-field="investigation-note"]').fill("not during the change window");
 await dialog.locator('[data-action="investigation-deny"]').click();
 await settle(page);

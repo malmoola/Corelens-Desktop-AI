@@ -9,6 +9,9 @@
  * Sizes are in CSS pixels at 96 dpi, which is what an SVG width means and what
  * a browser prints at.
  */
+import { PAGE_SIZES, PRINT_ACTUAL_ZOOM, type Orientation } from './pageSize';
+
+export type { Orientation };
 
 export interface PaperSize {
   id: string;
@@ -18,21 +21,38 @@ export interface PaperSize {
   height: number;
 }
 
-const mm = (v: number) => Math.round((v / 25.4) * 96);
-const inch = (v: number) => Math.round(v * 96);
-
+/**
+ * The papers a file can be sized to: "fit", which is the diagram's own
+ * size, and every size a page can be given on the canvas. There is one list
+ * of sizes, `PAGE_SIZES`, in the canvas's units of 1/144 inch; this is the
+ * same list in CSS pixels, so a size added there is offered here.
+ */
 export const PAPERS: PaperSize[] = [
-  { id: 'fit', name: 'Fit the diagram', width: 0, height: 0 },
-  { id: 'a4', name: 'A4', width: mm(210), height: mm(297) },
-  { id: 'a3', name: 'A3', width: mm(297), height: mm(420) },
-  { id: 'letter', name: 'Letter', width: inch(8.5), height: inch(11) },
-  { id: 'tabloid', name: 'Tabloid', width: inch(11), height: inch(17) },
+  // Named by whoever shows it, in the interface's own words.
+  { id: 'fit', name: '', width: 0, height: 0 },
+  ...PAGE_SIZES.map((s) => ({ id: s.id, name: s.name, width: Math.round(s.w * PRINT_ACTUAL_ZOOM), height: Math.round(s.h * PRINT_ACTUAL_ZOOM) })),
 ];
-
-export type Orientation = 'portrait' | 'landscape';
 
 export function paperById(id: string | undefined): PaperSize {
   return PAPERS.find((p) => p.id === id) ?? PAPERS[0]!;
+}
+
+/**
+ * The paper a page's files and its print are sized to.
+ *
+ * A page given a size on the canvas is that size wherever it goes: its
+ * picture, its PDF, its sheets and its print. Only a page with no size of
+ * its own takes what was chosen for the export, which is "fit" unless a
+ * size was picked. The files and the print once read two settings, so a
+ * page drawn as A3 printed on A3 and exported sized to the diagram.
+ */
+export function paperFor(
+  own: { id: string; orientation: Orientation } | undefined,
+  chosen: { paper: string | undefined; orientation: Orientation },
+): { paper: PaperSize; orientation: Orientation; own: boolean } {
+  const mine = own ? PAPERS.find((p) => p.id === own.id && p.width > 0) : undefined;
+  if (own && mine) return { paper: mine, orientation: own.orientation === 'portrait' ? 'portrait' : 'landscape', own: true };
+  return { paper: paperById(chosen.paper), orientation: chosen.orientation, own: false };
 }
 
 /** The sheet's dimensions once the orientation is applied. */
@@ -52,31 +72,6 @@ export interface Placement {
   /** Where the content's top-left goes on the sheet. */
   x: number;
   y: number;
-}
-
-/**
- * Where a drawing of this size sits on this sheet.
- *
- * Never enlarged. A small diagram blown up to fill A3 is a diagram with
- * enormous text and four devices on it; the point of choosing a page size is
- * that the page is a known size, not that the drawing must fill it.
- */
-export function fitOnSheet(
-  content: { width: number; height: number },
-  sheet: { w: number; h: number },
-  margin = 36,
-): Placement | null {
-  if (sheet.w === 0 || sheet.h === 0) return null;
-  const usableW = Math.max(1, sheet.w - margin * 2);
-  const usableH = Math.max(1, sheet.h - margin * 2);
-  const scale = Math.min(1, usableW / content.width, usableH / content.height);
-  return {
-    width: sheet.w,
-    height: sheet.h,
-    scale,
-    x: (sheet.w - content.width * scale) / 2,
-    y: (sheet.h - content.height * scale) / 2,
-  };
 }
 
 export interface SheetBox {
@@ -120,7 +115,9 @@ const BLOCK_SHARE = 0.4;
  *
  * The blocks keep their own size, so a title block or a legend is as
  * readable on A4 as on A3, and the drawing is fitted to the room they leave
- * (never enlarged, like `fitOnSheet`). A header runs across the top and a
+ * (never enlarged: a small diagram blown up to fill A3 is a diagram with
+ * enormous text and four devices on it). With no blocks it is the drawing
+ * alone, centred inside the margins. A header runs across the top and a
  * footer across the foot; the legend sits in the bottom-right corner of
  * what is left, below the drawing or beside it, whichever leaves the drawing
  * larger. Only a sheet too small to hold the blocks at their size shrinks
@@ -235,10 +232,4 @@ export function tileRects(
     }
   }
   return tiles;
-}
-
-/** "A4 landscape", or "the diagram's own size". */
-export function describePage(paper: PaperSize, orientation: Orientation): string {
-  if (paper.width === 0) return 'sized to the diagram';
-  return `${paper.name} ${orientation}`;
 }

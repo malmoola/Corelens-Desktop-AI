@@ -9,6 +9,11 @@
  * user and algorithms, exactly stores it. `readProfile` rebuilds a
  * profile field by field from what was stored, so nothing else — a password a
  * future change let slip in — survives being read back.
+ *
+ * A profile holds everything the remembered scan holds, so loading one
+ * leaves nothing of the form as the last run happened to set it. The fields
+ * added for that are optional: a profile saved before them has none, and
+ * loading it leaves those controls as they are.
  */
 export interface CrawlProfile {
   id: string;
@@ -40,12 +45,55 @@ export interface CrawlProfile {
   hopThrough: boolean;
   /** Discover everything: follow neighbours beyond the listed subnets. */
   followAnywhere: boolean;
+  // From here on: absent in a profile saved before the field existed, and
+  // then the form's control is left as it is.
+  /** The subnets whose Scan box is ticked. */
+  sweep?: string[];
+  /** The kinds of device the run may log in to. */
+  loginKinds?: string[];
+  /** The discovery engine. */
+  engine?: 'collector' | 'classic';
+  /** No device is connected to a second time with the older SSH algorithms. */
+  forbidOlderSsh?: boolean;
+  /** The collector's retries of a login or command that timed out. */
+  sessionRetries?: number;
+  /** The least seconds between two logins to one device. */
+  loginGapSecs?: number;
+  /** The least seconds between two sessions through one jump host. */
+  jumpGapSecs?: number;
+  /** The pause between a device's commands, in milliseconds. */
+  commandPauseMs?: number;
 }
 
 const str = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
 const num = (v: unknown, fallback: number, lo: number, hi: number) =>
   typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : fallback;
 const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : undefined);
+/** A number held to its limits, or nothing where none was stored. */
+const optNum = (v: unknown, lo: number, hi: number) =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : undefined;
+
+/** The fields a profile may lack, each only where it was stored: a missing
+ *  one is left out, never filled with a default. */
+function optional(r: Record<string, unknown>): Partial<CrawlProfile> {
+  const out: Partial<CrawlProfile> = {};
+  const sweep = strings(r.sweep);
+  if (sweep) out.sweep = sweep;
+  const loginKinds = strings(r.loginKinds);
+  if (loginKinds) out.loginKinds = loginKinds;
+  if (r.engine === 'collector' || r.engine === 'classic') out.engine = r.engine;
+  if (typeof r.forbidOlderSsh === 'boolean') out.forbidOlderSsh = r.forbidOlderSsh;
+  // Held to what the form offers, as the remembered pace is.
+  const pace: ['sessionRetries' | 'loginGapSecs' | 'jumpGapSecs' | 'commandPauseMs', number][] = [
+    ['sessionRetries', 3], ['loginGapSecs', 60], ['jumpGapSecs', 60], ['commandPauseMs', 5000],
+  ];
+  for (const [key, hi] of pace) {
+    const n = optNum(r[key], 0, hi);
+    if (n !== undefined) out[key] = n;
+  }
+  return out;
+}
 
 /** A stored profile, rebuilt from known fields only. `null` if it has no id or name. */
 export function readProfile(raw: unknown): CrawlProfile | null {
@@ -80,6 +128,7 @@ export function readProfile(raw: unknown): CrawlProfile | null {
     secondFactor: bool(r.secondFactor, false),
     hopThrough: bool(r.hopThrough, false),
     followAnywhere: bool(r.followAnywhere, false),
+    ...optional(r),
   };
 }
 

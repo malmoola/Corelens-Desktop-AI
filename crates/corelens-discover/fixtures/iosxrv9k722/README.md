@@ -11,5 +11,5 @@ CDP and LLDP still hear the router on both members. Each file is the reply
 to the command its name spells.
 
 The readers in `crates/corelens-collect/src/readers/iosxr.rs` are tested
-on them, and the session conformance suite has both session engines read
+on them, and the session conformance suite has the session engine read
 each one as the IOS XR catalog's step for its command.

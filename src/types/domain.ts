@@ -73,8 +73,24 @@ export const SHAPE_DEVICE_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /** A device's tables as a crawl last read them. */
+/** The tables a device keeps from a reading. */
+export const INVENTORY_TABLES = ['ports', 'vlans', 'routes', 'spanningTree'] as const;
+export type InventoryTable = (typeof INVENTORY_TABLES)[number];
+
 export interface DeviceInventory {
+  /** When these tables were read. */
   collectedAt: number;
+  /** When a run last read the device, where that is later than its
+   *  tables: a reading that brought none of them back, or one cut short,
+   *  leaves the earlier tables as they were. */
+  readAt?: number;
+  /** When a table was read, where that is not `collectedAt`: a table the
+   *  newest reading came back without stays as an earlier one read it,
+   *  under its own time. */
+  tableAt?: Partial<Record<InventoryTable, number>>;
+  /** Tables this reading asked for and the device holds nothing in: they
+   *  are empty, where another that is empty was only not read. */
+  none?: InventoryTable[];
   uptimeSeconds?: number;
   ports: InventoryPort[];
   vlans: { id: number; name: string }[];
@@ -94,6 +110,25 @@ export interface DeviceInventory {
     /** Ports not forwarding in this instance. */
     blocked: string[];
   }[];
+  /** Addresses it answers for that are nobody's own, as the run read them. */
+  virtualAddresses?: VirtualAddress[];
+}
+
+/** An address in use that no one device owns. */
+export interface VirtualAddress {
+  address: string;
+  /** The last address, where it is a span: a translation pool. */
+  to?: string | null;
+  /** `hsrp`, `vrrp`, `glbp` and the like for a group of routers, `gateway`
+   *  where the protocol was not said, `anycast-gateway`, `anycast`, `vip`, `nat`. */
+  kind: string;
+  group?: string | null;
+  interface?: string | null;
+  /** What the device calls it: a virtual IP's, a pool's or a rule's name. */
+  name?: string | null;
+  /** Whether this device answers for it. One only heard, by the virtual
+   *  router's MAC in an ARP table, is some other device's. */
+  own: boolean;
 }
 
 export interface InventoryPort {
@@ -261,6 +296,17 @@ export interface DeviceNodeData extends Record<string, unknown> {
   role?: string;
   /** Why a crawl decided the role it wrote, when it wrote one. */
   roleEvidence?: string;
+  /** The role and the shape a run gave this device on less than it takes
+   *  to be sure of them: `part`, the device itself had not been read in
+   *  full; `snmp`, it was read over SNMP, which has little of what a role
+   *  is judged on; `alone`, it had, and not every switch it is cabled to. A run
+   *  that has read more judges them again, each unless a person has
+   *  changed it since. Absent where nothing is left to judge again. */
+  judgedOn?: { reading: 'part' | 'snmp' | 'alone'; role?: string; deviceType: DeviceType };
+  /** A run heard it name a neighbour over CDP or LLDP: that it names one no
+   *  more is then word that the neighbour is gone, where a device that
+   *  speaks neither has nothing to say of it. */
+  namesNeighbours?: boolean;
   /** Where a crawl read each field from — `hostname`, `class`,
    *  `platform`, `uptime`, `addresses`, `serial` — so the inspector can say
    *  why it says what it says. Absent on anything drawn by hand. */
@@ -303,6 +349,13 @@ export interface DeviceNodeData extends Record<string, unknown> {
    *  never the secret itself. */
   sshCredentialId?: string;
   snmpCredentialId?: string;
+  /** The port its SSH answers on, where that is not 22: what every login
+   *  to it dials. Absent on a device that keeps none; 22 only where
+   *  somebody typed it against a run that logged in elsewhere. Read through
+   *  `lib/devicePort`. */
+  sshPort?: number;
+  /** The same for telnet, where that is not 23. */
+  telnetPort?: number;
   /** What a crawl read from the device's command line: ports,
    *  VLANs, routes, spanning tree and uptime. Replaced whole on each crawl. */
   inventory?: DeviceInventory;
@@ -451,6 +504,11 @@ export interface LinkData extends Record<string, unknown> {
   /** A layer-3 hop a crawl found — one device routes via the other —
    *  rather than a cable. Drawn on the Logical view. */
   layer3?: boolean;
+  /** On a layer-3 hop: a default route goes the way of its `direction`, so
+   *  the far end is the way out of the near one. Without it the arrow says
+   *  only that some prefix is reached that way, which a way out does for
+   *  everything behind it and says nothing about which end is above. */
+  defaultRoute?: boolean;
   /** A tunnel (VXLAN, IPsec, GRE, …) between its two ends, rather
    *  than a cable. Drawn dotted, on the Logical view when there is one. */
   overlay?: boolean;
@@ -461,6 +519,13 @@ export interface LinkData extends Record<string, unknown> {
    *  report as their neighbours, and never listed as what a device is
    *  plugged into. */
   relation?: 'managed' | 'wayOut';
+  /** The member ports at each end of a port-channel a run found, as far as
+   *  that run read them, so that a later run that names only a member port
+   *  finds the link it belongs to. */
+  bundle?: { source: string[]; target: string[] };
+  /** The run that drew it knew the cable only by the subnet its two ends
+   *  share, which takes both of them being read. */
+  fromSubnet?: boolean;
   sourcePortLabel: string;
   targetPortLabel: string;
   label: string;

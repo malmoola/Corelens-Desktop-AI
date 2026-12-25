@@ -450,88 +450,134 @@ const TRACE_MAX_HOPS: u32 = 30;
 
 /// A traceroute sent from this program: echoes with a time to live of one,
 /// two, three…, each router on the way answering that it ran out, until the
-/// target answers or `timeout_ms` is spent. `complete` is false when the
-/// time ran out first. A Mac hands the routers' errors to the socket; Linux
-/// does not, which is why Linux keeps its traceroute program.
+/// target answers, `timeout_ms` is spent or `stop` is ready. `complete` is
+/// false when the time or the stop ended it, and the hops found by then are
+/// there. A refusal leaves `stop` unheard. A Mac hands the routers' errors
+/// to the socket; Linux does not, which is why Linux keeps its traceroute
+/// program.
 #[cfg(unix)]
 pub async fn trace(
     target: &crate::validate::Target,
     timeout_ms: u64,
+    stop: impl std::future::Future<Output = ()>,
 ) -> Result<crate::traceroute::TracerouteResult, Refused> {
-    trace_at(target.as_str(), address_of(target), timeout_ms).await
+    trace_at(target.as_str(), address_of(target), timeout_ms, stop).await
 }
 
 /// [`trace`], to the address `lookup` finds for `name`, all of it within
-/// `timeout_ms`. No hops are returned only where no probe was sent: the
-/// name is not known (finished), or the time went on asking (not finished).
+/// `timeout_ms`. No hops are returned only where no probe was sent, or none
+/// was waited for: the name is not known (finished), the time went on
+/// asking (not finished), or it was stopped by then (stopped).
 #[cfg(unix)]
 async fn trace_at(
     name: String,
     lookup: impl std::future::Future<Output = Option<IpAddr>>,
     timeout_ms: u64,
+    stop: impl std::future::Future<Output = ()>,
 ) -> Result<crate::traceroute::TracerouteResult, Refused> {
     use socket2::SockRef;
     use std::net::SocketAddr;
     use std::time::{Duration, Instant};
 
+    tokio::pin!(stop);
     let end = tokio::time::Instant::now() + Duration::from_millis(timeout_ms.max(1));
-    let ip = match looked_up(lookup, end).await {
+    let unsent = |complete, stopped| crate::traceroute::TracerouteResult {
+        target: name.clone(),
+        hops: Vec::new(),
+        complete,
+        stopped,
+        address: None,
+    };
+    let looked = tokio::select! {
+        biased;
+        () = &mut stop => return Ok(unsent(false, true)),
+        looked = looked_up(lookup, end) => looked,
+    };
+    let ip = match looked {
         Looked::Address(ip) => ip,
-        Looked::Unknown => {
-            return Ok(crate::traceroute::TracerouteResult {
-                target: name,
-                hops: Vec::new(),
-                complete: true,
-            })
-        }
-        Looked::TimedOut => {
-            return Ok(crate::traceroute::TracerouteResult {
-                target: name,
-                hops: Vec::new(),
-                complete: false,
-            })
-        }
+        Looked::Unknown => return Ok(unsent(true, false)),
+        Looked::TimedOut => return Ok(unsent(false, false)),
     };
     let socket = open(ip)?;
     let (id, first, token) = fresh();
     let mut seq = first;
-    let mut hops = Vec::new();
-    for ttl in 1..=TRACE_MAX_HOPS {
-        let set = if ip.is_ipv6() {
-            SockRef::from(&socket).set_unicast_hops_v6(ttl)
-        } else {
-            socket.set_ttl(ttl)
-        };
-        set.map_err(Refused)?;
-        let mut answers = Vec::new();
-        for _ in 0..TRACE_PROBES {
-            if tokio::time::Instant::now() >= end {
-                hops.push(hop_from(ttl, &answers, ip));
-                return Ok(crate::traceroute::TracerouteResult {
-                    target: name,
-                    hops,
-                    complete: false,
-                });
-            }
-            seq = seq.wrapping_add(1);
-            let packet = echo_request(ip.is_ipv6(), id, seq, &token);
+    let (socket, token) = (&socket, &token);
+    walk(name, ip, end, stop, |ttl| {
+        seq = seq.wrapping_add(1);
+        let seq = seq;
+        async move {
+            let set = if ip.is_ipv6() {
+                SockRef::from(socket).set_unicast_hops_v6(ttl)
+            } else {
+                socket.set_ttl(ttl)
+            };
+            set.map_err(Refused)?;
+            let packet = echo_request(ip.is_ipv6(), id, seq, token);
             let sent = Instant::now();
             // A send with no way on, or to an address that is down, is a
             // lost probe; any other refusal of the socket, the sandbox's
             // included, ends the trace so the caller can say so or try the
             // program, rather than report thirty hops of silence.
-            let heard = match socket.send_to(&packet, SocketAddr::new(ip, 0)).await {
-                Err(e) if no_way_there(&e) => None,
-                Err(e) => return Err(Refused(e)),
+            match socket.send_to(&packet, SocketAddr::new(ip, 0)).await {
+                Err(e) if no_way_there(&e) => Ok(None),
+                Err(e) => Err(Refused(e)),
                 Ok(_) => {
                     let deadline = (tokio::time::Instant::now()
                         + Duration::from_millis(TRACE_WAIT_MS))
                     .min(end);
-                    match listen(&socket, ip, id, seq, &token, sent, deadline).await {
-                        Err(e) if no_way_there(&e) => None,
-                        read => read.map_err(Refused)?,
+                    match listen(socket, ip, id, seq, token, sent, deadline).await {
+                        Err(e) if no_way_there(&e) => Ok(None),
+                        read => read.map_err(Refused),
                     }
                 }
+            }
+        }
+    })
+    .await
+}
+
+/// The hops to `ip`, each from [`TRACE_PROBES`] calls of `probe` with its
+/// time to live, until one ends the trace, `end` comes or `stop` is ready.
+/// Cut short, it has every probe that was answered or lost by then; the one
+/// still waited for is neither.
+#[cfg(unix)]
+async fn walk<P>(
+    name: String,
+    ip: IpAddr,
+    end: tokio::time::Instant,
+    stop: impl std::future::Future<Output = ()>,
+    mut probe: impl FnMut(u32) -> P,
+) -> Result<crate::traceroute::TracerouteResult, Refused>
+where
+    P: std::future::Future<Output = Result<Option<(Heard, f64)>, Refused>>,
+{
+    tokio::pin!(stop);
+    let mut hops = Vec::new();
+    let came_to = |hops, complete, stopped| crate::traceroute::TracerouteResult {
+        target: name,
+        hops,
+        complete,
+        stopped,
+        address: Some(ip.to_string()),
+    };
+    for ttl in 1..=TRACE_MAX_HOPS {
+        let mut answers = Vec::new();
+        for _ in 0..TRACE_PROBES {
+            let out_of_time = tokio::time::Instant::now() >= end;
+            let heard = if out_of_time {
+                None
+            } else {
+                tokio::select! {
+                    biased;
+                    () = &mut stop => None,
+                    heard = probe(ttl) => Some(heard?),
+                }
+            };
+            let Some(heard) = heard else {
+                if !answers.is_empty() {
+                    hops.push(hop_from(ttl, &answers, ip));
+                }
+                return Ok(came_to(hops, false, !out_of_time));
             };
             answers.push(heard.map_or((None, None), |(h, rtt)| (Some(h), Some(rtt))));
         }
@@ -541,11 +587,7 @@ async fn trace_at(
             break;
         }
     }
-    Ok(crate::traceroute::TracerouteResult {
-        target: name,
-        hops,
-        complete: true,
-    })
+    Ok(came_to(hops, true, false))
 }
 
 /// Whether a send's or a read's error is news of the address (no route to
@@ -1085,7 +1127,7 @@ mod tests {
             .expect("no socket is opened before the address is known");
         assert_eq!(p.outcome, Outcome::Timeout, "{}", p.summary);
         assert_eq!(p.summary, "DNS lookup timed out");
-        let t = trace_at("core.example".into(), never(), 200)
+        let t = trace_at("core.example".into(), never(), 200, std::future::pending())
             .await
             .expect("no socket is opened before the address is known");
         assert!(t.hops.is_empty() && !t.complete, "{t:?}");
@@ -1104,10 +1146,84 @@ mod tests {
             .expect("no socket is opened before the address is known");
         assert_eq!(p.outcome, Outcome::DnsFailure, "{}", p.summary);
         // Finished, with nothing sent: `traceroute::socket_trace_answer` says why.
-        let t = trace_at("core.example".into(), async { None }, 200)
-            .await
-            .expect("no socket is opened before the address is known");
+        let t = trace_at(
+            "core.example".into(),
+            async { None },
+            200,
+            std::future::pending(),
+        )
+        .await
+        .expect("no socket is opened before the address is known");
         assert!(t.hops.is_empty() && t.complete, "{t:?}");
+    }
+
+    /// Stopped, a trace has the hops it found by then, as one whose time ran
+    /// out has: five routers answered, and the sixth hop was silent.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_trace_stopped_by_hand_keeps_the_hops_it_found() {
+        let router = |ttl: u32| IpAddr::from([198, 51, 100, ttl as u8]);
+        // Each probe a tenth of a second; past the fifth hop none answers.
+        let probe = |ttl: u32| async move {
+            if ttl > 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(TRACE_WAIT_MS)).await;
+                return Ok(None);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let kind = ErrorKind::TimeExceeded;
+            Ok(Some((
+                Heard::Error {
+                    kind,
+                    from: router(ttl),
+                },
+                100.0,
+            )))
+        };
+        let after = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        let start = tokio::time::Instant::now();
+        let end = start + std::time::Duration::from_secs(30);
+        // 1.5 s for the five, 2 s for the sixth's first probe, and the stop
+        // in the middle of its second.
+        let t = walk("core.example".into(), TARGET4, end, after(4_500), probe)
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), std::time::Duration::from_millis(4_500));
+        assert!(t.stopped && !t.complete, "{t:?}");
+        assert_eq!(t.address, Some(TARGET4.to_string()));
+        assert_eq!(t.hops.len(), 6, "{t:?}");
+        for (i, hop) in t.hops[..5].iter().enumerate() {
+            let at = router(i as u32 + 1).to_string();
+            assert!(
+                hop.probes.len() == 3 && hop.probes.iter().all(|p| p.host == Some(at.clone())),
+                "{hop:?}"
+            );
+        }
+        // One probe lost; the one waited for when it was stopped is not.
+        assert_eq!(t.hops[5].probes.len(), 1, "{t:?}");
+
+        // Out of time, not stopped.
+        let end = tokio::time::Instant::now() + std::time::Duration::from_millis(1_000);
+        let t = walk("core.example".into(), TARGET4, end, after(60_000), probe)
+            .await
+            .unwrap();
+        assert!(!t.stopped && !t.complete && t.hops.len() == 4, "{t:?}");
+    }
+
+    /// Stopped while the name is still looked up, there is no hop to keep.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_trace_stopped_while_its_name_is_looked_up_ends_at_once() {
+        let started = tokio::time::Instant::now();
+        let t = trace_at(
+            "core.example".into(),
+            std::future::pending(),
+            30_000,
+            tokio::time::sleep(std::time::Duration::from_millis(300)),
+        )
+        .await
+        .expect("no socket is opened before the address is known");
+        assert!(t.stopped && !t.complete && t.hops.is_empty(), "{t:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     /// Loopback is one hop away and answers it.
@@ -1115,7 +1231,7 @@ mod tests {
     #[tokio::test]
     async fn a_trace_to_loopback_is_one_hop_that_answers() {
         let target = crate::validate::parse_target("127.0.0.1").unwrap();
-        if let Ok(r) = trace(&target, 10_000).await {
+        if let Ok(r) = trace(&target, 10_000, std::future::pending()).await {
             assert!(r.complete, "{r:?}");
             assert_eq!(r.hops.len(), 1, "{r:?}");
             assert!(

@@ -322,6 +322,33 @@ mod tests {
         assert_eq!(rows[1].get("in_zone_if"), None, "any interface is no limit");
     }
 
+    /// The SD-WAN block has no entries of its own, only tables in it. Its
+    /// zones hold the members, which are in `virtual-wan-link` where `show`
+    /// names no other, and carry the members' gateways and the rules that
+    /// are on with the two settings that change when one is asked.
+    #[test]
+    fn an_sdwan_configuration_reads_as_its_zones_members_and_rules() {
+        let cli = "config system sdwan\n    set status enable\n    config zone\n        edit \"virtual-wan-link\"\n        next\n        edit \"overlay\"\n        next\n    end\n    config members\n        edit 1\n            set interface \"wan1\"\n            set gateway 198.51.100.1\n        next\n        edit 2\n            set interface \"HQ-VPN\"\n            set zone \"overlay\"\n        next\n    end\n    config service\n        edit 1\n            set name \"Internet\"\n            set mode sla\n            set dst \"all\"\n            set default enable\n            set priority-members 1 2\n        next\n        edit 2\n            set name \"Off\"\n            set status disable\n        next\n    end\nend\n";
+        let rows = read(cli).unwrap();
+        let members = json!({"wan1": "198.51.100.1", "HQ-VPN": ""});
+        let rules = json!([{"id": "1", "name": "Internet", "mode": "sla", "default": "enable"}]);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"name": "overlay", "interfaces": "HQ-VPN", "sdwan_members": members, "sdwan_rules": rules}),
+                json!({"name": "virtual-wan-link", "interfaces": "wan1", "sdwan_members": members, "sdwan_rules": rules}),
+            ]
+        );
+        let off = cli.replace(
+            "    set status enable\n    config zone",
+            "    set status disable\n    config zone",
+        );
+        assert!(
+            read(&off).unwrap().is_empty(),
+            "SD-WAN that is off has no zone in use"
+        );
+    }
+
     /// Every kind of address the path model reads: a subnet, a range, an
     /// FQDN, a MAC and `all`, which `show` prints with nothing set.
     #[test]

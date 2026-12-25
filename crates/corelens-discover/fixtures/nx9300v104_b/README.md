@@ -11,5 +11,5 @@ spells, sent as the NX-OS catalog sends it (with `| json` where its parser
 is JSON).
 
 `crates/corelens-topology/tests/nexus_vpc_lab.rs` builds these with the two
-IOL switches into one graph, and the session conformance suite has both
-session engines read each file as the catalog's step for its command.
+IOL switches into one graph, and the session conformance suite has the
+session engine read each file as the catalog's step for its command.

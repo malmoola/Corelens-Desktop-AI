@@ -28,8 +28,8 @@ import { gate } from "./licence-gate.mjs";
 /** File-level copyleft: fine to link, but the source must be pointed at. */
 const FILE_COPYLEFT = /\bMPL-2\.0\b/i;
 /** The Eclipse Public License 2.0, the other file-level copyleft licence a
- *  component is used under (elkjs offers it beside the GPL). The gate lets
- *  no other version of the EPL through. */
+ *  component may be used under. The gate lets no other version of the EPL
+ *  through. No component is used under it now. */
 const ECLIPSE = /\b(?:EPL-2\.0|Eclipse Public Licen[cs]e(?:\s*[-,]?\s*v(?:ersion)?\s*|\s+)2(?:\.0)?)(?![\d.])/i;
 
 const LICENCE_FILE = /^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)([-.].*)?$/i;
@@ -301,24 +301,6 @@ This product uses data from the NVD API but is not endorsed or certified by
 the NVD.
 `;
 
-// The collector sidecar the Windows installer carries — CPython and
-// the pinned wheels. Their licence texts are kept in sidecar/licenses/,
-// collected from the wheels themselves; index.json says which is which.
-const sidecarIndex = JSON.parse(readFileSync("sidecar/licenses/index.json", "utf8"));
-const sidecar = sidecarIndex.map((e) => ({
-  name: `${e.name} (collector sidecar)`,
-  version: e.version,
-  licence: e.licence,
-  url: e.url,
-  texts: e.files.map((f) => readFileSync(`sidecar/licenses/${f}`, "utf8").trim()),
-  where: (e.platforms ?? []).map((p) => ({ windows: "Windows", macos: "Mac" })[p] ?? p).join(", "),
-}));
-for (const e of sidecar) {
-  if (!e.where) {
-    console.error(`sidecar/licenses/index.json: ${e.name} does not say which installers carry it (platforms).`);
-    process.exit(1);
-  }
-}
 // libvisio's converter, which the Windows installer carries in its `visio`
 // folder (scripts/windows-libvisio.mjs lays it from the packages pinned in
 // scripts/visio/packages.json). Each package says its licence, where its
@@ -352,7 +334,7 @@ const lgplOnly = (c) => LESSER.test(c.licence) && !/ OR /i.test(c.licence);
 
 // -------------------------------------------------------------------- checks
 
-const all = [...npm, ...crates, ...vendored, ...sidecar, ...visio];
+const all = [...npm, ...crates, ...vendored, ...visio];
 const { failures, choices } = gate(all.map((c) => ({ ...c, licence: c.declared ?? c.licence, texts: [...c.texts, ...(c.extra ?? [])] })));
 if (failures.length) {
   console.error("Components a build sold under Corelens's own licence cannot ship:");
@@ -374,20 +356,13 @@ const eclipse = all.filter((c) => {
   return !choice || ECLIPSE.test(choice.taken);
 });
 /** How each EPL component reaches the application, as the build does it. */
-const ECLIPSE_HOW = {
-  elkjs: "The Eclipse Layout Kernel compiled to JavaScript. The layout worker `elk-worker.min.js` is installed as a file of its own, unmodified, as published. The small interface that starts it (`elk-api.js`) is bundled into a chunk of the application's script, re-minified by the build, which changes its form and not what it does",
-};
+const ECLIPSE_HOW = {};
 /** The exact Source Code of each EPL component's version: where the files
  *  were built from, at the tag of that version. A registry's package is
- *  not it when the package holds only compiled files, as elkjs's does
- *  (elkjs 0.12.1's release notes give the ELK release it is built on). A
- *  version not recorded here stops the generator, so an upgrade cannot
- *  leave the notice pointing at the wrong source. */
-const ECLIPSE_SOURCE = {
-  elkjs: {
-    "0.12.1": "the elkjs build at https://github.com/kieler/elkjs/tree/0.12.1, and the Eclipse Layout Kernel it compiles, release 0.12.1, at https://github.com/eclipse-elk/elk/tree/v0.12.1",
-  },
-};
+ *  not it when the package holds only compiled files. A version not
+ *  recorded here stops the generator, so a component taken on, or an
+ *  upgrade, cannot leave the notice pointing at the wrong source. */
+const ECLIPSE_SOURCE = {};
 const unsourced = eclipse.filter((c) => !ECLIPSE_SOURCE[c.name]?.[c.version]);
 if (unsourced.length) {
   console.error("Refusing to write THIRD-PARTY-NOTICES.md: the exact Source Code of these EPL-2.0 components is not recorded in ECLIPSE_SOURCE:");
@@ -438,11 +413,6 @@ const tally = (rows) => {
 const table = (rows) =>
   ["| Component | Version | Licence |", "| --- | --- | --- |",
     ...rows.map((r) => `| ${r.name} | ${r.version}${r.modified ? " (modified)" : ""} | ${r.licence} |`)].join("\n");
-
-/** The sidecar's table also says which installers carry each component. */
-const sidecarTable = (rows) =>
-  ["| Component | Version | Licence | Carried by |", "| --- | --- | --- | --- |",
-    ...rows.map((r) => `| ${r.name} | ${r.version} | ${r.licence} | ${r.where} |`)].join("\n");
 
 /** The Visio converter's table also says which files each is and where
  *  its source is. */
@@ -544,27 +514,14 @@ ${all.some(lgplOnly) ? `## LGPL components
 ${all.filter(lgplOnly).map((c) => `- **${c.name} ${c.version}** — ${c.licence}, ${c.source ?? c.url}`).join("\n")}
 
 These are used unmodified, as published, and installed as ordinary files:
-the collector's in the \`sidecar\` folder of the installation
-(\`sidecar\\Lib\\site-packages\` in the installation directory on Windows,
-and \`Contents/Resources/sidecar/lib/python3.12/site-packages\` inside the
-application bundle on the Mac), and the Visio converter's as separate DLLs
+the Visio converter's libraries, each a separate DLL
 in the \`visio\` folder of the installation directory on Windows. There
 they can be replaced with a modified version without touching anything
 else — which is what the LGPL asks of a program that uses a library under
-it. Their source is at the addresses above, and on request from the author
-of Corelens.
+it. Their source is at the addresses above, and on request from the
+publisher of Corelens.
 
-` : ""}## Collector sidecar — ${sidecar.length} components in the Windows installer and the Mac app
-
-The Python collector the installers carry: on Windows, CPython's embeddable
-build; on the Mac, CPython from python-build-standalone. Each carries the
-libraries listed with it, and both carry the same pinned packages.
-
-${tally(sidecar)}
-
-${sidecarTable(sidecar)}
-
-## Visio converter — ${visio.length} components in the Windows installer
+` : ""}## Visio converter — ${visio.length} components in the Windows installer
 
 libvisio's command-line converter, which turns Visio stencils and drawings
 into icons. On Windows it is carried in the \`visio\` folder of the
@@ -614,10 +571,6 @@ ${texts(crates)}
 ## Vendored data
 
 ${texts(vendored)}
-
-## Collector sidecar
-
-${texts(sidecar)}
 
 ## Visio converter
 

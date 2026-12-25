@@ -54,6 +54,14 @@ pub struct TracerouteResult {
     /// because there was no time left to ask.
     #[serde(default = "yes")]
     pub complete: bool,
+    /// Whether it was cut short because it was asked to stop, not because
+    /// its time ran out.
+    #[serde(default)]
+    pub stopped: bool,
+    /// The address the trace was sent to: the target's own, or the one its
+    /// name was found under. `None` where the tool did not say.
+    #[serde(default)]
+    pub address: Option<String>,
 }
 
 fn yes() -> bool {
@@ -134,6 +142,12 @@ fn parse_hop_body(body: &str) -> Vec<TracerouteProbe> {
             i += 1;
             continue;
         }
+        // What a router said beside its answer (`!H`, `!X`): a remark on the
+        // probe before it, not another router.
+        if t.starts_with('!') {
+            i += 1;
+            continue;
+        }
         if let Some(rtt) = rtt_value(t) {
             // A bare number is an RTT only when "ms" follows; otherwise
             // (not seen in practice, but cheap to guard) treat it as a host
@@ -147,12 +161,15 @@ fn parse_hop_body(body: &str) -> Vec<TracerouteProbe> {
                 continue;
             }
         }
-        // A new router: a hostname optionally followed by "(a.b.c.d)", or a
-        // bare address with no reverse name (the `-n` / unresolvable case).
+        // A new router: a hostname optionally followed by "(a.b.c.d)", or by
+        // "[a.b.c.d]" as tracert.exe writes it, or a bare address with no
+        // reverse name (the `-n` / unresolvable case).
         let mut host = t.to_string();
         i += 1;
         if let Some(next) = tokens.get(i) {
-            if next.starts_with('(') && next.ends_with(')') {
+            if (next.starts_with('(') && next.ends_with(')'))
+                || (next.starts_with('[') && next.ends_with(']'))
+            {
                 host.push(' ');
                 host.push_str(next);
                 i += 1;
@@ -164,8 +181,11 @@ fn parse_hop_body(body: &str) -> Vec<TracerouteProbe> {
     // pushed (tracert.exe's RTTs-then-router layout) leaves those probes
     // with no host — back-fill them from whatever host the line did settle
     // on. A no-op for traceroute's own host-before-RTTs lines, where every
-    // probe already got one inline.
-    if let Some(host) = &current_host {
+    // probe already got one inline. Not where every probe was lost: the
+    // words after tracert.exe's three stars are "Request timed out.", in
+    // whatever language Windows speaks, and no router's name.
+    let answered = probes.iter().any(|p| p.rtt_ms.is_some());
+    if let Some(host) = current_host.as_ref().filter(|_| answered) {
         for p in probes.iter_mut() {
             if p.host.is_none() {
                 p.host = Some(host.clone());
@@ -196,18 +216,58 @@ pub fn parse_traceroute_output(stdout: &str) -> Vec<TracerouteHop> {
     hops
 }
 
+/// The address a run says it traces to, from what it prints before its
+/// first hop: `traceroute to www.example.net (203.0.113.80), 30 hops max`,
+/// `Tracing route to www.example.net [203.0.113.80]`. A BSD traceroute
+/// prints that line as an error, so that is read where the output has none.
+fn address_traced(stdout: &str, stderr: &str) -> Option<String> {
+    let is_hop = |line: &&str| {
+        line.split_whitespace()
+            .next()
+            .is_some_and(|w| w.parse::<u32>().is_ok())
+    };
+    stdout
+        .lines()
+        .take_while(|line| !is_hop(line))
+        .chain(stderr.lines())
+        .flat_map(str::split_whitespace)
+        .filter_map(|word| {
+            let inside = word
+                .strip_prefix('(')
+                .and_then(|w| w.split_once(')'))
+                .or_else(|| word.strip_prefix('[').and_then(|w| w.split_once(']')))?
+                .0;
+            inside.parse::<std::net::IpAddr>().ok()
+        })
+        .next()
+        .map(|ip| ip.to_string())
+}
+
 /// Run a traceroute and parse it. `timeout_ms` bounds the *whole* run, the
 /// same wall-clock-plus-kill-and-reap pattern `ping_once` uses, since a
 /// worst-case 30-hop path with every probe lost would otherwise be free to
 /// run for minutes.
 pub async fn run_traceroute(raw_target: &str, timeout_ms: u64) -> Result<TracerouteResult, String> {
+    run_traceroute_until(raw_target, timeout_ms, std::future::pending()).await
+}
+
+/// [`run_traceroute`], ended early when `stop` is ready: the hops found by
+/// then are the answer, marked not complete, as when the time runs out.
+pub async fn run_traceroute_until(
+    raw_target: &str,
+    timeout_ms: u64,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<TracerouteResult, String> {
+    tokio::pin!(stop);
     let target = parse_target(raw_target).map_err(|e| e.to_string())?;
     // On a Mac, from this program, as its pings are (`icmp_socket`); the
     // system's traceroute, which a sandbox will not start, only where the
     // socket is refused.
     #[cfg(unix)]
     if crate::icmp_socket::PingMethod::here() == crate::icmp_socket::PingMethod::Socket {
-        if let Ok(result) = crate::icmp_socket::trace(&target, timeout_ms).await {
+        // Refused, it has not heard the stop, which the program below is
+        // then given.
+        if let Ok(result) = crate::icmp_socket::trace(&target, timeout_ms, &mut stop).await {
             return socket_trace_answer(result);
         }
     }
@@ -229,12 +289,15 @@ pub async fn run_traceroute(raw_target: &str, timeout_ms: u64) -> Result<Tracero
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let run = run_bounded(cmd, Duration::from_millis(timeout_ms))
+    let run = run_bounded(cmd, Duration::from_millis(timeout_ms), stop)
         .await
         .map_err(|e| format!("could not run {program}: {e}"))?;
 
     result_from(&target.as_str(), &run, program)
 }
+
+/// Why a trace that was stopped has nothing to show.
+const STOPPED: &str = "The traceroute was stopped before a hop came back.";
 
 /// Turns a finished or cut-short run into a result, or into the reason there
 /// is none.
@@ -255,7 +318,16 @@ fn result_from(target: &str, run: &BoundedRun, program: &str) -> Result<Tracerou
             target: target.to_string(),
             hops,
             complete: run.complete,
+            stopped: run.stopped,
+            address: target
+                .parse::<std::net::IpAddr>()
+                .ok()
+                .map(|ip| ip.to_string())
+                .or_else(|| address_traced(&run.stdout, &run.stderr)),
         });
+    }
+    if run.stopped {
+        return Err(STOPPED.to_string());
     }
     if !run.complete {
         return Err("traceroute did not finish within the timeout".to_string());
@@ -278,6 +350,9 @@ pub struct BoundedRun {
     pub stderr: String,
     /// Whether the child exited on its own rather than being killed.
     pub complete: bool,
+    /// Whether it was killed because it was asked to stop, not because its
+    /// time ran out.
+    pub stopped: bool,
 }
 
 /// Runs a command under a wall clock, **keeping whatever it printed before
@@ -292,15 +367,24 @@ pub struct BoundedRun {
 /// So the pipes are drained by their own tasks from the moment the child
 /// starts. Killing the child closes them, those tasks end, and what they have
 /// collected is returned.
-async fn run_bounded(mut cmd: Command, wall: Duration) -> std::io::Result<BoundedRun> {
+async fn run_bounded(
+    mut cmd: Command,
+    wall: Duration,
+    stop: impl std::future::Future<Output = ()>,
+) -> std::io::Result<BoundedRun> {
     let child = cmd.spawn()?;
-    Ok(bounded(child, wall).await)
+    Ok(bounded(child, wall, stop).await)
 }
 
 /// [`run_bounded`] for a child already started: its pipes drained from now,
-/// and the child killed when `wall` runs out. Apart so a test can start the
-/// child itself and know it has printed before the clock starts.
-async fn bounded(mut child: tokio::process::Child, wall: Duration) -> BoundedRun {
+/// and the child killed when `wall` runs out or `stop` is ready. Apart so a
+/// test can start the child itself and know it has printed before the clock
+/// starts.
+async fn bounded(
+    mut child: tokio::process::Child,
+    wall: Duration,
+    stop: impl std::future::Future<Output = ()>,
+) -> BoundedRun {
     use std::sync::{Arc, Mutex};
 
     // Accumulated as it arrives, into something readable from here, rather
@@ -345,13 +429,13 @@ async fn bounded(mut child: tokio::process::Child, wall: Duration) -> BoundedRun
         }
     });
 
-    let complete = match timeout(wall, child.wait()).await {
-        Ok(Ok(_)) => true,
-        _ => {
-            let _ = child.kill().await;
-            false
-        }
+    let (complete, stopped) = tokio::select! {
+        ended = timeout(wall, child.wait()) => (matches!(ended, Ok(Ok(_))), false),
+        () = stop => (false, true),
     };
+    if !complete {
+        let _ = child.kill().await;
+    }
 
     // A short grace period for whatever was in flight when the child stopped,
     // then take what there is either way.
@@ -363,20 +447,23 @@ async fn bounded(mut child: tokio::process::Child, wall: Duration) -> BoundedRun
         stdout: taken(&out),
         stderr: taken(&err),
         complete,
+        stopped,
     }
 }
 
 /// What a trace sent from this program came to: its hops, or why there are
 /// none. It returns no hops only where it sent no probe: the name was not
 /// known (and it is finished), or the time went on asking for it (and it is
-/// not). The system's traceroute says "unknown host" of the first; passing
+/// not), or it was stopped before an answer or a lost probe. The system's traceroute says "unknown host" of the first; passing
 /// an empty trace on would say that no hops came back.
 #[cfg(unix)]
 fn socket_trace_answer(result: TracerouteResult) -> Result<TracerouteResult, String> {
     if !result.hops.is_empty() {
         return Ok(result);
     }
-    Err(if result.complete {
+    Err(if result.stopped {
+        STOPPED
+    } else if result.complete {
         "Host name could not be resolved"
     } else {
         "traceroute did not finish within the timeout"
@@ -405,7 +492,17 @@ mod tests {
             target: "core.example".into(),
             hops: Vec::new(),
             complete,
+            stopped: false,
+            address: None,
         };
+        assert_eq!(
+            socket_trace_answer(TracerouteResult {
+                stopped: true,
+                ..none(false)
+            })
+            .unwrap_err(),
+            STOPPED
+        );
         assert_eq!(
             socket_trace_answer(none(true)).unwrap_err(),
             "Host name could not be resolved"
@@ -428,6 +525,8 @@ mod tests {
                 ],
             }],
             complete: false,
+            stopped: false,
+            address: None,
         };
         let kept = socket_trace_answer(silent).expect("hops are an answer");
         assert!(kept.hops.len() == 1 && !kept.complete, "{kept:?}");
@@ -449,6 +548,8 @@ mod tests {
             target: "192.0.2.9".into(),
             hops: (1..=30).map(silent).collect(),
             complete: true,
+            stopped: false,
+            address: None,
         };
         assert!(
             !answered(&t),
@@ -457,7 +558,9 @@ mod tests {
         assert!(!answered(&TracerouteResult {
             target: "192.0.2.9".into(),
             hops: Vec::new(),
-            complete: true
+            complete: true,
+            stopped: false,
+            address: None,
         }));
         t.hops[4].probes[1] = TracerouteProbe {
             host: Some("198.51.100.1".into()),
@@ -493,6 +596,89 @@ mod tests {
             assert_eq!(p.rtt_ms, Some(0.5), "{p:?}");
             assert_eq!(p.host.as_deref(), Some("127.0.0.1"), "{p:?}");
         }
+    }
+
+    /// `tracert.exe`'s documented layout, as above: a silent hop is three
+    /// stars and a sentence, which is no router's name, in any language; and
+    /// a router with a name has its address in square brackets.
+    #[test]
+    fn a_silent_hop_of_windows_names_no_router() {
+        let out = "Tracing route to www.example.net [203.0.113.80]\n\
+over a maximum of 30 hops:\n\n\
+  1     1 ms     1 ms     1 ms  gw.example.net [192.0.2.1]\n\
+  2     *        *        *     Request timed out.\n\
+  3     *        *        *     Zeit\u{fc}berschreitung der Anforderung.\n\
+  4    12 ms     *       13 ms  198.51.100.7\n";
+        let hops = parse_traceroute_output(out);
+        assert_eq!(hops.len(), 4);
+        for p in &hops[0].probes {
+            assert_eq!(p.host.as_deref(), Some("gw.example.net [192.0.2.1]"));
+        }
+        for hop in &hops[1..3] {
+            assert_eq!(hop.probes.len(), 3, "{hop:?}");
+            assert!(
+                hop.probes
+                    .iter()
+                    .all(|p| p.host.is_none() && p.rtt_ms.is_none()),
+                "{hop:?}"
+            );
+        }
+        assert_eq!(hops[3].probes[0].host.as_deref(), Some("198.51.100.7"));
+        assert_eq!(hops[3].probes[1].rtt_ms, None);
+    }
+
+    /// A gateway that says there is no way on marks each answer with it.
+    #[test]
+    fn a_routers_remark_is_not_a_router() {
+        let line = " 2  gw.example.net (192.0.2.1)  3.1 ms !H  3.0 ms !H *\n";
+        let probes = &parse_traceroute_output(line)[0].probes;
+        assert_eq!(probes.len(), 3, "{probes:?}");
+        for p in probes {
+            assert_eq!(p.host.as_deref(), Some("gw.example.net (192.0.2.1)"));
+        }
+    }
+
+    /// What a name was found under is said before the first hop, by each
+    /// tool in its own way, and an address is its own.
+    #[test]
+    fn the_address_a_name_was_traced_to_is_kept() {
+        let ran = |stdout: &str, stderr: &str| BoundedRun {
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            complete: true,
+            stopped: false,
+        };
+        let hop = " 1  gw.example.net (192.0.2.1)  1.0 ms  1.0 ms  1.0 ms\n";
+        let address = |target: &str, run: BoundedRun| {
+            result_from(target, &run, "traceroute")
+                .expect("hops")
+                .address
+        };
+        let linux = format!(
+            "traceroute to www.example.net (203.0.113.80), 30 hops max, 60 byte packets\n{hop}"
+        );
+        assert_eq!(
+            address("www.example.net", ran(&linux, "")).as_deref(),
+            Some("203.0.113.80")
+        );
+        let windows = "\nRoutenverfolgung zu www.example.net [2001:db8::80]\n\n  1     1 ms     1 ms     1 ms  192.0.2.1\n";
+        assert_eq!(
+            address("www.example.net", ran(windows, "")).as_deref(),
+            Some("2001:db8::80")
+        );
+        let bsd =
+            "traceroute: Warning: www.example.net has multiple addresses; using 203.0.113.80\n\
+traceroute to www.example.net (203.0.113.80), 30 hops max, 40 byte packets\n";
+        assert_eq!(
+            address("www.example.net", ran(hop, bsd)).as_deref(),
+            Some("203.0.113.80")
+        );
+        // A hop's address is not the target's.
+        assert_eq!(address("www.example.net", ran(hop, "")), None);
+        assert_eq!(
+            address("192.0.2.9", ran(hop, "")).as_deref(),
+            Some("192.0.2.9")
+        );
     }
 
     /// Real output, `traceroute 127.0.0.1` on this machine.
@@ -594,16 +780,10 @@ mod tests {
         );
     }
 
-    /// The regression this was raised for. A run killed at the
-    /// deadline must come back with what it printed, not with nothing.
-    ///
-    /// Unix-only because it needs a shell that prints and then hangs; the
-    /// behaviour under test is platform-independent, and the platform that
-    /// actually suffers from it is Windows, where `tracert` is sequential and
-    /// a dead path cannot finish inside any sane budget.
+    /// A child that has printed two hops and then hangs, and the folder it
+    /// said so in.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_run_cut_short_keeps_what_it_already_printed() {
+    async fn printed_two_hops_and_hung() -> (tokio::process::Child, tempfile::TempDir) {
         // The child prints its two hops, then says so in a file of its own,
         // then hangs. The clock starts once it has said so: the test is about
         // output printed before the kill, so it waits for there to be some
@@ -628,9 +808,46 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        (child, dir)
+    }
 
+    /// Stop ends the trace as the clock does: at once, with the hops it had.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_run_stopped_by_hand_keeps_what_it_already_printed() {
+        let (child, _dir) = printed_two_hops_and_hung().await;
         let started = std::time::Instant::now();
-        let run = bounded(child, Duration::from_millis(700)).await;
+        let run = bounded(child, Duration::from_secs(60), async {}).await;
+        assert!(run.stopped && !run.complete);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let result = result_from("192.0.2.9", &run, "traceroute").expect("hops are an answer");
+        assert_eq!(result.hops.len(), 2);
+        assert!(!result.complete && result.stopped);
+        // With nothing found by then, it says it was stopped and not that
+        // it ran out of time.
+        let nothing = BoundedRun {
+            stdout: String::new(),
+            ..run
+        };
+        assert_eq!(
+            result_from("192.0.2.9", &nothing, "traceroute").unwrap_err(),
+            STOPPED
+        );
+    }
+
+    /// The regression this was raised for. A run killed at the
+    /// deadline must come back with what it printed, not with nothing.
+    ///
+    /// Unix-only because it needs a shell that prints and then hangs; the
+    /// behaviour under test is platform-independent, and the platform that
+    /// actually suffers from it is Windows, where `tracert` is sequential and
+    /// a dead path cannot finish inside any sane budget.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_cut_short_keeps_what_it_already_printed() {
+        let (child, _dir) = printed_two_hops_and_hung().await;
+        let started = std::time::Instant::now();
+        let run = bounded(child, Duration::from_millis(700), std::future::pending()).await;
 
         assert!(!run.complete, "a killed child did not finish on its own");
         assert!(
@@ -660,6 +877,7 @@ mod tests {
                 .into(),
             stderr: String::new(),
             complete: false,
+            stopped: false,
         };
         let r =
             result_from("example.com", &cut_short, "traceroute").expect("hops beat the deadline");
@@ -680,6 +898,7 @@ mod tests {
             stdout: String::new(),
             stderr: String::new(),
             complete: false,
+            stopped: false,
         };
         let err = result_from("example.com", &nothing, "traceroute").expect_err("no hops");
         assert!(err.contains("did not finish"), "{err}");
@@ -693,6 +912,7 @@ mod tests {
             stdout: " 1  resolver.example.net (203.0.113.53)  1.0 ms  1.0 ms  1.0 ms\n".into(),
             stderr: String::new(),
             complete: true,
+            stopped: false,
         };
         let r = result_from("example.com", &done, "traceroute").expect("hops");
         assert!(r.complete);
@@ -706,6 +926,7 @@ mod tests {
             stdout: String::new(),
             stderr: "traceroute: unknown host nope.invalid".into(),
             complete: true,
+            stopped: false,
         };
         let err = result_from("nope.invalid", &failed, "traceroute").expect_err("no hops");
         assert!(err.contains("unknown host"), "{err}");

@@ -1,20 +1,29 @@
-//! The bytes a device sends, made into the text the sidecar hands back for
-//! them: the reading scrapli does for a command (each chunk without its
-//! carriage returns and terminal codes, the echo waited for, the reply read
-//! to the prompt, each line's trailing blanks and the prompt taken off),
-//! and the sidecar's own reading where replies page (each pager marker
-//! answered with a space as it arrives, the marker and the wipe after it
-//! taken out). Pure functions over what arrived, so each rule is tested
+//! The bytes a device sends, made into the text of a reply: the reading
+//! scrapli does for a command (each chunk without its carriage returns and
+//! terminal codes, the echo waited for, the reply read to the prompt, each
+//! line's trailing blanks and the prompt taken off), and the reading where
+//! replies page (each pager marker answered with a space as it arrives,
+//! the marker and the wipe after it taken out). Pure functions over what arrived, so each rule is tested
 //! without a device.
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
+use corelens_discover::cli::WholeChars;
 use fancy_regex::Regex;
 
-/// scrapli's pattern for a terminal code, taken out of every chunk read.
-static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+/// A terminal code, taken out of every chunk read: scrapli's pattern for
+/// one, and the two forms it leaves in, a character set chosen (`ESC ( B`)
+/// and a keypad mode (`ESC =`, `ESC >`), which a Linux shell draws around
+/// its prompt: left in, a prompt that starts with one is not the prompt.
+///
+/// Only `ESC` starts a code. scrapli's pattern also starts one at the
+/// bytes 0x9B and 0x9D, which in UTF-8 and GBK text are part of a
+/// character: one taken out with the letter after it left a reply that no
+/// longer read as text, and it was then read one character to the byte.
+static TERMINAL_CODE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     regex::bytes::Regex::new(
-        r"(?-u)[\x1B\x9B\x9D](\s)?(([78ME])|((\]\d).*?[\x07])|(\[.*?[@-~])|(\[.*?[0-9;]m))",
+        r"(?-u)\x1B(?:\s?(?:[78ME]|\]\d.*?\x07|\[.*?[@-~]|\[.*?[0-9;]m)|[()][0-9A-Za-z]|[=>])",
     )
     .expect("a fixed pattern")
 });
@@ -23,12 +32,48 @@ static SCRAPLI_ANSI: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
 /// ` --More-- `, `-- More --`, `--more--` as OS10 draws it, the ASA's
 /// `<--- More --->`, Comware's and VRP's `  ---- More ----` with both its
 /// spaces, FastIron's, ArubaOS's and ExtremeXOS's longer markers whole,
-/// Junos's `---(more 40%)---`, less's `lines 1-24` at the start of a line,
-/// AOS-CX's and AOS-S's `-- MORE --` with its line of help, and the Cisco
-/// 300 series' line of keys; looked for in a reply's last 80 characters.
-static MORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?<=[\r\n])lines \d+-\d+ ?\z|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?").expect("a fixed pattern")
+/// Junos's `---(more 40%)---`, AOS-CX's and AOS-S's `-- MORE --` with its
+/// line of help, and the Cisco 300 series' line of keys. less's is
+/// [`LESS`]; [`markers`] finds both.
+///
+/// A plain pattern, read in one pass however long the text: with a
+/// look-behind in it, it was run by a backtracking engine that gives up
+/// after a million steps, and a paged reply past a few hundred kilobytes
+/// kept every marker from there on.
+static MORE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r" {0,2}<?-{2,} ?[Mm]ore ?-{2,}>?(?:, next page: Space, next line: Return key, quit: Control-c| \(q\) quit \(u\) pageup \(/\) search \(n\) repeat)? ?|Press <SPACE> to continue or <Q> to quit: ?|---\(more(?: \d+%)?\)---|(?:-- MORE --, next page: Space, )?next line: Enter, quit: Control-C|(?:More: <space>, +)?Quit: q or CTRL\+Z, One line: <return> ?").expect("a fixed pattern")
 });
+
+/// less's marker, `lines 1-24`, where it ends the text. It is a marker
+/// only at the start of a line, which [`markers`] checks.
+static LESS: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"lines \d+-\d+ ?\z").expect("a fixed pattern"));
+
+/// How many characters at the end of what arrived a marker is looked for in.
+const MARKER_TAIL: usize = 80;
+
+/// Every pager's marker in `text`, in order, as where it starts and ends.
+fn markers(text: &str) -> Vec<Range<usize>> {
+    let mut found: Vec<Range<usize>> = MORE.find_iter(text).map(|m| m.range()).collect();
+    let after = found.last().map_or(0, |m| m.end);
+    if let Some(m) = LESS.find_at(text, after) {
+        let starts_a_line =
+            m.start() > 0 && matches!(text.as_bytes()[m.start() - 1], b'\r' | b'\n');
+        if starts_a_line {
+            found.push(m.range());
+        }
+    }
+    found
+}
+
+/// The last `n` characters of `text`, counted from its end: a long reply
+/// is not walked from its start for every chunk.
+fn last_chars(text: &str, n: usize) -> &str {
+    match text.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((at, _)) => &text[at..],
+        None => text,
+    }
+}
 
 /// A terminal code, and one that is not the erase-line code (kept while
 /// a paged reply is read: after a marker it is the marker's wipe).
@@ -57,7 +102,7 @@ pub fn chunk(raw: &[u8]) -> Vec<u8> {
 
 fn without_codes(out: Vec<u8>) -> Vec<u8> {
     if out.contains(&0x1b) {
-        return SCRAPLI_ANSI.replace_all(&out, &b""[..]).into_owned();
+        return TERMINAL_CODE.replace_all(&out, &b""[..]).into_owned();
     }
     out
 }
@@ -68,7 +113,7 @@ const HELD_MOST: usize = 64;
 
 /// Where an unfinished terminal code starts at the end of `bytes` (carriage
 /// returns already out), or `bytes.len()` when none does: an `ESC` that
-/// scrapli's pattern could still read as a code once more bytes come.
+/// [`TERMINAL_CODE`] could still read as a code once more bytes come.
 fn unfinished_code(bytes: &[u8]) -> usize {
     let from = bytes.len().saturating_sub(HELD_MOST);
     let Some(at) = bytes[from..]
@@ -79,6 +124,10 @@ fn unfinished_code(bytes: &[u8]) -> usize {
         return bytes.len();
     };
     let mut rest = &bytes[at + 1..];
+    // A character set chosen, its letter not here yet.
+    if matches!(rest, [b'(' | b')']) {
+        return at;
+    }
     if let Some((first, after)) = rest.split_first() {
         if matches!(first, b' ' | b'\t' | b'\n' | 0x0b | 0x0c) {
             rest = after;
@@ -134,13 +183,12 @@ impl Cleaner {
 pub fn at_marker(arrived: &[u8]) -> bool {
     // Eighty characters are at most four times as many bytes: a long
     // reply is not decoded whole for every chunk.
-    let text = String::from_utf8_lossy(&arrived[arrived.len().saturating_sub(320)..]);
-    let n = text.chars().count();
-    let tail: String = text.chars().skip(n.saturating_sub(80)).collect();
-    let Some(last) = MORE.find_iter(&tail).flatten().last() else {
+    let text = String::from_utf8_lossy(&arrived[arrived.len().saturating_sub(4 * MARKER_TAIL)..]);
+    let tail = last_chars(&text, MARKER_TAIL);
+    let Some(last) = markers(tail).pop() else {
         return false;
     };
-    tail[last.end()..]
+    tail[last.end..]
         .chars()
         .all(|c| matches!(c, ' ' | '\t' | '\x08'))
 }
@@ -208,6 +256,36 @@ pub fn ends_on(arrived: &[u8], prompt: &str) -> bool {
     ends_with_prompt(&lines, prompt)
 }
 
+/// A prompt that counts the commands typed in its session, in its parts:
+/// the name, the count and the mark it ends in. ExtremeXOS draws `name.3 #`,
+/// with a `* ` in front while the configuration is not saved.
+fn counted(prompt: &str) -> Option<(&str, u64, &str)> {
+    let prompt = prompt.trim();
+    let bare = prompt.trim_start_matches(['*', ' ']);
+    let mark = bare.get(bare.len().checked_sub(1)?..)?;
+    let head = bare.strip_suffix(['#', '>'])?.trim_end();
+    let (name, count) = head.rsplit_once('.')?;
+    let count = count.parse().ok()?;
+    (!name.is_empty()).then_some((name, count, mark))
+}
+
+/// Whether `line` is the session's own prompt `own` with more commands
+/// counted in it.
+pub fn counts_on(own: &str, line: &str) -> bool {
+    match (counted(own), counted(line)) {
+        (Some((a, was, x)), Some((b, now, y))) => a == b && x == y && now > was,
+        _ => false,
+    }
+}
+
+/// `own` as the device draws it once one more command was typed.
+pub fn with_one_more_counted(own: &str) -> Option<String> {
+    let (_, count, _) = counted(own)?;
+    let at = own.rfind(&format!(".{count}"))? + 1;
+    let after = at + count.to_string().len();
+    Some(format!("{}{}{}", &own[..at], count + 1, &own[after..]))
+}
+
 /// Whether `prompt` stands on lines of its own anywhere in the search
 /// window of what arrived.
 pub fn holds_prompt(arrived: &[u8], prompt: &str) -> bool {
@@ -224,6 +302,85 @@ pub fn ending_prompt(arrived: &[u8], pattern: &Regex) -> Option<String> {
     let last = pattern.find_iter(&window).flatten().last()?;
     let line = prompt_line(last.as_str());
     (window[last.end()..].trim().is_empty() && !line.is_empty()).then_some(line)
+}
+
+/// The part of what arrived that the prompt a device draws at a line end
+/// is looked for in: all of it while it is no longer than the search
+/// window is deep (no line of it is cut), and the search window after.
+fn prompt_window(arrived: &[u8]) -> String {
+    if arrived.len() <= PROMPT_SEARCH_DEPTH {
+        String::from_utf8_lossy(arrived).into_owned()
+    } else {
+        search_window(arrived)
+    }
+}
+
+/// The prompt a device is waiting at: the last match of `pattern` at the
+/// end of what arrived, with nothing after it but blanks on its own line,
+/// as [`prompt_line`] gives it. A device that has drawn its prompt waits
+/// on that line; a line shaped like a prompt that has ended (one of a
+/// message of the day) is not it, whatever follows.
+pub fn waiting_prompt(arrived: &[u8], pattern: &Regex) -> Option<String> {
+    let window = prompt_window(arrived);
+    let last = pattern.find_iter(&window).flatten().last()?;
+    let line = prompt_line(last.as_str());
+    // A pattern that ends in `\s*$` takes the line ends after it as well.
+    let drawn = last.start() + last.as_str().trim_end().len();
+    (nothing_drawn(&window[drawn..]) && !line.is_empty()).then_some(line)
+}
+
+/// Whether `rest`, what follows a prompt, leaves the prompt's line open
+/// with nothing drawn after it: blanks, a bell or a backspace, but no line
+/// end and no text.
+fn nothing_drawn(rest: &str) -> bool {
+    rest.chars()
+        .all(|c| c != '\n' && (c.is_whitespace() || c.is_control()))
+}
+
+/// The last text shaped like a prompt in what arrived after its first
+/// `searched` bytes, whatever follows it, as [`prompt_line`] gives it:
+/// where [`waiting_prompt`] finds none, a prompt the device printed a
+/// message or a line end after.
+///
+/// The search starts a search window's depth before `searched`, at the
+/// start of a line, so a prompt the bytes searched before ended inside is
+/// found whole. A caller that keeps what was found, and searches again
+/// from where it stopped as more arrives, has searched all of it once:
+/// however much the device prints after its prompt, the prompt is not
+/// lost for having left the last thousand bytes.
+pub fn last_prompt(arrived: &[u8], searched: usize, pattern: &Regex) -> Option<String> {
+    let back = searched
+        .min(arrived.len())
+        .saturating_sub(PROMPT_SEARCH_DEPTH);
+    let tail = &arrived[back..];
+    // Cut inside a line, the part of it left would read as a line.
+    let from = match tail.iter().position(|b| *b == b'\n') {
+        Some(i) if back > 0 && i + 1 < tail.len() => i + 1,
+        _ => 0,
+    };
+    let window = String::from_utf8_lossy(&tail[from..]);
+    let last = pattern.find_iter(&*window).flatten().last()?;
+    let line = prompt_line(last.as_str());
+    (!line.is_empty()).then_some(line)
+}
+
+/// The line still open at the end of what arrived: what follows its last
+/// line end, or all of it where no line has ended; its last thousand bytes
+/// at most. A device that asks a question, or has drawn its prompt, waits
+/// on this line; a line that has ended is text.
+pub fn open_line(arrived: &[u8]) -> String {
+    let open = arrived.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+    String::from_utf8_lossy(&open[open.len().saturating_sub(PROMPT_SEARCH_DEPTH)..]).into_owned()
+}
+
+/// Whether `line` is a prompt and no more: `pattern` matches in it, and
+/// nothing but blanks follows the match.
+pub fn is_prompt(line: &str, pattern: &Regex) -> bool {
+    pattern
+        .find_iter(line)
+        .flatten()
+        .last()
+        .is_some_and(|m| !m.as_str().trim().is_empty() && nothing_drawn(&line[m.end()..]))
 }
 
 /// Whether what arrived is `prompt` and nothing else but blank lines.
@@ -246,14 +403,6 @@ pub fn processed_before(arrived: &[u8], prompt: &str) -> String {
     }
     let kept = lines[..lines.len() - prompt.lines().count()].join("\n");
     trim_ascii_end(&kept).to_string()
-}
-
-/// Whether `kept`, a reply as the Rust session engine reads it, is
-/// `dropped`, the sidecar's text of the same reply, but for lines shaped
-/// like the session's `prompt`: scrapli takes every line the pattern
-/// matches out of a reply, the engine only the prompt at its end.
-pub fn same_but_for_prompt_lines(kept: &str, dropped: &str, prompt: &Regex) -> bool {
-    kept != dropped && processed(kept.as_bytes(), Some(prompt)) == dropped
 }
 
 /// The part of what arrived that is searched for a prompt: its last
@@ -368,13 +517,22 @@ pub enum Paged {
     More,
 }
 
-/// A reply read page by page, as the sidecar reads one where paging cannot
-/// be turned off.
+/// A reply read page by page, where paging cannot be turned off.
 pub struct PagedReply<'a> {
     prompt: &'a Regex,
     /// The last line of the session's own prompt, where it is known.
     exact: Option<String>,
+    /// The session's prompt before this command, where the device counts
+    /// its commands in it: the same prompt with more counted ends the
+    /// reply as well.
+    counts_from: Option<String>,
     buf: String,
+    /// How far into `buf` the markers have been taken out: the end of the
+    /// last one. Only what came after it is searched for the next, so a
+    /// long reply is not read from its start again at every page.
+    searched: usize,
+    /// The start of a character a chunk ended inside, held for the next.
+    chars: WholeChars,
 }
 
 impl<'a> PagedReply<'a> {
@@ -382,7 +540,10 @@ impl<'a> PagedReply<'a> {
         PagedReply {
             prompt,
             exact: None,
+            counts_from: None,
             buf: String::new(),
+            searched: 0,
+            chars: WholeChars::default(),
         }
     }
 
@@ -396,35 +557,64 @@ impl<'a> PagedReply<'a> {
         self
     }
 
-    /// Take a chunk (already read as scrapli reads one).
+    /// The same, where the device counts the commands of its session in its
+    /// prompt, which was `own` before this one.
+    pub fn counting_from(mut self, own: Option<&str>) -> Self {
+        self.counts_from = own.map(str::to_string);
+        self
+    }
+
+    /// The line the reply stands on: once it is whole, the prompt it ended
+    /// on.
+    pub fn ended_on(&self) -> String {
+        self.last_line().trim().to_string()
+    }
+
+    fn last_line(&self) -> String {
+        let trimmed = self.buf.trim_end_matches(['\r', '\n']);
+        let last = trimmed.rsplit('\n').next().unwrap_or("");
+        last.replace('\r', "")
+    }
+
+    /// Take a chunk (already read as scrapli reads one). A character of
+    /// more than one byte that the chunk ends inside is read with the next.
     pub fn feed(&mut self, chunk: &[u8]) -> Paged {
-        let text = String::from_utf8_lossy(chunk);
+        let text = self.chars.text(chunk);
         self.buf.push_str(&ANSI_BUT_ERASE.replace_all(&text, ""));
-        let tail: String = {
-            let n = self.buf.chars().count();
-            self.buf.chars().skip(n.saturating_sub(80)).collect()
-        };
-        if MORE.is_match(&tail).unwrap_or(false) {
-            let mut out = String::with_capacity(self.buf.len());
-            let mut last = 0;
-            for m in MORE.find_iter(&self.buf).flatten() {
-                out.push_str(&self.buf[last..m.start()]);
-                out.push_str(&format!("\x00{}\x00", m.as_str().chars().count()));
-                last = m.end();
-            }
-            out.push_str(&self.buf[last..]);
-            self.buf = out;
+        if !markers(last_chars(&self.buf, MARKER_TAIL)).is_empty() {
+            self.take_markers_out();
             return Paged::PressKey;
         }
-        let trimmed = self.buf.trim_end_matches(['\r', '\n']);
-        let last = trimmed.rsplit('\n').next().unwrap_or("").replace('\r', "");
+        let last = self.last_line();
         if !found(self.prompt, &last) {
             return Paged::More;
         }
+        let counted = |last: &str| {
+            self.counts_from
+                .as_deref()
+                .is_some_and(|own| counts_on(own, last))
+        };
         match &self.exact {
-            Some(exact) if last.trim() != exact => Paged::Settle(last.trim().to_string()),
+            Some(exact) if last.trim() != exact && !counted(&last) => {
+                Paged::Settle(last.trim().to_string())
+            }
             _ => Paged::Whole,
         }
+    }
+
+    /// Every marker since the last one taken out, replaced by its width
+    /// between NULs, for [`PagedReply::finish`] to take out with its wipe.
+    fn take_markers_out(&mut self) {
+        let rest = self.buf.split_off(self.searched);
+        let mut last = 0;
+        for marker in markers(&rest) {
+            self.buf.push_str(&rest[last..marker.start]);
+            let width = rest[marker.clone()].chars().count();
+            self.buf.push_str(&format!("\x00{width}\x00"));
+            last = marker.end;
+            self.searched = self.buf.len();
+        }
+        self.buf.push_str(&rest[last..]);
     }
 
     /// How much has arrived, for the bound on a reply's size.
@@ -434,7 +624,10 @@ impl<'a> PagedReply<'a> {
 
     /// The reply: markers and their wipes out, terminal codes out, the
     /// echo's line end before it and the prompt after it gone.
-    pub fn finish(self) -> String {
+    pub fn finish(mut self) -> String {
+        // The start of a character that never came whole is kept as it is read alone.
+        let held = self.chars.take_held();
+        self.buf.push_str(&String::from_utf8_lossy(&held));
         let unwiped = WIPE.replace_all(&self.buf, |c: &regex::Captures| {
             let spaces = c.get(2).map(|m| m.as_str()).unwrap_or("");
             let width: usize = c[1].parse().unwrap_or(0);
@@ -650,28 +843,24 @@ mod tests {
         );
     }
 
-    /// Two texts of one reply that differ only in the prompt-shaped lines
-    /// the sidecar takes out; texts that differ in any other line do not.
-    #[test]
-    fn texts_that_differ_only_in_prompt_shaped_lines_are_told_apart() {
-        let p = ios_prompt();
-        let kept = "banner motd ^C\ncore-1#\n^C\nend";
-        assert!(same_but_for_prompt_lines(
-            kept,
-            "banner motd ^C\n\n^C\nend",
-            &p
-        ));
-        assert!(!same_but_for_prompt_lines(kept, kept, &p));
-        assert!(!same_but_for_prompt_lines(
-            kept,
-            "banner motd ^C\n\n^C\nexit",
-            &p
-        ));
-        assert!(!same_but_for_prompt_lines("a\nb", "a", &p));
-    }
-
     /// A paged reply that knows its prompt waits on any other line shaped
     /// like one, and is whole at once on its own.
+    #[test]
+    fn a_prompt_that_counts_is_the_same_prompt_with_more_counted() {
+        assert!(counts_on("ACC-1.3 #", "ACC-1.4 #"));
+        assert!(counts_on("* ACC-1.3 #", "ACC-1.5 #"));
+        // Another name, another level, an earlier count, no count.
+        assert!(!counts_on("ACC-1.3 #", "ACC-2.4 #"));
+        assert!(!counts_on("ACC-1.3 #", "ACC-1.4 >"));
+        assert!(!counts_on("ACC-1.3 #", "ACC-1.3 #"));
+        assert!(!counts_on("ACC-1#", "ACC-1#"));
+        assert_eq!(
+            with_one_more_counted("* ACC.3.9 #").as_deref(),
+            Some("* ACC.3.10 #")
+        );
+        assert_eq!(with_one_more_counted("ACC-1#"), None);
+    }
+
     #[test]
     fn a_paged_reply_settles_on_a_prompt_that_is_not_its_own() {
         let p = ios_prompt();
@@ -846,5 +1035,259 @@ mod tests {
             Paged::Whole
         );
         assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// less's marker is one only where it starts a line and ends what
+    /// arrived, in a reply's last characters as in a paged reply.
+    #[test]
+    fn less_s_marker_counts_only_where_it_starts_a_line() {
+        assert!(at_marker(b"one\nlines 1-24 "));
+        assert!(at_marker(b"one\r\nlines 25-48"));
+        assert!(!at_marker(b"all lines 1-24 "));
+        assert!(!at_marker(b"lines 1-24 "));
+        assert!(!at_marker(b"one\nlines 1-24 of 80\n"));
+    }
+
+    /// A reply of more than a megabyte read page by page (a firewall's
+    /// whole configuration, where paging cannot be turned off) loses every
+    /// marker and every wipe, the last as the first. Found by a
+    /// backtracking pattern over the whole reply at every page, the
+    /// markers were no longer found once the reply passed that engine's
+    /// limit of steps, and every one from there on stayed in the text.
+    #[test]
+    fn a_long_paged_reply_loses_every_marker() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        let wipe = format!(
+            "{}{}{}",
+            "\x08".repeat(10),
+            " ".repeat(10),
+            "\x08".repeat(10)
+        );
+        let pages = 1500;
+        let mut want: Vec<String> = Vec::new();
+        for page in 0..pages {
+            let mut chunk = if page == 0 {
+                String::from("\n")
+            } else {
+                wipe.clone()
+            };
+            for row in 0..20 {
+                let line = format!(
+                    "set comment \"page {page:04} row {row:02} {}\"",
+                    "x".repeat(24)
+                );
+                chunk.push_str(&line);
+                chunk.push('\n');
+                want.push(line);
+            }
+            let last = page + 1 == pages;
+            chunk.push_str(if last { "SW1#" } else { " --More-- " });
+            let next = r.feed(chunk.as_bytes());
+            let wanted = if last { Paged::Whole } else { Paged::PressKey };
+            assert_eq!(next, wanted, "page {page}");
+        }
+        let out = r.finish();
+        assert!(out.len() > 1_000_000, "{} bytes", out.len());
+        assert!(!out.contains("More"), "a marker is left in the reply");
+        assert!(
+            !out.contains(['\x08', '\x00']),
+            "a wipe is left in the reply"
+        );
+        assert_eq!(out.lines().count(), want.len());
+        assert!(
+            out == want.join("\n"),
+            "the reply is not its lines, in order"
+        );
+    }
+
+    /// A marker that arrives in two pieces, after text that followed the
+    /// marker before it, is still found whole: the search for the next
+    /// marker starts where the last one was taken out, not where the last
+    /// chunk ended.
+    #[test]
+    fn a_marker_cut_between_two_chunks_is_found_after_an_earlier_one() {
+        let p = ios_prompt();
+        let mut r = PagedReply::new(&p);
+        let wipe = |n: usize| format!("{}{}{}", "\x08".repeat(n), " ".repeat(n), "\x08".repeat(n));
+        assert_eq!(r.feed(b"\none\n --More-- "), Paged::PressKey);
+        assert_eq!(
+            r.feed(format!("{}two\n -", wipe(10)).as_bytes()),
+            Paged::More
+        );
+        assert_eq!(r.feed(b"- More -- "), Paged::PressKey);
+        assert_eq!(
+            r.feed(format!("{}three\nSW1#", wipe(12)).as_bytes()),
+            Paged::Whole
+        );
+        assert_eq!(r.finish(), "one\ntwo\nthree");
+    }
+
+    /// A character of more than one byte that the end of a chunk cuts in
+    /// two is read whole with the next chunk, wherever the cut falls: read
+    /// a chunk at a time, each half became a broken character of its own.
+    #[test]
+    fn a_character_cut_between_two_chunks_of_a_paged_reply_is_read_whole() {
+        let p = ios_prompt();
+        let line = "description caf\u{e9} c\u{f4}t\u{e9} \u{20ac}5 \u{10348}";
+        let bytes = format!("\n{line}\nSW1#").into_bytes();
+        for cut in 1..bytes.len() {
+            let mut r = PagedReply::new(&p);
+            r.feed(&bytes[..cut]);
+            assert_eq!(r.feed(&bytes[cut..]), Paged::Whole, "cut at {cut}");
+            assert_eq!(r.finish(), line, "cut at {cut}");
+        }
+        // One that never comes whole is kept as it is read alone, not dropped.
+        let mut r = PagedReply::new(&p);
+        assert_eq!(r.feed(b"\nname caf\xc3"), Paged::More);
+        assert_eq!(r.finish(), "name caf\u{fffd}");
+    }
+
+    /// Only `ESC` starts a terminal code. The bytes 0x9B and 0x9D are part
+    /// of a character in UTF-8 text (the second byte of `\u{15b}` and of
+    /// `\u{11d}`): taken for the start of a code wherever a letter that
+    /// could end one followed, they left text that was no longer UTF-8.
+    #[test]
+    fn only_esc_starts_a_terminal_code() {
+        let line = "\x1b[1mopis: wej\u{15b}Eie 7 \u{11d}Mo\u{15b}[0m\x1b[0m\n";
+        assert_eq!(
+            String::from_utf8(chunk(line.as_bytes())).expect("still UTF-8"),
+            "opis: wej\u{15b}Eie 7 \u{11d}Mo\u{15b}[0m\n"
+        );
+    }
+
+    /// A character set chosen (`ESC ( B`) and a keypad mode (`ESC =`,
+    /// `ESC >`), which a Linux shell draws around its prompt, are taken
+    /// out, and whole where the end of a packet cuts one in two.
+    #[test]
+    fn a_character_set_and_a_keypad_mode_are_taken_out() {
+        assert_eq!(chunk(b"\x1b(B\x1b[msim@leaf-1:~$ \x1b="), b"sim@leaf-1:~$ ");
+        assert_eq!(chunk(b"\x1b>\x1b)0core-1# "), b"core-1# ");
+        // A bracket or a sign that no `ESC` comes before is text.
+        assert_eq!(chunk(b"\x1b[mPort (B) => up"), b"Port (B) => up");
+        for (a, b) in [
+            (&b"\x1b("[..], &b"Bsim@leaf-1:~$ "[..]),
+            (b"\x1b", b"(Bsim@leaf-1:~$ "),
+            (b"\x1b", b"=sim@leaf-1:~$ "),
+            (b"sim@leaf-1:~$ \x1b", b">"),
+        ] {
+            let mut c = Cleaner::default();
+            let mut out = c.feed(a);
+            out.extend(c.feed(b));
+            assert_eq!(
+                String::from_utf8_lossy(&out),
+                "sim@leaf-1:~$ ",
+                "{a:?} + {b:?}"
+            );
+        }
+    }
+
+    /// The line a device waits on is the one still open: a line that has
+    /// ended is text, whatever it says.
+    #[test]
+    fn the_open_line_is_what_follows_the_last_line_end() {
+        assert_eq!(open_line(b"notice\nUser: "), "User: ");
+        assert_eq!(open_line(b"a notice to every User: read it\n"), "");
+        assert_eq!(open_line(b"SW1#"), "SW1#");
+        assert_eq!(open_line(b""), "");
+    }
+
+    /// A line is a prompt only where nothing follows the prompt on it, for
+    /// a pattern anchored to its line and for one that is not.
+    #[test]
+    fn a_line_is_a_prompt_only_with_nothing_after_the_prompt() {
+        let loose = Regex::new(r"(?mi)[\w_-]+ (\([\w-]+\) )?[$#]").unwrap();
+        assert!(is_prompt("FGT-1 # ", &loose));
+        assert!(is_prompt("FGT-1 (root) # ", &loose));
+        assert!(!is_prompt("Asset tag # 12 of the lab", &loose));
+        assert!(!is_prompt("", &loose));
+        assert!(is_prompt("SW1#", &ios_prompt()));
+        assert!(!is_prompt("SW1# %SYS-5: up", &ios_prompt()));
+    }
+
+    /// The last line shaped like a prompt is found with a message after
+    /// it, where the prompt a device waits at is not; and in the first
+    /// line of a short read, which the search window of a reply leaves out.
+    #[test]
+    fn the_last_prompt_shaped_line_is_found_with_text_after_it() {
+        let p = ios_prompt();
+        let arrived = b"\ncore-1#\nSW1#\n%SYS-5-CONFIG_I: Configured from console\n";
+        assert_eq!(last_prompt(arrived, 0, &p).as_deref(), Some("SW1#"));
+        assert_eq!(waiting_prompt(arrived, &p), None);
+        assert_eq!(last_prompt(b"\nno prompt here\n", 0, &p), None);
+        assert_eq!(
+            last_prompt(b"SW1#\n%SYS-5-CONFIG_I: Configured\n", 0, &p).as_deref(),
+            Some("SW1#")
+        );
+    }
+
+    /// A prompt is found however much the device printed after it in the
+    /// same read: all that arrived is searched, not its last thousand
+    /// bytes. Searched again as more arrives, only what is new is, from a
+    /// line's start a window's depth back, so a prompt a read ended inside
+    /// is still found whole and a line cut by that start is not read as one.
+    #[test]
+    fn the_last_prompt_shaped_line_is_found_however_much_follows_it() {
+        let p = ios_prompt();
+        let log = "%LINK-3-UPDOWN: Interface GigabitEthernet1/0/1, changed state to up\n";
+        let mut arrived = b"\nSW1#\n".to_vec();
+        arrived.extend(log.repeat(40).as_bytes());
+        assert!(arrived.len() > 2 * PROMPT_SEARCH_DEPTH);
+        assert_eq!(last_prompt(&arrived, 0, &p).as_deref(), Some("SW1#"));
+        // Nothing new, and the prompt more than a window back: it is for
+        // the caller to have kept.
+        assert_eq!(last_prompt(&arrived, arrived.len(), &p), None);
+
+        // The prompt cut by the end of a read, far into what arrived.
+        let mut arrived = log.repeat(30).into_bytes();
+        arrived.extend(b"SW");
+        let searched = arrived.len();
+        assert_eq!(last_prompt(&arrived, 0, &p), None);
+        arrived.extend(b"1#\n%SYS-5-CONFIG_I: Configured from console\n");
+        assert_eq!(last_prompt(&arrived, searched, &p).as_deref(), Some("SW1#"));
+
+        // The search does not start inside a line: the end of a line cut
+        // there, shaped like a prompt, is not one.
+        let mut arrived = b"interface description to core-9#\n".to_vec();
+        let cut = arrived.len() - "core-9#\n".len();
+        arrived.extend(log.repeat(20).as_bytes());
+        let searched = cut + PROMPT_SEARCH_DEPTH;
+        assert!(searched < arrived.len());
+        assert_eq!(last_prompt(&arrived, searched, &p), None);
+    }
+
+    /// The prompt a device waits at is the last one, on the line still
+    /// open: a line shaped like a prompt that has ended is a line of text,
+    /// and so is every such line before the last.
+    #[test]
+    fn the_prompt_a_device_waits_at_is_on_the_open_line() {
+        let p = ios_prompt();
+        assert_eq!(waiting_prompt(b"\nSW1#", &p).as_deref(), Some("SW1#"));
+        assert_eq!(waiting_prompt(b"SW1# ", &p).as_deref(), Some("SW1#"));
+        let loose = Regex::new(r"(?mi)[\w_-]+ (\([\w-]+\) )?[$#]").unwrap();
+        // A bell after the prompt is not text.
+        assert_eq!(
+            waiting_prompt(b"\nFGT-1 # \x07", &loose).as_deref(),
+            Some("FGT-1 #")
+        );
+        assert_eq!(
+            waiting_prompt(b"\nAsset tag # 12\nFGT-1 # ", &loose).as_deref(),
+            Some("FGT-1 #")
+        );
+        assert_eq!(waiting_prompt(b"\nFGT-1 # get system status", &loose), None);
+        assert_eq!(
+            waiting_prompt(b"\nlab-core-1#\nAuthorised users only\nedge-9>", &p).as_deref(),
+            Some("edge-9>")
+        );
+        // The same line with its line end drawn is one of the notice.
+        assert_eq!(waiting_prompt(b"\nlab-core-1#\n", &p), None);
+        assert_eq!(waiting_prompt(b"\nlab-core-1#\n\n", &p), None);
+        assert_eq!(waiting_prompt(b"\nlab-core-1#\nAuthorised", &p), None);
+        // A context line above the prompt comes with it.
+        let junos = Regex::new(r"(?mi)(^\{\w+(:\d+)?\}\n)?^[\w\-@()/:.]{1,63}[>#%]\s?$").unwrap();
+        assert_eq!(
+            waiting_prompt(b"\n{master:0}\nsim@lab-j1> ", &junos).as_deref(),
+            Some("{master:0}\nsim@lab-j1>")
+        );
     }
 }

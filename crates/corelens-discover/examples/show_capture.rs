@@ -74,6 +74,7 @@ async fn main() {
         enable_password: std::env::var("CV_ENABLE").ok().map(Secret::new),
     };
     let options = BackupOptions {
+        filed_port: None,
         root: root.into(),
         kinds: Vec::new(),
         ssh: SshOptions {
@@ -90,6 +91,8 @@ async fn main() {
         // E.g. CV_PATTERN='{site}_{device}_{stamp}_{kind}'.
         file_pattern: std::env::var("CV_PATTERN").ok(),
         fallback_credentials: Vec::new(),
+        login_labels: Vec::new(),
+        words: Default::default(),
         remembered_logins: Default::default(),
         tables: false,
         snmp_copy: None,
@@ -122,6 +125,8 @@ async fn main() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: host.clone(),
             name: host,
             commands: Vec::new(),

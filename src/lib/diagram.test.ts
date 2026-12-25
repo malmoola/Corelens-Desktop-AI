@@ -102,12 +102,13 @@ describe('renderDiagramSvg', () => {
   it('draws what a link is into its stroke, as the canvas does', () => {
     const pair = [device('n1', 0, 0), device('n2', 400, 0)];
     const as = (over: Record<string, unknown>) => ({ ...link, data: { ...link.data, ...over } }) as TopoEdge;
-    // A bundle: the line drawn wide with its middle masked out, and its
-    // arrowhead kept off the mask.
+    // A bundle: two thin lines side by side in one path, and its arrowhead
+    // on a line of its own down the middle.
     const bundle = render(pair, [as({ linkKind: 'bundle' })]);
-    expect(bundle).toMatch(/<mask id="cv-double-e1"/);
-    expect(bundle).toMatch(/mask="url\(#cv-double-e1\)"/);
-    expect(bundle).not.toMatch(/mask="url\(#cv-double-e1\)"[^>]*marker-end/);
+    expect(bundle).not.toContain('<mask');
+    const [lines] = /<path data-kind="bundle"[^>]*>/.exec(bundle) ?? [''];
+    expect((/ d="([^"]*)"/.exec(lines!)?.[1]!.match(/M/g) ?? []).length).toBe(2);
+    expect(lines).not.toContain('marker-end');
     expect(bundle).toMatch(/marker-end="url\(#cv-cap-e1-end\)"/);
     // A tunnel dashed, a logical hop dotted, a transit circuit heavier.
     expect(render(pair, [as({ overlay: true })])).toContain('stroke-dasharray="6 4"');
@@ -115,7 +116,7 @@ describe('renderDiagramSvg', () => {
     expect(render(pair, [as({ cableType: 'wan' })])).toMatch(/stroke-width="3\.25"/);
     // A plain cable is none of those.
     const plain = render(pair, [link]);
-    expect(plain).not.toContain('cv-double-');
+    expect(plain).not.toContain('data-kind="bundle"');
     expect(plain).not.toContain('stroke-dasharray');
   });
 
@@ -754,6 +755,24 @@ describe('a text box in the export', () => {
     expect(ys[1]! - ys[0]!).toBeGreaterThan(10);
     expect(ys[2]! - ys[1]!).toBe(ys[1]! - ys[0]!);
   });
+
+  it('is written whole, broken where its box ends, at its left, in every look and way of drawing', () => {
+    const said = 'Cutover on Saturday, starting with the access switches of the west wing';
+    for (const deviceType of ['text', 'callout']) {
+      const box = { ...device('t', 0, 0, { deviceType, label: said }), width: 140, height: 44 };
+      for (const theme of ['standard', 'blueprint-classic'] as const) {
+        for (const nodeStyle of ['glyph', 'card'] as const) {
+          const svg = renderDiagramSvg({ meta, nodes: [box], edges: [], nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: false, nodeStyle, theme, now: new Date(0) });
+          const rows = [...svg.matchAll(/<text x="([^"]*)" y="[^"]*" text-anchor="start"[^>]*>([^<]*)<\/text>/g)].map((r) => ({ x: Number(r[1]), text: r[2]! }));
+          const what = `${deviceType} ${theme} ${nodeStyle}`;
+          expect(rows.map((r) => r.text).join(' ').toLowerCase(), what).toBe(said.toLowerCase());
+          expect(rows.length, what).toBeGreaterThan(3);
+          expect(svg, what).not.toContain('…');
+          expect(new Set(rows.map((r) => r.x)).size, what).toBe(1);
+        }
+      }
+    }
+  });
 });
 
 
@@ -1074,9 +1093,10 @@ describe('parallel links folded in a picture export', () => {
     const at = (svg: string) => /<text[^>]*x="([\d.-]+)"[^>]*y="([\d.-]+)"[^>]*>3 links</.exec(svg)?.slice(1, 3);
     const clear = at(drawWith({}));
     expect(clear).toBeTruthy();
-    // A device lying over the middle of the line: the canvas's count is a
-    // button at the fold's place, which nothing moves.
-    const over = { ...device('x', 284, 44), width: 20, height: 16 } as TopoNode;
+    // A drawn box lying over the middle of the line (past a device there the
+    // line itself would go another way): the canvas's count is a button at
+    // the fold's place, which nothing moves.
+    const over = { ...device('x', 284, 44, { deviceType: 'rectangle' }), width: 20, height: 16 } as TopoNode;
     const moved = at(drawWith({}, edges, [...nodes, over]));
     expect(moved).toEqual(clear);
   });
@@ -1308,5 +1328,103 @@ describe('the title block and the legend on the sheet', () => {
     });
     expect(svg).toContain('>Untrust<');
     for (const absent of ['>Trust<', '>Fabric<', '>Access<', '>Boundary<', '>Down<']) expect(svg).not.toContain(absent);
+  });
+});
+
+describe('a device named by its address', () => {
+  const named = (style: 'glyph' | 'card') =>
+    render([device('n1', 0, 0, { label: '203.0.113.5', addresses: [{ id: 'a', label: 'Mgmt', address: '203.0.113.5', isPrimary: true }] })], [], 'healthy', style);
+  const times = (svg: string, text: string) => svg.split(`>${text}<`).length - 1;
+
+  it('has the address written once, as the canvas writes it, drawn as a glyph or as a card', () => {
+    expect(times(named('glyph'), '203.0.113.5')).toBe(1);
+    expect(times(named('card'), '203.0.113.5')).toBe(1);
+  });
+
+  it('and a device with a name of its own still has its address under it', () => {
+    const svg = render([device('n1', 0, 0)], [], 'healthy', 'glyph');
+    expect(times(svg, 'Device n1')).toBe(1);
+    expect(times(svg, '10.0.0.1')).toBe(1);
+  });
+});
+
+describe('a file sized to the diagram', () => {
+  const sized = (nodes: TopoNode[], edges: TopoEdge[] = [], more: Record<string, unknown> = {}) => {
+    const svg = renderDiagramSvg({
+      meta, nodes, edges,
+      nodeStatus: () => 'healthy' as HealthStatus,
+      linkStatus: () => 'healthy' as HealthStatus,
+      includeTitleBlock: false,
+      nodeStyle: 'glyph',
+      legend: false,
+      now: new Date(0),
+      ...more,
+    } as never);
+    const size = /<svg[^>]* width="([\d.]+)" height="([\d.]+)"/.exec(svg)!;
+    const shift = /<g transform="translate\((-?[\d.]+), (-?[\d.]+)\)">/.exec(svg)!;
+    return { svg, w: Number(size[1]), h: Number(size[2]), dx: Number(shift[1]), dy: Number(shift[2]) };
+  };
+  const glyph = (id: string, x: number, y: number, over: Record<string, unknown> = {}) => ({ ...device(id, x, y, over), width: 76, height: 76 }) as TopoNode;
+  // A row of devices wide enough that the least width a file has is not what is measured.
+  const row = (over: Record<string, unknown> = {}) => [glyph('n1', 0, 0, over), glyph('n2', 400, 0), glyph('n3', 800, 0)];
+
+  it('is the drawing and a margin on every side', () => {
+    const out = sized(row());
+    // 876 across, 48 each side.
+    expect(out.w).toBe(876 + 96);
+    expect(out.dx).toBe(48);
+    expect(out.dy).toBe(48);
+  });
+
+  it('leaves the margin under the names, which hang below the devices', () => {
+    // Tall enough that the least height a file has is not what is measured.
+    const column = (showDetails: boolean) => [glyph('n1', 0, 0), glyph('n2', 800, 0), glyph('n3', 400, 400, { showDetails })];
+    const plain = sized(column(false));
+    expect(plain.h).toBeGreaterThanOrEqual(476 + 96);
+    // The address and status lines of the lowest device end below its own
+    // box, and the margin begins under them.
+    expect(sized(column(true)).h).toBeGreaterThan(plain.h);
+  });
+
+  it('is wide enough for a name wider than the device at its edge', () => {
+    const short = sized(row());
+    const long = sized(row({ label: 'EDGE-ROUTER-WITH-A-LONG-NAME' }));
+    expect(long.w).toBeGreaterThan(short.w);
+    // The device at the left edge is further in by as much as its name overhangs it.
+    expect(long.dx).toBeGreaterThan(48);
+  });
+
+  it('holds ink drawn outside every device', () => {
+    const inked = sized(row(), [], { ink: [{ id: 'i1', points: [900, -300, 1100, 500], color: '#ff0000', width: 2 }] });
+    expect(inked.w).toBe(1100 + 96);
+    expect(inked.dy).toBe(48 + 300);
+  });
+
+  it('is the page on screen instead when that is what was asked for', () => {
+    const out = sized(row(), [], { sheetRect: { x: -500, y: -400, w: 3000, h: 2000 } });
+    expect(out.w).toBe(3000);
+    expect(out.h).toBe(2000);
+  });
+});
+
+describe('the heading of a page of several', () => {
+  const heading = (pageInfo?: { name: string; index: number; count: number }, name = meta.name) => {
+    const svg = renderDiagramSvg({
+      meta: { ...meta, name }, nodes: [device('n1', 0, 0)], edges: [],
+      nodeStatus: () => 'healthy', linkStatus: () => 'healthy', includeTitleBlock: true, now: new Date(0), pageInfo,
+    });
+    return /font-size="18" font-weight="600">([^<]*)</.exec(svg)![1]!;
+  };
+
+  it('names the page, so the sheets of one file can be told apart', () => {
+    expect(heading({ name: 'Head office', index: 2, count: 5 })).toBe('Branch cutover · Head office');
+    // One page has nothing to be told from.
+    expect(heading({ name: 'Page 1', index: 1, count: 1 })).toBe('Branch cutover');
+    expect(heading()).toBe('Branch cutover');
+  });
+
+  it('keeps the page where the project has a long name', () => {
+    const said = heading({ name: 'Head office', index: 2, count: 5 }, 'A project with a name '.repeat(9));
+    expect(said).toMatch(/^A project .*… · Head office$/);
   });
 });

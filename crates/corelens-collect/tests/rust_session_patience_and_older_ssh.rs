@@ -3,8 +3,7 @@
 //! newer or that was named for them; and telnet, never tried once a
 //! device's SSH server has answered.
 //!
-//! The patience is the sidecar's (its slow-banner and bounded-open cases):
-//! a device whose management plane takes longer than the connect timeout
+//! The patience: a device whose management plane takes longer than the connect timeout
 //! to send its SSH banner is still reached, and one that answers the
 //! handshake and then never grants the channel, or never answers the shell
 //! request, is given up on within the same bound, as a timeout.
@@ -18,14 +17,13 @@ use std::time::{Duration, Instant};
 use corelens_catalog::load_dir;
 use corelens_collect::run::{collect_device, OlderSshNeeded, Quiet, RunOptions, Target};
 use corelens_collect::rust_session::{RustSession, RustStart};
-use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
-use corelens_collect::sidecar::{Auth, Sidecar};
+use corelens_collect::session::{guarded_run, Auth, CollectorSession, Reply, StartSession};
 use russh::server::{self, Auth as SshAuth, Msg, Session};
 use russh::{Channel, ChannelId};
 use serde_json::Value;
 
 mod fake_switch;
-use fake_switch::{dev_sidecar, offers_seen, start_old, start_tapped, OLDER_NAMES};
+use fake_switch::{offers_seen, start_old, start_tapped, OLDER_NAMES};
 
 const PASSWORD: &str = "correct-horse-fixture";
 
@@ -166,6 +164,8 @@ enum Stall {
     Channel,
     /// The channel and the terminal are, the shell request never answered.
     Shell,
+    /// The shell is granted and nothing is ever drawn on it.
+    Prompt,
 }
 
 #[derive(Clone)]
@@ -216,10 +216,13 @@ impl server::Handler for Stalling {
 
     async fn shell_request(
         &mut self,
-        _channel: ChannelId,
-        _session: &mut Session,
+        channel: ChannelId,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
-        // Neither success nor failure, and nothing written.
+        if let Stall::Prompt = self.0 {
+            session.channel_success(channel)?;
+        }
+        // Otherwise neither success nor failure; nothing written either way.
         Ok(())
     }
 }
@@ -301,10 +304,10 @@ async fn a_channel_never_granted_and_a_shell_never_answered_are_bounded() {
 /// A device whose SSH server answered and then never completed the login
 /// is not tried over telnet when SSH-then-telnet is its transport: it
 /// speaks SSH, and its login is not sent in clear text because the login
-/// was slow. The run ends as a timeout, the log says telnet was not
+/// was slow. The log says telnet was not
 /// tried, and nothing connected to the device a second time (its telnet
-/// port here is its SSH port). The same through either engine, in the
-/// same words.
+/// port here is its SSH port). The run ends as a login not completed in
+/// time, which is what it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_login_not_completed_in_time_is_not_a_reason_for_telnet() {
     /// The run's log through `conn`.
@@ -334,7 +337,7 @@ async fn a_login_not_completed_in_time_is_not_a_reason_for_telnet() {
         .await;
         assert_eq!(
             run.failure.as_deref(),
-            Some("timeout"),
+            Some("login_timeout"),
             "{engine}: {:?}",
             run.log
         );
@@ -355,16 +358,70 @@ async fn a_login_not_completed_in_time_is_not_a_reason_for_telnet() {
         run.log
     }
     let mut rust = engine().await.with_patience(Duration::from_secs(1));
-    let by_rust = stalled_login(&mut rust, "rust").await;
+    stalled_login(&mut rust, "rust").await;
     rust.quit().await;
-    let Some(location) = dev_sidecar() else {
-        eprintln!("the sidecar's half skipped: no development sidecar");
-        return;
+}
+
+/// A device whose session never opened ends its run with what stopped
+/// it, each in its own word: a port that refused the connection, a login
+/// not completed in time, and a login taken with no prompt after it. None
+/// of them is `timeout`, which is a command's: no command was sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_never_opened_says_what_stopped_it() {
+    async fn collected(port: u16) -> corelens_collect::run::DeviceRun {
+        let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+        let target = Target {
+            host: "127.0.0.1".into(),
+            port,
+            os_hint: Some("cisco_ios".into()),
+            ..Default::default()
+        };
+        let mut rust = engine().await.with_patience(Duration::from_secs(1));
+        let run = collect_device(
+            &mut rust,
+            &catalogs,
+            &target,
+            &auth(),
+            &RunOptions {
+                light_only: true,
+                connect_ms: 2000,
+                auth_ms: 1000,
+                ..Default::default()
+            },
+            &Quiet,
+        )
+        .await;
+        rust.quit().await;
+        run
+    }
+
+    // Nothing listens on the port: the listener that held it is gone.
+    let closed = {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        listener.local_addr().unwrap().port()
     };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let by_sidecar = stalled_login(&mut sidecar, "sidecar").await;
-    sidecar.quit().await;
-    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
+    let run = collected(closed).await;
+    assert_eq!(
+        run.failure.as_deref(),
+        Some("connection_refused"),
+        "{:?}",
+        run.log
+    );
+
+    // The device answers and the login is never taken or refused.
+    let run = collected(stalling(Stall::Login).await).await;
+    assert_eq!(
+        run.failure.as_deref(),
+        Some("login_timeout"),
+        "{:?}",
+        run.log
+    );
+
+    // The login is taken and the shell granted, and no prompt is drawn.
+    let run = collected(stalling(Stall::Prompt).await).await;
+    assert_eq!(run.failure.as_deref(), Some("no_prompt"), "{:?}", run.log);
 }
 
 /// The patience is never under thirty seconds, and follows a longer login.
@@ -473,8 +530,7 @@ async fn the_older_algorithms_are_offered_only_where_allowed() {
 /// agreed. A run that forbids that does not connect again and the switch
 /// is not reached; a switch named for the older algorithms is offered
 /// them on its first connection. A switch that agrees on something newer
-/// is connected to once and is never offered an older algorithm. The same
-/// through either engine, in the same words.
+/// is connected to once and is never offered an older algorithm.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorithms() {
     /// What the log of the first run through `conn` says of SSH.
@@ -614,16 +670,8 @@ async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorit
         said
     }
     let mut rust = engine().await;
-    let by_rust = older_ssh(&mut rust, "rust").await;
+    older_ssh(&mut rust, "rust").await;
     rust.quit().await;
-    let Some(location) = dev_sidecar() else {
-        eprintln!("the sidecar's half skipped: no development sidecar");
-        return;
-    };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let by_sidecar = older_ssh(&mut sidecar, "sidecar").await;
-    sidecar.quit().await;
-    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
 }
 
 /// A switch that needed the older algorithms is refused once, not once
@@ -631,8 +679,7 @@ async fn a_switch_that_agrees_on_nothing_newer_is_reached_with_the_older_algorit
 /// opens with them at once, and the log says why. Told so from an earlier
 /// run, the next run's first connection offers them too. A run that
 /// forbids the older algorithms connects with the newer ones whatever was
-/// remembered, and what was remembered is dropped. The same through
-/// either engine, in the same words.
+/// remembered, and what was remembered is dropped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each_session() {
     async fn remembered<S: CollectorSession>(conn: &mut S, engine: &str) -> Vec<String> {
@@ -677,11 +724,11 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
             run.log
         );
         assert_eq!(
-            needed.take_change("127.0.0.1"),
+            needed.take_change("127.0.0.1", old),
             Some(true),
             "{engine}: the run says what it learned"
         );
-        assert_eq!(needed.take_change("127.0.0.1"), None, "{engine}: once");
+        assert_eq!(needed.take_change("127.0.0.1", old), None, "{engine}: once");
         let mut said = about_ssh(&run.log);
 
         // The next run, told what the last one learned: never refused.
@@ -690,7 +737,7 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
             port: old,
             ..target.clone()
         };
-        let known = OlderSshNeeded::from_earlier_runs(["127.0.0.1".to_string()]);
+        let known = OlderSshNeeded::from_earlier_runs([format!("127.0.0.1:{old}")]);
         let next = RunOptions {
             light_only: true,
             older_ssh_needed: known.clone(),
@@ -718,7 +765,7 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
             run.log
         );
         assert_eq!(
-            known.take_change("127.0.0.1"),
+            known.take_change("127.0.0.1", old),
             None,
             "{engine}: nothing new to keep"
         );
@@ -731,7 +778,7 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
             port: old,
             ..target.clone()
         };
-        let known = OlderSshNeeded::from_earlier_runs(["127.0.0.1".to_string()]);
+        let known = OlderSshNeeded::from_earlier_runs([format!("127.0.0.1:{old}")]);
         let forbidden = RunOptions {
             light_only: true,
             forbid_older_ssh: true,
@@ -754,11 +801,11 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
             refused.log
         );
         assert_eq!(
-            known.take_change("127.0.0.1"),
+            known.take_change("127.0.0.1", old),
             Some(false),
             "{engine}: the run says what to forget"
         );
-        // Up to the engine's own words for the refusal, which differ.
+        // Without the names of what the device offers, which follow these words.
         said.extend(about_ssh(&refused.log).into_iter().map(|l| {
             match l.split_once(" are offered as well: ") {
                 Some((ours, _)) => ours.to_string(),
@@ -768,22 +815,15 @@ async fn a_switch_that_needed_the_older_algorithms_is_not_refused_again_for_each
         said
     }
     let mut rust = engine().await;
-    let by_rust = remembered(&mut rust, "rust").await;
+    remembered(&mut rust, "rust").await;
     rust.quit().await;
-    let Some(location) = dev_sidecar() else {
-        eprintln!("the sidecar's half skipped: no development sidecar");
-        return;
-    };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let by_sidecar = remembered(&mut sidecar, "sidecar").await;
-    sidecar.quit().await;
-    assert_eq!(by_sidecar, by_rust, "the two engines' logs differ");
 }
 
 /// A hardened switch locked to the NIST ECDH key exchanges is reached
 /// without the older algorithms: those curves are offered to every device,
-/// as the classic crawler and the sidecar offer them, and a session on
-/// them is not called one on older algorithms.
+/// as the classic crawler offers them, the one agreed is the first of them
+/// in the session's order, and a session on them is not called one on
+/// older algorithms.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_locked_to_nist_ecdh_is_reached_without_the_older_algorithms() {
     use russh::kex;
@@ -791,7 +831,7 @@ async fn a_switch_locked_to_nist_ecdh_is_reached_without_the_older_algorithms() 
         kex: std::borrow::Cow::Borrowed(&[kex::ECDH_SHA2_NISTP521, kex::ECDH_SHA2_NISTP384]),
         ..russh::Preferred::DEFAULT
     };
-    let (port, tap) = fake_switch::start_offering(nist).await;
+    let (port, tap) = fake_switch::start_offering(nist.clone()).await;
     let spec = ios();
     let mut rust = engine().await;
     let opened = rust
@@ -815,7 +855,18 @@ async fn a_switch_locked_to_nist_ecdh_is_reached_without_the_older_algorithms() 
         .as_str()
         .unwrap_or_default()
         .to_string();
-    assert!(names.contains("ecdh-sha2-nistp521"), "{names}");
+    // The curve agreed is the first of the switch's two in the session's
+    // own order of preference.
+    let ours = corelens_discover::ssh::modern_device_algorithms();
+    let first = ours
+        .kex
+        .iter()
+        .find(|k| nist.kex.contains(k))
+        .expect("the session offers the switch's curves");
+    assert!(
+        names.starts_with(&format!("key exchange {},", first.as_ref())),
+        "{names}"
+    );
     assert_eq!(opened.extra["ssh_older_algorithms"], false, "{names}");
     assert!(tap.offered() >= 1);
     let _ = rust.close("n").await;
@@ -1016,7 +1067,7 @@ async fn goes_dead() -> u16 {
 /// that answers the keepalives is not given up on however long it takes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_that_dies_under_a_command_is_found_by_the_keepalives() {
-    async fn open(rust: &mut RustSession, port: u16) -> corelens_collect::sidecar::Reply {
+    async fn open(rust: &mut RustSession, port: u16) -> Reply {
         rust.open(
             "s",
             "127.0.0.1",

@@ -8,8 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use corelens_discover::stp::{role_as_printed, state_as_printed};
+
+use crate::details::instance_key;
 use crate::identity::name_key;
-use crate::ifname::key;
+use crate::ifname::{key, short};
 use crate::model::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -128,10 +131,35 @@ const FACT_KEYS: &[(&str, &[&str])] = &[
 // An access-list rule's hit count grows with every packet it matches.
 const VOLATILE: &[&str] = &["age", "uptime", "hits"];
 
+/// Whether a row's column is part of the fact: not an age or an uptime,
+/// and not what the reader of a kept run put beside the columns (`_cmd`,
+/// the command as it was sent). The same table read with a command written
+/// another way is the same table.
+fn counts(column: &str) -> bool {
+    !column.starts_with('_') && !VOLATILE.contains(&column)
+}
+
 /// What a parser returns beyond a table's columns that is still part of
 /// the fact: a bundle's members are its columns, but whether each is
 /// bundled or suspended is only in the template's own field.
 const FACT_EXTRA: &[(&str, &[&str])] = &[("lag", &["member_interface_status"])];
+
+/// A value of `table`'s `column` in one spelling, whichever command said it.
+/// The commands that tell a spanning tree each have their own: a tree is
+/// `VLAN0030` in one and `30` in another, its port `Port-channel1` and
+/// `Po1`, a role `root` and `Root`. Compared as written, one port's change
+/// was as many facts as there are commands that show the port.
+fn in_one_spelling(table: &str, column: &str, value: &str) -> String {
+    let v = value.trim();
+    match (table, column) {
+        ("stp", "instance") => instance_key(v),
+        // A bridge that is the root says so in place of a port.
+        ("stp", "interface" | "root_port") if !v.contains(' ') => short(v),
+        ("stp", "role") => role_as_printed(v),
+        ("stp", "state") => state_as_printed(v),
+        _ => v.to_string(),
+    }
+}
 
 /// What names `row` as a fact of `table`, as `fact_diff` reports it in
 /// `FactChange::key`: its table's key columns that have a value, joined
@@ -144,8 +172,7 @@ pub fn fact_key(table: &str, r: &Row) -> String {
         .unwrap_or_default();
     let mut parts: Vec<String> = keys
         .iter()
-        .filter_map(|k| r.get(k))
-        .map(str::to_string)
+        .filter_map(|k| r.get(k).map(|v| in_one_spelling(table, k, v)))
         .collect();
     // A rule without a name is known by its position.
     if table == "fw_policy" && parts.is_empty() {
@@ -167,7 +194,7 @@ pub fn fact_key(table: &str, r: &Row) -> String {
         parts = r
             .columns
             .iter()
-            .filter(|(c, v)| !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty())
+            .filter(|(c, v)| counts(c) && !v.trim().is_empty())
             .map(|(c, v)| format!("{c}={v}"))
             .collect();
     }
@@ -182,10 +209,10 @@ pub fn facts_of(table: &str, rows: &[Row]) -> BTreeMap<String, BTreeMap<String, 
     for r in rows {
         let cols = out.entry(fact_key(table, r)).or_default();
         for (c, v) in &r.columns {
-            if !VOLATILE.contains(&c.as_str()) && !v.trim().is_empty() {
+            if counts(c) && !v.trim().is_empty() {
                 cols.entry(c.clone())
                     .or_default()
-                    .insert(v.trim().to_string());
+                    .insert(in_one_spelling(table, c, v));
             }
         }
         for name in FACT_EXTRA

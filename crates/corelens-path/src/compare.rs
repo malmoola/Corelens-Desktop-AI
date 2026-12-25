@@ -19,10 +19,23 @@ pub fn routers(p: &Path) -> Vec<String> {
     out
 }
 
+/// The routers a packet goes through: not a gateway that only owns the
+/// subnet both ends are on, which it passes by.
+fn crossed(p: &Path) -> Vec<String> {
+    routers(&Path {
+        hops: p.hops.iter().filter(|h| !h.bridged).cloned().collect(),
+        ending: p.ending.clone(),
+    })
+}
+
+/// The firewalls that filter a packet on its way: not one whose own packet
+/// it is.
 fn firewalls(p: &Path) -> Vec<String> {
     p.hops
         .iter()
-        .filter(|h| h.firewall.is_some())
+        .enumerate()
+        .filter(|(i, h)| h.firewall.is_some() && !(*i == 0 && h.in_interface.is_none()))
+        .map(|(_, h)| h)
         .map(|h| h.device.clone())
         .collect()
 }
@@ -31,7 +44,8 @@ fn firewalls(p: &Path) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asymmetry {
-    /// Both ways cross the same routers.
+    /// The way back is the way there turned round: where there are several of
+    /// either, one of the ways back is one of those there.
     pub symmetric: bool,
     pub only_forward: Vec<String>,
     pub only_reverse: Vec<String>,
@@ -53,8 +67,8 @@ pub fn asymmetry(forward: &Trace, reverse: &Trace) -> Option<Asymmetry> {
     if there.is_empty() || back.is_empty() {
         return None;
     }
-    let fwd: std::collections::BTreeSet<String> = there.iter().flat_map(|p| routers(p)).collect();
-    let rev: std::collections::BTreeSet<String> = back.iter().flat_map(|p| routers(p)).collect();
+    let fwd: std::collections::BTreeSet<String> = there.iter().flat_map(|p| crossed(p)).collect();
+    let rev: std::collections::BTreeSet<String> = back.iter().flat_map(|p| crossed(p)).collect();
     let only_forward: Vec<String> = fwd.difference(&rev).cloned().collect();
     let only_reverse: Vec<String> = rev.difference(&fwd).cloned().collect();
     let mut notes = Vec::new();
@@ -68,14 +82,22 @@ pub fn asymmetry(forward: &Trace, reverse: &Trace) -> Option<Asymmetry> {
     for f in fw_back.difference(&fw_there) {
         notes.push(format!("{f} filters the way back but not the way there: a stateful firewall that sees one direction of a flow drops the other."));
     }
-    if !only_forward.is_empty() || !only_reverse.is_empty() {
+    // Of equal paths each flow is sent down one, and which is the devices'
+    // choice: only where no way back is any way there is the return another
+    // way for every flow.
+    let symmetric = back.iter().any(|b| {
+        let mut turned = crossed(b);
+        turned.reverse();
+        there.iter().any(|t| crossed(t) == turned)
+    });
+    if !symmetric {
         notes.insert(
             0,
             "The way back crosses different routers from the way there.".into(),
         );
     }
     Some(Asymmetry {
-        symmetric: only_forward.is_empty() && only_reverse.is_empty(),
+        symmetric,
         only_forward,
         only_reverse,
         notes,
@@ -197,11 +219,14 @@ fn back_from(forward: &Trace) -> Option<String> {
     )
 }
 
-/// The address the way back is addressed to: the source as it left.
+/// The address the way back is addressed to: the source as it left, on the
+/// path the way back is taken from.
 fn back_to(forward: &Trace, req: &Request) -> String {
     let src = forward
         .paths
         .iter()
+        .filter(|p| matches!(p.ending, Ending::Delivered { .. }))
+        .chain(&forward.paths)
         .find_map(|p| p.hops.first().map(|h| h.src.clone()));
     match req.from.trim().parse::<IpAddr>() {
         Ok(_) => req.from.trim().to_string(),
@@ -215,14 +240,22 @@ pub fn run(net: &Net, req: &Request) -> Outcome {
         None
     } else {
         back_from(&forward).map(|from| {
-            let crossed: Vec<String> = forward.paths.iter().flat_map(firewalls).collect();
+            let to = back_to(&forward, req);
+            // An address no network carries: a device reached through a
+            // forwarded port on this computer, say. Whatever a routing table
+            // does with it, nothing answers to it.
+            if to.parse::<IpAddr>().is_ok_and(|a| a.is_loopback()) {
+                let reason = format!("{to} is a loopback address, which no device sends to another, so the way back to it is not traced. Trace from one of the source's own addresses instead.");
+                return Trace::refused(&Request { from, to, ..req.clone() }, None, reason);
+            }
+            let filtered: Vec<String> = forward.paths.iter().flat_map(firewalls).collect();
             let back = Request {
                 from,
-                to: back_to(&forward, req),
+                to,
                 vrf: None,
                 traceroute: None,
                 no_reverse: true,
-                return_of: Some(crossed),
+                return_of: Some(filtered),
                 ..req.clone()
             };
             trace(net, &back)
@@ -438,6 +471,7 @@ mod tests {
             ecmp: 0,
             overlay: None,
             notes: vec![],
+            bridged: false,
         }
     }
 

@@ -105,7 +105,6 @@ impl Rig {
     /// data folder, database and keychain.
     fn start(&self) -> Licensing {
         let l = Licensing::new(
-            false,
             self.dir.path().to_path_buf(),
             self.key.verifying_key(),
             self.clock.clone(),
@@ -160,6 +159,7 @@ const GATED: &[Action] = &[
     Action::Sweep,
     Action::Connect,
     Action::Export,
+    Action::RestoreData,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -281,48 +281,9 @@ fn an_expired_licence_after_the_trial_is_read_only_and_names_the_licence() {
 }
 
 #[test]
-fn the_app_store_edition_has_no_licence_check() {
-    let rig = Rig::new();
-    let l = Licensing::new(
-        true,
-        rig.dir.path().to_path_buf(),
-        rig.key.verifying_key(),
-        rig.clock.clone(),
-        rig.machine.clone(),
-        None,
-    );
-    l.check_at(&rig.db, true, rig.mono);
-    rig.set_now(T0 + 400 * DAY);
-    l.check_at(&rig.db, true, rig.mono);
-    assert_eq!(l.view().state, Standing::NotRequired);
-    assert_permits_all(&l);
-    assert!(
-        !rig.marker_file().exists(),
-        "the store's copy writes no marker"
-    );
-    assert_eq!(DbPlace(&rig.db.lock().unwrap()).read(), Read::Missing);
-    assert!(
-        l.install(&rig.db, &rig.signed("2027-12-31")).is_err(),
-        "and takes no licence file"
-    );
-    assert_eq!(l.view().request_code, None, "nor shows a request code");
-    assert!(
-        l.request_text("2.24.0", None).is_err(),
-        "nor makes a request"
-    );
-    // The build itself: with the `store` feature the check is off.
-    let built = Licensing::for_this_build(rig.dir.path().to_path_buf());
-    assert_eq!(
-        built.view().state == Standing::NotRequired,
-        cfg!(feature = "store")
-    );
-}
-
-#[test]
 fn nothing_is_permitted_before_the_first_check() {
     let rig = Rig::new();
     let l = Licensing::new(
-        false,
         rig.dir.path().to_path_buf(),
         rig.key.verifying_key(),
         rig.clock.clone(),
@@ -400,7 +361,6 @@ fn no_setting_or_database_row_unlocks_anything() {
             ("trialEnds", "2099-12-31"),
             ("trialDaysLeft", "9999"),
             ("installedAt", future.as_str()),
-            ("edition", "store"),
         ] {
             crate::db::set_setting(&conn, k, Some(v)).unwrap();
         }
@@ -1006,6 +966,57 @@ fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
     assert!(keep.contains("read-only"), "{keep}");
 }
 
+/// While the application hands over to an installer nothing is permitted,
+/// whatever the licence says, and a save is not let through either; the
+/// licence's own state is not touched, and the doors open again as they
+/// were when the hand-over does not happen.
+#[test]
+fn nothing_is_permitted_while_writes_are_stopped() {
+    let l = Licensing::permitting();
+    assert_permits_all(&l);
+    assert_eq!(l.permit(Action::Save), Ok(()));
+    assert_eq!(l.writes_stopped(), None);
+
+    assert!(l.stop_writes("going back to version 9.1.0"));
+    assert!(!l.stop_writes("doing something else"), "one at a time");
+    assert_eq!(
+        l.writes_stopped().as_deref(),
+        Some("going back to version 9.1.0")
+    );
+    for a in GATED.iter().chain([Action::Save].iter()) {
+        let refused = l.permit(*a).expect_err("refused while stopped");
+        assert!(
+            refused
+                .starts_with("Corelens Desktop AI is going back to version 9.1.0, so it cannot "),
+            "{refused}"
+        );
+        assert!(
+            refused.ends_with(" now. Nothing has been removed."),
+            "{refused}"
+        );
+        assert!(!refused.contains("read-only"), "{refused}");
+    }
+    assert_eq!(
+        l.permit(Action::Edit).unwrap_err(),
+        "Corelens Desktop AI is going back to version 9.1.0, so it cannot change a project now. Nothing has been removed."
+    );
+    assert!(!l.view().read_only, "the licence is as it was");
+
+    l.resume_writes();
+    assert_eq!(l.writes_stopped(), None);
+    assert_permits_all(&l);
+    assert_eq!(l.permit(Action::Save), Ok(()));
+
+    // A read-only copy says the same while stopped, and why it is
+    // read-only again afterwards.
+    let over = Licensing::trial_over();
+    assert!(over.stop_writes("going back to version 9.1.0"));
+    let refused = over.permit(Action::Save).unwrap_err();
+    assert!(refused.contains("going back to version 9.1.0"), "{refused}");
+    over.resume_writes();
+    assert_read_only(&over);
+}
+
 fn body(text: &str, head: &str) -> String {
     let text = crate::source_scan::text(text);
     let from = text
@@ -1096,12 +1107,13 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("library/mod.rs", include_str!("../library/mod.rs")),
         ("connected.rs", include_str!("../connected.rs")),
         ("baselines.rs", include_str!("../baselines.rs")),
-        ("session_shadow.rs", include_str!("../session_shadow.rs")),
         (
             "mcp/changes/api/mod.rs",
             include_str!("../mcp/changes/api/mod.rs"),
         ),
         ("neighbours.rs", include_str!("../neighbours.rs")),
+        ("goback.rs", include_str!("../goback.rs")),
+        ("live_compare.rs", include_str!("../live_compare.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
     for (file, head, action) in [
@@ -1203,9 +1215,17 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "pub fn export_workspace_vault(",
             "Action::Export",
         ),
-        ("shared.rs", "pub fn link_project_folder(", "Action::Edit"),
-        ("shared.rs", "pub fn adopt_shared_project(", "Action::Edit"),
-        ("shared.rs", "pub fn keep_project(", "Action::Save"),
+        (
+            "shared.rs",
+            "pub async fn link_project_folder(",
+            "Action::Edit",
+        ),
+        (
+            "shared.rs",
+            "pub async fn adopt_shared_project(",
+            "Action::Edit",
+        ),
+        ("shared.rs", "pub async fn keep_project(", "Action::Save"),
         (
             "workspace_transfer.rs",
             "pub fn place_imported_project(",
@@ -1249,6 +1269,14 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "pub async fn device_neighbours_live(",
             "Action::Connect",
         ),
+        // One capture compared with its device now: a login to it. What
+        // it answered is written only when kept, which changes the project.
+        (
+            "live_compare.rs",
+            "pub(crate) async fn compare_in(",
+            "Action::Connect",
+        ),
+        ("live_compare.rs", "pub(crate) fn keep_in(", "Action::Edit"),
         (
             "discovery.rs",
             "pub async fn traceroute_from_device(",
@@ -1334,11 +1362,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ),
         ("ai/mod.rs", "pub fn ai_chat_export(", "Action::Export"),
         (
-            "session_shadow.rs",
-            "pub fn session_shadow_export(",
-            "Action::Export",
-        ),
-        (
             "connected.rs",
             "pub async fn connected_devices_workbook(",
             "Action::Export",
@@ -1355,11 +1378,31 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "pub fn diagnose_pattern_save(",
             "Action::Edit",
         ),
+        (
+            "diagnose/mod.rs",
+            "pub fn diagnose_pattern_delete(",
+            "Action::Edit",
+        ),
+        ("diagnose/mod.rs", "pub fn diagnose_clear(", "Action::Edit"),
         // A model's summary of an investigation, before its record is read.
         (
             "incident.rs",
             "pub async fn incident_summary(",
             "Action::AiChat",
+        ),
+        // Going back with the copy from before put in the data's place:
+        // the working data is replaced.
+        (
+            "goback.rs",
+            "pub async fn go_back(\n    app: AppHandle",
+            "Action::RestoreData",
+        ),
+        // Data set aside asked to take the working data's place at the
+        // next start: the working data is replaced then.
+        (
+            "goback.rs",
+            "pub fn set_aside_put_back(",
+            "Action::RestoreData",
         ),
     ] {
         let b = body(src(file), head);
@@ -1417,7 +1460,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ),
         ("ai/mod.rs", "pub fn ai_settings("),
         ("ai/mod.rs", "pub fn ai_setting_set("),
-        ("shared.rs", "pub fn read_kept_project("),
+        ("shared.rs", "pub async fn read_kept_project("),
         ("workspace_transfer.rs", "pub fn project_workspace_stamp("),
         // Workspaces arrange projects; they reach no device.
         ("commands.rs", "pub fn list_workspaces("),
@@ -1426,10 +1469,15 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("commands.rs", "pub fn delete_workspace("),
         ("commands.rs", "pub fn move_project_to_workspace("),
         ("commands.rs", "pub fn log_client_error("),
+        // What a page that ended had noted, for the app's log.
+        ("commands.rs", "pub fn log_page_note("),
         // The ledger's own checks.
         // The notice naming the workspaces that let assistants in.
         ("mcp/mod.rs", "pub async fn mcp_allowed_notice_dismiss("),
         ("mcp/mod.rs", "pub fn audit_verify("),
+        // A checkpoint of what is already recorded, as unlocking makes one.
+        ("mcp/mod.rs", "pub fn audit_sign("),
+        ("mcp/mod.rs", "pub fn audit_sign_from_here("),
         ("mcp/mod.rs", "pub fn audit_records("),
         // A manager connection tested from Settings: one sign-in the
         // person pressed for, like the other settings never refused.
@@ -1447,18 +1495,19 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("diagbundle.rs", "pub fn open_log_folder("),
         // A run's history and what-if over it read what a run
         // already holds.
-        ("timetravel.rs", "pub fn run_timeline("),
-        ("timetravel.rs", "pub fn run_diff("),
-        ("timetravel.rs", "pub fn what_changed("),
+        ("timetravel.rs", "pub async fn run_timeline("),
+        ("timetravel.rs", "pub async fn run_diff("),
+        ("timetravel.rs", "pub async fn what_changed("),
         ("collection.rs", "pub fn collection_path("),
         ("cite.rs", "pub fn cite_resolve("),
-        ("cite.rs", "pub fn cite_coverage("),
         // A run's as-built is laid out from what the run already holds.
         ("asbuilt.rs", "pub fn asbuilt_data("),
         // A question asked of a run reads what the run already holds.
         ("query.rs", "pub fn query_run("),
         // A device's neighbours as a kept run holds them: no device is asked.
         ("neighbours.rs", "pub fn device_neighbours("),
+        // Letting go of an answer held in memory writes and asks nothing.
+        ("live_compare.rs", "pub fn discard_live_capture("),
         // Endpoint history reads what the kept runs already hold.
         ("endpoint_history.rs", "pub fn endpoint_history("),
         ("endpoint_history.rs", "pub fn unused_ports("),
@@ -1486,6 +1535,18 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("migrate.rs", "pub fn migrate_sources("),
         ("migrate.rs", "pub fn migrate_translate("),
         ("migrate.rs", "pub(crate) fn report_tool("),
+        // Which version came before, and what is kept on this computer
+        // for going back to it: asked, listed and deleted like a setting.
+        // Going back itself is refused only where it replaces the data.
+        ("goback.rs", "pub async fn previous_version_check("),
+        ("goback.rs", "pub fn kept_data("),
+        ("goback.rs", "pub fn kept_copy_delete("),
+        ("goback.rs", "pub fn set_aside_delete("),
+        // Calling a going-back off, calling off a putting-back that was
+        // asked for, and marking a start's note as read change no data.
+        ("goback.rs", "pub fn go_back_cancel("),
+        ("goback.rs", "pub fn set_aside_put_back_cancel("),
+        ("goback.rs", "pub fn kept_note_read("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else {
@@ -1502,6 +1563,26 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
     assert!(!body(own, "pub fn licence_status(").contains("permit("));
     assert!(!body(own, "pub fn licence_load(").contains("permit("));
     assert!(!body(own, "pub fn licence_save_request(").contains("permit("));
+}
+
+/// Copied from Settings to be sent to the supplier, the request code is not
+/// taken for a service's key where one is pasted next; a key of the same
+/// letters is still a key.
+#[test]
+fn the_request_code_is_refused_where_a_key_is_pasted() {
+    let code = MachineCode::from_os_id("00000000-fixture-machine").to_string();
+    for which in ["anthropic", "openai", "snowflake", "local"] {
+        let why = crate::ai::keys::check(which, &code).unwrap_err();
+        assert!(why.contains("licence request code"), "{which}: {why}");
+    }
+    let bare: String = code.chars().filter(|c| *c != '-').collect();
+    for key in [
+        bare.as_str(),
+        "fixture-client-id-0000",
+        "ABCDE-FGHJK-MNPQR-STVWX-YZ012-34",
+    ] {
+        assert!(not_our_request_code(key).is_ok(), "{key}");
+    }
 }
 
 /// A live path check logs into every device on the path: while read-only
@@ -1531,6 +1612,85 @@ fn a_live_path_check_is_refused_before_any_login_while_read_only() {
             .unwrap_or_else(|| panic!("{after} not found in collection_live"));
         assert!(gate < at, "the licence is asked before {after}");
     }
+}
+
+/// A capture compared with its device is a login to the device: while
+/// read-only it is refused before the capture is read, a login is opened
+/// or anything is dialled, and an answer held from before is not written.
+#[tokio::test]
+async fn comparing_a_capture_with_its_device_is_refused_while_read_only() {
+    use crate::live_compare::{compare_in, keep_in, CompareLiveInput, Held};
+    use crate::mcp::fake_device::FakeDevice;
+    let dev = FakeDevice::start().await;
+    let mut state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let root = tempfile::tempdir().unwrap();
+    crate::db::set_project_setting(
+        &state.db.lock().unwrap(),
+        "p1",
+        "backupFolder",
+        Some(root.path().to_str().unwrap()),
+    )
+    .unwrap();
+    let file = "20260101-000000-running-config-SW1-127.0.0.1-2026-01-01.txt";
+    std::fs::create_dir_all(root.path().join("SW1")).unwrap();
+    std::fs::write(
+        root.path().join("SW1").join(file),
+        "version 15.2\n!\nhostname SW1\n!\ninterface Gi0/1\n!\nend\n",
+    )
+    .unwrap();
+    let ask = || {
+        let input: CompareLiveInput = serde_json::from_value(serde_json::json!({
+            "device": "SW1", "filename": file, "address": "127.0.0.1",
+            "credentialId": "cred-1", "port": dev.port,
+        }))
+        .unwrap();
+        let typed: crate::discovery::CredentialInput =
+            serde_json::from_value(serde_json::json!({ "username": "", "password": "" })).unwrap();
+        (input, typed)
+    };
+    let held = Held::new();
+
+    // Licensed: the device is asked, and its answer is held.
+    let (input, typed) = ask();
+    let answered = compare_in(
+        &state,
+        &held,
+        input,
+        typed,
+        "20260102-000000".into(),
+        "p1".into(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("a licensed copy compares: {e}"));
+    let dialled = dev.connections();
+    assert!(dialled > 0);
+
+    state.licence = read_only_licensing();
+    let (input, typed) = ask();
+    let refused = compare_in(
+        &state,
+        &held,
+        input,
+        typed,
+        "20260102-000100".into(),
+        "p1".into(),
+    )
+    .await
+    .err()
+    .expect("refused while read-only");
+    assert!(
+        refused.contains("read-only") && refused.contains("connect to a device"),
+        "{refused}"
+    );
+    assert_eq!(dev.connections(), dialled, "a refused comparison dialled");
+    // What was held before the licence ended is not written either.
+    let refused = keep_in(&state, &held, &answered.id, "p1").unwrap_err();
+    assert!(refused.contains("read-only"), "{refused}");
+    let files: Vec<_> = std::fs::read_dir(root.path().join("SW1"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(files.len(), 1, "a capture was written while read-only");
 }
 
 // ---------------------------------------------------------------- one computer

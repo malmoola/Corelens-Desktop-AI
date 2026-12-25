@@ -4,6 +4,9 @@
  * Approving lets that one run start from the Dashboard; nothing in it
  * changes a configuration, and a cable test says that it drops the tested
  * ports' links while it runs.
+ *
+ * It opens by itself, over whatever was being done, so Escape answers
+ * nothing here, as on every other approval: only its own buttons do.
  */
 import { useEffect, useState } from 'react';
 
@@ -56,22 +59,6 @@ function Dialog({ proposal: p }: { proposal: MerakiLiveProposal }) {
       setBusy(false);
     }
   };
-
-  // Closing it is declining it: Escape answers no, and nothing runs. Only
-  // while this dialog is the one on top, the last drawn over the window.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || busy) return;
-      const modals = document.querySelectorAll('.cv-modal');
-      const top = modals[modals.length - 1];
-      if (!top || !top.matches('[data-region="meraki-live-approval"]')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void decide(false);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  });
 
   return (
     <div className="cv-modal-backdrop" role="presentation">

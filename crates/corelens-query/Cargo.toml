@@ -25,3 +25,5 @@ sha2 = "0.10"
 corelens-catalog = { path = "../corelens-catalog" }
 corelens-collect = { path = "../corelens-collect" }
 corelens-sim = { path = "../corelens-sim" }
+# Each simulated network's answer key.
+serde_yaml_ng = "0.10"

@@ -26,7 +26,10 @@ on:
   made from a passphrase you choose, which is never stored. The vault's key
   is kept in the system's keychain (Keychain on a Mac, Credential Manager
   on Windows) only if you turn on *Open by itself on this computer*;
-- AI providers' API keys, if you add any, kept in the system's keychain;
+- AI providers' API keys, and the Cisco API client and NVD key used for
+  known advisories, if you add any, kept in the system's keychain;
+- the Meraki Dashboard API key, if you add one, encrypted in the vault with
+  the saved logins, as an FMC's or ISE's password or token is;
 - the AI chat's conversations and the records of what AI was given and what
   it proposed, if you use those features;
 - crash reports, in the data folder's `crash` folder, the newest 20, and the
@@ -63,19 +66,47 @@ calls in Settings → AI empties that list only. Removing the application and
 its data folder removes the rest, except what stays in the system's keychain
 under the name "Corelens Desktop AI": the key that encrypts saved
 credentials, the key that signs the ledger, sealed with the credentials' key,
-the API keys you saved for AI providers, and the trial's record, which is
+the number of signatures made with it and a hash over them, by which a
+signature taken out of the ledger is noticed, the API keys you saved for AI
+providers and for known advisories, and the trial's record, which is
 kept there so that reinstalling does not start a new trial. Those entries
 hold no project data and can be deleted by hand, in Keychain Access on a Mac
 or Credential Manager on Windows.
 
 ## What the application sends, and only when you ask
 
-Corelens talks to the network only to do something you set up:
+Corelens talks to the network only to do something you set up, or, for the
+syslog server below, that an administrator's policy on your computer sets up:
 
 - **Your own devices and services.** Pings, traces, name lookups, SSH,
   telnet, SNMP and the vendors' management APIs (for example a firewall's
   REST API) go to the addresses you enter or that discovery finds inside the
   limits you set. Logins you give are sent only to the device they are for.
+- **Known advisories.** A check of your devices against the list built into
+  the application asks nobody. If you leave an online source on and approve
+  the check, which shows every request first, Corelens asks Cisco
+  (`apix.cisco.com`, after signing in at `id.cisco.com` with the API client
+  you saved), NIST's National Vulnerability Database
+  (`services.nvd.nist.gov`, with your NVD key if you saved one) and Palo
+  Alto Networks (`security.paloaltonetworks.com`) about a platform, a model
+  and a version, and downloads CISA's list of exploited vulnerabilities
+  (`www.cisa.gov`). Nothing else about a device is in a request: no name, no
+  address and no serial number. Nothing is asked while *Local only* is on.
+- **A cloud-delivered FMC.** If you add one, Corelens signs in to Cisco's
+  address for the region you choose with the token you saved, to read it,
+  and changes it only after you approve that change.
+- **Your syslog server.** If you turn forwarding on for a project, that
+  project's ledger records, which hold what was sent to your devices and
+  what they answered with secrets removed, go to the one server you name.
+  It is off until you turn it on, unless an administrator's policy says
+  otherwise.
+- **Your organisation's syslog server.** On a computer that an administrator
+  manages, a policy can name a syslog server of the organisation's. Every
+  project's ledger records, from the first on, then go to that server without
+  your turning anything on, *Local only* or not, and it cannot be turned off
+  in the application. Settings → Audit shows forwarding as managed by your
+  organisation and names the server, and Settings → Support lists what the
+  policy sets.
 - **Meraki.** If you enter a Meraki Dashboard API key, the application reads
   your organisation from Meraki's Dashboard API with it. It writes there
   only when you approve a proposed change in the window, typing its name,
@@ -90,11 +121,17 @@ Corelens talks to the network only to do something you set up:
   downloaded from Ritaj LLC's installers on GitHub. That request carries
   the same, and a pass built into the application that lets a copy of it
   fetch installers; the pass is the same in every copy and says nothing of
-  who you are. The Mac App Store edition makes neither request: the store
-  keeps that copy up to date.
+  who you are. Going back to the previous version, when you ask for it in
+  Settings, asks the same address which release came before yours: that
+  request also names the version you have, and nothing else about you or
+  your work, and that release's installer is downloaded the same way.
 - **A shared folder.** If you choose a company folder to keep projects in,
-  the application writes your projects there. Who can read that folder is up
-  to you and your organisation.
+  the application writes your projects there, with the names your system has
+  for you and for this computer, so that colleagues see who has a project
+  open and who saved it. While a project is open, its lock file there also
+  holds a random number made up on this computer, which tells it from
+  another of the same name. Who can read that folder is up to you and your
+  organisation.
 - **An AI provider,** if you turn an AI feature on. See the next section.
 
 The update check, and the download if you install an update, are the only
@@ -175,7 +212,10 @@ same without them. Neither sends anything to Ritaj LLC.
   than the period chosen in *Settings → AI* are removed when the application
   starts or the feature is next used; a proposal still open is kept until it
   is closed. You can clear the chat and the record of requests in Settings,
-  and deleting a project deletes all of these for that project.
+  and deleting a project deletes all of these for that project. A question you
+  have typed and not sent stays on this computer with its project, so that it
+  is there when you open the project again, until you send it, clear it or
+  delete the project.
 
 What a provider does with what it receives is covered by that provider's own
 terms.
@@ -190,7 +230,7 @@ version and system and this computer's settings. All three are made on your
 computer and **nothing is uploaded**: you read the text, then copy it into an
 email, or save it, yourself, or delete it.
 
-- **What a report holds.** The version, edition and system, where the error
+- **What a report holds.** The version and system, where the error
   happened, the call stack, the last lines of the log and, in a problem
   report, the names of this computer's settings without their values. The
   log can name your devices' addresses. Passwords, keys, community strings
@@ -209,10 +249,9 @@ email, or save it, yourself, or delete it.
   Corelens does not control and which this policy does not cover. Windows
   may keep or report a crash through Windows Error Reporting, and the
   WebView2 runtime that draws the window, a part of Microsoft Edge, has its
-  own settings for what it sends to Microsoft. On a Mac, if *Share with app
-  developers* is on in the system's Analytics settings, Apple passes crash
-  reports of apps from the Mac App Store to their developer; that is Apple's
-  setting and Apple's report, not one Corelens makes.
+  own settings for what it sends to Microsoft. A Mac keeps crash logs of its
+  own and has its own Analytics settings for what it shares with Apple;
+  Corelens does not read or send them.
 
 ## Local network permission on a Mac
 
@@ -235,4 +274,4 @@ Questions about this policy: open an issue on the publisher's page for
 Corelens Desktop AI,
 https://github.com/Ritaj-LLC/corelens-desktop-ai-public/issues.
 
-*Last updated 4 December 2026.*
+*Last updated 25 December 2026.*

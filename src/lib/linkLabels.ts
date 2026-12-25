@@ -9,6 +9,7 @@
  */
 import { cableTag } from './cables';
 import type { LinkLayout } from './linkLayout';
+import { CROWDED_LINKS, linkCountsOf } from './linkCounts';
 import { linkPath } from './linkPath';
 import { measurePath, pointAtFraction, pointAtLength } from './pathMeasure';
 import { centreLabelFraction } from './portLabels';
@@ -81,56 +82,14 @@ export interface LabelShift {
   dy: number;
 }
 
+/** How much further off its line a label is tried where neither the line nor
+ *  the place right beside it is clear: far enough to stand beside the name
+ *  and address of the device the line leaves through, no further than a
+ *  label still reads as that line's. */
+const ASIDE = [16, 32, 48, 64, 80, 96];
 /** How far a label is tried from where it would have been, a step at a time. */
 const STEP = 15;
 const STEPS = 12;
-/** The page in bands of this height, so that a label is tried against the
- *  labels near it and not against every label on the page. */
-const BAND = 96;
-
-/**
- * How far down (or up) each label is to be written so that none lies on
- * another. Labels placed by hand stay, and the rest keep off them; the rest
- * are taken in the order given, each on the nearest free line of space to
- * where it would have been. One that finds none within reach stays where it
- * was. Only the labels that move are in the answer.
- */
-export function settleLabels(spots: readonly LabelSpot[]): Map<string, number> {
-  const shifts = new Map<string, number>();
-  if (spots.length < 2) return shifts;
-  type Box = { l: number; r: number; t: number; b: number };
-  const bands = new Map<number, Box[]>();
-  const boxOf = (s: LabelSpot, dy: number): Box => ({ l: s.x - s.w / 2, r: s.x + s.w / 2, t: s.y + dy - s.h / 2, b: s.y + dy + s.h / 2 });
-  const each = (box: Box, visit: (list: Box[] | undefined, band: number) => boolean | void) => {
-    for (let band = Math.floor(box.t / BAND); band <= Math.floor(box.b / BAND); band++) {
-      if (visit(bands.get(band), band) === false) return false;
-    }
-    return true;
-  };
-  const claim = (box: Box) =>
-    each(box, (list, band) => {
-      if (list) list.push(box);
-      else bands.set(band, [box]);
-    });
-  const free = (box: Box) => each(box, (list) => !list?.some((o) => box.l < o.r && o.l < box.r && box.t < o.b && o.t < box.b));
-
-  for (const s of spots) if (!s.movable) claim(boxOf(s, 0));
-  for (const s of spots) {
-    if (!s.movable) continue;
-    let dy = 0;
-    for (let k = 0; k <= STEPS * 2; k++) {
-      // Here, then a line under, a line over, two under, two over.
-      const tried = k === 0 ? 0 : (k % 2 ? 1 : -1) * Math.ceil(k / 2) * STEP;
-      if (free(boxOf(s, tried))) {
-        dy = tried;
-        break;
-      }
-    }
-    claim(boxOf(s, dy));
-    if (dy !== 0) shifts.set(s.id, dy);
-  }
-  return shifts;
-}
 
 type Labelled = { id: string; source: string; data?: unknown };
 /** A spot worked out for a link's layout and data, kept while both stand. */
@@ -233,6 +192,17 @@ function altsOf(path: string, x: number, y: number): SpotAlt[] {
     if (a) out.push(a);
   }
   return out;
+}
+
+/** The room the labels take where they are written, by its middle and size,
+ *  for port labels to keep off: the letters and a hair, not the air a label
+ *  is kept from another by, so a port label beside a level link is not in
+ *  the way of the label written on that link. */
+export function labelObstacles(spots: readonly LabelSpot[], shifts: ReadonlyMap<string, LabelShift>): { x: number; y: number; w: number; h: number }[] {
+  return spots.map((s) => {
+    const by = shifts.get(s.id);
+    return { x: s.x + (by?.dx ?? 0), y: s.y + (by?.dy ?? 0), w: Math.max(0, s.w - 4), h: Math.max(0, s.h - 6) };
+  });
 }
 
 /** Axis-aligned room on the page: a device, the name under it, a chip. */
@@ -351,8 +321,9 @@ const NEAR_CELL = 512;
  * nearer and further from the middle, beside the line too; it takes the
  * first that lies on no device, no name, no other label or port chip and no
  * other link's line. One that finds none falls back to the nearest free line
- * of space above or below where it would be, keeping off other labels only,
- * as before.
+ * of space above or below where it would be, keeping off other labels only;
+ * where that is on a device or its address, it goes further off its line,
+ * beside what is written under the device.
  *
  * Labels placed by hand stay, and the rest keep off them. Where a label
  * goes depends on the page as it is, never on where it was before: the
@@ -391,17 +362,34 @@ export function placeLabels(
   if (spots.length === 0) return out;
   const rectAt = (s: LabelSpot, x: number, y: number): Rect => ({ l: x - s.w / 2, r: x + s.w / 2, t: y - s.h / 2, b: y + s.h / 2 });
   const padded = (r: Rect): Rect => ({ l: r.l - CLEAR, r: r.r + CLEAR, t: r.t - CLEAR, b: r.b + CLEAR });
+  const besideOf = (s: LabelSpot, a: SpotAlt, more: number): [number, number][] => {
+    const side = (Math.abs(a.nx) > Math.abs(a.ny) ? s.w / 2 : s.h / 2) + 4 + more;
+    return [[a.x + a.nx * side, a.y + a.ny * side], [a.x - a.nx * side, a.y - a.ny * side]];
+  };
   /** The places a label is tried at, in order. */
   const triesOf = (s: LabelSpot): [number, number][] => {
     const tries: [number, number][] = [[s.x, s.y]];
     for (const a of s.alts ?? []) {
-      const off = s.h / 2 + 4;
-      const side = Math.abs(a.nx) > Math.abs(a.ny) ? s.w / 2 + 4 : off;
       if (a.x !== s.x || a.y !== s.y) tries.push([a.x, a.y]);
-      tries.push([a.x + a.nx * side, a.y + a.ny * side], [a.x - a.nx * side, a.y - a.ny * side]);
+      tries.push(...besideOf(s, a, 0));
     }
     return tries;
   };
+  /** The places further off its line, nearest first, for a label with no
+   *  clear place on it. */
+  const asideOf = (s: LabelSpot): [number, number][] => ASIDE.flatMap((more) => (s.alts ?? []).flatMap((a) => besideOf(s, a, more)));
+  /** The parts of the page all of a label's places lie in: round each place
+   *  along its line as far aside as it is tried, and the lines of space
+   *  above and below that it falls back to. */
+  const reachOf = (s: LabelSpot): Rect[] => [
+    { l: s.x - s.w / 2 - CLEAR, r: s.x + s.w / 2 + CLEAR, t: s.y - s.h / 2 - STEPS * STEP - CLEAR, b: s.y + s.h / 2 + STEPS * STEP + CLEAR },
+    ...(s.alts ?? []).map((a) => {
+      const [p, q] = besideOf(s, a, ASIDE[ASIDE.length - 1]!) as [[number, number], [number, number]];
+      const one = padded(rectAt(s, p[0], p[1]));
+      grow(one, padded(rectAt(s, q[0], q[1])));
+      return one;
+    }),
+  ];
 
   // Which labels keep the place they have: those that did not change and
   // lie away from every change.
@@ -429,8 +417,7 @@ export function placeLabels(
   if (placing) {
     for (const s of spots) {
       if (!s.movable || keeps.has(s)) continue;
-      grow(tried, { l: s.x - s.w / 2, r: s.x + s.w / 2, t: s.y - s.h / 2 - STEPS * STEP, b: s.y + s.h / 2 + STEPS * STEP });
-      for (const [x, y] of triesOf(s)) grow(tried, padded(rectAt(s, x, y)));
+      for (const r of reachOf(s)) grow(tried, r);
     }
   }
   if (scene) {
@@ -438,8 +425,7 @@ export function placeLabels(
     const near = new Set<number>();
     for (const s of spots) {
       if (!s.movable || keeps.has(s)) continue;
-      for (const [x, y] of triesOf(s)) {
-        const r = padded(rectAt(s, x, y));
+      for (const r of reachOf(s)) {
         eachCell(r, CELL, (k) => wanted.add(k));
         eachCell(r, NEAR_CELL, (k) => near.add(k));
       }
@@ -501,7 +487,7 @@ export function placeLabels(
     });
     return ok;
   };
-  const clearOfScene = (r: Rect, own: string) => {
+  const clearOfScene = (r: Rect, own: string, lines: boolean) => {
     const pad = padded(r);
     let ok = true;
     eachCell(pad, CELL, (k) => {
@@ -509,11 +495,11 @@ export function placeLabels(
       const c = grid.get(k);
       if (!c) return;
       if (c.rects.some((o) => overlaps(pad, o))) ok = false;
-      else if (c.segs.some((g) => g.id !== own && segHitsRect(g.pts[g.i]!, g.pts[g.i + 1]!, g.pts[g.i + 2]!, g.pts[g.i + 3]!, pad))) ok = false;
+      else if (lines && c.segs.some((g) => g.id !== own && segHitsRect(g.pts[g.i]!, g.pts[g.i + 1]!, g.pts[g.i + 2]!, g.pts[g.i + 3]!, pad))) ok = false;
     });
     return ok;
   };
-  const free = (r: Rect, own: string) => clearOfLabels(r) && (!scene || clearOfScene(r, own));
+  const free = (r: Rect, own: string, lines = true) => clearOfLabels(r) && (!scene || clearOfScene(r, own, lines));
   const take = (s: LabelSpot, dx: number, dy: number) => {
     claim(rectAt(s, s.x + dx, s.y + dy));
     if (dx !== 0 || dy !== 0) out.set(s.id, { dx, dy });
@@ -539,15 +525,11 @@ export function placeLabels(
       if (kept.shift.dx !== 0 || kept.shift.dy !== 0) out.set(s.id, kept.shift);
       continue;
     }
-    let placed = false;
-    for (const [x, y] of triesOf(s)) {
-      if (free(rectAt(s, x, y), s.id)) {
-        take(s, Math.round((x - s.x) * 100) / 100, Math.round((y - s.y) * 100) / 100);
-        placed = true;
-        break;
-      }
+    const to = triesOf(s).find(([x, y]) => free(rectAt(s, x, y), s.id));
+    if (to) {
+      take(s, Math.round((to[0] - s.x) * 100) / 100, Math.round((to[1] - s.y) * 100) / 100);
+      continue;
     }
-    if (placed) continue;
     // Nowhere clear of everything: the nearest line of space clear of the
     // other labels, as labels have always been settled.
     let dy = 0;
@@ -556,6 +538,17 @@ export function placeLabels(
       if (clearOfLabels(rectAt(s, s.x, s.y + tried))) {
         dy = tried;
         break;
+      }
+    }
+    // Where that is on a device or on what is written under one, further off
+    // the line instead, beside the name: clear of everything, or on lines
+    // alone. Text over a line is read; over an address neither is.
+    if (scene && !clearOfScene(rectAt(s, s.x, s.y + dy), s.id, false)) {
+      const aside = asideOf(s);
+      const by = aside.find(([x, y]) => free(rectAt(s, x, y), s.id)) ?? aside.find(([x, y]) => free(rectAt(s, x, y), s.id, false));
+      if (by) {
+        take(s, Math.round((by[0] - s.x) * 100) / 100, Math.round((by[1] - s.y) * 100) / 100);
+        continue;
       }
     }
     take(s, 0, dy);
@@ -610,7 +603,7 @@ export function lineOf(e: { data?: unknown }, lay: LinkLayout, cache?: LineCache
  */
 export function sceneOf(
   nodes: readonly SceneNode[],
-  edges: readonly { id: string; data?: unknown }[],
+  edges: readonly { id: string; source: string; target: string; data?: unknown }[],
   layout: ReadonlyMap<string, LinkLayout>,
   shapeOf: (n: SceneNode) => { x: number; y: number; w: number; h: number; round: boolean },
   nameHeight: (n: SceneNode) => number,
@@ -621,19 +614,23 @@ export function sceneOf(
 ): LabelScene {
   const inside = (r: Rect) => !within || (typeof within === 'function' ? within(r) : r.l < within.r && within.l < r.r && r.t < within.b && within.t < r.b);
   const boxes: Rect[] = [];
+  const links = linkCountsOf(edges);
+  /** What stands under a glyph: its name block, and the line that says how
+   *  many links it has. */
+  const underOf = (n: SceneNode) => nameHeight(n) + ((links.get(n.id) ?? 0) > CROWDED_LINKS ? 14 : 0);
   for (const n of nodes) {
     const kind = n.type === 'device' ? (n.data as { deviceType?: string }).deviceType : undefined;
     if (kind === 'zone') continue;
     const s = shapeOf(n);
     const ring = s.round ? 6 : 0;
-    const body = { l: s.x - ring, t: s.y - ring, r: s.x + s.w + ring, b: s.y + s.h + ring + (s.round ? nameHeight(n) : 0) };
+    const body = { l: s.x - ring, t: s.y - ring, r: s.x + s.w + ring, b: s.y + s.h + ring + (s.round ? underOf(n) : 0) };
     if (!inside(body)) continue;
     boxes.push({ l: s.x - ring, t: s.y - ring, r: s.x + s.w + ring, b: s.y + s.h + ring });
     if (s.round) {
       const label = String((n.data as { label?: string }).label ?? '');
       const w = Math.max(s.w, label.length * LABEL_CHAR + 8);
       const cx = s.x + s.w / 2;
-      boxes.push({ l: cx - w / 2, r: cx + w / 2, t: s.y + s.h, b: s.y + s.h + nameHeight(n) });
+      boxes.push({ l: cx - w / 2, r: cx + w / 2, t: s.y + s.h, b: s.y + s.h + underOf(n) });
     }
   }
   const lines = new Map<string, ArrayLike<number>>();

@@ -2,6 +2,307 @@
 
 Newest first.
 
+## 2.32.0 — 2026-12-25
+
+One collection engine, a way back to the previous version, a diagram that
+stays quick at any zoom, and one place for things that had two.
+
+**Added**
+- **Go back to the previous version** (Settings, Updates). Corelens asks the
+  update address for the release before this one, downloads its signed
+  installer and starts again as that version, only after you confirm. Before
+  a new version first opens your data, one copy of it is kept as it was. When
+  you go back you keep your data as it is now, or put that copy back; your
+  current data is then set aside whole, never deleted for you. Both are
+  listed under Updates with date and size.
+- **Compare a backup with the device now.** Each capture under Backups taken
+  can be compared with what the device says at this moment. Corelens logs in
+  as a backup does and sends only commands that read. Any capture can also be
+  compared with the previous one or the newest in one press, and Before and
+  after offers the run before.
+- **A device keeps its own SSH and Telnet port**, set in its inspector under
+  Log in with, or written by the discovery that found it. The terminal,
+  backups, Diagnose, traces, the assistants and changes all go there. Two
+  devices behind one address, each on its own port, are kept apart, with
+  their own login, name and record. A change goes only to the port the device
+  was read on.
+- **Most devices** on the Discover form: a limit from 100 to 5,000 devices a
+  run, 500 unless you change it. Devices left waiting can be added to the
+  seeds.
+- Discover and the ping sweep remember their forms with the project, without
+  any password or user name.
+- A traceroute from a device is a job with Cancel, and a trace from this
+  computer has a Stop that keeps the hops found by then.
+- The terminal's Connect form offers the project's addresses. Kept Diagnose
+  patterns are listed, each with Delete.
+
+**Changed: the diagram**
+- A Visio or draw.io file exported from Corelens comes back with each device's
+  type and each link's ports, once, at its two ends. A text on a page is
+  exported whole.
+- Zoomed out, device names grow with the port labels where there is room. A
+  filter gives one count of devices everywhere. The colour key can be read on
+  a white background.
+- **A port label is read with its own link.** It keeps off every other link's
+  line and stays by its own device. Where one end has no room neither is
+  shown: point at the link, or select it, to see both. The Ports menu says how
+  many links show none.
+- **One import is one Undo**, however much it brings. Redo shows the page it
+  changes. Undo says what it changed when that is on another screen.
+- **A link you draw follows its devices** when they are moved or arranged. An
+  end you let go on a point of a ring stays there; Let every link follow its
+  devices lets all of them go at once.
+- Double-clicking empty canvas writes text and no longer zooms. The boxes on a
+  change note tick with a click.
+- Coloured by what they are, every kind of device has a colour of its own, and
+  the white background is kept with the project.
+- The as-built device list can be imported again, with every cable once. A
+  Connects to cell may list several devices and name the ports.
+- **Four automatic layouts in place of six.** Arrange by layer, hub and spoke
+  and Tidy are worked out afresh. Every device gets the room its name takes,
+  redundant pairs stand side by side, a fabric's spines stand over its leaves,
+  and links pass between devices and not through them. A page of 150 to 1,000
+  devices is arranged to fit the window at a size that can be made out, and a
+  network that is mostly one ring is drawn as a ring by Hub and spoke. Every
+  layout keeps a section's devices together and puts nothing on a note, a text
+  or a drawn box; mesh is otherwise unchanged. Tidy keeps your arrangement and
+  only makes room. Locked devices, and ones you placed by hand, stay. New
+  devices from a discovery are placed the same way, under what is already
+  drawn; one that completes a pair on the page stands beside its partner.
+  Undoing a layout brings back the view you had.
+- **A link along a row goes over what stands between its two devices**, the
+  other one of a pair for instance, and no longer behind it, in every path
+  type.
+- **A selection is the same at any zoom.** Select all, a box and a lasso take
+  what is folded behind the chips too, and Delete, Copy, Duplicate and moving
+  act on all of it. The message says how much was folded away.
+- **A link drawn by hand goes the short way.** Drag from anywhere on a
+  device's ring to anywhere on the other device. No port is named until you
+  give one.
+- **Presenting shows the page and changes nothing**: a drag moves the view, a
+  right-click turns pages, Esc leaves it.
+- A device whose second check fails shows a warning; the primary check still
+  decides whether it is up or down.
+- Search (Ctrl+K) puts what is on the diagram first. Shift+click adds to a
+  selection. New pages are numbered on.
+
+**Changed: discovery and collection**
+- A device that asks for an enable password when none was typed says that one
+  is needed, and no longer that one was refused.
+- **A port-channel whose two ends are read in separate runs is one link**, and
+  a subnet between two VLAN interfaces is no longer drawn as a cable. A link
+  that spanning tree blocks in some VLANs says which, and which it carries.
+- A device known only from its neighbours starts unticked. The devices a
+  stopped run read only in part are listed on their own.
+- The run timeline compares a run with the last finished one pointed at the
+  same devices. Across runs and Unused ports pass over runs that were stopped.
+- Arrange by layer after a discovery arranges the whole page.
+- An unmanaged switch that several discovered switches are plugged into is
+  drawn between them. The commands a device refused are counted apart.
+  Connected devices tells a computer from the phone it is plugged into.
+- **The review offers a better role** where an earlier version drew a device
+  wrongly, such as an access switch drawn as a core, with the reason. It is
+  ticked only where nobody can have set the role or the symbol by hand.
+- A device asked for its VLANs or routes that has none is shown with none, and
+  the review says how many there were. A table that was only not read stays
+  with its date.
+- A discovery set to a port other than 22 uses it at each step it takes
+  through other devices, and goes to 22 where nothing answers there. The log
+  of where logins were used names the port when it is not 22.
+- **A typed login is enough to start a discovery while the vault is locked.**
+  The project's kept logins are left out, and the line beside Discover says
+  how many.
+- **One session engine, built into the application.** The Python collector is
+  gone, and with it Settings, Session engines. Nothing needs changing. The
+  built-in engine keeps lines in a reply that look like the device's prompt,
+  so the first comparison with an older run can show such lines as added.
+- **One form starts every collection.** The options of the Collect form are in
+  Discover's Advanced step. Collect again on a run in the timeline sends that
+  run's own scope and leaves your form as it was.
+- **Discover's bar is always in sight.** It names what is still missing before
+  a run and says how the last one ended. A run starts at once in a project
+  with many runs, and Stop works at any moment and keeps what was read.
+- **A second discovery says what changed on each device**: VLANs, ports,
+  routes, a trunk or a spanning tree root.
+- **More devices are read in full.** HPE Comware, Huawei, Extreme, Ruckus ICX,
+  Aruba controllers and ArubaOS-Switch, Cisco vEdge, MikroTik, VyOS and Dell
+  OS10 give their model, release, addresses, routes, neighbours and VLANs. A
+  reply Corelens cannot read is named on the device's row and counted.
+- **A device's model is the one it names, or empty**, and a release is never a
+  stray line of the reply. The first run after this update may show models or
+  software as changed once.
+- **Core, distribution and access are told by where a switch sits**, and a
+  leaf-spine fabric's spines are the core. Devices already drawn keep their
+  role until you take the review's offer.
+- A refused login is shown as one, the enable password apart from the login. A
+  device that could not be reached says why in plain words.
+- SSH prefers newer key exchanges and tries the older ones once, unless the
+  run forbids them. A question that names a second factor is never given the
+  password.
+- Runs are called by when they started everywhere, file names included.
+
+**Changed: Diagnose, Path-Trace and Backups**
+- **Unsaved changes on a device are shown as a risk, not as the cause of a
+  fault.** Saving them is not proposed by itself while a fault they may be
+  behind is known.
+- Diagnose says when it cannot start because no login is saved or the vault is
+  locked, and keeps what you filled in. Stop shows that it was taken.
+- A comparison, or a capture you open, appears under that capture and in view.
+- **Path-Trace goes on through a Cisco ASA or FTD**, with the next hop, the
+  address it translates to and the rule that keeps VPN traffic untranslated.
+  Only the path's own links carry arrows on the diagram, and every other link
+  steps back.
+- **Where is marks one likeliest port at most**, and never an uplink or a
+  tunnel while the host's own port was seen. Where it cannot tell, it says so.
+- **Diagnose finds a bridging loop between Cisco IOS switches** and names the
+  ring, its VLANs and the cable to look at. Addresses moving between ports, a
+  storm on a port, and a blackhole route on a FortiGate or an AOS-CX switch
+  are findings too.
+- A path diagnosed from a computer's or a server's address begins at its
+  switch port without a collection, once the whole project has been diagnosed
+  in full.
+- **A path follows policy routing on Cisco IOS and NX-OS**: the hop names the
+  route-map entry that sent the packet, and says what it could not decide.
+- **Diagnose says a path passes only when it was followed to the far end.**
+  One fault seen from both ends of a link, or on a port-channel's members, is
+  one finding and one fix step. Steps on one device are proposed one after
+  another, and each says what became of it.
+- **Path-Trace follows more networks correctly**: a FortiGate with SD-WAN in
+  the firewall's own order, a VXLAN fabric, a firewall pair, and a switch's
+  own packets by the default gateway it is set with. It never says a packet
+  arrived on a device that does not hold the address.
+- **Backups.** Captures open in the application. A run's result says which
+  login was used and which commands a device did not accept.
+- The terminal says why a session failed and what to try. Find marks and
+  counts every match.
+
+**Changed: the window, projects and settings**
+- **The diagram is fitted again when the room round it changes**, as a panel
+  opens or closes beside it, until you move the view yourself. Each page keeps
+  its own view while the project is open.
+- **A project says how its devices stood when its checks last ran**, and when,
+  never as if it were the state now.
+- What the top bar has no room for is in its More menu, at any window and
+  interface size.
+- A question typed for Ask AI stays with its project until you send or clear
+  it.
+- Search finds a device by its model and its role.
+- Search lists every device whose name matches before its checks and ports,
+  and says how many it shows.
+- **Work not yet saved is kept every two seconds**, and offered when you next
+  open the project after a crash or, on a Mac, after Quit in the Dock.
+- **Every export goes to the project's export folder** where one is set, and
+  says where it went.
+- The details panel stays inside the window at a large interface size, and
+  Backups keeps its button in sight.
+- **The address register knows addresses no one device owns**: the shared
+  address of a gateway pair (HSRP, VRRP, GLBP), a fabric's anycast gateway, a
+  firewall's virtual addresses and the ones it translates to. They count as in
+  use, are never offered as free, and Allocate refuses them. Discover a
+  network again to have them listed.
+- Build racks from devices places devices that have no height too, and names
+  the ones whose height it assumed.
+- **Audit notices signatures that were taken out.** Such a chain is reported
+  and never signed again by itself: leave it reported, or press Sign from here
+  on, which is written into the chain. Updating Corelens, or putting data back
+  through Updates, is not reported.
+- **A project opens on its diagram**, whole and in sight, with the panel below
+  folded until you open it. The top bar, the Ask AI button and the panels no
+  longer cover one another, at any window or interface size.
+- **Settings asks before it deletes anything you made**, and Escape closes
+  every dialog. A change, a discovery or an investigation waiting for your
+  answer is decided only by its own buttons.
+- A project card says how its checks last stood, and searching from All
+  projects looks in every folder.
+- **Audit's Verify tells a chain not signed yet from one that was changed.**
+- Turning Local only off brings back the AI provider you had. Ask AI says when
+  it is off or has no key.
+- About and the privacy policy list every kind of request Corelens can make.
+- Times are shown one way everywhere, following the Times setting.
+
+**Removed**
+- **Lay out on a grid** and **Layered (ELK)**; Arrange by layer does what each
+  was for.
+- **Collecting ESXi and Windows hosts.** Linux and Proxmox hosts are read as
+  before, and what earlier runs recorded stays.
+- **The Snowflake plan library.** Put such plans in a documents folder
+  (Settings, AI, Documents). Snowflake Cortex as a chat provider is unchanged.
+- **The Mac App Store edition**, which was never released.
+- **Copying in data of the app's earlier names**, Coreview and LiveTopo. Their
+  project files still open and import.
+
+**Fixed**
+- The VLANs of an Arista EOS switch are read.
+- If a save goes through while Corelens is asking about unsaved work, it
+  closes as you asked.
+- Link labels no longer lie on a device's address.
+- **Unlocking the vault once no longer turns on opening it by itself.**
+- The Classic crawler no longer counts a shared gateway address as a device
+  that failed, nor offers a link for removal where it could not read a
+  device's neighbours.
+- A session opened through a neighbour shows the far device's prompt at once.
+- Settings says when the system keychain could not be read, instead of saying
+  that no key is kept.
+- **Port-channel links stay drawn at every zoom on Linux and on a Mac.** They
+  could disappear after zooming until the page was opened again.
+- **The address register no longer lists a device's own address (a /32) as a
+  subnet of its own**, so a subnet's used and free counts are right. A /32 you
+  added yourself stays.
+- On Linux, the first link or selection box drawn after dropping a shape from
+  the palette was ignored.
+- **Large diagrams no longer run the application out of memory**, and moving
+  them about is smooth again on a Mac and on Linux. The web engine kept a
+  separate picture for each link and device. In the Linux application a page
+  of 640 devices now stays near one gigabyte, where zooming in took up to
+  sixteen. Status marks and a scrolling note cost far less too.
+- **A window that showed only "Opening the project again…"** no longer stays
+  on that line: the project opens, or the start screen says what happened,
+  with later changes offered back. A page that has stopped is loaded again on
+  Windows and Linux too, as it was on a Mac.
+- **Closing never loses the last change.** Closing the window, quitting,
+  updating and going back a version save first. If that fails, Corelens asks,
+  and what was not saved is offered when you next open the project.
+- **A save never replaces a colleague's work in the shared folder.** If
+  somebody saved since you opened the project, you are asked which copy to
+  use and the other is kept. A computer on an older version still saves over
+  the shared copy, so update every computer that uses the folder.
+- **Opening a project changes nothing**: no unsaved changes, no moved or
+  resized devices.
+- **No false loop on a healthy network.** A loop is reported only where every
+  port on it forwards in the same VLAN, and the finding names the cables.
+- **A run says nothing of what it did not read.** It offers nothing for
+  removal, and no longer clears ports, VLANs or spanning tree an earlier run
+  read.
+- **The overview stays inside the canvas** at every window size.
+- Sections, boxes, clouds and text are not counted or offered as devices.
+- What you type in a field is written in order and never cut short, and a
+  port field can be cleared and typed again.
+- An unchanged device shows no difference against its golden configuration,
+  and each result says how many secrets were not compared.
+- Fit the diagram fits the diagram in an exported picture.
+- Closing a terminal session no longer waits for a device that has stopped
+  answering.
+- An ExtremeXOS switch no longer costs a second and a half for each command.
+- The diagnostic bundle and the log hold no account's home folder and no name
+  of a device whose terminal session failed.
+
+**Not yet proven**
+- **On a Mac**: saving at Cmd+Q, and the memory and speed of large diagrams,
+  which were measured on Linux. Quit from the Dock and logging out end the
+  application without asking; up to the last two seconds can be lost.
+- **On Windows**: loading a stopped page again, and removing the old Python
+  folder when updating.
+- **Going back to the previous version** was tested in pieces and against
+  stand-ins, not with the real installers.
+- **On hardware**: comparing a backup with the device now, the device's own
+  port, the fix for a half-duplex port on Aruba AOS-CX, policy routing in a
+  path, and the built-in engine for most kinds of device. The readers for HPE Comware, Huawei,
+  ExtremeXOS, Ruckus ICX, Aruba controllers, ArubaOS-Switch, vEdge, RouterOS
+  and Onyx were written from the vendors' documentation. The Classic crawler
+  remains beside the engine.
+- The layouts were measured on invented networks of 12 to 1,000 devices, not
+  on a discovered estate.
+
 ## 2.31.0 — 2026-12-23
 
 A much faster diagram, an assistant that works the application itself, and a
@@ -2423,7 +2724,7 @@ fixed.
 
 **New**
 - **Every link Fill in touched says what it rests on**, when you point at
-  it and in its details: "Reported by BGW-01 Eth1/1: it sees SPINE-01
+  it and in its details: "Reported by BORDER-01 Eth1/1: it sees SPINE-01
   Eth1/49. Matched to the device drawn here by name. Both ends report it."
 - **The status line says what was left out and why**: cables reported and
   not drawn, and devices whose address answered as another device.

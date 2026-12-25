@@ -1,6 +1,7 @@
+import { useTimes } from './useTimes';
 import { memo, useEffect, useRef, useState } from 'react';
 
-import { autosaveFailureSaid, useStore, type ProjectDocument } from '../state/store';
+import { autosaveFailureSaid, statusWrittenPath, useStore, type ProjectDocument } from '../state/store';
 import { AUTOSAVE_TIMES, whenQuiet, windowHands } from '../lib/quietSave';
 import { healthCounts } from '../state/chromeSelectors';
 import { useFoldView } from '../state/foldView';
@@ -11,24 +12,25 @@ import { ChromeIcon, IconButton } from './chromeIcons';
 import { formatTime, isLocalFormat, zoneLabel } from '../lib/timeFormat';
 import { availabilityHtml, availabilityModel, monitoredSpans } from '../lib/availabilityReport';
 import { isDesktop } from '../lib/ipc';
-import { buildMarkdownReport, pageFileNames, saveExport, slug, svgToPng } from '../lib/exports';
+import { runName } from '../lib/runName';
+import { buildMarkdownReport, pageFileNames, pickFolderForExport, saveExport, scaleText, slug, svgToPng } from '../lib/exports';
 import { cableSchedule, cableScheduleCsv } from '../lib/cableSchedule';
-import { renderDiagramSvg } from '../lib/diagram';
-import { PAPERS, describePage, paperById, sheetSize, sheetsFor, tileRects } from '../lib/paper';
+import { portsLeftOut, renderDiagramSvg } from '../lib/diagram';
+import { PAPERS, paperById, paperFor, sheetSize, sheetsFor, tileRects } from '../lib/paper';
 import { eventsToCsv, linksToCsv, nodesToCsv } from '../lib/csv';
-import { credentialsUsedBy } from '../lib/credentialScope';
+import { carriesLogins, credentialsUsedBy, loginsHeld } from '../lib/credentialScope';
 import { documentForPages } from '../lib/pageScope';
 import type { DeviceNodeData, HealthStatus, LinkData, NodeAddress, EventRow } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
 import { activePage, allEdges, allNodes } from '../lib/pages';
+import { checkedIds, countedByHealth, isDevice } from '../lib/deviceKind';
 import { effectivePage } from '../lib/pageRect';
-import { PAGE_SIZES, PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
+import { PRINT_ACTUAL_ZOOM } from '../lib/pageSize';
 import { SAVE_ACK_MS, saveIndicator } from '../lib/saveIndicator';
 import { drawioFile } from '../lib/drawio';
 import { visioExport } from '../lib/visioExport';
 import { printedPage } from '../lib/printedPage';
 import { netboxJson, netboxYaml } from '../lib/netboxExport';
-import { JobsBar } from './JobsBar';
 import { AiActivity } from './AiSettings';
 import { WorkspaceSign } from './WorkspaceSign';
 import { LiveSessionSign } from './Investigations';
@@ -43,6 +45,7 @@ import { isComplete, parseChecks } from '../lib/checks';
 import { rolesByNameAndAddress } from './BackupChecks';
 import { diffCrawls, wholeCrawls, diffSessions, type DiffRow } from '../lib/runDiff';
 import { ReportDialog } from './ReportDialog';
+import { ReleaseNotesButton } from './WhatsNew';
 import { DEVICE_LABEL } from './icons';
 import { asBuiltCsv, asBuiltWorkbook, ipamCsv, portsCsv, probeResultsCsv, vlansCsv } from '../lib/tableCsv';
 import { t } from '../i18n';
@@ -53,11 +56,45 @@ import { LicenceNotice, useLicence } from './LicenceSettings';
 import { licenceNotice, licenceSentence } from '../lib/licence';
 import { artSettled } from '../lib/artBitmap';
 import { linksSettled } from './edges/linksSettled';
+import { watchRowFit, type RowFit } from '../lib/stripFit';
+import { keepMenusInWindow } from '../lib/menuRoom';
 
 /** The one health strip's order: what is wrong first is read first. */
 const STRIP: HealthStatus[] = ['healthy', 'warning', 'down', 'unknown'];
 
+/**
+ * How the bar gives way where it has not the room for all it holds, one
+ * step at a time until its left group is no longer cut off (the stylesheet
+ * says what each step gives up): the customer and site; Diagnose's word and
+ * the spacing; then the name may be cut, to a good start of itself and no
+ * further; the clock; how often a run checks, and the workspace's sign and
+ * the ticket cut; last, the name to a stub and the run to its dot and its
+ * Stop; and at least, in a window narrower than the bar was made for or
+ * beside a docked chat, a trial's days before its last few and the counts
+ * that are nothing. Where the interface is drawn so large that even this is
+ * not enough, controls go into the menu at the bar's end: Search, Diagnose,
+ * Import and Export, then Undo, Redo and Help.
+ */
+const BAR_FIT: RowFit = {
+  steps: ['snug', 'tight', 'short', 'bare', 'brief', 'last', 'least', 'fold', 'few'],
+  text: '.cv-topbar-left',
+  // What the name measures uncut, for the step that lets it be cut.
+  whole: (bar) => {
+    const name = bar.querySelector<HTMLElement>('.cv-project-name');
+    if (name) bar.style.setProperty('--name-whole', `${Math.ceil(name.getBoundingClientRect().width)}px`);
+  },
+  // Nothing of the left group is past the group's own edge, where it is
+  // cut off. By the edges themselves: the widths a box reports are whole
+  // pixels, and at most interface sizes the bar's are not.
+  fits: (bar) => {
+    const left = bar.querySelector<HTMLElement>('.cv-topbar-left');
+    const last = left?.lastElementChild;
+    return !left || !last || last.getBoundingClientRect().right <= left.getBoundingClientRect().right + 0.5;
+  },
+};
+
 export function TopBar({ onExit }: { onExit: () => void }) {
+  const times = useTimes();
   const meta = useStore((s) => s.meta);
   const dirty = useStore((s) => s.dirty);
   const recovery = useStore((s) => s.recovery);
@@ -70,9 +107,6 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     const index = pages.findIndex((p) => p.id === id);
     return { name: pages[index]?.name ?? '', index: index + 1, count: pages.length };
   };
-  // The dock's strip shows every job; this line stands in only while
-  // a screen covers the dock and the strip is off-screen with it.
-  const dockCovered = useStore((s) => s.registerOpen || s.toolsOpen || s.helpOpen);
   const linkStatus = useStore((s) => s.linkStatus);
   const nodeStatus = useStore((s) => s.nodeStatus);
   // The document, the events and the live results are read when an export
@@ -85,6 +119,15 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const eventsNow = () => useStore.getState().events;
   const pageCount = useStore((s) => s.doc.pages.length);
   const exportMenu = useRef<HTMLDetailsElement>(null);
+  const moreButton = useRef<HTMLElement>(null);
+  // What of the bar is in the menu at its end, read as that menu opens.
+  const [folded, setFolded] = useState<'none' | 'fold' | 'few'>('none');
+  // The bar gives way by what it holds, the least needed first. Watched
+  // from when there is a bar: with no project there is none.
+  const bar = useRef<HTMLElement>(null);
+  const drawn = meta !== null;
+  useEffect(() => (drawn && bar.current ? watchRowFit(bar.current, BAR_FIT) : undefined), [drawn]);
+  useEffect(() => (drawn && bar.current ? keepMenusInWindow(bar.current) : undefined), [drawn]);
   // What the Export menu says about the page (the artwork it holds, the
   // sheets it prints on) is worked out while the menu is open, and follows
   // the document only then.
@@ -180,6 +223,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   // eslint-disable-next-line react-hooks/purity -- the save indicator reads the clock; its own timer re-renders it
   const save = saveIndicator({ dirty, lastSavedAt, savedAck, now: Date.now() });
+  const saveText = save.at === null ? save.label : `${save.label} ${times.clock(save.at)}`;
 
   // A bare <details> opens and then stays open: neither Escape nor a click
   // elsewhere closes it, so a menu sat over the canvas until its own summary
@@ -198,7 +242,9 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       for (const el of open) el.open = false;
       // Focus goes back to the control that opened it, or it lands on <body>
       // and the next Tab restarts from the top of the page.
-      open[0]?.querySelector('summary')?.focus();
+      const from = open[0]?.querySelector('summary');
+      // One folded into the menu at the bar's end was opened from there.
+      (from && from.offsetWidth <= 1 ? moreButton.current : from)?.focus();
     };
     document.addEventListener('pointerdown', away);
     document.addEventListener('keydown', key);
@@ -210,30 +256,42 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   if (!meta) return null;
 
-  /** Runs an export and reports where it landed, or that it failed. */
-  const paper = paperById(settings.paper);
-  const sheet = sheetSize(paper, settings.orientation);
+  /**
+   * The paper a page's files and its print are sized to: the size the page
+   * was given above the canvas, or, for a page with none, what the Export
+   * menu's Page says for this export. One rule for every picture, the PDF,
+   * the sheets and the print.
+   */
+  const paperOf = (page: ProjectPage) => paperFor(page.canvas.pageSize, { paper: settings.paper, orientation: settings.orientation });
+  const sheetOf = (page: ProjectPage) => {
+    const on = paperOf(page);
+    return sheetSize(on.paper, on.orientation);
+  };
   // Named `pg` rather than `page` — this file already uses "page" to mean
   // the paper an export is sized to, a different thing from a Pages
   // ProjectPage, and the two must not be confused inside this one file.
   const pgNow = () => activePage(docNow());
+  // The Export menu asks for a paper only where a page has none of its own:
+  // the open page, or any of them when every page is exported.
+  const menuPage = menuDoc ? activePage(menuDoc) : null;
+  const menuPaper = menuPage ? paperOf(menuPage) : null;
+  const asksPaper = menuDoc ? (pageScope === 'all' ? menuDoc.pages : [activePage(menuDoc)]).some((p) => !paperOf(p).own) : false;
   /** Said in the menu, because "A3 landscape" does not tell anyone whether
    *  their diagram will still be readable on it. */
   const pageNote = (() => {
-    if (!menuDoc) return '';
-    if (paper.width === 0) return 'The file is sized to the diagram.';
-    const bounds = activePage(menuDoc).nodes.reduce(
+    if (!menuPage || !menuPaper) return '';
+    if (menuPaper.paper.width === 0) return t('export.pageNote.fit');
+    const bounds = menuPage.nodes.reduce(
       (acc, n) => ({
         w: Math.max(acc.w, n.position.x + (n.width ?? 176)),
         h: Math.max(acc.h, n.position.y + (n.height ?? 96)),
       }),
       { w: 1, h: 1 },
     );
-    const tiles = sheetsFor({ width: bounds.w, height: bounds.h }, sheet);
-    return tiles.total > 1
-      ? `${describePage(paper, settings.orientation)} — shrunk to fit one sheet, ` +
-        `or ${tiles.total} sheets at full size when printed.`
-      : `${describePage(paper, settings.orientation)} — the diagram fits at full size.`;
+    const tiles = sheetsFor({ width: bounds.w, height: bounds.h }, sheetSize(menuPaper.paper, menuPaper.orientation));
+    const named = `${menuPaper.paper.name} ${t(`canvasTools.${menuPaper.orientation}`)}`;
+    if (menuPaper.own) return tiles.total > 1 ? t('export.pageNote.ownShrunk', { page: named, count: tiles.total }) : t('export.pageNote.ownFits', { page: named });
+    return tiles.total > 1 ? t('export.pageNote.shrunk', { page: named, count: tiles.total }) : t('export.pageNote.fits', { page: named });
   })();
 
   /** A page as it prints: hidden views and views set not to print
@@ -263,18 +321,22 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const artwork = menuDoc ? artworkSummary(allNodes(menuDoc)) : null;
   const exportNodesOf = (page: ProjectPage) => (vendorSafe ? vendorSafeNodes(printedOf(page).nodes) : printedOf(page).nodes);
 
+  /** Runs an export and reports where it landed, or that it failed. */
   const runExport = async (
     filename: string,
-    build: () => string | Uint8Array | null,
+    build: () => string | Uint8Array | null | Promise<string | Uint8Array | null>,
     mime: string,
     carriesArtwork = false,
+    /** Something about the file itself, said before where it went. */
+    note: string | null = null,
   ) => {
     try {
-      const content = build();
+      const content = await build();
       if (content === null) return;
       const path = await saveExport(filename, content, mime, settings.exportFolder);
       const warn = path && carriesArtwork && !vendorSafe && artworkNow().devices > 0;
-      useStore.getState().setStatusMessage(path ? t(warn ? 'export.savedWithArtwork' : 'export.saved', { path }) : null);
+      const saved = path ? t(warn ? 'export.savedWithArtwork' : 'export.saved', { path }) : null;
+      useStore.getState().setStatusMessage(saved && note ? `${note} ${saved}` : saved, path);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     }
@@ -284,6 +346,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
    *  device scrolled out of view is still in the file. */
   const svgFor = (page: ProjectPage, options: { interactive?: boolean } = {}) => {
     const printed = printedOf(page);
+    const sheet = sheetOf(page);
     return renderDiagramSvg({
       meta,
       // What is on screen, not what is in the file: a view hidden to prepare a
@@ -307,6 +370,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // white screen put a black rectangle in the middle of a white page.
       ground: settings.ground,
       theme: settings.canvasTheme,
+      timeFormat: settings.timeFormat,
       pageInfo: pageInfoOf(page.id),
       // A page on screen has no paper, and its devices can be clicked.
       page: sheet.w > 0 && !options.interactive ? { width: sheet.w, height: sheet.h } : undefined,
@@ -314,21 +378,97 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       diagnosis: diagnosisShown,
       // The on-screen sheet, computed from the same function the canvas
       // draws it with, and from the same visible nodes — hidden views do
-      // not hold the exported sheet open either.
+      // not hold the exported sheet open either. Not for a picture fitted
+      // to the diagram, which is sized to what is drawn, with a margin: the
+      // sheet on screen is as large as the canvas made it, and a small
+      // drawing was a third of its own picture.
       sheetRect:
-        (page.canvas.sheet ?? true)
+        (page.canvas.sheet ?? true) && (sheet.w > 0 || options.interactive)
           ? effectivePage(page.canvas.sheetRect, printed.nodes)
           : undefined,
     });
   };
 
-  /** One file per page when every page is asked for — each through
-   *  the save dialog unless an export folder is set. */
-  const exportSvg = async () => {
-    for (const page of exportPages()) {
-      await runExport(pageFile(page, 'svg'), () => svgFor(page), 'image/svg+xml', true);
+  /** What a drawing leaves out, said with where it went, or null. */
+  const portsSaid = (count: number) => (count > 0 ? t('export.portsLeftOut', { count }) : null);
+
+  /**
+   * One file per page. A single page goes where any one file goes: the
+   * export folder, or the save dialog. Several go into one folder, the
+   * export folder or one asked for once, and are reported in one line:
+   * a dialog a page, each file's line written over the last, told nobody
+   * where eleven of twelve files went.
+   *
+   * `build` makes a page's file; `note` is something to say about it (a
+   * PNG drawn below its usual scale). A page it cannot make is left out
+   * and named, and the others are still written. A file that cannot be
+   * written stops the export, since the next would fail the same way, and
+   * the line still says what was written before it and what was not.
+   */
+  const exportEachPage = async (
+    ext: 'svg' | 'png',
+    mime: string,
+    build: (page: ProjectPage) => Promise<{ content: string | Uint8Array; note?: string | null; ports: number }>,
+  ) => {
+    const pages = exportPages();
+    const say = (msg: string | null, written: string | null = null) => useStore.getState().setStatusMessage(msg, written);
+    try {
+      // No backend, no folder to ask for: the browser's own downloads.
+      if (pages.length <= 1 || !isDesktop) {
+        for (const page of pages) {
+          const { content, note, ports } = await build(page);
+          await runExport(pageFile(page, ext), () => content, mime, true, [note, portsSaid(ports)].filter(Boolean).join(' ') || null);
+        }
+        return;
+      }
+      const folder = settings.exportFolder || (await pickFolderForExport());
+      if (!folder) return;
+      let written = 0;
+      // One of the files, for "Show in folder": its folder is the folder.
+      let one: string | null = null;
+      let noted = 0;
+      let ports = 0;
+      const leftOut: string[] = [];
+      let why = '';
+      for (const [at, page] of pages.entries()) {
+        let file: Awaited<ReturnType<typeof build>>;
+        try {
+          file = await build(page);
+        } catch (err) {
+          leftOut.push(page.name);
+          why = err instanceof Error ? err.message : String(err);
+          continue;
+        }
+        let path: string | null;
+        try {
+          path = await saveExport(pageFile(page, ext), file.content, mime, folder);
+        } catch (err) {
+          // This page and every one after it are not written.
+          leftOut.push(...pages.slice(at).map((p) => p.name));
+          why = err instanceof Error ? err.message : String(err);
+          break;
+        }
+        if (path) {
+          written += 1;
+          one ??= path;
+          ports += file.ports;
+        }
+        if (file.note) noted += 1;
+      }
+      const warn = written > 0 && !vendorSafe && artworkNow().devices > 0;
+      const parts = [
+        written > 0 ? t(warn ? 'export.savedFilesWithArtwork' : 'export.savedFiles', { count: written, folder }) : null,
+        noted > 0 ? t('export.pagesBelowScale', { count: noted }) : null,
+        ports > 0 ? portsSaid(ports)!.replace(/\.$/, '') : null,
+        leftOut.length > 0 ? t('export.pagesLeftOut', { pages: leftOut.join(', '), why }) : null,
+      ].filter((x): x is string => x !== null);
+      say(parts.length > 0 ? parts.join('. ') : null, one);
+    } catch (err) {
+      say(err instanceof Error ? err.message : String(err));
     }
   };
+
+  const exportSvg = () => exportEachPage('svg', 'image/svg+xml', async (page) => { const content = svgFor(page); return { content, ports: portsLeftOut(content) }; });
 
   // How many sheets the diagram spans at full size on the chosen paper.
   const contentBounds = () => {
@@ -347,7 +487,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     if (!shown.nodes.length) return { x: 0, y: 0, width: 800, height: 600 };
     return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
   };
-  const sheetTiles = () => tileRects(contentBounds(), sheet, 36);
+  const sheetTiles = () => tileRects(contentBounds(), sheetOf(pgNow()), 36);
   // Said on the menu's own button, so counted while the menu is open.
   const sheetsShown = menuDoc ? sheetTiles().length : 0;
 
@@ -367,9 +507,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     try {
       // The page as it is when the sheets are asked for, for every one of them.
       const pg = pgNow();
+      const sheet = sheetOf(pg);
       const shown = printedOf(pg);
       const exportNodes = vendorSafe ? vendorSafeNodes(shown.nodes) : shown.nodes;
       let last: string | null = null;
+      // Each sheet says it of the whole page.
+      let ports = 0;
       for (const t of tiles) {
         const svg = renderDiagramSvg({
           meta,
@@ -389,11 +532,13 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           print: printFriendly,
           ground: settings.ground,
           theme: settings.canvasTheme,
+          timeFormat: settings.timeFormat,
           pageInfo: pageInfoOf(pg.id),
           page: { width: sheet.w, height: sheet.h },
           tile: { x: t.x, y: t.y, w: t.w, h: t.h },
           diagnosis: diagnosisShown,
         });
+        ports = portsLeftOut(svg);
         last = await saveExport(
           `${slug(meta.name)}-sheet-r${t.row + 1}c${t.col + 1}.svg`,
           svg,
@@ -401,7 +546,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           settings.exportFolder,
         );
       }
-      useStore.getState().setStatusMessage(last ? `Saved ${tiles.length} sheets to ${settings.exportFolder}` : null);
+      useStore.getState().setStatusMessage(last ? [portsSaid(ports), `Saved ${tiles.length} sheets to ${settings.exportFolder}`].filter(Boolean).join(' ') : null, last);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -416,8 +561,9 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     try {
       // Every page asked for goes into one PDF, a page each.
       const pages = exportPages();
-      const bytes = pages.length > 1 ? await ipc.diagramPdfPages(pages.map((p) => svgFor(p))) : await ipc.diagramPdf(svgFor(pgNow()));
-      await runExport(`${slug(meta.name)}-diagram.pdf`, () => bytes, 'application/pdf', true);
+      const drawn = (pages.length > 1 ? pages : [pgNow()]).map((p) => svgFor(p));
+      const bytes = drawn.length > 1 ? await ipc.diagramPdfPages(drawn) : await ipc.diagramPdf(drawn[0]!);
+      await runExport(`${slug(meta.name)}-diagram.pdf`, () => bytes, 'application/pdf', true, portsSaid(drawn.reduce((n, svg) => n + portsLeftOut(svg), 0)));
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -453,16 +599,18 @@ export function TopBar({ onExit }: { onExit: () => void }) {
   const exportPng = async () => {
     setBusy('png');
     try {
-      for (const page of exportPages()) {
-        // svgToPng returns a data: URL; the payload after the comma is the PNG.
-        const dataUrl = await svgToPng(svgFor(page), settings.canvasTheme === 'blueprint-classic' ? 3 : 2);
-        const bytes = Uint8Array.from(atob(dataUrl.slice(dataUrl.indexOf(',') + 1)), (c) =>
-          c.charCodeAt(0),
-        );
-        await runExport(pageFile(page, 'png'), () => bytes, 'image/png', true);
-      }
-    } catch (err) {
-      useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
+      const wanted = settings.canvasTheme === 'blueprint-classic' ? 3 : 2;
+      await exportEachPage('png', 'image/png', async (page) => {
+        // A page too large for the scale comes back at a lower one, and one
+        // too large to draw at all is an error: nothing empty is written.
+        const svg = svgFor(page);
+        const png = await svgToPng(svg, wanted);
+        return {
+          content: png.bytes,
+          ports: portsLeftOut(svg),
+          note: png.scale < wanted ? t('export.pngReduced', { scale: scaleText(png.scale), wanted }) : null,
+        };
+      });
     } finally {
       setBusy(null);
     }
@@ -470,7 +618,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
 
   /** A PDF report from a template. Changes compare the last
    *  two validation sessions and the last two crawls, where there are two. */
-  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null, pair: { before: string; after: string } | null = null) => {
+  const makeReport = async (template: ReportTemplate, sections: ReportSection[], runId: string | null, modelSummary: { summary: AsBuiltSummary; reviewed: boolean } | null = null, pair: { before: string | null; after: string } | null = null) => {
     setBusy('report');
     try {
       // The as-built's sections are read from the chosen run, and its
@@ -480,11 +628,10 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       if (asBuilt && template.id === 'asbuilt' && sections.includes('diagrams')) {
         const built = await ipc.collectionTopology(asBuilt.run.id, { collapseBundles: true, collapseStacks: true, placeholders: true, minConfidence: 0 });
         const { nodes, edges } = runDiagram(built, meta.id);
-        const svg = renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: true, ground: 'light', print: printFriendly });
-        diagrams = [{ name: t('asbuilt.diagramName', { run: asBuilt.run.id }), svg, stamp: asBuiltView(asBuilt).stamp }];
+        const svg = renderDiagramSvg({ meta, nodes, edges, nodeStatus: () => 'unknown', linkStatus: () => 'unknown', includeTitleBlock: true, timeFormat: settings.timeFormat, ground: 'light', print: printFriendly });
+        diagrams = [{ name: t('asbuilt.diagramName', { run: asBuiltView(asBuilt).run }), svg, stamp: asBuiltView(asBuilt).stamp }];
       }
       const diffs: { title: string; rows: DiffRow[]; note?: string; notCompared?: boolean }[] = [];
-      // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
       const made = Date.now();
       if (sections.includes('diffs')) {
         const sessions = (await ipc.listSessions(meta.id)).slice().sort((a, b) => b.startedAt - a.startedAt);
@@ -503,6 +650,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         // reached would be reported gone.
         const crawls = await ipc.listCrawlRuns(meta.id);
         const { pair, whole, partial, later } = wholeCrawls(crawls);
+        // Fixed on purpose, whatever the Times setting: the report is a record
+        // read on other machines, so its run times are UTC, year first.
         const day = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
         if (pair) {
           const [after, before] = [await ipc.crawlRunResult(pair[0].id), await ipc.crawlRunResult(pair[1].id)];
@@ -523,10 +672,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // one, both masked: a report is made to be passed on.
       let beforeAfter: BeforeAfterModel | undefined;
       let backupChecks: BackupChecksView | undefined;
-      if (pair && isDesktop && sections.includes('backupCompare')) {
-        const compared = await ipc.compareBackupRuns(pair.before, pair.after, true);
-        beforeAfter = beforeAfterModel(compared, pair, {
+      if (pair?.before && isDesktop && sections.includes('backupCompare')) {
+        const runsCompared = { before: pair.before, after: pair.after };
+        const compared = await ipc.compareBackupRuns(runsCompared.before, runsCompared.after, true);
+        beforeAfter = beforeAfterModel(compared, runsCompared, {
           subtitle: [meta.customer, meta.name, meta.site].filter(Boolean).join(' · '),
+          // Fixed on purpose: a record read elsewhere says UTC and means it.
           made: new Date(made).toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
         });
       }
@@ -582,13 +733,15 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       try {
         run = newest ? await ipc.asbuiltData(newest.id) : undefined;
       } catch (err) {
-        leftOut = t('asbuilt.workbookRunLeftOut', { run: newest!.id, error: err instanceof Error ? err.message : String(err) });
+        leftOut = t('asbuilt.workbookRunLeftOut', { run: runName(newest!.startedMs), error: err instanceof Error ? err.message : String(err) });
       }
     }
     await runExport(`${slug(meta.name)}-as-built.xlsx`, () => asBuiltWorkbook(scopedDoc(), new Date(), run ? asBuiltView(run) : undefined), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     if (leftOut) {
-      const saved = useStore.getState().statusMessage;
-      useStore.getState().setStatusMessage(saved ? `${saved}. ${leftOut}` : leftOut);
+      const now = useStore.getState();
+      const saved = now.statusMessage;
+      // The file's path stays beside the longer line.
+      now.setStatusMessage(saved ? `${saved}. ${leftOut}` : leftOut, statusWrittenPath(now));
     }
   };
 
@@ -599,6 +752,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       ['Role', d.role ?? ''], ['Site', d.site ?? ''], ['Rack', [d.rack, d.rackU !== undefined ? `U${d.rackU}` : ''].filter(Boolean).join(' ')],
       ['Hostname', d.hostname ?? ''], ['MAC', d.mac ?? ''], ['Software', d.osVersion ?? ''], ['Tags', (d.tags ?? []).join(', ')], ['Notes', d.notes ?? ''],
     ];
+    const checked = checkedIds(useStore.getState().doc.probes);
     void runExport(
       `${slug(meta.name)}-diagram.html`,
       () =>
@@ -616,7 +770,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                   id: n.id,
                   label: d.label,
                   type: DEVICE_LABEL[d.deviceType] ?? d.deviceType,
-                  status: STATUS_LABEL[nodeStatus(n.id)],
+                  // A section or a box nobody checks has no status to give.
+                  status: countedByHealth(n, checked) ? STATUS_LABEL[nodeStatus(n.id)] : '',
                   addresses: (d.addresses ?? []).map((a) => a.address).filter(Boolean),
                   facts: facts(d),
                 };
@@ -727,6 +882,8 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         // A stack profiles like anything else.
         stackKind: d.stackKind,
         stackMembers: d.stackMembers,
+        sshPort: d.sshPort,
+        telnetPort: d.telnetPort,
       };
     });
     void runExport(`${slug(meta.name)}-devices.csv`, () => nodesToCsv(rows), 'text/csv');
@@ -763,12 +920,13 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // The page choice has to reach the print job, and only `@page` can carry
     // it — a stylesheet cannot be told a paper size any other way.
     const style = document.createElement('style');
-    // A page drawn as a paper size prints on that paper; at 1:1 the
-    // canvas is given the sheet's size on paper and the viewport is set by
-    // the canvas (PRINT_ACTUAL_ZOOM) while `printing` is on.
+    // A page drawn as a paper size prints on that paper, as its files are
+    // sized to it; at 1:1 the canvas is given the sheet's size on paper and
+    // the viewport is set by the canvas (PRINT_ACTUAL_ZOOM) while
+    // `printing` is on.
     const pg = pgNow();
-    const drawn = pg.canvas.pageSize;
-    const sheetName = drawn ? `${PAGE_SIZES.find((x) => x.id === drawn.id)?.name ?? 'A4'} ${drawn.orientation}` : paper.width === 0 ? '' : `${paper.name} ${settings.orientation}`;
+    const on = paperOf(pg);
+    const sheetName = on.paper.width === 0 ? '' : `${on.paper.name} ${on.orientation}`;
     const actual = settings.printScale === 'actual';
     const sheet = effectivePage(pg.canvas.sheetRect, pg.nodes);
     style.textContent =
@@ -815,13 +973,13 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     const session = useStore.getState().session;
     const md = buildMarkdownReport({
       meta,
+      timeFormat: settings.timeFormat,
       events: eventsNow(),
       counts: healthCounts(useStore.getState()),
       // Every page: a validation report is a record, not a drawing.
-      nodeCount: allNodes(scopedDoc()).filter((n) => n.type === 'device').length,
+      nodeCount: allNodes(scopedDoc()).filter(isDevice).length,
       linkCount: allEdges(scopedDoc()).length,
       sessionStart: session.startedAt,
-      // eslint-disable-next-line react-hooks/purity -- runs from an event handler, not during render
       sessionEnd: session.state === 'stopped' ? Date.now() : null,
       cables: cableSchedule(docNow()),
       // The pages asked for, drawn into the report.
@@ -846,12 +1004,12 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       // wherever it is brought in it is offered that workspace again and
       // never lands less private than it was.
       const stamp = await ipc.projectWorkspaceStamp(meta.id);
-      const { json, yaml } = projectFolderFiles({ ...project, ...(stamp ? { workspace: stamp } : {}) } as unknown as Record<string, unknown>);
+      const { json, yaml } = await projectFolderFiles({ ...project, ...(stamp ? { workspace: stamp } : {}) } as unknown as Record<string, unknown>);
       // The folder is a token a dialog (or the chosen export folder) gave.
       const target = await ipc.pickExportFolder(folder);
       if (!target) return;
       const dir = await ipc.saveProjectFolder(target.token, slug(meta.name) || 'project', json, yaml);
-      useStore.getState().setStatusMessage(`Saved ${dir} — project.corelens opens in Corelens; project.yaml is the readable copy`);
+      useStore.getState().setStatusMessage(`Saved ${dir} — project.corelens opens in Corelens; project.yaml is the readable copy`, dir);
     } catch (err) {
       useStore.getState().setStatusMessage(err instanceof Error ? err.message : String(err));
     }
@@ -882,18 +1040,19 @@ export function TopBar({ onExit }: { onExit: () => void }) {
     // The workspace's name and its two switches, and nothing else of it.
     const stamp = await ipc.projectWorkspaceStamp(meta.id);
     const stamped = stamp ? { ...project, workspace: stamp } : project;
-    const payload = withCredentials
-      ? { ...stamped, vault: await ipc.exportVault(wanted) }
-      : stamped;
+    const vault = withCredentials ? await ipc.exportVault(wanted) : null;
+    const held = loginsHeld(vault);
+    const carries = carriesLogins(vault);
+    const payload = carries ? { ...stamped, vault } : stamped;
     if (withCredentials) {
       useStore.getState().setStatusMessage(
-        wanted.length
-          ? `The package carries ${wanted.length} saved ${wanted.length === 1 ? 'credential' : 'credentials'} — the ones this project refers to, and no other project's.`
+        held > 0
+          ? `The package carries ${held} saved ${held === 1 ? 'credential' : 'credentials'} — the ones this project refers to, and no other project's.`
           : 'This project refers to no saved credential, so the package carries none.',
       );
     }
     await runExport(
-      withCredentials ? `${slug(meta.name)}-with-credentials.corelens` : `${slug(meta.name)}.corelens`,
+      carries ? `${slug(meta.name)}-with-credentials.corelens` : `${slug(meta.name)}.corelens`,
       () => JSON.stringify(payload, null, 2),
       'application/json',
       true,
@@ -905,7 +1064,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
       {recovery && (
         <div className="cv-recovery" role="alert">
           <span>
-            Unsaved work from {new Date(recovery.savedAt).toLocaleTimeString()} was found —
+            Unsaved work from {times.when(recovery.savedAt, false)} was found —
             this session ended before it could be saved.
           </span>
           <button type="button" className="cv-btn cv-btn-small" onClick={() => useStore.getState().restoreRecovery()}>
@@ -916,7 +1075,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           </button>
         </div>
       )}
-    <header className="cv-topbar">
+    <header className="cv-topbar" ref={bar}>
       <div className="cv-topbar-left">
         {/* The mark, drawn rather than imported, beside the name. */}
         <span className="cv-brand" title="Corelens Desktop AI — © 2026 Ritaj LLC">
@@ -936,7 +1095,9 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           </svg>
           <span className="cv-sr">Corelens Desktop AI</span>
         </span>
-        <span className="cv-project-name" title={meta.description}>
+        {/* Pointed at, the name says all of itself: it is cut where the
+            bar has no room for it. Then what the project is described as. */}
+        <span className="cv-project-name" title={meta.description ? `${meta.name}\n${meta.description}` : meta.name}>
           {meta.name}
         </span>
         {(meta.customer || meta.site) && (
@@ -945,9 +1106,6 @@ export function TopBar({ onExit }: { onExit: () => void }) {
           </span>
         )}
         {meta.ticket && <span className="cv-ticket">{meta.ticket}</span>}
-        {/* What is running, beside the save state, one line each —
-            Only while a screen hides the dock and its strip. */}
-        {dockCovered && <JobsBar compact />}
         {/* Claude using Corelens through MCP: the tool and the device, while it runs. */}
         <AiActivity />
         {/* What the project's workspace allows: local only, or assistants in or out. */}
@@ -962,17 +1120,18 @@ export function TopBar({ onExit }: { onExit: () => void }) {
              to anybody who cannot tell this green from this grey. */
           role="status"
           aria-live="polite"
+          title={saveText}
         >
           {save.tone === 'acknowledged' && <span className="cv-save-tick" aria-hidden="true"><ChromeIcon name="check" size={12} /></span>}
           {/* In an element of its own: the state is a row of a tick and
               this, and only a block of text can end in an ellipsis. */}
-          <span className="cv-save-text">{save.at === null ? save.label : `${save.label} ${new Date(save.at).toLocaleTimeString()}`}</span>
+          <span className="cv-save-text">{saveText}</span>
         </span>
         {/* The document's own verbs, beside its save state. */}
         <span className="cv-doc-verbs" role="group" aria-label={t('topbar.document')}>
           <IconButton icon="save" label={t('topbar.save')} shortcut="Ctrl+S" region="save" onClick={() => void useStore.getState().saveProject()} />
-          <IconButton icon="undo" label={t('topbar.undo')} shortcut="Ctrl+Z" region="undo" onClick={() => useStore.getState().undo()} />
-          <IconButton icon="redo" label={t('topbar.redo')} shortcut="Ctrl+Y" region="redo" onClick={() => useStore.getState().redo()} />
+          <IconButton icon="undo" className="cv-bar-few" label={t('topbar.undo')} shortcut="Ctrl+Z" region="undo" onClick={() => useStore.getState().undo()} />
+          <IconButton icon="redo" className="cv-bar-few" label={t('topbar.redo')} shortcut="Ctrl+Y" region="redo" onClick={() => useStore.getState().redo()} />
         </span>
       </div>
 
@@ -994,20 +1153,20 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         {updateWaiting && (
           <button type="button" className="cv-btn cv-btn-start cv-btn-update" data-action="update-available"
             title={t('topbar.updateAvailableTitle')}
-            onClick={() => void useStore.getState().openUpdateFromProject()}>
+            onClick={() => void useStore.getState().openAppSettingsFromProject('updates')}>
             {t('topbar.updateAvailable', { version: updateWaiting })}
           </button>
         )}
-        <IconButton icon="search" className="cv-btn-search" label={t('topbar.search')} shortcut="Ctrl+K" region="search"
+        <IconButton icon="search" className="cv-btn-search cv-bar-folds" label={t('topbar.search')} shortcut="Ctrl+K" region="search"
           onClick={() => useStore.getState().requestCommandPalette(true)} />
 
-        <button type="button" className="cv-btn" data-action="diagnose-open" title={t('diagnose.open')} onClick={() => useStore.getState().requestDiagnose({ scope: 'project' }, false)}>
+        <button type="button" className="cv-btn cv-bar-folds" data-action="diagnose-open" title={t('diagnose.open')} onClick={() => useStore.getState().requestDiagnose({ scope: 'project' }, false)}>
           <ChromeIcon name="pulse" /> <span className="cv-diagnose-label">{t('diagnose.button')}</span>
         </button>
-        <button type="button" className="cv-btn" data-region="import" onClick={() => useStore.getState().setImportOpen('choose')}>
+        <button type="button" className="cv-btn cv-bar-folds" data-region="import" onClick={() => useStore.getState().setImportOpen('choose')}>
           {t('import.open')}
         </button>
-        <details className="cv-dropdown" ref={exportMenu} onToggle={(e) => setExportOpen(e.currentTarget.open)}>
+        <details className="cv-dropdown cv-export" ref={exportMenu} onToggle={(e) => setExportOpen(e.currentTarget.open)}>
           <summary className="cv-btn">Export</summary>
           <div
             className="cv-dropdown-menu"
@@ -1038,7 +1197,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                 )}
               </div>
             )}
-            <label className="cv-check cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
+            <label className="cv-dropdown-field cv-dropdown-check" onClick={(e) => e.stopPropagation()}>
               <input
                 type="checkbox"
                 checked={printFriendly}
@@ -1083,34 +1242,41 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                   {sheetsShown > 1 ? t('export.sheetsCount', { count: sheetsShown }) : t('export.sheets')}
                 </button>
                 <div className="cv-dropdown-field" onClick={(e) => e.stopPropagation()}>
-                  <label>
-                    Page
-                    <select
-                      className="cv-input"
-                      value={settings.paper}
-                      onChange={(e) => useStore.getState().setSettings({ paper: e.target.value })}
-                    >
-                      {PAPERS.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {paper.width > 0 && (
+                  {/* A page given a size above the canvas is exported at
+                      that size, and is not asked about here. The paper for
+                      this export is asked only for a page with none. */}
+                  {asksPaper && (
                     <label>
-                      Way round
+                      {menuPaper?.own ? t('export.pageOthers') : t('export.page')}
                       <select
                         className="cv-input"
+                        data-field="export-paper"
+                        value={paperById(settings.paper).id}
+                        onChange={(e) => useStore.getState().setSettings({ paper: e.target.value })}
+                      >
+                        {PAPERS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.width === 0 ? t('export.pageFit') : p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {asksPaper && paperById(settings.paper).width > 0 && (
+                    <label>
+                      {t('export.wayRound')}
+                      <select
+                        className="cv-input"
+                        data-field="export-way-round"
                         value={settings.orientation}
                         onChange={(e) =>
                           useStore.getState().setSettings({
-                            orientation: e.target.value as 'portrait' | 'landscape',
+                            orientation: e.target.value === 'portrait' ? 'portrait' : 'landscape',
                           })
                         }
                       >
-                        <option value="landscape">Landscape</option>
-                        <option value="portrait">Portrait</option>
+                        <option value="landscape">{t('export.landscape')}</option>
+                        <option value="portrait">{t('export.portrait')}</option>
                       </select>
                     </label>
                   )}
@@ -1127,7 +1293,7 @@ export function TopBar({ onExit }: { onExit: () => void }) {
                       <option value="actual">1:1 — the page's own size</option>
                     </select>
                   </label>
-                  <span className="cv-help">{pageNote}</span>
+                  <span className="cv-help" data-hint="export-page">{pageNote}</span>
                 </div>
 
                 <button type="button" onClick={() => void printOnPaper()}>
@@ -1240,11 +1406,35 @@ export function TopBar({ onExit }: { onExit: () => void }) {
         </details>
 
         {/* The guide is in the app, not only in the repository. */}
-        <IconButton icon="help" className="cv-btn-help" label={t('help.open')} region="help"
+        <IconButton icon="help" className="cv-btn-help cv-bar-few" label={t('help.open')} region="help"
           onClick={() => useStore.getState().setHelpOpen(true)} />
         <details className="cv-dropdown cv-more">
-          <summary className="cv-icon-btn" title={t('topbar.more')} aria-label={t('topbar.more')}><ChromeIcon name="more" /></summary>
+          <summary ref={moreButton} className="cv-icon-btn" onClick={() => setFolded(bar.current?.dataset.fit === 'few' ? 'few' : bar.current?.dataset.fit === 'fold' ? 'fold' : 'none')} title={t('topbar.more')} aria-label={t('topbar.more')}><ChromeIcon name="more" /></summary>
           <div className="cv-dropdown-menu" onClick={(e) => { (e.currentTarget.parentElement as HTMLDetailsElement).open = false; }}>
+            {folded === 'few' && (
+              <>
+                <button type="button" data-more="undo" onClick={() => useStore.getState().undo()}>{t('topbar.undo')}<kbd>Ctrl+Z</kbd></button>
+                <button type="button" data-more="redo" onClick={() => useStore.getState().redo()}>{t('topbar.redo')}<kbd>Ctrl+Y</kbd></button>
+                <div className="cv-menu-sep" role="separator" />
+              </>
+            )}
+            {folded !== 'none' && (
+              <>
+                <button type="button" data-more="search" onClick={() => useStore.getState().requestCommandPalette(true)}>{t('topbar.search')}<kbd>Ctrl+K</kbd></button>
+                <button type="button" data-more="diagnose" onClick={() => useStore.getState().requestDiagnose({ scope: 'project' }, false)}>{t('diagnose.button')}</button>
+                <button type="button" data-more="import" onClick={() => useStore.getState().setImportOpen('choose')}>{t('import.open')}</button>
+                <button type="button" data-more="export" onClick={() => { if (exportMenu.current) exportMenu.current.open = true; }}>{t('topbar.export')}</button>
+                <div className="cv-menu-sep" role="separator" />
+              </>
+            )}
+            {folded === 'few' && (
+              <>
+                {updateWaiting && (
+                  <button type="button" data-more="update" onClick={() => void useStore.getState().openAppSettingsFromProject('updates')}>{t('topbar.updateAvailable', { version: updateWaiting })}</button>
+                )}
+                <button type="button" data-more="help" onClick={() => useStore.getState().setHelpOpen(true)}>{t('help.open')}</button>
+              </>
+            )}
             <button type="button" onClick={() => setAbout(true)}>About</button>
             <button
               type="button"
@@ -1293,7 +1483,6 @@ const HealthStrip = memo(function HealthStrip() {
           title={t('topbar.countFilter', { status: STATUS_LABEL[st] })}
           onClick={() => {
             const s = useStore.getState();
-            s.setPanelOpen(true);
             // Down to the Down list; Warning to problems; the rest just
             // open the full list the count stands for.
             s.requestDockFilter(st === 'down' ? 'down' : st === 'warning' ? 'problems' : 'all');
@@ -1332,12 +1521,14 @@ const RunControl = memo(function RunControl() {
   }
   const every = Math.min(...(probes.length ? probes.map((p) => p.intervalSeconds) : [5]));
   return (
-    <span className={`cv-run-pill is-${state}`} data-region="run-pill">
+    <span className={`cv-run-pill is-${state}`} data-region="run-pill" title={state === 'running' ? `${t('topbar.checking', { count: checkedCount })}${t('topbar.checkingEvery', { seconds: every })}` : undefined}>
       <span className="cv-run-state">
         <span className="cv-run-dot" aria-hidden="true" />
-        {state === 'running'
-          ? t('topbar.checking', { count: checkedCount, seconds: every })
-          : state === 'starting' ? t('topbar.starting') : t('topbar.stopping')}
+        <span className="cv-run-words">
+          {state === 'running'
+            ? <>{t('topbar.checking', { count: checkedCount })}<span className="cv-run-every">{t('topbar.checkingEvery', { seconds: every })}</span></>
+            : state === 'starting' ? t('topbar.starting') : t('topbar.stopping')}
+        </span>
       </span>
       <button type="button" className="cv-run-stop" onClick={() => void useStore.getState().stopValidation()} disabled={state !== 'running'}>
         {t('topbar.stop')}
@@ -1374,19 +1565,17 @@ function Clock() {
 }
 
 function AboutDialog({ onClose }: { onClose: () => void }) {
-  const [info, setInfo] = useState<{ version: string; dataDir: string; edition?: 'direct' | 'store' } | null>(null);
+  const [info, setInfo] = useState<{ version: string; dataDir: string } | null>(null);
   useEffect(() => {
     void ipc.appInfo().then(setInfo);
   }, []);
-  // The licence state as Rust worked it out; the App Store's copy is
-  // licensed by Apple and needs no licence file.
+  // The licence state as Rust worked it out.
   const [licence] = useLicence();
   const licenceTone = licenceNotice(licence)?.tone;
-  const bought = info?.edition === 'store';
 
   return (
     <div className="cv-modal-backdrop" onClick={onClose} role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="About Corelens Desktop AI">
+      <div ref={keepKeyboardIn} className="cv-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="About Corelens Desktop AI" data-region="about">
         <h2>About Corelens Desktop AI</h2>
         <p className="cv-mono cv-help">
           Version {info?.version ?? '…'} · built {__BUILT_ON__}
@@ -1399,41 +1588,27 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           </a>
         </p>
         <h3>{t('about.licence')}</h3>
-        {/* The App Store's copy says where it came from in its own lead below. */}
-        {licence && typeof licence.state === 'string' && !(bought && licence.state === 'notRequired') && (
+        {licence && typeof licence.state === 'string' && (
           <p className={`cv-licence-state${licenceTone ? ` is-${licenceTone}` : ''}`} data-field="about-licence-state" data-state={licence.state}>
             {licenceSentence(licence)}
           </p>
         )}
-        {bought ? (
-          <>
-            <p>
-              <strong>{t('about.licence.storeLead')}</strong> {t('about.licence.storeBody')}
-            </p>
-            <p>
-              <strong>{t('about.licence.storeNotPassed')}</strong> {t('about.licence.storeWhere')}
-            </p>
-          </>
-        ) : (
-          <p>
-            <strong>{t('about.licence.lead')}</strong> {t('about.licence.body')}
-          </p>
-        )}
-        {/* LICENSE does not cover the App Store's copy, so it is not pointed at. */}
-        <p className="cv-help">{t(bought ? 'about.licence.storeReserved' : 'about.licence.reserved')}</p>
+        <p>
+          <strong>{t('about.licence.lead')}</strong> {t('about.licence.body')}
+        </p>
+        <p className="cv-help">{t('about.licence.reserved')}</p>
         <h3>{t('about.components')}</h3>
         <p className="cv-help">{t('about.components.body')}</p>
         <p className="cv-help" data-field="about-trademarks">{t('about.trademarks')}</p>
         <h3>Where your data lives</h3>
         <p className="cv-mono cv-help">{info?.dataDir ?? '…'}</p>
-        <h3>Privacy</h3>
-        <p>
-          Diagrams, notes, probe configuration and results stay on this machine. Corelens has no
-          account, no cloud sync and no telemetry.{' '}
-          {bought
-            ? 'It makes no request that you did not point at your own network or at an AI provider you chose: the App Store keeps this copy up to date, and Corelens itself never checks for updates.'
-            : 'The one request it can make that you did not point at your own network or at an AI provider you chose is a check for a newer release at the publisher’s update address, updates.ritajit.com, and the download of that release if you install it. The check is made only when you press the button under Settings or switch on the automatic check there, which is off until you do.'}
-        </p>
+        <h3>{t('about.privacy')}</h3>
+        <p>{t('about.privacy.stays')}</p>
+        <p>{t('about.privacy.leaves')}</p>
+        <ul className="cv-about-requests" data-region="about-requests">
+          {(['update', 'provider', 'advisories', 'management', 'yours', 'policy'] as const).map((k) => <li key={k}>{t(`about.privacy.${k}`)}</li>)}
+        </ul>
+        <p className="cv-help">{t('about.privacy.more')}</p>
         <h3>What a green link actually means</h3>
         <p>
           Every check runs from this machine. A passing check proves this host reached the
@@ -1441,9 +1616,12 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
           drawn line in the path is healthy, and it does not prove end-to-end application traffic.
           Each link shows status according to the health rule you selected for it.
         </p>
-        <button type="button" className="cv-btn" onClick={onClose}>
-          Close
-        </button>
+        <div className="cv-modal-actions">
+          <ReleaseNotesButton />
+          <button type="button" className="cv-btn" data-escape onClick={onClose}>
+            Close
+          </button>
+        </div>
       </div>
     </div>
   );

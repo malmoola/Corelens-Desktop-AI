@@ -31,6 +31,8 @@ import {
   squareWaypoints,
 } from './linkLayout';
 import { linkPath } from './linkPath';
+import { flattenPath } from './pathMeasure';
+import { nameBlockHeight } from './portLabels';
 import { nearestPort, portedOf } from './portPoints';
 import { obstaclesFor } from './avoidRoute';
 import { SCENARIOS } from './linkLayout.golden';
@@ -1120,5 +1122,196 @@ describe('a cable written into the page more than once', () => {
     expect(after.get('b')).toEqual(full.get('b'));
     expect(after.get('b')!.under).toBe('a');
     expect(after.get('b')!.t).toEqual(after.get('a')!.t);
+  });
+});
+
+describe('a link along a row with something in it', () => {
+  const KINDS = ['straight', 'bezier', 'smoothstep', 'step'];
+  // A pair and a third device level with it, cabled to the far one of the two.
+  const row = [glyph('a', 0, 100, 'core-switch'), glyph('b', 150, 100, 'core-switch'), glyph('c', 500, 100, 'core-switch')];
+  /** The nearest a drawn line comes to a device's box: 0 where it runs in it. */
+  const clear = (d: string, n: ReturnType<typeof glyph>, foot = 0) => {
+    const p = flattenPath(d);
+    let gap = Infinity;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      for (let k = 0; k <= 50; k += 1) {
+        const x = p[i]! + ((p[i + 2]! - p[i]!) * k) / 50;
+        const y = p[i + 1]! + ((p[i + 3]! - p[i + 1]!) * k) / 50;
+        gap = Math.min(gap, Math.hypot(Math.max(n.position.x - x, 0, x - n.position.x - 76), Math.max(n.position.y - y, 0, y - n.position.y - 76 - foot)));
+      }
+    }
+    return gap;
+  };
+  const drawn = (nodes: ReturnType<typeof glyph>[], edges: ReturnType<typeof link>[], id: string) =>
+    linkPath(edges.find((e) => e.id === id)!.data.pathType as 'straight', layout(nodes, edges).get(id)!).path;
+
+  it.each(KINDS)('goes over the other one of a pair with a clear gap, and not behind it: %s', (pathType) => {
+    const edges = [link('ab', 'a', 'b', { pathType }), link('ac', 'a', 'c', { pathType }), link('bc', 'b', 'c', { pathType })];
+    expect(clear(drawn(row, edges, 'ac'), row[1]!)).toBeGreaterThanOrEqual(16);
+    // The two next to each other are joined straight across, as ever.
+    expect(layout(row, edges).get('ab')!.s.side).toBe('r');
+    expect(layout(row, edges).get('bc')!.s.side).toBe('r');
+    // The same whichever way round the link was drawn.
+    expect(clear(drawn(row, [link('ca', 'c', 'a', { pathType })], 'ca'), row[1]!)).toBeGreaterThanOrEqual(16);
+  });
+
+  it.each(KINDS)('goes under it and its name where something stands over the row: %s', (pathType) => {
+    const nodes = [...row, glyph('up', 220, 0)];
+    const edges = [link('ac', 'a', 'c', { pathType })];
+    for (const n of [row[1]!, nodes[3]!]) expect(clear(drawn(nodes, edges, 'ac'), n, nameBlockHeight(n.data))).toBeGreaterThan(8);
+  });
+
+  it.each(KINDS)('is not laid on another that goes past the same device: %s', (pathType) => {
+    const nodes = [...row, glyph('d', 700, 100)];
+    const edges = [link('ac', 'a', 'c', { pathType }), link('ad', 'a', 'd', { pathType }), link('bd', 'b', 'd', { pathType })];
+    const heights = edges.map((e) => Math.min(...layout(nodes, edges).get(e.id)!.points!.map((p) => p.y)));
+    expect(new Set(heights).size).toBe(3);
+  });
+
+  it.each(KINDS)('goes over it from the ports its labels name as well, as the links of a discovery do: %s', (pathType) => {
+    const ported = row.map((n) => ({ ...n, data: { ...n.data, portCount: 4, portNaming: 'Gi1/0/{n}' } }));
+    const edges = [link('ac', 'a', 'c', { pathType, sourcePortLabel: 'Gi1/0/2', targetPortLabel: 'Gi1/0/3' }), link('ca', 'c', 'a', { pathType, sourcePortLabel: 'Gi1/0/1', targetPortLabel: 'Gi1/0/4' })];
+    for (const e of edges) expect(clear(drawn(ported, edges, e.id), row[1]!), e.id).toBeGreaterThanOrEqual(16);
+  });
+
+  it('is left as it was put where an end was placed by hand, and goes straight where the row is clear', () => {
+    const anchored = layout(row, [link('ac', 'a', 'c', { pathType: 'bezier', sourceAnchor: { x: 1, y: 0.5 }, pinnedSides: true })]).get('ac')!;
+    expect(anchored.points).toBeNull();
+    const open = layout([row[0]!, glyph('b', 150, 400), row[2]!], [link('ac', 'a', 'c', { pathType: 'bezier' })]).get('ac')!;
+    expect(open.points).toBeNull();
+    // A section, a title or a drawn box is no device in the way.
+    const boxed = layout([row[0]!, { ...glyph('z', 120, 60, 'zone'), width: 200, height: 200 }, row[2]!], [link('ac', 'a', 'c', { pathType: 'bezier' })]).get('ac')!;
+    expect(boxed.points).toBeNull();
+  });
+
+  it('keeps the sides it left by when a run of it is bent by hand', () => {
+    const plain = layout(row, [link('ac', 'a', 'c')]).get('ac')!;
+    const bent = layout(row, [link('ac', 'a', 'c', { waypoints: [{ x: plain.s.x, y: 20 }, { x: plain.t.x, y: 20 }] })]).get('ac')!;
+    expect([bent.s.side, bent.t.side]).toEqual(['t', 't']);
+  });
+
+  it('is laid out afresh when a device is let go in its row, or leaves it, by a drop that touched neither end', () => {
+    const edges = [link('ac', 'a', 'c', { pathType: 'bezier' })];
+    const opts = { shapeOf: canvasShapeOf('glyph') };
+    const away = [row[0]!, glyph('b', 150, 500, 'core-switch'), row[2]!];
+    for (const [from, to] of [[away, row], [row, away]] as const) {
+      const base = { nodes: from, layout: layoutLinks(from, edges, opts) };
+      // The one device that moved is an object of its own; the others are not.
+      const after = to.map((n, i) => (i === 1 ? n : from[i]!));
+      expect([...layoutLinksAfterDrop(base, after, edges, opts)!]).toEqual([...layoutLinks(after, edges, opts)]);
+    }
+    expect(layoutLinks(row, edges, opts).get('ac')!.past).toBe(true);
+  });
+
+  /** How often the lines of two links cross each other. */
+  const crossings = (a: string, b: string) => {
+    const [p, q] = [flattenPath(a), flattenPath(b)];
+    const turn = (ax: number, ay: number, bx: number, by: number, x: number, y: number) => Math.sign((bx - ax) * (y - ay) - (by - ay) * (x - ax));
+    let n = 0;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      for (let k = 0; k + 3 < q.length; k += 2) {
+        const [a1, a2, b1, b2] = [p[i]!, p[i + 1]!, p[i + 2]!, p[i + 3]!];
+        const [c1, c2, d1, d2] = [q[k]!, q[k + 1]!, q[k + 2]!, q[k + 3]!];
+        if (turn(a1, a2, b1, b2, c1, c2) * turn(a1, a2, b1, b2, d1, d2) < 0 && turn(c1, c2, d1, d2, a1, a2) * turn(c1, c2, d1, d2, b1, b2) < 0) n += 1;
+      }
+    }
+    return n;
+  };
+
+  it('is judged by the line it is drawn along, where one of its devices is lower than the other', () => {
+    const ends = [glyph('a', 0, 0), glyph('c', 400, 110)];
+    // Level with the first of them: the run out of it goes through this one,
+    // and the straight line between the two passes under it.
+    const high = [...ends, glyph('b', 120, -30)];
+    // Level with the second, before the run turns down: the other way round.
+    const low = [...ends, glyph('b', 120, 70)];
+    const at = (nodes: ReturnType<typeof glyph>[], pathType: string) => layout(nodes, [link('ac', 'a', 'c', { pathType })]).get('ac')!;
+    for (const pathType of ['smoothstep', 'step', 'bezier']) {
+      expect(at(high, pathType).past, pathType).toBe(true);
+      expect(clear(drawn(high, [link('ac', 'a', 'c', { pathType })], 'ac'), high[2]!), pathType).toBeGreaterThanOrEqual(16);
+      // The same from the other end of it.
+      expect(layout(high, [link('ca', 'c', 'a', { pathType })]).get('ca')!.past, pathType).toBe(true);
+    }
+    for (const pathType of ['smoothstep', 'step']) {
+      expect(at(low, pathType).past, pathType).toBeUndefined();
+      expect(at(low, pathType).s.side, pathType).toBe('r');
+      expect(clear(drawn(low, [link('ac', 'a', 'c', { pathType })], 'ac'), low[2]!), pathType).toBeGreaterThan(16);
+    }
+    expect(at(high, 'straight').past).toBeUndefined();
+    expect(at(low, 'straight').past).toBe(true);
+  });
+
+  it('goes past only what is drawn', () => {
+    const edges = [link('ac', 'a', 'c')];
+    const opts = (drawnIds: string[]) => ({ shapeOf: canvasShapeOf('glyph'), drawn: new Set(drawnIds) });
+    const all = nextLayoutPass(null, row, edges, 'glyph', false, opts(['a', 'b', 'c']));
+    expect(all.layout.get('ac')!.past).toBe(true);
+    // A filter takes the one between off the page, and gives it back.
+    const hidden = nextLayoutPass(all, row, edges, 'glyph', false, opts(['a', 'c']));
+    expect(hidden.layout.get('ac')!.past).toBeUndefined();
+    expect(hidden.layout.get('ac')!.s.side).toBe('r');
+    expect(nextLayoutPass(hidden, row, edges, 'glyph', false, opts(['a', 'b', 'c'])).layout.get('ac')!.past).toBe(true);
+  });
+
+  it.each(KINDS)('runs within another that turns the same way, and never across it: %s', (pathType) => {
+    const five = [...row, glyph('d', 700, 100), glyph('e', 900, 100)];
+    const sets = [
+      // From one device to two further on, whichever way each is drawn.
+      [link('1', 'a', 'c', { pathType }), link('2', 'a', 'd', { pathType }), link('3', 'e', 'a', { pathType })],
+      [link('1', 'e', 'c', { pathType }), link('2', 'a', 'e', { pathType }), link('3', 'b', 'e', { pathType })],
+      // Several cables between the same two.
+      [link('1', 'a', 'c', { pathType }), link('2', 'c', 'a', { pathType }), link('3', 'a', 'c', { pathType })],
+      // To either side of one in the middle.
+      [link('1', 'c', 'a', { pathType }), link('2', 'c', 'e', { pathType })],
+    ];
+    for (const nodes of [five, [...five, glyph('up', 220, 0), glyph('up-2', 620, 0)]]) {
+      for (const edges of sets) {
+        const lines = edges.map((e) => drawn(nodes, edges, e.id));
+        for (let i = 0; i < lines.length; i += 1) for (let k = i + 1; k < lines.length; k += 1) expect(crossings(lines[i]!, lines[k]!), `${edges[i]!.source}${edges[i]!.target} ${edges[k]!.source}${edges[k]!.target}`).toBe(0);
+      }
+    }
+  });
+
+  it('keeps a height set by hand when the device between is taken away, or its own devices are moved along', () => {
+    const plain = layout(row, [link('ac', 'a', 'c')]).get('ac')!;
+    const waypoints = [{ x: plain.s.x, y: 20 }, { x: plain.t.x, y: 20 }];
+    const bent = [link('ac', 'a', 'c', { waypoints })];
+    const heights = (nodes: ReturnType<typeof glyph>[]) => {
+      const lay = layout(nodes, bent).get('ac')!;
+      expect([lay.s.side, lay.t.side]).toEqual(['t', 't']);
+      return linkPath('smoothstep', lay, waypoints).corners!.map((p) => p.y);
+    };
+    expect(heights([row[0]!, row[2]!])).toEqual([94, 20, 20, 94]);
+    expect(heights([row[0]!, glyph('b', 150, 500), row[2]!])).toEqual([94, 20, 20, 94]);
+    expect(heights([glyph('a', -100, 100), row[2]!])).toEqual([94, 20, 20, 94]);
+    // Under the two as well.
+    const under = layout([row[0]!, row[2]!], [link('ac', 'a', 'c', { waypoints: waypoints.map((p) => ({ ...p, y: 260 })) })]).get('ac')!;
+    expect([under.s.side, under.t.side]).toEqual(['b', 'b']);
+    // And the pass for the drop alone says what the full one does.
+    const opts = { shapeOf: canvasShapeOf('glyph') };
+    const away = [row[0]!, glyph('b', 150, 500, 'core-switch'), row[2]!];
+    expect([...layoutLinksAfterDrop({ nodes: row, layout: layoutLinks(row, bent, opts) }, away, bent, opts)!]).toEqual([...layoutLinks(away, bent, opts)]);
+    // A link bent between its two sides goes on leaving by them.
+    const side = layout([row[0]!, row[2]!], [link('ac', 'a', 'c', { waypoints: [{ x: 250, y: 138 }, { x: 250, y: 20 }, { x: 400, y: 20 }, { x: 400, y: 138 }] })]).get('ac')!;
+    expect([side.s.side, side.t.side]).toEqual(['r', 'l']);
+  });
+
+  it.each(KINDS)('goes under the lines of text under its own two devices as well: %s', (pathType) => {
+    const shown = { showDetails: true, addresses: [{ address: '192.0.2.7' }] };
+    const nodes = [{ ...row[0]!, data: { ...row[0]!.data, ...shown } }, row[1]!, row[2]!, glyph('up', 220, 0)];
+    const lay = layout(nodes, [link('ac', 'a', 'c', { pathType })]).get('ac')!;
+    expect(lay.s.side).toBe('b');
+    expect(Math.max(...lay.points!.map((p) => p.y))).toBeGreaterThanOrEqual(176 + nameBlockHeight(nodes[0]!.data) + 8);
+  });
+
+  it('moves out from under a device whose details are turned on', () => {
+    const nodes = [...row.map((n) => ({ ...n, data: { ...n.data, addresses: [{ address: '192.0.2.7' }] } })), glyph('up', 220, 0)];
+    const edges = [link('ac', 'a', 'c')];
+    const opts = { shapeOf: canvasShapeOf('glyph') };
+    const first = nextLayoutPass(null, nodes, edges, 'glyph', false, opts);
+    const open = nodes.map((n, i) => (i === 1 ? { ...n, data: { ...n.data, showDetails: true } } : n));
+    const next = nextLayoutPass(first, open, edges, 'glyph', false, opts);
+    expect(clear(linkPath('smoothstep', next.layout.get('ac')!).path, open[1]!, nameBlockHeight(open[1]!.data))).toBeGreaterThan(8);
+    expect(next.layout).toEqual(layoutLinks(open, edges, opts));
   });
 });

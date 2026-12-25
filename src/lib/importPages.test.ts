@@ -59,6 +59,33 @@ describe('withImportedPages', () => {
     expect(got).toMatchObject({ pages: 2, devices: 3, links: 1, probes: 3, racks: 1 });
   });
 
+  it('numbers a page that came without a name on from the pages there are', () => {
+    const nameless: ProjectDocument = { pages: [page('x1', ''), page('x2', '  '), page('x3', 'Core')], activePageId: 'x1', probes: [] };
+    const got = withImportedPages(here(), nameless, { newId, projectId: 'mine' });
+    // Not the bare word "Page" beside the ones that have names.
+    expect(got.doc.pages.map((p) => p.name)).toEqual(['Core', 'Page 2', 'Page 3', 'Core 2']);
+  });
+
+  it('numbers a page called only by its number on from the pages there are', () => {
+    const numbered = (names: string[]): ProjectDocument => ({ pages: names.map((n, i) => page(`x${i}`, n)), activePageId: 'x0', probes: [] });
+    const into = (names: string[], from: string[]) => withImportedPages(numbered(names), numbered(from), { newId, projectId: 'mine' }).doc.pages.map((p) => p.name);
+    expect(into(['Page 1'], ['Page 1'])).toEqual(['Page 1', 'Page 2']);
+    expect(into(['Page 1'], ['Page 1', 'Page 2', 'Racks'])).toEqual(['Page 1', 'Page 2', 'Page 3', 'Racks']);
+    // A number somebody gave a page is part of its name.
+    expect(into(['VLAN 10'], ['VLAN 10'])).toEqual(['VLAN 10', 'VLAN 10 2']);
+  });
+
+  it('counts the devices brought across, and not the sections and shapes drawn about them', () => {
+    const other: ProjectDocument = {
+      pages: [page('x1', 'Floor', [node('s1'), node('s2'), node('room', { deviceType: 'zone' }), node('vlan', { deviceType: 'zone', boundaryKind: 'vlan' }), node('box', { deviceType: 'rectangle' })])],
+      activePageId: 'x1',
+      probes: [],
+    };
+    const got = withImportedPages(here(), other, { newId, projectId: 'mine' });
+    expect(got.devices).toBe(2);
+    expect(got.doc.pages[1]!.nodes).toHaveLength(5);
+  });
+
   it('gives everything brought across a fresh id, so nothing is shared with what was here', () => {
     const got = withImportedPages(here(), there(), { newId, projectId: 'me' });
     const nodeIds = allNodes(got.doc).map((n) => n.id);

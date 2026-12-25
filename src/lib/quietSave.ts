@@ -33,8 +33,15 @@ export interface QuietTimes {
 /** The autosave's times: two and a half seconds after a change, as before,
  *  then the first pause of seven tenths of a second. */
 export const AUTOSAVE_TIMES: QuietTimes = { after: 2500, quiet: 700, atMost: 15_000, holdLimit: 60_000 };
-/** The copy kept against a crash, on its own minute: at the next pause. */
-export const RECOVERY_TIMES: QuietTimes = { after: 0, quiet: 700, atMost: 10_000, holdLimit: 30_000 };
+/** The copy kept against an ending nobody is asked about (a crash, Quit from
+ *  the Dock, logging out): two seconds after a change, and so at most every
+ *  two seconds while changes go on. A short pause is looked for, not waited
+ *  for: the copy is of use only if it is made in time. */
+export const RECOVERY_TIMES: QuietTimes = { after: 2000, quiet: 150, atMost: 2300, holdLimit: 4000 };
+/** The part of the page's time writing that copy may take, on a project so
+ *  large that writing it can be felt: the next waits this many times as
+ *  long as the last took. */
+export const RECOVERY_REST = 40;
 
 /**
  * Runs `work` once, when the hands are next still. Returns what calls it

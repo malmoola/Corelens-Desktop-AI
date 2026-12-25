@@ -8,6 +8,8 @@
  * so the same button looked different on every desktop. These do not. The
  * device glyphs on the canvas are a different set and live in icons.tsx.
  */
+import type { CSSProperties } from 'react';
+
 export type ChromeIconName =
   | 'zoom-in' | 'zoom-out' | 'fit' | 'grid' | 'snap' | 'ground' | 'page'
   | 'pen' | 'eraser' | 'types' | 'arrange' | 'filter' | 'overview'
@@ -89,11 +91,15 @@ const GLYPHS: Record<ChromeIconName, JSX.Element> = {
 
 export const CHROME_ICON_NAMES = Object.keys(GLYPHS) as ChromeIconName[];
 
-/** One glyph, decorative: the button it sits in carries the name. */
+/** One glyph, decorative: the button it sits in carries the name. `size` is
+ *  in pixels at the interface's usual size, and grows with the interface
+ *  (`.cv-chrome-icon` in the stylesheet); on the drawing, whose sizes are
+ *  the page's own, it does not. */
 export function ChromeIcon({ name, size = 16, className }: { name: ChromeIconName; size?: number; className?: string }) {
   return (
     <svg
-      className={className}
+      className={className ? `cv-chrome-icon ${className}` : 'cv-chrome-icon'}
+      style={size === 16 ? undefined : ({ '--icon': size } as CSSProperties)}
       width={size}
       height={size}
       viewBox="0 0 16 16"

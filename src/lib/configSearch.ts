@@ -7,6 +7,7 @@
  */
 import type { ConfigSearchDevice, ConfigSearchResult } from './ipc';
 import type { ProjectDocument } from '../state/store';
+import { standsForDevice } from './deviceKind';
 
 /**
  * The folder a device's backups are filed under, made from its name the way
@@ -62,9 +63,9 @@ export function nodesForBackupDevices(
 ): { pageId: string | null; ids: string[]; found: number } {
   const per = doc.pages.map((p) => ({
     id: p.id,
-    ids: p.nodes.filter((n) => n.type === 'device' && devices.some((d) => isBackupOf(n.data as Drawn, d.device, d.address))).map((n) => n.id),
+    ids: p.nodes.filter((n) => standsForDevice(n) && devices.some((d) => isBackupOf(n.data as Drawn, d.device, d.address))).map((n) => n.id),
   }));
-  const found = devices.filter((d) => doc.pages.some((p) => p.nodes.some((n) => n.type === 'device' && isBackupOf(n.data as Drawn, d.device, d.address)))).length;
+  const found = devices.filter((d) => doc.pages.some((p) => p.nodes.some((n) => standsForDevice(n) && isBackupOf(n.data as Drawn, d.device, d.address)))).length;
   const here = per.find((p) => p.id === doc.activePageId && p.ids.length > 0);
   const best = here ?? per.reduce<(typeof per)[number] | null>((a, b) => (b.ids.length > (a?.ids.length ?? 0) ? b : a), null);
   return best ? { pageId: best.id, ids: best.ids, found } : { pageId: null, ids: [], found: 0 };

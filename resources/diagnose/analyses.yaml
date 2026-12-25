@@ -4,7 +4,7 @@
 # the tables the platform playbooks fill, so they do not depend on the
 # vendor. `{field}` in `says` is a field the analysis sets.
 format: 1
-version: 1
+version: 3
 analyses:
   - id: x.trunk_vlan_mismatch
     needs: [switchport, vlans]
@@ -122,6 +122,17 @@ analyses:
     says: "Connected switches see different roots for VLAN {vlan} ({roots}): the VLAN is split, or BPDUs are filtered between them."
     key: [vlan]
     passed: Connected switches agree on each VLAN's root.
+  # Only from what every switch of the ring said of its own ports, and ruled
+  # out only where no cable, trunk or VLAN was left that a ring could use.
+  - id: x.bridging_loop
+    needs: [stp_ports]
+    with: [neighbors, switchport, vlans]
+    title: A ring of switches with no blocked port
+    layer: l2
+    severity: critical
+    says: "Nothing is blocked on the ring {ring}: every port of it forwards in {vlans}, so a broadcast goes round it without end.{unheard|}"
+    key: [port]
+    passed: Every ring of the switches read has a blocked port, and no other way round was left unread.
   - id: x.stp_root_on_access
     needs: [stp_root, vlans]
     title: Spanning-tree root on an access switch
@@ -231,6 +242,23 @@ analyses:
     key: [ap]
     evidence: [switch, port, platform, state]
     passed: Every access point the switches see is registered on the controller.
+  # Read from the path a collection run gives, not from a table.
+  - id: path.ends
+    title: The path stops short of the far end
+    layer: path
+    severity: critical
+    says: "The path from {src} to {dst} ends at {device}: {why}."
+    key: [dst]
+    passed: The path reaches the far end.
+  # Where nothing collected says how it goes on. No fault: every path to an
+  # address outside the network ends so.
+  - id: path.not_followed
+    title: The path was not followed to the far end
+    layer: path
+    severity: info
+    says: "The path from {src} to {dst} was followed only as far as {device}: {why}."
+    key: [dst]
+    passed: The path was followed to the far end.
   - id: drift.unsaved
     title: Unsaved configuration changes
     layer: drift

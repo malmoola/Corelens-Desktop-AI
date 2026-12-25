@@ -17,13 +17,12 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
     })
 }
 
-/// `Product Name : JL727A 6200F 48G CL4 4SFP+370W Swch`, upper-cased for
-/// the classifier — the part number, the family and what it is.
+/// `Product Name : JL727A 6200F 48G CL4 4SFP+370W Swch`: the part number, the family and what it is.
 use crate::mac_table::MacEntry;
 use crate::types::{DeviceAddress, Neighbor, Protocol};
 
 pub fn model_of(system: &str) -> Option<String> {
-    labelled(system, "Product Name").map(|m| m.to_ascii_uppercase())
+    labelled(system, "Product Name").map(str::to_string)
 }
 
 /// `Chassis Serial Nbr : …`.
@@ -70,17 +69,13 @@ pub fn parse_lldp_neighbor_info_detail(out: &str) -> Vec<Neighbor> {
             .map(|c| c.trim().to_string())
             .filter(|c| !c.is_empty())
             .collect();
-        let port_desc = field("Neighbor Port-Desc").unwrap_or_default();
-        let port_id = field("Neighbor Port-ID").unwrap_or_default();
+        let far = crate::lldp::far_port(field("Neighbor Port-ID"), field("Neighbor Port-Desc"))
+            .unwrap_or_default();
         let mut n = crate::arubasw::neighbour_from(
             &chassis,
             &name,
             &local,
-            if port_desc.is_empty() {
-                &port_id
-            } else {
-                &port_desc
-            },
+            &far,
             descr.clone(),
             &caps,
             Protocol::Lldp,
@@ -233,7 +228,7 @@ MAC Address          VLAN     Type                      Port
         );
         assert_eq!(
             model_of(SYSTEM).as_deref(),
-            Some("JL727A 6200F 48G CL4 4SFP+370W SWCH")
+            Some("JL727A 6200F 48G CL4 4SFP+370W Swch")
         );
         assert_eq!(serials_of(SYSTEM), ["XX00EXAMPLE"]);
         // An empty label is not a value: `System Contact :` is blank.
@@ -245,7 +240,7 @@ MAC Address          VLAN     Type                      Port
         assert_eq!(
             (id.model.as_deref(), id.serials.as_slice()),
             (
-                Some("JL727A 6200F 48G CL4 4SFP+370W SWCH"),
+                Some("JL727A 6200F 48G CL4 4SFP+370W Swch"),
                 &["XX00EXAMPLE".to_string()][..]
             )
         );
@@ -447,6 +442,7 @@ pub fn port_vlans(ports: &[Port]) -> Vec<crate::vlans::PortVlans> {
                     mode: "access".into(),
                     vlan: p.access_vlan,
                     trunk_vlans: Vec::new(),
+                    carries_none: false,
                 }
             } else {
                 let trunk = p
@@ -459,6 +455,8 @@ pub fn port_vlans(ports: &[Port]) -> Vec<crate::vlans::PortVlans> {
                     port: p.name.clone(),
                     mode: "trunk".into(),
                     vlan: p.native_vlan,
+                    carries_none: p.allowed.as_deref().is_some_and(|a| a != "all")
+                        && trunk.is_empty(),
                     trunk_vlans: trunk,
                 }
             })

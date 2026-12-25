@@ -11,7 +11,7 @@ const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 await page.addInitScript((p) => {
-  localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
+  localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
 }, pkg);
 await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
 await settle(page);
@@ -24,10 +24,5 @@ const stale = await page.evaluate(() =>
   [...document.querySelectorAll("*")]
     .flatMap((e) => [...e.classList])
     .filter((c) => c.startsWith("lt-")));
-// Legacy localStorage adoption: the seed used the OLD key only.
-const adopted = await page.evaluate(() => ({
-  newKey: !!localStorage.getItem("corelens.projects.v1"),
-  projects: Object.keys(JSON.parse(localStorage.getItem("corelens.projects.v1") || "{}")).length,
-}));
-console.log(JSON.stringify({ staleClasses: [...new Set(stale)], adopted, errors }));
+console.log(JSON.stringify({ staleClasses: [...new Set(stale)], errors }));
 await browser.close();

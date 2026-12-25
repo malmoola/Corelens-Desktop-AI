@@ -54,23 +54,23 @@ interfaces:
 `;
 
 describe('a NetBox device type', () => {
-  it('reads the rack\'s fields: height, depth, airflow, weight in kilograms, supplies and their draw, ports and their naming', () => {
-    const r = templateFromNetboxYaml(YAML, 'nb-1');
+  it('reads the rack\'s fields: height, depth, airflow, weight in kilograms, supplies and their draw, ports and their naming', async () => {
+    const r = await templateFromNetboxYaml(YAML, 'nb-1');
     expect('template' in r).toBe(true);
     const t = ('template' in r ? r.template : null)!;
     expect(t).toMatchObject({ id: 'nb-1', name: 'Example Networks EX-48P', source: 'netbox', manufacturer: 'Example Networks', model: 'EX-48P', partNumber: 'EX-48P-R', units: 1, depth: 'half', airflow: 'front-to-back', weightKg: 5.7, psus: 2, powerW: 700, ports: 3, portNaming: 'GigabitEthernet1/0/{n}' });
     expect(t.deviceType).toBe('l3-switch');
   });
 
-  it('rounds a half-U height up, and knows a PDU by its outlets', () => {
-    const pdu = templateFromNetboxYaml('manufacturer: X\nmodel: Strip 8\nu_height: 0.5\npower-outlets:\n  - name: 1\n  - name: 2\n', 'nb-2');
+  it('rounds a half-U height up, and knows a PDU by its outlets', async () => {
+    const pdu = await templateFromNetboxYaml('manufacturer: X\nmodel: Strip 8\nu_height: 0.5\npower-outlets:\n  - name: 1\n  - name: 2\n', 'nb-2');
     expect('template' in pdu && pdu.template).toMatchObject({ units: 1, furniture: 'pdu', outlets: 2 });
   });
 
-  it('says what is wrong with a file that is not a device type', () => {
-    expect(templateFromNetboxYaml('just: words', 'x')).toEqual({ problem: expect.stringMatching(/no "model"/) });
-    expect(templateFromNetboxYaml('- a\n- b', 'x')).toEqual({ problem: expect.stringMatching(/one YAML document/) });
-    expect(templateFromNetboxYaml('a: [unclosed', 'x')).toEqual({ problem: expect.stringMatching(/not YAML/) });
+  it('says what is wrong with a file that is not a device type', async () => {
+    expect(await templateFromNetboxYaml('just: words', 'x')).toEqual({ problem: expect.stringMatching(/no "model"/) });
+    expect(await templateFromNetboxYaml('- a\n- b', 'x')).toEqual({ problem: expect.stringMatching(/one YAML document/) });
+    expect(await templateFromNetboxYaml('a: [unclosed', 'x')).toEqual({ problem: expect.stringMatching(/not YAML/) });
   });
 });
 

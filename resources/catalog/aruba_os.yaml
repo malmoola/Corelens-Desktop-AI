@@ -14,10 +14,7 @@ os: aruba_os
 name: ArubaOS Mobility Controller
 ntc_platform: aruba_os
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version
@@ -51,6 +48,9 @@ session:
     - "% Parse error"
   source: netmiko aruba_os.py (no scrapli platform)
 role_hint:
+  # The access point that conducts an Instant cluster runs the same system.
+  - match: AP uptime is
+    role: ap
   - match: ArubaOS|Aruba Operating System
     role: wlc
 role_defaults:
@@ -62,13 +62,13 @@ commands:
   - id: show_version
     cmd: show version
     gate: always
-    parser: textfsm:aruba_os_show_version
+    parser: reader:arubaos_version
     feeds:
       - device
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (1 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS CLI reference; ntc-templates' template of this name reads an ArubaOS-Switch's image stamp
   - id: show_hostname
     cmd: show hostname
     gate: always
@@ -113,13 +113,13 @@ commands:
   - id: show_vlan
     cmd: show vlan
     gate: always
-    parser: textfsm:aruba_os_show_vlan
+    parser: reader:arubaos_vlan
     feeds:
       - vlan
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (1 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS CLI reference; ntc-templates' template of this name reads an ArubaOS-Switch's table
   - id: show_ap_database_long
     cmd: show ap database long
     gate: cap.wlc
@@ -133,13 +133,13 @@ commands:
   - id: show_ip_route
     cmd: show ip route
     gate: cap.routing
-    parser: none
+    parser: reader:arubaos_route
     feeds:
       - route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS CLI reference
   - id: show_running_config
     cmd: show running-config
     gate: always

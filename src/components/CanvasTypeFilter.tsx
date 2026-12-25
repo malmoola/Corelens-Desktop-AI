@@ -7,25 +7,19 @@ import type { DeviceNodeData, DeviceType } from '../types/domain';
 import { DEVICE_LABEL } from './icons';
 import { t } from '../i18n';
 import { ChromeIcon } from './chromeIcons';
+import { useFilterCounts } from './useFilterCounts';
 
 /**
  * Filter the drawing by what a device is, from the canvas itself.
  *
- * "after I discover and add the devices to the diagram I need to filter based
- * on type, like switches, wireless, routers, firewalls, phones,
- * endpoints...etc with selection make the filter at the top next to the PEN,
- * and Eraser."
- *
- * The full filter has done types all along, taught it to
- * hide rather than dim — but it lives in the top bar behind a disclosure,
- * beside eight other criteria. Asked for twice, which says the control was in
- * the wrong place for the question that gets asked most.
+ * The full filter has done types all along, but behind a disclosure, beside
+ * eight other criteria. What kind of device is the question asked most, so
+ * it has a control of its own beside the pen.
  *
  * **It writes the same `canvasFilter` the dropdown does**, so the two are one
  * filter seen from two places rather than two filters to keep in step. Picking
- * a type here also turns hiding on, because that is what it was asked for
- * both times: "I want to see only switches" is not answered by fading the
- * rest.
+ * a type here also turns hiding on: "only the switches" is not answered by
+ * fading the rest. Where the other menu has them faded, this one says faded.
  *
  * Only the kinds actually on the page are offered, each with its count.
  * Offering an empty category is offering to show nothing.
@@ -35,6 +29,7 @@ export function CanvasTypeFilter() {
   const stored = useStore((s) => s.canvasFilter);
   const filter = useMemo(() => stored ?? {}, [stored]);
   const setFilter = useStore((s) => s.setCanvasFilter);
+  const left = useFilterCounts();
 
   const counts = useMemo(() => {
     const by = new Map<string, number>();
@@ -69,16 +64,17 @@ export function CanvasTypeFilter() {
     setFilter({ ...filter, types: next, hide: true });
   };
 
-  const hidden = chosen.length > 0 ? counts.filter(([t]) => !chosen.includes(t)).reduce((n, [, c]) => n + c, 0) : 0;
+  // What has become of the rest: off the page, or on it and faint.
+  const state = chosen.length > 0 && left ? t(left.hiding ? 'canvasTypeFilter.hidden' : 'canvasTypeFilter.dimmed', { count: left.total - left.shown }) : null;
 
   return (
     <details className="cv-dropdown cv-type-filter">
       <summary
         className={`cv-icon-btn${chosen.length > 0 ? ' is-on' : ''}`}
-        aria-label={chosen.length > 0 ? `Filter by type (${hidden} hidden)` : 'Filter by type'}
+        aria-label={state ? t('canvasTypeFilter.byTypeState', { state }) : t('canvasTypeFilter.byType')}
         title={t('canvasTypeFilter.showOnlyTheKinds')}
       >
-        <ChromeIcon name="types" /><span className="cv-icon-word">{chosen.length > 0 ? `${hidden} hidden` : 'Types'}</span>
+        <ChromeIcon name="types" /><span className="cv-icon-word">{state ?? 'Types'}</span>
       </summary>
       <div className="cv-dropdown-menu cv-type-filter-menu">
         {counts.map(([t, count]) => (

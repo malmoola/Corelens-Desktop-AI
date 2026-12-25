@@ -36,7 +36,17 @@ const project = {
   documentVersion: 1,
   document: {
     nodes: [
-      device("n1", "Core", "core-switch", 0, "192.0.2.10", { mac: "00:00:5e:00:53:01" }),
+      // A gateway as a run reads one: a route to its own address, and the
+      // virtual address its redundancy group answers on; and a pool.
+      device("n1", "Core", "core-switch", 0, "192.0.2.10", { mac: "00:00:5e:00:53:01", inventory: {
+        collectedAt: NOW, ports: [], vlans: [], spanningTree: [],
+        routes: [
+          { family: 4, prefix: "192.0.2.0/24", protocol: "connected", nextHops: [], interface: "Vlan30" },
+          { family: 4, prefix: "192.0.2.10/32", protocol: "connected", nextHops: [], interface: "Vlan30" },
+        ],
+        virtualAddresses: [{ address: "192.0.2.1", kind: "hsrp", group: "30", interface: "Vlan30", own: true },
+          { address: "192.0.2.200", to: "192.0.2.215", kind: "nat", name: "POOL-1", own: true }],
+      } }),
       device("n2", "Access", "access-switch", 200, "192.0.2.11"),
     ],
     edges: [], probes: [], canvas: {},
@@ -285,8 +295,8 @@ const subnetPick = page.locator('.cv-field', { has: page.locator('span:text-is("
   .locator("select");
 await subnetPick.selectOption({ index: 1 });
 await settle(page);
-check("choosing a subnet offers its next free address",
-  (await page.locator(".cv-lab-view").innerText()).includes("192.0.2.1"),
+check("choosing a subnet offers its next free address, which is not the gateway's virtual one",
+  (await page.locator(".cv-lab-view").innerText()).includes("The next free one — 192.0.2.2"),
   (await page.locator(".cv-lab-view").innerText()).slice(0, 120));
 
 // A specific address inside the DHCP pool is refused, and says why.
@@ -297,6 +307,18 @@ await settle(page);
 let problems = await page.locator(".cv-lab-problems").innerText();
 check("an address inside a DHCP pool is refused", problems.includes("DHCP pool Staff laptops"), problems.slice(0, 120));
 check("and it will not allocate", await page.locator("button", { hasText: "Allocate it" }).first().isDisabled());
+
+// So is the gateway's virtual address, by what it is.
+await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.1");
+await settle(page);
+problems = await page.locator(".cv-lab-problems").innerText();
+check("a gateway's virtual address is refused as what it is", problems.includes("192.0.2.1 is already in use — HSRP group 30 virtual address (Core)"), problems.slice(0, 160));
+
+// And one in the middle of a pool the device translates to.
+await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.207");
+await settle(page);
+problems = await page.locator(".cv-lab-problems").innerText();
+check("an address inside a translation pool is refused", problems.includes("192.0.2.207 is already in use — NAT address POOL-1 (Core)"), problems.slice(0, 160));
 
 // The broadcast address is refused too.
 await page.locator('.cv-field', { has: page.locator('span:text-is("Address")') }).locator("input").fill("192.0.2.255");
@@ -429,6 +451,9 @@ check("and the diagram still on the page", (await page.locator(".react-flow").co
 
 await page.locator(".cv-btn-help").click();
 await settle(page);
+// The guide's text is loaded when Help is first opened.
+await page.locator(".cv-help-navitem").first().waitFor({ timeout: 10000 });
+check("the guide's loading line is gone once it is read", (await page.locator('[data-hint="help-loading"]').count()) === 0);
 check("Help opens the guide on a screen of its own", (await page.locator(".cv-helpscreen").count()) === 1);
 check("with the diagram and panel out of the way",
   (await page.locator(".cv-panel").count()) === 0 && (await page.locator(".cv-main.is-behind").count()) === 1);

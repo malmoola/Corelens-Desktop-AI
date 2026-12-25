@@ -1,0 +1,14 @@
+{
+  "ageSeconds": 3,
+  "upSeconds": 1340,
+  "devices": 150,
+  "links": 190,
+  "pages": 2,
+  "inFront": 152,
+  "monitoring": true,
+  "jobs": 1,
+  "shells": 2,
+  "lastAction": "page-switch",
+  "lastActionSeconds": 12,
+  "heapMb": 38
+}

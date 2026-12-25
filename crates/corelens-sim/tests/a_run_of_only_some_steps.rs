@@ -10,8 +10,7 @@ use std::path::PathBuf;
 use corelens_catalog::{load_dir, Catalog, Step};
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
 use corelens_collect::rust_session::RustStart;
-use corelens_collect::session::StartSession;
-use corelens_collect::sidecar::Auth;
+use corelens_collect::session::{Auth, StartSession};
 use corelens_sim::{Network, Simulator};
 
 fn repo() -> PathBuf {

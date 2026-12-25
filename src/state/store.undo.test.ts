@@ -230,3 +230,147 @@ describe('the object the inspector is on', () => {
     expect(st().selectedNodeId).toBeNull();
   });
 });
+
+describe('work done in one go', () => {
+  const node = (id: string) => dev(id, id);
+  beforeEach(() => useStore.setState((st) => ({ doc: { ...st.doc, activePageId: st.doc.pages[0]!.id, pages: st.doc.pages.slice(0, 1) } })));
+
+  it('is one step however many things it adds, and one Undo takes all of it back', () => {
+    page([node('was')]);
+    useStore.getState().editNodeData('was', { serial: 'FAKE0000001' });
+    const before = steps();
+    const store = useStore.getState();
+    const said = store.asOneStep(() => {
+      for (let i = 0; i < 300; i += 1) {
+        store.addNode(node(`n${i}`));
+        store.upsertProbe(probe(`p${i}`, `n${i}`));
+        if (i > 0) store.addEdge(link(`e${i}`, 'n0', `n${i}`));
+      }
+      store.editNodeData('was', { notes: 'filled in' });
+      store.addPage('More');
+      return 'done';
+    });
+    expect(said).toBe('done');
+    expect(steps()).toBe(before + 1);
+    store.undo();
+    const { doc } = useStore.getState();
+    expect(doc.pages.length).toBe(1);
+    expect(doc.pages[0]!.nodes.map((n) => n.id)).toEqual(['was']);
+    expect(doc.pages[0]!.edges.length).toBe(0);
+    expect(doc.probes.length).toBe(0);
+    expect(data('was').serial, 'what was done before it went with it').toBe('FAKE0000001');
+    store.redo();
+    expect(useStore.getState().doc.pages[0]!.nodes.length).toBe(301);
+    // And what is done after it takes steps again.
+    store.addNode(node('after'));
+    expect(steps()).toBe(before + 2);
+  });
+
+  it('that changes nothing takes no step and leaves what Redo holds', () => {
+    page([node('a')]);
+    const store = useStore.getState();
+    store.addNode(node('b'));
+    store.undo();
+    const { past, future } = useStore.getState();
+    store.asOneStep(() => undefined);
+    expect(useStore.getState().past).toBe(past);
+    expect(useStore.getState().future).toBe(future);
+  });
+
+  it('that fails half way still takes steps afterwards', () => {
+    page([node('a')]);
+    const store = useStore.getState();
+    expect(() => store.asOneStep(() => {
+      store.addNode(node('b'));
+      throw new Error('a bad row');
+    })).toThrow('a bad row');
+    expect(steps()).toBe(1);
+    store.addNode(node('c'));
+    expect(steps()).toBe(2);
+  });
+});
+
+describe('the eraser', () => {
+  it('takes one step a drag, whatever it passes over', () => {
+    page([]);
+    const store = useStore.getState();
+    for (const id of ['x', 'y', 'z']) store.addInkStroke({ id, points: [0, 0, 10, 10], color: '#ff0000', width: 2 });
+    const before = steps();
+    store.removeInkStroke('x');
+    store.removeInkStroke('y', true);
+    expect(steps()).toBe(before + 1);
+    store.undo();
+    expect((useStore.getState().doc.pages[0]!.canvas.ink ?? []).map((s) => s.id)).toEqual(['x', 'y', 'z']);
+  });
+});
+
+describe('the page a step is on', () => {
+  const on = () => useStore.getState().doc.pages.find((p) => p.id === useStore.getState().doc.activePageId)!.name;
+  /** Two pages, the first in front. */
+  const two = () => {
+    page([dev('a', 'SW-A')]);
+    useStore.setState((st) => ({ doc: { ...st.doc, activePageId: st.doc.pages[0]!.id, pages: st.doc.pages.slice(0, 1).map((p) => ({ ...p, name: 'One' })) } }));
+    useStore.getState().addPage('Four');
+    const [one, four] = useStore.getState().doc.pages.map((p) => p.id);
+    return { one: one!, four: four! };
+  };
+  const count = (id: string) => useStore.getState().doc.pages.find((p) => p.id === id)!.nodes.length;
+
+  it('is in front after Redo, as after Undo', () => {
+    const { one, four } = two();
+    const s = useStore.getState();
+    s.setActivePage(four);
+    s.addNode(dev('f', 'ON-FOUR'));
+    s.setActivePage(one);
+    s.addNode(dev('o', 'ON-ONE'));
+    s.undo();
+    expect(on()).toBe('One');
+    s.undo();
+    expect(on()).toBe('Four');
+    s.redo();
+    expect(count(four)).toBe(1);
+    expect(on(), 'the first Redo shows the page it changed').toBe('Four');
+    s.redo();
+    expect(count(one)).toBe(2);
+    expect(on(), 'and the second the page it changed').toBe('One');
+    // And back again, from yet another page than the one it is on.
+    s.setActivePage(four);
+    s.undo();
+    expect(on()).toBe('One');
+  });
+
+  it('is the one the step changed though something is selected elsewhere since', () => {
+    const { one, four } = two();
+    const s = useStore.getState();
+    s.setActivePage(four);
+    s.addNode(dev('f', 'ON-FOUR'));
+    s.setActivePage(one);
+    s.selectOnly('a', null);
+    s.keepSheet({ x: 0, y: 0, w: 900, h: 700 });
+    s.undo();
+    s.setActivePage(one);
+    s.redo();
+    expect(on()).toBe('Four');
+    // Undone from the other page after a Redo, it is that page again.
+    s.setActivePage(one);
+    s.undo();
+    expect(on()).toBe('Four');
+  });
+
+  it('is the page that was added, and for a check the page it was added on', () => {
+    const { one, four } = two();
+    const s = useStore.getState();
+    s.undo();
+    expect(useStore.getState().doc.pages.length).toBe(1);
+    s.redo();
+    expect(on()).toBe('Four');
+    s.setActivePage(one);
+    s.editProbe(probe('p1', 'a'));
+    s.setActivePage(four);
+    s.undo();
+    expect(on()).toBe('One');
+    s.setActivePage(four);
+    s.redo();
+    expect(on()).toBe('One');
+  });
+});

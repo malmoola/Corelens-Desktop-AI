@@ -46,7 +46,23 @@ export function jobName(kind: JobKind): string {
     // The SNMP step after a sweep.
     case 'sweep-identify':
       return t('jobs.kind.sweepIdentify');
+    // A device's own traceroute, over its SSH session.
+    case 'traceroute':
+      return t('jobs.kind.traceroute');
+    // This computer's own traceroute.
+    case 'trace-here':
+      return t('jobs.kind.traceHere');
+    // One capture against what its device answers now.
+    case 'compare-live':
+      return t('jobs.kind.compareLive');
   }
+}
+
+/** Whether the job of a kind that is running now was told to stop: the
+ *  newest of it. One that is still winding down while the next runs says
+ *  nothing of that one. */
+export function isStopping(jobs: readonly JobSnapshot[], kind: JobKind): boolean {
+  return jobs.filter((j) => j.kind === kind).at(-1)?.state === 'stopping';
 }
 
 /** `n of total` where the total is known, `n` where it is not. */

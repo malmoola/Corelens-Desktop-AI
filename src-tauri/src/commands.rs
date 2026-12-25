@@ -10,9 +10,7 @@ use corelens_probe::sweep::{
     pace_events, parse_sweepable_cidr, sweep_many, SweepEvent, SweepOptions, MAX_SWEEP_HOSTS,
     PROGRESS_EVERY,
 };
-use corelens_probe::{
-    run_traceroute, Engine, ProbeConfig, ProbeResult, ProbeSnapshot, TracerouteResult,
-};
+use corelens_probe::{run_traceroute_until, Engine, ProbeConfig, ProbeResult, TracerouteResult};
 use rusqlite::Connection;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -91,6 +89,29 @@ pub fn not_another_project(state: &AppState, project_id: &str) -> CmdResult<()> 
         }
         _ => Ok(()),
     }
+}
+
+/// `work` on a thread of its own, for a command that takes its time.
+///
+/// A command written as a plain function runs on one of the few threads
+/// every other command and every session shares. One that reads whole runs
+/// and builds their graphs keeps its thread for seconds, and as many of
+/// them as there are threads leave nothing to run a Stop on. On a system
+/// that keeps freed memory with the process, what the work had is given
+/// back when it ends.
+pub async fn aside<T: Send + 'static>(
+    app: tauri::AppHandle,
+    work: impl FnOnce(&tauri::AppHandle, &AppState) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let out = work(&app, &state);
+        crate::memory::give_back();
+        out
+    })
+    .await
+    .map_err(|_| "That stopped because of a fault inside the application.".to_string())?
 }
 
 /// Counts every change of the open project. A job notes it when it starts.
@@ -174,6 +195,8 @@ pub(crate) fn open_in(
         for job in state.jobs.list() {
             state.jobs.cancel_id(job.id);
         }
+        // What a device answered for a comparison is the closed project's.
+        crate::live_compare::forget_all();
         ended();
     }
     *open = next;
@@ -322,12 +345,15 @@ pub fn pick_export_target(
 }
 
 /// The folder a project folder is written into — the chosen export
-/// folder, or the one a native folder dialog returns.
+/// folder, or the one a native folder dialog returns. With `only_path`
+/// the folder is only chosen, for files each written through their own
+/// target: no token is kept, and the one handed back is empty.
 #[tauri::command(async)]
 pub fn pick_export_folder(
     app: AppHandle,
     state: State<'_, AppState>,
     folder: Option<String>,
+    only_path: Option<bool>,
 ) -> CmdResult<Option<ExportTarget>> {
     crate::licence::permit(&state, crate::licence::Action::Export)?;
     use tauri_plugin_dialog::DialogExt;
@@ -339,10 +365,12 @@ pub fn pick_export_folder(
         },
     };
     let shown = path.to_string_lossy().into_owned();
-    Ok(Some(ExportTarget {
-        token: state.export_targets.keep(path),
-        path: shown,
-    }))
+    let token = if only_path.unwrap_or(false) {
+        String::new()
+    } else {
+        state.export_targets.keep(path)
+    };
+    Ok(Some(ExportTarget { token, path: shown }))
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -638,14 +666,6 @@ pub async fn test_probe_now(
     Ok(run_once(&config).await)
 }
 
-/// Validate a target without probing it — used for live inspector feedback.
-#[tauri::command]
-pub fn validate_target(target: String) -> CmdResult<String> {
-    corelens_probe::parse_target(&target)
-        .map(|t| t.as_str())
-        .map_err(|e| e.to_string())
-}
-
 /// On-demand diagnostic: the current path to a target, once — not a
 /// scheduled probe, and nothing is written to the event log. Useful mid-drill
 /// when something is not reaching the backup site and the question is where
@@ -657,7 +677,13 @@ pub async fn traceroute_now(
 ) -> CmdResult<TracerouteResult> {
     crate::licence::permit(&state, crate::licence::Action::Check)?;
     state.limiter.allow(crate::ratelimit::Job::Traceroute)?;
-    run_traceroute(&target, 30_000).await
+    // A job, so its Stop ends it and keeps the hops found by then.
+    let ticket = state.jobs.start(crate::jobs::Kind::TraceHere)?;
+    let token = ticket.token();
+    ticket
+        .progress()
+        .set(format!("Tracing to {}", target.trim()), 0, None);
+    run_traceroute_until(&target, 30_000, async move { token.cancelled().await }).await
 }
 
 /// Open a hyperlink on a device or note in the OS's own browser.
@@ -670,7 +696,34 @@ pub fn open_external_url(url: String) -> CmdResult<()> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http:// and https:// links can be opened".into());
     }
-    open::that(url).map_err(|e| e.to_string())
+    open::that(&url).map_err(|e| {
+        crate::applog::warn("open", &format!("a link was not opened: {e}"));
+        not_opened_words(What::Link, &url)
+    })
+}
+
+/// What the system was asked to open.
+#[derive(Clone, Copy)]
+enum What {
+    Link,
+    Folder,
+    File,
+}
+
+/// Why something is not on the screen, in one sentence that says where it
+/// is, so it can be opened by hand; the system's own words go to the log.
+fn not_opened_words(what: What, at: &str) -> String {
+    match what {
+        What::Link => {
+            format!("This computer has no browser Corelens could open. The address is {at}")
+        }
+        What::Folder => {
+            format!("This computer has no file manager Corelens could open. The folder is {at}")
+        }
+        What::File => {
+            format!("This computer has no program Corelens could open it with. The file is {at}")
+        }
+    }
 }
 
 /// The kinds of file a device attachment may open as. Documents,
@@ -734,12 +787,18 @@ pub fn open_attachment(path: String, reveal: bool) -> CmdResult<()> {
             return Err(format!("{} is not there any more.", p.display()));
         }
         let folder = folder_to_show(&p).ok_or("That file has no folder.")?;
-        return open::that(folder).map_err(|e| e.to_string());
+        return open::that(&folder).map_err(|e| {
+            crate::applog::warn("open", &format!("a folder was not shown: {e}"));
+            not_opened_words(What::Folder, &folder.display().to_string())
+        });
     }
     if let Some(why) = attachment_problem(&p) {
         return Err(why);
     }
-    open::that(p).map_err(|e| e.to_string())
+    open::that(&p).map_err(|e| {
+        crate::applog::warn("open", &format!("an attachment was not opened: {e}"));
+        not_opened_words(What::File, &p.display().to_string())
+    })
 }
 
 // ------------------------------------------------------------- validation
@@ -856,11 +915,6 @@ pub async fn session_status(state: State<'_, AppState>) -> CmdResult<SessionInfo
     })
 }
 
-#[tauri::command]
-pub async fn probe_snapshot(state: State<'_, AppState>) -> CmdResult<Vec<ProbeSnapshot>> {
-    Ok(state.engine.snapshot().await)
-}
-
 // ------------------------------------------------------------------ events
 
 #[tauri::command(async)]
@@ -893,16 +947,6 @@ pub fn app_info() -> CmdResult<serde_json::Value> {
         "dataDir": db::data_dir().to_string_lossy(),
         "schemaVersion": db::SCHEMA_VERSION,
         "documentVersion": db::DOCUMENT_VERSION,
-        "edition": crate::edition::name(),
-        // Only whether the start-up variable puts every OS on the Rust
-        // session engine (`rust`) or does not (`sidecar`). It is not the
-        // engine a collection's sessions go through: that is each OS's
-        // catalog's, or a person's choice in Settings.
-        "sessionEngine": if corelens_collect::engine::rust_chosen() { "rust" } else { "sidecar" },
-        // Whether the start-up variable turns on choosing and comparing the
-        // Rust session engine. The switch in force, with Settings', is
-        // `session_engine_switch`.
-        "sessionEngines": corelens_collect::engine::Switch::from_env().is_on(),
         // The operating system, by Rust's name for it: the page says things
         // only one platform needs saying, such as the Mac's local network
         // permission.
@@ -1029,6 +1073,8 @@ pub fn probe_history(
 ///
 /// A job, because a folder of stencils converts through LibreOffice
 /// and that takes minutes; the header shows the count and Stop ends it.
+/// What each Visio stencil converted to is kept in the data folder, so the
+/// next start converts only the stencils that are new or changed.
 #[tauri::command(async)]
 pub fn list_icon_library(
     state: State<'_, AppState>,
@@ -1037,11 +1083,12 @@ pub fn list_icon_library(
     let ticket = state.jobs.start(crate::jobs::Kind::IconScan)?;
     let token = ticket.token();
     let progress = ticket.progress();
-    crate::icons::scan_watched(
+    crate::icons::scan_cached(
         &dir,
         &[],
         &|phase, done, total| progress.set(phase, done, total),
         &|| token.is_cancelled(),
+        &db::data_dir().join(crate::stencil_cache::FOLDER),
     )
 }
 
@@ -1475,6 +1522,18 @@ mod export_tests {
     /// extension is, on a Mac, an application or another bundle, and the
     /// system opens one by running it: a path to `Something.app` in a
     /// project from somebody else was launched by Show in folder.
+    /// A computer with no file manager answers with its launcher's exit
+    /// status, which is nothing to put before a person: the sentence says
+    /// what could not be opened and where it is.
+    #[test]
+    fn a_thing_the_system_could_not_open_is_said_in_words() {
+        for what in [super::What::Link, super::What::Folder, super::What::File] {
+            let words = super::not_opened_words(what, "/tmp/example-exports");
+            assert!(words.ends_with(" is /tmp/example-exports"), "{words}");
+            assert!(words.starts_with("This computer has no "), "{words}");
+        }
+    }
+
     #[test]
     fn showing_a_folder_never_opens_what_the_path_names() {
         let base = std::env::temp_dir().join(format!("cv-reveal-{}", std::process::id()));
@@ -1543,7 +1602,25 @@ mod export_tests {
             "scanSecondFactor",
             "scanForbidOlderSsh",
             "scanPace",
+            "scanMaxDevices",
+            "scanLegacySsh",
+            "scanJumpServer",
+            "scanApiCredentialId",
+            "scanOsHint",
+            "scanRole",
+            "scanLightOnly",
+            "scanFmcHost",
         ] {
+            assert!(super::SETTABLE.contains(&key), "{key}");
+            assert!(crate::db::is_project_key(key), "{key}");
+        }
+    }
+
+    /// The ping sweep's form and the terminal's recent addresses are the
+    /// page's to write and belong to the project they were typed in.
+    #[test]
+    fn the_sweep_form_and_the_recent_addresses_are_kept_with_their_project() {
+        for key in ["sweepSubnets", "sweepOptions", "sshRecentAddresses"] {
             assert!(super::SETTABLE.contains(&key), "{key}");
             assert!(crate::db::is_project_key(key), "{key}");
         }
@@ -1757,9 +1834,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 52] = [
-    // The shadow-mode feature flag, per project.
-    "collectorShadow",
+pub(crate) const SETTABLE: [&str; 63] = [
     "backupFolder",
     "exportFolder",
     // The company folder every engineer's machine sees, where
@@ -1773,7 +1848,6 @@ pub(crate) const SETTABLE: [&str; 52] = [
     // as one JSON object — chosen in the palette and kept on this computer,
     // never written into the folder.
     "iconClasses",
-    "addressPreference",
     "scanSeed",
     "scanSubnets",
     // Which of them have their scan box ticked.
@@ -1782,6 +1856,8 @@ pub(crate) const SETTABLE: [&str; 52] = [
     "scanFollowAnywhere",
     "scanPort",
     "scanMaxHops",
+    // The most devices one run may visit; a number.
+    "scanMaxDevices",
     "scanCredentialId",
     // What the run may log in to and how: the kinds of device, the
     // engine, the transport, hopping through, the wait for a second
@@ -1794,6 +1870,30 @@ pub(crate) const SETTABLE: [&str; 52] = [
     // Whether a device that agrees on none of the newer SSH algorithms is
     // left alone instead of being connected to again with the older ones.
     "scanForbidOlderSsh",
+    // The addresses offered the older SSH algorithms at once; the jump
+    // server as one JSON string (on, address, port, its saved login by
+    // vault id, the addresses reached through it); the API login by vault
+    // id. Addresses and ids, never a user name or a password.
+    "scanLegacySsh",
+    "scanJumpServer",
+    "scanApiCredentialId",
+    // The collector's options: the platform and the role its devices are
+    // given, light commands only, and the FMC's address. Choices and an
+    // address, never a secret.
+    "scanOsHint",
+    "scanRole",
+    "scanLightOnly",
+    "scanFmcHost",
+    // The ping sweep's subnets, comma-separated, and its options as one
+    // JSON string: the timeout, how many at once, whether hosts are
+    // identified and their ports tried, the port list. The sweep takes no
+    // login, so neither holds one.
+    "sweepSubnets",
+    "sweepOptions",
+    // The addresses the terminal's Connect form opened a session to, as
+    // one JSON list, at most twenty. Per project; addresses only, never a
+    // user name or a password.
+    "sshRecentAddresses",
     // How hard a run pushes: devices at once, each device's time, the
     // retries, the gaps between logins and the pause between commands.
     // Numbers only, as one JSON string.
@@ -1808,6 +1908,10 @@ pub(crate) const SETTABLE: [&str; 52] = [
     // never shipped as a default.
     "backupShowCommands",
     "backupPaging",
+    // Which of the running and startup configurations the form takes, and
+    // whether it runs the show commands: what to take, never a secret.
+    "backupKinds",
+    "backupShowOn",
     // Whether a backup leaves the device tables out; absent means it files them.
     "backupTables",
     // Named command sets applied by role or tag, as one JSON
@@ -1912,7 +2016,13 @@ pub fn set_setting(
             .ok_or("That setting belongs to a project, and no project is open.")?;
         return db::set_project_setting(&conn, &id, &key, value.as_deref()).map_err(db_err);
     }
-    db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)
+    db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
+    // The page names the version it is once it has loaded; a version named
+    // there later is one that has had the data since.
+    if key == db::LAST_SEEN_VERSION_KEY {
+        crate::kept::page_named(&conn, value.as_deref(), env!("CARGO_PKG_VERSION"));
+    }
+    Ok(())
 }
 
 /// Confirms a chosen folder is usable before it is stored.
@@ -2190,6 +2300,38 @@ pub fn log_client_error(
     error: crate::applog::ClientError,
 ) -> Result<(), String> {
     crate::applog::client_error(&state.limiter, &error)
+}
+
+/// What a page whose process ended had noted about itself, handed over by
+/// the page that started after it: how long it had been up, how much the
+/// open project held, what was running and the last thing of weight it
+/// did. Numbers and one word of the page's own, written to the app's log
+/// as one `window` line, no more often than the limit allows. Nothing is
+/// sent anywhere.
+#[tauri::command(async)]
+pub fn log_page_note(
+    state: State<'_, AppState>,
+    note: crate::applog::PageNote,
+) -> Result<(), String> {
+    crate::applog::page_note(&state.limiter, &note)
+}
+
+/// Whether the window has the whole screen, by whoever's hand.
+///
+/// Asked of the system's own window on Linux: the runtime answers there with
+/// what the application last asked for, so a window the desktop had taken
+/// out of full screen was still said to be in it, and one the desktop had
+/// put there was not. Not `async`: a window is asked on the main thread.
+#[tauri::command]
+pub fn window_full_screen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        let shown = window.gtk_window().map_err(|e| e.to_string())?.window();
+        Ok(shown.is_some_and(|w| w.state().contains(gtk::gdk::WindowState::FULLSCREEN)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.is_fullscreen().map_err(|e| e.to_string())
 }
 
 /// Closes the dock's own window, when it has one.

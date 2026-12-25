@@ -10,10 +10,12 @@
  *
  * Pure, so the rules are tested without a network or a menu.
  */
+import { ownPort } from './devicePort';
 import type { DeviceNodeData } from '../types/domain';
+import { isDevice } from './deviceKind';
 
 export type SshPlan =
-  | { ok: true; address: string; credentialId: string; label: string; inherited: boolean }
+  | { ok: true; address: string; credentialId: string; label: string; inherited: boolean; /** Its own SSH port, where it keeps one. */ port?: number }
   | { ok: false; reason: 'noAddress' | 'noCredential' };
 
 /**
@@ -52,7 +54,8 @@ export function planSsh(d: DeviceNodeData, projectSsh?: string): SshPlan {
   const own = d.sshCredentialId?.trim();
   const credentialId = own || projectSsh?.trim();
   if (!credentialId) return { ok: false, reason: 'noCredential' };
-  return { ok: true, address, credentialId, label: sshLabel(d), inherited: !own };
+  const port = ownPort(d);
+  return { ok: true, address, credentialId, label: sshLabel(d), inherited: !own, ...(port ? { port } : {}) };
 }
 
 /** How many neighbours the menu offers a session through. */
@@ -62,6 +65,8 @@ export interface JumpCandidate {
   nodeId: string;
   label: string;
   address: string;
+  /** The port its own SSH answers on, where it keeps one. */
+  port?: number;
 }
 
 /**
@@ -85,10 +90,11 @@ export function jumpCandidates(
   }
   const found: JumpCandidate[] = [];
   for (const n of nodes) {
-    if (!linked.has(n.id) || n.type !== 'device') continue;
+    if (!linked.has(n.id) || !isDevice(n)) continue;
     const d = n.data as DeviceNodeData;
     const address = sshAddress(d);
-    if (address) found.push({ nodeId: n.id, label: sshLabel(d), address });
+    const port = ownPort(d);
+    if (address) found.push({ nodeId: n.id, label: sshLabel(d), address, ...(port ? { port } : {}) });
   }
   return found.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })).slice(0, MAX_JUMPS);
 }

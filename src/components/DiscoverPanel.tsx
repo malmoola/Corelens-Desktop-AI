@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { parsePortList, sweepCsv } from '../lib/sweepCsv';
 import { saveExport, slug } from '../lib/exports';
 import { t } from '../i18n';
-import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type SweepHit } from '../lib/ipc';
+import { isStopping } from '../lib/jobs';
+import { ipc, isDesktop, type CredentialSummary, type LocalNetworks, type StoredSettings, type SweepHit } from '../lib/ipc';
 import {
   newSweepTable, sweepHits, sweepProgress, sweepRunning, sweepSeen, sweepSnmpNote, sweepSummary, sweepTable, updateSweepTable,
   startSweepRun, watchSweepRuns,
@@ -23,6 +24,12 @@ import {
 } from '../lib/sweepKnown';
 
 import { EmptyState } from './EmptyState';
+import { ChromeIcon } from './chromeIcons';
+import {
+  inAddressOrder, parseSweepQuery, sortSweep, SWEEP_COLUMNS, SWEEP_DEFAULTS, sweepOptionsFromSetting, sweepOptionsToSetting,
+  sweepRowMatches, sweepSubnetsFromSetting, sweepSubnetsToSetting, type SweepCells, type SweepColumn,
+} from '../lib/sweepForm';
+import type { MessageKey } from '../i18n';
 /** `macFromGateway`: the MAC was read from the gateway's ARP table,
  *  not from this machine's. */
 
@@ -51,16 +58,68 @@ export function DiscoverPanel() {
   // drop or a move on the canvas changes none of that.
   const drawn = useStore(monitoredNodes);
   const meta = useStore((s) => s.meta);
-  const [subnets, setSubnets] = useState<string[]>(['192.168.1.0/24']);
-  const [timeoutMs, setTimeoutMs] = useState(1000);
-  const [concurrency, setConcurrency] = useState(64);
+  // Kept with the project; with nothing kept, this machine's own subnet
+  // once it is known.
+  const [subnets, setSubnets] = useState<string[]>([]);
+  const [timeoutMs, setTimeoutMs] = useState(SWEEP_DEFAULTS.timeoutMs);
+  const [concurrency, setConcurrency] = useState(SWEEP_DEFAULTS.concurrency);
   // On by default: a sweep that reports an address and nothing else is the
   // thing this is about. Off is for a network where a port scan
   // would be noticed, which is a real situation and the operator's call.
-  const [identify, setIdentify] = useState(true);
-  const [scanPorts, setScanPorts] = useState(true);
+  const [identify, setIdentify] = useState(SWEEP_DEFAULTS.identify);
+  const [scanPorts, setScanPorts] = useState(SWEEP_DEFAULTS.scanPorts);
   // The operator's own port list; empty means the common eighteen.
-  const [portList, setPortList] = useState('');
+  const [portList, setPortList] = useState(SWEEP_DEFAULTS.ports);
+  // The form as the project keeps it: read once, then written as it
+  // changes. `restored` keeps the save below from writing the defaults
+  // over what is being read; `startFromOwn` says nothing was kept, so the
+  // list starts from this machine's own subnet.
+  const [restored, setRestored] = useState(false);
+  const [startFromOwn, setStartFromOwn] = useState(false);
+  const written = useRef<Map<string, string | null> | null>(null);
+  // The list as it was started from this machine's own subnet. Until it is
+  // edited it is not kept: the next time, on another network, the list
+  // starts from that network's subnet instead.
+  const startedFromOwn = useRef<string[] | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void ipc
+      .getSettings()
+      .then((st) => {
+        if (gone) return;
+        written.current = new Map([
+          ['sweepSubnets', st.sweepSubnets ?? null],
+          ['sweepOptions', st.sweepOptions ?? null],
+        ]);
+        const kept = sweepSubnetsFromSetting(st.sweepSubnets);
+        if (kept) setSubnets(kept);
+        else setStartFromOwn(true);
+        const o = sweepOptionsFromSetting(st.sweepOptions);
+        setTimeoutMs(o.timeoutMs);
+        setConcurrency(o.concurrency);
+        setIdentify(o.identify);
+        setScanPorts(o.scanPorts);
+        setPortList(o.ports);
+      })
+      .catch(() => setStartFromOwn(true))
+      .finally(() => {
+        if (!gone) setRestored(true);
+      });
+    return () => { gone = true; };
+  }, []);
+  useEffect(() => {
+    if (!restored) return;
+    const save: [keyof StoredSettings, string | null][] = [
+      ['sweepSubnets', subnets === startedFromOwn.current ? null : sweepSubnetsToSetting(subnets)],
+      ['sweepOptions', sweepOptionsToSetting({ timeoutMs, concurrency, identify, scanPorts, ports: portList })],
+    ];
+    const was = written.current;
+    for (const [key, value] of save) {
+      if (was && (was.get(key) ?? null) === value) continue;
+      void ipc.setSetting(key, value).catch(() => {});
+    }
+    written.current = new Map([...(was ?? []), ...save]);
+  }, [restored, subnets, timeoutMs, concurrency, identify, scanPorts, portList]);
   const exportFolder = useStore((s) => s.settings.exportFolder);
   const [problem, setProblem] = useState<string | null>(null);
   // What a sweep is doing and what answered are kept outside the panel
@@ -102,6 +161,8 @@ export function DiscoverPanel() {
   };
 
   const stop = () => void ipc.cancelSweep();
+  // Pressed, here or on the job strip, and the sweep not yet ended.
+  const stopping = useStore((s) => isStopping(s.jobs, 'sweep'));
 
   /** A scan somebody already ran, read into the same rows. */
   const openNmap = async (file: File) => {
@@ -111,14 +172,13 @@ export function DiscoverPanel() {
       sweepSeen.set(new Set(r.hosts.map((h) => h.ip)));
       newSweepTable();
       setGatewayNote(null);
-      setHits(r.hosts.map((h) => ({ ...h, picked: true })));
+      setHits(inAddressOrder(r.hosts.map((h) => ({ ...h, picked: true }))));
       setSummary(`${t('plural.host', { count: r.hosts.length })} up in ${file.name}${r.scanned ? ` (of ${r.scanned} scanned)` : ''}`);
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const picked = useMemo(() => hits.filter((h) => h.picked), [hits]);
 
   // The subnets this machine is on, offered as a one-press fill for the
   // list. Read from this machine; nothing is sent until Sweep is pressed.
@@ -129,6 +189,18 @@ export function DiscoverPanel() {
     return () => { gone = true; };
   }, []);
   const ownSubnets = machineSubnets(localNets);
+  // Nothing kept: the list starts from this machine's own subnet, the
+  // default route's first, rather than a guess at somebody's network.
+  // Nothing is swept until Sweep is pressed.
+  const firstOwn = ownSubnets[0];
+  useEffect(() => {
+    if (!startFromOwn || !firstOwn) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a one-shot start, once both answers are in
+    setStartFromOwn(false);
+    const start = [firstOwn];
+    startedFromOwn.current = start;
+    setSubnets((was) => (was.some((x) => x.trim()) ? was : start));
+  }, [startFromOwn, firstOwn]);
 
   useEffect(() => {
     void ipc.vaultStatus().then((v) => setVaultOpen(v.unlocked)).catch(() => setVaultOpen(false));
@@ -201,15 +273,43 @@ export function DiscoverPanel() {
   const [knownIndex] = useState(() => new KnownIndex());
   const known = useMemo(() => knownIndex.lookup(drawn, () => drawn, hits), [knownIndex, hits, drawn]);
 
+  // The table as shown: filtered with the grammar the other lists use, and
+  // sorted by the heading pressed; until one is, in the sweep's own order,
+  // which is address order once it has ended.
+  const [sort, setSort] = useState<{ key: SweepColumn; dir: 1 | -1 } | null>(null);
+  const [query, setQuery] = useState('');
+  const terms = useMemo(() => parseSweepQuery(query), [query]);
+  const shown = useMemo(() => {
+    const cellsOf = (h: (typeof hits)[number]): SweepCells => {
+      const k = known.get(h.ip);
+      return {
+        address: h.ip,
+        name: h.hostname ?? h.snmp?.name ?? k?.label ?? '',
+        mac: h.mac ?? '',
+        maker: sweptMaker(h)?.text ?? '',
+        model: k?.model ?? h.snmp?.model ?? h.product ?? '',
+        switchPort: k?.switchPort ?? '',
+        ports: h.ports.map((p) => p.port),
+        rtt: h.rttMs,
+      };
+    };
+    const matching = terms.length ? hits.filter((h) => sweepRowMatches(cellsOf(h), terms)) : hits;
+    return sort ? sortSweep(matching, sort.key, sort.dir, cellsOf) : matching;
+  }, [hits, known, terms, sort]);
+  // What the buttons act on: with a filter on, the rows it shows and no
+  // others, so a host the filter hid is not added or handed over unseen.
+  const inView = terms.length ? shown : hits;
+  const picked = useMemo(() => inView.filter((h) => h.picked), [inView]);
+
   // The ticked hosts a crawl could log in to, handed to Discover devices
   // as its seeds. Nothing is dialled here; the person still picks the login
-  // and presses Collect there.
-  const loginSeeds = useMemo(() => seedsFromHits(hits), [hits]);
+  // and presses Discover there.
+  const loginSeeds = useMemo(() => seedsFromHits(inView), [inView]);
   // Whether a seed is there only because it answered SNMP, which changes
   // what the hand-over says it is handing over.
   const snmpSeeds = useMemo(
-    () => hits.some((h) => h.picked && h.snmp && !h.ports.some((p) => LOGIN_PORTS.includes(p.port))),
-    [hits],
+    () => inView.some((h) => h.picked && h.snmp && !h.ports.some((p) => LOGIN_PORTS.includes(p.port))),
+    [inView],
   );
   const handToDiscover = () => {
     if (!loginSeeds.length) return;
@@ -220,7 +320,8 @@ export function DiscoverPanel() {
   };
 
   /** Drops the ticked addresses onto the canvas as generic devices, laid out
-   *  in a grid clear of whatever is already there. */
+   *  in a grid clear of whatever is already there. Called as one step to
+   *  undo: the devices added and what was filled in on those already drawn. */
   const addPicked = () => {
     if (!picked.length) return;
     const existing = activePage(useStore.getState().doc).nodes;
@@ -298,7 +399,11 @@ export function DiscoverPanel() {
 
   const toggle = (ip: string) =>
     setHits((prev) => prev.map((h) => (h.ip === ip ? { ...h, picked: !h.picked } : h)));
-  const setAll = (picked: boolean) => setHits((prev) => prev.map((h) => ({ ...h, picked })));
+  // Select all and Select none act on the rows shown.
+  const setAll = (picked: boolean) => {
+    const rows = new Set(inView.map((h) => h.ip));
+    setHits((prev) => prev.map((h) => (rows.has(h.ip) ? { ...h, picked } : h)));
+  };
 
   if (!isDesktop) {
     return (
@@ -342,7 +447,7 @@ export function DiscoverPanel() {
             <option value={256}>256</option>
           </select>
         </label>
-        <label className="cv-check" title="Ask each host that answers for its name over NetBIOS and mDNS, and read its MAC from this machine's ARP table">
+        <label className="cv-check" title={t('sweep.identifyHint')}>
           <input
             type="checkbox"
             checked={identify}
@@ -377,8 +482,8 @@ export function DiscoverPanel() {
           </button>
         )}
         {running ? (
-          <button type="button" className="cv-btn cv-btn-stop" onClick={stop}>
-            Stop
+          <button type="button" className="cv-btn cv-btn-stop" disabled={stopping} onClick={stop}>
+            {t(stopping ? 'discover.stopping' : 'discover.stop')}
           </button>
         ) : (
           <button type="button" className="cv-btn cv-btn-start" onClick={() => void start()}
@@ -403,7 +508,7 @@ export function DiscoverPanel() {
             {/* The table as a file, the way the crawl's tables export. */}
             <button type="button" className="cv-btn cv-btn-small"
               onClick={() => void saveExport(`${slug(useStore.getState().meta?.name ?? 'sweep')}-sweep.csv`, sweepCsv(hits), 'text/csv', exportFolder)
-                .then((path) => { if (path) useStore.getState().setStatusMessage(t('sweep.exported', { path })); })
+                .then((path) => { if (path) useStore.getState().setStatusMessage(t('sweep.exported', { path }), path); })
                 .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))}>
               {t('sweep.exportCsv')}
             </button>
@@ -416,7 +521,7 @@ export function DiscoverPanel() {
             <button
               type="button"
               className="cv-btn cv-btn-small cv-btn-start"
-              onClick={addPicked}
+              onClick={() => useStore.getState().asOneStep(addPicked)}
               disabled={!picked.length}
             >
               Add {picked.length} to diagram
@@ -430,6 +535,9 @@ export function DiscoverPanel() {
           </span>
         )}
       </div>
+
+      {/* What unticking Identify leaves out, said where it was unticked. */}
+      {!identify && <p className="cv-help" data-region="sweep-ping-only">{t('sweep.pingOnly')}</p>}
 
       <p className="cv-discover-status">
         {problem ? (
@@ -506,22 +614,50 @@ export function DiscoverPanel() {
 
       {hits.length > 0 && (
         <>
+          <div className="cv-discover-actions cv-sweep-filter-bar">
+            <input
+              className="cv-input cv-sweep-filter"
+              type="search"
+              value={query}
+              autoComplete="off"
+              spellCheck={false}
+              aria-label={t('sweep.filter')}
+              placeholder={t('sweep.filter')}
+              title={t('sweep.filterHint')}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button type="button" className="cv-btn cv-btn-small" onClick={() => setQuery('')}>{t('inventory.clearFilter')}</button>
+            )}
+            <span className="cv-help" data-region="sweep-count">{t('sweep.shown', { shown: shown.length, count: hits.length })}</span>
+          </div>
+          {shown.length === 0 && <p className="cv-help" data-region="sweep-nomatch">{t('sweep.noMatch')}</p>}
+          <div className="cv-table-scroll cv-results-scroll">
           <table className="cv-table cv-discover-table">
             <thead>
               <tr>
                 <th />
-                <th>Address</th>
-                <th>Name</th>
-                <th>MAC address</th>
-                <th>Manufacturer</th>
-                <th>Model</th>
-                <th>Switch port</th>
-                <th>Open ports</th>
-                <th>Round trip</th>
+                {SWEEP_COLUMNS.map((key) => {
+                  const label = t(`sweep.col.${key}` as MessageKey);
+                  const on = sort?.key === key;
+                  return (
+                    <th key={key} aria-sort={on ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}>
+                      <button
+                        type="button"
+                        className="cv-th-sort"
+                        data-column={key}
+                        title={t('inventory.sortBy', { column: label })}
+                        onClick={() => setSort((was) => ({ key, dir: was?.key === key ? (was.dir === 1 ? -1 : 1) : 1 }))}
+                      >
+                        {label}{on ? <ChromeIcon name={sort.dir === 1 ? 'chevron-up' : 'chevron-down'} size={11} /> : null}
+                      </button>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody>
-              {hits.map((h) => {
+              {shown.map((h) => {
                 const k = known.get(h.ip);
                 const via = k?.discoveredVia ? `, found by ${k.discoveredVia}` : '';
                 // The network's name first; else the one the host gave
@@ -602,7 +738,7 @@ export function DiscoverPanel() {
                     {h.ports.length === 0 ? (
                       <span className="cv-muted">—</span>
                     ) : (
-                      h.ports.map((p) => (
+                      <div>{h.ports.map((p) => (
                         <span key={p.port} className="cv-port-chip" title={
                           // On a web port, what the page said about
                           // its software — reported, never used as a name.
@@ -615,7 +751,7 @@ export function DiscoverPanel() {
                         }>
                           {p.port}
                         </span>
-                      ))
+                      ))}</div>
                     )}
                   </td>
                   <td className="cv-mono">{h.rttMs === null ? '—' : `${h.rttMs.toFixed(h.rttMs < 1 ? 2 : 1)} ms`}</td>
@@ -624,6 +760,7 @@ export function DiscoverPanel() {
               })}
             </tbody>
           </table>
+          </div>
         </>
       )}
     </div>

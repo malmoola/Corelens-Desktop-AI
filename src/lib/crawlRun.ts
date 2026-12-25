@@ -15,7 +15,7 @@
  * the project is closed. Nothing typed as a password is kept.
  */
 import { ipc } from './ipc';
-import type { CrawlEvent, CrawlFailure, CrawlResult, CrawledDevice, DeviceClassName, Incomplete, LeftOut, Neighbor } from './ipc';
+import type { CrawlEvent, CrawlFailure, CrawlResult, CrawledDevice, DeviceClassName, Incomplete, LeftOut, RefusedAtLogin, Neighbor } from './ipc';
 import { reduceCrawlTable, type CrawlTable } from './crawlTable';
 import { readInPart } from './incomplete';
 import { isWayOut } from './neighbourKinds';
@@ -42,11 +42,19 @@ export type Row = {
   /** Why its reading was cut short and what was not read; absent for a
    *  device read in full. */
   incomplete?: Incomplete;
+  /** It refused the run's login, or its enable password. */
+  refused?: RefusedAtLogin;
   picked: boolean;
 };
 
 /** What a run found, as the review builds from it. */
-export type Found = { devices: CrawledDevice[]; notVisited: Neighbor[]; firstSeenKeys?: CrawlResult['firstSeenKeys'] };
+/** `cancelled`: the run was stopped before it finished. `readAt`: when the
+ *  result was read, once for the result: the date its tables carry onto a
+ *  device, however often the result is compared with the page. */
+export type Found = { devices: CrawledDevice[]; notVisited: Neighbor[]; firstSeenKeys?: CrawlResult['firstSeenKeys']; cancelled?: boolean; readAt?: number;
+  /** The subnets the run was held inside, as it was sent them, none for a
+   *  run with no boundary; absent where nothing says, and the form's are taken. */
+  within?: string[] };
 
 /** A classic crawl is under way. */
 export const classicRunning = kept(() => false);
@@ -68,7 +76,11 @@ export const crawlLiveFailed = kept(() => 0);
 export const crawlLeftOut = kept<LeftOut | null>(() => null);
 export const crawlResult = kept<Found | null>(() => null);
 export const crawlDebugLogPath = kept<string | null>(() => null);
-export const crawlSupportResult = kept<{ folder: string; files: number; problem?: string | null } | null>(() => null);
+/** `repliesOnly`: a collection run's folder, which holds the replies and no debug log. */
+export const crawlSupportResult = kept<{ folder: string; files: number; problem?: string | null; repliesOnly?: boolean } | null>(() => null);
+/** How many logins the project keeps were left out of the last run started,
+ *  by either engine, the vault being locked. */
+export const crawlKeptLeftOut = kept<number>(() => 0);
 /** Whether Discover's form holds a seed and a login it could start with,
  *  for the first-crawl tour. Two yes-or-no answers only: never the seed,
  *  the username or anything typed as a password. */
@@ -79,7 +91,11 @@ export const crawlReview = kept<{ changes: Change[]; ticked: Set<string>; dangli
 /** A crawl's devices, then the neighbours it only heard about, as table rows —
  *  skipping any key already shown. Shared by a live crawl and by walk files
  *  read from disk. */
-export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[] }, seen: Set<string>): Row[] {
+export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]; failures?: readonly CrawlFailure[] }, seen: Set<string>): Row[] {
+  // A crawl that names its failures says there which login was refused.
+  const refusedAt = new Map((r.failures ?? []).flatMap((f): [string, RefusedAtLogin][] =>
+    f.kind === 'auth-rejected' ? [[f.address, 'login']] : f.kind === 'enable-refused' ? [[f.address, 'enable']]
+      : f.kind === 'enable-missing' ? [[f.address, 'enable-missing']] : []));
   const next: Row[] = [];
   const add = (row: Row) => {
     if (seen.has(row.key)) return;
@@ -95,7 +111,19 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
     if (first === undefined) reachedAt.set(d.hostname, d.address);
     return first === undefined || first === d.address ? d.hostname : `${d.hostname}@${d.address}`;
   };
-  r.devices.forEach((d: CrawledDevice) =>
+  // What a controller lists as its own is described by it, and so is an
+  // access point, which only a controller describes. A device drawn for the
+  // cable or the hosts a neighbour reported on it is not: it was seen by a
+  // neighbour, as one that was not visited is.
+  const byController = (n: Neighbor) => n.discoveredBy === 'controller' || n.discoveredBy === 'fortiLink';
+  const administered = new Set(r.devices.flatMap((d) => [
+    ...(d.managed ?? []).map((m) => m.shortName),
+    ...(d.neighbors ?? []).filter(byController).flatMap((n) => [n.shortName, d.reachedBy === 'reported' ? d.hostname : n.shortName]),
+  ]).map((name) => name.toLowerCase()));
+  const described = (d: CrawledDevice) => d.class === 'access-point' || administered.has(d.hostname.toLowerCase()) || Boolean(d.serial);
+  r.devices.forEach((d: CrawledDevice) => {
+    // What a neighbour alone says, as the result table names it.
+    const heard = d.reachedBy === 'reported' && !described(d);
     add({
       key: keyOf(d),
       name: d.hostname,
@@ -103,13 +131,17 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
       probeTarget: d.probeTarget,
       klass: d.class,
       platform: d.platform,
-      reached: true,
-      via: d.reachedBy,
+      reached: !d.refused,
+      via: heard ? null : d.reachedBy,
       ...(readInPart(d) ? { incomplete: readInPart(d)! } : {}),
-      picked: true,
-    }),
-  );
-  r.notVisited.forEach((n: Neighbor) =>
+      ...(d.refused ? { refused: d.refused } : {}),
+      // One that refused the login is a claim until it is read, and so is
+      // one a neighbour named, whichever of the run's lists it is in.
+      picked: !d.refused && !heard,
+    });
+  });
+  r.notVisited.forEach((n: Neighbor) => {
+    const refused = n.addresses.map((a) => refusedAt.get(a.ip)).find(Boolean);
     add({
       key: n.shortName,
       name: n.shortName,
@@ -119,11 +151,12 @@ export function resultRows(r: { devices: CrawledDevice[]; notVisited: Neighbor[]
       platform: n.platform,
       reached: false,
       via: isWayOut(n) ? 'route' : null,
+      ...(refused ? { refused } : {}),
       // Only what we logged into is ticked to begin with. Everything
       // else is a claim from a neighbour, not something confirmed.
       picked: false,
-    }),
-  );
+    });
+  });
   return next;
 }
 
@@ -135,7 +168,9 @@ let listening: Promise<void> | null = null;
  * is let go of; and the run is noted as under way, so the panel shows it
  * and its Stop whenever it is on the screen.
  */
-export async function startCrawlRun(...args: Parameters<typeof ipc.startCrawl>): Promise<void> {
+export async function startCrawlRun(
+  input: Parameters<typeof ipc.startCrawl>[0], credentials: Parameters<typeof ipc.startCrawl>[1], fallbacks?: Parameters<typeof ipc.startCrawl>[2], keptLeftOut = 0,
+): Promise<void> {
   // One at a time: a second would be refused, and must not clear the first one's table here.
   if (classicRunning.get()) throw new Error(t('discover.alreadyRunning'));
   await watchCrawlRuns();
@@ -146,12 +181,13 @@ export async function startCrawlRun(...args: Parameters<typeof ipc.startCrawl>):
   crawlLeftOut.set(null);
   crawlPush.set(null);
   crawlResult.set(null);
+  crawlKeptLeftOut.set(keptLeftOut);
   crawlTable.set(new Map());
   // The collector's list of an earlier run is not this run's either.
   if (useStore.getState().discoverDevices) useStore.getState().setDiscoverDevices(null);
   classicRunning.set(true);
   try {
-    await ipc.startCrawl(...args);
+    await ipc.startCrawl(input, credentials, fallbacks);
   } catch (err) {
     classicRunning.set(false);
     throw err;
@@ -215,7 +251,7 @@ export function watchCrawlRuns(): Promise<void> {
     // The adjacencies live here and nowhere else. Flattening to rows threw
     // away who is plugged into what, which is why the built diagram used
     // to be a grid of unconnected boxes.
-    crawlResult.set({ devices: r.devices, notVisited: r.notVisited, firstSeenKeys: r.firstSeenKeys });
+    crawlResult.set({ devices: r.devices, notVisited: r.notVisited, firstSeenKeys: r.firstSeenKeys, cancelled: r.cancelled || undefined, readAt: Date.now() });
   });
   listening = Promise.all([events, results]).then(() => undefined, () => undefined);
   return listening;

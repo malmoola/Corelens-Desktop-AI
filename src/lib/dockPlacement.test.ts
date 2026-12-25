@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { autoUiScale, DEFAULT_DOCK_SIDE, dockSideFor, dockWidthClass, fitColumns, stepUiScale } from './dockPlacement';
+import { autoUiScale, DEFAULT_DOCK_SIDE, dockSideFor, dockTakesDiagram, dockWidthClass, fitColumns, fitSides, roomClasses, stepUiScale } from './dockPlacement';
 
 describe('dockSideFor', () => {
   it('opens discovering devices and the terminal down the right', () => {
@@ -20,6 +20,27 @@ describe('dockSideFor', () => {
     expect(dockSideFor('objects', { objects: 'right' })).toBe('right');
     // An override on one tab does not move another.
     expect(dockSideFor('ssh', { crawl: 'bottom' })).toBe('right');
+  });
+});
+
+describe('dockTakesDiagram', () => {
+  const open = { max: true, open: true, detached: false, presenting: false, side: 'bottom' as const };
+
+  it('gives a maximised dock the diagram\'s room while it is open along the bottom', () => {
+    expect(dockTakesDiagram(open)).toBe(true);
+    expect(dockTakesDiagram({ ...open, max: false })).toBe(false);
+  });
+
+  it('never does for a dock down the right, which has its own column', () => {
+    expect(dockTakesDiagram({ ...open, side: 'right' })).toBe(false);
+  });
+
+  it('never does for a dock that is folded, in a window of its own, or hidden for presenting', () => {
+    // A maximise left over from a bottom tab would leave the window with
+    // neither the diagram nor the dock.
+    expect(dockTakesDiagram({ ...open, open: false })).toBe(false);
+    expect(dockTakesDiagram({ ...open, detached: true })).toBe(false);
+    expect(dockTakesDiagram({ ...open, presenting: true })).toBe(false);
   });
 });
 
@@ -86,5 +107,37 @@ describe('the interface size', () => {
     expect(stepUiScale(0.85, -1)).toBe(0.8);
     expect(stepUiScale(0.5, -1)).toBe(0.5);
     expect(stepUiScale(2, 1)).toBe(2);
+  });
+});
+
+describe('fitSides', () => {
+  const at = (vw: number, scale: number, over: Partial<Parameters<typeof fitSides>[0]> = {}) => {
+    const rem = Math.min(16, Math.max(13, 0.0025 * vw + 9)) * scale;
+    return fitSides({ vw, rem, body: vw - Math.max(5.53846154 * rem, 4.5 * rem + 13), selection: false, paletteOpen: true, inspectorOpen: true, ...over });
+  };
+
+  it('keeps both panels where there is room for them', () => {
+    for (const vw of [1100, 1280, 1440, 1920]) expect(at(vw, 1), String(vw)).toEqual({ palette: true, inspector: true });
+    expect(at(1440, 1.5)).toEqual({ palette: true, inspector: true });
+  });
+
+  it('folds the shape list, then the details, where a large interface leaves no room', () => {
+    expect(at(1100, 1.5)).toEqual({ palette: false, inspector: true });
+    expect(at(1100, 2)).toEqual({ palette: false, inspector: false });
+    expect(at(1100, 2, { selection: true })).toEqual({ palette: false, inspector: true });
+    expect(at(1100, 1.5, { keepPalette: true })).toEqual({ palette: true, inspector: false });
+  });
+
+  it('never opens what was folded by hand', () => {
+    expect(at(1920, 1, { paletteOpen: false, inspectorOpen: false })).toEqual({ palette: false, inspector: false });
+  });
+});
+
+describe('how narrow the workspace is', () => {
+  it('is said as every step at or above its width', () => {
+    expect(roomClasses(1440)).toBe('');
+    expect(roomClasses(1080)).toBe(' is-under-1100 is-under-1080');
+    expect(roomClasses(861)).toBe(' is-under-1100 is-under-1080 is-under-1000 is-under-900');
+    expect(roomClasses(700)).toContain('is-under-820');
   });
 });

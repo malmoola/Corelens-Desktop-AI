@@ -693,11 +693,7 @@ fn neighbours_json(j: &Value) -> Vec<Neighbor> {
             }
             let port = text_at(n, &["port", "name"]);
             let descr = text_at(n, &["port", "description"]);
-            // A port id that is a MAC says less than its description does.
-            x.remote_interface = match (port, descr) {
-                (Some(p), Some(d)) if normalise_mac(&p).is_some() => Some(d),
-                (p, d) => p.or(d),
-            };
+            x.remote_interface = crate::lldp::far_port(port, descr);
             x.platform = text_at(n, &["lldp-med", "inventory", "model"]);
             x.serial = text_at(n, &["lldp-med", "inventory", "serial-number"]);
             x.short_name = crate::cdp::short_name(&x.device_id);
@@ -810,6 +806,7 @@ pub fn port_vlans(raw: &str) -> Vec<PortVlans> {
                     mode: "access".into(),
                     vlan: None,
                     trunk_vlans: Vec::new(),
+                    carries_none: false,
                 });
                 out.last_mut().expect("just pushed")
             }

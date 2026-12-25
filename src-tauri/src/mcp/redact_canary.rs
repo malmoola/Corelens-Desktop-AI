@@ -157,7 +157,7 @@ fn no_vendor_secret_survives_any_way_out() {
     }
     assert!(
         survived.is_empty(),
-        "{} value(s) survived:\n{}",
+        "{} of the values survived:\n{}",
         survived.len(),
         survived.join("\n")
     );

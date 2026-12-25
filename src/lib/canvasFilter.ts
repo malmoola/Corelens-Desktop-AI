@@ -20,6 +20,7 @@
  * disagree about what matched.
  */
 import type { TopoEdge, TopoNode } from '../state/store';
+import { isDevice } from './deviceKind';
 import type { DeviceNodeData, HealthStatus, LinkData, NoteNodeData } from '../types/domain';
 
 export interface CanvasFilter {
@@ -140,4 +141,17 @@ export function litNodes(
     lit = lit ? new Set([...lit].filter((id) => around.has(id))) : around;
   }
   return lit;
+}
+
+export interface DeviceCounts {
+  /** The page's devices: a section, a text or a note drawn about them is none. */
+  total: number;
+  /** Those of them that are lit, or left on the page. */
+  shown: number;
+}
+
+/** How many of the page's devices are among those lit. */
+export function deviceCounts(nodes: readonly TopoNode[], lit: ReadonlySet<string>): DeviceCounts {
+  const devices = nodes.filter(isDevice);
+  return { total: devices.length, shown: devices.filter((n) => lit.has(n.id)).length };
 }

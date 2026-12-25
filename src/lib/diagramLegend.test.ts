@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { diagramLegend, legendKey, legendLabel } from './diagramLegend';
+import { diagramLegend, legendLabel } from './diagramLegend';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { HealthStatus } from '../types/domain';
 
@@ -11,7 +11,7 @@ const edge = (id: string, source: string, target: string, over: Record<string, u
 
 const nodes = [dev('fw', 'firewall'), dev('rt', 'router'), dev('sw1', 'access-switch'), dev('sw2', 'access-switch'), dev('srv', 'server')];
 const up = (): HealthStatus => 'healthy';
-const keys = (entries: ReturnType<typeof diagramLegend>) => entries.map((e) => `${legendKey(e)}:${e.count}`);
+const keys = (entries: ReturnType<typeof diagramLegend>) => entries.map((e) => `${e.key}:${e.count}`);
 
 describe('the diagram legend in Blueprint Classic', () => {
   const bp = { theme: 'blueprint-classic' as const, linkStatus: up };

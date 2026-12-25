@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use corelens_diagnose::report::counted;
 use corelens_discover::backup::BackupKind;
 use corelens_discover::capture::{run_backups, BackupOptions, BackupTarget};
 use corelens_discover::crawl::{crawl_from, CrawlEvent, CrawlOptions};
@@ -195,6 +196,11 @@ impl OfferedCredentials {
         };
         let target = corelens_discover::bindings::Target {
             address: &d.address,
+            port: d
+                .details
+                .ssh_port
+                .or(d.details.telnet_port)
+                .filter(|_| kind == "ssh"),
             hostname: Some(&d.hostname),
             platform: d.platform.as_deref(),
         };
@@ -211,6 +217,39 @@ impl OfferedCredentials {
             }
         }
         ids
+    }
+}
+
+/// The port a crawl over `transport` logs in on first, `port` being the one
+/// it was given: SSH's. Telnet has none of its own there and is on 23.
+fn crawl_port(transport: Option<&str>, port: u16) -> u16 {
+    match transport {
+        Some("telnet") => 23,
+        _ => port,
+    }
+}
+
+/// A device a crawl read, as the log of logins says it: with the port it
+/// was logged in to on where that is not 22. One reached by a hop from
+/// another device was logged in to by that device, and one read over SNMP
+/// by no login, so neither has a port the crawl can say.
+fn crawled_at(
+    hostname: &str,
+    address: &str,
+    details: &corelens_discover::crawl::DeviceDetails,
+) -> String {
+    let port = details.ssh_port.or(details.telnet_port).unwrap_or(22);
+    crate::device_port::called_at(hostname, address, port)
+}
+
+/// The port a backup over telnet logs in on, `port` being the run's:
+/// telnet alone on a port that is not SSH's is that port, otherwise
+/// telnet's own.
+pub(crate) fn backup_telnet_port(transport: corelens_discover::crawl::Transport, port: u16) -> u16 {
+    if transport == corelens_discover::crawl::Transport::Telnet && port != 22 {
+        port
+    } else {
+        23
     }
 }
 
@@ -264,7 +303,7 @@ fn resolve_bindings_by_id(
 /// logins this crawl offers at all. A login the project no longer keeps, or
 /// that this run was not given, is left out, so nothing is offered for
 /// having been accepted once.
-fn remembered_for_crawl(
+pub(crate) fn remembered_for_crawl(
     memory: &crate::vault_commands::AcceptedLogins,
     saved: &[(String, Credentials)],
 ) -> (
@@ -285,7 +324,7 @@ fn remembered_for_crawl(
 /// accepted, by reference, in place of what was noted; nothing of a login
 /// typed for the run, which has no reference; and what was noted forgotten
 /// when the host was offered it and took another that is not saved, or none.
-fn keep_login_outcome(
+pub(crate) fn keep_login_outcome(
     state: &AppState,
     memory: &crate::vault_commands::AcceptedLogins,
     saved: &[(String, Credentials)],
@@ -298,7 +337,14 @@ fn keep_login_outcome(
             .map(|(id, _)| id.as_str())
     });
     if id.is_some() || outcome.remembered_refused {
-        memory.note(state, &outcome.address, outcome.name.as_deref(), id);
+        memory.note(
+            state,
+            &outcome.address,
+            &outcome.ports,
+            outcome.port,
+            outcome.name.as_deref(),
+            id,
+        );
     }
 }
 
@@ -355,8 +401,8 @@ impl SnmpInput {
 /// typed password silently overrides the one the user just picked from a list.
 /// Fetching happens here, inside Rust, so the password never travels either
 /// way across the interface boundary.
-fn resolve_ssh(
-    state: &State<'_, AppState>,
+pub(crate) fn resolve_ssh(
+    state: &AppState,
     saved: Option<&str>,
     typed: CredentialInput,
 ) -> CmdResult<Credentials> {
@@ -391,10 +437,11 @@ pub async fn connect_with_project_logins(
         project.as_deref(),
         credential_id,
         true,
-        device,
+        (device, options.port),
     )?;
+    let place = crate::device_port::place(device, options.port);
     // In the ledger before the device is dialled.
-    crate::device_ledger::device_action(state, purpose, device, Some(credential_id))?;
+    crate::device_ledger::device_action(state, purpose, &place, Some(credential_id))?;
     let logins = chain.credentials();
     let outcome =
         corelens_discover::ssh::connect_first_accepted(device, &logins, options, store, None).await;
@@ -415,7 +462,7 @@ pub async fn connect_with_project_logins(
         } else {
             format!("{purpose} (fallback login)")
         };
-        crate::vault_commands::note_use(state, project.as_deref(), id, &what, device);
+        crate::vault_commands::note_use(state, project.as_deref(), id, &what, &place);
     }
     outcome
         .map(|(session, _)| session)
@@ -525,6 +572,7 @@ fn crawl_started(
     seeds: &str,
     credential_id: Option<&str>,
     options: &CrawlOptions,
+    kept_left_out: Option<usize>,
     typed: &[String],
     asked: Option<&crate::device_ledger::Asked>,
 ) -> CmdResult<()> {
@@ -535,6 +583,8 @@ fn crawl_started(
         "otherLogins": options.fallback_credentials.len(),
         "snmpLogins": options.snmp.len(),
         "boundLogins": options.bindings.len(),
+        // Kept logins left out, the login being typed and the vault locked.
+        "keptLoginsLeftOut": kept_left_out,
         "transport": format!("{:?}", options.transport).to_lowercase(),
         "maxHops": options.max_hops,
         "maxDevices": options.max_devices,
@@ -683,7 +733,26 @@ pub async fn start_crawl(
             saved_logins.push((id.to_string(), login));
         }
     }
-    let bound = resolve_bindings_by_id(&state, &input.bindings)?;
+    // Every other SSH login the project keeps, the ones the page names first.
+    // With a login typed and the vault locked they are left out, with the
+    // logins kept for a device, a subnet or a vendor: the typed one is
+    // enough to start with.
+    let kept = crate::vault_commands::kept_logins_for_run(
+        &state,
+        input.credential_id.as_deref(),
+        &input.fallback_credential_ids,
+        &input
+            .bindings
+            .iter()
+            .map(|b| b.credential_id.as_str())
+            .collect::<Vec<_>>(),
+        None,
+    )?;
+    let kept_left_out = kept.left_out;
+    let bound = match kept_left_out {
+        Some(_) => Vec::new(),
+        None => resolve_bindings_by_id(&state, &input.bindings)?,
+    };
     let mut options = CrawlOptions {
         filter: DiscoveryFilter {
             subnets,
@@ -739,23 +808,18 @@ pub async fn start_crawl(
         fallback_credentials: {
             let mut all = Vec::new();
             // And every other SSH login the project keeps.
-            for id in &crate::vault_commands::project_login_order(
-                &state,
-                &input.fallback_credential_ids,
-                input.credential_id.as_deref(),
-            ) {
-                if !crate::vault_commands::credential_exists(&state, id) {
-                    continue;
-                }
-                let login = crate::vault_commands::ssh_credentials(&state, id)?;
+            for (id, login) in kept.logins {
                 saved_logins.push((id.clone(), login.clone()));
                 all.push(login);
                 crate::vault_commands::note_use(
                     &state,
                     None,
-                    id,
+                    &id,
                     "Crawl (fallback login)",
-                    &input.seed,
+                    &crate::device_port::dialled_on(
+                        &input.seed,
+                        [crawl_port(input.transport.as_deref(), input.port)],
+                    ),
                 );
             }
             all.extend(
@@ -911,7 +975,7 @@ pub async fn start_crawl(
                         crawl_project.as_deref(),
                         &id,
                         "Crawl",
-                        &format!("{} ({})", device.hostname, device.address),
+                        &crawled_at(&device.hostname, &device.address, &device.details),
                     );
                 }
                 // On disk before the interface even hears of it.
@@ -1055,6 +1119,7 @@ pub async fn start_crawl(
         &seed,
         input_credential_id.as_deref(),
         &options,
+        kept_left_out,
         &typed,
         asked.as_ref(),
     );
@@ -1066,7 +1131,8 @@ pub async fn start_crawl(
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         // Addresses, names and ranges, resolved and narrowed to what
-        // answers on the login port; what could not be used is reported.
+        // answers on a port the run logs in on; what could not be used is
+        // reported.
         let (parsed, mut skipped) = corelens_discover::seeds::parse_seeds(&seed);
         // A seed is always dialled, whatever the subnet limit says.
         //
@@ -1078,8 +1144,9 @@ pub async fn start_crawl(
         // meant a seed outside the limit was dropped silently and the run
         // reached nothing, which reads as the app being broken rather than as
         // the boundary being enforced.
+        let ports = options.transport.login_ports(options.ssh.port);
         let (seeds, more) =
-            corelens_discover::seeds::resolve_seeds(&parsed, options.ssh.port, |_| true).await;
+            corelens_discover::seeds::resolve_seeds(&parsed, &ports, |_| true).await;
         skipped.extend(more);
         for s in skipped {
             let _ = tx
@@ -1180,6 +1247,8 @@ pub async fn start_crawl(
         );
         // The slot empties when the crawl does, however it ended.
         drop(ticket);
+        drop(result);
+        crate::memory::give_back();
     });
 
     Ok(())
@@ -1269,6 +1338,7 @@ pub async fn ping_from_device(
     credential_id: String,
     target: String,
     count: Option<u32>,
+    port: Option<u16>,
 ) -> CmdResult<corelens_discover::pathcheck::PingFromDevice> {
     crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DevicePing)?;
@@ -1281,7 +1351,7 @@ pub async fn ping_from_device(
         &state,
         device.trim(),
         &credential_id,
-        SshOptions::default(),
+        device_ssh_options(&state, &device, port),
         Arc::clone(&store),
         "Ping from a device",
     )
@@ -1325,10 +1395,7 @@ pub async fn get_device_info(
         return Err("That device has no address to connect to.".into());
     }
     let store = load_host_keys(&state)?;
-    let options = SshOptions {
-        port: port.unwrap_or(22),
-        ..SshOptions::default()
-    };
+    let options = device_ssh_options(&state, device, port);
     let mut session = connect_with_project_logins(
         &state,
         device,
@@ -1365,10 +1432,7 @@ pub async fn get_device_links(
         return Err("That device has no address to connect to.".into());
     }
     let store = load_host_keys(&state)?;
-    let options = SshOptions {
-        port: port.unwrap_or(22),
-        ..SshOptions::default()
-    };
+    let options = device_ssh_options(&state, device, port);
     let mut session = connect_with_project_logins(
         &state,
         device,
@@ -1395,8 +1459,11 @@ pub struct MeasuredTrace {
     pub hops: Vec<corelens_discover::trace::TraceHop>,
     pub command: String,
     pub platform: String,
-    /// False when the device was still tracing at the time limit.
+    /// False when the device was still tracing at the time limit, or when
+    /// it was stopped.
     pub complete: bool,
+    /// Whether it was a Stop that ended it, and not the time limit.
+    pub stopped: bool,
     pub elapsed_ms: u64,
 }
 
@@ -1426,6 +1493,15 @@ async fn identify(
     (version, dialect)
 }
 
+/// How a device is logged in to for a question asked of it alone (what it
+/// is, its links, a ping or a trace from it, the leg it hashes a flow
+/// onto): on the port the page gives, typed or the device's own, else the
+/// one its run reached it on, else 22.
+fn device_ssh_options(state: &AppState, device: &str, port: Option<u16>) -> SshOptions {
+    use crate::device_port::{for_page, ssh_options, Over};
+    ssh_options(for_page(state, None, device, port, Over::Ssh))
+}
+
 #[tauri::command]
 pub async fn traceroute_from_device(
     app: AppHandle,
@@ -1433,6 +1509,7 @@ pub async fn traceroute_from_device(
     device: String,
     credential_id: String,
     target: String,
+    port: Option<u16>,
 ) -> CmdResult<MeasuredTrace> {
     crate::licence::permit(&state, crate::licence::Action::Connect)?;
     let epoch = crate::commands::project_epoch();
@@ -1444,36 +1521,79 @@ pub async fn traceroute_from_device(
         .parse()
         .map_err(|_| format!("{} is not an IPv4 address", target.trim()))?;
     let store = load_host_keys(&state)?;
+    // A job, so it is in the job strip with its time and a Stop, and one
+    // runs at a time. The slot empties when this returns, however it ends.
+    let ticket = state.jobs.start(crate::jobs::Kind::Traceroute)?;
+    let token = ticket.token();
+    let progress = ticket.progress();
+    progress.set(format!("Logging in to {}", device.trim()), 0, None);
     // A traceroute waits on every silent hop; three minutes covers thirty.
     let options = SshOptions {
         command_timeout: std::time::Duration::from_secs(180),
-        ..SshOptions::default()
+        ..device_ssh_options(&state, &device, port)
     };
-    let mut session = connect_with_project_logins(
-        &state,
-        device.trim(),
-        &credential_id,
-        options,
-        Arc::clone(&store),
-        "Traceroute from a device",
-    )
-    .await?;
-    let (_, dialect) = identify(&mut session).await;
+    let stopped_before = || {
+        format!(
+            "The traceroute from {} was stopped before it began.",
+            device.trim()
+        )
+    };
+    // Stop takes effect while the login waits (a second factor, a slow
+    // device) and while the platform is asked, not only once the trace runs.
+    let connected = tokio::select! {
+        c = connect_with_project_logins(
+            &state,
+            device.trim(),
+            &credential_id,
+            options,
+            Arc::clone(&store),
+            "Traceroute from a device",
+        ) => Some(c),
+        () = token.cancelled() => None,
+    };
+    let Some(connected) = connected else {
+        persist_host_keys(&app, &store);
+        return Err(stopped_before());
+    };
+    let mut session = connected?;
+    if token.is_cancelled() {
+        session.close().await;
+        persist_host_keys(&app, &store);
+        return Err(stopped_before());
+    }
+    let identified = tokio::select! {
+        i = identify(&mut session) => Some(i),
+        () = token.cancelled() => None,
+    };
+    let Some((_, dialect)) = identified else {
+        session.close().await;
+        persist_host_keys(&app, &store);
+        return Err(stopped_before());
+    };
     // The hops as the device prints them, to the Tracert tab, with the time so far.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     session.watch(Some(tx));
     let started = std::time::Instant::now();
     let (app2, from, to) = (app.clone(), device.trim().to_string(), target.to_string());
+    // What the device has printed so far, kept where a Stop can read it.
+    let printed = Arc::new(std::sync::Mutex::new(String::new()));
+    let printed2 = Arc::clone(&printed);
+    let relay_progress = progress.clone();
+    progress.set(format!("Tracing to {target}"), 0, None);
     let relay = tokio::spawn(async move {
         let mut seen = String::new();
         let mut last = 0usize;
         while let Some(chunk) = rx.recv().await {
             seen.push_str(&chunk);
+            if let Ok(mut p) = printed2.lock() {
+                p.clone_from(&seen);
+            }
             let hops = corelens_discover::trace::parse_traceroute(
                 &corelens_discover::cli::readable(&seen),
             );
             if hops.len() != last {
                 last = hops.len();
+                relay_progress.set(format!("Tracing to {to}"), last as u64, None);
                 crate::commands::emit_in(
                     &app2,
                     epoch,
@@ -1489,14 +1609,29 @@ pub async fn traceroute_from_device(
         }
     });
     let outcome = match corelens_discover::trace::traceroute_command(dialect.family(), target) {
-        Some(command) => match session.run(&command).await {
-            Ok(out) => Ok((command, out, true)),
+        // Stop ends the command: the run is given up and the session
+        // closed below, which ends the traceroute on the device. What it
+        // had printed is kept, as a trace cut short.
+        Some(command) => match tokio::select! {
+            ran = session.run(&command) => Some(ran),
+            () = token.cancelled() => None,
+        } {
+            Some(Ok(out)) => Ok((command, out, true, false)),
             // A trace that reaches its limit keeps what arrived.
-            Err(corelens_discover::ssh::SshError::CommandTimeout { .. }) => {
+            Some(Err(corelens_discover::ssh::SshError::CommandTimeout { .. })) => {
                 let partial = session.take_partial(&command);
-                Ok((command, partial, false))
+                Ok((command, partial, false, false))
             }
-            Err(e) => Err(e.to_string()),
+            Some(Err(e)) => Err(e.to_string()),
+            None => {
+                let seen = printed.lock().map(|p| p.clone()).unwrap_or_default();
+                Ok((
+                    command,
+                    corelens_discover::cli::readable(&seen),
+                    false,
+                    true,
+                ))
+            }
         },
         None => Err(format!(
             "{} runs {}, which has no traceroute this can read.",
@@ -1508,10 +1643,15 @@ pub async fn traceroute_from_device(
     session.close().await;
     relay.abort();
     persist_host_keys(&app, &store);
-    let (command, output, complete) = outcome?;
+    let (command, output, complete, stopped) = outcome?;
     let hops = corelens_discover::trace::parse_traceroute(&output);
     if hops.is_empty() {
-        return Err(if complete {
+        return Err(if token.is_cancelled() {
+            format!(
+                "The traceroute from {} was stopped before it printed a hop.",
+                device.trim()
+            )
+        } else if complete {
             format!(
                 "{} did not report a trace: {}",
                 device.trim(),
@@ -1525,11 +1665,13 @@ pub async fn traceroute_from_device(
             )
         });
     }
+    drop(ticket);
     Ok(MeasuredTrace {
         hops,
         command,
         platform: dialect.name().to_string(),
         complete,
+        stopped,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -1557,6 +1699,7 @@ pub async fn ecmp_leg_from_device(
     protocol: Option<u8>,
     source_port: Option<u16>,
     destination_port: Option<u16>,
+    port: Option<u16>,
 ) -> CmdResult<MeasuredLeg> {
     crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::DeviceHash)?;
@@ -1573,7 +1716,7 @@ pub async fn ecmp_leg_from_device(
         &state,
         device.trim(),
         &credential_id,
-        SshOptions::default(),
+        device_ssh_options(&state, &device, port),
         Arc::clone(&store),
         "ECMP hash from a device",
     )
@@ -1667,7 +1810,7 @@ pub struct SnmpCopyInput {
 
 /// How a backup reaches a device's command line. Anything unrecognised is
 /// SSH: a misspelled word must never put logins on the wire in clear text.
-fn backup_transport(word: Option<&str>) -> corelens_discover::crawl::Transport {
+pub(crate) fn backup_transport(word: Option<&str>) -> corelens_discover::crawl::Transport {
     use corelens_discover::crawl::Transport;
     match word {
         Some("telnet") => Transport::Telnet,
@@ -1717,14 +1860,14 @@ fn snmp_backup_for(
         Some(project_id),
         &ask.credential_id,
         "Configuration backup over SNMP (write)",
-        &format!("{devices} device(s)"),
+        &counted(devices, "device", "devices"),
     );
     crate::vault_commands::note_use(
         state,
         Some(project_id),
         &login_id,
         "SFTP server for backups over SNMP",
-        &host,
+        &crate::device_port::place(&host, port),
     );
     // Each device is recorded in the ledger before it is told to send a
     // configuration; one that cannot be recorded is not told.
@@ -1769,6 +1912,29 @@ fn snmp_backup_for(
             password,
         },
     })
+}
+
+/// What the logins a run offers are saved under, for saying which one a
+/// device took: the run's own first (none where it was typed), then the
+/// others.
+pub(crate) fn login_labels(
+    state: &AppState,
+    project: &str,
+    own: Option<&str>,
+    others: &[(String, Credentials)],
+) -> Vec<Option<String>> {
+    let Ok(conn) = state.db.lock() else {
+        return Vec::new();
+    };
+    let label = |id: &str| {
+        db::credential(&conn, project, id)
+            .ok()
+            .flatten()
+            .map(|c| c.label)
+    };
+    std::iter::once(own.and_then(label))
+        .chain(others.iter().map(|(id, _)| label(id)))
+        .collect()
 }
 
 /// A backup's first ledger record, written before any device is dialled:
@@ -1916,6 +2082,8 @@ pub async fn start_backup(
         )?),
     };
 
+    let transport = backup_transport(input.transport.as_deref());
+    let telnet_port = backup_telnet_port(transport, input.port);
     // Every other SSH login the project keeps, for a device that refuses
     // the run's own, each with its id. One that has gone is one fewer to try.
     let mut saved_logins: Vec<(String, Credentials)> = Vec::new();
@@ -1931,13 +2099,20 @@ pub async fn start_backup(
                 Some(project_id.as_str()),
                 id,
                 "Configuration backup (fallback login)",
-                &format!("{} device(s)", input.targets.len()),
+                &crate::device_port::dialled_on(
+                    &counted(input.targets.len(), "device", "devices"),
+                    input
+                        .targets
+                        .iter()
+                        .map(|t| t.login_port(transport, input.port, telnet_port)),
+                ),
             );
             saved_logins.push((id.clone(), c));
         }
     }
 
     let mut options = BackupOptions {
+        filed_port: None,
         root,
         kinds,
         snmp_copy,
@@ -1954,19 +2129,17 @@ pub async fn start_backup(
             paging,
         }),
         tables: input.tables,
-        transport: backup_transport(input.transport.as_deref()),
-        // Telnet alone on a port that is not SSH's is that port; otherwise
-        // telnet's own.
-        telnet_port: if backup_transport(input.transport.as_deref())
-            == corelens_discover::crawl::Transport::Telnet
-            && input.port != 22
-        {
-            input.port
-        } else {
-            23
-        },
+        transport,
+        telnet_port,
         file_pattern,
         fallback_credentials: saved_logins.iter().map(|(_, c)| c.clone()).collect(),
+        login_labels: login_labels(
+            &state,
+            &project_id,
+            input.credential_id.as_deref(),
+            &saved_logins,
+        ),
+        words: crate::terminal::BACKUP_WORDS,
         // Filled below, once the run's own login is opened.
         remembered_logins: Default::default(),
     };
@@ -2036,7 +2209,11 @@ pub async fn start_backup(
                 Some(project_id.as_str()),
                 id,
                 "Configuration backup",
-                &format!("{} ({})", t.name, t.address),
+                &crate::device_port::called_at(
+                    &t.name,
+                    &t.address,
+                    t.login_port(transport, options.ssh.port, telnet_port),
+                ),
             );
         }
     }
@@ -2086,10 +2263,7 @@ pub struct BackupDevice {
 /// a new project opened showing the previous customer's device names and
 /// offered their runs for comparison. The folder is a property of the work,
 /// and the work is the project.
-pub(crate) fn backup_root(
-    state: &State<'_, AppState>,
-    project_id: &str,
-) -> CmdResult<std::path::PathBuf> {
+pub(crate) fn backup_root(state: &AppState, project_id: &str) -> CmdResult<std::path::PathBuf> {
     // Every backup command comes through here, so this is where another
     // project's captures are refused.
     crate::commands::not_another_project(state, project_id)?;
@@ -2136,22 +2310,6 @@ pub fn list_backup_devices(
         .collect();
     devices.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(devices)
-}
-
-/// Every capture for one device, newest first, as filenames.
-#[tauri::command]
-pub fn list_device_captures(
-    state: State<'_, AppState>,
-    device: String,
-    project_id: String,
-) -> CmdResult<Vec<String>> {
-    let root = backup_root(&state, &project_id)?;
-    Ok(
-        corelens_discover::capture::list_captures(&root, &device, "")
-            .into_iter()
-            .filter_map(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
-            .collect(),
-    )
 }
 
 /// Every capture of one device, newest first, each flagged against
@@ -2475,7 +2633,7 @@ pub async fn identify_sweep_hosts(
 /// Both components are sanitised rather than trusted. They reach here from the
 /// interface, which got them from a listing — but a listing is not a
 /// guarantee, and this is the only place a caller-supplied name becomes a path.
-fn capture_path(
+pub(crate) fn capture_path(
     root: &std::path::Path,
     device: &str,
     filename: &str,
@@ -2626,6 +2784,56 @@ pub(crate) async fn crawl_with_three_logins(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A crawl's line in the log of logins has the port the device was
+    /// logged in to on, where that is not 22, and none where another device
+    /// or an SNMP login was the way in.
+    #[test]
+    fn a_crawled_device_is_logged_with_the_port_it_was_logged_in_to_on() {
+        let at = |ssh: Option<u16>, telnet: Option<u16>| {
+            crawled_at(
+                "SW1",
+                "192.0.2.1",
+                &corelens_discover::crawl::DeviceDetails {
+                    ssh_port: ssh,
+                    telnet_port: telnet,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(at(Some(2222), None), "SW1 (192.0.2.1:2222)");
+        assert_eq!(at(Some(22), None), "SW1 (192.0.2.1)");
+        assert_eq!(at(None, Some(23)), "SW1 (192.0.2.1:23)");
+        assert_eq!(at(None, None), "SW1 (192.0.2.1)");
+        assert_eq!(crawl_port(None, 2222), 2222);
+        assert_eq!(crawl_port(Some("sshThenTelnet"), 2222), 2222);
+        assert_eq!(crawl_port(Some("telnet"), 2222), 23);
+    }
+
+    /// A backup's line has the port the backup dials: the device's own,
+    /// else the run's, telnet's in a run over telnet alone.
+    #[test]
+    fn a_backed_up_device_is_logged_with_the_port_the_backup_dials() {
+        use corelens_discover::crawl::Transport;
+        let target = |ssh_port, telnet_port| BackupTarget {
+            ssh_port,
+            telnet_port,
+            address: "192.0.2.1".into(),
+            name: "SW1".into(),
+            commands: Vec::new(),
+            site: String::new(),
+        };
+        let port = |t: &BackupTarget, over: Transport, run: u16| {
+            t.login_port(over, run, backup_telnet_port(over, run))
+        };
+        let (plain, own) = (target(None, None), target(Some(2202), Some(2303)));
+        assert_eq!(port(&plain, Transport::Ssh, 22), 22);
+        assert_eq!(port(&plain, Transport::SshThenTelnet, 2222), 2222);
+        assert_eq!(port(&plain, Transport::Telnet, 22), 23);
+        assert_eq!(port(&plain, Transport::Telnet, 2300), 2300);
+        assert_eq!(port(&own, Transport::Ssh, 2222), 2202);
+        assert_eq!(port(&own, Transport::Telnet, 22), 2303);
+    }
 
     /// A crawl that fails to start after its run was written down (its
     /// support capture or its debug log cannot be opened, say) does not
@@ -3121,6 +3329,7 @@ mod ledger_tests {
             "127.31.1.1",
             Some("cred-1"),
             &options,
+            None,
             &typed,
             None,
         )
@@ -3204,9 +3413,12 @@ mod ledger_tests {
         let kinds: Vec<&str> = records.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(kinds, ["device.action", "credential.used"]);
         assert_eq!(records[0].1["purpose"], "Get device info");
-        assert_eq!(records[0].1["device"], "127.0.0.1");
+        // With its port, which is not SSH's own: another box may answer on
+        // another port of the address.
+        let place = format!("127.0.0.1:{}", device.port);
+        assert_eq!(records[0].1["device"], place);
         assert_eq!(records[0].1["login"]["label"], "reader");
-        assert_eq!(records[1].1["target"], "127.0.0.1");
+        assert_eq!(records[1].1["target"], place);
         holds_no_canary(&records, &[crate::mcp::fake_device::PASSWORD]);
 
         state
@@ -3248,6 +3460,8 @@ mod ledger_tests {
             ..BackupOptions::default()
         };
         let targets = vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW1".into(),
             commands: Vec::new(),
@@ -3366,7 +3580,11 @@ mod remembered_login_tests {
         assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
         assert_eq!(offered_since(0), ["alpha", "beta", "reader"]);
         let kept = remembered();
-        assert_eq!(kept.get("127.0.0.1").map(String::as_str), Some("cred-1"));
+        assert_eq!(
+            kept.get(&crate::device_port::place("127.0.0.1", device.port))
+                .map(String::as_str),
+            Some("cred-1")
+        );
         assert_eq!(
             kept.get("sw1").map(String::as_str),
             Some("cred-1"),
@@ -3415,7 +3633,7 @@ mod remembered_login_tests {
         // What is remembered is a login the switch refuses now: offered
         // first, then the others in their usual order, and the one it takes
         // is remembered in its place.
-        for host in ["127.0.0.1", "sw1"] {
+        for host in [&crate::device_port::place("127.0.0.1", device.port), "sw1"] {
             db::remember_accepted_login(&state.db.lock().unwrap(), "p1", host, "cred-b", 5)
                 .unwrap();
         }
@@ -3424,15 +3642,23 @@ mod remembered_login_tests {
         assert_eq!(result.devices.len(), 1, "{:?}", result.failures);
         assert_eq!(offered_since(seen), ["beta", "alpha", "reader"]);
         assert_eq!(
-            remembered().get("127.0.0.1").map(String::as_str),
+            remembered()
+                .get(&crate::device_port::place("127.0.0.1", device.port))
+                .map(String::as_str),
             Some("cred-1"),
             "the memory moved to the login it took"
         );
 
         // A login the project no longer keeps is not offered for having
         // been accepted once: the usual order.
-        db::remember_accepted_login(&state.db.lock().unwrap(), "p1", "127.0.0.1", "cred-gone", 6)
-            .unwrap();
+        db::remember_accepted_login(
+            &state.db.lock().unwrap(),
+            "p1",
+            &crate::device_port::place("127.0.0.1", device.port),
+            "cred-gone",
+            6,
+        )
+        .unwrap();
         db::forget_accepted_login(&state.db.lock().unwrap(), "p1", "sw1").unwrap();
         let seen = device.logins_offered().len();
         crawl_with_three_logins(&state, device.port).await;
@@ -3491,11 +3717,16 @@ mod remembered_login_tests {
         // Nothing listens there: no login was refused, nothing changes.
         let held = tokio::net::TcpSocket::new_v4().unwrap();
         held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        remember("127.0.0.1", "cred-b");
+        remember(
+            &crate::device_port::place("127.0.0.1", device.port),
+            "cred-b",
+        );
         let result = crawl(held.local_addr().unwrap().port()).await;
         assert!(result.devices.is_empty());
         assert_eq!(
-            remembered().get("127.0.0.1").map(String::as_str),
+            remembered()
+                .get(&crate::device_port::place("127.0.0.1", device.port))
+                .map(String::as_str),
             Some("cred-b")
         );
 
@@ -3513,6 +3744,15 @@ mod remembered_login_tests {
     async fn back_up_with_three_logins(
         state: &AppState,
         port: u16,
+    ) -> corelens_discover::capture::BackupRun {
+        back_up_over(state, corelens_discover::crawl::Transport::Ssh, port, 23).await
+    }
+
+    async fn back_up_over(
+        state: &AppState,
+        transport: corelens_discover::crawl::Transport,
+        port: u16,
+        telnet_port: u16,
     ) -> corelens_discover::capture::BackupRun {
         let mut saved = two_refused_logins();
         saved.push((
@@ -3533,11 +3773,15 @@ mod remembered_login_tests {
                 port,
                 ..SshOptions::default()
             },
+            transport,
+            telnet_port,
             fallback_credentials: saved[1..].iter().map(|(_, c)| c.clone()).collect(),
             remembered_logins: remembered,
             ..BackupOptions::default()
         };
         let targets = vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW1".into(),
             commands: Vec::new(),
@@ -3579,7 +3823,9 @@ mod remembered_login_tests {
         assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
         assert_eq!(device.logins_offered(), ["alpha", "beta", "reader"]);
         assert_eq!(
-            remembered().get("127.0.0.1").map(String::as_str),
+            remembered()
+                .get(&crate::device_port::place("127.0.0.1", device.port))
+                .map(String::as_str),
             Some("cred-1")
         );
 
@@ -3595,11 +3841,12 @@ mod remembered_login_tests {
         assert_eq!(device.logins_offered()[seen..], ["reader"]);
 
         // It refuses every login now, the remembered one among them.
-        for host in ["127.0.0.1", "sw1"] {
+        let other = crate::mcp::fake_device::FakeDevice::start().await;
+        let place = crate::device_port::place("127.0.0.1", other.port);
+        for host in [place.as_str(), "sw1"] {
             db::remember_accepted_login(&state.db.lock().unwrap(), "p1", host, "cred-b", 5)
                 .unwrap();
         }
-        let other = crate::mcp::fake_device::FakeDevice::start().await;
         let seen = other.logins_offered().len();
         let mut saved = two_refused_logins();
         let memory = crate::vault_commands::AcceptedLogins::load(&state, "p1");
@@ -3620,6 +3867,8 @@ mod remembered_login_tests {
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let run = run_backups(
             vec![BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.1".into(),
                 name: "SW1".into(),
                 commands: Vec::new(),
@@ -3640,11 +3889,161 @@ mod remembered_login_tests {
         while let Ok(outcome) = heard.try_recv() {
             keep_login_outcome(&state, &memory, &both, &outcome);
         }
+        assert!(!remembered().contains_key(&place), "{:?}", remembered());
+    }
+
+    /// A switch that answers telnet alone and takes `reader`'s login: its
+    /// port, and the user names it was sent, in order.
+    async fn telnet_only() -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let users = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&users);
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let heard = Arc::clone(&heard);
+                tokio::spawn(async move {
+                    let (read, mut write) = socket.into_split();
+                    let mut lines = BufReader::new(read).lines();
+                    write.write_all(b"\r\nUsername: ").await.ok()?;
+                    let user = lines.next_line().await.ok()??.trim().to_string();
+                    heard.lock().unwrap().push(user.clone());
+                    write.write_all(b"\r\nPassword: ").await.ok()?;
+                    lines.next_line().await.ok()??;
+                    if user != "reader" {
+                        write.write_all(b"\r\n% Login invalid\r\n").await.ok()?;
+                        write.shutdown().await.ok()?;
+                        let mut rest = Vec::new();
+                        lines.into_inner().read_to_end(&mut rest).await.ok()?;
+                        return None;
+                    }
+                    write.write_all(b"\r\nSW-T#").await.ok()?;
+                    while let Some(command) = lines.next_line().await.ok()? {
+                        let command = command.trim();
+                        let said = match command {
+                            "show running-config" => {
+                                "version 15.2\r\n!\r\nhostname SW-T\r\n!\r\ninterface GigabitEthernet1/0/1\r\n description uplink\r\n!\r\nend\r\n"
+                            },
+                            "show version" => "Cisco IOS Software, Version 15.2(7)E8\r\n",
+                            _ => "",
+                        };
+                        let reply = format!("{command}\r\n{said}SW-T#");
+                        write.write_all(reply.as_bytes()).await.ok()?;
+                    }
+                    Some(())
+                });
+            }
+        });
+        (port, users)
+    }
+
+    /// Under "SSH, then telnet" the login of a device that answers telnet
+    /// alone is noted under telnet's port. It was looked for under SSH's,
+    /// so every run sent the device the logins it refuses, in clear text,
+    /// and one kept under SSH's port that it stopped taking led them for
+    /// good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_telnet_only_device_is_offered_its_login_first_where_ssh_is_tried_before() {
+        use corelens_discover::crawl::Transport;
+        // Bound and never listening: nothing answers on it.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let ssh = held.local_addr().unwrap().port();
+        let (telnet, users) = telnet_only().await;
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        save_two_refused_logins(&state);
+        let remembered = || db::accepted_logins(&state.db.lock().unwrap(), "p1").unwrap();
+        let forget_the_name = || {
+            // Reached by its address alone, as a seed is.
+            let conn = state.db.lock().unwrap();
+            for name in ["sw1", "sw-t"] {
+                db::forget_accepted_login(&conn, "p1", name).unwrap();
+            }
+        };
+        let sent = |from: usize| users.lock().unwrap()[from..].to_vec();
+        let place = |port: u16| crate::device_port::place("127.0.0.1", port);
+
+        // It takes the third login. The run's own stays first.
+        let run = back_up_over(&state, Transport::SshThenTelnet, ssh, telnet).await;
+        assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
+        assert_eq!(sent(0), ["alpha", "beta", "reader"]);
+        assert_eq!(
+            remembered().get(&place(telnet)).map(String::as_str),
+            Some("cred-1")
+        );
+        forget_the_name();
+        let seen = sent(0).len();
+        back_up_over(&state, Transport::SshThenTelnet, ssh, telnet).await;
+        assert_eq!(sent(seen), ["alpha", "reader"]);
+
+        // One kept under SSH's port, which it refuses now, is offered once
+        // more and not again.
+        forget_the_name();
+        db::remember_accepted_login(&state.db.lock().unwrap(), "p1", &place(ssh), "cred-b", 5)
+            .unwrap();
+        let seen = sent(0).len();
+        back_up_over(&state, Transport::SshThenTelnet, ssh, telnet).await;
+        assert_eq!(sent(seen), ["alpha", "beta", "reader"]);
         assert!(
-            !remembered().contains_key("127.0.0.1"),
+            !remembered().contains_key(&place(ssh)),
             "{:?}",
             remembered()
         );
+        forget_the_name();
+        let seen = sent(0).len();
+        back_up_over(&state, Transport::SshThenTelnet, ssh, telnet).await;
+        assert_eq!(sent(seen), ["alpha", "reader"]);
+    }
+
+    /// What is kept under the address alone, from before ports were, or for
+    /// the box on SSH's port, is dropped only where it led a run astray: a
+    /// run over telnet alone finds its own note first and leaves the other
+    /// box's.
+    #[test]
+    fn a_note_for_telnet_leaves_the_ssh_boxs_login_unless_it_stood_before_it() {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        save_two_refused_logins(&state);
+        let remembered = || db::accepted_logins(&state.db.lock().unwrap(), "p1").unwrap();
+        let keep = |place: &str, id: &str| {
+            db::remember_accepted_login(&state.db.lock().unwrap(), "p1", place, id, 5).unwrap()
+        };
+        let load = || crate::vault_commands::AcceptedLogins::load(&state, "p1");
+        keep("192.0.2.5", "cred-a");
+        let memory = load();
+        assert_eq!(
+            memory.of("192.0.2.5", &[23], None).as_deref(),
+            Some("cred-a")
+        );
+        memory.note(&state, "192.0.2.5", &[23], 23, None, Some("cred-1"));
+        assert_eq!(
+            memory.of("192.0.2.5", &[23], None).as_deref(),
+            Some("cred-1")
+        );
+        assert_eq!(
+            memory.of("192.0.2.5", &[22], None).as_deref(),
+            Some("cred-a")
+        );
+        // SSH tried first and not answering: the one before it goes.
+        assert_eq!(
+            memory.of("192.0.2.5", &[22, 23], None).as_deref(),
+            Some("cred-a")
+        );
+        memory.note(&state, "192.0.2.5", &[22, 23], 23, None, Some("cred-1"));
+        for memory in [&memory, &load()] {
+            assert_eq!(
+                memory.of("192.0.2.5", &[22, 23], None).as_deref(),
+                Some("cred-1")
+            );
+        }
+        assert!(!remembered().contains_key("192.0.2.5"));
+        // Every login refused over telnet: the one that was found goes,
+        // wherever it was kept.
+        keep("192.0.2.6", "cred-a");
+        let memory = load();
+        memory.note(&state, "192.0.2.6", &[23], 23, None, None);
+        assert_eq!(memory.of("192.0.2.6", &[23], None), None);
+        assert!(!remembered().contains_key("192.0.2.6"));
     }
 
     /// The chain of logins a terminal session, an assistant's tool and a
@@ -3668,7 +4067,7 @@ mod remembered_login_tests {
                     Some("p1"),
                     "cred-a",
                     picked,
-                    "127.0.0.1",
+                    ("127.0.0.1", device.port),
                 )
                 .unwrap();
                 let outcome = corelens_discover::ssh::connect_first_accepted(
@@ -3695,7 +4094,9 @@ mod remembered_login_tests {
         offer(true).await;
         assert_eq!(device.logins_offered(), ["alpha", "beta", "reader"]);
         assert_eq!(
-            remembered().get("127.0.0.1").map(String::as_str),
+            remembered()
+                .get(&crate::device_port::place("127.0.0.1", device.port))
+                .map(String::as_str),
             Some("cred-1")
         );
         // Remembered: second, behind the picked login; first with none picked.
@@ -3710,12 +4111,18 @@ mod remembered_login_tests {
 
         // A device that refuses every login, the remembered one among
         // them, is no longer remembered as accepting it.
-        db::remember_accepted_login(&state.db.lock().unwrap(), "p1", "127.0.0.1", "cred-b", 5)
-            .unwrap();
+        db::remember_accepted_login(
+            &state.db.lock().unwrap(),
+            "p1",
+            &crate::device_port::place("127.0.0.1", device.port),
+            "cred-b",
+            5,
+        )
+        .unwrap();
         offer(true).await;
         assert_eq!(device.logins_offered()[6..], ["alpha", "beta"]);
         assert!(
-            !remembered().contains_key("127.0.0.1"),
+            !remembered().contains_key(&crate::device_port::place("127.0.0.1", device.port)),
             "{:?}",
             remembered()
         );
@@ -3751,7 +4158,7 @@ mod remembered_login_tests {
         assert_eq!(
             db::accepted_logins(&state.db.lock().unwrap(), "p1")
                 .unwrap()
-                .get("127.0.0.1")
+                .get(&crate::device_port::place("127.0.0.1", device.port))
                 .map(String::as_str),
             Some("cred-1")
         );

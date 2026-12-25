@@ -49,6 +49,19 @@ describe("the Collect view's live log", () => {
     expect(live[49]).toContain('show thing 49');
   });
 
+  it('says one row, one command and one device as one', () => {
+    speak({ kind: 'planned', runId: 'col-1', deviceId: 'dev-1', steps: 1, skipped: 0 } as unknown as CollectionEvent);
+    speak(step(1));
+    speak({ kind: 'deviceDone', runId: 'col-1', deviceId: 'dev-1', host: '192.0.2.1', commands: 1, failure: null } as unknown as CollectionEvent);
+    speak({ kind: 'finished', runId: 'col-1', devices: 1, failed: 0, cancelled: false } as unknown as CollectionEvent);
+    const live = useStore.getState().collectionRun.live.join('\n');
+    expect(live).toMatch(/1 command planned/);
+    expect(live).toMatch(/1 row in/);
+    expect(live).toMatch(/done, 1 command\b/);
+    expect(live).toMatch(/1 device, 0 failed/);
+    expect(live).not.toMatch(/\b1 (rows|commands|devices)\b/);
+  });
+
   it('keeps the last two hundred lines, in the order they were said', () => {
     for (let n = 0; n < 150; n += 1) speak(step(n));
     vi.advanceTimersByTime(LOG_FLUSH_MS);

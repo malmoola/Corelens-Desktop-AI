@@ -12,47 +12,55 @@ import '@xyflow/react/dist/style.css';
 
 import { EdgeMarkerDefs, nearestFractionOnPath } from './edges/LiveEdge';
 import { allPaths } from './edges/pathRegistry';
-import { canvasPalette, statusColors, type Ground } from '../theme';
+import { canvasPalette, type Ground } from '../theme';
 import { ContextMenu, submenu, type MenuItem } from './ContextMenu';
 import { FindBox } from './FindBox';
 import { ColourLegend } from './ColourLegend';
+import { FilterPill } from './FilterPill';
 import { clearDrawnFromDevices, fillDrawnFromDevices } from './drawnLinksAction';
 import { ShortcutHelp } from './ShortcutHelp';
 import { GuidePanel } from './GuidePanel';
 import { CommandPalette, type PaletteCommand } from './CommandPalette';
 import { hidingUnmatched, litNodes } from '../lib/canvasFilter';
-import { branchFolder, collapseLabel, hiddenByAll, worthCollapsing } from '../lib/collapseBranch';
-import { AUTO_FOLD_ZOOM, fanHolders, keepChips } from '../lib/clusters';
+import { collapseLabel, foldedNodes, nodesInWords, worthCollapsing } from '../lib/collapseBranch';
+import { AUTO_FOLD_ZOOM, SMALL_PAGE, autoFoldZoom, fanHolders, keepChips } from '../lib/clusters';
 import { FAR_VIEW_MIN, boundsOf, deviceAt, devicesInBox, farAsked, farLines, fitFor } from '../lib/farView';
+import { fitFoot, fitPadding, openingPadding, setFitFolds } from '../lib/fitRoom';
 import { useFarView } from '../state/farView';
 import { farHand } from './FarView';
 import { CLOSE_ZOOM } from '../lib/linkCounts';
-import { deviceContext, linkContext } from '../lib/aiChat';
+import { deviceContext, devicesContext, linkContext } from '../lib/aiChat';
+import { devicesAmong, diagnoseNames } from '../lib/selectionActions';
+import { isContainer, isDevice } from '../lib/deviceKind';
+import { overviewColour } from '../lib/overview';
 import { CanvasCrumbs, ClusterChips, type ChipSpec, type Crumb } from './ClusterChips';
 import { nearestInDirection, nearestTo, type Direction } from '../lib/spatialNav';
 import { InkStrokes, InkTools } from './InkLayer';
-import { TraceroutePanel } from './TraceroutePanel';
 import { Page } from './Page';
 import { PageTabs } from './PageTabs';
 import { effectivePage, pageForContent } from '../lib/pageRect';
-import { crumbLabel, foldKeyOf, groupIdOf, isCollapsed } from '../lib/collapse';
+import { crumbLabel, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
-import { useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { foldsNow, useStore, type TopoEdge, type TopoNode } from '../state/store';
 import { pageHealthKey } from '../state/chromeSelectors';
-import { CanvasMiniMap, useWholePageInView } from './CanvasMiniMap';
+import { CanvasMiniMap, OVERVIEW, overviewScale, useOverviewSize, useWholePageInView } from './CanvasMiniMap';
+import { drawnBoxes, openingView } from '../lib/openingView';
+import { fittedInstead, showFit } from '../lib/fittedView';
+import { usePageViews } from './usePageViews';
 import { sameItems, sameMap, sameSet, useSteady } from '../lib/useSteady';
 import { activePage, withPage } from '../lib/pages';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
-import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openTelnet } from './sshActions';
+import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openSshMany, openTelnet, sshTheseLabel } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
-import { selectionTargets } from '../lib/backupTargets';
+import { selectionLacksAddress, selectionTargets } from '../lib/backupTargets';
 import { t } from '../i18n';
 import { diagnoseArgs } from '../lib/diagnose';
 import { advisoryDeviceOf, checkAdvisories } from './AdvisoryCheck';
 import { openNeighbours } from './NeighboursDialog';
 import { arrangeByLayerMessage } from './arrangeMessages';
-import { arrangeWithElk } from './elkArrange';
+import { arrangeSelection, viewToResult, viewWithStep } from './arrangeView';
+import { leftTheView, shownPart } from '../lib/arrangeView';
 import { uid } from '../lib/id';
 import { DEVICE_LABEL } from './icons';
 import { shapeDefaultFields } from '../lib/shapeCatalog';
@@ -70,12 +78,15 @@ import { DiagnosisOverlay } from './edges/DiagnosisOverlay';
 import { isFoldId } from '../lib/bundles';
 import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
-import { AlignmentGuides, CanvasFlow, pageView, type CanvasStructure } from './CanvasFlow';
+import { AlignmentGuides, CanvasFlow, type CanvasStructure } from './CanvasFlow';
+import { openPage, pageView, pageViewNodes } from '../lib/pageView';
+import { foldsOfView, keepFolds, withFolded, withinReach } from '../lib/folds';
 import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
 import { BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
 import { starScale } from '../lib/starMark';
 import { portLabelScale } from '../lib/portLabels';
 import { setPortScale } from './edges/portScale';
+import { nameScale } from '../lib/nameRoom';
 import type { DeviceNodeData, DeviceType, LinkData, NoteNodeData, HealthStatus } from '../types/domain';
 
 /** Links caught by a box or a lasso, with a folded line standing for the
@@ -163,16 +174,14 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground, nodes, large
   const healthKey = useStore((s) => (health ? pageHealthKey(s) : null));
   const nodeColor = useCallback(
     (n: TopoNode) => {
-      const palette = canvasPalette(ground);
-      if (n.type === 'note') return palette.minimapNote;
       const status: HealthStatus = health ? useStore.getState().nodeStatus(n.id) : 'unknown';
-      return status !== 'unknown' ? statusColors(ground)[status] : palette.minimapNode;
+      return overviewColour(n, status, ground);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
     [health, ground, healthKey],
   );
   const nodeClassName = useCallback(
-    (n: TopoNode) => (health && n.type !== 'note' ? `cv-mm-${useStore.getState().nodeStatus(n.id)}` : ''),
+    (n: TopoNode) => [isContainer(n) ? 'cv-mm-area' : '', health && n.type !== 'note' ? `cv-mm-${useStore.getState().nodeStatus(n.id)}` : ''].filter(Boolean).join(' '),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- nodeStatus reads these from the store
     [health, healthKey],
   );
@@ -183,6 +192,15 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground, nodes, large
   // overview only when the answer changes — it used to re-render on every
   // step of one, measuring every device and the pane again each time.
   const quiet = useWholePageInView();
+  // Sized for the pane it is over, here and on the stylesheet's side alike:
+  // React Flow draws its picture at the size it is given, and a box made
+  // smaller round it left the picture hanging out of it.
+  const size = useOverviewSize();
+  const rf = useReactFlow();
+  // A click centres the view where it fell; a drag is React Flow's.
+  const centreAt = useCallback((_: unknown, at: { x: number; y: number }) => {
+    void rf.setCenter(at.x, at.y, { zoom: rf.getZoom() });
+  }, [rf]);
   // A large page's overview is one canvas: an element per device was a
   // fifth of every frame at five thousand, and React Flow's own overview
   // draws nothing of a page drawn from far out.
@@ -192,6 +210,9 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground, nodes, large
       pannable
       zoomable
       className={`cv-minimap${health ? ' is-health' : ''}${quiet ? ' is-quiet' : ''}`}
+      style={size}
+      ariaLabel={t('canvas.overview.label')}
+      onClick={centreAt}
       nodeColor={nodeColor}
       nodeClassName={nodeClassName}
       maskColor={canvasPalette(ground).minimapMask}
@@ -208,7 +229,6 @@ const HealthMiniMap = memo(function HealthMiniMap({ health, ground, nodes, large
  */
 const ZoomBands = memo(function ZoomBands({
   root,
-  labels,
   panning,
   foldFans,
   structure,
@@ -219,8 +239,6 @@ const ZoomBands = memo(function ZoomBands({
   presenting,
 }: {
   root: React.RefObject<HTMLDivElement | null>;
-  /** The host every link's labels are drawn into, once it is there. */
-  labels: HTMLDivElement | null;
   /** The canvas's own class list changes with this, and the bands are
    *  written back after it. */
   panning: boolean;
@@ -248,12 +266,36 @@ const ZoomBands = memo(function ZoomBands({
   // and the first to come back would be drawn with everything this hides.
   const crowded = shown.length >= FAR_MIN_DEVICES;
   const far = useFlowStore((s) => crowded && s.transform[2] < FAR_ZOOM);
-  // Close up there is room for every port chip, crowded device or not.
+  // Close up a device does not say how many links it has: they are in sight.
   const close = useFlowStore((s) => s.transform[2] > CLOSE_ZOOM);
+  // Below its own size a line one unit wide is less than a pixel, and one
+  // drawn without smoothing (Blueprint Classic's) is there or it is not.
+  const reduced = useFlowStore((s) => !printing && s.transform[2] < 1);
   // Zoomed out past the line where labels go, every fan of six or more
   // folds into a chip on its own — unless the setting is off, or the fan
   // was opened from its chip, which is the one way back in.
-  const zoomedOut = useFlowStore((s) => s.transform[2] < AUTO_FOLD_ZOOM);
+  // A page a window shows whole folds later than a large one, and never at
+  // the view that shows it (`autoFoldZoom`).
+  const objects = useStore((s) => activePage(s.doc).nodes.length);
+  const wholePage = useRef<{ nodes: readonly TopoNode[]; sheet: unknown; width: number; height: number; foot: number; line: number } | null>(null);
+  const foldLine = (width: number, height: number): number => {
+    const page = activePage(useStore.getState().doc);
+    const was = wholePage.current;
+    // What the title block takes of the foot, Fit leaves it: the view that
+    // shows the page is that much further out.
+    const foot = fitFoot();
+    if (was && was.nodes === page.nodes && was.sheet === page.canvas.sheetRect && was.width === width && was.height === height && was.foot === foot) return was.line;
+    let fitted: number | null = null;
+    if (page.nodes.length <= SMALL_PAGE && width > 0 && height > 0) {
+      const sheet = (page.canvas.sheet ?? true) ? effectivePage(page.canvas.sheetRect, page.nodes) : null;
+      const b = sheet ? { x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h } : boundsOf(page.nodes);
+      if (b) fitted = fitFor(b, width, height, fitPadding(sheet ? 0.08 : 0.2, height, !sheet)).zoom;
+    }
+    const line = autoFoldZoom(page.nodes.length, fitted);
+    wholePage.current = { nodes: page.nodes, sheet: page.canvas.sheetRect, width, height, foot, line };
+    return line;
+  };
+  const zoomedOut = useFlowStore((s) => s.transform[2] < (objects > SMALL_PAGE ? AUTO_FOLD_ZOOM : foldLine(s.width, s.height)));
   // How much a starred device's star is enlarged to stay in sight, in a
   // few steps; on paper it is drawn at its own size.
   const star = useFlowStore((s) => (printing ? 1 : starScale(s.transform[2])));
@@ -274,14 +316,19 @@ const ZoomBands = memo(function ZoomBands({
   // The fans fold and open with the classes: where the zoom last came to
   // rest, not where a turn of the wheel happens to be passing.
   const [folding, setFolding] = useState(zoomedOut);
+  // How often the view has come to rest on the other side of the line, or
+  // back on this one: gone in and out again within one gesture, or before
+  // the one that went in had settled, it comes to rest where it was, and is
+  // no less zoomed out again.
+  const [passes, setPasses] = useState(0);
+  const passed = useRef(false);
 
   // Set on the element directly, after the canvas has written its own
   // classes; `panning` is here so that they are set again when it has.
-  // Close up is set on the labels' host as well, which is all it changes
-  // there: the crowded port chips appear. A line crossed in the middle of a
-  // zoom or a pan restyled the whole drawing in that frame, and again at
-  // every crossing back; while the view is being moved by hand (`data-moving`
-  // on the flow, see CanvasFlow) the classes wait, and follow once it stops,
+  // A line crossed in the middle of a zoom or a pan restyled the whole
+  // drawing in that frame, and again at every crossing back; while the view
+  // is being moved by hand (`data-moving` on the flow, see CanvasFlow) the
+  // classes wait, and follow once it stops,
   // so a gesture that crosses a line pays for it once, at its end. Anything
   // else (opening a page, a fit, a print) is drawn as it is asked for, at once.
   // The page let go of by the far view waits the same way, and for a glide
@@ -290,30 +337,39 @@ const ZoomBands = memo(function ZoomBands({
   // that fans opening and elements coming back are one piece of work.
   const flowStore = useStoreApi();
   const held = useFarView((s) => s.held);
-  const applied = useRef<{ far: boolean; close: boolean; star: number; portK: number; art: number; out: boolean } | null>(null);
+  const applied = useRef<{ far: boolean; close: boolean; reduced: boolean; star: number; portK: number; art: number; out: boolean } | null>(null);
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const write = (v: { far: boolean; close: boolean; star: number; portK: number; art: number; out: boolean }) => {
+    const write = (v: { far: boolean; close: boolean; reduced: boolean; star: number; portK: number; art: number; out: boolean }) => {
       el.classList.toggle('is-far', v.far);
       el.classList.toggle('is-close', v.close);
-      labels?.classList.toggle('is-close', v.close);
+      el.classList.toggle('is-reduced', v.reduced);
       el.style.setProperty('--cv-star-k', String(v.star));
       setPortScale(v.portK);
+      el.style.setProperty('--cv-name-k', String(nameScale(v.portK)));
       setArtScale(v.art);
       setFolding(v.out);
       applied.current = v;
     };
+    /** What the zoom is now, written once the view is at rest. */
+    const rest = (v: Parameters<typeof write>[0]) => {
+      write(v);
+      if (!passed.current) return;
+      passed.current = false;
+      setPasses((n) => n + 1);
+    };
     const flow = flowStore.getState().domNode;
     const moving = () => flow?.hasAttribute('data-moving') === true;
     const gliding = () => flow?.hasAttribute('data-gliding') === true;
-    const now = { far, close, star, portK, art, out: zoomedOut };
+    const now = { far, close, reduced, star, portK, art, out: zoomedOut };
     const was = applied.current;
+    if (was && was.out !== zoomedOut) passed.current = true;
     let bands = false;
-    if (!was || printing || !flow || !moving()) write(now);
+    if (!was || printing || !flow || !moving()) rest(now);
     else {
       write(was);
-      bands = !(was.far === far && was.close === close && was.star === star && was.portK === portK && was.art === art && was.out === zoomedOut);
+      bands = passed.current || !(was.far === far && was.close === close && was.reduced === reduced && was.star === star && was.portK === portK && was.art === art && was.out === zoomedOut);
     }
     // Asked for, the far view is held at once; no longer asked for, it is
     // let go when the view is still.
@@ -336,7 +392,7 @@ const ZoomBands = memo(function ZoomBands({
         if (moving()) return;
         if (bands) {
           bands = false;
-          write(now);
+          rest(now);
         }
         if (letGo && !gliding()) {
           letGo = false;
@@ -350,7 +406,7 @@ const ZoomBands = memo(function ZoomBands({
       window.clearTimeout(timer);
       watch.disconnect();
     };
-  }, [root, labels, far, close, star, portK, art, zoomedOut, wantFar, held, panning, printing, flowStore]);
+  }, [root, far, close, reduced, star, portK, art, zoomedOut, wantFar, held, panning, printing, flowStore]);
   useEffect(() => () => useFarView.getState().setHeld(false), []);
 
   // Folds as the zoom crosses the line, not on every change after: a fan
@@ -365,7 +421,7 @@ const ZoomBands = memo(function ZoomBands({
     }
     const page = activePage(s.doc);
     s.setAutoCollapsed(fanHolders(page.nodes, page.edges).filter((id) => !s.drill.includes(id)));
-  }, [foldFans, folding, structure, printing, presenting]);
+  }, [foldFans, folding, passes, structure, printing, presenting]);
   return null;
 });
 
@@ -383,7 +439,11 @@ export function makeNote(x: number, y: number, variant: NoteNodeData['variant'] 
     // blocks through the middle of the page.
     locked: false,
   };
-  return { id: uid(), type: 'note', position: { x, y }, width: 260, height: 160, data };
+  // Tall enough for the text it starts with: a note shows what its box has
+  // room for and does not scroll (the stylesheet says why), so a change
+  // note made at the size of a plain one would start with its last heading
+  // cut off.
+  return { id: uid(), type: 'note', position: { x, y }, width: 260, height: variant === 'change' ? 250 : 160, data };
 }
 
 interface MenuState {
@@ -419,6 +479,23 @@ export function Canvas() {
   /** React Flow's own store, for cancelling a selection box it has already
    *  started when space turns the drag into a pan. */
   const rfStore = useStoreApi();
+
+  /** Puts on the page something a person placed there: dropped from the
+   *  palette, added from the canvas's menu, written by a double-click. It
+   *  stays where it was put. The view a page opens at waits until there is
+   *  something to fit, which on a page with nothing on it is the first
+   *  thing placed: the view jumped to twice the size with that thing at its
+   *  middle, the moment it landed. So the view still waited for is given up
+   *  first. What arrives by itself (an import, a discovery) is still
+   *  brought into view. */
+  const viewDue = useRef(true);
+  const placeByHand = useCallback(
+    (node: TopoNode) => {
+      viewDue.current = false;
+      useStore.getState().addNode(node);
+    },
+    [],
+  );
 
   // The selection box catches the links it is drawn across. React Flow's
   // box selects devices, and of the links only those attached to a device
@@ -474,16 +551,21 @@ export function Canvas() {
       const on = (e: TopoEdge) => across.has(e.id) || (drawn.has(e.source) && drawn.has(e.target) && (ids.has(e.source) || ids.has(e.target)));
       const links = activePage(useStore.getState().doc).edges.filter((e) => Boolean(e.selected) !== on(e));
       if (links.length) st.onEdgesChange(links.map((e) => ({ type: 'select' as const, id: e.id, selected: on(e) })));
+      // What is folded away behind what was caught, with its links.
+      st.selectFolded(ids, reachNow.current);
       // Links alone: said, and the one of them opened, as on any page.
       if (ids.size === 0 && across.size > 0) {
         st.select(null, across.size === 1 ? [...across][0]! : null);
-        st.setStatusMessage(t('canvas.linksSelected', { links: t('plural.link', { count: across.size }) }));
+        st.sayOfDiagram(t('canvas.linksSelected', { links: t('plural.link', { count: across.size }) }), 'selection');
       }
+      st.sayFolded('fold.selected');
       return true;
     };
     return rfStore.subscribe((s, before) => {
       const box = s.userSelectionRect;
       if (box === before.userSelectionRect) return;
+      // A box begun lets go of what was selected, seen or not.
+      if (s.userSelectionActive && !before.userSelectionActive) useStore.getState().dropFolded();
       if (farBox(s, box, before.userSelectionRect)) return;
       if (box && s.userSelectionActive && (box.width > 0 || box.height > 0)) {
         lines ??= linkLines();
@@ -498,13 +580,26 @@ export function Canvas() {
       const ids = withFoldMembers(caught, s.edges);
       lines = null;
       mark(new Set());
-      if (ids.size === 0) return;
       const st = useStore.getState();
+      // What is folded away behind a device it caught is caught with it.
+      const drawnMarked = activePage(st.doc).nodes.filter((n) => n.selected && drawnNow.current.has(n.id)).map((n) => n.id);
+      if (before.userSelectionActive) st.selectFolded(drawnMarked, reachNow.current);
+      if (ids.size === 0) {
+        st.sayFolded('fold.selected');
+        return;
+      }
       st.onEdgesChange(activePage(st.doc).edges.filter((e) => ids.has(e.id) && !e.selected).map((e) => ({ type: 'select' as const, id: e.id, selected: true })));
       const now = activePage(useStore.getState().doc);
       const links = now.edges.filter((e) => e.selected);
       if (!now.nodes.some((n) => n.selected)) st.select(null, links.length === 1 ? links[0]!.id : null);
-      st.setStatusMessage(t('canvas.linksSelected', { links: t('plural.link', { count: links.length }) }));
+      if (st.sayFolded('fold.selected')) return;
+      // With devices caught beside them Delete takes those too, so both are said.
+      const count = now.nodes.filter((n) => n.selected).length;
+      const said = t('plural.link', { count: links.length });
+      const devices = now.nodes.every((n) => !n.selected || isDevice(n));
+      st.sayOfDiagram(count
+        ? t('canvas.bothSelected', { objects: t(devices ? 'plural.device' : 'plural.object', { count }), links: said })
+        : t('canvas.linksSelected', { links: said }), 'selection');
     });
   }, [rfStore]);
   const theme = useStore((s) => s.settings.canvasTheme);
@@ -526,7 +621,6 @@ export function Canvas() {
     setPalette(true);
     useStore.getState().requestCommandPalette(false);
   }, [paletteRequest]);
-  const [tracerouteTarget, setTracerouteTarget] = useState<string | null>(null);
   // A guide belongs to a held pointer: whatever ends the hold ends it too,
   // including a gesture the system cancels or the window losing focus.
   // Set when a device drag starts; whatever ends the hold clears it, and
@@ -560,8 +654,11 @@ export function Canvas() {
     };
   }, [rfStore]);
   /** The devices drawn now: the page's, less what a view, a fold or a
-   *  filter has taken off it. Read by what selects (Ctrl+A, the lasso). */
+   *  filter has taken off it. What a lasso can go round. */
   const drawnNow = useRef<ReadonlySet<string>>(new Set());
+  /** The same with what is folded away behind the devices drawn: what can
+   *  be selected, at any zoom (Ctrl+A, a box, a lasso). */
+  const reachNow = useRef<ReadonlySet<string>>(new Set());
   /** The page as looked at: every object of the views in sight, a folded
    *  site as its box. What a fit of the whole page fits. */
   const viewedNow = useRef<readonly TopoNode[]>([]);
@@ -624,6 +721,10 @@ export function Canvas() {
     (startX: number, startY: number) => {
       const from = rf.getViewport();
       panFrom.current = { from, startX, startY };
+      // Each step below is a move of its own to React Flow; that they are
+      // one drag is said here, for what a drag is slid by (lib/panSlide.ts).
+      const flow = rfStore.getState().domNode;
+      flow?.setAttribute('data-hand', '');
       const move = (ev: PointerEvent | MouseEvent) => {
         const g = panFrom.current;
         if (!g) return;
@@ -639,6 +740,7 @@ export function Canvas() {
         window.removeEventListener('pointerup', end);
         window.removeEventListener('mouseup', end);
         window.removeEventListener('pointercancel', end);
+        flow?.removeAttribute('data-hand');
         panFrom.current = null;
         // The space bar was let go half way through the drag; the hand waited
         // for the button, and the button is up now.
@@ -653,7 +755,103 @@ export function Canvas() {
       window.addEventListener('mouseup', end);
       window.addEventListener('pointercancel', end);
     },
-    [rf],
+    [rf, rfStore],
+  );
+  /**
+   * Adds what is behind a chip, or in a folded site's box, to the selection,
+   * or takes it out when all of it is in: what Ctrl or Shift and a click do
+   * on a chip, which opens at a click alone. The device that carries the
+   * chip is an object of its own, and is left as it is.
+   */
+  const toggleBehind = useCallback((id: string): void => {
+    const st = useStore.getState();
+    const page = activePage(st.doc);
+    const held = new Set((foldsNow(st).behind.get(id) ?? []).filter((h) => reachNow.current.has(h)));
+    const all = page.nodes.every((n) => !held.has(n.id) || n.selected);
+    if (all) st.unselectFolded(id);
+    else st.selectFolded([id], reachNow.current);
+    st.sayFolded('fold.selected');
+  }, []);
+  /** Selects one object as drawn and nothing else: a folded site's box is
+   *  the objects in it, since the box itself is none of the document's. */
+  const selectAlone = useCallback((id: string): void => {
+    const st = useStore.getState();
+    const inside = isCollapsed(id) ? (foldsNow(st).behind.get(id) ?? []).filter((h) => reachNow.current.has(h)) : [id];
+    st.selectOnly(inside.length === 1 ? inside[0]! : null, null);
+    if (inside.length > 1) st.selectAll(new Set(inside));
+  }, []);
+  /** What a right-click on an object does to the selection. On one of
+   *  several selected objects it keeps them, and the menu is for all of
+   *  them; on anything else it selects that object alone, so the menu acts
+   *  on what was pointed at and on nothing that happened to be selected
+   *  elsewhere. A box is selected when what is in it is. */
+  const selectForMenu = useCallback((id: string): void => {
+    const st = useStore.getState();
+    const page = activePage(st.doc);
+    const chosen = page.nodes.filter((n) => n.selected);
+    const inside = isCollapsed(id) ? new Set(foldsNow(st).behind.get(id) ?? []) : null;
+    const keeps = inside
+      ? chosen.some((n) => inside.has(n.id))
+      : chosen.some((n) => n.id === id) && chosen.length + page.edges.filter((e) => e.selected).length > 1;
+    if (!keeps) selectAlone(id);
+  }, [selectAlone]);
+  /** Where the hand was pressed, to tell a click with Shift from a drag. */
+  const handPress = useRef<{ x: number; y: number } | null>(null);
+  /**
+   * Shift+click: what is drawn at a point of the window is added to the
+   * selection, or taken out of it when it was in, as Ctrl+click does. Shift
+   * is also the hand, whose sheet lies over the canvas and takes the press,
+   * so what was clicked is read from under the sheet: a device or a note,
+   * by its element, its ring or its name, or a link by its line; on a page
+   * drawn from far out, the device at that point. Nothing there, nothing
+   * changes.
+   */
+  const addToSelectionAt = useCallback(
+    (x: number, y: number) => {
+      let nodeId: string | null = null;
+      let edgeId: string | null = null;
+      // A chip lies over the drawing, far out as close up.
+      const chip = document.elementsFromPoint(x, y).map((el) => (wrapper.current?.contains(el) ? el.closest('[data-region="cluster-chip"]') : null)).find(Boolean);
+      const chipId = chip?.getAttribute('data-id');
+      if (chipId) {
+        toggleBehind(chipId);
+        return;
+      }
+      const far = useFarView.getState();
+      if (far.far && far.scene) {
+        const at = rf.screenToFlowPosition({ x, y });
+        nodeId = deviceAt(far.scene, at.x, at.y, rf.getZoom())?.id ?? null;
+      } else {
+        for (const el of document.elementsFromPoint(x, y)) {
+          if (!wrapper.current?.contains(el) || el.classList.contains('cv-pan-sheet')) continue;
+          const node = el.closest('.react-flow__node')?.getAttribute('data-id') ?? (el.closest('.cv-link-bands') ? el.getAttribute('data-node') : null);
+          if (node) {
+            nodeId = node;
+            break;
+          }
+          const link = el.closest('.cv-edge-hit') ? el.getAttribute('data-id') : (el.closest('.react-flow__edge')?.getAttribute('data-id') ?? null);
+          if (link) {
+            edgeId = link;
+            break;
+          }
+        }
+      }
+      const st = useStore.getState();
+      const page = activePage(st.doc);
+      if (nodeId && isCollapsed(nodeId)) toggleBehind(nodeId);
+      else if (nodeId) {
+        const node = page.nodes.find((n) => n.id === nodeId);
+        if (!node) return;
+        st.onNodesChange([{ type: 'select', id: nodeId, selected: !node.selected }]);
+        if (!node.selected) st.select(nodeId, null);
+      } else if (edgeId && !isFoldId(edgeId)) {
+        const edge = page.edges.find((e) => e.id === edgeId);
+        if (!edge) return;
+        st.onEdgesChange([{ type: 'select', id: edgeId, selected: !edge.selected }]);
+        if (!edge.selected) st.select(null, edgeId);
+      }
+    },
+    [rf, toggleBehind],
   );
   // A view, not a document change: folding a site must not touch what is
   // saved, so expanding restores exactly what was there. Window state, so
@@ -684,27 +882,48 @@ export function Canvas() {
   const presenting = useStore((s) => s.presenting);
   // The page being drawn — this component renders exactly one.
   const pg = activePage(doc);
+  // Whether a fit of the page folds its fans, and so draws the breadcrumb.
+  useLayoutEffect(() => {
+    setFitFolds(() => {
+      const st = useStore.getState();
+      const page = activePage(st.doc);
+      return st.settings.foldFans && !st.printing && !st.presenting && page.nodes.length > SMALL_PAGE && fanHolders(page.nodes, page.edges).some((id) => !st.drill.includes(id));
+    });
+    return () => setFitFolds(() => false);
+  }, []);
   // A large page is fitted here, before anything of it is drawn: what the
   // fitted view folds away or draws from far out is then never drawn as
   // elements first, which was most of what opening one took. Any other
-  // page is fitted by React Flow as it draws, as it always was.
+  // page is given the same view as soon as it has something on it.
   const [opening, setOpening] = useState(() => activePage(useStore.getState().doc).nodes.length >= FAR_VIEW_MIN);
-  const openAt = useCallback(
-    (width: number, height: number) => {
-      const st = useStore.getState();
-      const page = activePage(st.doc);
-      const b = boundsOf(viewedNow.current);
-      const fitted = b ? fitFor(b, width, height, 0.1, 2, rfStore.getState().minZoom) : null;
-      // The fans fold for the view the page opens at, as the zoom would
-      // fold them a moment after.
-      if (fitted && fitted.zoom < AUTO_FOLD_ZOOM && st.settings.foldFans && !st.printing && !st.presenting) {
-        st.setAutoCollapsed(fanHolders(page.nodes, page.edges).filter((id) => !st.drill.includes(id)));
-      }
-      if (fitted) void rf.setViewport(fitted);
-      setOpening(false);
-    },
-    [rf, rfStore],
-  );
+  // Worked out from the document as it is now: a page turned to is given
+  // its view before it is drawn.
+  const openingFit = useCallback(() => {
+    const { width, height, minZoom } = rfStore.getState();
+    const st = useStore.getState();
+    const page = activePage(st.doc);
+    const viewed = pageViewNodes(page.nodes, page.canvas, new Set(st.foldedGroups), st.printing);
+    const gap = 2 * 1.15384615 * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 13);
+    const scale = overviewScale(width, height);
+    const overview = st.settings.minimap ? { width: OVERVIEW.width * scale + gap, height: OVERVIEW.height * scale + gap } : null;
+    const { canvasTheme, blueprintTitleBlock } = st.settings;
+    const padding = openingPadding(0.1, height, canvasTheme === BLUEPRINT_THEME && blueprintTitleBlock);
+    return openingView(drawnBoxes(viewed, page.edges, page.canvas.nodeStyle), { width, height }, overview, minZoom, padding);
+  }, [rfStore]);
+  const openAt = useCallback(() => {
+    if (!viewDue.current) return;
+    viewDue.current = false;
+    const fitted = showFit(rf, openingFit);
+    const st = useStore.getState();
+    const page = activePage(st.doc);
+    // The fans fold for the view the page opens at, as the zoom would
+    // fold them a moment after.
+    if (page.nodes.length >= FAR_VIEW_MIN && fitted && fitted.zoom < AUTO_FOLD_ZOOM && st.settings.foldFans && !st.printing && !st.presenting) {
+      st.setAutoCollapsed(fanHolders(page.nodes, page.edges).filter((id) => !st.drill.includes(id)));
+    }
+    setOpening(false);
+  }, [rf, openingFit]);
+  usePageViews(viewDue, openAt, pointerHeld);
 
   const onDrop = useCallback(
     (event: React.DragEvent) => {
@@ -722,15 +941,15 @@ export function Canvas() {
         // What the person said each imported icon stands for.
         iconClasses: useStore.getState().iconClasses,
       });
-      if (node) useStore.getState().addNode(node);
+      if (node) placeByHand(node);
     },
-    [rf, iconLibrary, bundledIcons, doc.customShapes],
+    [rf, iconLibrary, bundledIcons, doc.customShapes, placeByHand],
   );
 
   /** The two devices selected, the one right-clicked among them: the
    *  ends of a path to diagnose. */
   const pairForPath = (nodeId: string): [string, string] | null => {
-    const chosen = pg.nodes.filter((n) => n.selected && n.type === 'device');
+    const chosen = pg.nodes.filter((n) => n.selected && isDevice(n));
     if (chosen.length !== 2 || !chosen.some((n) => n.id === nodeId)) return null;
     const [a, b] = chosen.map((n) => String((n.data as DeviceNodeData).label ?? ''));
     return a && b ? [a, b] : null;
@@ -753,14 +972,24 @@ export function Canvas() {
       ];
     }
     const node = pg.nodes.find((n) => n.id === nodeId);
+    // A device, and not a section, a boundary or a shape drawn like one:
+    // only a device is connected to, read, diagnosed or asked its neighbours.
+    const isADevice = Boolean(node && isDevice(node));
     const locked = Boolean((node?.data as { locked?: boolean } | undefined)?.locked);
     const maintenance = Boolean((node?.data as DeviceNodeData | undefined)?.maintenance);
     const members = useStore.getState().groupMembers(nodeId);
     const selectedCount = pg.nodes.filter((n) => n.selected).length;
     const backupsOfSelection = node?.selected && selectedCount > 1 ? selectionTargets(pg.nodes.filter((n) => n.selected)) : [];
+    // The devices of the selection this one is part of: with several, the
+    // device actions are offered for all of them beside the one pointed at.
+    const selectedDevices = isDesktop && node?.selected && selectedCount > 1 ? devicesAmong(pg.nodes.filter((n) => n.selected)) : [];
+    const several = selectedDevices.length > 1;
+    const namesToDiagnose = several ? diagnoseNames(selectedDevices) : [];
     // The same target a device's own primary check is aimed at, so
     // "where is this actually going" traces the address being monitored,
-    // not just whichever address happens to be listed first.
+    // not just whichever address happens to be listed first. The trace is
+    // the Tracert tab's: it opens with this address and runs from here.
+    // Not offered while presenting, which hides the dock it would run in.
     const nodeProbes = doc.probes.filter((p) => p.objectId === nodeId);
     const primaryTarget = (nodeProbes.find((p) => p.isPrimary) ?? nodeProbes[0])?.target.trim();
     return [
@@ -770,8 +999,8 @@ export function Canvas() {
         label: `Focus on ${selectedCount > 1 && node?.selected ? 'the selection' : 'this'} — ${t('plural.link', { count: hops })} out`,
         onSelect: () => useStore.getState().setFocus({ ids: selectedCount > 1 && node?.selected ? pg.nodes.filter((n) => n.selected).map((n) => n.id) : [nodeId], hops }),
       })),
-      ...(primaryTarget
-        ? [{ label: 'Traceroute', onSelect: () => setTracerouteTarget(primaryTarget) }]
+      ...(primaryTarget && !presenting
+        ? [{ label: 'Traceroute', onSelect: () => useStore.getState().requestTracert(primaryTarget) }]
         : []),
       // Fold what hangs off this device into it. Offered only when
       // there is something to fold — a leaf holds nothing, and an action that
@@ -784,12 +1013,12 @@ export function Canvas() {
               label: collapseLabel(nodeId, pg.nodes, pg.edges, new Set(collapsed)),
               onSelect: () => {
                 const was = collapsed.includes(nodeId);
-                const n = hiddenByAll([nodeId], pg.nodes, pg.edges).size;
+                const what = nodesInWords(foldedNodes(nodeId, pg.nodes, pg.edges));
                 setBranchFolded(nodeId, !was);
-                useStore.getState().setStatusMessage(
+                useStore.getState().sayOfDiagram(
                   was
-                    ? `Expanded — ${t('plural.device', { count: n })} back on the page.`
-                    : `Collapsed — ${t('plural.device', { count: n })} folded into this one. Nothing was deleted.`,
+                    ? `Expanded — ${what} back on the page.`
+                    : `Collapsed — ${what} folded into this one. Nothing was deleted.`,
                 );
               },
             },
@@ -801,7 +1030,7 @@ export function Canvas() {
               label: `Expand everything — ${collapsed.length} collapsed`,
               onSelect: () => {
                 useStore.getState().expandAll();
-                useStore.getState().setStatusMessage('Everything is expanded.');
+                useStore.getState().sayOfDiagram('Everything is expanded.');
               },
             },
           ]
@@ -812,7 +1041,7 @@ export function Canvas() {
         // Or in the terminal the machine already has. Which one the
         // plain entry does is a setting, and the other is always offered too —
         // a preference should not take a choice away.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? (settings.terminal.openWith === 'external'
               ? [
                   { label: t('ssh.connect'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
@@ -823,8 +1052,12 @@ export function Canvas() {
                   { label: t('ssh.external'), onSelect: () => void openSshElsewhere(node.data as DeviceNodeData) },
                 ])
           : []),
+        // Every selected device at once, a tab each, held to a handful.
+        ...(several
+          ? [{ label: sshTheseLabel(selectedDevices), onSelect: () => void openSshMany(selectedDevices) }]
+          : []),
         // Telnet, for a device that offers nothing better; never instead of SSH.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{
               label: t('telnet.connect'),
               onSelect: () => void openTelnet(nodeId, node.data as DeviceNodeData),
@@ -834,24 +1067,24 @@ export function Canvas() {
             }]
           : []),
         // The cable in its console port. The port is found, not asked for.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{ label: t('console.toDevice'), onSelect: () => void openConsole('', { nodeId, data: node.data as DeviceNodeData }) }]
           : []),
         // What this one device says it is — model, serial, software — asked
         // of it alone. Not a crawl, and nothing else is contacted.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{ label: t('deviceInfo.get'), onSelect: () => void getDeviceInfo(nodeId, node.data as DeviceNodeData) }]
           : []),
         // Who LLDP and CDP say is on its ports, to tick and add to the page.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{ label: t('neighbours.menu'), onSelect: () => openNeighbours(nodeId) }]
           : []),
         // Through a neighbour, for a device this machine cannot reach and the
         // device next to it can: one entry per linked device with an address.
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? jumpCandidates(nodeId, pg.nodes, pg.edges).map((via) => ({
               label: t('ssh.through', { via: via.label }),
-              onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData, { address: via.address, label: via.label }),
+              onSelect: () => void openSsh(nodeId, node.data as DeviceNodeData, { address: via.address, label: via.label, port: via.port }),
             }))
           : []),
       ]),
@@ -860,20 +1093,30 @@ export function Canvas() {
       ...(node?.type === 'device' && isDesktop
           ? [{ label: t('aiChat.askDevice'), onSelect: () => useStore.getState().askAi(deviceContext(node.data as DeviceNodeData)) }]
           : []),
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{ label: t('diagnose.device'), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.devices([String((node.data as DeviceNodeData).label)]), true) }]
           : []),
-        ...(node?.type === 'device' && isDesktop
+        ...(node && isADevice && isDesktop
           ? [{ label: t('advisories.checkDeviceMenu'), onSelect: () => checkAdvisories([advisoryDeviceOf(node.id, node.data as DeviceNodeData)]) }]
           : []),
-        ...(node?.type === 'device' && isDesktop && pairForPath(node.id)
+        ...(node && isADevice && isDesktop && pairForPath(node.id)
           ? [{ label: t('diagnose.path'), onSelect: () => { const [a, b] = pairForPath(node.id) ?? []; if (a && b) useStore.getState().requestDiagnose(diagnoseArgs.path(a, b), false); } }]
+          : []),
+        // The same three for the whole selection.
+        ...(several
+          ? [
+              { label: t('aiChat.askThese', { count: selectedDevices.length }), onSelect: () => useStore.getState().askAi(devicesContext(selectedDevices.map((d) => d.data))) },
+              ...(namesToDiagnose.length > 0
+                ? [{ label: t('diagnose.these', { count: namesToDiagnose.length }), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.devices(namesToDiagnose), true) }]
+                : []),
+              { label: t('advisories.checkThese', { count: selectedDevices.length }), onSelect: () => checkAdvisories(selectedDevices.map((d) => advisoryDeviceOf(d.id, d.data))) },
+            ]
           : []),
       ]),
       // The selection's devices, ticked in the Backups tab in one go.
       ...(isDesktop && node?.selected && selectedCount > 1 && backupsOfSelection.length > 0
         ? [{
-            label: t('backup.these', { count: backupsOfSelection.length }),
+            label: t(selectionLacksAddress(pg.nodes.filter((n) => n.selected)) ? 'backup.ofThese' : 'backup.these', { count: backupsOfSelection.length }),
             onSelect: () => useStore.getState().requestBackup(backupsOfSelection),
           }]
         : []),
@@ -881,12 +1124,12 @@ export function Canvas() {
         label: 'Duplicate',
         onSelect: () => {
           if (!node) return;
-          useStore.getState().addNode({
-            ...node,
-            id: uid(),
-            position: { x: node.position.x + 40, y: node.position.y + 40 },
-            selected: false,
-          } as TopoNode);
+          // The object the menu was opened on, alone, unless it is one of
+          // those selected, when the menu was for all of them: every one
+          // and the links between them, as Ctrl+D copies them.
+          const st = useStore.getState();
+          const chosen = Boolean(activePage(st.doc).nodes.find((n) => n.id === nodeId)?.selected);
+          st.duplicate(chosen ? undefined : [nodeId]);
         },
       },
       // A look taken from this shape, put on the selection — or on this
@@ -944,13 +1187,7 @@ export function Canvas() {
           ] as const).map(([how, label]) => ({
             label,
             onSelect: () => {
-              const ids = pg.nodes.filter((n) => n.selected).map((n) => n.id);
-              const moved = useStore.getState().arrange(ids, how);
-              useStore.getState().setStatusMessage(
-                moved === 0
-                  ? 'They are already arranged that way.'
-                  : `Moved ${t('plural.object', { count: moved })}.`,
-              );
+              arrangeSelection(how);
             },
           }))
         : []),
@@ -1109,10 +1346,12 @@ export function Canvas() {
   const paneMenu = (clientX: number, clientY: number): MenuItem[] => {
     const p = rf.screenToFlowPosition({ x: clientX, y: clientY });
     return [
-      { label: 'Add note', onSelect: () => useStore.getState().addNode(makeNote(p.x, p.y)) },
-      { label: 'Add change note', onSelect: () => useStore.getState().addNode(makeNote(p.x, p.y, 'change')) },
-      { label: 'Add sticky note', onSelect: () => useStore.getState().addNode(makeNote(p.x, p.y, 'sticky')) },
-      { label: 'Add container', onSelect: () => useStore.getState().addNode(makeDeviceNode('site', p.x, p.y)) },
+      { label: 'Add note', onSelect: () => placeByHand(makeNote(p.x, p.y)) },
+      { label: 'Add change note', onSelect: () => placeByHand(makeNote(p.x, p.y, 'change')) },
+      { label: 'Add sticky note', onSelect: () => placeByHand(makeNote(p.x, p.y, 'sticky')) },
+      // A container is a section: a frame that holds devices and is not
+      // one, so it is counted nowhere, has no check and no device action.
+      { label: 'Add container', onSelect: () => placeByHand(makeDeviceNode('zone', p.x, p.y)) },
       {
         label: 'Paste in place (Ctrl+Shift+V)',
         disabled: !canPaste(),
@@ -1158,10 +1397,8 @@ export function Canvas() {
             },
           ]
         : []),
-      {
-        label: pg.canvas.gridEnabled ? 'Hide grid' : 'Show grid',
-        onSelect: () => useStore.getState().setCanvas({ gridEnabled: !pg.canvas.gridEnabled }),
-      },
+      // The grid (lines, dots or none) is the strip's Grid menu's, which
+      // keeps its two stored values in step.
       {
         label:
           (pg.canvas.nodeStyle ?? 'glyph') === 'glyph'
@@ -1193,7 +1430,7 @@ export function Canvas() {
         label: 'Re-route all links',
         onSelect: () => {
           const n = useStore.getState().rerouteAll();
-          useStore.getState().setStatusMessage(n === 0 ? 'No links to re-route.' : `Re-routed ${t('plural.link', { count: n })} on the page's default path. Undo puts them back.`);
+          useStore.getState().sayOfDiagram(n === 0 ? 'No links to re-route.' : `Re-routed ${t('plural.link', { count: n })} on the page's default path. Undo puts them back.`);
         },
       },
       // The layouts and the device colouring are in the canvas strip: the
@@ -1210,27 +1447,28 @@ export function Canvas() {
           useStore.getState().setCanvas({ lineJumps: !(pg.canvas.lineJumps ?? true) }),
       },
       {
-        // Three or more parallel links drawn as one line with a count.
+        // Three or more parallel links drawn as one line with a count. The
+        // one switch for it; the status line says what folding leaves drawn
+        // and what an export does with it.
         label: pg.canvas.foldParallel ? t('canvas.unfoldParallel') : t('canvas.foldParallel'),
-        onSelect: () => useStore.getState().setCanvas({ foldParallel: !pg.canvas.foldParallel }),
+        onSelect: () => {
+          const fold = !pg.canvas.foldParallel;
+          useStore.getState().setCanvas({ foldParallel: fold });
+          useStore.getState().setStatusMessage(t(fold ? 'canvas.foldedParallel' : 'canvas.unfoldedParallel'));
+        },
       },
       {
-        label: 'Let every link follow its devices',
+        label: t('canvas.releaseLinks'),
         onSelect: () => {
           const freed = useStore.getState().unpinLinks();
-          useStore.getState().setStatusMessage(
-            freed === 0
-              ? 'Every link already follows its devices.'
-              : `${t('plural.link', { count: freed })} released. They will swing round to the ` +
-                'nearer side as you move things.',
-          );
+          useStore.getState().sayOfDiagram(freed === 0 ? t('canvas.linksFollow') : t('canvas.linksReleased', { count: freed }));
         },
       },
       {
         label: 'Group each subnet together',
         onSelect: () => {
           const { groups, ungrouped } = useStore.getState().groupBySubnet();
-          useStore.getState().setStatusMessage(
+          useStore.getState().sayOfDiagram(
             groups === 0
               ? 'Nothing to group — no two devices share a /24.'
               : `Grouped ${t('plural.subnet', { count: groups })}. Dragging one device now moves its whole subnet.` +
@@ -1238,10 +1476,7 @@ export function Canvas() {
           );
         },
       },
-      {
-        label: settings.minimap ? 'Hide the overview box' : 'Show the overview box',
-        onSelect: () => useStore.getState().setSettings({ minimap: !settings.minimap }),
-      },
+      // The overview box is shown and hidden by its button in the strip.
     ];
   };
 
@@ -1267,11 +1502,8 @@ export function Canvas() {
       // that distance would be a speck nobody meant to leave.
       const far = useFarView.getState();
       if (far.far) {
-        // And not the pane's own doubling of the zoom as well, which would
-        // start a second move against this one.
-        event.stopPropagation();
         const hit = far.scene ? deviceAt(far.scene, at.x, at.y, rf.getZoom()) : null;
-        if (hit) useStore.getState().selectOnly(hit.id, null);
+        if (hit) selectAlone(hit.id);
         void rf.setCenter(hit ? hit.x + hit.w / 2 : at.x, hit ? hit.y + hit.h / 2 : at.y, { zoom: 1, duration: 250 });
         return;
       }
@@ -1279,26 +1511,67 @@ export function Canvas() {
       (node.data as DeviceNodeData).label = 'Text';
       node.width = 140;
       node.height = 30;
-      useStore.getState().addNode(node);
+      placeByHand(node);
       useStore.getState().beginEditing(node.id);
     };
     el.addEventListener('dblclick', write, true);
     return () => el.removeEventListener('dblclick', write, true);
-  }, [rf]);
+  }, [rf, placeByHand, selectAlone]);
 
   /** Fits the view to what the page draws, or to the objects named, from
    *  where the document has them. React Flow's own fit reads the devices
    *  it holds, and of a large page drawn from far out it holds none. */
   const fitDrawn = useCallback(
     (padding: number, opts: { maxZoom?: number; duration?: number; ids?: ReadonlySet<string> } = {}) => {
-      const page = activePage(useStore.getState().doc).nodes;
-      const b = boundsOf(opts.ids ? page.filter((n) => opts.ids!.has(n.id)) : viewedNow.current);
-      const { width, height, minZoom, maxZoom } = rfStore.getState();
-      if (!b || !width || !height) return;
-      void rf.setViewport(fitFor(b, width, height, padding, opts.maxZoom ?? maxZoom, minZoom), opts.duration ? { duration: opts.duration } : undefined);
+      const fit = () => {
+        const page = activePage(useStore.getState().doc).nodes;
+        const b = boundsOf(opts.ids ? page.filter((n) => opts.ids!.has(n.id)) : viewedNow.current);
+        const { width, height, minZoom, maxZoom } = rfStore.getState();
+        return b && width && height ? fitFor(b, width, height, fitPadding(padding, height, true), opts.maxZoom ?? maxZoom, minZoom) : null;
+      };
+      // The page fitted whole is fitted again as the canvas changes size;
+      // some objects brought into view stay in the middle of it.
+      if (!opts.ids) showFit(rf, fit, opts.duration);
+      else {
+        const view = fit();
+        if (view) void rf.setViewport(view, opts.duration ? { duration: opts.duration } : undefined);
+      }
     },
     [rf, rfStore],
   );
+
+  // The title block comes with a press, over a view that was fitted without
+  // it. Where the whole drawing was in view and part of it is now under the
+  // block, it is fitted again, no closer than it was; a view somebody had
+  // moved in is theirs and stays.
+  const hadTitle = useRef(titleBlock);
+  useEffect(() => {
+    const comes = titleBlock && !hadTitle.current;
+    hadTitle.current = titleBlock;
+    if (!comes) return;
+    const timer = window.setTimeout(() => {
+      const el = wrapper.current;
+      const block = el?.querySelector('.cv-bp-title:not([data-crowded])')?.getBoundingClientRect();
+      const pane = el?.querySelector('.react-flow')?.getBoundingClientRect();
+      const b = boundsOf(viewedNow.current);
+      if (!block || !pane || !b) return;
+      const zoom = rf.getZoom();
+      const at = rf.flowToScreenPosition({ x: b.x, y: b.y });
+      const end = rf.flowToScreenPosition({ x: b.x + b.width, y: b.y + b.height });
+      if (at.x < pane.left || at.y < pane.top || end.x > pane.right || end.y > pane.bottom) return;
+      const under = viewedNow.current.some((n) => {
+        const p = rf.flowToScreenPosition(n.position);
+        const w = (n.width ?? n.measured?.width ?? 76) * zoom;
+        // The name hangs under it, with an address where that is shown.
+        const h = ((n.height ?? n.measured?.height ?? 76) + 40) * zoom;
+        return p.x < block.right && p.x + w > block.left && p.y < block.bottom && p.y + h > block.top;
+      });
+      if (!under) return;
+      fitDrawn(0.1, { maxZoom: zoom, duration: 150 });
+      fittedInstead(openingFit);
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [titleBlock, rf, fitDrawn, openingFit]);
 
   /** Fit the sheet, not just what is on it.
    *
@@ -1306,18 +1579,29 @@ export function Canvas() {
    *  thing that says where the drawing surface is cannot be seen. When the
    *  page is off, there is nothing to fit but the devices. */
   const fitEverything = useCallback(() => {
-    if (!(pg.canvas.sheet ?? true)) {
+    if (!(activePage(useStore.getState().doc).canvas.sheet ?? true)) {
       // A fit keeps the old ceiling: the wheel's walls were opened, and
       // unbounded fitting turns two close devices into a monitor-filling
       // glyph.
       fitDrawn(0.2, { maxZoom: 2 });
       return;
     }
-    // The same rect the page renderer draws — one function, not two copies.
-    const sheet = effectivePage(pg.canvas.sheetRect, pg.nodes);
-    rf.fitBounds({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, { padding: 0.08 });
-    if (rf.getZoom() > 2) rf.zoomTo(2);
-  }, [pg.canvas.sheet, pg.canvas.sheetRect, pg.nodes, rf, fitDrawn]);
+    showFit(rf, () => {
+      const now = activePage(useStore.getState().doc);
+      // The same rect the page renderer draws — one function, not two copies.
+      const sheet = effectivePage(now.canvas.sheetRect, now.nodes);
+      const { width, height, minZoom } = rfStore.getState();
+      return width && height ? fitFor({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, width, height, fitPadding(0.08, height), 2, minZoom) : null;
+    });
+  }, [rf, rfStore, fitDrawn]);
+
+  // A layout undone takes the view back with it.
+  const nodesWere = useRef(pg.nodes);
+  useEffect(() => {
+    const was = nodesWere.current;
+    nodesWere.current = pg.nodes;
+    viewWithStep(was, pg.nodes, rf);
+  }, [pg.nodes, rf]);
 
   /** Fit what is selected, not the whole sheet. */
   const zoomToSelection = useCallback(() => {
@@ -1355,9 +1639,19 @@ export function Canvas() {
       { id: 'redo', label: 'Redo', hint: 'Ctrl+Y', run: () => s().redo() },
       { id: 'save', label: 'Save', hint: 'Ctrl+S', run: () => void s().saveProject() },
       { id: 'grid', label: 'Toggle snapping to the grid', hint: 'Ctrl+Shift+G', run: () => s().setGridSnap(!s().doc.gridSnap) },
-      { id: 'page', label: 'Add a page', run: () => s().addPage('Page') },
-      { id: 'arrange', label: t('canvasTools.arrangeLayers'), run: () => s().setStatusMessage(arrangeByLayerMessage(s().flowLayout())) },
-      { id: 'arrange-elk', label: t('canvasTools.layoutElk'), run: () => void arrangeWithElk() },
+      { id: 'page', label: 'Add a page', run: () => s().addPage() },
+      {
+        id: 'arrange',
+        label: t('canvasTools.arrangeLayers'),
+        run: () => {
+          const r = s().flowLayout();
+          s().sayOfDiagram(arrangeByLayerMessage(r));
+          // Shown as the toolbar's button shows it: the page whole, a
+          // selection only when it is no longer all in the window.
+          const { width, height } = rfStore.getState();
+          viewToResult(r, activePage(s().doc).nodes, rf, { width, height }, () => s().requestFit());
+        },
+      },
       { id: 'start', label: 'Start checks', run: () => void s().startValidation() },
       { id: 'stop', label: 'Stop validation', run: () => void s().stopValidation() },
       { id: 'help', label: 'Keyboard shortcuts', hint: '?', run: () => setHelp(true) },
@@ -1375,7 +1669,7 @@ export function Canvas() {
       tab('events', 'Event timeline'),
     ];
   // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
-  }, [fitEverything, zoomToSelection]);
+  }, [fitEverything, zoomToSelection, rf, rfStore]);
 
   // Something asked for the page to be fitted — landing on a
   // generated application page showing one corner of it is a poor arrival.
@@ -1396,6 +1690,38 @@ export function Canvas() {
     const timer = setTimeout(() => fitEverythingRef.current(), 60);
     return () => clearTimeout(timer);
   }, [fitRequest]);
+
+  // What a result just added asked to be seen: selected and brought into
+  // view once the page is drawn with it, read when the timer fires. Only what
+  // Ctrl+A would select is: what a view, a layer or a filter keeps off the
+  // canvas is not selected unseen, and where none of it can be, nothing is
+  // selected and nothing moves. Only a request made while
+  // the canvas is there: one from before is not answered when it is drawn
+  // again.
+  const showRequest = useStore((s) => s.showRequest);
+  const showSeen = useRef(showRequest.seq);
+  useEffect(() => {
+    if (showRequest.seq === showSeen.current) return;
+    showSeen.current = showRequest.seq;
+    const timer = setTimeout(() => {
+      if (showRequest.look) {
+        const ids = new Set(showRequest.ids);
+        const boxes = activePage(useStore.getState().doc).nodes.filter((n) => ids.has(n.id))
+          .map((n) => ({ x: n.position.x, y: n.position.y, width: n.width ?? n.measured?.width ?? 76, height: n.height ?? n.measured?.height ?? 76 }));
+        const { width, height } = rfStore.getState();
+        // No closer than it was: only what is out of sight is brought in.
+        if (leftTheView(boxes, shownPart(rf.getViewport(), { width, height }))) fitDrawn(0.2, { maxZoom: rf.getZoom(), ids, duration: 200 });
+        return;
+      }
+      const fit = useStore.getState().selectShown(showRequest.ids, reachNow.current);
+      if (fit === 'page') fitEverythingRef.current();
+      else if (fit === 'selection') {
+        const ids = new Set(activePage(useStore.getState().doc).nodes.filter((n) => n.selected).map((n) => n.id));
+        fitDrawn(0.3, { maxZoom: 2, ids, duration: 200 });
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [showRequest, fitDrawn, rf, rfStore]);
 
   // A result elsewhere asked to see one device on the diagram: zoom to it,
   // once its page is the one drawn. Read from the store when the timer
@@ -1621,6 +1947,41 @@ export function Canvas() {
     };
   }, [rf]);
 
+  // Presenting shows the page: fitted to the screen on the way in, as the
+  // canvas takes the room the chrome gave up and then the whole screen, and
+  // again on each page turned to; then the view the person had is put back
+  // (usePageViews).
+  // A view moved by hand while presenting is left alone until F fits it.
+  const presentFitted = useRef(true);
+  useEffect(() => {
+    if (!presenting) return;
+    presentFitted.current = true;
+    let timer = 0;
+    const fit = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (presentFitted.current) fitEverythingRef.current();
+      }, 60);
+    };
+    fit();
+    const sized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    if (wrapper.current) sized?.observe(wrapper.current);
+    return () => {
+      window.clearTimeout(timer);
+      sized?.disconnect();
+    };
+  }, [presenting]);
+  // A menu is of the mode it was opened in: left by the system's own means
+  // (Escape in WebKit, which the page is not told of) the presentation's
+  // stood open over the diagram, offering to stop what had stopped.
+  useEffect(() => useStore.subscribe((s, was) => { if (s.presenting !== was.presenting) setMenu(null); }), []);
+  useEffect(() => {
+    if (!presenting) return;
+    presentFitted.current = true;
+    const timer = window.setTimeout(() => fitEverythingRef.current(), 60);
+    return () => window.clearTimeout(timer);
+  }, [presenting, doc.activePageId]);
+
   // Printing at 1:1 — the sheet's corner at the paper's, one unit
   // to 1/144 inch — for the length of the print job, then back.
   const printScale = useStore((s) => s.settings.printScale);
@@ -1678,30 +2039,9 @@ export function Canvas() {
         }
         return;
       }
-      // Ctrl+Alt+letter arranges a multiple selection — the keyboard half of
-      // the context menu's align and distribute.
-      if (mod && e.altKey) {
-        const how = ({
-          l: 'left', c: 'centre', r: 'right',
-          t: 'top', m: 'middle', b: 'bottom',
-          h: 'across', v: 'down',
-        } as const)[e.key.toLowerCase() as 'l'];
-        if (how) {
-          const ids = pg.nodes.filter((n) => n.selected).map((n) => n.id);
-          if (ids.length > 1) {
-            e.preventDefault();
-            const moved = useStore.getState().arrange(ids, how);
-            useStore.getState().setStatusMessage(
-              moved === 0
-                ? 'They are already arranged that way.'
-                : `Moved ${t('plural.object', { count: moved })}.`,
-            );
-            return;
-          }
-        }
-      }
-      // In presentation the keys are for moving between pages and
-      // leaving; nothing edits the diagram.
+      // In presentation the keys are for moving between pages, fitting the
+      // page and leaving; nothing edits the diagram. Ahead of every key
+      // that does: the arranging keys used to be heard first.
       if (presenting) {
         const pages = doc.pages;
         const at = pages.findIndex((p) => p.id === doc.activePageId);
@@ -1716,10 +2056,29 @@ export function Canvas() {
           e.preventDefault();
           const prev = pages[Math.max(0, at - 1)];
           if (prev) useStore.getState().setActivePage(prev.id);
-        } else if (e.key === 'f' || e.key === 'F') {
+        } else if ((e.key === 'f' || e.key === 'F') && !mod && !e.altKey) {
+          // Taken, so the key is the page's alone wherever it is heard.
+          e.preventDefault();
+          presentFitted.current = true;
           fitEverything();
         }
         return;
+      }
+      // Ctrl+Alt+letter arranges a multiple selection — the keyboard half of
+      // the context menu's align and distribute.
+      if (mod && e.altKey) {
+        const how = ({
+          l: 'left', c: 'centre', r: 'right',
+          t: 'top', m: 'middle', b: 'bottom',
+          h: 'across', v: 'down',
+        } as const)[e.key.toLowerCase() as 'l'];
+        if (how) {
+          if (pg.nodes.filter((n) => n.selected).length > 1) {
+            e.preventDefault();
+            arrangeSelection(how);
+            return;
+          }
+        }
       }
       if (e.key === 'F5') {
         e.preventDefault();
@@ -1753,8 +2112,10 @@ export function Canvas() {
         void rf.zoomTo(1, { duration: 150 });
       } else if (mod && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        // Everything on show, not everything on the page.
-        useStore.getState().selectAll(drawnNow.current);
+        // Everything on show, with what is folded away behind it, and not
+        // what a view or a filter has taken off the page.
+        useStore.getState().selectAll(reachNow.current);
+        useStore.getState().sayFolded('fold.selected');
       } else if (mod && e.key.toLowerCase() === 'c') {
         // Text selected to be copied is what Ctrl+C is for: an answer in
         // the chat, a cell of a table. The browser copies it.
@@ -1763,7 +2124,7 @@ export function Canvas() {
         const copied = useStore.getState().copySelection();
         if (copied > 0) {
           e.preventDefault();
-          useStore.getState().setStatusMessage(`Copied ${t('plural.object', { count: copied })}.`);
+          if (!useStore.getState().sayFolded('fold.copied')) useStore.getState().sayOfDiagram(`Copied ${t('plural.object', { count: copied })}.`);
         }
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'v') {
         e.preventDefault();
@@ -1804,33 +2165,30 @@ export function Canvas() {
         useStore.getState().redo();
       } else if (mod && e.key.toLowerCase() === 'd') {
         e.preventDefault();
-        const sel = pg.nodes.find((n) => n.selected);
-        if (sel) {
-          // Offset by one grid step, and the copy takes the selection — the
-          // original must let go of it, or the next Delete removes both.
-          useStore.getState().selectNone();
-          useStore.getState().addNode({
-            ...sel,
-            id: uid(),
-            position: { x: sel.position.x + 60, y: sel.position.y + 60 },
-            selected: true,
-          } as TopoNode);
-        }
+        // Everything selected and the links between them, one grid step
+        // over; the copies take the selection, and the originals let go of
+        // it, or the next Delete removes both.
+        useStore.getState().duplicate();
       } else if (e.key.startsWith('Arrow') && e.altKey && !mod) {
         // Alt+arrow goes to the nearest device that way; with nothing
         // selected, to the device nearest the middle of the view.
         e.preventDefault();
-        const boxes = pg.nodes
-          .filter((n) => n.type === 'note' || (n.data as DeviceNodeData).deviceType !== 'zone')
+        // Of what is drawn: not to a device behind a chip, and to a folded
+        // site as its box.
+        const drawn = drawnNow.current;
+        const boxes = viewedNow.current
+          .filter((n) => drawn.has(n.id) && (n.type === 'note' || (n.data as DeviceNodeData).deviceType !== 'zone'))
           .map((n) => ({ id: n.id, x: n.position.x, y: n.position.y, w: n.width ?? n.measured?.width ?? 76, h: n.height ?? n.measured?.height ?? 76 }));
-        const selectedNow = pg.nodes.filter((n) => n.selected);
+        const { holderOf } = foldsNow(useStore.getState());
+        const from = new Set(pg.nodes.filter((n) => n.selected).map((n) => (drawn.has(n.id) ? n.id : (holderOf.get(n.id) ?? n.id))));
         const wrap = document.querySelector('.cv-canvas')?.getBoundingClientRect();
         const middle = rf.screenToFlowPosition({ x: (wrap?.left ?? 0) + (wrap?.width ?? 800) / 2, y: (wrap?.top ?? 0) + (wrap?.height ?? 600) / 2 });
         const dir = e.key.slice(5).toLowerCase() as Direction;
-        const target = selectedNow.length === 1 ? nearestInDirection(boxes, selectedNow[0]!.id, dir) : nearestTo(boxes, middle.x, middle.y);
+        const target = from.size === 1 ? nearestInDirection(boxes, [...from][0]!, dir) : nearestTo(boxes, middle.x, middle.y);
         if (!target) return;
-        useStore.getState().onNodesChange(pg.nodes.map((n) => ({ type: 'select' as const, id: n.id, selected: n.id === target })));
-        useStore.getState().select(pg.nodes.find((n) => n.id === target)?.type === 'note' ? null : target, null);
+        const to = viewedNow.current.find((n) => n.id === target);
+        selectAlone(target);
+        if (to?.type === 'note') useStore.getState().select(null, null);
         const b = boxes.find((x) => x.id === target)!;
         const { x: vx, y: vy, zoom } = rf.getViewport();
         const sx = b.x * zoom + vx;
@@ -1839,8 +2197,8 @@ export function Canvas() {
           void rf.setCenter(b.x + b.w / 2, b.y + b.h / 2, { zoom, duration: 200 });
         }
         // Announced for a screen reader through the live status line.
-        const d = pg.nodes.find((n) => n.id === target)?.data as DeviceNodeData | undefined;
-        useStore.getState().setStatusMessage(`${d?.label ?? 'Note'} selected`);
+        const d = to?.data as DeviceNodeData | undefined;
+        useStore.getState().sayOfDiagram(`${d?.label ?? 'Note'} selected`, 'selection');
       } else if (e.key.startsWith('Arrow') && !mod) {
         // Arrows nudge by a pixel, Shift-arrows by a grid step. The keyboard
         // is how the last two pixels of a layout actually get done.
@@ -1852,6 +2210,8 @@ export function Canvas() {
           const step = e.shiftKey ? 60 : 1;
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
           const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          // One step to undo for one run of the arrows, whatever it carries.
+          useStore.getState().commitEdit(`nudge:${ids.join(',')}`);
           useStore.getState().onNodesChange(
             pg.nodes
               .filter((n) => ids.includes(n.id))
@@ -1889,7 +2249,7 @@ export function Canvas() {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [pg.nodes, rf, fitEverything, help, zoomToSelection, goToViewpoint, reorder, doc.activePageId, doc.gridSnap, doc.pages, presenting]);
+  }, [pg.nodes, rf, fitEverything, help, zoomToSelection, goToViewpoint, reorder, doc.activePageId, doc.gridSnap, doc.pages, presenting, selectAlone]);
 
   // What the page's shape says, worked out from the document: what is
   // looked at, lit, folded and drawn. A drag changes none of it, and the
@@ -1929,20 +2289,23 @@ export function Canvas() {
   // so they are one set of ids to leave out of the drawing.
   const manualCollapsed = useStore((s) => s.collapsed);
   const autoCollapsed = useStore((s) => s.autoCollapsed);
-  // eslint-disable-next-line react-hooks/preserve-manual-memoization -- reports only on React Compiler output; this app is not built with the compiler
-  const collapsed = useMemo(
-    () => (autoCollapsed.length === 0 ? manualCollapsed : [...new Set([...manualCollapsed, ...autoCollapsed])]),
-    [manualCollapsed, autoCollapsed],
+  // What is behind which chip, worked out once here and read by the store
+  // for the edits that follow (lib/folds.ts).
+  const folds = useMemo(() => {
+    const now = { collapsed: manualCollapsed, autoCollapsed, foldedGroups, printing };
+    return keepFolds(pg, now, foldsOfView(view, openPage(pg.nodes, pg.edges, pg.canvas, printing), now));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- of the canvas only its views, which `view` follows
+  }, [view, pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, manualCollapsed, autoCollapsed, foldedGroups, printing]);
+  // What of it a filter that hides leaves, with every folded site open: a
+  // site's box is asked for each device in it, not for the box.
+  const litOpen = useMemo(
+    () => (hiding && foldedGroups.length > 0 ? litNodes(folds.open.nodes, folds.open.edges, canvasFilter, focus, (id) => useStore.getState().nodeStatus(id)) : lit),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [hiding, foldedGroups, lit, folds.open, canvasFilter, focus, statusTick],
   );
-  // The page read once for every branch asked about.
-  const folder = useMemo(() => branchFolder(view.nodes, view.edges), [view.nodes, view.edges]);
-  const foldedBranches = useMemo(() => {
-    if (collapsed.length === 0) return null;
-    const hidden = new Set<string>();
-    for (const id of collapsed) for (const h of folder(id)) hidden.add(h);
-    for (const id of collapsed) hidden.delete(id);
-    return hidden;
-  }, [collapsed, folder]);
+  const folder = folds.folder;
+  const collapsed = useSteady(folds.holders, sameItems);
+  const foldedBranches = folds.hidden.size > 0 ? folds.hidden : null;
   const shownNodes = useMemo(
     () =>
       view.nodes.filter(
@@ -1974,20 +2337,25 @@ export function Canvas() {
     for (const id of collapsed) {
       const node = shownById.get(id);
       if (!node) continue;
-      const held = [...folder(id)].map((h) => byId.get(h)).filter((n): n is TopoNode => Boolean(n && n.type === 'device'));
+      // Whatever the fold hides, a shape or a note too, so that nothing
+      // leaves the page without a chip to bring it back. Of what a filter
+      // hides the chip says nothing: opened, it is not there.
+      const held = (folds.behind.get(id) ?? [])
+        .filter((h) => !(hiding && litOpen) || litOpen.has(h))
+        .map((h) => byId.get(h))
+        .filter((n): n is TopoNode => n !== undefined);
       if (held.length > 0) out.push({ id, kind: 'branch', node, held });
     }
     for (const node of shownNodes) {
       if (!isCollapsed(node.id)) continue;
-      const key = groupIdOf(node.id);
-      const held = pg.nodes.filter((n) => n.type === 'device' && foldKeyOf(n, folded) === key);
+      const held = (folds.behind.get(node.id) ?? []).map((h) => byId.get(h)).filter((n): n is TopoNode => n !== undefined);
       out.push({ id: node.id, kind: 'site', node, held, label: (node.data as DeviceNodeData).label });
     }
     /* eslint-disable react-hooks/refs -- keeps the previous result so its identity stays stable across renders */
     chipsShown.current = keepChips(chipsShown.current, out);
     return chipsShown.current;
     /* eslint-enable react-hooks/refs */
-  }, [collapsed, shownNodes, folder, pg.nodes, folded, presenting, printing]);
+  }, [collapsed, shownNodes, folds, pg.nodes, hiding, litOpen, presenting, printing]);
   /** Brings the view to a set of devices, by where the document has them
    *  — folded or not, so a chip's fan is framed where it will open. */
   const fitTo = useCallback(
@@ -2124,7 +2492,7 @@ export function Canvas() {
     [drill, pg.nodes],
   );
   const hiddenDevices = useMemo(
-    () => pg.nodes.filter((n) => n.type === 'device').length - shownNodes.filter((n) => n.type === 'device' && !isCollapsed(n.id)).length,
+    () => pg.nodes.filter(isDevice).length - shownNodes.filter((n) => isDevice(n) && !isCollapsed(n.id)).length,
     [pg.nodes, shownNodes],
   );
   // Each object's name, for a link's spoken label.
@@ -2137,20 +2505,29 @@ export function Canvas() {
     return new Map(view.nodes.map((n) => [n.id, (n.data as { label?: string; title?: string }).label ?? (n.data as { title?: string }).title ?? unnamed]));
   }, [view.nodes]), sameMap);
 
-  // What is not drawn is not selected. A device taken off the page while
-  // selected (its view hidden, its fan or site folded, a filter that hides
-  // what does not match) kept its mark, which React Flow never clears for a
+  // What is off the page is not selected. A device taken off it while
+  // selected (its view hidden, a filter that hides what does not match)
+  // kept its mark, which React Flow never clears for a
   // node it is no longer given: the next Delete, nudge, copy or align took
-  // it too, unseen. The marks are let go as the drawing changes.
+  // it too, unseen. The marks are let go as the drawing changes. What is
+  // folded away behind a chip is on the page: it stays selected, so that
+  // what is done to a selection does not depend on the zoom, and its chip
+  // shows it.
   const drawn = useSteady(useMemo<ReadonlySet<string>>(() => new Set(shownNodes.map((n) => n.id)), [shownNodes]), sameSet);
-  // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
-  drawnNow.current = drawn;
+  const reach = useSteady(useMemo(() => withinReach(drawn, folds, hiding ? litOpen : null), [drawn, folds, hiding, litOpen]), sameSet);
+  useLayoutEffect(() => {
+    /* eslint-disable react-hooks/immutability -- latest-value refs, read by the listeners an earlier effect puts on */
+    drawnNow.current = drawn;
+    reachNow.current = reach;
+    /* eslint-enable react-hooks/immutability */
+  }, [drawn, reach]);
+  const reachEdges = folds.open.edges;
   useEffect(() => {
     const st = useStore.getState();
     const page = activePage(st.doc);
-    const drawnNodes = drawn;
-    // A link with an end that is not drawn has nowhere to land.
-    const drawnEdges = new Set(view.edges.filter((e) => drawn.has(e.source) && drawn.has(e.target)).map((e) => e.id));
+    const drawnNodes = reach;
+    // A link with an end that is not there has nowhere to land.
+    const drawnEdges = new Set(reachEdges.filter((e) => reach.has(e.source) && reach.has(e.target)).map((e) => e.id));
     const nodesGone = page.nodes.filter((n) => n.selected && !drawnNodes.has(n.id));
     const edgesGone = page.edges.filter((e) => e.selected && !drawnEdges.has(e.id));
     if (nodesGone.length) st.onNodesChange(nodesGone.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
@@ -2160,19 +2537,128 @@ export function Canvas() {
     const nodeOff = named.selectedNodeId !== null && page.nodes.some((n) => n.id === named.selectedNodeId) && !drawnNodes.has(named.selectedNodeId);
     const edgeOff = named.selectedEdgeId !== null && page.edges.some((e) => e.id === named.selectedEdgeId) && !drawnEdges.has(named.selectedEdgeId);
     if (nodeOff || edgeOff) named.select(nodeOff ? null : named.selectedNodeId, edgeOff ? null : named.selectedEdgeId);
-  }, [drawn, view.edges]);
+  }, [reach, reachEdges]);
 
   const flowStructure = useMemo<CanvasStructure>(
-    () => ({ view, shown: shownNodes, drawn, lit, hiding, collapsed, folder, names }),
-    [view, shownNodes, drawn, lit, hiding, collapsed, folder, names],
+    () => ({ view, shown: shownNodes, drawn, reach, lit, hiding, collapsed, folder, names }),
+    [view, shownNodes, drawn, reach, lit, hiding, collapsed, folder, names],
   );
 
   /* The menus are built from this render's state; the handlers that open
      them are made once and reach the latest builders through this. */
-  const menus = useRef({ nodeMenu, edgeMenu, paneMenu });
+  /** What a right-click offers while presenting: the same wherever it
+   *  lands, and nothing that changes the page. */
+  const presentMenu = (): MenuItem[] => {
+    const at = Math.max(0, doc.pages.findIndex((p) => p.id === doc.activePageId));
+    const turn = (to: number) => () => {
+      const page = doc.pages[to];
+      if (page) useStore.getState().setActivePage(page.id);
+    };
+    return [
+      {
+        label: t('present.fit'),
+        onSelect: () => {
+          presentFitted.current = true;
+          fitEverything();
+        },
+      },
+      { label: t('present.next'), disabled: at >= doc.pages.length - 1, onSelect: turn(at + 1) },
+      { label: t('present.previous'), disabled: at <= 0, onSelect: turn(at - 1) },
+      { label: t('present.stop'), onSelect: () => useStore.getState().setPresenting(false) },
+    ];
+  };
+  const menus = useRef({ nodeMenu, edgeMenu, paneMenu, presentMenu });
   useLayoutEffect(() => {
-    menus.current = { nodeMenu, edgeMenu, paneMenu };
+    menus.current = { nodeMenu, edgeMenu, paneMenu, presentMenu };
   });
+
+  // While presenting the diagram is shown, not worked on. Every press on it
+  // is taken here, at the window, ahead of whatever is under the pointer: a
+  // device that would be dragged, a ring a link would be drawn from, a name
+  // that would be typed into, the canvas's own menus. A press moves the
+  // view, the wheel still zooms it, and a right-click offers what
+  // presenting has. Pointing still shows what pointing shows.
+  //
+  // Following a link is looking at the page too: the link kept on a device
+  // or a note, one written in a note's text, and the credit in the corner
+  // still open at a click. A click, not the end of a drag: a press that
+  // moved the view and came up over a link opens nothing.
+  useEffect(() => {
+    if (!presenting) return;
+    const onDiagram = (e: Event) => {
+      const el = e.target;
+      return el instanceof Element && Boolean(wrapper.current?.contains(el)) && !el.closest('.cv-menu');
+    };
+    const refuse = (e: Event) => {
+      if (!onDiagram(e)) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+    };
+    const onLink = (e: Event) =>
+      e.target instanceof Element && e.target.closest('.cv-glyph-link, .cv-node-link, .cv-note-link, .react-flow__attribution a') !== null;
+    /** Where the button last went down on the diagram. */
+    let pressedAt: { x: number; y: number } | null = null;
+    const click = (e: MouseEvent) => {
+      if (!onDiagram(e)) return;
+      const from = pressedAt;
+      if (onLink(e) && (!from || Math.hypot(e.clientX - from.x, e.clientY - from.y) < 4)) return;
+      refuse(e);
+    };
+    // Two fingers are a pinch, which is the canvas's own to zoom with.
+    let fingers = 0;
+    const press = (e: PointerEvent) => {
+      if (!onDiagram(e)) return;
+      refuse(e);
+      setMenu(null);
+      pressedAt = { x: e.clientX, y: e.clientY };
+      if (e.pointerType === 'touch') {
+        fingers += 1;
+        if (fingers > 1) {
+          panFrom.current = null;
+          return;
+        }
+      }
+      if ((e.button === 0 || e.button === 1) && !panFrom.current) {
+        presentFitted.current = false;
+        grabAt(e.clientX, e.clientY);
+      }
+    };
+    const lift = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') fingers = Math.max(0, fingers - 1);
+    };
+    const context = (e: MouseEvent) => {
+      if (!onDiagram(e)) return;
+      refuse(e);
+      setMenu({ x: e.clientX, y: e.clientY, items: menus.current.presentMenu() });
+    };
+    const wheel = (e: Event) => {
+      if (onDiagram(e)) presentFitted.current = false;
+    };
+    const over = (e: DragEvent) => {
+      if (!onDiagram(e)) return;
+      refuse(e);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+    };
+    const refused = ['mousedown', 'dblclick', 'auxclick', 'dragstart', 'drop'] as const;
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('click', click, true);
+    window.addEventListener('pointerup', lift, true);
+    window.addEventListener('pointercancel', lift, true);
+    window.addEventListener('contextmenu', context, true);
+    window.addEventListener('wheel', wheel, { capture: true, passive: true });
+    window.addEventListener('dragover', over, true);
+    for (const kind of refused) window.addEventListener(kind, refuse, true);
+    return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('click', click, true);
+      window.removeEventListener('pointerup', lift, true);
+      window.removeEventListener('pointercancel', lift, true);
+      window.removeEventListener('contextmenu', context, true);
+      window.removeEventListener('wheel', wheel, true);
+      window.removeEventListener('dragover', over, true);
+      for (const kind of refused) window.removeEventListener(kind, refuse, true);
+    };
+  }, [presenting, grabAt]);
 
   /* Double-click a spot on a link and write straight onto it.
      The empty text renders as an open caret; committing nothing removes
@@ -2201,29 +2687,27 @@ export function Canvas() {
     // on the nodes themselves.
     const chosen = activePage(s.doc).nodes.filter((n) => n.selected);
     if (chosen.length) s.onNodesChange(chosen.map((n) => ({ type: 'select' as const, id: n.id, selected: false })));
-    // And the links', on a page drawn from far out: React Flow lets go of
-    // the links it holds, and there it holds none.
-    if (useFarView.getState().far) {
-      const links = activePage(s.doc).edges.filter((e) => e.selected);
-      if (links.length) s.onEdgesChange(links.map((e) => ({ type: 'select' as const, id: e.id, selected: false })));
-    }
+    // And the links': React Flow lets go of the links it holds, which is
+    // none on a page drawn from far out, and never one behind a chip or in
+    // a folded site.
+    const links = activePage(s.doc).edges.filter((e) => e.selected);
+    if (links.length) s.onEdgesChange(links.map((e) => ({ type: 'select' as const, id: e.id, selected: false })));
     setMenu(null);
   }, []);
   const onNodeContextMenu = useCallback((e: React.MouseEvent, n: TopoNode) => {
     e.preventDefault();
-    // A right-click on one of several selected objects keeps them,
-    // and the menu is for all of them; on anything else it selects
-    // that object alone, so the menu acts on what was pointed at
-    // and on nothing that happened to be selected elsewhere.
-    const st = useStore.getState();
-    const page = activePage(st.doc);
-    const marked = page.nodes.filter((x) => x.selected).length + page.edges.filter((x) => x.selected).length;
-    const several = Boolean(page.nodes.find((x) => x.id === n.id)?.selected) && marked > 1;
-    if (!several) st.selectOnly(n.id, null);
+    selectForMenu(n.id);
     setMenu({ x: e.clientX, y: e.clientY, items: menus.current.nodeMenu(n.id) });
-  }, []);
+  }, [selectForMenu]);
   const onEdgeContextMenu = useCallback((e: React.MouseEvent, edge: TopoEdge) => {
     e.preventDefault();
+    // A line drawn for several links (into a folded site, or parallel ones
+    // as one) is no link of the page: the selection stays as it is, and the
+    // menu is the page's.
+    if (isCollapsed(edge.id) || isFoldId(edge.id)) {
+      setMenu({ x: e.clientX, y: e.clientY, items: menus.current.paneMenu(e.clientX, e.clientY) });
+      return;
+    }
     // On one of several selected links the selection stays as it
     // is, and the menu is for all of them.
     const several = edge.selected && activePage(useStore.getState().doc).edges.filter((x) => x.selected).length > 1;
@@ -2248,23 +2732,20 @@ export function Canvas() {
       const at = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
       const hit = deviceAt(far.scene, at.x, at.y, rf.getZoom());
       if (hit) {
-        const st = useStore.getState();
-        const page = activePage(st.doc);
-        const marked = page.nodes.filter((x) => x.selected).length + page.edges.filter((x) => x.selected).length;
-        const several = Boolean(page.nodes.find((x) => x.id === hit.id)?.selected) && marked > 1;
-        if (!several) st.selectOnly(hit.id, null);
+        selectForMenu(hit.id);
         setMenu({ x: ev.clientX, y: ev.clientY, items: menus.current.nodeMenu(hit.id) });
         return;
       }
     }
     setMenu({ x: ev.clientX, y: ev.clientY, items: menus.current.paneMenu(ev.clientX, ev.clientY) });
-  }, [rf]);
+  }, [rf, selectForMenu]);
 
   // What is drawn inside React Flow over the diagram, made here as one
   // element: while it is the same element, a render of CanvasFlow alone (a
   // frame of a drag) does not render any of it again.
   const minimap = settings.minimap;
   const minimapHealth = Boolean(pg.canvas.minimapHealth);
+  const crumbs = !presenting && !printing && (trail.length > 0 || collapsed.length > 0 || folded.size > 0);
   const overlay = useMemo(
     () => (
       <>
@@ -2277,8 +2758,8 @@ export function Canvas() {
         {/* Every live link's travelling dots, on one canvas. */}
         {!printing && <LinkDots />}
         {!printing && <DiagnosisOverlay onChip={diagOnChip} onOpenFold={openFold} />}
-        {chips.length > 0 && <ClusterChips chips={chips} onOpen={openChip} />}
-        {!presenting && !printing && (trail.length > 0 || collapsed.length > 0 || folded.size > 0) && (
+        {chips.length > 0 && <ClusterChips chips={chips} onOpen={openChip} onSelect={toggleBehind} />}
+        {crumbs && (
           <CanvasCrumbs
             trail={trail}
             fans={chips.filter((c) => c.kind === 'branch').length}
@@ -2293,7 +2774,7 @@ export function Canvas() {
         <EdgeHitLayer onHost={setHitHost} />
       </>
     ),
-    [printing, presenting, chips, openChip, trail, collapsed.length, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, titleBlock, shownNodes, view.nodes.length],
+    [printing, crumbs, chips, openChip, toggleBehind, trail, folded.size, hiddenDevices, backTo, expandAll, minimap, minimapHealth, ground, diagOnChip, openFold, titleBlock, shownNodes, view.nodes.length],
   );
 
   return (
@@ -2350,7 +2831,7 @@ export function Canvas() {
             const flow = screen.map((p) => rf.screenToFlowPosition(p));
             // Of what is drawn: a device folded away or filtered off still
             // has a place on the page, and the outline may go round it.
-            const caught = new Set(lassoed(activePage(useStore.getState().doc).nodes.filter((n) => drawnNow.current.has(n.id)), flow));
+            const caught = new Set(lassoed(viewedNow.current.filter((n) => drawnNow.current.has(n.id)) as TopoNode[], flow));
             const nodes = activePage(useStore.getState().doc).nodes;
             useStore.getState().onNodesChange(
               nodes
@@ -2367,9 +2848,11 @@ export function Canvas() {
                 .filter((e) => (adding ? across.has(e.id) && !e.selected : Boolean(e.selected) !== across.has(e.id)))
                 .map((e) => ({ type: 'select' as const, id: e.id, selected: across.has(e.id) || (adding && Boolean(e.selected)) })),
             );
+            // And what is folded away behind the devices it went round.
+            const away = useStore.getState().selectFolded(caught, reachNow.current);
             if (caught.size === 0 && across.size > 0) useStore.getState().select(null, across.size === 1 ? [...across][0]! : null);
-            if (caught.size > 0) useStore.getState().setStatusMessage(`Lasso caught ${t('plural.object', { count: caught.size })}${across.size ? ` and ${t('plural.link', { count: across.size })}` : ''}.`);
-            else if (across.size > 0) useStore.getState().setStatusMessage(t('canvas.linksSelected', { links: t('plural.link', { count: across.size }) }));
+            if (caught.size > 0) useStore.getState().sayOfDiagram(`Lasso caught ${withFolded(t('plural.object', { count: [...caught].filter((id) => !isCollapsed(id)).length + away }), away)}${across.size ? ` and ${t('plural.link', { count: across.size })}` : ''}.`, 'selection');
+            else if (across.size > 0) useStore.getState().sayOfDiagram(t('canvas.linksSelected', { links: t('plural.link', { count: across.size }) }), 'selection');
           };
           // A cancelled lasso catches nothing and leaves no outline behind.
           followPointer(window, move, up, () => setLasso(null));
@@ -2388,7 +2871,6 @@ export function Canvas() {
     >
       <ZoomBands
         root={wrapper}
-        labels={hitHost?.labels ?? null}
         panning={panning}
         foldFans={foldFans}
         structure={structure}
@@ -2450,7 +2932,15 @@ export function Canvas() {
             // Any button: whichever one is under the hand while the space bar
             // is held is the one doing the panning.
             e.preventDefault();
+            handPress.current = e.button === 0 ? { x: e.clientX, y: e.clientY } : null;
             if (!panFrom.current) grabAt(e.clientX, e.clientY);
+          }}
+          onClick={(e) => {
+            // Shift is the hand, and a press with it that went nowhere is a
+            // click: it adds what is under it to the selection.
+            const from = handPress.current;
+            handPress.current = null;
+            if (from && e.shiftKey && Math.hypot(e.clientX - from.x, e.clientY - from.y) < 4) addToSelectionAt(e.clientX, e.clientY);
           }}
           // A right press is a context menu everywhere unless it is refused
           // here, and in WebKitGTK refusing it is also what keeps the rest of
@@ -2459,14 +2949,7 @@ export function Canvas() {
           onMouseDown={(e) => e.preventDefault()}
         />
       )}
-      {(focus || lit) && (
-        <div className="cv-dim-chip" role="status">
-          {focus ? `Focused on ${focus.ids.length === 1 ? ((pg.nodes.find((n) => n.id === focus.ids[0])?.data as DeviceNodeData | undefined)?.label ?? 'a device') : `${focus.ids.length} devices`}, ${t('plural.link', { count: focus.hops })} out` : 'Filtered'}
-          {lit && ` · ${lit.size} of ${view.nodes.length} lit`}
-          {focus && <button type="button" className="cv-btn cv-btn-small" onClick={() => useStore.getState().setFocus(null)}>Leave focus</button>}
-          {canvasFilter && <button type="button" className="cv-btn cv-btn-small" onClick={() => useStore.getState().setCanvasFilter(null)}>Clear filter</button>}
-        </div>
-      )}
+      <FilterPill />
       <InkTools />
       <GuidePanel />
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
@@ -2490,13 +2973,10 @@ export function Canvas() {
           onAddShape={(type) => {
             const box = document.querySelector('.cv-canvas')?.getBoundingClientRect();
             const at = rf.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 800) / 2, y: (box?.top ?? 0) + (box?.height ?? 600) / 2 });
-            useStore.getState().addNode(makeDeviceNode(type as DeviceType, at.x, at.y));
+            placeByHand(makeDeviceNode(type as DeviceType, at.x, at.y));
             useStore.getState().setStatusMessage(`Added ${DEVICE_LABEL[type as DeviceType]} in the middle of the view.`);
           }}
         />
-      )}
-      {tracerouteTarget && (
-        <TraceroutePanel target={tracerouteTarget} onClose={() => setTracerouteTarget(null)} />
       )}
       {finding && <FindBox onClose={() => setFinding(false)} />}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}

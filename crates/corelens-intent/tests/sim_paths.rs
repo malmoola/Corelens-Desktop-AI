@@ -266,7 +266,7 @@ fn a_vlan_with_no_svi_is_unjudged() {
         assert_eq!(
             reason,
             &format!(
-                "VLAN {v} has no SVI with an address in run col-site, so nothing stands for it."
+                "VLAN {v} has no SVI with an address in the run of 2026-01-01 00:00:00 UTC, so nothing stands for it."
             )
         );
     }

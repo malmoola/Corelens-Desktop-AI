@@ -161,7 +161,7 @@ function Flow({ ask }: { ask: Ask }) {
         <div className="cv-modal-actions">
           {showApproval ? (
             <>
-              <button type="button" className="cv-btn" data-action="advisories-cancel" disabled={busy} onClick={() => finish(undefined)}>
+              <button type="button" className="cv-btn" data-action="advisories-cancel" data-escape disabled={busy} onClick={() => finish(undefined)}>
                 {t('advisories.cancel')}
               </button>
               <button type="button" className="cv-btn" data-action="advisories-builtin-only" disabled={busy} onClick={() => decide(false)}>
@@ -172,7 +172,7 @@ function Flow({ ask }: { ask: Ask }) {
               </button>
             </>
           ) : (
-            <button type="button" className="cv-btn" data-action="advisories-close" onClick={() => finish(undefined)}>
+            <button type="button" className="cv-btn" data-action="advisories-close" data-escape onClick={() => finish(undefined)}>
               {t('advisories.close')}
             </button>
           )}

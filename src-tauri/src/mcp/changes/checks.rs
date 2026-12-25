@@ -43,8 +43,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use corelens_catalog::{Catalog, Facts, Step, Verified, Weight};
-use corelens_collect::reply::{rows_from_reply, step_of};
+use corelens_collect::reply::{reads_rows, rows_from_reply, step_of};
 use corelens_collect::run::RunOptions;
+use corelens_diagnose::report::counted;
 use corelens_discover::dialect::Family;
 use corelens_impact::{Class, Expected, Impact, Kind, Object, Touched};
 use corelens_topology::diff::{fact_diff, fact_key, FactChange};
@@ -192,6 +193,9 @@ pub struct CheckPlan {
 pub struct NeighbourPlan {
     pub device: String,
     pub address: String,
+    /// The port it is dialled on, where that is not 22.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
     pub steps: Vec<PlannedCheck>,
 }
 
@@ -254,6 +258,10 @@ pub enum Compared {
 pub struct CheckRow {
     pub device: String,
     pub address: String,
+    /// The port it was read on. A record from before it was kept is of a
+    /// device dialled on 22.
+    #[serde(default = "super::model::usual_port")]
+    pub port: u16,
     pub command: String,
     pub step: Option<String>,
     pub before: Option<Reading>,
@@ -357,14 +365,6 @@ impl Planned {
             why,
         });
     }
-}
-
-/// Whether the catalog's `parser` turns a reply into rows.
-fn reads_rows(parser: &str) -> bool {
-    parser.starts_with("textfsm:")
-        || parser.starts_with("reader:")
-        || parser == "json"
-        || parser == "xml"
 }
 
 fn weight_name(w: Weight) -> &'static str {
@@ -784,8 +784,8 @@ fn choose(
                 left_out.push(LeftOut {
                     command: s.cmd.clone(),
                     why: format!(
-                        "the device did not answer it in collection run {}",
-                        s_id(source)
+                        "the device did not answer it in the collection run that finished {}",
+                        super::super::audit::when(source.map_or(0, |s| s.finished_ms))
                     ),
                 });
                 continue;
@@ -815,10 +815,6 @@ fn choose(
         }
     }
     (steps, left_out)
-}
-
-fn s_id(source: Option<&Source>) -> String {
-    source.map(|s| s.id.clone()).unwrap_or_default()
 }
 
 /// What a touched object moves on its own device that no run is needed to
@@ -1320,7 +1316,7 @@ pub(crate) async fn leave_out_unanswered(
 pub(crate) fn compare(
     planned: &Planned,
     device: &str,
-    address: &str,
+    (address, port): (&str, u16),
     before: &[Read],
     after: &[Read],
     secrets: &redact::Secrets,
@@ -1340,6 +1336,7 @@ pub(crate) fn compare(
         let mut row = CheckRow {
             device: device.to_string(),
             address: address.to_string(),
+            port,
             command,
             step: (!step.id.is_empty()).then(|| step.id.clone()),
             before: b.map(|r| r.reading.clone()),
@@ -1679,20 +1676,21 @@ pub(crate) fn held_because(c: &Checks) -> String {
             .filter(|r| r.compared == Compared::Text)
             .count();
         return format!(
-            "{n} planned check(s) are read for you to compare, since no template reads them, and Corelens confirms a change only once every check has been compared; every other check was compared and nothing moved that should not have"
+            "{} read for you to compare, since no template reads them, and Corelens confirms a change only once every check has been compared; every other check was compared and nothing moved that should not have",
+            counted(n, "planned check is", "planned checks are")
         );
     }
     let mut parts = Vec::new();
     if c.regressions > 0 {
         parts.push(format!(
-            "{} fact(s) moved that this change was not expected to move",
-            c.regressions
+            "{} moved that this change was not expected to move",
+            counted(c.regressions, "fact", "facts")
         ));
     }
     if c.not_compared > 0 {
         parts.push(format!(
-            "{} planned check(s) could not be compared fact by fact",
-            c.not_compared
+            "{} could not be compared fact by fact",
+            counted(c.not_compared, "planned check", "planned checks")
         ));
     }
     if c.rows.is_empty() {
@@ -1928,7 +1926,7 @@ mod tests {
                 &[("name", "GigabitEthernet1/0/1"), ("status", "up")],
             ),
         ]);
-        let clean = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
+        let clean = compare(&p, "SW1", ("192.0.2.10", 22), &before, &after, &secrets());
         assert_eq!(
             (clean.verdict, clean.regressions),
             (Verdict::Clean, 0),
@@ -1949,13 +1947,13 @@ mod tests {
                 &[("name", "GigabitEthernet1/0/1"), ("status", "down")],
             ),
         ]);
-        let held = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
+        let held = compare(&p, "SW1", ("192.0.2.10", 22), &before, &after, &secrets());
         assert_eq!((held.verdict, held.regressions), (Verdict::Regressed, 1));
         assert_eq!(
             held.rows[i].moved[0].key, "GigabitEthernet1/0/1",
             "regressions first"
         );
-        assert!(held_because(&held).contains("1 fact(s) moved"));
+        assert!(held_because(&held).contains("1 fact moved that"));
     }
 
     fn ssh_hardening() -> Vec<String> {
@@ -2026,7 +2024,14 @@ mod tests {
             &secrets(),
         );
         let (before, after) = ssh_reads(&p, INCLUDE_AFTER, SSH_AFTER);
-        let c = compare(&p, "ACCESS-SW1", "192.0.2.10", &before, &after, &secrets());
+        let c = compare(
+            &p,
+            "ACCESS-SW1",
+            ("192.0.2.10", 22),
+            &before,
+            &after,
+            &secrets(),
+        );
         assert_eq!(c.verdict, Verdict::Clean, "{c:#?}");
         let ssh = c.rows.iter().find(|r| r.command == "show ip ssh").unwrap();
         assert_eq!(ssh.compared, Compared::Facts);
@@ -2050,7 +2055,14 @@ mod tests {
         let wrong_after = INCLUDE_AFTER.replace("ip ssh time-out 60\n", "");
         let ssh_wrong = SSH_AFTER.replace("key size : 2048", "key size : 1024");
         let (before, after) = ssh_reads(&p, &wrong_after, &ssh_wrong);
-        let c = compare(&p, "ACCESS-SW1", "192.0.2.10", &before, &after, &secrets());
+        let c = compare(
+            &p,
+            "ACCESS-SW1",
+            ("192.0.2.10", 22),
+            &before,
+            &after,
+            &secrets(),
+        );
         assert_eq!(c.verdict, Verdict::Regressed, "{c:#?}");
         let inc = c
             .rows
@@ -2126,7 +2138,7 @@ mod tests {
         compare(
             &p,
             "SW1",
-            "192.0.2.10",
+            ("192.0.2.10", 22),
             &take(before, 1),
             &take(after, 2),
             &secrets(),
@@ -2285,7 +2297,7 @@ mod tests {
             })
             .collect();
         let mut after = before.clone();
-        let c = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
+        let c = compare(&p, "SW1", ("192.0.2.10", 22), &before, &after, &secrets());
         assert_eq!((c.verdict, c.not_compared), (Verdict::Incomplete, 1));
         assert_eq!(c.rows.last().unwrap().compared, Compared::Text);
         after[0] = read_reply(
@@ -2296,7 +2308,7 @@ mod tests {
             &options,
             &secrets(),
         );
-        let c = compare(&p, "SW1", "192.0.2.10", &before, &after, &secrets());
+        let c = compare(&p, "SW1", ("192.0.2.10", 22), &before, &after, &secrets());
         assert_eq!(
             (
                 c.rows[0].compared,
@@ -2357,7 +2369,7 @@ mod tests {
             "{:?}",
             before[i]
         );
-        let c = compare(&p, "FW1", "192.0.2.20", &before, &after, &secrets());
+        let c = compare(&p, "FW1", ("192.0.2.20", 22), &before, &after, &secrets());
         assert_ne!(c.verdict, Verdict::Clean, "{c:#?}");
         assert_eq!(
             (c.rows[i].compared, c.verdict),
@@ -2368,7 +2380,7 @@ mod tests {
         let c = compare(
             &p,
             "FW1",
-            "192.0.2.20",
+            ("192.0.2.20", 22),
             &before,
             &take(&config("allow")),
             &secrets(),

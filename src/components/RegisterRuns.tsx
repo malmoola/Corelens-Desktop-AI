@@ -30,7 +30,8 @@ import { useStore } from '../state/store';
 
 export type RunsMode = 'ingest' | 'check' | 'compare';
 
-type Say = (message: string | null, ok?: string) => void;
+/** A problem, or a line that went well and, where it names a file written, that file. */
+type Say = (message: string | null, ok?: string, path?: string) => void;
 
 const kindWord = (k: RunKind) => t(`ipam.runKind.${k}`);
 const changeWord = (c: SweepChange) => t(`ipam.compareChange.${c}`);
@@ -60,7 +61,7 @@ export function RegisterRuns({ mode, blocks, say, onClose }: {
   }, [mode, say]);
 
   const label = (r: KeptRun) => {
-    const text = t('ipam.runOption', { kind: kindWord(r.kind), when: when(r.at), label: r.label });
+    const text = t('ipam.runOption', { kind: kindWord(r.kind), when: r.named, label: r.label });
     return r.complete ? text : t('ipam.runStopped', { run: text });
   };
 
@@ -227,7 +228,7 @@ function CheckRuns({ blocks, when, say }: {
       )}
       {found.quiet.length > 0 && (
         <section className="cv-check-quiet">
-          <strong>{t('ipam.checkQuietTitle', { count: found.quiet.length, runs: quietAfter })}</strong>
+          <strong>{t('ipam.checkQuietTitle', { count: found.quiet.length, runs: t('plural.run', { count: quietAfter }) })}</strong>
           <table className="cv-table">
             <thead><tr>
               <th>{t('ipam.colAddress')}</th><th>{t('ipam.colName')}</th><th>{t('ipam.colHeldAs')}</th><th>{t('ipam.colLastHeard')}</th>
@@ -282,7 +283,7 @@ function CompareSweeps({ runs, label, when, say }: {
   const save = (changes: SweepChangeRow[]) => {
     const name = `${slug(useStore.getState().meta?.name ?? 'sweep')}-sweep-changes.csv`;
     void saveExport(name, sweepChangesCsv(changes), 'text/csv', exportFolder)
-      .then((path) => { if (path) say(null, t('ipam.compareExported', { path })); })
+      .then((path) => { if (path) say(null, t('ipam.compareExported', { path }), path); })
       .catch((e: unknown) => say(message(e)));
   };
 

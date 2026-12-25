@@ -9,7 +9,7 @@
  */
 import type { CrawledDevice } from './ipc';
 import { shortInterface } from './topology';
-import type { DeviceInventory, InventoryPort } from '../types/domain';
+import type { DeviceInventory, InventoryPort, InventoryTable } from '../types/domain';
 
 /** `[1,8,10,14,15,16]` as `1,8,10,14-16`. */
 export function compressVlans(vlans: readonly number[]): string {
@@ -33,11 +33,20 @@ export function inventoryOf(d: CrawledDevice, collectedAt: number): DeviceInvent
   const vlans = d.vlans ?? [];
   const ports = d.ports ?? [];
   const modes = new Map((d.portVlans ?? []).map((p) => [p.port, p]));
+  // What the device was asked for and says it has none of. A reading cut
+  // short says nothing of what it lacks.
+  const none: InventoryTable[] = d.incomplete ? [] : [
+    ...(d.emptyTables ?? []).filter((k) => (k === 'vlans' ? vlans : routes).length === 0),
+    ...(d.spanningTreeOff && !stp.length ? ['spanningTree' as const] : []),
+  ];
   // Counters come by full name (`GigabitEthernet0/1`), ports by short.
   const counters = new Map((d.counters ?? []).map((c) => [shortInterface(c.port).toLowerCase(), c]));
-  if (!routes.length && !stp.length && !vlans.length && !ports.length && d.uptimeSeconds == null) return undefined;
+  // A device the run read carries the time it was read even where none of
+  // its tables came back; one only a neighbour reported has no reading.
+  if (!routes.length && !stp.length && !vlans.length && !ports.length && d.uptimeSeconds == null && d.reachedBy === 'reported') return undefined;
   return {
     collectedAt,
+    ...(none.length ? { none } : {}),
     ...(d.uptimeSeconds != null ? { uptimeSeconds: d.uptimeSeconds } : {}),
     ports: ports.map((p): InventoryPort => {
       const m = modes.get(p.port);
@@ -49,7 +58,9 @@ export function inventoryOf(d: CrawledDevice, collectedAt: number): DeviceInvent
         ...(p.duplex ? { duplex: p.duplex } : {}),
         ...(m ? { mode: m.mode } : {}),
         ...(m?.vlan != null ? { vlan: m.vlan } : {}),
-        ...(m && m.trunkVlans.length ? { trunkVlans: compressVlans(m.trunkVlans) } : {}),
+        // A trunk that carries nothing says so with an empty list; one whose
+        // list was not read has none.
+        ...(m && (m.trunkVlans.length || (m.mode === 'trunk' && m.carriesNone)) ? { trunkVlans: compressVlans(m.trunkVlans) } : {}),
         ...((): Partial<InventoryPort> => {
           const c = counters.get(shortInterface(p.port).toLowerCase());
           return c ? { errors: { input: c.inputErrors, crc: c.crc, output: c.outputErrors, collisions: c.collisions, resets: c.resets, drops: c.outputDrops } } : {};
@@ -72,7 +83,21 @@ export function inventoryOf(d: CrawledDevice, collectedAt: number): DeviceInvent
       ...(i.rootPort ? { rootPort: i.rootPort } : {}),
       blocked: i.ports.filter((p) => BLOCKED_STATES.has(p.state) || BLOCKED_ROLES.has(p.role)).map((p) => p.port),
     })),
+    ...(d.virtualAddresses?.length ? { virtualAddresses: d.virtualAddresses } : {}),
   };
+}
+
+/** Whether a reading holds none of the tables a device keeps, nor its uptime. */
+export function holdsNoTables(inv: DeviceInventory | undefined): boolean {
+  return !inv || (!inv.ports.length && !inv.vlans.length && !inv.routes.length && !inv.spanningTree.length && inv.uptimeSeconds == null);
+}
+
+/** When a run last read a device: its tables' time, a later reading
+ *  that left them as they were, or the time of a table that is newer
+ *  than the rest. */
+export function lastReadOf(inv: DeviceInventory | undefined): number | null {
+  if (!inv) return null;
+  return Math.max(inv.collectedAt || 0, inv.readAt || 0, ...Object.values(inv.tableAt ?? {})) || null;
 }
 
 /** `5019180` as `58d 2h`. */

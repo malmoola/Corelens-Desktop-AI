@@ -26,7 +26,6 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub fn verified_against_hardware() -> bool {
@@ -68,12 +67,6 @@ struct Verifier {
     seen: Mutex<Option<String>>,
 }
 
-fn fingerprint(der: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(der);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
 impl ServerCertVerifier for Verifier {
     fn verify_server_cert(
         &self,
@@ -83,7 +76,7 @@ impl ServerCertVerifier for Verifier {
         _ocsp: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let fp = fingerprint(end_entity.as_ref());
+        let fp = corelens_wire::tls::fingerprint(end_entity.as_ref());
         if let Pin::Known(want) = &self.pin {
             if !want.eq_ignore_ascii_case(&fp) {
                 return Err(rustls::Error::General(format!(
@@ -101,12 +94,7 @@ impl ServerCertVerifier for Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
+        corelens_wire::tls::verify_tls12(message, cert, dss)
     }
 
     fn verify_tls13_signature(
@@ -115,18 +103,11 @@ impl ServerCertVerifier for Verifier {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(
-            message,
-            cert,
-            dss,
-            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
-        )
+        corelens_wire::tls::verify_tls13(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::aws_lc_rs::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
+        corelens_wire::tls::schemes()
     }
 }
 
@@ -339,14 +320,6 @@ impl Ise {
             other => other?,
         };
         Ok(sessions_in(&xml))
-    }
-
-    /// ISE's own list of failure reasons: code, cause and resolution.
-    pub async fn failure_reasons(&self) -> Result<Vec<BTreeMap<String, String>>, IseError> {
-        let xml = self
-            .get("/admin/API/mnt/FailureReasons", "application/xml")
-            .await?;
-        Ok(records_of(&xml, "failureReason"))
     }
 
     /// The node's own answer about itself: the MnT `Version` call, which

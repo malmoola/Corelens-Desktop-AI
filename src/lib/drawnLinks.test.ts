@@ -124,6 +124,15 @@ describe('nothing is discovered', () => {
     expect(got.strangers).toBe(1);
   });
 
+  it('a cable it draws leaves by the sides that face each other', () => {
+    const above = { ...LEAF, position: { x: 0, y: -600 } } as TopoNode;
+    const beside = { ...LEAF, position: { x: 900, y: 0 } } as TopoNode;
+    const told = [reading('sp', [says('LEAF-1', 'Eth1/1', 'Eth1/49')])];
+    const sides = (leaf: TopoNode) => fillDrawnLinks([SPINE, leaf], [], told, id).edges.map((e) => `${e.sourceHandle}${e.targetHandle}`);
+    expect(sides(above)).toEqual(['tb']);
+    expect(sides(beside)).toEqual(['rl']);
+  });
+
   it('a cable between two drawn devices that nobody drew is drawn, its ports filled in', () => {
     const got = fillDrawnLinks([SPINE, LEAF], [link('e1', 'sp', 'lf')], [reading('sp', [says('LEAF-1', 'Eth1/1', 'Eth1/49'), says('LEAF-1', 'Eth1/2', 'Eth1/50')])], id);
     expect(got.edges.length).toBe(2);
@@ -467,7 +476,7 @@ describe('a link made logical after it was marked', () => {
 
 describe('who a reported neighbour is', () => {
   const at = (address: string) => ({ addresses: [{ id: 'a', label: 'Mgmt', address, isPrimary: true }] });
-  const BGW = node('bg', 'BGW-01', at('192.0.2.23'));
+  const BGW = node('bg', 'BORDER-01', at('192.0.2.23'));
   const SP1 = node('s1', 'SPINE-01', at('192.0.2.21'));
   const SP2 = node('s2', 'SPINE-02', at('192.0.2.22'));
   const LF1 = node('l1', 'LEAF-01', at('192.0.2.25'));
@@ -536,7 +545,7 @@ describe('who a reported neighbour is', () => {
   it('two differently named devices drawn with one address are two devices', () => {
     // A copy of a spine relabelled as a leaf, its address never corrected.
     const copy = node('l1', 'LEAF-01', at('192.0.2.21'));
-    const answer = { neighbors: [says('BGW-01', 'Ethernet1/1', 'Ethernet1/49')], ports: [], hostname: 'SPINE-01' };
+    const answer = { neighbors: [says('BORDER-01', 'Ethernet1/1', 'Ethernet1/49')], ports: [], hostname: 'SPINE-01' };
     const got = fillDrawnLinks([copy, SP1, BGW], [link('e1', 's1', 'bg')], [{ nodeId: 'l1', ...answer }, { nodeId: 's1', ...answer }], id);
     expect(got).toMatchObject({ met: 1, added: 0 });
     expect(ends(got.edges)).toEqual(['bg-s1']);
@@ -546,7 +555,7 @@ describe('who a reported neighbour is', () => {
   it('an answer from a device that says it is another one on the page is counted as that one\'s', () => {
     const spine = node('s1', 'SPINE-01');
     const got = fillDrawnLinks([LF1, spine, BGW], [link('e1', 's1', 'bg')], [
-      { ...reading('l1', [says('BGW-01', 'Ethernet1/1', 'Ethernet1/49')]), hostname: 'SPINE-01.example.net' },
+      { ...reading('l1', [says('BORDER-01', 'Ethernet1/1', 'Ethernet1/49')]), hostname: 'SPINE-01.example.net' },
     ], id);
     expect(got).toMatchObject({ met: 1, added: 0 });
     expect(got.misplaced).toEqual([{ label: 'LEAF-01', as: 'SPINE-01.example.net' }]);
@@ -555,7 +564,7 @@ describe('who a reported neighbour is', () => {
   it('devices sharing an address whose names say nothing of which answered are not asked', () => {
     const a = node('x1', 'Switch A', at('192.0.2.50'));
     const b = node('x2', 'Switch B', at('192.0.2.50'));
-    const answer = { neighbors: [says('BGW-01', 'Ethernet1/1', 'Ethernet1/49')], ports: [], hostname: 'DC-EDGE-9' };
+    const answer = { neighbors: [says('BORDER-01', 'Ethernet1/1', 'Ethernet1/49')], ports: [], hostname: 'DC-EDGE-9' };
     const got = fillDrawnLinks([a, b, BGW], [], [{ nodeId: 'x1', ...answer }, { nodeId: 'x2', ...answer }], id);
     expect(got.added).toBe(0);
     expect(got.shared).toEqual(['Switch A', 'Switch B']);
@@ -563,7 +572,7 @@ describe('who a reported neighbour is', () => {
 
   it('every link it touches says who reported it and how the far device was matched', () => {
     const got = fillDrawnLinks([SP1, BGW], [link('e1', 'bg', 's1')], [reading('bg', [says('SPINE-01', 'Ethernet1/1', 'Ethernet1/49')])], id);
-    expect(dataOf(got.edges, 'e1').drawnSaid).toEqual({ by: 'BGW-01', port: 'Eth1/1', saw: 'SPINE-01', sawPort: 'Eth1/49', match: 'name' });
+    expect(dataOf(got.edges, 'e1').drawnSaid).toEqual({ by: 'BORDER-01', port: 'Eth1/1', saw: 'SPINE-01', sawPort: 'Eth1/49', match: 'name' });
     expect('drawnSaid' in (clearDrawnMarks(got.edges).edges[0]!.data as object)).toBe(false);
   });
 });

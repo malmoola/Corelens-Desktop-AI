@@ -22,7 +22,7 @@ const project = {
   documentVersion: 1,
   document: { nodes: [], edges: [], probes: [], canvas: {} },
 };
-const trial = { state: "trial", readOnly: false, daysLeft: 9, trialEnds: "2026-12-17", customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: "0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-23", machineProblem: null, clockBack: false, edition: "direct" };
+const trial = { state: "trial", readOnly: false, daysLeft: 9, trialEnds: "2026-12-17", customer: null, licenceId: null, expiry: null, seats: null, features: [], problem: null, problemKind: null, problemExpiry: null, requestCode: "0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-23", machineProblem: null, clockBack: false };
 
 const browser = await chromium.launch();
 
@@ -74,7 +74,8 @@ const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.s
 
   // The list is a tab list, each entry a tab that names the panel it shows.
   const list = page.locator(".cv-settings-nav-group");
-  const SECTIONS = ["display", "terminal", "licence", "updates", "shared", "vault", "merakikey", "managers", "ai", "advisories", "audit", "engines", "support"];
+  // FMC and ISE are a project's: the application's list has no entry for them.
+  const SECTIONS = ["display", "terminal", "licence", "updates", "shared", "vault", "merakikey", "ai", "advisories", "audit", "support"];
   check("the list is a tab list", (await list.getAttribute("role")) === "tablist" && (await list.getAttribute("aria-orientation")) === "vertical");
   const tabs = await page.locator(".cv-settings-nav-item").evaluateAll((els) => els.map((el) => ({
     role: el.getAttribute("role"), id: el.dataset.section, controls: el.getAttribute("aria-controls"), tabindex: el.getAttribute("tabindex"),
@@ -117,24 +118,24 @@ const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.s
   await page.keyboard.press("ArrowUp");
   await page.keyboard.press(" ");
   await settle(page);
-  check("Space shows the focused section", JSON.stringify(await shown(page)) === '["engines"]', JSON.stringify(await shown(page)));
+  check("Space shows the focused section", JSON.stringify(await shown(page)) === '["audit"]', JSON.stringify(await shown(page)));
   await page.keyboard.press("Tab");
   const after = await page.evaluate(() => document.activeElement?.closest("[data-settings-section]")?.dataset.settingsSection ?? document.activeElement?.className ?? null);
-  check("Tab leaves the list for the section shown", after === "engines", String(after));
+  check("Tab leaves the list for the section shown", after === "audit", String(after));
 
   // Remembered on this computer: chosen, closed, opened again.
-  await page.locator('.cv-settings-nav-item[data-section="audit"]').click();
+  await page.locator('.cv-settings-nav-item[data-section="ai"]').click();
   await settle(page);
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
-  check("reopened, Settings shows the section last chosen", JSON.stringify(await shown(page)) === '["audit"]', JSON.stringify(await shown(page)));
+  check("reopened, Settings shows the section last chosen", JSON.stringify(await shown(page)) === '["ai"]', JSON.stringify(await shown(page)));
   await page.close();
   page = await open(computer);
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
-  check("and after a restart", JSON.stringify(await shown(page)) === '["audit"]' && JSON.stringify(await selected(page)) === '["audit"]', JSON.stringify(await shown(page)));
+  check("and after a restart", JSON.stringify(await shown(page)) === '["ai"]' && JSON.stringify(await selected(page)) === '["ai"]', JSON.stringify(await shown(page)));
 
   // A link to a section opens that section: the licence notice.
   await page.locator('[data-action="app-settings"]').click();
@@ -181,6 +182,22 @@ const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.s
   await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
   await settle(page);
   check("a project's Settings remembers its section apart", JSON.stringify(await shown(page)) === '["meraki"]', JSON.stringify(await shown(page)));
+  // A page's own switches are on the canvas's right-click menu, where the
+  // page is: a project's Settings has no section for them.
+  const entries = await page.locator(".cv-settings-nav-item").evaluateAll((els) => els.map((el) => el.dataset.section));
+  check("a project's Settings lists its sections, with none for the page",
+    JSON.stringify(entries) === JSON.stringify(["logins", "folders", "sftp", "meraki", "managers", "credentials", "hostkeys", "aiproject", "audit"]), JSON.stringify(entries));
+  check("and holds no second switch for folding parallel links", (await page.locator('[data-field="fold-parallel"], [data-region="page-drawing"]').count()) === 0);
+  // A computer that last had that section open: the stored name is not
+  // found, and Settings opens at its first section.
+  await page.evaluate(() => localStorage.setItem("corelens.settings.section.project", "page"));
+  await page.close();
+  page = await open(computer);
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+  await settle(page);
+  check("a section remembered from before it went opens the first one instead", JSON.stringify(await shown(page)) === '["logins"]' && JSON.stringify(await selected(page)) === '["logins"]', JSON.stringify(await shown(page)));
   await page.close();
   await computer.close();
 }

@@ -13,12 +13,14 @@ mod jobs;
 mod keychain;
 mod lean;
 mod metafile;
+mod page_endings;
 mod pdf;
 mod ratelimit;
 mod shapeconv;
 #[cfg(test)]
 mod source_scan;
 mod spreadsheet;
+mod stencil_cache;
 mod stencil_manifest;
 mod tabular;
 #[cfg(test)]
@@ -40,17 +42,22 @@ mod commands;
 mod connected;
 mod db;
 mod device_ledger;
+mod device_port;
 mod diagnose;
 mod discovery;
-mod edition;
 mod endpoint_history;
 mod folder_access;
+mod goback;
 mod incident;
 mod intent;
+mod kept;
+mod leaving;
 mod library;
 mod licence;
+mod live_compare;
 mod managers;
 mod mcp;
+mod memory;
 mod meraki;
 mod meraki_scope;
 mod migrate;
@@ -58,9 +65,6 @@ mod neighbours;
 mod policy;
 mod query;
 mod samples;
-#[cfg(feature = "sandbox-check")]
-mod sandbox_check;
-mod session_shadow;
 mod shared;
 mod sweep_store;
 mod terminal;
@@ -151,7 +155,7 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
                     .inner_size(1040.0, 760.0)
                     .min_inner_size(480.0, 320.0)
                     .window_features(features)
-                    .title("Corelens Desktop")
+                    .title("Corelens Desktop AI")
                     .theme(Some(tauri::Theme::Dark))
                     // The page names the window after the project.
                     .on_document_title_changed(|window, title| {
@@ -171,7 +175,10 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
 }
 
 /// A window whose web content process ended: one line in the log, and its
-/// page loaded again.
+/// page loaded again. Not without end: a page that has ended each time it
+/// was loaded again, a few times in a short while, is left as it is, the
+/// line says so, and the person is asked whether to start the application
+/// again (`page_endings`).
 ///
 /// The lock is only tried, never waited for: this runs on the main thread,
 /// and a line saying less is better than a window that stays empty. The
@@ -180,16 +187,37 @@ fn open_main_window(app: &tauri::App) -> tauri::Result<()> {
 /// turn, instead of from inside whatever the loop was doing when the
 /// system reported the process gone.
 ///
-/// Only macOS reports this, so only that build registers it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// The runtime reports this on macOS only. On Linux and Windows the system's
+/// own web view is asked instead (`watch_web_content`).
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 fn reload_ended_page(webview: &tauri::Webview) {
-    let project_open = webview.try_state::<AppState>().is_some_and(|state| {
-        state
-            .open_project
-            .try_lock()
-            .is_ok_and(|open| open.is_some())
-    });
-    applog::web_content_ended(webview.label(), project_open);
+    // What the application holds itself of what was going on. Each is a
+    // short look at a registry; where one cannot be had at once the line
+    // says less.
+    let page = webview
+        .try_state::<AppState>()
+        .map(|state| applog::EndedPage {
+            project_open: state
+                .open_project
+                .try_lock()
+                .is_ok_and(|open| open.is_some()),
+            monitoring: state
+                .session_id
+                .try_lock()
+                .is_ok_and(|session| session.is_some()),
+            jobs: state.jobs.count_now(),
+            shells: state.sessions.count(),
+        })
+        .unwrap_or_default();
+    let next = page_endings::next(webview.label());
+    applog::web_content_ended(webview.label(), page, next == page_endings::Next::LoadAgain);
+    if next == page_endings::Next::Leave {
+        page_endings::offer_to_start_again(webview, page_endings::Why::PageKeepsEnding);
+        return;
+    }
     let webview = webview.clone();
     std::thread::spawn(move || {
         if let Err(e) = webview.reload() {
@@ -199,6 +227,101 @@ fn reload_ended_page(webview: &tauri::Webview) {
             );
         }
     });
+}
+
+/// Asks the system's web view to say when a window's web content process
+/// ends, where the runtime does not pass that on: WebKitGTK's
+/// `web-process-terminated` on Linux and WebView2's `ProcessFailed` on
+/// Windows. Each then does what the Mac build does: one line in the log and
+/// the page loaded again. Without it a window whose process was ended stayed
+/// a still picture of the page on Linux, with nothing in the log. Where
+/// loading again cannot help (WebView2 itself gone), the person is asked
+/// whether to start the application again.
+///
+/// Asked for every web view as it is made, the main window's and a dock
+/// window's alike.
+#[cfg(any(target_os = "linux", windows))]
+fn watch_web_content(webview: &tauri::Webview) {
+    let page = webview.clone();
+    let asked = webview.with_webview(move |platform| {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            // Whatever the reason given (a crash, more memory than WebKit
+            // allows a page, ended by request): the page is gone either way.
+            platform
+                .inner()
+                .connect_web_process_terminated(move |_, _| reload_ended_page(&page));
+        }
+        #[cfg(windows)]
+        {
+            use webview2_com::Microsoft::Web::WebView2::Win32::{
+                COREWEBVIEW2_PROCESS_FAILED_KIND,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+            };
+            let label = page.label().to_string();
+            let handler =
+                webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                    // SAFETY: `args` is the live argument object WebView2
+                    // hands this callback, and `kind` outlives the call.
+                    unsafe { args.ProcessFailedKind(&mut kind)? };
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                    {
+                        // The page's own process, or that of the frame every
+                        // message to the backend passes: WebView2 starts a
+                        // new one and shows its own error page until the
+                        // page is loaded again.
+                        reload_ended_page(&page);
+                    } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                        // The whole of WebView2 is gone and this view with
+                        // it: loading again cannot bring it back, and the
+                        // window can say nothing. Said in the log, and the
+                        // person is asked, in a message box of the system's
+                        // own, whether to start the application again.
+                        applog::warn(
+                            "window",
+                            "the system's web view ended altogether: the application has to be started again",
+                        );
+                        page_endings::offer_to_start_again(
+                            &page,
+                            page_endings::Why::WebViewGone,
+                        );
+                    }
+                    // Anything else (a page that stopped answering, a helper
+                    // process) WebView2 recovers from by itself.
+                    Ok(())
+                }));
+            let mut token = 0_i64;
+            // SAFETY: called on the thread that owns the web view, which is
+            // where `with_webview` runs this; the controller is the live one
+            // of this window and `token` outlives the call.
+            let registered = unsafe {
+                platform
+                    .controller()
+                    .CoreWebView2()
+                    .and_then(|core| core.add_ProcessFailed(&handler, &mut token))
+            };
+            if let Err(e) = registered {
+                applog::warn(
+                    "window",
+                    &format!("{label}: a page process that ends will not be noticed: {e}"),
+                );
+            }
+        }
+    });
+    if let Err(e) = asked {
+        applog::warn(
+            "window",
+            &format!("a page process that ends will not be noticed: {e}"),
+        );
+    }
 }
 
 fn fit_to_screen(app: &tauri::App) {
@@ -374,9 +497,9 @@ fn attach_parent_console() {
 fn main() {
     // Started by an MCP client: speak MCP on stdin/stdout and forward each
     // call to the window already running. No window, no database, nothing
-    // carried over from an earlier install, nothing but MCP on stdout.
+    // but MCP on stdout.
     if std::env::args().skip(1).any(|a| a == "--mcp") {
-        if let Err(e) = corelens_mcp::run_stdio(&db::data_dir_as_it_is()) {
+        if let Err(e) = corelens_mcp::run_stdio(&db::data_dir()) {
             eprintln!("corelens-desktop-ai --mcp: {e}");
             std::process::exit(1);
         }
@@ -395,22 +518,65 @@ fn main() {
             std::process::exit(code);
         }
     }
-    #[cfg(feature = "sandbox-check")]
-    {
-        let args = std::env::args().collect::<Vec<_>>();
-        if let Some(seconds) = sandbox_check::bridge_requested(&args) {
-            std::process::exit(sandbox_check::hold_bridge(seconds));
-        }
-        if let Some(beyond) = sandbox_check::requested(&args) {
-            std::process::exit(sandbox_check::run(beyond));
-        }
-    }
-    // Before the window exists, or it opens on an empty profile.
-    db::adopt_webview_data();
     let data_dir = db::data_dir();
     applog::init(&data_dir);
     let db_path = data_dir.join(db::DB_FILE);
+    // The data as another version left it is copied whole before this
+    // version's schema steps run on it: what going back to that version
+    // can put back.
+    //
+    // First, what the last run left unfinished there: a going-back whose
+    // installer never handed the data to the earlier version has the data
+    // it set aside put back, and data set aside that was asked for is made
+    // the data again, before anything else opens it. Only by the one copy
+    // of the application running: a second start, which goes no further
+    // than bringing the first forward, leaves what the first may be in
+    // the middle of alone.
+    let unfinished = kept::alone(&data_dir)
+        .then(|| kept::at_start(&data_dir, &db_path, env!("CARGO_PKG_VERSION"), db::now_ms()))
+        .flatten();
+    let before = kept::before_opening(&data_dir, &db_path, env!("CARGO_PKG_VERSION"), db::now_ms());
     let conn = db::open(&db_path).expect("could not open the local Corelens database");
+    let ledger_keys = mcp::ledger_sign::SigningKeys::keychain();
+    if let Some(note) = &unfinished {
+        if note.what == kept::What::PutBackAsAsked {
+            ledger_keys.other_data();
+        }
+        applog::warn(
+            "kept",
+            &format!(
+                "at start: {:?}{}",
+                note.what,
+                note.why
+                    .as_deref()
+                    .map(|why| format!(" ({why})"))
+                    .unwrap_or_default()
+            ),
+        );
+        kept::on_record(&conn, note, env!("CARGO_PKG_VERSION"));
+    }
+    match &before.outcome {
+        kept::Outcome::Nothing => {}
+        kept::Outcome::Kept(copy) => applog::info(
+            "kept",
+            &format!(
+                "a copy of the data was kept before this version first opened it ({} bytes, schema {})",
+                copy.bytes, copy.schema
+            ),
+        ),
+        // Not fatal: a start that refuses to happen is worse than one
+        // with nothing to go back to.
+        kept::Outcome::Missed(why) => applog::warn(
+            "kept",
+            &format!("no copy of the data was kept before this version first opened it: {why}"),
+        ),
+    }
+    if let Err(e) = kept::opened(&conn, env!("CARGO_PKG_VERSION"), before.another) {
+        applog::warn(
+            "kept",
+            &format!("which version opened the data could not be written down: {e}"),
+        );
+    }
     // Verbose AI logging, if it was on and has not yet run out.
     if let Some(until) = db::all_settings(&conn).ok().and_then(|s| {
         s.get(applog::VERBOSE_SETTING)
@@ -434,17 +600,6 @@ fn main() {
             &format!("could not sweep up after deleted projects: {e}"),
         ),
     }
-    // The Mac App Store's build: the folders picked before, opened again
-    // for this run (the sandbox forgets them when the app quits).
-    // Which folders is not written down: a folder's path can name whose
-    // network it is, and the log is something a person passes on.
-    let unopened = folder_access::reopen_all(&conn, edition::STORE).len();
-    if unopened > 0 {
-        applog::warn(
-            "folders",
-            &format!("{unopened} kept folder(s) could not be opened again"),
-        );
-    }
     // The licence and the trial, worked out before the window opens; the
     // keychain's marker is read once it is up (see `licence::watch`).
     let licensing = Arc::new(licence::Licensing::for_this_build(data_dir.clone()));
@@ -463,8 +618,6 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init());
     // Asks the update address for a newer release only when told to; see updater.rs.
-    // Not in the Mac App Store's build, which the store updates.
-    #[cfg(feature = "updater")]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     // The system ends a web content process that crashes or takes too much
     // memory. Said in the log, and the page loaded again, which is all the
@@ -472,7 +625,25 @@ fn main() {
     // asks which project was open and opens it again.
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(reload_ended_page);
+    // Linux and Windows: the runtime does not report it, so each web view
+    // is asked as it is made.
+    #[cfg(any(target_os = "linux", windows))]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("web-content-watch")
+            .on_webview_ready(|webview| watch_web_content(&webview))
+            .build(),
+    );
+    // A Mac's Quit goes past every window: it is one of our own there, which
+    // asks the page first as the close button does.
+    let builder = if cfg!(target_os = "macos") {
+        builder
+            .menu(leaving::menu)
+            .on_menu_event(leaving::menu_pressed)
+    } else {
+        builder
+    };
     builder
+        .manage(leaving::Leaving::default())
         .manage(updater::Pending::default())
         .manage(mcp::McpState::default())
         .manage(mcp::changes::ChangeHub::default())
@@ -491,7 +662,7 @@ fn main() {
             export_targets: commands::ExportTargets::default(),
             open_project: Mutex::new(None),
             open_workspace: Mutex::new(None),
-            ledger_keys: mcp::ledger_sign::SigningKeys::keychain(),
+            ledger_keys,
             licence: licensing,
             drafts: Default::default(),
         })
@@ -501,6 +672,7 @@ fn main() {
             // Only the copy that stays gets this far.
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
+                shared::known_as(&conn);
             }
             // The ledger is pruned to its retention only where each anchor
             // can be signed, which needs the vault: at start it is locked,
@@ -558,7 +730,7 @@ fn main() {
             mcp::on_startup(app.handle());
             licence::watch(app.handle().clone());
             // Off for every project until a person turns it on; the worker
-            // only looks.
+            // sleeps until then.
             mcp::forward::start(app.handle().clone());
             Ok(())
         })
@@ -569,11 +741,12 @@ fn main() {
                 return;
             }
             match event {
-                // Closing the window must stop probing before the process exits.
-                WindowEvent::CloseRequested { .. } => {
-                    let state = window.state::<AppState>();
-                    let engine = Arc::clone(&state.engine);
-                    tauri::async_runtime::block_on(async move { engine.stop().await });
+                // What is not saved yet is only in the page: the page is
+                // asked, saves it, and lets the window go. The checks are
+                // stopped then, before the process ends.
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    leaving::leave(window.app_handle(), leaving::Why::Close);
                 }
                 // …and takes the dock's window with it, which on its own
                 // would be an empty frame keeping the process alive.
@@ -611,7 +784,6 @@ fn main() {
             vault_commands::workspace_login_count,
             commands::set_workspace_setting,
             commands::test_probe_now,
-            commands::validate_target,
             commands::traceroute_now,
             commands::open_external_url,
             commands::open_attachment,
@@ -619,7 +791,6 @@ fn main() {
             commands::stop_validation,
             commands::update_validation,
             commands::session_status,
-            commands::probe_snapshot,
             commands::probe_history,
             commands::list_sessions,
             commands::session_summary,
@@ -637,8 +808,21 @@ fn main() {
             licence::licence_load,
             licence::licence_save_request,
             commands::close_dock_windows,
+            leaving::leaving_note,
+            leaving::leaving_answer,
+            commands::window_full_screen,
             commands::log_client_error,
+            commands::log_page_note,
             updater::check_for_update,
+            goback::previous_version_check,
+            goback::go_back,
+            goback::kept_data,
+            goback::kept_copy_delete,
+            goback::set_aside_delete,
+            goback::go_back_cancel,
+            goback::set_aside_put_back,
+            goback::set_aside_put_back_cancel,
+            goback::kept_note_read,
             policy::admin_policy,
             mcp::mcp_status,
             mcp::mcp_set_enabled,
@@ -648,6 +832,8 @@ fn main() {
             mcp::mcp_change_record,
             mcp::mcp_activity_export,
             mcp::audit_verify,
+            mcp::audit_sign,
+            mcp::audit_sign_from_here,
             mcp::audit_export,
             mcp::audit_export_workspace,
             mcp::audit_records,
@@ -704,7 +890,6 @@ fn main() {
             mcp::changes::api::proposal_download,
             diagnose::diagnose_start,
             diagnose::meraki::diagnose_meraki_start,
-            diagnose::meraki::diagnose_meraki_proposal,
             diagnose::diagnose_preview,
             diagnose::diagnose_specialists,
             mcp::investigation_list,
@@ -723,7 +908,6 @@ fn main() {
             diagnose::diagnose_propose,
             diagnose::diagnose_clear,
             updater::install_update,
-            folder_access::keep_folder_access,
             commands::list_icon_library,
             commands::list_bundled_icons,
             commands::list_stencil_packs,
@@ -760,7 +944,6 @@ fn main() {
             terminal::ssh_resize,
             terminal::ssh_close,
             terminal::ssh_close_all,
-            terminal::ssh_sessions,
             terminal::terminal_excerpt,
             terminal::ssh_log_start,
             terminal::ssh_log_stop,
@@ -789,23 +972,12 @@ fn main() {
             collection::list_collection_runs,
             collection::collection_run,
             collection::collection_table,
-            collection::shadow_report,
-            session_shadow::session_engines,
-            session_shadow::session_engine_set,
-            session_shadow::session_engine_set_many,
-            session_shadow::session_engine_switch,
-            session_shadow::session_engine_switch_set,
-            session_shadow::session_shadow_report,
-            session_shadow::session_shadow_export,
-            session_shadow::session_shadow_clear,
             collection::collection_topology,
             collection::collection_path,
-            collection::collection_diff,
             collection::collection_live,
             collection::collection_raw,
             collection::import_captures,
             cite::cite_resolve,
-            cite::cite_coverage,
             timetravel::run_diff,
             timetravel::run_mark_set,
             timetravel::run_timeline,
@@ -846,7 +1018,6 @@ fn main() {
             discovery::start_backup,
             discovery::cancel_backup,
             discovery::list_backup_devices,
-            discovery::list_device_captures,
             discovery::device_capture_history,
             discovery::read_capture,
             discovery::search_backups,
@@ -856,11 +1027,15 @@ fn main() {
             baselines::baseline_from_capture,
             baselines::judge_baselines,
             discovery::diff_captures,
+            live_compare::compare_capture_live,
+            live_compare::keep_live_capture,
+            live_compare::discard_live_capture,
             discovery::list_backup_runs,
             discovery::compare_backup_runs,
             discovery::run_backup_checks,
             discovery::read_gateway_arp,
             discovery::identify_sweep_hosts,
+            device_port::device_run_port,
             discovery::list_host_keys,
             discovery::clear_host_keys,
             discovery::forget_host_key,
@@ -889,13 +1064,13 @@ fn main() {
             meraki::meraki_discover,
             meraki_scope::meraki_scope,
             meraki_scope::meraki_scope_set,
-            meraki_scope::meraki_scope_clear,
             meraki_scope::meraki_scope_networks,
             meraki_scope::meraki_scope_asked,
             meraki_scope::meraki_scope_allow,
             vault_commands::list_credentials,
             vault_commands::export_vault,
             vault_commands::import_vault,
+            vault_commands::check_vault_passphrase,
             vault_commands::export_workspace_vault,
             vault_commands::import_workspace_vault,
             vault_commands::delete_credential,
@@ -904,6 +1079,11 @@ fn main() {
         .expect("error while building Corelens")
         .run(move |app, event| {
             if let RunEvent::Exit = event {
+                // The background workers end at their next wait.
+                mcp::forward::stop();
+                app.state::<mcp::changes::ChangeHub>()
+                    .investigations
+                    .stop_clock();
                 let engine = Arc::clone(&engine_for_exit);
                 tauri::async_runtime::block_on(async move { engine.stop().await });
                 // The ledger's chains signed as they are left, or, with the

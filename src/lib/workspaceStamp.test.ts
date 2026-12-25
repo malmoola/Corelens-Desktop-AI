@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { importNotes, readStamp, readWorkspaces, sameNamed, UNASSIGNED } from './workspaces';
+import { importNotes, importOrigin, readStamp, readWorkspaces, sameNamed, UNASSIGNED } from './workspaces';
 
 const tree = readWorkspaces({
   workspaces: [
@@ -59,5 +59,29 @@ describe('what the import question says', () => {
 
   it('says when what the workspace allows could not be read', () => {
     expect(importNotes(localOnly, null, false)).toEqual(['settingsUnknown']);
+  });
+});
+
+describe('where several imported projects come from', () => {
+  const open = { name: 'Example Customer', localOnly: false, assistants: true };
+  const closed = { name: 'Other Customer', localOnly: true, assistants: false };
+
+  it('is the one workspace they all name', () => {
+    expect(importOrigin([open, { ...open }])).toEqual({ stamp: open, mixed: false, unstamped: 0 });
+    expect(importOrigin([])).toEqual({ stamp: null, mixed: false, unstamped: 0 });
+  });
+
+  it('is nowhere for files that are all from before workspaces', () => {
+    expect(importOrigin([null, null])).toEqual({ stamp: null, mixed: false, unstamped: 2 });
+  });
+
+  it('is mixed where a file from before workspaces comes first, and counts it', () => {
+    // The first file names no workspace: the one named is not "the first".
+    expect(importOrigin([null, open])).toEqual({ stamp: open, mixed: true, unstamped: 1 });
+  });
+
+  it('carries the strictest of what the files say, since each is held to its own', () => {
+    expect(importOrigin([open, closed])).toEqual({ stamp: { name: 'Example Customer', localOnly: true, assistants: false }, mixed: true, unstamped: 0 });
+    expect(importOrigin([open, null, { ...open, name: 'Third Customer', assistants: false }]).stamp).toEqual({ name: 'Example Customer', localOnly: false, assistants: false });
   });
 });

@@ -19,7 +19,7 @@
  * half-depth box — a patch panel, a small switch — is on one face only, and a
  * different half-depth box can share its U on the other face.
  */
-import type { DeviceNodeData, HealthStatus } from '../types/domain';
+import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type HealthStatus } from '../types/domain';
 import type { FurnitureKind } from './rackFurniture';
 
 export interface Rack {
@@ -107,6 +107,9 @@ export const MAX_RACK_UNITS = 60;
 export interface Rackable {
   id: string;
   label: string;
+  /** The page it is drawn on, where a device of its name is on more than
+   *  one (`pagesWhereRepeated`). */
+  page?: string;
   rack?: string;
   rackU?: number;
   rackUnits?: number;
@@ -141,6 +144,34 @@ export function rackableOf(id: string, d: DeviceNodeData): Rackable {
     kind: 'device', deviceType: d.deviceType, airflow: d.airflow, portCount: d.portCount, portNaming: d.portNaming,
     powerW: d.powerW, weightKg: d.weightKg, colour: d.rackColour, depthMm: d.depthMm, powerFeeds: d.powerFeeds,
   };
+}
+
+/** The page each device is on, by its id, for the devices whose name is on
+ *  another page as well: a page copied from another holds the same names,
+ *  and in a list of every page's devices nothing told the two apart. */
+export function pagesWhereRepeated(pages: readonly { name: string; nodes: readonly { id: string; data?: unknown }[] }[]): Map<string, string> {
+  const at = new Map<string, { ids: string[]; pages: Set<number> }>();
+  const pageOf = new Map<string, string>();
+  pages.forEach((p, i) => {
+    for (const n of p.nodes) {
+      const name = String((n.data as { label?: unknown } | undefined)?.label ?? '').trim().toLowerCase();
+      if (!name) continue;
+      pageOf.set(n.id, p.name);
+      const seen = at.get(name);
+      if (seen) {
+        seen.ids.push(n.id);
+        seen.pages.add(i);
+      } else at.set(name, { ids: [n.id], pages: new Set([i]) });
+    }
+  });
+  const out = new Map<string, string>();
+  for (const { ids, pages: on } of at.values()) if (on.size > 1) for (const id of ids) out.set(id, pageOf.get(id)!);
+  return out;
+}
+
+/** A device's name, and its page where the name alone does not say which. */
+export function titleOf(d: Pick<Rackable, 'label' | 'page'>): string {
+  return d.page ? `${d.label} · ${d.page}` : d.label;
 }
 
 /** A rack's furniture as the placement rules and the drawing see it. */
@@ -391,7 +422,8 @@ export function racksFromDevices(
   const out = [...racks];
   for (const d of devices) {
     const name = d.rack?.trim();
-    if (!name || !takesSpace(d)) continue;
+    // A zero-U device takes no U and stands in a rack all the same.
+    if (!name || !(takesSpace(d) || d.rackUnits === 0)) continue;
     if (out.some((r) => sameName(r.name, name))) continue;
     const needed = devices.filter((o) => sameName(o.rack, name) && takesSpace(o)).reduce((s, o) => s + o.rackUnits!, 0);
     out.push({ id: makeId(), name, units: Math.min(MAX_RACK_UNITS, Math.max(DEFAULT_RACK_UNITS, needed)) });
@@ -422,4 +454,56 @@ export function racksFromDevices(
     }
   }
   return { racks: out, placed, full };
+}
+
+/** What a rack holds nothing of, or holds at no height that could be taken
+ *  for granted: the Rack / room field of an access point names a room, and a
+ *  PDU is as often a strip down the post as a box in a U. */
+const NO_USUAL_HEIGHT: ReadonlySet<string> = new Set([
+  'access-point', 'ip-phone', 'endpoint', 'printer', 'camera', 'vm', 'application', 'database',
+  'internet', 'private-cloud', 'site', 'vpn', 'mpls-cloud', 'rack', 'pdu',
+]);
+
+/** Stack kinds whose members are each drawn as a device of its own. */
+const DRAWN_APART: ReadonlySet<string> = new Set(['VSX', 'FortiLink stack']);
+
+/**
+ * The U a device that says no height is taken to be: one, or one for each
+ * member of a stack drawn as one device. Null where none can be taken for
+ * granted, and where the device does say one.
+ */
+export function usualUnits(d: Pick<DeviceNodeData, 'deviceType' | 'rackUnits' | 'stackKind' | 'stackMembers' | 'stackSplit'>): number | null {
+  if (d.rackUnits !== undefined || SHAPE_DEVICE_TYPES.has(d.deviceType) || NO_USUAL_HEIGHT.has(d.deviceType)) return null;
+  if (d.stackSplit || !d.stackKind || DRAWN_APART.has(d.stackKind)) return 1;
+  return Math.max(1, (d.stackMembers ?? '').split('\n').filter((m) => m.trim()).length);
+}
+
+/**
+ * `racksFromDevices`, with a height for the devices that say none: `heights`
+ * gives each what it is taken to be. The devices that say theirs are placed
+ * first. One that already names its U is given a height only where it fits
+ * there, and is otherwise left as it is, with the reason (`blocked`); one no
+ * room is left for gets none either.
+ */
+export function racksWithHeights(
+  racks: readonly Rack[],
+  devices: readonly Rackable[],
+  heights: ReadonlyMap<string, Pick<Rackable, 'rackUnits' | 'rackDepth'>>,
+  makeId: () => string,
+): ReturnType<typeof racksFromDevices> & { given: Set<string>; blocked: { device: Rackable; problem: string }[] } {
+  const said = devices.filter((d) => !heights.has(d.id));
+  const blocked: { device: Rackable; problem: string }[] = [];
+  let taken = devices.filter((d) => heights.has(d.id)).map((d) => ({ ...d, ...heights.get(d.id)! }));
+  for (;;) {
+    const got = racksFromDevices(racks, [...said, ...taken], makeId);
+    const full = new Set(got.full.map((d) => d.id));
+    const moved = taken.filter((d) => d.rackU !== undefined && (got.placed.has(d.id) || full.has(d.id)));
+    if (moved.length === 0) return { ...got, given: new Set(taken.filter((d) => !full.has(d.id)).map((d) => d.id)), blocked };
+    // One at a time: with the first out of the way the next may fit.
+    const first = moved[0]!;
+    const rack = got.racks.find((r) => sameName(first.rack, r.name))!;
+    const others = [...said, ...taken].map((d) => (got.placed.has(d.id) ? { ...d, rackU: got.placed.get(d.id)! } : d)).filter((d) => !full.has(d.id));
+    blocked.push({ device: first, problem: placementProblem(rack, [...others, ...furnitureRackables(rack)], first, first.rackU!) ?? '' });
+    taken = taken.filter((d) => d.id !== first.id);
+  }
 }

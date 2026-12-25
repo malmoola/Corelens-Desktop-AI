@@ -790,6 +790,7 @@ mod tests {
                 ecmp: 0,
                 overlay: None,
                 notes: Vec::new(),
+                bridged: false,
             },
             cites: Vec::new(),
         };

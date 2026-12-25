@@ -21,7 +21,7 @@
 // sign-in said plainly; and the Diagnose form's client, online advisories
 // and Meraki networks.
 // Invented names, fake serials and documentation-range addresses only.
-import { chromium, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -68,7 +68,7 @@ await page.addInitScript(({ p, clip }) => {
     live: [],
     managers: [],
     before: [{ id: "old-1", kind: "ise", label: "Old ISE", host: "192.0.2.50", username: "reader", pinned: true }],
-    adv: { cisco: true, nvd: true, kev: true, paloAlto: false, ciscoClientId: false, ciscoClientSecret: false, nvdKey: false, localOnly: false },
+    adv: { cisco: true, nvd: true, kev: true, paloAlto: false, ciscoClientId: false, ciscoClientSecret: null, nvdKey: false, localOnly: false },
     scope: null,
     asked: [],
     nets: [{ id: "N_1", name: "Branch Office 1" }, { id: "N_2", name: "Branch Office 2" }, { id: "N_3", name: "Warehouse" }],
@@ -222,15 +222,13 @@ const stub = (fn, arg) => page.evaluate(fn, arg);
 const pageText = () => page.evaluate(() => document.body.innerText);
 const inputValues = () => page.evaluate(() => [...document.querySelectorAll("input, textarea")].map((i) => i.value));
 
-// ================================================= the application's Settings > FMC and ISE
+// ================================================= the application's Settings: no FMC and ISE
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
-await openSettingsSection(page, "managers");
 {
-  const moved = page.locator('[data-region="managers-moved"]');
-  const text = await moved.innerText().catch(() => "");
-  check("the application's Settings only says FMC and ISE are under each project's Settings now",
-    (await moved.count()) === 1 && /now under each project.s Settings/.test(text) && (await page.locator('[data-region="managers"]').count()) === 0 && (await moved.locator("button, input, table").count()) === 0, text);
+  const entries = await page.locator(".cv-settings-nav-item").evaluateAll((els) => els.map((el) => el.dataset.section));
+  check("the application's Settings has no FMC and ISE entry and no page for it: they are each project's",
+    entries.length > 0 && !entries.includes("managers") && (await page.locator('[data-region="managers"], [data-region="managers-moved"]').count()) === 0, JSON.stringify(entries));
   check("and asks Rust for no connection from the start screen",
     (await page.evaluate(() => window.__calls.filter((c) => c.cmd.startsWith("manager_connection")).length)) === 0);
   check("the application's lead names FMC and ISE among each project's own", /Meraki, FMC and ISE, host keys/.test(await pageText()));
@@ -251,6 +249,7 @@ const advSet = page.locator('[data-region="advisories-settings"]');
   const keyTitles = await advSet.locator('[data-field^="advisories-cisco"], [data-field="advisories-nvdKey"]').evaluateAll((fs) => fs.map((f) => f.getAttribute("title") ?? ""));
   check("each key field has a tooltip saying what goes in it", keyTitles.length === 3 && keyTitles.every((x) => x.length > 10), JSON.stringify(keyTitles));
   check("no key is typed into the page: the key fields have no input", (await advSet.locator('[data-field^="advisories-cisco"] input, [data-field="advisories-nvdKey"] input').count()) === 0);
+  check("a key the keychain could not be asked about is not said to be missing", /could not be read/.test(await advSet.locator('[data-field="advisories-ciscoClientSecret"]').innerText()) && !/Not saved/.test(await advSet.locator('[data-field="advisories-ciscoClientSecret"]').innerText()));
   check("a key not saved says so", /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
   await advSet.locator('[data-action="advisories-paste-nvdKey"]').click();
   await settle(page);
@@ -258,7 +257,9 @@ const advSet = page.locator('[data-region="advisories-settings"]');
   check("the key is then said to be saved, and its value is nowhere in the page",
     /Saved in the system keychain/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()) && !(await pageText()).includes(CLIPBOARD) && !(await inputValues()).includes(CLIPBOARD));
   await advSet.locator('[data-action="advisories-forget-nvdKey"]').click();
-  await settle(page);
+  check("Forget asks first, and keeping it forgets nothing", /Forget the NVD/i.test(await answerAsk(page, false) ?? "") && !(await last("advisories_key_forget")));
+  await advSet.locator('[data-action="advisories-forget-nvdKey"]').click();
+  await answerAsk(page, true);
   check("Forget asks Rust to forget it", (await last("advisories_key_forget"))?.which === "nvdKey" && /Not saved/.test(await advSet.locator('[data-field="advisories-nvdKey"]').innerText()));
 }
 await page.locator('[data-action="app-settings"]').click();
@@ -289,11 +290,11 @@ check("the project's Settings has FMC and ISE, none of its own at first", (await
     (await row.count()) === 1 && /Old ISE/.test(await row.innerText()) && /Kept/.test(await row.innerText()) && /Old ISE is now one of this project.s connections/.test(await managers.innerText()));
   check("and stays offered for other projects until deleted", (await earlier.count()) === 1);
   await earlier.locator('[data-action="managers-delete-before"]').click();
-  await settle(page);
+  check("Delete asks first, naming the connection", /Old ISE/.test(await answerAsk(page, true) ?? ""));
   check("Delete asks Rust to delete the one saved before, and it goes from the list",
     JSON.stringify(await last("manager_connection_delete_before")) === JSON.stringify({ projectId: "p1", id: "old-1" }) && (await earlier.count()) === 0 && (await row.count()) === 1);
   await row.locator("button", { hasText: "Remove" }).click();
-  await settle(page);
+  await answerAsk(page, true);
   check("the project's copy is removed with Remove", /No FMC or ISE connection is saved in this project/.test(await managers.innerText()));
 }
 await managers.locator('[data-action="managers-add"]').click();
@@ -405,12 +406,14 @@ await openSettingsSection(page, "managers");
   const forget = row.locator("button", { hasText: "Forget certificate" });
   check("and offers to forget it, saying when to", (await forget.count()) === 1 && /new certificate is genuine/.test((await forget.getAttribute("title")) ?? ""));
   await forget.click();
-  await settle(page);
+  check("Forget certificate asks first, naming the connection", /Example FMC primary/.test(await answerAsk(page, true) ?? ""));
   const id = (await stub(() => window.__stub.managers[0].id));
   check("Forget certificate asks Rust to forget that connection's, in the open project", (await last("manager_connection_forget_pin"))?.id === id && (await last("manager_connection_forget_pin"))?.projectId === "p1");
   check("and says so, the list read again", /certificate kept for Example FMC primary is forgotten/.test(await managers.innerText()) && /Not seen yet/.test(await row.innerText()));
   await row.locator("button", { hasText: "Remove" }).click();
-  await settle(page);
+  check("Remove asks first, and keeping it removes nothing", /Remove Example FMC primary/.test(await answerAsk(page, false) ?? "") && (await row.count()) === 1);
+  await row.locator("button", { hasText: "Remove" }).click();
+  await answerAsk(page, true);
   check("Remove deletes the connection", (await last("manager_connection_delete"))?.id === id && (await last("manager_connection_delete"))?.projectId === "p1" && /No FMC or ISE connection is saved/.test(await managers.innerText()));
 }
 // A cloud-delivered FMC takes a region and a token, no address or user.
@@ -721,14 +724,22 @@ const third = liveAsk("ml-3", { tool: "arpTable", what: "Reads the ARP table" })
 await stub((l) => { window.__stub.live = l; }, [third]);
 await emit("corelens://meraki-live-proposals", [third]);
 {
+  // This dialog opens by itself, over whatever was being typed in: Escape
+  // pressed there was meant for that, and a decline is kept in the record.
+  // So the key answers nothing here, as on every other approval; it used to
+  // decline.
   const before = await count("meraki_live_decide");
   await page.keyboard.press("Escape");
   await settle(page);
-  const a = await last("meraki_live_decide");
-  check("closing it with Escape declines it, and runs nothing", (await count("meraki_live_decide")) === before + 1 && a?.id === "ml-3" && a.approve === false, JSON.stringify(a));
-  check("and the dialog goes", (await live.count()) === 0);
-  // Left open, it would cover the rest of the run.
+  check("Escape decides nothing: no answer is sent and the approval stays", (await count("meraki_live_decide")) === before && (await live.count()) === 1);
+  await live.locator('[data-field="meraki-live-note"]').click();
+  await page.keyboard.press("Escape");
+  await settle(page);
+  check("nor from its note", (await count("meraki_live_decide")) === before && (await live.count()) === 1);
   if (await live.count()) { await live.locator('[data-action="meraki-live-decline"]').click(); await settle(page); }
+  const a = await last("meraki_live_decide");
+  check("Decline does, and runs nothing", (await count("meraki_live_decide")) === before + 1 && a?.id === "ml-3" && a.approve === false, JSON.stringify(a));
+  check("and the dialog goes", (await live.count()) === 0);
   check("no live tool was ever approved but the one approved", (await sent("meraki_live_decide")).filter((x) => x.approve).map((x) => x.id).join(",") === "ml-1");
 }
 
@@ -805,6 +816,38 @@ await settle(page);
   await resultsBox.locator('[data-action="advisories-close"]').click();
   await settle(page);
 }
+// Several devices selected: one check for all of them, from the menu of
+// any of them and from the selection's inspector.
+{
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages.find((p) => p.id === s.doc.activePageId);
+    s.onNodesChange(pg.nodes.map((n) => ({ type: "select", id: n.id, selected: ["SW1", "FW1"].includes(n.data?.label) })));
+  });
+  await settle(page);
+  await page.locator(".react-flow__node", { hasText: "FW1" }).first().click({ button: "right" });
+  await settle(page);
+  await page.locator(".cv-menu > button.has-submenu", { hasText: "Ask AI and diagnose" }).hover();
+  await settle(page);
+  const item = page.locator(".cv-menu button", { hasText: /^Check advisories for these 2$/ });
+  check("two selected devices offer one advisory check for both, beside the one for the device pointed at",
+    (await item.count()) === 1 && (await page.locator(".cv-menu button", { hasText: "Check known advisories" }).count()) === 1,
+    JSON.stringify(await page.locator(".cv-menu button").allInnerTexts()));
+  const checksBefore = await count("advisories_check");
+  await item.click();
+  await settle(page);
+  const planned = await last("advisories_plan");
+  check("it plans for both, and checks nothing before it is answered",
+    JSON.stringify(planned?.devices.map((d) => d.label).sort()) === '["FW1","SW1"]' && (await approval.count()) === 1 && (await count("advisories_check")) === checksBefore,
+    JSON.stringify(planned?.devices.map((d) => d.label)));
+  await approval.locator('[data-action="advisories-cancel"]').click();
+  await settle(page);
+  const button = page.locator('.cv-inspector [data-action="advisories-selection"]');
+  check("the inspector of the two offers the same",
+    (await button.count()) === 1 && (await button.innerText()).trim() === "Check advisories for these 2", await button.innerText().catch(() => "absent"));
+  await page.evaluate(() => window.__cvStore.getState().selectNone());
+  await settle(page);
+}
 // Every device, from the Inventory.
 await page.locator(".cv-nav-item", { hasText: /^Inventory$/ }).click();
 await settle(page);
@@ -831,7 +874,8 @@ const panel = page.locator('[data-region="diagnose"]');
 const finishRun = async () => {
   const runId = await page.evaluate(() => window.__lastRun);
   await emit("corelens://diagnose", { runId, projectId: "p1", kind: "failed", scope: "the whole project", devices: [], device: "", state: "", done: 0, total: 0, command: "", summary: [], error: "stopped by the harness" });
-  await panel.locator('[data-action="diagnose-new"]').click();
+  // One that did not run leaves the form as it was filled in.
+  await panel.locator('[data-action="diagnose-run"]').waitFor();
   await settle(page);
 };
 await page.locator('[data-action="diagnose-open"]').click();

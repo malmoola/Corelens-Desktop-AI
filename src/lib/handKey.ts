@@ -46,7 +46,8 @@ const PRESSED_BY_SPACE =
 export interface Cover {
   /** Another screen is shown, with the diagram mounted behind it. */
   elsewhere: boolean;
-  /** A menu the keyboard is in, or a dialog, is open over the diagram. */
+  /** A menu the keyboard is in, the assistant's chat with the keyboard in it,
+   *  or a dialog, is open over the diagram. */
   over: boolean;
 }
 
@@ -59,7 +60,7 @@ export function diagramCover(
   return {
     elsewhere: screens.registerOpen || screens.toolsOpen || screens.helpOpen,
     over:
-      Boolean(target?.closest?.('.cv-menu, [role="menu"], [role="listbox"], [role="dialog"]:not(.cv-drawer)')) ||
+      Boolean(target?.closest?.('.cv-menu, [role="menu"], [role="listbox"], [role="dialog"]:not(.cv-drawer), .cv-ai-chat')) ||
       page.querySelector('.cv-modal-backdrop, .cv-modal, [aria-modal="true"]') !== null,
   };
 }

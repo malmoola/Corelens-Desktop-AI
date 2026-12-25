@@ -45,6 +45,47 @@ describe('crawl profiles', () => {
   });
 });
 
+describe('what the remembered scan keeps', () => {
+  const whole = profile({
+    sweep: ['192.0.2.0/24'], loginKinds: ['switch', 'firewall'], engine: 'classic', forbidOlderSsh: true,
+    sessionRetries: 2, loginGapSecs: 5, jumpGapSecs: 10, commandPauseMs: 500,
+  });
+
+  it('is kept by a profile too, and read back', () => {
+    expect(readProfile(JSON.parse(JSON.stringify(whole)))).toEqual(whole);
+  });
+
+  it('is left out of a profile saved before it was kept, so loading one leaves those controls alone', () => {
+    const older = readProfile(JSON.parse(JSON.stringify(profile())))!;
+    for (const key of ['sweep', 'loginKinds', 'engine', 'forbidOlderSsh', 'sessionRetries', 'loginGapSecs', 'jumpGapSecs', 'commandPauseMs']) {
+      expect(key in older, key).toBe(false);
+    }
+  });
+
+  it('is read field by field: a value of the wrong kind is dropped, a number held to what the form offers', () => {
+    const read = readProfile({
+      ...profile(), sweep: ['192.0.2.0/24', 7, null], loginKinds: 'switch', engine: 'python', forbidOlderSsh: 'yes',
+      sessionRetries: 40, loginGapSecs: -3, jumpGapSecs: 'ten', commandPauseMs: 999999,
+    })!;
+    expect(read.sweep).toEqual(['192.0.2.0/24']);
+    expect('loginKinds' in read).toBe(false);
+    expect('engine' in read).toBe(false);
+    expect('forbidOlderSsh' in read).toBe(false);
+    expect(read.sessionRetries).toBe(3);
+    expect(read.loginGapSecs).toBe(0);
+    expect('jumpGapSecs' in read).toBe(false);
+    expect(read.commandPauseMs).toBe(5000);
+  });
+
+  it('keeps an unticked tick and an empty list as what was chosen, not as missing', () => {
+    const read = readProfile({ ...profile(), sweep: [], loginKinds: [], forbidOlderSsh: false, sessionRetries: 0 })!;
+    expect(read.sweep).toEqual([]);
+    expect(read.loginKinds).toEqual([]);
+    expect(read.forbidOlderSsh).toBe(false);
+    expect(read.sessionRetries).toBe(0);
+  });
+});
+
 describe('a profile saved before the new tables existed', () => {
   it('means "do not ask", not "ask for everything new"', () => {
     // An older saved profile has no `vrfs` or `overlay` key at all. Defaulting

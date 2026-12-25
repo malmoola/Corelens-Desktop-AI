@@ -13,7 +13,8 @@
 //! it, is that neighbour: a device the run collected is never drawn again,
 //! and a neighbour this device is already linked to is left as it is; one
 //! only another device heard is linked to with the default route. The IPv4
-//! default route of the global routing table only, as a crawl reads it.
+//! default route of the global routing table only, as a crawl reads it, and
+//! of each virtual domain or context of a firewall, which is one of its own.
 
 use std::collections::BTreeSet;
 
@@ -42,12 +43,28 @@ pub fn ways_out(devices: &[&DeviceIn], graph: &mut Graph, ids: &mut Identities) 
         let Some(from) = ids.of_device.get(&d.device_id).cloned() else {
             continue;
         };
-        let defaults: Vec<(NodeRoute, String)> = d
+        let mut defaults: Vec<(NodeRoute, String)> = d
             .rows("route")
             .iter()
             .filter_map(|r| Some((crate::identity::route_of(r)?, r.command.clone())))
-            .filter(|(r, _)| r.prefix == "0.0.0.0/0" && r.vrf.is_none())
+            .filter(|(r, _)| r.is_way_out())
             .collect();
+        // A switch that does not route sends to the gateway it is set with.
+        if defaults.is_empty() {
+            if let Some((gateway, command)) = crate::identity::stated_gateway(d) {
+                let route = NodeRoute {
+                    vrf: None,
+                    own_context: false,
+                    prefix: "0.0.0.0/0".into(),
+                    proto: "static".into(),
+                    next_hops: vec![gateway.to_string()],
+                    interface: None,
+                    ad: None,
+                    metric: None,
+                };
+                defaults.push((route, command.to_string()));
+            }
+        }
         let mut seen_hops: BTreeSet<String> = BTreeSet::new();
         for (route, command) in &defaults {
             for hop in &route.next_hops {

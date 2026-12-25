@@ -18,6 +18,8 @@ import { ipc, isDesktop } from '../lib/ipc';
 import type { ConnectedDevice, ConnectedKind, ConnectedPage, ConnectedScope, DeviceNote } from '../lib/ipc';
 import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
+import { ShowOnDiagram, type DrawnPlace } from './ShowOnDiagram';
+import { findOnDiagram } from '../lib/onDiagram';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const KINDS: ConnectedKind[] = [
@@ -99,11 +101,25 @@ export function ConnectedDevices({ projectId }: { projectId: string }) {
     setProblem(null);
     void ipc.connectedDevicesWorkbook(projectId, scope, usernames)
       .then((bytes) => saveExport(`${slug(meta?.name ?? 'project')}-connected-devices.xlsx`, bytes, XLSX, exportFolder))
-      .then((path) => { if (path) useStore.getState().setStatusMessage(t('connected.exported', { path })); })
+      .then((path) => { if (path) useStore.getState().setStatusMessage(t('connected.exported', { path }), path); })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
   const chosen = page?.devices.find((d) => d.mac === picked) ?? null;
+
+  // Where each switch the rows name is drawn, found once a switch and not
+  // once a row: a row leads to its switch, and to the link on its port.
+  const pages = useStore((s) => s.doc.pages);
+  const activePageId = useStore((s) => s.doc.activePageId);
+  const drawn = useMemo(() => {
+    const out = new Map<string, DrawnPlace | null>();
+    for (const d of page?.devices ?? []) {
+      if (out.has(d.switch)) continue;
+      const at = findOnDiagram(pages, activePageId, { name: d.switch, address: d.switchAddress });
+      out.set(d.switch, at ? { pageId: at.pageId, nodeId: at.nodeId } : null);
+    }
+    return out;
+  }, [page, pages, activePageId]);
 
   return (
     <div className="cv-connected" data-region="connected-devices">
@@ -179,7 +195,7 @@ export function ConnectedDevices({ projectId }: { projectId: string }) {
                   <td className="cv-mono">{d.mac}{d.randomized && <span className="cv-inventory-drift" title={t('connected.privateTitle')}>{t('connected.private')}</span>}</td>
                   <td>{d.vendor ?? ''}</td>
                   <td data-confidence={d.profile.confidence}>{kindLabel(d.profile.kind)} <span className="cv-help">{t(`connected.conf.${d.profile.confidence}` as MessageKey)}</span></td>
-                  <td>{d.switch}</td>
+                  <td><ShowOnDiagram place={drawn.get(d.switch)} name={d.switch} port={d.port} /></td>
                   <td className="cv-mono">{d.port || <span className="cv-help">{t('connected.portUnknown')}</span>}</td>
                   <td className="cv-mono">{d.vlan ?? ''}</td>
                   <td className="cv-mono">{d.power?.watts ? `${d.power.watts} W` : ''}</td>

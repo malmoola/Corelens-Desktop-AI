@@ -10,11 +10,11 @@ use std::time::Duration;
 
 use corelens_catalog::{load_dir, Catalog};
 use corelens_collect::run::{
-    collect_device, hop_command, DeviceRun, Quiet, RunOptions, Target, Transport, ViaHop,
+    collect_device, hop_command, hop_command_on, DeviceRun, Quiet, RunOptions, Target, Transport,
+    ViaHop,
 };
 use corelens_collect::rust_session::{RustSession, RustStart};
-use corelens_collect::session::{CollectorSession, StartSession};
-use corelens_collect::sidecar::Auth;
+use corelens_collect::session::{Auth, CollectorSession, StartSession};
 use corelens_sim::{Network, Reach, Simulator};
 use serde_json::Value;
 
@@ -245,6 +245,150 @@ async fn a_chain_of_hops_reaches_the_far_device_as_it_is() {
         .unwrap();
     // DIST-1 itself refuses the wrong password first: that is the SSH login, `auth` too.
     assert_eq!(refused.status, "auth", "{:?}", refused.error);
+    rust.quit().await;
+}
+
+/// A run pointed at a port for every device types it at each hop, and the
+/// engine takes the command for what it is. Where a device's client is not
+/// known to take a port the hop names none, and the log says to what port
+/// it went instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hop_goes_to_the_runs_port_or_says_it_did_not() {
+    let net = campus(&[]);
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let catalogs = catalogs();
+    let (dist, acc) = (address(&net, "DIST-1"), address(&net, "ACC-1"));
+    let mut rust = engine().await;
+    let collected = |os: &str| {
+        let mut via = chain(&net, sim.port(), &acc, None);
+        for (link, next) in via.iter_mut().zip([&dist, &acc]) {
+            link.hop_command = hop_command_on(os, "sim", next, sim.port()).unwrap();
+        }
+        Target {
+            host: acc.clone(),
+            port: sim.port(),
+            via,
+            ..Default::default()
+        }
+    };
+    for (os, typed, said) in [
+        ("cisco_ios", format!("ssh -l sim -p {} ", sim.port()), 0),
+        ("cisco_nxos", "ssh -l sim ".to_string(), 2),
+    ] {
+        let before = sim.asked().len();
+        let run = collect_device(
+            &mut rust,
+            &catalogs,
+            &collected(os),
+            &auth(&net),
+            &RunOptions::default(),
+            &Quiet,
+        )
+        .await;
+        assert_eq!(run.failure, None, "{os}: {:?}", run.log);
+        assert!(run.prompt.contains("ACC-1#"), "{os}: {:?}", run.prompt);
+        let asked = sim.asked()[before..].to_vec();
+        for (on, next) in [("CORE-1", &dist), ("DIST-1", &acc)] {
+            assert!(
+                asked
+                    .iter()
+                    .any(|a| a.device == on && a.command == format!("{typed}{next}")),
+                "{os}: {on} was asked {:?}",
+                asked.iter().filter(|a| a.device == on).collect::<Vec<_>>()
+            );
+        }
+        let notes: Vec<&String> = run
+            .log
+            .iter()
+            .filter(|l| l.contains("named no port") && l.contains(&sim.port().to_string()))
+            .collect();
+        assert_eq!(notes.len(), said, "{os}: {:?}", run.log);
+        let went = if said == 0 { sim.port() } else { 22 };
+        assert_eq!(run.login_went_to(), Some(went), "{os}");
+    }
+    rust.quit().await;
+}
+
+/// The first device answers on a forwarded port and the ones behind it on
+/// 22: each hop that finds nothing on the run's port goes to 22, and the
+/// device's log says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hop_that_finds_nothing_on_the_runs_port_goes_to_22() {
+    let mut net = campus(&[]);
+    let core = address(&net, "CORE-1");
+    for d in net.devices.iter_mut().filter(|d| d.spec.address != core) {
+        d.spec.hop_port = Some(22);
+    }
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let catalogs = catalogs();
+    let (dist, acc) = (address(&net, "DIST-1"), address(&net, "ACC-1"));
+    let mut rust = engine().await;
+    let mut via = chain(&net, sim.port(), &acc, None);
+    for (link, next) in via.iter_mut().zip([&dist, &acc]) {
+        link.hop_command = hop_command_on("cisco_ios", "sim", next, sim.port()).unwrap();
+    }
+    let run = collect_device(
+        &mut rust,
+        &catalogs,
+        &Target {
+            host: acc.clone(),
+            port: sim.port(),
+            via,
+            ..Default::default()
+        },
+        &auth(&net),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert!(run.prompt.contains("ACC-1#"), "{:?}", run.prompt);
+    for (from, next) in [(&core, &dist), (&dist, &acc)] {
+        let said = format!(
+            "nothing answered the hop from {from} to {next} on this run's port {}, so it went to port 22",
+            sim.port()
+        );
+        assert_eq!(
+            run.log.iter().filter(|l| **l == said).count(),
+            1,
+            "{said}: {:?}",
+            run.log
+        );
+    }
+    assert_eq!(run.login_went_to(), Some(22));
+    rust.quit().await;
+}
+
+/// Where the hop does not land on either port the device is dialled from
+/// here, on the run's port, and that is where its login is said to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hop_that_does_not_land_leaves_the_login_on_the_runs_port() {
+    let mut net = campus(&[]);
+    let acc = address(&net, "ACC-1");
+    for d in net.devices.iter_mut().filter(|d| d.spec.address == acc) {
+        d.spec.hop_port = Some(1);
+    }
+    let sim = Simulator::start(&net, None, 0).await.unwrap();
+    let mut rust = engine().await;
+    let target = Target {
+        host: acc.clone(),
+        port: sim.port(),
+        via: chain(&net, sim.port(), &acc, None),
+        ..Default::default()
+    };
+    assert_eq!(target.first_login_port(), 22, "the hop names no port");
+    let run = collect_device(
+        &mut rust,
+        &catalogs(),
+        &target,
+        &auth(&net),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    assert_eq!(run.reached_via, Vec::<String>::new());
+    assert_eq!(run.login_went_to(), Some(sim.port()), "{:?}", run.log);
     rust.quit().await;
 }
 

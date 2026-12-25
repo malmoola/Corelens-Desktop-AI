@@ -16,10 +16,7 @@ os: aoss
 name: ArubaOS-Switch / ProCurve
 ntc_platform: hp_procurve
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show system
@@ -75,7 +72,9 @@ session:
     - "Ambiguous input:"
   source: netmiko hp_procurve.py (no scrapli platform in the pinned release)
 role_hint:
-  - match: 2530|2540|2920|2930|3810|5400|J[89]\d{3}A
+  # Every device that runs it is a switch, and its version text names no
+  # model to tell one by.
+  - match: Software revision|ProCurve|Aruba|Image stamp
     role: switch
 role_defaults:
   switch:
@@ -109,24 +108,24 @@ commands:
   - id: show_version
     cmd: show version
     gate: always
-    parser: textfsm:hp_procurve_show_version
+    parser: reader:aoss_version
     feeds:
       - device
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (1 captures); Corelens aoss reader
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch management guides
     corelens_reader: true
   - id: show_modules
     cmd: show modules
     gate: always
-    parser: none
+    parser: reader:aoss_modules
     feeds:
-      - ha_pair
+      - device
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch management guides
   - id: show_interfaces_brief
     cmd: show interfaces brief
     gate: always
@@ -140,13 +139,13 @@ commands:
   - id: show_name
     cmd: show name
     gate: always
-    parser: none
+    parser: reader:aoss_port_names
     feeds:
-      - device
+      - interface
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch management guides
   - id: show_ip
     cmd: show ip
     gate: always
@@ -214,14 +213,14 @@ commands:
   - id: show_vlans_ports_all_detail
     cmd: show vlans ports all detail
     gate: cap.switching
-    parser: textfsm:hp_procurve_show_vlans
+    parser: reader:aoss_port_vlans
     feeds:
       - interface
       - vlan
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (4 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch management guides
   - id: show_trunks
     cmd: show trunks
     gate: cap.switching
@@ -246,23 +245,23 @@ commands:
   - id: show_spanning_tree
     cmd: show spanning-tree
     gate: cap.switching
-    parser: none
+    parser: reader:aoss_spanning_tree
     feeds:
       - stp
     weight: light
     timeout: 30
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch management guides
   - id: show_ip_ospf_neighbor
     cmd: show ip ospf neighbor
     gate: cap.routing && cap.ospf
-    parser: textfsm:hp_procurve_show_ip
+    parser: reader:aoss_ospf_neighbor
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (3 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch multicast and routing guides
   - id: show_vrrp
     cmd: show vrrp
     gate: cap.routing && cap.fhrp
@@ -276,13 +275,13 @@ commands:
   - id: show_ip_bgp_summary
     cmd: show ip bgp summary
     gate: cap.routing && cap.bgp
-    parser: textfsm:hp_procurve_show_ip
+    parser: reader:aoss_bgp_summary
     feeds:
       - routing_neighbor
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (3 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Aruba's ArubaOS-Switch multicast and routing guides
   - id: show_arp
     cmd: show arp
     gate: always

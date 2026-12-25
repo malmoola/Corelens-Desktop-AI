@@ -1,4 +1,4 @@
-//! A fake IOS switch served by russh, for the session engines to log
+//! A fake IOS switch served by russh, for the session engine to log
 //! into: it echoes what is typed, answers a few `show` commands and
 //! refuses the rest as IOS does. A password it refuses leaves both the
 //! password method and keyboard-interactive on offer, as a switch's does.
@@ -13,7 +13,7 @@ use russh::server::{self, Auth as SshAuth, Msg, Session};
 use russh::{Channel, ChannelId, MethodKind, MethodSet};
 
 /// One per connection (russh clones the handler); `pending` holds input
-/// until a newline, the way a real console does — scrapli writes the
+/// until a newline, the way a real console does: a client may write the
 /// command and the return as two packets, and answering the first would
 /// hand it the whole reply as the echo.
 #[derive(Clone, Default)]
@@ -22,8 +22,6 @@ pub struct FakeSwitch {
     tap: Tap,
     /// Which connection this is, from 1.
     connection: usize,
-    /// The switch some minutes on: a longer uptime and one more ARP entry.
-    moved_on: bool,
 }
 
 /// What one fake switch saw: how many times a password was offered to it
@@ -127,7 +125,7 @@ impl server::Handler for FakeSwitch {
             .lock()
             .unwrap()
             .push((term.to_string(), cols, rows));
-        // paramiko waits for the request's answer; a real device sends one.
+        // A client may wait for the request's answer; a real device sends one.
         session.channel_success(channel)?;
         Ok(())
     }
@@ -230,25 +228,8 @@ impl server::Handler for FakeSwitch {
             "show running-config" => "Building configuration...\r\n\r\nhostname SW1\r\nenable secret 5 $1$FAKE$notarealhash\r\nsnmp-server community FAKE-COMMUNITY RO\r\nend\r\n".into(),
             _ => "% Invalid input detected at '^' marker.\r\n".into(),
         };
-        let body = if self.moved_on {
-            moved_on(command, body)
-        } else {
-            body
-        };
         session.data(channel, format!("{body}SW1#").into_bytes())?;
         Ok(())
-    }
-}
-
-/// A reply as the switch gives it some minutes later: the uptime has
-/// grown, and the ARP table has one more entry.
-fn moved_on(command: &str, body: String) -> String {
-    match command {
-        "show version" => body.replace("4 hours, 12 minutes", "4 hours, 19 minutes"),
-        "show ip arp" => {
-            format!("{body}Internet  192.0.2.77              5   0000.0000.0077  ARPA   Vlan10\r\n")
-        }
-        _ => body,
     }
 }
 
@@ -289,19 +270,8 @@ pub async fn start_old() -> (u16, Tap) {
     start_offering(old).await
 }
 
-/// A fake switch whose answers move on after its first `after`
-/// connections: every later one sees a longer uptime and one more ARP
-/// entry, as two sessions some minutes apart do.
-pub async fn start_moving_on(after: usize) -> (u16, Tap) {
-    start_as(russh::Preferred::DEFAULT, Some(after)).await
-}
-
 /// A fake switch offering `preferred`, and what it sees.
 pub async fn start_offering(preferred: russh::Preferred) -> (u16, Tap) {
-    start_as(preferred, None).await
-}
-
-async fn start_as(preferred: russh::Preferred, moves_on_after: Option<usize>) -> (u16, Tap) {
     let tap = Tap::default();
     let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
         .expect("host key");
@@ -331,7 +301,6 @@ async fn start_as(preferred: russh::Preferred, moves_on_after: Option<usize>) ->
                         pending: String::new(),
                         tap: seen.clone(),
                         connection,
-                        moved_on: moves_on_after.is_some_and(|after| connection > after),
                     },
                 )
                 .await;
@@ -399,29 +368,3 @@ pub const OLDER_NAMES: [&str; 6] = [
     "aes256-cbc",
     "hmac-sha1",
 ];
-
-/// The development sidecar (`CORELENS_SIDECAR_PYTHON`, or `sidecar/.venv`),
-/// where there is one: a test that also drives the sidecar says so and
-/// skips that half without it, because `cargo test` must run with no Python.
-pub fn dev_sidecar() -> Option<corelens_collect::sidecar::SidecarLocation> {
-    use std::path::PathBuf;
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let templates = repo.join("resources/templates/ntc");
-    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| repo.join("sidecar"));
-        return Some(corelens_collect::sidecar::SidecarLocation {
-            python: PathBuf::from(python),
-            cwd,
-            templates_dir: templates,
-        });
-    }
-    let venv = repo.join("sidecar/.venv/bin/python");
-    venv.exists()
-        .then(|| corelens_collect::sidecar::SidecarLocation {
-            python: venv,
-            cwd: repo.join("sidecar"),
-            templates_dir: templates,
-        })
-}

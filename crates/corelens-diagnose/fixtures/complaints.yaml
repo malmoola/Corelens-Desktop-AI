@@ -79,6 +79,13 @@ scenarios:
       - "An access switch stopped responding to SSH and SNMP from the management network; the people on it are fine."
       - "Lost management access to a switch from the NOC; users unaffected."
       - "Can't manage a switch from the NOC any more, SSH times out, users are OK."
+  - scenario: campus/bridging-loop
+    playbook: loop-storm
+    paraphrases:
+      - "All the lights on the upstairs switches are blinking like crazy and nobody up there has a working network."
+      - "We think somebody made a network loop on the third floor, the switches are flooded."
+      - "The logs of three switches are full of MAC flapping messages since this morning."
+      - "There seems to be a broadcast storm on the third floor since this morning."
   - scenario: campus/duplex-mismatch
     playbook: slow-network
     paraphrases:

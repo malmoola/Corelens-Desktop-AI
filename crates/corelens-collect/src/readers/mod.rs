@@ -1,20 +1,24 @@
 //! Corelens's own readers: output no ntc template reads, read in
-//! Rust. A catalog names one as `parser: reader:<name>`; the sidecar is sent
-//! `none` and the reply is read here, by `run::settle`, the same way for a
-//! live collection and an offline import.
+//! Rust. A catalog names one as `parser: reader:<name>`; the session is
+//! asked for the reply's text alone and the reply is read here, by
+//! `run::settle`, the same way for a live collection and an offline import.
 
 pub mod aaa;
 pub mod acl;
+pub mod aireos;
 pub mod aoscx;
+pub mod arubaos;
 pub mod asa;
 pub mod cisco;
 pub mod cumulus;
+pub mod exos;
 pub mod fortigate;
 pub mod fortinet;
 pub mod fortios_cli;
 pub mod fortiswitch;
 pub mod frr;
 pub mod hosts;
+pub mod icx;
 pub mod ios_crypto;
 pub mod iosxr;
 pub mod junos;
@@ -26,6 +30,7 @@ pub mod routers;
 pub mod sonic;
 pub(crate) mod text;
 pub mod unifi;
+pub mod viptela;
 pub mod vrp;
 
 use serde_json::Value;
@@ -50,10 +55,54 @@ fn contained<T>(name: &str, reading: impl FnOnce() -> Result<T, String>) -> Resu
 
 fn read_reply(name: &str, raw: &str) -> Result<Vec<Value>, String> {
     match name {
+        "cisco_ip_policy" => Ok(cisco::ip_policy(raw)),
         "ios_interfaces_trunk" => Ok(cisco::ios_interfaces_trunk(raw)),
+        "ios_default_gateway" => Ok(cisco::ios_default_gateway(raw)),
         "config_hostname" => Ok(cisco::config_hostname(raw)),
         "ios_stp_detail" => Ok(cisco::ios_stp_detail(raw)),
         "vrp_display_stp" => Ok(vrp::display_stp(raw)),
+        // Comware and Huawei VRP, from their command references.
+        "comware_vlan_brief" => Ok(vrp::comware_vlan_brief(raw)),
+        "comware_link_aggregation" => Ok(vrp::comware_link_aggregation(raw)),
+        "aireos_client_summary" => Ok(aireos::client_summary(raw)),
+        "comware_lldp_neighbor" => Ok(vrp::comware_lldp_neighbor(raw)),
+        "comware_manuinfo" => Ok(vrp::comware_manuinfo(raw)),
+        "huawei_esn" => Ok(vrp::huawei_esn(raw)),
+        "comware_version" => Ok(vrp::comware_version(raw)),
+        "vrp_ip_interface_brief" => Ok(vrp::ip_interface_brief(raw)),
+        "vrp_ospf_peer" => Ok(vrp::ospf_peer(raw)),
+        "vrp_vrrp" => Ok(vrp::vrrp(raw)),
+        "huawei_arp" => Ok(vrp::huawei_arp(raw)),
+        "huawei_routing_table" => Ok(vrp::huawei_routing_table(raw)),
+        "huawei_lldp_neighbor" => Ok(vrp::huawei_lldp_neighbor(raw)),
+        "huawei_eth_trunk" => Ok(vrp::huawei_eth_trunk(raw)),
+        // Other vendors' replies no template reads, from their guides.
+        "exos_version" => Ok(exos::version(raw)),
+        "exos_switch" => Ok(exos::switch(raw)),
+        "exos_lldp_neighbors" => Ok(exos::lldp_neighbors(raw)),
+        "exos_iproute" => Ok(exos::iproute(raw)),
+        "icx_ip_route" => Ok(icx::ip_route(raw)),
+        "icx_lldp_detail" => Ok(icx::lldp_detail(raw)),
+        "icx_span" => Ok(icx::span(raw)),
+        "arubaos_version" => Ok(arubaos::controller_version(raw)),
+        "arubaos_vlan" => Ok(arubaos::controller_vlan(raw)),
+        "arubaos_route" => Ok(arubaos::controller_route(raw)),
+        "aoss_version" => Ok(arubaos::switch_version(raw)),
+        "aoss_modules" => Ok(arubaos::switch_modules(raw)),
+        "aoss_spanning_tree" => Ok(arubaos::switch_spanning_tree(raw)),
+        "aoss_port_vlans" => Ok(arubaos::switch_port_vlans(raw)),
+        "aoss_port_names" => Ok(arubaos::switch_port_names(raw)),
+        "aoss_ospf_neighbor" => Ok(arubaos::switch_ospf_neighbor(raw)),
+        "aoss_bgp_summary" => Ok(arubaos::switch_bgp_summary(raw)),
+        "viptela_system_status" => Ok(viptela::system_status(raw)),
+        "viptela_ip_route" => Ok(viptela::ip_route(raw)),
+        "iosxr_bgp_summary" => Ok(iosxr::bgp_summary(raw)),
+        "iosxr_ipv6_route" => Ok(iosxr::ipv6_route(raw)),
+        "routeros_routerboard" => Ok(routers::routeros_routerboard(raw)),
+        "routeros_routes" => Ok(routers::routeros_routes(raw)),
+        "routeros_bgp_sessions" => Ok(routers::routeros_bgp_sessions(raw)),
+        "vyos_version" => Ok(routers::vyos_version(raw)),
+        "dell_os10_version" => Ok(routers::dell_os10_version(raw)),
         "ios_aaa_servers" => Ok(cisco::ios_aaa_servers(raw)),
         "ios_ipv6_access_lists" => Ok(cisco::ios_ipv6_access_lists(raw)),
         // Access lists and where they apply, AAA servers: NX-OS, EOS and
@@ -255,6 +304,7 @@ pub fn exists(name: &str) -> bool {
     ) || matches!(
         name,
         "iosxr_cef"
+            | "cisco_ip_policy"
             | "ios_interfaces_trunk"
             | "ios_stp_detail"
             | "vrp_display_stp"
@@ -314,13 +364,30 @@ pub fn exists(name: &str) -> bool {
             | "junos_aaa_servers"
             | "nxos_aaa_server_statistics"
             | "junos_network_access_radius_servers"
+            | "aireos_client_summary"
+            | "iosxr_bgp_summary"
+            | "iosxr_ipv6_route"
+            | "routeros_routes"
+            | "routeros_bgp_sessions"
+            | "vyos_version"
+            | "dell_os10_version"
+            | "routeros_routerboard"
+            | "ios_default_gateway"
     ) || (name.starts_with("onyx_")
         || name.starts_with("panos_")
         || name.starts_with("ios_crypto_")
         || name.starts_with("frr_")
         || name.starts_with("cumulus_")
         || name.starts_with("sonic_")
-        || name.starts_with("nvue_"))
+        || name.starts_with("nvue_")
+        || name.starts_with("vrp_")
+        || name.starts_with("comware_")
+        || name.starts_with("huawei_")
+        || name.starts_with("exos_")
+        || name.starts_with("icx_")
+        || name.starts_with("arubaos_")
+        || name.starts_with("aoss_")
+        || name.starts_with("viptela_"))
         && read(name, "").is_ok()
 }
 

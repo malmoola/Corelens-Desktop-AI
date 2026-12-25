@@ -6,8 +6,24 @@
  * Only the order changes. A session is the same object before and after, so
  * its shell, its transcript and its place in front are untouched.
  *
+ * And the moment a tab's session began, which names its transcript.
+ *
  * Pure, so the rules are tested without a session.
  */
+import { stampOf } from './stamp';
+
+/**
+ * The stamp of a session opened now to `address`, as a capture is stamped:
+ * what its transcript's file is named with, one file to a session. Two
+ * opened to one address within a second are a second apart, so that neither
+ * writes into the other's file.
+ */
+export function beganAt(sessions: readonly { address: string; began?: string }[], address: string, now: Date): string {
+  const taken = new Set(sessions.filter((s) => s.address === address).map((s) => s.began));
+  let at = now.getTime();
+  while (taken.has(stampOf(new Date(at)))) at += 1000;
+  return stampOf(new Date(at));
+}
 
 /** One tab moved onto another's place; the tabs between move along by one.
  *  Dragged to the right it lands after the tab it was dropped on, to the

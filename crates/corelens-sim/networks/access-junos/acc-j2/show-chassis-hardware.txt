@@ -1,0 +1,3 @@
+Hardware inventory:
+Item             Version  Part number  Serial number     Description
+Chassis                                FAKEJN0072        EX2300-24P

@@ -127,6 +127,11 @@ fn app_key(state: &AppState) -> CmdResult<Option<String>> {
     crate::vault_commands::open_secret(key, &stored.secret).map(Some)
 }
 
+/// Whether the application's key is saved, without opening anything.
+pub(crate) fn app_key_kept(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    crate::db::credential_of(conn, &app_owner(), APP_KEY_ID).map(|c| c.is_some())
+}
+
 /// Whether the application has a Meraki key, without the key.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -172,6 +177,7 @@ pub fn meraki_app_key_save(state: State<'_, AppState>, label: Option<String>) ->
             .map_err(|_| "The clipboard holds no text: copy the API key first.".to_string())?,
     );
     let key = zeroize::Zeroizing::new(text.trim().to_string());
+    crate::licence::not_our_request_code(&key)?;
     if key.len() < 20 || key.len() > 128 || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err("The clipboard does not hold a Meraki Dashboard API key: copy the key, a string of letters and digits, then press Paste key.".into());
     }

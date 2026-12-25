@@ -1,0 +1,7 @@
+MAC age-time            : 300 seconds
+Number of MAC addresses : 2
+
+MAC Address          VLAN     Type                      Port
+--------------------------------------------------------------
+00:00:5e:00:53:01    10       dynamic                   1/1/2
+00:00:5e:00:53:02    20       dynamic                   1/1/1

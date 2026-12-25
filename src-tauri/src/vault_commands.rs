@@ -81,9 +81,17 @@ pub struct VaultStatus {
     /// Logins that belong to no project: left from before a login had an
     /// owner, or by a project deleted before deleting took them along.
     pub unowned_credentials: usize,
+    /// Every project's FMC and ISE connections, those saved before they were
+    /// a project's included: discarding the vault discards them too.
+    pub manager_connections: usize,
+    /// Whether the application's Meraki API key is among `all_credentials`.
+    pub meraki_key: bool,
     pub minimum_passphrase: usize,
     /// Whether this machine keeps the vault key in its keychain.
     pub kept_in_keychain: bool,
+    /// Whether keeping it there was turned off and not on again since: what
+    /// a form that opens or makes the vault starts its tick from.
+    pub keychain_declined: bool,
 }
 
 /// The setting that says the key is kept in the keychain, so the
@@ -92,10 +100,22 @@ pub struct VaultStatus {
 const KEYCHAIN_SETTING: &str = "vaultKeyInKeychain";
 
 fn kept_in_keychain(conn: &rusqlite::Connection) -> CmdResult<bool> {
+    Ok(keychain_choice(conn)? == Some(true))
+}
+
+/// Whether this computer is to open the vault by itself, as it was last
+/// left: `None` where nobody has said.
+fn keychain_choice(conn: &rusqlite::Connection) -> CmdResult<Option<bool>> {
     Ok(db::all_settings(conn)
         .map_err(db_err)?
         .get(KEYCHAIN_SETTING)
-        .is_some_and(|v| v == "1"))
+        .map(|v| v == "1"))
+}
+
+/// Records that the key is not kept here because a person turned it off,
+/// which a discarded vault does not undo.
+fn decline_keychain(conn: &rusqlite::Connection) -> CmdResult<()> {
+    db::set_setting(conn, KEYCHAIN_SETTING, Some("0")).map_err(db_err)
 }
 
 /// Keeps the unlocked vault's key in the system keychain, so the vault
@@ -115,11 +135,8 @@ pub fn remember_vault_key(state: State<'_, AppState>) -> CmdResult<()> {
 #[tauri::command(async)]
 pub fn forget_vault_key(state: State<'_, AppState>) -> CmdResult<()> {
     crate::keychain::forget(&crate::keychain::entry()?)?;
-    for old in crate::keychain::previous_entries() {
-        let _ = crate::keychain::forget(&old);
-    }
     let conn = state.db.lock().map_err(db_err)?;
-    db::set_setting(&conn, KEYCHAIN_SETTING, None).map_err(db_err)
+    decline_keychain(&conn)
 }
 
 /// Opens the vault with the kept key, when this machine keeps one.
@@ -137,11 +154,7 @@ pub fn unlock_vault_from_keychain(state: State<'_, AppState>) -> CmdResult<Strin
             None => return Ok("off".into()),
         }
     };
-    let outcome = crate::keychain::recall_or_adopt(
-        &crate::keychain::entry()?,
-        &crate::keychain::previous_entries(),
-        &header,
-    )?;
+    let outcome = crate::keychain::recall(&crate::keychain::entry()?, &header)?;
     Ok(match outcome {
         crate::keychain::Recalled::Opened(key) => {
             *state.vault_key.lock().map_err(db_err)? = Some(key);
@@ -184,6 +197,7 @@ pub fn vault_status(state: State<'_, AppState>) -> CmdResult<VaultStatus> {
     // both are wanted.
     let unlocked = state.vault_key.lock().map_err(db_err)?.is_some();
     let conn = state.db.lock().map_err(db_err)?;
+    let keychain = keychain_choice(&conn)?;
     let exists = db::vault_header(&conn).map_err(db_err)?.is_some();
     let credentials = match crate::commands::open_project(&state) {
         Some(project) => db::list_credentials(&conn, &project).map_err(db_err)?.len(),
@@ -195,8 +209,11 @@ pub fn vault_status(state: State<'_, AppState>) -> CmdResult<VaultStatus> {
         credentials,
         all_credentials: db::count_credentials(&conn).map_err(db_err)?,
         unowned_credentials: db::unowned_credentials(&conn).map_err(db_err)?,
+        manager_connections: crate::managers::count(&conn).map_err(db_err)?,
+        meraki_key: crate::meraki::app_key_kept(&conn).map_err(db_err)?,
         minimum_passphrase: vault::MIN_PASSPHRASE,
-        kept_in_keychain: kept_in_keychain(&conn)?,
+        kept_in_keychain: keychain == Some(true),
+        keychain_declined: keychain == Some(false),
     })
 }
 
@@ -219,7 +236,7 @@ pub(crate) fn create(state: &AppState, passphrase: &str) -> CmdResult<()> {
         db::create_vault(&conn, &header.salt, &header.verifier, now_ms()).map_err(db_err)?;
         *slot = Some(key);
     }
-    crate::mcp::ledger_sign::vault_opened(state);
+    crate::mcp::ledger_sign::vault_made(state);
     Ok(())
 }
 
@@ -296,9 +313,6 @@ pub(crate) fn discard(state: &AppState) -> CmdResult<usize> {
     if kept_in_keychain(&conn)? {
         if let Ok(entry) = crate::keychain::entry() {
             let _ = crate::keychain::forget(&entry);
-        }
-        for old in crate::keychain::previous_entries() {
-            let _ = crate::keychain::forget(&old);
         }
         db::set_setting(&conn, KEYCHAIN_SETTING, None).map_err(db_err)?;
     }
@@ -599,11 +613,21 @@ pub fn import_vault(
 /// What an import brought: how many logins, and the id each was exported
 /// under mapped to the id it has here, so the project's references to
 /// them — its own logins, its devices', its rules — can follow.
-#[derive(Debug, PartialEq, serde::Serialize)]
+#[derive(Debug, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedVault {
+    /// How many were added.
     pub count: usize,
     pub ids: std::collections::BTreeMap<String, String>,
+    /// How many of the file's logins the workspace already keeps, the same
+    /// in everything: not added a second time.
+    pub already: usize,
+    /// The names of those the workspace keeps with another password, key or
+    /// user than the file's: left as they are.
+    pub differ: Vec<String>,
+    /// The names of those added although a login the same in everything was
+    /// kept under another id: projects name a login by the id in the file.
+    pub beside: Vec<String>,
 }
 
 fn import_into(
@@ -679,7 +703,7 @@ fn import_into(
     if check_only {
         return Ok(ImportedVault {
             count: resealed.len(),
-            ids: Default::default(),
+            ..Default::default()
         });
     }
 
@@ -691,6 +715,7 @@ fn import_into(
     Ok(ImportedVault {
         count: resealed.len(),
         ids,
+        ..Default::default()
     })
 }
 
@@ -724,6 +749,27 @@ struct CarriedLogin {
     detail: String,
     secret: String,
     second_secret: Option<String>,
+}
+
+impl CarriedLogin {
+    /// Whether `kept` is this login by its id.
+    fn is_kept_as(&self, kept: &db::StoredCredential) -> bool {
+        !self.id.trim().is_empty() && kept.id == self.id
+    }
+
+    /// Whether `kept` is the same in all that is shown of it.
+    fn shows_as(&self, kept: &db::StoredCredential) -> bool {
+        kept.label.trim() == self.label.trim()
+            && kept.kind == self.kind
+            && kept.username == self.username
+            && kept.detail == self.detail
+    }
+
+    /// Whether its secrets are these; no second one and an empty one are
+    /// alike.
+    fn has_secrets(&self, first: &str, second: Option<&str>) -> bool {
+        self.secret == first && self.second_secret.as_deref().unwrap_or("") == second.unwrap_or("")
+    }
 }
 
 impl Drop for CarriedLogin {
@@ -791,6 +837,15 @@ pub fn export_workspace_vault(
 /// What exporting a workspace's logins says when the vault's passphrase
 /// typed for it is not this vault's.
 const WRONG_VAULT_PASSPHRASE: &str = "That is not this vault's passphrase. Exporting a workspace's logins asks for it again, even while the vault is open.";
+
+/// Whether the passphrase typed is this vault's: what the export asks
+/// before the save dialog, so a mistyped one is said where it was typed and
+/// no file has been chosen for nothing. The export checks it again.
+#[tauri::command(async)]
+pub fn check_vault_passphrase(state: State<'_, AppState>, passphrase: String) -> CmdResult<()> {
+    let passphrase = zeroize::Zeroizing::new(passphrase);
+    vault_passphrase_holds(&state, &passphrase)
+}
 
 /// Whether `vault_passphrase` is this vault's, derived and checked as
 /// unlocking it does, with the same cost to every guess. The key it
@@ -941,6 +996,15 @@ fn workspace_logins_file(contents: &str) -> CmdResult<vault::PassphraseSealed> {
 /// name it find it; otherwise it is given a fresh one, and the answer maps
 /// each exported id to the id it has here.
 ///
+/// The file is held against the logins kept before it, never against its
+/// own: two of one name with different passwords are two logins. One the
+/// workspace already keeps is not added a second time, so the same file
+/// imported twice adds nothing. One that is there under the same name with
+/// another secret is left as it is and named in the answer. One the same in
+/// everything but kept under another id, its own being free here, is added
+/// beside it: a project shared from where the file was made names it by the
+/// id in the file, and its document is never changed to suit one computer.
+///
 /// Open while the app is read-only: it reaches no device.
 #[tauri::command(async)]
 pub fn import_workspace_vault(
@@ -989,13 +1053,81 @@ fn import_workspace(
     let workspace = db::login_workspace(&conn, &project)
         .map_err(db_err)?
         .ok_or(NO_WORKSPACE)?;
+    // Those kept before the file, each with its secrets opened: they are
+    // compared here and go nowhere.
+    let here = db::workspace_credentials(&conn, &workspace)
+        .map_err(db_err)?
+        .into_iter()
+        .filter(|c| {
+            carried
+                .logins
+                .iter()
+                .any(|l| l.is_kept_as(c) || l.shows_as(c))
+        })
+        .map(|c| {
+            let own_key = login_key(&conn, key, &c)?;
+            let secret = zeroize::Zeroizing::new(open_secret(&own_key, &c.secret)?);
+            let second = c
+                .extra
+                .as_ref()
+                .map(|e| open_secret(&own_key, e).map(zeroize::Zeroizing::new))
+                .transpose()?;
+            Ok((c, secret, second))
+        })
+        .collect::<CmdResult<Vec<_>>>()?;
+    let kept_as = |login: &CarriedLogin| here.iter().find(|(c, ..)| login.is_kept_as(c));
+    let same_as = |login: &CarriedLogin| {
+        here.iter().find(|(c, secret, second)| {
+            login.shows_as(c) && login.has_secrets(secret, second.as_ref().map(|s| s.as_str()))
+        })
+    };
+    // The logins kept that a login of the file already is: another of the
+    // same name in the file is then not that one with another password.
+    let taken: std::collections::HashSet<&str> = carried
+        .logins
+        .iter()
+        .filter_map(|l| kept_as(l).or_else(|| same_as(l)))
+        .map(|(c, ..)| c.id.as_str())
+        .collect();
     let owner = db::LoginOwner::Workspace(workspace);
-    let mut ids = std::collections::BTreeMap::new();
+    let mut got = ImportedVault::default();
     let tx = conn.unchecked_transaction().map_err(db_err)?;
     // Under the workspace's own key, made here in this transaction if it
     // has none yet.
     let (seal_key, sealed_by) = sealing_key(&tx, key, &owner)?;
     for login in &carried.logins {
+        let id_free = !login.id.trim().is_empty()
+            && !db::credential_id_in_use(&tx, &login.id).map_err(db_err)?;
+        let same = same_as(login);
+        // The login it already is, by its id or, where that id cannot be
+        // given to it here, by everything else.
+        if let Some((known, secret, second)) = kept_as(login).or(if id_free { None } else { same })
+        {
+            if login.shows_as(known)
+                && login.has_secrets(secret, second.as_ref().map(|s| s.as_str()))
+            {
+                got.already += 1;
+            } else if !got.differ.contains(&known.label) {
+                got.differ.push(known.label.clone());
+            }
+            if !login.id.trim().is_empty() {
+                got.ids.insert(login.id.clone(), known.id.clone());
+            }
+            continue;
+        }
+        // One of the same name with another secret is left as it is: which of
+        // the two is right is not known.
+        if same.is_none() {
+            let other = here
+                .iter()
+                .find(|(c, ..)| login.shows_as(c) && !taken.contains(c.id.as_str()));
+            if let Some((other, ..)) = other {
+                if !got.differ.contains(&other.label) {
+                    got.differ.push(other.label.clone());
+                }
+                continue;
+            }
+        }
         let sealed = vault::seal(&seal_key, &login.secret).map_err(|e| e.to_string())?;
         let extra = match login.second_secret.as_deref().filter(|s| !s.is_empty()) {
             Some(s) => {
@@ -1004,9 +1136,7 @@ fn import_workspace(
             }
             None => None,
         };
-        let id = if !login.id.trim().is_empty()
-            && !db::credential_id_in_use(&tx, &login.id).map_err(db_err)?
-        {
+        let id = if id_free {
             login.id.clone()
         } else {
             uuid::Uuid::new_v4().to_string()
@@ -1023,16 +1153,20 @@ fn import_workspace(
         };
         db::save_credential_of(&tx, &owner, &stored, now_ms()).map_err(db_err)?;
         if !login.id.trim().is_empty() {
-            ids.insert(login.id.clone(), id);
+            got.ids.insert(login.id.clone(), id);
+        }
+        got.count += 1;
+        if same.is_some() {
+            got.beside.push(login.label.clone());
         }
     }
     tx.commit().map_err(db_err)?;
-    let count = carried.logins.len();
+    let count = got.count;
     crate::applog::info(
         "vault",
         &format!("imported {count} logins into a workspace from an export"),
     );
-    Ok(ImportedVault { count, ids })
+    Ok(got)
 }
 
 /// Rebuilds SSH credentials from the vault, for use inside this process.
@@ -1388,6 +1522,56 @@ pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str
     login_order(sent, &kept, first)
 }
 
+/// The SSH logins a project keeps, opened for a run to try after its first,
+/// or how many were left out.
+pub struct KeptLogins {
+    /// Each with its id, in the order they are tried.
+    pub logins: Vec<(String, Credentials)>,
+    /// The run starts with a login that was typed and the vault is locked:
+    /// how many of the logins the project keeps, those of its saved-login
+    /// rules among them, are left out of it. `None` for any other run.
+    pub left_out: Option<usize>,
+}
+
+/// The logins a discovery tries after its first, by either engine. A typed
+/// login is enough to start with: while the vault is locked the kept ones
+/// are left out rather than the run refused. A run that starts with a saved
+/// login needs the vault, and is refused as before. `sent` are the ones the
+/// page names first, `rules` those of the saved-login rules, and `but` is
+/// one never offered to a device in turn, a jump server's own.
+pub fn kept_logins_for_run(
+    state: &AppState,
+    chosen: Option<&str>,
+    sent: &[String],
+    rules: &[&str],
+    but: Option<&str>,
+) -> CmdResult<KeptLogins> {
+    let chosen = chosen.map(str::trim).filter(|id| !id.is_empty());
+    let kept: Vec<String> = project_login_order(state, sent, chosen)
+        .into_iter()
+        .filter(|id| but.map(str::trim) != Some(id.as_str()) && credential_exists(state, id))
+        .collect();
+    let locked = state.vault_key.lock().map_err(db_err)?.is_none();
+    if chosen.is_none() && locked {
+        let ruled = rules
+            .iter()
+            .map(|id| id.to_string())
+            .filter(|id| credential_exists(state, id));
+        let all: std::collections::BTreeSet<String> = kept.into_iter().chain(ruled).collect();
+        return Ok(KeptLogins {
+            logins: Vec::new(),
+            left_out: Some(all.len()),
+        });
+    }
+    Ok(KeptLogins {
+        logins: kept
+            .into_iter()
+            .map(|id| ssh_credentials(state, &id).map(|login| (id, login)))
+            .collect::<CmdResult<_>>()?,
+        left_out: None,
+    })
+}
+
 /// The login a device job starts with, then every other SSH login the open
 /// project keeps, each opened and paired with its id so the one a device
 /// accepts can be recorded. A kept login that has gone, or will not open, is
@@ -1414,6 +1598,7 @@ pub struct LoginChain {
     pub remembered_at: Option<usize>,
     memory: AcceptedLogins,
     host: String,
+    port: u16,
 }
 
 impl LoginChain {
@@ -1426,7 +1611,8 @@ impl LoginChain {
     /// `taken`, for the next job to offer it first.
     pub fn accepted(&self, state: &AppState, taken: usize, name: Option<&str>) {
         if let Some((id, _)) = self.logins.get(taken) {
-            self.memory.note(state, &self.host, name, Some(id));
+            self.memory
+                .note(state, &self.host, &[self.port], self.port, name, Some(id));
         }
     }
 
@@ -1434,12 +1620,13 @@ impl LoginChain {
     /// accepted last time was among them, that no longer holds.
     pub fn refused_all(&self, state: &AppState) {
         if self.remembered_at.is_some() {
-            self.memory.note(state, &self.host, None, None);
+            self.memory
+                .note(state, &self.host, &[self.port], self.port, None, None);
         }
     }
 }
 
-/// `ssh_login_chain` for the device at `host`, with the login it accepted
+/// `ssh_login_chain` for the device at `host` and `port`, with the login it accepted
 /// last time, in any job, ahead of the project's others. `picked`: `first`
 /// is the device's own login or one a person chose for this job, and stays
 /// first; otherwise it only happens to lead the project's list, and the
@@ -1452,7 +1639,7 @@ pub fn ssh_login_chain_for(
     project: Option<&str>,
     first: &str,
     picked: bool,
-    host: &str,
+    (host, port): (&str, u16),
 ) -> CmdResult<LoginChain> {
     let mut logins = ssh_login_chain(state, first)?;
     let project = project
@@ -1461,7 +1648,7 @@ pub fn ssh_login_chain_for(
         .unwrap_or_default();
     let memory = AcceptedLogins::load(state, &project);
     let kept = usize::from(picked);
-    let remembered_at = memory.of(host, None).and_then(|last| {
+    let remembered_at = memory.of(host, &[port], None).and_then(|last| {
         corelens_discover::ssh::remembered_login_first(&mut logins, kept, |(id, _)| *id == last)
             .then(|| logins.iter().position(|(id, _)| *id == last))
             .flatten()
@@ -1471,6 +1658,7 @@ pub fn ssh_login_chain_for(
         remembered_at,
         memory,
         host: host.to_string(),
+        port,
     })
 }
 
@@ -1479,8 +1667,9 @@ pub fn ssh_login_chain_for(
 /// the host accepts. One memory for every job that logs in to devices, so a
 /// login one of them found is the first the others offer.
 ///
-/// A reference only: the saved login's id by the host's address and by the
-/// name the device gave itself. A login typed for one run has no id and is
+/// A reference only: the saved login's id by the host's address and port,
+/// two boxes behind one address being two hosts, and by the name the
+/// device gave itself. A login typed for one run has no id and is
 /// never remembered.
 pub struct AcceptedLogins {
     project: String,
@@ -1515,25 +1704,24 @@ impl AcceptedLogins {
         self.older_ssh.clone()
     }
 
-    /// Notes, beside the login the device at `address` accepted, whether
+    /// Notes, beside the login the device at `address` and `port` accepted, whether
     /// it needed the older SSH algorithms. Nothing is kept for a device
     /// with no login noted. Best effort, as `note` is.
-    pub fn note_older_ssh(&self, state: &AppState, address: &str, needed: bool) {
-        let host = corelens_discover::ssh::login_memory_key(address);
+    pub fn note_older_ssh(&self, state: &AppState, address: &str, port: u16, needed: bool) {
+        let host = corelens_discover::ssh::login_memory_place(address, port);
         let Ok(conn) = state.db.lock() else { return };
         let _ = db::note_older_ssh(&conn, &self.project, &host, needed);
     }
 
-    /// The id of the saved login the device at `address` accepted last
-    /// time; failing that, the one the device called `name` accepted, which
-    /// is the same device reached on another of its addresses.
-    pub fn of(&self, address: &str, name: Option<&str>) -> Option<String> {
-        use corelens_discover::ssh::login_memory_key;
+    /// The id of the saved login the device at `address` accepted last time
+    /// on one of `ports`, those the job tries in their order; failing that,
+    /// the one the device called `name` accepted, which is the same device
+    /// reached on another of its addresses.
+    pub fn of(&self, address: &str, ports: &[u16], name: Option<&str>) -> Option<String> {
         let known = self.by_host.lock().ok()?;
-        known.get(&login_memory_key(address)).cloned().or_else(|| {
-            name.filter(|n| !n.trim().is_empty())
-                .and_then(|n| known.get(&login_memory_key(n)).cloned())
-        })
+        corelens_discover::ssh::login_memory_places(address, ports, name)
+            .iter()
+            .find_map(|place| known.get(place).cloned())
     }
 
     /// Every host with a login noted, and the login's id.
@@ -1549,25 +1737,46 @@ impl AcceptedLogins {
             .unwrap_or_default()
     }
 
-    /// Notes what the device at `address`, calling itself `name`, accepted:
+    /// Notes what the device at `address` and `port`, calling itself `name`, accepted:
     /// the saved login `credential_id`, in place of what was noted before;
     /// or, with none, that what was noted no longer holds (it refused every
-    /// login, or took one that is not a saved login). Best effort, as the
-    /// use log is: a note that could not be written never stops the job.
+    /// login, or took one that is not a saved login). `ports`: those the
+    /// job looked under ([`AcceptedLogins::of`]). A login kept under one of
+    /// them that is looked at before `port`, and is not the one accepted, is
+    /// dropped: a device that answers telnet alone was found under SSH's
+    /// port every time and offered the login it refuses. So is the login
+    /// that was found, where the device refused them all. Best effort, as
+    /// the use log is: a note that could not be written never stops the job.
     pub fn note(
         &self,
         state: &AppState,
         address: &str,
+        ports: &[u16],
+        port: u16,
         name: Option<&str>,
         credential_id: Option<&str>,
     ) {
-        use corelens_discover::ssh::login_memory_key;
-        let hosts: Vec<String> = std::iter::once(address)
-            .chain(name)
-            .map(login_memory_key)
+        use corelens_discover::ssh::{login_memory_key, login_memory_place, login_memory_places};
+        let here = login_memory_place(address, port);
+        let looked = login_memory_places(address, ports, None);
+        let hosts: Vec<String> = std::iter::once(here.clone())
+            .chain(name.map(login_memory_key))
             .filter(|h| !h.is_empty())
             .collect();
+        let mut gone: Vec<String> = Vec::new();
         if let Ok(mut known) = self.by_host.lock() {
+            match credential_id {
+                Some(id) => gone.extend(
+                    looked
+                        .into_iter()
+                        .take_while(|p| *p != here)
+                        .filter(|p| known.get(p).is_some_and(|kept| kept != id)),
+                ),
+                None => gone.extend(looked.into_iter().find(|p| known.contains_key(p))),
+            }
+            for place in &gone {
+                known.remove(place);
+            }
             for host in &hosts {
                 match credential_id {
                     Some(id) => known.insert(host.clone(), id.to_string()),
@@ -1579,6 +1788,9 @@ impl AcceptedLogins {
         // A project deleted while its job ran keeps nothing.
         if !db::project_exists(&conn, &self.project).unwrap_or(false) {
             return;
+        }
+        for place in &gone {
+            let _ = db::forget_accepted_login(&conn, &self.project, place);
         }
         for host in &hosts {
             let _ = match credential_id {
@@ -1919,6 +2131,84 @@ pub fn chosen(all: &[String], wanted: Option<&[String]>) -> Vec<String> {
             .filter(|id| ids.iter().any(|w| w == *id))
             .cloned()
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod kept_login_tests {
+    use super::kept_logins_for_run;
+
+    /// Two SSH logins of the open project and one a saved-login rule names,
+    /// for a run told of one of them twice.
+    fn offered(chosen: Option<&str>, locked: bool) -> Result<(Vec<String>, Option<usize>), String> {
+        let state = crate::mcp::roundtrip::app_state_as("unused", true);
+        *state.open_project.lock().unwrap() = Some("p1".into());
+        {
+            let conn = state.db.lock().unwrap();
+            for (id, kind) in [("cred-2", "ssh"), ("cred-snmp", "snmp")] {
+                let mut login = crate::db::credential(&conn, "p1", "cred-1")
+                    .unwrap()
+                    .unwrap();
+                login.id = id.into();
+                login.kind = kind.into();
+                crate::db::save_credential(&conn, "p1", &login, 1).unwrap();
+            }
+        }
+        if locked {
+            *state.vault_key.lock().unwrap() = None;
+        }
+        let sent = ["cred-2".to_string(), "gone".to_string()];
+        kept_logins_for_run(
+            &state,
+            chosen,
+            &sent,
+            &["cred-2", "cred-snmp", "gone"],
+            None,
+        )
+        .map(|k| (k.logins.into_iter().map(|(id, _)| id).collect(), k.left_out))
+    }
+
+    /// A typed login is enough to start a discovery with, by either engine:
+    /// locked, the vault's logins are left out and counted. A saved login
+    /// chosen for the run still needs the vault open.
+    #[test]
+    fn a_typed_login_starts_a_run_with_the_vault_locked_and_the_kept_ones_left_out() {
+        assert_eq!(offered(None, true).unwrap(), (vec![], Some(3)));
+        assert_eq!(offered(Some("  "), true).unwrap(), (vec![], Some(3)));
+        let why = offered(Some("cred-1"), true).unwrap_err();
+        assert!(why.contains("locked"), "{why}");
+        assert_eq!(
+            offered(None, false).unwrap(),
+            (vec!["cred-2".to_string(), "cred-1".to_string()], None)
+        );
+        assert_eq!(
+            offered(Some("cred-1"), false).unwrap(),
+            (vec!["cred-2".to_string()], None)
+        );
+    }
+
+    /// Both engines take the kept logins from here, and open those of the
+    /// saved-login rules only where none was left out.
+    #[test]
+    fn both_engines_start_by_the_one_rule() {
+        for (file, head, rules) in [
+            (
+                include_str!("collection.rs"),
+                "fn begin_collection(",
+                "None => resolve_rules(",
+            ),
+            (
+                include_str!("discovery.rs"),
+                "pub async fn start_crawl(",
+                "None => resolve_bindings_by_id(",
+            ),
+        ] {
+            let body = &file[file.find(head).unwrap()..];
+            let body = &body[..body.find("\n}\n").unwrap()];
+            assert!(body.contains("kept_logins_for_run("), "{head}");
+            assert!(body.contains(rules), "{head}");
+            assert!(!body.contains("project_login_order("), "{head}");
+        }
     }
 }
 
@@ -3045,6 +3335,175 @@ mod tests {
         "B project own",
     ];
 
+    /// The same file brought in twice, or into the workspace it came from,
+    /// adds no login a second time; one kept there under the same name with
+    /// another password stays as it is and is named. One typed there by hand
+    /// has an id no project of the file's knows, so the file's comes in
+    /// beside it, once.
+    #[test]
+    fn a_login_the_workspace_already_keeps_is_not_added_again() {
+        let (state, ids) = four_owners();
+        let out = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap();
+        let total = |s: &crate::commands::AppState| {
+            crate::db::count_credentials(&s.db.lock().unwrap()).unwrap()
+        };
+        let before = total(&state);
+        let got =
+            super::import_workspace(&state, Some("pa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap();
+        assert_eq!((got.count, got.already), (0, 2));
+        assert!(got.differ.is_empty(), "{:?}", got.differ);
+        assert_eq!(total(&state), before);
+        for id in &ids {
+            assert_eq!(got.ids.get(id), Some(id));
+        }
+
+        // On another computer where the same logins were typed by hand, so
+        // under ids of their own, one of them with another password.
+        let there = fresh_machine();
+        let (one, two) = {
+            let conn = state.db.lock().unwrap();
+            let w = crate::db::login_workspace(&conn, "pa1").unwrap().unwrap();
+            let mut all = crate::db::workspace_credentials(&conn, &w).unwrap();
+            let two = all.remove(1);
+            (all.remove(0), two)
+        };
+        for (c, own_secret) in [(&one, false), (&two, true)] {
+            let (secret, second) = opened(&state, &c.id);
+            super::save(
+                &there,
+                Some("qa1".into()),
+                super::SaveCredential {
+                    id: None,
+                    label: c.label.clone(),
+                    kind: c.kind.clone(),
+                    username: c.username.clone(),
+                    secret: if own_secret {
+                        "fixture-typed-here-0000".into()
+                    } else {
+                        secret
+                    },
+                    second_secret: second,
+                    detail: Some(c.detail.clone()),
+                    for_workspace: Some(true),
+                },
+            )
+            .unwrap();
+        }
+        let got =
+            super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap();
+        // The one that is the same is added under the id the file has, which
+        // no login there had: a project shared from the first computer names
+        // it by that id. The one that differs is left and named.
+        assert_eq!((got.count, got.already), (1, 0), "{got:?}");
+        assert_eq!(got.beside, vec![one.label.clone()]);
+        assert_eq!(got.differ, vec![two.label.clone()]);
+        assert_eq!(total(&there), 3);
+        assert_eq!(got.ids.get(&one.id), Some(&one.id));
+        assert_eq!(opened(&there, &one.id), opened(&state, &one.id));
+        assert_eq!(
+            got.ids.get(&two.id),
+            None,
+            "a login with another secret is not the file's"
+        );
+        assert!(super::list(&there, Some("qa1".into()))
+            .unwrap()
+            .iter()
+            .filter(|l| l.label == two.label)
+            .all(|l| opened(&there, &l.id).0 == "fixture-typed-here-0000"));
+        // And once only: brought in again, it is there.
+        let got =
+            super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
+                .unwrap();
+        assert_eq!((got.count, got.already), (0, 1), "{got:?}");
+        assert!(got.beside.is_empty(), "{:?}", got.beside);
+        assert_eq!(total(&there), 3);
+    }
+
+    /// Two logins of one name, kind and user with different passwords, which
+    /// a run tries in turn, are two logins in the file and two where it is
+    /// brought in: in a vault with nothing in it, in another workspace of
+    /// the same computer, and beside one of them kept already.
+    #[test]
+    fn two_logins_of_one_name_with_different_passwords_both_arrive() {
+        let (state, _a, _b) = two_customers();
+        let core = |secret: &str| named("Core switches", "ssh", secret, None, Some(true));
+        let old = super::save(&state, Some("pa1".into()), core("fixture-core-old")).unwrap();
+        let new = super::save(&state, Some("pa1".into()), core("fixture-core-new")).unwrap();
+        let file = super::export_workspace(
+            &state,
+            Some("pa1".into()),
+            VAULT_PASSPHRASE,
+            EXPORT_PASSPHRASE,
+        )
+        .unwrap()
+        .contents;
+        let import = |s: &crate::commands::AppState, project: &str| {
+            *s.open_project.lock().unwrap() = Some(project.into());
+            super::import_workspace(s, Some(project.into()), &file, EXPORT_PASSPHRASE).unwrap()
+        };
+        let secrets = |s: &crate::commands::AppState, got: &super::ImportedVault| {
+            [&old, &new].map(|id| opened(s, &got.ids[id]).0)
+        };
+        let both = ["fixture-core-old", "fixture-core-new"].map(String::from);
+
+        let there = fresh_machine();
+        let got = import(&there, "qa1");
+        assert_eq!((got.count, got.already), (2, 0), "{got:?}");
+        assert!(got.differ.is_empty() && got.beside.is_empty(), "{got:?}");
+        assert_eq!(
+            opened(&there, &old).0,
+            both[0],
+            "under the ids projects name"
+        );
+        assert_eq!(opened(&there, &new).0, both[1]);
+
+        // Another workspace of the same computer, where the ids are taken;
+        // the second time each is found again, the second of the pair too.
+        let got = import(&state, "pb1");
+        assert_eq!((got.count, got.already), (2, 0), "{got:?}");
+        assert_eq!(secrets(&state, &got), both);
+        let again = import(&state, "pb1");
+        assert_eq!((again.count, again.already), (0, 2), "{again:?}");
+        assert!(again.differ.is_empty(), "{:?}", again.differ);
+        assert_eq!(again.ids, got.ids);
+
+        // The first of the two kept there already: the second is another
+        // login, not the first with another password.
+        let there = fresh_machine();
+        super::save(&there, Some("qa1".into()), core("fixture-core-old")).unwrap();
+        let got = import(&there, "qa1");
+        assert!(got.differ.is_empty(), "{:?}", got.differ);
+        assert_eq!(secrets(&there, &got), both);
+
+        // Neither kept, and one there with a password of its own: that one
+        // is named, once.
+        let there = fresh_machine();
+        super::save(&there, Some("qa1".into()), core("fixture-core-other")).unwrap();
+        let got = import(&there, "qa1");
+        assert_eq!((got.count, got.already), (0, 0), "{got:?}");
+        assert_eq!(got.differ, vec!["Core switches".to_string()]);
+    }
+
+    /// The vault's passphrase is asked before a file is chosen, by the rule
+    /// the export itself is held to.
+    #[test]
+    fn a_mistyped_vault_passphrase_is_said_before_a_file_is_chosen() {
+        let (state, _) = four_owners();
+        assert!(super::vault_passphrase_holds(&state, VAULT_PASSPHRASE).is_ok());
+        assert_eq!(
+            super::vault_passphrase_holds(&state, "not the vault's passphrase").unwrap_err(),
+            super::WRONG_VAULT_PASSPHRASE
+        );
+    }
+
     /// A workspace's logins go into a fresh vault on another computer and
     /// come out there as that workspace's, every secret as it was typed,
     /// under the ids they had where no login there has them.
@@ -3105,16 +3564,16 @@ mod tests {
         *there.open_project.lock().unwrap() = Some("qu".into());
         assert!(super::ssh_credentials(&there, &ids[0]).is_err());
 
-        // A second import into the same workspace keeps the first: what
-        // comes in again is given fresh ids, and the answer says which.
+        // A second import into the same workspace keeps the first, and adds
+        // nothing beside it that could not be told from it.
         let again =
             super::import_workspace(&there, Some("qa1".into()), &out.contents, EXPORT_PASSPHRASE)
                 .unwrap();
-        assert_eq!(again.count, 2);
+        assert_eq!((again.count, again.already), (0, 2));
         for id in &ids {
-            assert_ne!(again.ids.get(id), Some(id));
+            assert_eq!(again.ids.get(id), Some(id));
         }
-        assert_eq!(super::list(&there, Some("qa1".into())).unwrap().len(), 4);
+        assert_eq!(super::list(&there, Some("qa1".into())).unwrap().len(), 2);
     }
 
     /// The file holds the open project's workspace's logins and nothing of
@@ -4823,6 +5282,26 @@ mod workspace_key_tests {
             .is_none());
     }
 
+    /// Turning off that this computer opens the vault by itself is kept as
+    /// said, a vault discarded and made again included; that nobody said is
+    /// told apart from it.
+    #[test]
+    fn opening_the_vault_by_itself_stays_off_once_turned_off() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        db::migrate_for_tests(&conn);
+        let (key, _, _) = customers(&conn);
+        assert_eq!(super::keychain_choice(&conn).unwrap(), None);
+        super::decline_keychain(&conn).unwrap();
+        assert!(!super::kept_in_keychain(&conn).unwrap());
+        let state = state_over(conn, Some(key), "pa");
+        super::discard(&state).unwrap();
+        super::create(&state, "another fixture passphrase").unwrap();
+        assert_eq!(
+            super::keychain_choice(&state.db.lock().unwrap()).unwrap(),
+            Some(false)
+        );
+    }
+
     /// Discarding the vault discards every workspace's key with it, so a
     /// new vault makes keys of its own and works as before.
     #[test]
@@ -4837,7 +5316,27 @@ mod workspace_key_tests {
             typed("a-shared", A_SECRET, None, true),
         )
         .unwrap();
+        {
+            // A project's SFTP server and its discoveries name a login.
+            let conn = state.db.lock().unwrap();
+            for key in ["sftpCredentialId", "scanApiCredentialId"] {
+                db::set_project_setting(&conn, "pa", key, Some("id-a-shared")).unwrap();
+            }
+            db::set_project_setting(&conn, "pa", "sftpHost", Some("files.example.net")).unwrap();
+        }
         assert_eq!(super::discard(&state).unwrap(), 1);
+        {
+            let kept = db::project_settings(&state.db.lock().unwrap(), "pa").unwrap();
+            assert!(
+                !kept.contains_key("sftpCredentialId") && !kept.contains_key("scanApiCredentialId"),
+                "no setting names a login that is gone: {kept:?}"
+            );
+            assert_eq!(
+                kept.get("sftpHost").map(String::as_str),
+                Some("files.example.net"),
+                "the server itself stays"
+            );
+        }
         assert_eq!(
             keys_kept(&state.db.lock().unwrap()),
             0,

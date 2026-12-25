@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { SAMPLES } from './samples';
-import { groupByWorkspace, isSeed, mapProjectName, matchesSearch, moveNotes, sampleThumb, workspaceCounts } from './startScreen';
+import { emptyGroupSays, groupByWorkspace, isSeed, mapProjectName, matchesSearch, moveNotes, sampleThumb, workspaceCounts } from './startScreen';
 import { readWorkspaces, UNASSIGNED, type Workspace } from './workspaces';
 import type { ProjectMeta } from '../types/domain';
 
@@ -99,6 +99,23 @@ describe('projects under their workspaces', () => {
     expect(matchesSearch(projects[0]!, 'Example Corp A', 'corp b')).toBe(false);
     expect(matchesSearch(projects[2]!, 'Example Corp A', 'chg-1')).toBe(true);
     expect(matchesSearch(projects[1]!, 'Unassigned', '')).toBe(true);
+  });
+});
+
+describe('a workspace with no project of its own in the list', () => {
+  const at = { held: 1, below: 0, shelved: 0, archived: false, searching: false };
+  it('is called empty only when it holds none', () => {
+    expect(emptyGroupSays({ ...at, held: 0 })).toBe('empty');
+    expect(emptyGroupSays({ ...at, below: 1 })).toBe('inFolders');
+    expect(emptyGroupSays(at)).toBe('elsewhere');
+    expect(emptyGroupSays({ ...at, held: 0, shelved: 2 })).toBe('allArchived');
+  });
+  it('says nothing more under a search that found nothing in it', () => {
+    expect(emptyGroupSays({ ...at, searching: true })).toBeNull();
+    expect(emptyGroupSays({ ...at, held: 0, searching: true })).toBe('empty');
+  });
+  it('is about the archived where those are what is listed', () => {
+    expect(emptyGroupSays({ ...at, archived: true })).toBe('noneArchived');
   });
 });
 

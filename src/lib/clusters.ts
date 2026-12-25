@@ -10,10 +10,10 @@
  * Nothing here changes the document: which devices are folded is window
  * state, and the branch itself is `collapseBranch.ts`'s.
  */
-import { branchFolder } from './collapseBranch';
+import { branchFolder, nodesInWords } from './collapseBranch';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType, HealthStatus } from '../types/domain';
-import { TIER_OF_TYPE } from './hierarchyLayout';
+import { countedByHealth, isDevice } from './deviceKind';
 
 /** A device with this many below it is a fan worth folding. */
 export const FOLD_MIN = 6;
@@ -22,12 +22,28 @@ export const FOLD_MIN = 6;
  *  which the canvas stops drawing labels, since a thirteen-pixel label is
  *  five pixels there and a fan of them is dust. */
 export const AUTO_FOLD_ZOOM = 0.4;
+/** A page of this many objects or fewer is one a window shows whole, and is
+ *  looked at whole: Fit on a laptop puts it past the line above, and folded
+ *  half of it away where nobody had zoomed out. Its fans fold only once the
+ *  view is further out than what shows all of it, and this far out; and at
+ *  the lower of the two whatever shows it, where a device is a dozen pixels
+ *  and a fan of them dust on any page. */
+export const SMALL_PAGE = 60;
+const SMALL_FOLD_ZOOM = 0.3;
+const DUST_ZOOM = 0.26;
+
+/** The zoom under which this page's fans fold on their own: `fitted` is the
+ *  zoom that shows the whole page, or null where that is not known. */
+export function autoFoldZoom(objects: number, fitted: number | null): number {
+  if (objects > SMALL_PAGE) return AUTO_FOLD_ZOOM;
+  return Math.max(DUST_ZOOM, Math.min(SMALL_FOLD_ZOOM, fitted === null ? SMALL_FOLD_ZOOM : fitted * 0.95));
+}
 
 /** The devices with at least `min` devices hanging below them, each with
- *  the set it would fold away. Only devices count, never notes. */
+ *  the set it would fold away. Only devices count, never notes or shapes. */
 export function holdersBelow(nodes: TopoNode[], edges: TopoEdge[], min = FOLD_MIN): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
-  const device = new Set(nodes.filter((n) => n.type === 'device').map((n) => n.id));
+  const device = new Set(nodes.filter(isDevice).map((n) => n.id));
   const fold = branchFolder(nodes, edges);
   for (const n of nodes) {
     if (!device.has(n.id)) continue;
@@ -138,12 +154,6 @@ export function roleOf(data: Pick<DeviceNodeData, 'deviceType' | 'role'>): RoleK
   return byLabel ?? ROLE_OF_TYPE[data.deviceType] ?? 'other';
 }
 
-/** The tier a role sits in, for "fold below the access layer first". */
-export function tierOfRole(role: RoleKey): number {
-  const type = (Object.entries(ROLE_OF_TYPE) as [DeviceType, RoleKey][]).find(([, r]) => r === role)?.[0];
-  return type ? (TIER_OF_TYPE[type] ?? 99) : 99;
-}
-
 export interface ChipSummary {
   count: number;
   /** The role word for what is inside — "access" when it is all access
@@ -155,17 +165,25 @@ export interface ChipSummary {
   text: string;
 }
 
-/** What a chip says for the devices it holds: "12 access · 2 down". */
-export function chipSummary(held: TopoNode[], statusOf: (id: string) => HealthStatus): ChipSummary {
-  const roles = new Set(held.map((n) => roleOf(n.data as DeviceNodeData)));
+/**
+ * What a chip says for what it holds: "12 access · 2 down".
+ *
+ * It counts devices. Its health is that of everything counted by health, as
+ * in the top bar: a cloud with a check on it that fails is down here too,
+ * since the chip is all the page shows of it. A fold that holds no device
+ * says what it does hold.
+ */
+export function chipSummary(held: TopoNode[], statusOf: (id: string) => HealthStatus, checked: ReadonlySet<string> = new Set()): ChipSummary {
+  const devices = held.filter(isDevice);
+  const roles = new Set(devices.map((n) => roleOf(n.data as DeviceNodeData)));
   const role = roles.size === 1 ? [...roles][0]! : 'other';
-  const count = held.length;
+  const count = devices.length;
   const word = count === 1 ? ROLE_WORD[role].one : ROLE_WORD[role].many;
-  const statuses = held.map((n) => statusOf(n.id));
+  const statuses = held.filter((n) => countedByHealth(n, checked)).map((n) => statusOf(n.id));
   const down = statuses.filter((s) => s === 'down').length;
   const warning = statuses.filter((s) => s === 'warning').length;
   const worst = worstOf(statuses);
-  const parts = [`${count} ${word}`];
+  const parts = [count > 0 || held.length === 0 ? `${count} ${word}` : nodesInWords(held)];
   if (down) parts.push(`${down} down`);
   if (warning) parts.push(`${warning} warning`);
   return { count, word, worst, down, warning, text: parts.join(' · ') };

@@ -179,6 +179,8 @@ export function interactiveHtml(title: string, subtitle: string, pages: HtmlPage
     .map((p, i) => `<button type="button" role="tab" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${esc(p.name)}</button>`)
     .join('');
   const data = pages.map((p) => ({ name: p.name, devices: p.devices.map((d) => ({ ...d, facts: d.facts.filter(([, v]) => v) })) }));
+  // The file says when it was exported in UTC, year first, whatever the
+  // Times setting: it is opened on other machines, in other zones.
   return `<!doctype html>
 <html lang="en">
 <head>

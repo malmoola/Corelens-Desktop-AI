@@ -19,6 +19,7 @@ export interface InterfaceAddress {
 
 /** An address without the prefix length some tables print after it. */
 const bare = (address: string) => address.trim().split('/')[0]!.trim();
+const loopback = (ip: string) => /^127\.\d+\.\d+\.\d+$/.test(ip) || ip === '::1';
 const usable = (ip: string) => ip !== '' && !ip.startsWith('127.') && ip !== '0.0.0.0' && ip !== '::1' && /[.:]/.test(ip);
 /** An address that means something only on its own link — IPv6 link-local
  *  (fe80::/10) and IPv4 self-assigned (169.254/16). A device has one on
@@ -34,13 +35,18 @@ export function withInterfaceAddresses(
   management: string,
   interfaces: readonly InterfaceAddress[],
   newId: () => string,
+  /** `dialled`: the management address is the one a session was opened
+   *  to, and is kept even where it is a loopback address: a device reached
+   *  through a port forwarded on this machine answers there. An address a
+   *  neighbour advertised is not taken on that ground. */
+  opts: { dialled?: boolean } = {},
 ): NodeAddress[] {
   const out: NodeAddress[] = (had ?? []).map((a) => ({ ...a }));
   const find = (ip: string) => out.find((a) => bare(a.address) === ip);
   const nameOf = (ip: string) => interfaces.find((i) => bare(i.ip) === ip)?.interface?.trim() || '';
 
   const primary = bare(management);
-  if (usable(primary)) {
+  if (usable(primary) || (opts.dialled && loopback(primary))) {
     if (!find(primary)) out.unshift({ id: newId(), label: nameOf(primary) || 'Discovered', address: primary, isPrimary: true });
     for (const a of out) a.isPrimary = bare(a.address) === primary;
     // Two entries for one address is one too many to both be primary.

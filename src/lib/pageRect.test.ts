@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DEFAULT_PAGE, effectivePage, pageForContent, sameRect, unionRect,
+  DEFAULT_PAGE, effectivePage, offTheSheet, pageForContent, sameRect, unionRect,
 } from './pageRect';
 import type { TopoNode } from '../state/store';
 
@@ -108,5 +108,14 @@ describe('unionRect and sameRect', () => {
   it('compares by value', () => {
     expect(sameRect(DEFAULT_PAGE, { ...DEFAULT_PAGE })).toBe(true);
     expect(sameRect(DEFAULT_PAGE, { ...DEFAULT_PAGE, w: 1 })).toBe(false);
+  });
+});
+
+describe('offTheSheet', () => {
+  it('counts what a sheet of a set size does not hold whole', () => {
+    const sheet = { x: 0, y: 0, w: 1000, h: 700 };
+    expect(offTheSheet([], sheet)).toBe(0);
+    expect(offTheSheet([at('in', 100, 100), at('edge', 832, 608)], sheet)).toBe(0);
+    expect(offTheSheet([at('in', 100, 100), at('across', 900, 100), at('below', 100, 900), at('left', -10, 100)], sheet)).toBe(3);
   });
 });

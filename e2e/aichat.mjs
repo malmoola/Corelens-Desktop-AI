@@ -11,7 +11,7 @@
 // conversation and one answer exported as Markdown, and
 // Settings → AI in its four parts with nothing sent to a provider while
 // the chat is off. Invented names and documentation-range addresses only.
-import { chromium, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 import { walkKeyboard, stayedInside } from "./kept-keyboard.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
@@ -52,7 +52,9 @@ const settings = (enabled, agreed = enabled) => ({
   chatRetentionDays: 90,
   auditRetentionDays: 90,
   proposalTimeoutMinutes: 10,
-  keys: { anthropic: false, openai: false },
+  // A chat that is on has its provider's key kept, unless said: Rust
+  // refuses a question without one.
+  keys: { anthropic: enabled, openai: false, snowflake: false, local: false },
   // Rust's defaults: diagnose only for a model on this computer.
   mayChange: { anthropic: true, openai: true, ollama: false, snowflake: true, local: false },
 });
@@ -60,7 +62,7 @@ const settings = (enabled, agreed = enabled) => ({
 const target = (over) => ({
   seq: 0, device: "SW1", address: "192.0.2.10", platform: "ciscoIos", platformName: "Cisco IOS / IOS-XE",
   commands: ["interface Vlan10", " shutdown"], verifyCommands: ["show interfaces status"], verifyRatings: ["light"],
-  assessment: { class: "high", hardBlocks: [{ command: "shutdown", risk: "This changes Vlan10, which carries 192.0.2.10 — the address Corelens and the engineer reach the device on." }], summary: "1 line(s) can cut the device off or restart it; type the device's name to approve." },
+  assessment: { class: "high", hardBlocks: [{ command: "shutdown", risk: "This changes Vlan10, which carries 192.0.2.10 — the address Corelens and the engineer reach the device on." }], summary: "1 line can cut the device off or restart it; type the device's name to approve." },
   predicted: [{ mark: " ", text: "interface Vlan10" }, { mark: "+", text: " shutdown" }], predictedIsModel: true,
   rollbackPlan: "Snapshot copied to flash first; rollback with configure replace.", status: "pending", message: "", snapshot: "",
   actual: [], push: [], verification: [], rollback: [], confirmByMs: null, updatedMs: NOW,
@@ -92,7 +94,7 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "save_project") return Promise.resolve();
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...(args?.projectId ? { exportFolder: "/nowhere/exports" } : {}) });
       if (cmd === "app_info") return Promise.resolve({ version: "2.13.0", dataDir: "/nowhere", documentVersion: 1 });
       if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
       if (cmd === "ai_settings") return Promise.resolve(window.__settings);
@@ -117,9 +119,13 @@ await page.addInitScript(({ p, s0 }) => {
         if (args.key.startsWith("aiModel.")) window.__settings = { ...window.__settings, models: { ...window.__settings.models, [args.key.slice(8)]: args.value } };
         if (args.key === "aiAnthropicWorkspace") window.__settings = { ...window.__settings, anthropicWorkspace: args.value };
         if (args.key === "aiSnowflakeAccount") window.__settings = { ...window.__settings, snowflakeAccount: args.value };
-        if (args.key === "aiSnowflakeLibrary") window.__settings = { ...window.__settings, snowflakeLibrary: args.value };
-        return Promise.resolve(window.__settings);
+        // Keeping a setting takes a moment in the app; `__slow` makes it
+        // take that long here. The answer is the settings as this write
+        // left them.
+        const kept = window.__settings;
+        return window.__slow ? new Promise((done) => setTimeout(() => done(kept), window.__slow)) : Promise.resolve(kept);
       }
+      if (cmd === "ai_test_connection") return window.__testRefused ? Promise.reject(window.__testRefused) : Promise.resolve("Connected: the provider answered.");
       // As Rust answers it: what a chat with the whole tool list needs, and,
       // asked to read, what LM Studio says its model is loaded with.
       if (cmd === "ai_context_check") {
@@ -140,6 +146,8 @@ await page.addInitScript(({ p, s0 }) => {
       if (cmd === "ai_chat_history") return Promise.resolve({ rows: window.__history ?? [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: "", waiting: null, ...(window.__historyMore ?? {}) });
       // As Rust refuses a question while another is being answered.
       if (cmd === "ai_chat_send" && window.__refuseSend) return Promise.reject(window.__refuseSend);
+      // As Rust does: no question goes to a provider whose key is not kept.
+      if (cmd === "ai_chat_send" && window.__settings.provider === "anthropic" && !window.__settings.keys.anthropic) return Promise.reject("No Anthropic API key is kept yet: copy one and press Paste key from the clipboard under Settings → AI → AI providers.");
       // As Rust answers a Stop with no turn to stop.
       if (cmd === "ai_chat_stop" && window.__nothingToStop) return Promise.resolve(false);
       if (cmd === "ai_chat_send" || cmd === "ai_chat_resume" || cmd === "ai_chat_stop" || cmd === "change_decide") return Promise.resolve(cmd === "ai_chat_stop" ? true : null);
@@ -182,7 +190,35 @@ await page.keyboard.press("Control+Shift+A");
 await settle(page);
 check("Ctrl+Shift+A opens it", (await chat.count()) === 1);
 check("the chat says, always in view, that its answers can be wrong and are to be checked", (await chat.locator('[data-hint="ai-chat-caution"]').isVisible()) && /AI answers can be wrong\. Check them before you act on them\./.test(await chat.locator('[data-hint="ai-chat-caution"]').innerText()));
-check("with the chat off it says so and takes no question", (await chat.locator('[data-hint="ai-chat-off"]').count()) === 1 && (await chat.locator('[data-field="ai-chat-input"]').isDisabled()));
+{
+  // Off, a question can be written and waits; only Send is off. Its letters
+  // are the box's: at a disabled box they were the diagram's shortcuts.
+  await page.evaluate(() => { const s = window.__cvStore.getState(); const n = s.doc.pages[0].nodes[0]; s.onNodesChange([{ type: "select", id: n.id, selected: true }]); });
+  const box = chat.locator('[data-field="ai-chat-input"]');
+  const before = await page.evaluate(() => JSON.stringify([window.__cvStore.getState().doc.pages[0].nodes.length, window.__calls.length]));
+  await box.click();
+  await page.keyboard.type("why is it down? v h");
+  await page.keyboard.press("Enter");
+  await settle(page);
+  check("with the chat off it says so, takes a question and sends nothing", (await chat.locator('[data-hint="ai-chat-off"]').count()) === 1 && (await box.inputValue()) === "why is it down? v h" && (await chat.locator('[data-action="ai-chat-send"]').isDisabled()) && (await sent("ai_chat_send")).length === 0, await box.inputValue());
+  // Pressed beside the box, on the chat itself.
+  await chat.locator('[data-hint="ai-chat-off"]').click();
+  await page.keyboard.press("?");
+  await page.keyboard.press("Delete");
+  await settle(page);
+  check("a key pressed in the chat never acts on the diagram", (await page.locator('[role="dialog"]', { hasText: "Keyboard" }).count()) === 0 && (await page.evaluate(() => window.__cvStore.getState().doc.pages[0].nodes.length)) === JSON.parse(before)[0], before);
+  // Left with the project, closed any way, and in the box when it is opened.
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  if ((await chat.count()) === 0) { await page.evaluate(() => window.__cvStore.getState().setAiChatOpen(true)); await settle(page); }
+  check("the project closed and opened again has the question still in the box", (await box.inputValue()) === "why is it down? v h", await box.inputValue());
+  await box.fill("");
+  await page.evaluate(() => window.__cvStore.setState({ aiChatContext: null }));
+  await settle(page);
+  check("cleared, it is kept no more", (await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("corelens.question.")).length)) === 0);
+}
 await page.keyboard.press("Control+Shift+A");
 await settle(page);
 check("and closes it again, to the button", (await chat.count()) === 0 && (await page.locator('[data-action="ask-ai"]').count()) === 1);
@@ -304,7 +340,7 @@ await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "table."
 await emit("corelens://ai-chat", { projectId: "p1", kind: "toolCall", id: "t1", name: "run_show_command", target: "SW1", command: "show ip arp" });
 await settle(page);
 check("Stop is offered while a turn runs", (await chat.locator('[data-action="ai-chat-stop"]').count()) === 1);
-await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t1", name: "run_show_command", isError: false, text: "SW1 (192.0.2.10) · Cisco IOS / IOS-XE · `show ip arp`\nParsed with cisco_ios_show_ip_arp.textfsm (1 row(s)):\n{\"ADDRESS\":\"192.0.2.1\",\"INTERFACE\":\"Vlan10\"}\nOutput (2 line(s)):\n..." });
+await emit("corelens://ai-chat", { projectId: "p1", kind: "toolResult", id: "t1", name: "run_show_command", isError: false, text: "SW1 (192.0.2.10) · Cisco IOS / IOS-XE · `show ip arp`\nParsed with cisco_ios_show_ip_arp.textfsm (1 row):\n{\"ADDRESS\":\"192.0.2.1\",\"INTERFACE\":\"Vlan10\"}\nOutput (2 lines):\n..." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: "SW1 looks healthy." });
 await emit("corelens://ai-chat", { projectId: "p1", kind: "done", usage: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: 7200 }, session: { inputTokens: 1200, outputTokens: 80, cacheReadTokens: 1000, costMicros: null } });
 await settle(page);
@@ -351,7 +387,7 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await emit("corelens://ai-chat", { projectId: "p1", kind: "text", text: `SW1 learned 192.0.2.50 on Vlan10 [${handle}].\nThe entry was learned on Gi1/0/9 [${handle}].\nThe spare port is listed too [${invented}].\nThe gateway answers at 192.0.2.1.` });
   await settle(page);
   const chips = chat.locator('[data-action="cite-open"]');
-  check("an answer's evidence handles show as chips, the words around them kept", (await chips.count()) === 3 && (await chips.first().innerText()).trim() === "arp · dev-sw1" && /SW1 learned 192\.0\.2\.50 on Vlan10/.test(await chat.locator('[data-kind="assistant"]').last().innerText()), `${await chips.count()}`);
+  check("an answer's evidence handles show as chips, the table by the name a person reads, the words around them kept", (await chips.count()) === 3 && (await chips.first().innerText()).trim() === "ARP · dev-sw1" && /SW1 learned 192\.0\.2\.50 on Vlan10/.test(await chat.locator('[data-kind="assistant"]').last().innerText()), `${await chips.count()}`);
   check("no marks while the answer streams", (await chat.locator('[data-kind="grounding"]').count()) === 0);
   await chips.first().click();
   await settle(page);
@@ -427,14 +463,15 @@ check("tokens are counted for the answer and the conversation, with the cache an
   await settle(page);
   const b64 = (x) => Buffer.from(x ?? "", "base64").toString("utf8");
   check("it asks Rust for the conversation and saves it through the save dialog as Markdown",
-    (await sent("ai_chat_export")).at(-1)?.args.answer === null && /-ai-conversation\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).startsWith("# Assistant conversation: Example project"),
+    (await sent("ai_chat_export")).at(-1)?.args.answer === null && /-ai-conversation-[\d-]{17}\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).startsWith("# Assistant conversation: Example project"),
     JSON.stringify((await sent("pick_export_target")).at(-1)));
+  check("in the project's export folder, and says where", (await sent("pick_export_target")).at(-1)?.args.folder === "/nowhere/exports" && /Saved to \/nowhere\/x/.test(await chat.locator('[data-hint="saved-to"]').innerText()), JSON.stringify((await sent("pick_export_target")).at(-1)));
   const one = last.locator('[data-region="ai-chat-export-answer"]');
   check("each answer has its own Export as Markdown", (await one.count()) === 1 && /Export this answer as Markdown/.test((await one.getAttribute("title")) ?? ""));
   await one.click();
   await settle(page);
   check("which saves that answer, its sections whole",
-    (await sent("ai_chat_export")).at(-1)?.args.answer === answer && /-ai-answer\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).includes("## Could not check\n- SW3"),
+    (await sent("ai_chat_export")).at(-1)?.args.answer === answer && /-ai-answer-\d{4}-\d\d-\d\d-\d{6}\.md$/.test((await sent("pick_export_target")).at(-1)?.args.filename ?? "") && b64((await sent("save_export")).at(-1)?.args.contentsB64).includes("## Could not check\n- SW3"),
     JSON.stringify((await sent("ai_chat_export")).at(-1)));
   await emit("corelens://ai-chat", { projectId: "p1", kind: "started" });
   await settle(page);
@@ -554,6 +591,17 @@ await settle(page);
 check("Plan rollback asks Rust for a proposal", JSON.stringify((await sent("change_plan_rollback")).map((c) => [c.args.id, c.args.seq])) === '[["c0ffee01",0]]' && (await sent("change_rollback")).length === 0);
 check("and the rollback it proposes is opened, naming one way, its preview and what else it would undo", (await dialog.getAttribute("data-change")) === "c0ffee0b" && /Approve a rollback\?/.test(await dialog.innerText()) && (await dialog.locator('[data-hint="change-mechanism"][data-mechanism="deviceCopy"]').count()) === 1 && /show archive config differences/.test(await dialog.locator('[data-hint="change-preview"]').innerText().catch(() => "")) && /other-admin/.test(await dialog.locator('[data-region="change-also-undoes"]').innerText().catch(() => "")), await dialog.innerText().catch(() => ""));
 check("nothing is ticked on a rollback, and its restore needs the name typed", !(await dialog.locator('[data-field="change-tick"]').isChecked()) && (await dialog.locator('[data-field="change-typed"]').count()) === 1);
+// Escape decides nothing on a proposal that waits for a decision: a key
+// meant for something else must not deny what has not been read.
+{
+  const before = (await sent("change_decide")).length;
+  await dialog.locator("h2").first().click();
+  await page.keyboard.press("Escape");
+  await settle(page);
+  check("Escape on a waiting proposal decides nothing and leaves it open",
+    (await sent("change_decide")).length === before && (await dialog.getAttribute("data-change")) === "c0ffee0b" && (await dialog.locator('[data-action="change-deny"]').count()) === 1,
+    JSON.stringify((await sent("change_decide")).length - before));
+}
 await dialog.locator('[data-action="change-deny"]').click();
 await settle(page);
 await emit("corelens://change", { ...(await page.evaluate(() => window.__rolledBack)), status: "denied", decidedMs: Date.now(), decidedBy: "operator" });
@@ -629,6 +677,53 @@ check("and the dialog then says it was denied", /denied/.test(await page.locator
 await page.locator('[data-region="change-approval"] [data-action="change-close"]').click();
 await settle(page);
 
+// ------------------------------------------------- the chat on and no key kept
+{
+  await page.evaluate((s) => { window.__settings = { ...s, keys: { anthropic: false, openai: false } }; }, settings(true));
+  await page.evaluate(() => window.__cvStore.getState().setAiChatOpen(false));
+  await settle(page);
+  await page.evaluate(() => window.__cvStore.getState().askAi(null));
+  await settle(page);
+  const body = chat.locator('[data-region="ai-chat-body"]');
+  const note = body.locator('[data-hint="ai-chat-no-key"]');
+  const said = (await note.allInnerTexts()).join(" ");
+  check("with no key kept for the provider chosen, the chat says so where it says it is off", /No Anthropic API key is kept yet/.test(said), said || "nothing in the conversation's place");
+  check("naming the button that takes one by its own name", /Paste key from the clipboard/.test(said), said);
+  check("with the same button to Settings → AI under it", (await body.locator('[data-action="open-app-settings"][data-section="ai"]').count()) === 1);
+  const input = chat.locator('[data-field="ai-chat-input"]');
+  const sends = (await sent("ai_chat_send")).length;
+  const go = chat.locator('[data-action="ai-chat-send"]');
+  await input.fill("Which trunk is missing VLAN 30?");
+  await settle(page);
+  check("Send is off while no key is kept, and says why beside it", (await go.isDisabled()) && /until a key is kept/.test((await chat.locator('[data-hint="ai-chat-send-why"]').allInnerTexts()).join(" ")), (await chat.locator('[data-hint="ai-chat-send-why"]').allInnerTexts()).join(" ") || "no reason");
+  await input.press("Enter");
+  await settle(page);
+  check("Enter sends nothing either, and the question stays in the box",
+    (await sent("ai_chat_send")).length === sends && (await input.inputValue()) === "Which trunk is missing VLAN 30?" && (await body.locator('[data-kind="user"]', { hasText: "Which trunk is missing VLAN 30?" }).count()) === 0, await input.inputValue());
+  const times = await chat.evaluate((el) => [...el.querySelectorAll("p")].filter((p) => /API key is kept yet/.test(p.textContent ?? "")).length);
+  check("the panel says it once, not again as what went wrong", times === 1 && (await chat.locator('[data-hint="ai-chat-problem"]').count()) === 0, String(times));
+  if (await note.count()) {
+    const [n, b] = [await note.boundingBox(), await body.boundingBox()];
+    check("standing in from the panel's edge as the conversation does", n.x - b.x >= 8 && b.x + b.width - (n.x + n.width) >= 8, JSON.stringify({ note: n, body: b }));
+    check("and in view when the question was refused", n.y >= b.y - 1 && n.y + n.height <= b.y + b.height + 1, JSON.stringify({ note: n, body: b }));
+  }
+  // A keychain that could not be read says nothing about a key: the
+  // question goes, and what Rust answers is shown.
+  await page.evaluate((s) => { window.__settings = { ...s, keys: { openai: false } }; }, settings(true));
+  await page.evaluate(() => window.__cvStore.getState().setAiChatOpen(false));
+  await settle(page);
+  await page.evaluate(() => { window.__refuseSend = "The system keychain could not be read: fixture"; window.__cvStore.getState().askAi(null); });
+  await settle(page);
+  check("where the keychain could not be read, no key is said to be missing", (await note.count()) === 0);
+  await input.fill("Which trunk is missing VLAN 30?");
+  await input.press("Enter");
+  await settle(page);
+  check("the question goes to Rust, and its refusal is said as what went wrong",
+    (await sent("ai_chat_send")).length === sends + 1 && /keychain could not be read/.test((await chat.locator('[data-hint="ai-chat-problem"]').allInnerTexts()).join(" ")) && (await input.inputValue()) === "Which trunk is missing VLAN 30?");
+  await page.evaluate(() => { window.__refuseSend = null; });
+  await input.fill("");
+}
+
 // ------------------------------------------------- Settings → AI
 await page.evaluate((s) => { window.__settings = s; }, settings(false));
 // Inside the project, its own: the change record and its chat.
@@ -640,19 +735,102 @@ for (const region of ["ai-documents", "ai-mcp-activity", "ai-changes", "ai-proje
   check(`a project's Settings → AI in this project has its ${region} part`, (await mine.locator(`[data-region="${region}"]`).count()) === 1);
 }
 check("and none of the application's AI settings", (await page.locator('[data-region="ai"]').count()) === 0 && (await page.locator('[data-region="ai-providers"]').count()) === 0);
+{
+  const before = (await sent("ai_chat_clear")).length;
+  await mine.locator('[data-action="ai-chat-clear"]').click();
+  const asked = await answerAsk(page, false);
+  check("Clear this project's chat asks first", /Delete this project.s AI chat\?/.test(asked ?? "") && (await sent("ai_chat_clear")).length === before, asked ?? "no question");
+}
 await mine.locator('[data-action="ai-chat-clear"]').click();
-await settle(page);
+await answerAsk(page, true);
 check("clearing this project's chat asks for this project only", (await sent("ai_chat_clear")).at(-1)?.args.allProjects === false, JSON.stringify(await sent("ai_chat_clear")));
 
-// On the start screen, the application's.
-await page.evaluate(() => window.__cvStore.getState().closeProject());
-await settle(page);
-await page.locator('[data-action="app-settings"]').click();
-await settle(page);
+// On the start screen, the application's. The way there from inside the
+// project is the button under "AI chat is off": the project is saved and
+// closed, and Settings opens at AI.
+{
+  await page.evaluate(() => window.__cvStore.getState().setAiChatOpen(false));
+  await settle(page);
+  // A question another panel wrote into the box, as Ask AI to explain does.
+  const written = "Explain diagnosis d1 of SW1: what would confirm its cause?";
+  await page.evaluate((q) => window.__cvStore.getState().askAi("SW1", q), written);
+  await settle(page);
+  {
+    const head = (await chat.locator(".cv-ai-chat-head").innerText()).replace(/\s+/g, " ");
+    check("with the chat off the header names no provider, no model and no usage of a conversation that used nothing", !/anthropic|claude-|conversation \d/.test(head), head);
+    check("the question written for the chat is in its box", (await chat.locator('[data-field="ai-chat-input"]').inputValue()) === written);
+    const leaves = (await chat.locator('[data-hint="ai-chat-settings-leaves"]').allInnerTexts()).join(" ");
+    check("what the button does is said in words beside it, not only in a tooltip", /saved and closed/.test(leaves) && /kept/.test(leaves), leaves || "nothing");
+  }
+  const open = chat.locator('[data-action="open-app-settings"]');
+  check("with the chat off, a button under the message leads to Settings → AI and says the project is saved and closed first",
+    (await chat.locator('[data-hint="ai-chat-off"]').count()) === 1 && (await open.count()) === 1 && (await open.innerText()).trim() === "Open Settings → AI"
+      && /Saves and closes this project, then opens Settings on the start screen at AI\./.test((await open.getAttribute("title").catch(() => "")) ?? ""),
+    await open.innerText().catch(() => "absent"));
+  await open.click().catch(() => undefined);
+  await settle(page);
+  const at = await page.evaluate(() => { const s = window.__cvStore.getState(); return { open: s.meta !== null, appSettings: s.appSettings }; });
+  check("pressing it closes the project and opens the start screen's Settings at AI",
+    at.open === false && at.appSettings === "ai" && (await page.locator('.cv-settings-nav-item[data-section="ai"][aria-selected="true"]').count()) === 1, JSON.stringify(at));
+  // Back in the project, the question is where it was left.
+  await page.evaluate(() => { const st = window.__cvStore.getState(); if (st.meta) return st.closeProject(); st.setAppSettings(null); return undefined; });
+  await settle(page);
+  await page.locator(".cv-project-open").first().click({ timeout: 5000 }).catch(() => undefined);
+  await settle(page);
+  check("the project opened again has its chat open with the question still in the box, about the same thing",
+    (await chat.count()) === 1 && (await chat.locator('[data-field="ai-chat-input"]').inputValue().catch(() => "")) === written
+      && (await page.evaluate(() => window.__cvStore.getState().aiChatContext)) === "SW1",
+    (await chat.count()) ? await chat.locator('[data-field="ai-chat-input"]').inputValue() : "the chat is closed");
+  check("and the way back to the chat is taken once", (await page.evaluate(() => window.__cvStore.getState().aiChatReturn)) === null);
+
+  // About a device with nothing written yet, and no key kept: the device
+  // comes back, and the button leads to the part that takes a key.
+  await page.evaluate((s) => { window.__settings = { ...s, keys: { anthropic: false, openai: false } }; window.__cvStore.getState().setAiChatOpen(false); }, settings(true));
+  await settle(page);
+  await page.evaluate(() => window.__cvStore.getState().askAi("SW1", ""));
+  await settle(page);
+  await chat.locator('[data-action="open-app-settings"]').click().catch(() => undefined);
+  await settle(page);
+  const keyPart = await page.evaluate(() => {
+    const el = document.querySelector('[data-region="ai-providers"]');
+    const button = [...(el?.querySelectorAll("button") ?? [])].find((b) => /Paste key/.test(b.textContent ?? ""));
+    const r = el?.getBoundingClientRect();
+    const b = button?.getBoundingClientRect();
+    return { top: r ? Math.round(r.top) : null, paste: b ? Math.round(b.bottom) : null, h: innerHeight };
+  });
+  check("with no key kept, Settings opens with AI providers and its Paste key button in sight", keyPart.top !== null && keyPart.top >= 0 && keyPart.top < keyPart.h / 2 && keyPart.paste !== null && keyPart.paste <= keyPart.h, JSON.stringify(keyPart));
+  await page.evaluate(() => window.__cvStore.getState().setAppSettings(null));
+  await settle(page);
+  await page.locator(".cv-project-open").first().click({ timeout: 5000 }).catch(() => undefined);
+  await settle(page);
+  check("the device asked about comes back too, with nothing written in the box", (await chat.locator('[data-field="ai-chat-context"]').count()) === 1 && /SW1/.test(await chat.locator('[data-field="ai-chat-context"]').innerText()));
+  await page.evaluate((s) => { window.__settings = s; window.__cvStore.setState({ aiChatContext: null }); }, settings(false));
+}
+// Whatever the button did, the checks below start from the same place.
+if (await page.evaluate(() => window.__cvStore.getState().meta !== null)) {
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+}
+if ((await page.locator('[data-region="settings-application"]').count()) === 0) {
+  await page.locator('[data-action="app-settings"]').click();
+  await settle(page);
+}
 await openSettingsSection(page, "ai");
 const ai = page.locator('[data-region="ai"]');
 for (const region of ["ai-chat-settings", "ai-providers", "ai-documents", "ai-mcp", "ai-retention"]) {
   check(`the start screen's Settings → AI has its ${region} part`, (await ai.locator(`[data-region="${region}"]`).count()) === 1);
+}
+{
+  // Clear all chats removes every project's conversations: one click used
+  // to do it with no question asked.
+  const before = (await sent("ai_chat_clear")).length;
+  await ai.locator('[data-action="ai-chat-clear-all"]').click();
+  const asked = await answerAsk(page, false);
+  check("Clear all chats asks first, saying every project's chat goes", /AI chat of every project\?/.test(asked ?? "") && (await sent("ai_chat_clear")).length === before, asked ?? "no question");
+  check("and keeping them clears nothing and says nothing was cleared", (await ai.locator('[data-region="ai-retention"] [role="status"]').count()) === 0);
+  await ai.locator('[data-action="ai-chat-clear-all"]').click();
+  await answerAsk(page, true);
+  check("yes clears every project's", (await sent("ai_chat_clear")).at(-1)?.args.allProjects === true && (await sent("ai_chat_clear")).length === before + 1);
 }
 check("and no project's record", (await page.locator('[data-region="ai-changes"]').count()) === 0 && (await page.locator('[data-region="ai-project"]').count()) === 0);
 check("the chat is off by default and says nothing is sent", !(await ai.locator('[data-field="ai-chat-enabled"]').isChecked()) && /makes no request to any AI provider/.test(await ai.locator('[data-hint="ai-chat-off-note"]').innerText()));
@@ -679,23 +857,46 @@ check("with a model chosen, the chat's model list still offers the others",
   chatModels.includes("claude-opus-5-5") && chatModels.includes("claude-sonnet-5-5") && chatModels.includes("claude-haiku-5-5"), JSON.stringify(chatModels));
 await ai.locator('[data-field="ai-chat-model"]').selectOption("claude-sonnet-5-5");
 await settle(page);
-check("choosing one keeps it, and the provider's own list shows the same choice",
+// The model is chosen in one place. The provider's card has no list of its
+// own: it says which model the provider has and where that is chosen.
+const cardModel = (p) => ai.locator(`[data-provider="${p}"] [data-hint="ai-model-${p}"]`);
+check("choosing one keeps it, and the provider's card names the same model",
   (await sent("ai_setting_set")).some((c) => c.args.key === "aiModel.anthropic" && c.args.value === "claude-sonnet-5-5")
-  && (await ai.locator('[data-field="ai-model-anthropic"]').inputValue()) === "claude-sonnet-5-5"
-  && (await offered("ai-model-anthropic")).includes("claude-opus-5-5"));
-await ai.locator('[data-field="ai-model-anthropic"]').selectOption({ label: "Another model ID…" });
+  && /^Model: claude-sonnet-5-5\. It is chosen under AI chat in Corelens above, beside Provider\./.test(await cardModel("anthropic").innerText()), await cardModel("anthropic").innerText());
+check("Settings has one model list, the chat's: the card has none",
+  (await ai.locator('[data-field="ai-chat-model"]').count()) === 1 && (await ai.locator('[data-field^="ai-model-"]').count()) === 0
+  && (await ai.locator('[data-region="ai-providers"] select').evaluateAll((els) => els.map((el) => el.getAttribute("data-field")))).join() === "ai-provider-shown");
+await ai.locator('[data-field="ai-chat-model"]').selectOption({ label: "Another model ID…" });
 await settle(page);
-await ai.locator('[data-field="ai-model-anthropic"]').fill("claude-custom-fixture");
-await ai.locator('[data-field="ai-model-anthropic"]').press("Enter");
+await ai.locator('[data-field="ai-chat-model"]').fill("claude-custom-fixture");
+await ai.locator('[data-field="ai-chat-model"]').press("Enter");
 await settle(page);
-check("a model ID can still be typed by hand, and is then in the list",
+check("a model ID can still be typed by hand, and is then in the list and on the card",
   (await sent("ai_setting_set")).some((c) => c.args.key === "aiModel.anthropic" && c.args.value === "claude-custom-fixture")
-  && (await offered("ai-model-anthropic")).includes("claude-custom-fixture"));
+  && (await offered("ai-chat-model")).includes("claude-custom-fixture")
+  && /^Model: claude-custom-fixture\./.test(await cardModel("anthropic").innerText()));
 check("still no model list asked of a provider", (await sent("ai_models")).length === 0);
 
 // One provider at a time, from a dropdown that opens on the chat's.
 const shownProviders = () => ai.locator('[data-region="ai-providers"] [data-provider]').evaluateAll((els) => els.map((e) => e.getAttribute("data-provider")));
 check("the providers show one at a time, the chat's first", JSON.stringify(await shownProviders()) === '["anthropic"]', JSON.stringify(await shownProviders()));
+// A keychain that cannot be read says nothing of whether a key is kept.
+{
+  const before = await page.evaluate(() => window.__settings);
+  await page.evaluate(() => { window.__settings = { ...window.__settings, keys: { openai: false } }; });
+  const again = async () => {
+    await page.evaluate(() => window.__cvStore.getState().setAppSettings(null));
+    await settle(page);
+    await page.evaluate(() => window.__cvStore.getState().setAppSettings("ai"));
+    await settle(page);
+  };
+  await again();
+  const said = await ai.locator('[data-hint="ai-key-anthropic"]').innerText();
+  check("with a keychain that cannot be read, no key is said to be missing", /could not be read/.test(said) && !/No key yet/.test(said) && !/A key is kept/.test(said), said);
+  check("in the list of providers as well", (await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts())[0] === "Anthropic · keychain not read" && (await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts())[1] === "OpenAI · no key yet", JSON.stringify(await ai.locator('[data-field="ai-provider-shown"] option').allInnerTexts()));
+  await page.evaluate((s) => { window.__settings = s; }, before);
+  await again();
+}
 // A key scoped to the whole organization names a workspace.
 {
   const field = ai.locator('[data-provider="anthropic"] [data-field="ai-anthropic-workspace"]');
@@ -740,12 +941,16 @@ check("the account is kept", (await sent("ai_setting_set")).some((c) => c.args.k
 await sf.locator('[data-action="ai-key-import-snowflake"]').click();
 await settle(page);
 check("its access token comes from the clipboard through Rust, never the page", (await sent("ai_key_import")).some((c) => c.args.provider === "snowflake") && /A key is kept/.test(await ai.locator('[data-hint="ai-key-snowflake"]').innerText()));
-await sf.locator('[data-field="ai-snowflake-library"]').fill("EXAMPLE_DB.LIBRARY.PLAN_SEARCH");
-await sf.locator('[data-field="ai-snowflake-library"]').blur();
+check("its card asks for no plan library: the account, the token and the models only", (await sf.locator('[data-field="ai-snowflake-library"]').count()) === 0 && !/plan library/i.test(await sf.innerText()));
+// Not the chat's provider yet: its card says so, and its models are offered
+// once it is chosen beside the chat's Provider (asked nothing while off).
+check("the card of a provider that is not the chat's says its model is chosen once it is",
+  /^Model: none chosen yet\. To change it, choose this provider under AI chat in Corelens above/.test(await cardModel("snowflake").innerText()), await cardModel("snowflake").innerText());
+await ai.locator('[data-field="ai-provider"]').selectOption("snowflake");
 await settle(page);
-check("a plan library is kept, and said to stay in that account", (await sent("ai_setting_set")).some((c) => c.args.key === "aiSnowflakeLibrary" && c.args.value === "EXAMPLE_DB.LIBRARY.PLAN_SEARCH")
-  && /plans stay in that account/.test(await sf.innerText()));
-check("its model list offers Cortex's Claude models", (await offered("ai-model-snowflake")).includes("claude-sonnet-5-5"));
+check("chosen for the chat, its model list offers Cortex's Claude models", (await offered("ai-chat-model")).includes("claude-sonnet-5-5") && (await ask.count()) === 0);
+await ai.locator('[data-field="ai-provider"]').selectOption("anthropic");
+await settle(page);
 
 // Whether each provider's AI may propose changes: diagnose only on this computer until chosen.
 {
@@ -849,6 +1054,64 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   const after = (await settingsSet()).slice(again);
   check("Agree says what the question named, and the chat is turned on once that is kept", JSON.stringify(after) === '["aiChatAgreed=anthropic","aiChatEnabled=1"]' && (await ai.locator('[data-field="ai-chat-enabled"]').isChecked()), JSON.stringify(after));
 }
+// Keeping a setting takes a moment: the tick shows what was asked for at
+// once, says it is being kept, and a second click meanwhile changes nothing.
+{
+  const box = ai.locator('[data-field="ai-chat-enabled"]');
+  const sign = ai.locator('[data-hint="ai-chat-saving"]');
+  await page.evaluate(() => { window.__slow = 1200; });
+  const before = (await settingsSet()).length;
+  await box.click();
+  await page.waitForTimeout(200);
+  check("turning the chat off shows at once, marked as being kept", !(await box.isChecked()) && (await box.getAttribute("aria-busy")) === "true" && (await sign.count()) === 1,
+    JSON.stringify({ checked: await box.isChecked(), busy: await box.getAttribute("aria-busy"), sign: await sign.count() }));
+  await page.waitForTimeout(1600);
+  await settle(page);
+  await box.click();
+  await settle(page);
+  await ask.locator('[data-action="ask-yes"]').click({ timeout: 5000 }).catch(() => undefined);
+  await page.waitForTimeout(200);
+  check("once agreed to, the tick is there at once with a sign that it is being kept", (await box.isChecked()) && (await box.getAttribute("aria-busy")) === "true" && /Saving/.test((await sign.allInnerTexts()).join(" ")),
+    JSON.stringify({ checked: await box.isChecked(), busy: await box.getAttribute("aria-busy"), sign: await sign.allInnerTexts() }));
+  // A second click while the two settings are on their way.
+  await box.click({ force: true, timeout: 5000 }).catch(() => undefined);
+  await page.waitForTimeout(200);
+  check("a second click while it is being kept asks nothing and changes nothing", (await ask.count()) === 0 && (await box.isChecked()), JSON.stringify({ asked: await ask.count(), checked: await box.isChecked() }));
+  await page.waitForTimeout(3200);
+  await settle(page);
+  if (await ask.count()) await ask.locator('[data-action="ask-no"]').click();
+  const after = (await settingsSet()).slice(before);
+  check("and the chat ends on, turned on once", JSON.stringify(after) === '["aiChatEnabled=null","aiChatAgreed=anthropic","aiChatEnabled=1"]' && (await box.isChecked()) && (await box.getAttribute("aria-busy")) !== "true" && (await sign.count()) === 0,
+    JSON.stringify({ after, checked: await box.isChecked() }));
+  // The page's other ticks the same way.
+  const personal = ai.locator('[data-field^="ai-may-change-"]').first();
+  const was = await personal.isChecked();
+  await personal.click();
+  await page.waitForTimeout(200);
+  check("another tick on the page also shows at once while it is kept", (await personal.isChecked()) === !was && (await personal.getAttribute("aria-busy")) === "true",
+    JSON.stringify({ was, checked: await personal.isChecked(), busy: await personal.getAttribute("aria-busy") }));
+  await page.waitForTimeout(1500);
+  await settle(page);
+  check("and stays as asked once kept", (await personal.isChecked()) === !was && (await personal.getAttribute("aria-busy")) !== "true");
+  await page.evaluate(() => { window.__slow = 0; });
+  await personal.click();
+  await settle(page);
+}
+// Test connection: a button of the fields' height, and what it found said once.
+{
+  const button = ai.locator('[data-action="ai-test-connection"]');
+  const [b, f] = [await button.boundingBox(), await ai.locator('[data-field="ai-provider"]').boundingBox()];
+  check("Test connection is as tall as the fields beside it and on their line", Math.abs(b.height - f.height) <= 2 && Math.abs(b.y - f.y) <= 2, JSON.stringify({ button: b, field: f }));
+  await page.evaluate(() => { window.__testRefused = "No Anthropic API key is kept yet: copy one and press Paste key from the clipboard under Settings → AI → AI providers."; });
+  await button.click();
+  await settle(page);
+  const times = await ai.evaluate((el) => [...el.querySelectorAll("p")].filter((p) => /No Anthropic API key is kept yet/.test(p.textContent ?? "")).length);
+  check("what a refused test says is on the page once, beside the button", times === 1 && /No Anthropic API key is kept yet/.test((await ai.locator('[data-region="ai-chat-settings"] [role="alert"]').allInnerTexts()).join(" ")), String(times));
+  await page.evaluate(() => { window.__testRefused = null; });
+  await button.click();
+  await settle(page);
+  check("a test that passes says so and the refusal is gone", /Connected/.test((await ai.locator('[data-hint="ai-test-result"]').allInnerTexts()).join(" ")) && (await ai.locator('[role="alert"]').count()) === 0);
+}
 // Another provider while it is on: asked again, by its name.
 {
   const before = (await settingsSet()).length;
@@ -873,14 +1136,16 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await settle(page);
   await ai.locator('[data-action="ai-models-ollama"]').click();
   await settle(page);
-  const labels = await ai.locator('[data-field="ai-model-ollama"] option').allInnerTexts();
+  // The models the card's Refresh models fetched are the ones the chat's
+  // Model offers: Ollama is the chat's provider here.
+  const labels = await ai.locator('[data-field="ai-chat-model"] option').allInnerTexts();
   check("an Ollama cloud model is listed as running in Ollama's cloud, a local one is not",
     labels.some((l) => l.startsWith("gpt-oss:120b-cloud") && /runs in Ollama’s cloud/.test(l)) && labels.some((l) => l.startsWith("qwen3") && !/cloud/.test(l)), JSON.stringify(labels));
-  await ai.locator('[data-field="ai-model-ollama"]').selectOption("gpt-oss:120b-cloud");
+  await ai.locator('[data-field="ai-chat-model"]').selectOption("gpt-oss:120b-cloud");
   await settle(page);
   check("chosen, the card says its questions leave this computer through Ollama",
     /runs in Ollama’s cloud: questions to it leave this computer/.test(await ai.locator('[data-provider="ollama"] [data-hint="ai-cloud-model"]').innerText()));
-  await ai.locator('[data-field="ai-model-ollama"]').selectOption("qwen3");
+  await ai.locator('[data-field="ai-chat-model"]').selectOption("qwen3");
   await settle(page);
   await ai.locator('[data-field="ai-provider-shown"]').selectOption("local");
   await settle(page);
@@ -997,6 +1262,11 @@ const settingsSet = async () => (await sent("ai_setting_set")).map((c) => `${c.a
   await input.press("Enter");
   await settle(page);
   check("a refused question is said to be refused", /A question is still being answered/.test(await chat.locator('[data-hint="ai-chat-problem"]').innerText().catch(() => "")));
+  {
+    const [said, panel] = [await chat.locator('[data-hint="ai-chat-problem"]').boundingBox(), await chat.boundingBox()];
+    const inset = await chat.locator('[data-hint="ai-chat-problem"]').evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+    check("standing in from the panel's edge, not flush against it", said.x - panel.x + inset >= 8, JSON.stringify({ said, panel, inset }));
+  }
   check("it goes back in the box, and is not drawn as asked", (await input.inputValue()) === "And the firewall?" && (await body.locator('[data-kind="user"]', { hasText: "And the firewall?" }).count()) === 0, await input.inputValue());
   await page.evaluate(() => { window.__refuseSend = null; });
   await input.fill("");

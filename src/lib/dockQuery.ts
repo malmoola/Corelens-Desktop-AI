@@ -35,6 +35,8 @@ export interface DockRow {
   name: string;
   target: string;
   type: string;
+  /** The type as the column says it, where that is another word. */
+  typeName?: string;
   status: HealthStatus;
   tags: readonly string[];
   site?: string;
@@ -48,13 +50,13 @@ export function dockRowMatches(row: DockRow, terms: readonly QueryTerm[]): boole
   if (terms.length === 0) return true;
   const status = STATUS_WORDS[row.status] ?? [row.status];
   return matchesQuery(terms, {
-    text: [row.name, row.target, row.type, ...status, ...row.tags].join(' '),
+    text: [row.name, row.target, row.type, row.typeName ?? '', ...status, ...row.tags].join(' '),
     values: (field) => {
       switch (field) {
         case 'status':
           return status;
         case 'type':
-          return [row.type];
+          return row.typeName ? [row.type, row.typeName] : [row.type];
         case 'tag':
           return [...row.tags];
         case 'site':

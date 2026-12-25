@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
 import { t } from '../i18n';
-import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, tokens, withoutUnsent, withoutWaiting, type ChatItem, type Table } from '../lib/aiChat';
+import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, lacksKey, saysNoKey, tokens, withoutUnsent, withoutWaiting, type ChatItem, type KeyedProvider, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
-import { clampButton, clampSize, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
+import { CORNER, clampButton, clampSize, cornerRoom, inCorner, isDrag, nudgeSize, readPoint, readSize, resizeFrom, type Edge, type Point, type Size } from '../lib/aiChatFrame';
 import { handleChip, rawLabel, resolvedLabel, splitHandles } from '../lib/cite';
 import { copyable, oneLine, type TerminalAttachment } from '../lib/copilot';
-import { saveExport, slug } from '../lib/exports';
+import { fileStamp, saveExport, slug } from '../lib/exports';
+import { SavedTo } from './ShowInFolder';
 import { ipc, isDesktop, type AiSettingsDto, type AiUsage, type CiteResolved, type LibraryStatusDto } from '../lib/ipc';
+import { keepQuestion } from '../lib/unsentQuestion';
 import { useStore } from '../state/store';
 import { ChromeIcon, IconButton } from './chromeIcons';
+import { OpenAppSettings } from './OpenAppSettings';
 
 const DOCK_KEY = 'corelens.ai.chatDocked';
 const RUNBOOKS_KEY = 'corelens.ai.runbooksOpen';
@@ -68,7 +71,24 @@ function markWords(mark: ButtonMark): string | null {
   return null;
 }
 
-function AskAiButton({ onOpen, mark }: { onOpen: () => void; mark: ButtonMark }) {
+/**
+ * Tells the window's furniture what room its bottom right corner keeps,
+ * until released: the stylesheet reads the two lengths wherever something
+ * reaches that corner, and the mark where a foot is drawn only for it.
+ */
+function keepCorner(room: Size): () => void {
+  const root = document.documentElement;
+  root.style.setProperty('--corner-w', `${room.w}px`);
+  root.style.setProperty('--corner-h', `${room.h}px`);
+  root.dataset.corner = 'kept';
+  return () => {
+    root.style.removeProperty('--corner-w');
+    root.style.removeProperty('--corner-h');
+    delete root.dataset.corner;
+  };
+}
+
+function AskAiButton({ onOpen, mark, onCorner }: { onOpen: () => void; mark: ButtonMark; onCorner: (room: Size | null) => void }) {
   const words = markWords(mark);
   const view = useViewport();
   const ref = useRef<HTMLButtonElement>(null);
@@ -78,12 +98,32 @@ function AskAiButton({ onOpen, mark }: { onOpen: () => void; mark: ButtonMark })
   const press = useRef<{ x: number; y: number; from: Point; moved: boolean } | null>(null);
   const swallowClick = useRef(false);
 
+  // Its own size, kept current: what it says of an answer makes it wider,
+  // and the interface's size makes all of it larger.
   useLayoutEffect(() => {
-    const r = ref.current?.getBoundingClientRect();
-    if (r && (r.width !== size.w || r.height !== size.h)) setSize({ w: r.width, h: r.height });
-  }, [size.w, size.h]);
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      setSize((s) => (s.w === r.width && s.h === r.height ? s : { w: r.width, h: r.height }));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const resized = new ResizeObserver(measure);
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
 
-  const at = kept ? clampButton(kept, size, view) : null;
+  // Where it was dragged to, or its corner: never dragged, dropped there, or
+  // brought there by a window too small for the place it was dragged to.
+  const place = kept ? clampButton(kept, size, view) : null;
+  const at = place && size.w > 0 && !inCorner(place, size, view) ? place : null;
+  const cornered = at === null;
+  const room = cornerRoom(size);
+  useLayoutEffect(() => {
+    if (size.w > 0) onCorner(cornered ? { w: room.w, h: room.h } : null);
+  }, [onCorner, cornered, size.w, room.w, room.h]);
+
   return (
     <button
       ref={ref}
@@ -91,8 +131,9 @@ function AskAiButton({ onOpen, mark }: { onOpen: () => void; mark: ButtonMark })
       className={`cv-ask-ai${dragging ? ' is-dragging' : ''}${mark === 'idle' ? '' : ` is-${mark}`}`}
       data-action="ask-ai"
       data-mark={mark}
+      data-place={at ? 'dragged' : 'corner'}
       title={words ? `${words}. ${t('aiChat.open')}` : t('aiChat.open')}
-      style={at ? { left: at.x, top: at.y, right: 'auto', bottom: 'auto' } : undefined}
+      style={at ? { left: at.x, top: at.y } : { right: CORNER.right, bottom: CORNER.bottom }}
       onPointerDown={(e) => {
         swallowClick.current = false;
         if (e.button !== 0) return;
@@ -121,8 +162,10 @@ function AskAiButton({ onOpen, mark }: { onOpen: () => void; mark: ButtonMark })
         setDragging(false);
         swallowClick.current = true;
         const dropped = clampButton({ x: p.from.x + e.clientX - p.x, y: p.from.y + e.clientY - p.y }, size, view);
-        setKept(dropped);
-        keep(BUTTON_KEY, JSON.stringify(dropped));
+        // Dropped at the corner it is the corner's again, and no place is kept.
+        const home = inCorner(dropped, size, view);
+        setKept(home ? null : dropped);
+        keep(BUTTON_KEY, home ? null : JSON.stringify(dropped));
       }}
       onPointerCancel={() => {
         press.current = null;
@@ -168,8 +211,11 @@ function remember(key: string, on: boolean) {
  * by Rust; this panel draws it, sends the engineer's message and Stop, and
  * draws each turn as its events arrive. It never holds a key and never
  * talks to a provider: Rust does, from the tool layer MCP uses.
+ *
+ * `room`: the widest it may be docked to the right, where it is a column of
+ * the window; 0 where the window is too narrow for one, and it floats.
  */
-export function AiChat() {
+export function AiChat({ room }: { room: number }) {
   const open = useStore((s) => s.aiChatOpen);
   const setOpen = useStore((s) => s.setAiChatOpen);
   const buttonShown = useStore((s) => s.settings.askAiButton);
@@ -178,6 +224,21 @@ export function AiChat() {
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const changes = useStore((s) => s.aiChanges);
   const openApproval = useStore((s) => s.openApproval);
+  const [docked, setDocked] = useState(() => remembered());
+  const [maximised, setMaximised] = useState(() => remembered(MAX_KEY));
+  // The window's bottom right corner is the button's while it sits there,
+  // and stays kept while the chat is open in the button's place: what
+  // keeps the room clear does not move each time the chat opens or closes.
+  const [corner, setCorner] = useState<Size | null>(null);
+  const sayCorner = useCallback((room: Size | null) => {
+    setCorner((was) => (was?.w === room?.w && was?.h === room?.h ? was : room));
+  }, []);
+  // Docked beside the workspace, the corner is the chat's own and nothing
+  // of the workspace reaches it.
+  const docks = projectId !== null && open && docked && !maximised && room > 0;
+  const cornerW = projectId && buttonShown && !docks ? corner?.w ?? 0 : 0;
+  const cornerH = projectId && buttonShown && !docks ? corner?.h ?? 0 : 0;
+  useLayoutEffect(() => (cornerW > 0 ? keepCorner({ w: cornerW, h: cornerH }) : undefined), [cornerW, cornerH]);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [session, setSession] = useState<AiUsage>({ inputTokens: 0, outputTokens: 0 });
   const [turn, setTurn] = useState<AiUsage | null>(null);
@@ -199,15 +260,16 @@ export function AiChat() {
   // What the button of the closed chat says about the answer.
   const [mark, setMark] = useState<ButtonMark>('idle');
   const [text, setText] = useState('');
+  const noKeySaid = useRef<HTMLParagraphElement>(null);
   const [settings, setSettings] = useState<AiSettingsDto | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [docked, setDocked] = useState(() => remembered());
+  // Where the last export of the conversation or an answer went.
+  const [written, setWritten] = useState<string | null>(null);
   const [showRunbooks, setShowRunbooks] = useState(() => remembered(RUNBOOKS_KEY));
   const [library, setLibrary] = useState<LibraryStatusDto | null>(null);
   const [attaching, setAttaching] = useState(false);
   const view = useViewport();
   const [size, setSize] = useState<Size>(() => readSize(readKept(SIZE_KEY)) ?? FIRST_SIZE);
-  const [maximised, setMaximised] = useState(() => remembered(MAX_KEY));
   // "New conversation" asks once before the conversation is cleared.
   const [confirmNew, setConfirmNew] = useState(false);
   const body = useRef<HTMLDivElement>(null);
@@ -350,6 +412,19 @@ export function AiChat() {
     if (open) input.current?.focus();
   }, [open, context]);
 
+  // What is in the box, and what it is about, is kept with this project as
+  // it is written, and let go once it is sent or cleared: however the chat is
+  // left, it is there when the project is opened again.
+  const boxOf = useRef<string | null>(null);
+  useEffect(() => {
+    if (projectId && boxOf.current === projectId) keepQuestion(projectId, { text, context });
+  }, [projectId, text, context]);
+  // Before the box is this project's it is given what was kept for it.
+  useEffect(() => {
+    if (boxOf.current === projectId) return;
+    boxOf.current = projectId;
+    setText(projectId ? useStore.getState().takeUnsentQuestion(projectId) : '');
+  }, [projectId]);
   // A question another panel wrote for the engineer to send (or edit).
   const draft = useStore((s) => s.aiChatDraft);
   useEffect(() => {
@@ -369,8 +444,15 @@ export function AiChat() {
     remember(MAX_KEY, !maximised);
   };
 
-  // The window's size: what was kept, fitted to the window as it is now.
-  const shown = clampSize(size, view);
+  // The window's size: what was kept, fitted to the window as it is now,
+  // and docked to the room there is beside the workspace.
+  const floating = clampSize(size, view);
+  const shown = docks ? { w: Math.min(floating.w, room), h: floating.h } : floating;
+  const besideW = docks ? shown.w : 0;
+  useLayoutEffect(() => {
+    useStore.setState({ aiChatBeside: besideW });
+  }, [besideW]);
+  useLayoutEffect(() => () => useStore.setState({ aiChatBeside: 0 }), []);
   const startResize = (edge: Edge) => (e: ReactPointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -378,6 +460,7 @@ export function AiChat() {
     let last = shown;
     const move = (ev: PointerEvent) => {
       last = resizeFrom(shown, edge, ev.clientX - x0, ev.clientY - y0, view);
+      if (docks) last = { w: Math.min(last.w, room), h: size.h };
       setSize(last);
     };
     const up = () => {
@@ -394,7 +477,7 @@ export function AiChat() {
     const next = nudgeSize(shown, key, view);
     if (!next) return false;
     // Docked, the window is as tall as the screen: only its width changes.
-    const kept = docked ? { w: next.w, h: size.h } : next;
+    const kept = docks ? { w: Math.min(next.w, room), h: size.h } : next;
     setSize(kept);
     keep(SIZE_KEY, JSON.stringify(kept));
     return true;
@@ -444,6 +527,7 @@ export function AiChat() {
 
   const sendOnce = async (q: string, asked?: string, terminal?: { attachment: TerminalAttachment; label: string }) => {
     setProblem(null);
+    setWritten(null);
     // Read now, not when the panel opened: the provider or its address may
     // have been changed in Settings since. Where nobody has agreed to what
     // is chosen now, the question is asked first and nothing is sent on a no.
@@ -473,7 +557,16 @@ export function AiChat() {
       // being answered): the question was not asked, so it leaves the
       // conversation and goes back in the box. Whether a turn runs is not
       // this refusal's to say: one may be running, with its Stop button.
-      setProblem(e instanceof Error ? e.message : String(e));
+      const said = e instanceof Error ? e.message : String(e);
+      // Refused for want of a key, which the conversation's first lines
+      // already say, with the way to Settings: they are brought into view
+      // and it is not said a second time.
+      if (saysNoKey(said) && noKeySaid.current) {
+        pinned.current = false;
+        noKeySaid.current.scrollIntoView({ block: 'nearest' });
+      } else {
+        setProblem(said);
+      }
       setItems((list) => withoutUnsent(list, shown));
       if (asked === undefined) setText((now) => (now.trim() ? now : q));
     }
@@ -529,9 +622,13 @@ export function AiChat() {
   // Rust builds it from what is kept and masks secrets in it.
   const exportMarkdown = async (answer: string | null) => {
     setProblem(null);
+    setWritten(null);
     try {
       const md = await ipc.aiChatExport(answer);
-      await saveExport(`${slug(projectName)}-${answer === null ? 'ai-conversation' : 'ai-answer'}.md`, md, 'text/markdown');
+      // One answer is one of many, and a conversation is cleared for the
+      // next one: each file has a name of its own, so that in an export
+      // folder the last one saved does not replace the one before it.
+      setWritten(await saveExport(`${slug(projectName)}-${answer === null ? 'ai-conversation' : 'ai-answer'}-${fileStamp()}.md`, md, 'text/markdown', useStore.getState().settings.exportFolder));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     }
@@ -555,30 +652,40 @@ export function AiChat() {
 
   if (!projectId) return null;
   if (!open && !buttonShown) return null;
-  if (!open) return <AskAiButton onOpen={() => setOpen(true)} mark={mark} />;
+  if (!open) return <AskAiButton onOpen={() => setOpen(true)} mark={mark} onCorner={sayCorner} />;
   const off = settings !== null && !settings.chatEnabled;
-  const model = settings ? `${settings.provider} · ${settings.models[settings.provider]}` : '';
+  // On, with no key kept for a provider that takes none without one:
+  // said where "off" is said, with the same way to Settings.
+  const noKey = settings !== null && !off && lacksKey(settings);
+  // Off, there is no provider a question would go to, so none is named;
+  // what a conversation used is still said once it used something.
+  const model = settings && !off ? `${settings.provider} · ${settings.models[settings.provider]}` : '';
+  const used = session.inputTokens + session.outputTokens > 0 || turn !== null;
   const costWords = { unknown: t('aiChat.priceUnknown'), cached: (n: string) => t('aiChat.fromCache', { n }) };
   const attachedDocs = library?.documents.filter((d) => d.attached) ?? [];
-  const frame = maximised ? undefined : docked ? { width: shown.w } : { width: shown.w, height: shown.h };
+  // Docked, its width is the window's column (App), which it asked for.
+  const frame = maximised || docks ? undefined : { width: shown.w, height: shown.h };
   return (
     <section
-      className={`cv-ai-chat${docked ? ' is-docked' : ''}${maximised ? ' is-maximised' : ''}`}
+      className={`cv-ai-chat${docks ? ' is-docked' : ''}${maximised ? ' is-maximised' : ''}`}
       style={frame}
       data-region="ai-chat"
       aria-label={t('aiChat.title')}
+      // A press anywhere in it puts the keyboard in it: left on the page, the
+      // next key went to the diagram.
+      tabIndex={-1}
     >
       {!maximised && (
         <>
           <div className="cv-ai-chat-edge is-left" aria-hidden="true" data-region="ai-chat-edge-left" onPointerDown={startResize('left')} />
-          {!docked && <div className="cv-ai-chat-edge is-top" aria-hidden="true" data-region="ai-chat-edge-top" onPointerDown={startResize('top')} />}
+          {!docks && <div className="cv-ai-chat-edge is-top" aria-hidden="true" data-region="ai-chat-edge-top" onPointerDown={startResize('top')} />}
           <button
             type="button"
             className="cv-ai-chat-grip"
             data-region="ai-chat-grip"
             title={t('aiChat.resize')}
             aria-label={t('aiChat.resize')}
-            onPointerDown={startResize(docked ? 'left' : 'corner')}
+            onPointerDown={startResize(docks ? 'left' : 'corner')}
             onKeyDown={(e) => {
               if (nudge(e.key)) e.preventDefault();
             }}
@@ -587,18 +694,26 @@ export function AiChat() {
       )}
       <header className="cv-ai-chat-head">
         <strong>{t('aiChat.title')}</strong>
-        <span className="cv-help cv-ai-chat-model" data-hint="ai-chat-model">{model}</span>
-        <span className="cv-help" data-hint="ai-chat-tokens" title={t('aiChat.tokensHint')}>
-          {turn ? t('aiChat.turnTokens', { input: tokens(turn.inputTokens), output: tokens(turn.outputTokens) }) + costNote(turn, costWords) + ' · ' : ''}
-          {t('aiChat.sessionTokens', { input: tokens(session.inputTokens), output: tokens(session.outputTokens) }) + costNote(session, costWords)}
-        </span>
+        {model && <span className="cv-help cv-ai-chat-model" data-hint="ai-chat-model">{model}</span>}
+        {(!off || used) && (
+          <span className="cv-help" data-hint="ai-chat-tokens" title={t('aiChat.tokensHint')}>
+            {turn ? t('aiChat.turnTokens', { input: tokens(turn.inputTokens), output: tokens(turn.outputTokens) }) + costNote(turn, costWords) + ' · ' : ''}
+            {t('aiChat.sessionTokens', { input: tokens(session.inputTokens), output: tokens(session.outputTokens) }) + costNote(session, costWords)}
+          </span>
+        )}
         <span className="cv-ai-chat-tools">
           <IconButton icon="plus" label={t('aiChat.newConversation')} disabled={running || items.length === 0} onClick={() => setConfirmNew(true)} region="ai-chat-new" />
           <IconButton icon="export" label={t('aiChat.exportConversation')} disabled={running || items.length === 0} onClick={() => void exportMarkdown(null)} region="ai-chat-export" />
           <IconButton icon="attach" label={t('aiChat.attach')} disabled={attaching || !isDesktop} onClick={() => void attach()} region="ai-chat-attach" />
           <IconButton icon="page" label={t('runbooks.toggle')} pressed={showRunbooks} onClick={toggleRunbooks} region="ai-chat-runbooks" />
           <IconButton icon="maximise" label={t('aiChat.maximise')} pressed={maximised} onClick={toggleMaximised} region="ai-chat-maximise" />
-          <IconButton icon={docked ? 'pop-out' : 'pin'} label={docked ? t('aiChat.float') : t('aiChat.dock')} onClick={() => dock(!docked)} region="ai-chat-dock" />
+          {/* Chosen docked in a window too narrow for it, it floats until the
+              window is wide enough; the button says which it is. */}
+          <IconButton icon={docks ? 'pop-out' : 'pin'} label={docks ? t('aiChat.float') : room > 0 ? t('aiChat.dock') : t('aiChat.dockNoRoom')} disabled={room === 0}
+            onClick={() => {
+              if (maximised) toggleMaximised();
+              dock(!docks);
+            }} region="ai-chat-dock" />
           <IconButton icon="hide" label={t('aiChat.collapse')} shortcut="Ctrl+Shift+A" onClick={() => setOpen(false)} region="ai-chat-collapse" />
         </span>
       </header>
@@ -612,7 +727,7 @@ export function AiChat() {
       {showRunbooks && (
         <Runbooks
           library={library}
-          busy={running || sending || off}
+          busy={running || sending || off || noKey}
           onStart={(q) => void send(q)}
           onReset={async (doc, part) => {
             try {
@@ -634,7 +749,15 @@ export function AiChat() {
         }}
       >
         {off && <p className="cv-help" data-hint="ai-chat-off">{t('aiChat.off')}</p>}
-        {!off && items.length === 0 && <p className="cv-help">{t('aiChat.empty')}</p>}
+        {noKey && settings && <p className="cv-help" data-hint="ai-chat-no-key" ref={noKeySaid}>{t('aiChat.noKey', { what: t(`aiChat.keyOf.${settings.provider as KeyedProvider}`) })}</p>}
+        {(off || noKey) && (
+          <p className="cv-open-settings">
+            <OpenAppSettings section="ai" fromChat part={noKey ? 'ai-providers' : undefined} />
+            {/* What pressing it does, in words: a tooltip alone is not seen. */}
+            <span className="cv-help" data-hint="ai-chat-settings-leaves">{t('aiChat.settingsLeaves')}</span>
+          </p>
+        )}
+        {!off && !noKey && items.length === 0 && <p className="cv-help">{t('aiChat.empty')}</p>}
         {items.map((item, i) => (
           <Item key={i} item={item} projectId={projectId} changes={changes} onOpenApproval={openApproval} onExport={running && i === items.length - 1 ? undefined : (answer) => void exportMarkdown(answer)} />
         ))}
@@ -647,7 +770,8 @@ export function AiChat() {
           </p>
         )}
       </div>
-      {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
+      {problem && <p className="cv-help cv-update-problem cv-ai-chat-problem" role="alert" data-hint="ai-chat-problem">{problem}</p>}
+      {written && <div className="cv-ai-chat-problem"><SavedTo path={written} /></div>}
       <footer className="cv-ai-chat-foot">
         <p className="cv-help cv-ai-chat-caution" data-hint="ai-chat-caution">{t('aiChat.caution')}</p>
         {attachedDocs.length > 0 && (
@@ -678,13 +802,18 @@ export function AiChat() {
           data-field="ai-chat-input"
           rows={3}
           value={text}
-          disabled={off || !isDesktop}
+          // Written while the chat is off as well: the question waits, and
+          // Send, which is off, says why. Never disabled: a key typed at a
+          // disabled box is the window's, and was taken for the diagram's.
+          readOnly={!isDesktop}
           placeholder={t('aiChat.placeholder')}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              void send();
+              // Send is off, and says why: Enter says no more than it does.
+              if (noKey) noKeySaid.current?.scrollIntoView({ block: 'nearest' });
+              else if (!off && isDesktop) void send();
             }
           }}
         />
@@ -693,9 +822,13 @@ export function AiChat() {
             {t('aiChat.stop')}
           </button>
         ) : (
-          <button type="button" className="cv-btn cv-btn-primary" data-action="ai-chat-send" disabled={off || sending || !text.trim()} onClick={() => void send()}>
-            {t('aiChat.send')}
-          </button>
+          <span className="cv-ai-chat-go">
+            {/* Why it is off, beside it: a question can be written, and waits. */}
+            {(off || noKey) && <span className="cv-help" id="ai-chat-send-why" data-hint="ai-chat-send-why">{t(off ? 'aiChat.sendOff' : 'aiChat.sendNoKey')}</span>}
+            <button type="button" className="cv-btn cv-btn-primary" data-action="ai-chat-send" disabled={off || noKey || sending || !text.trim()} aria-describedby={off || noKey ? 'ai-chat-send-why' : undefined} onClick={() => void send()}>
+              {t('aiChat.send')}
+            </button>
+          </span>
         )}
       </footer>
     </section>
@@ -785,6 +918,7 @@ type Opened = { handle: string; resolved: CiteResolved | null; error: string | n
 /** What the model wrote, its evidence handles as chips that say where each
  *  fact came from when opened. */
 function Answer({ text, projectId, onExport }: { text: string; projectId: string; onExport?: (text: string) => void }) {
+  const timeFormat = useStore((s) => s.settings.timeFormat);
   const [opened, setOpened] = useState<Opened | null>(null);
   const open = async (handle: string) => {
     if (opened?.handle === handle) {
@@ -834,7 +968,7 @@ function Answer({ text, projectId, onExport }: { text: string; projectId: string
             <p className="cv-help">{t('cite.opening')}</p>
           ) : (
             <>
-              <p data-hint="cite-label">{resolvedLabel(opened.resolved)}</p>
+              <p data-hint="cite-label">{resolvedLabel(opened.resolved, timeFormat)}</p>
               {opened.resolved.state === 'found' && <pre className="cv-mono cv-ai-result" data-field="cite-row">{JSON.stringify(opened.resolved.row, null, 1)}</pre>}
               {raw && raw.state === 'kept' && <pre className="cv-mono cv-ai-result" data-field="cite-raw">{raw.text}</pre>}
               {raw && rawLabel(raw) && <p className="cv-help" data-hint="cite-raw-note">{rawLabel(raw)}</p>}

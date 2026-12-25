@@ -48,6 +48,17 @@ decides whether a download is installed.
 - After the release's build has finished, `scripts/publish-update.sh X.Y.Z`
   puts its two update files in that repository and the update file, with
   each installer at its asset there, at the update address.
+- When that puts a newer version at the address, the update file that was
+  live is kept as `before/X.Y.Z.json`, X.Y.Z being the newer version, in
+  the same commit. It is what a copy of X.Y.Z asks when its person chooses
+  to go back to the previous version, so the release before stays
+  installable, signature and all. Each release has a file of its own,
+  written once and never written over: a later release, a patch of an
+  earlier line or a release put back with `--older` does not change what
+  another version goes back to. A second run for the same version changes
+  no file, and `--older` writes none under `before/`. A release whose file
+  is not there offers its copies nothing to go back to; the script says so
+  when it ends.
 - The pass can be read out of the application by someone who has it. It
   opens nothing but the installers, which that person already has.
 - The Windows installer of every release is still sent to VirusTotal to be
@@ -85,8 +96,8 @@ thumbprint, read back from the certificate rather than kept here.
 Signatures are timestamped against `http://timestamp.digicert.com`: without
 a timestamp a signature stops validating the day the certificate expires,
 and an installer outlives that. The installer is signed, and so is every PE
-inside the collector sidecar that its publisher has not already signed
-(`sidecar/build/sign.ps1`).
+of the Visio converter it carries that its publisher has not already signed
+(`scripts/sign-windows-folder.ps1`).
 
 ## Developer ID and notarization on macOS
 
@@ -105,10 +116,6 @@ secrets, at **Settings → Secrets and variables → Actions**:
 for the run, deletes the file, and reads the identity's name back from the
 certificate rather than keeping it here. With it:
 
-- `sidecar/build/macos.sh` signs every Mach-O of the collector's Python with
-  that identity, under the hardened runtime and with Apple's timestamp. The
-  bundler signs the app and its own executable, not what is carried as a
-  resource, and Apple notarizes nothing that holds an unsigned program.
 - The bundler signs the app, sends it to Apple's notary service and staples
   the answer to it, before the disk image and the update archive are made.
 - The disk image is then signed, notarized and stapled as well: it is what
@@ -144,7 +151,7 @@ stored.
 ## With no certificate
 
 Not the case since 2.22.0, which is signed with the product's own CA's
-certificate; this is what happens if the secret is ever removed. The signing action and `sign.ps1` each post a notice
+certificate; this is what happens if the secret is ever removed. The signing action and `sign-windows-folder.ps1` each post a notice
 that the build is **unsigned** and carry on; nothing fails. Each installer
 is still scanned on VirusTotal and fails the build on any detection, its
 SHA-256 goes into `SHA256SUMS.txt`, and CycloneDX SBOMs into `sbom/`. What

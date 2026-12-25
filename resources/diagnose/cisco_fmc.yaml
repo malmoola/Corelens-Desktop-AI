@@ -7,7 +7,7 @@
 # API, so each is the request that would make it and the deployment after
 # it, or the setting to change by hand.
 format: 1
-version: 1
+version: 2
 platform: cisco_fmc
 name: Cisco FMC
 verified: docs
@@ -200,7 +200,9 @@ checks:
     command: nat
     rule: { kind: each, when: [{ field: path_match, op: eq, value: "yes" }, { field: enabled, op: eq, value: "no" }] }
     severity: warning
-    says: "{ftd}: the {kind} NAT rule translating {orig_src} {orig_dst} to {trans_src} {trans_dst} covers the flow and is disabled."
+    # An empty translated field is not a value left as it is: a rule to an
+    # interface or to a PAT pool names no object there.
+    says: "{ftd}: the {kind} NAT rule for {orig_src|any source} to {orig_dst|any destination} covers the flow and is disabled. Translated source: {trans_src|not read}; translated destination: {trans_dst|not read}."
     key: [device_id, rule_id]
     evidence: [ftd, kind, nat_type, orig_src, orig_dst, trans_src, trans_dst]
     fix: fmc_nat_enable
@@ -247,8 +249,8 @@ fixes:
         logEnd: true
       deploy: true
   - id: fmc_nat_enable
-    title: "Enable the {kind} NAT rule {orig_src} {orig_dst} on {ftd}"
-    impact: "The NAT rule's enabled setting goes from false to true, so {orig_src} {orig_dst} is translated to {trans_src} {trans_dst} again. Takes effect once deployed."
+    title: "Enable the {kind} NAT rule for {orig_src|any source} to {orig_dst|any destination} on {ftd}"
+    impact: "The NAT rule's enabled setting goes from false to true, so {orig_src|any source} to {orig_dst|any destination} is translated by it again. Translated source: {trans_src|not read, look at the rule in the FMC}; translated destination: {trans_dst|not read, look at the rule in the FMC}. Takes effect once deployed."
     params: { domain: uuid, policy_id: uuid, rule_id: uuid, device_id: uuid, sub: name }
     api:
       target: fmc

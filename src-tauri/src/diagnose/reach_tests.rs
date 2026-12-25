@@ -449,7 +449,7 @@ fn the_assistant_s_device_tool_says_how_a_device_is_reached() {
         conn: &conn,
         project: &package,
         backup_root: None,
-        vault_unlocked: true,
+        vault: tools::Vault::Unlocked,
     };
     let fap = tools::run(&ctx, "get_device", &json!({ "target": "FAP-1" })).unwrap();
     assert!(
@@ -682,4 +682,75 @@ async fn an_access_point_whose_controller_has_no_login_says_to_save_one_for_the_
         !ap.contains("checked on the controller itself"),
         "the access point is read through its controller, not sent there: {ap}"
     );
+}
+
+// ------------------------------------------------- a port of its own
+
+/// Two switches behind one address, each on its own port, and nothing at
+/// the usual one: each is logged in to on the port it keeps, and what each
+/// answered is its own.
+#[tokio::test]
+async fn each_device_is_diagnosed_on_the_port_it_keeps() {
+    let (one, two) = (FakeDevice::start().await, FakeDevice::start().await);
+    let sw = |id: &str, label: &str, port: u16| {
+        node(
+            id,
+            json!({ "label": label, "hostname": label, "deviceType": "switch", "vendor": "Cisco", "sshPort": port, "sshCredentialId": "cred-1", "addresses": [{ "label": "mgmt", "address": "127.0.0.1", "isPrimary": true }] }),
+        )
+    };
+    let state = app(
+        vec![sw("n1", "EDGE-A", one.port), sw("n2", "EDGE-B", two.port)],
+        true,
+        false,
+    );
+    // Port 1 answers nothing: what a device with no port of its own would
+    // be dialled on.
+    let r = diagnose(
+        &state,
+        1,
+        json!({ "scope": "devices", "targets": ["EDGE-A", "EDGE-B"] }),
+    )
+    .await;
+    for name in ["EDGE-A", "EDGE-B"] {
+        assert!(result(&r, name).reached, "{name}: {:?}", r.not_checked);
+    }
+    assert!(!one.asked().is_empty() && !two.asked().is_empty());
+    // Asked alone, only its own box is spoken to.
+    let before = one.connections();
+    diagnose(
+        &state,
+        1,
+        json!({ "scope": "devices", "targets": ["EDGE-B"] }),
+    )
+    .await;
+    assert_eq!(one.connections(), before);
+}
+
+/// A device read through another is read on that other's port.
+#[tokio::test]
+async fn an_access_point_is_read_through_its_controller_on_the_controllers_port() {
+    use super::wlc::samples::*;
+    let wlc = FakeDevice::start_on(FakeKind::Ios, "127.0.0.81", 0).await;
+    for (c, t) in [
+        ("show ap summary", SUMMARY_9800),
+        ("show ap name LAB-AP-1 config general", GENERAL_9800),
+    ] {
+        wlc.answer(c, t);
+    }
+    let state = wlc_project("C9800-CL-K9", "LAB-AP-1", "127.0.0.82");
+    {
+        let conn = state.db.lock().unwrap();
+        let mut package = db::load_project(&conn, "p1").unwrap().unwrap();
+        package.document["pages"][0]["nodes"][0]["data"]["sshPort"] = json!(wlc.port);
+        db::upsert_project(&conn, &package).unwrap();
+    }
+    let r = diagnose(
+        &state,
+        1,
+        json!({ "scope": "devices", "targets": ["LAB-AP-1"] }),
+    )
+    .await;
+    let ap = result(&r, "LAB-AP-1");
+    assert!(ap.reached, "{ap:?} {:?}", r.not_checked);
+    assert_eq!(ap.via.as_deref(), Some("its wireless controller WLC-1"));
 }

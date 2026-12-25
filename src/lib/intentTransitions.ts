@@ -14,7 +14,7 @@
  * change to it is never shown as a pass.
  */
 import type { AssertionSet, Judged, Transition } from './assertions';
-import { checkableBefore, whyNotCheckable, type NotCheckable, type RunLike } from './runChoice';
+import { finishedBefore, whyNotCheckable, type NotCheckable, type RunLike } from './runChoice';
 
 /** What a change came to: fails now, passes now, or is now unknown. */
 export type TransitionKind = 'nowFails' | 'nowPasses' | 'unknown';
@@ -39,7 +39,7 @@ export function comparisonFor(runs: RunLike[], id: string): Comparison {
   if (!run) return { state: 'noEarlier' };
   const why = whyNotCheckable(run);
   if (why) return { state: 'notCheckable', why };
-  const before = checkableBefore(runs, id);
+  const before = finishedBefore(runs, id);
   return before ? { state: 'compare', against: before.id } : { state: 'noEarlier' };
 }
 

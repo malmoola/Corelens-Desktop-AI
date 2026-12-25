@@ -1,16 +1,16 @@
-//! The catalog collector, through the real Python sidecar (scrapli and
-//! TextFSM, as the app runs it), reads simulated devices: it recognises the
-//! platform, runs the plan, parses the replies, and a scenario's fault is in
-//! the rows it stores.
-//!
-//! Needs the development sidecar (`sidecar/.venv`, or
-//! `CORELENS_SIDECAR_PYTHON`); without one each test says so and passes.
+//! The catalog collector, through the Rust session engine and the Rust
+//! template engine (as the app runs it), reads simulated devices: it
+//! recognises the platform, runs the plan, parses the replies, and a
+//! scenario's fault is in the rows it stores.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use corelens_catalog::load_dir;
+use corelens_catalog::textfsm::Engine;
 use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::rust_session::RustStart;
+use corelens_collect::session::{Auth, CollectorSession, StartSession};
 use corelens_sim::{Network, Simulator};
 use serde_json::Value;
 
@@ -18,30 +18,20 @@ fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn dev_sidecar() -> Option<SidecarLocation> {
-    let templates = repo().join("resources/templates/ntc");
-    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| repo().join("sidecar"));
-        return Some(SidecarLocation {
-            python: PathBuf::from(python),
-            cwd,
-            templates_dir: templates,
-        });
-    }
-    let venv = repo().join("sidecar/.venv/bin/python");
-    venv.exists().then(|| SidecarLocation {
-        python: venv,
-        cwd: repo().join("sidecar"),
-        templates_dir: templates,
-    })
+fn templates() -> PathBuf {
+    repo().join("resources/templates/ntc")
 }
 
-async fn collect(network: &str, scenario: Option<&str>, host: &str) -> Option<DeviceRun> {
-    collect_asked(network, scenario, host)
-        .await
-        .map(|(run, _)| run)
+/// A run's options as the app sets them: templates read by the Rust engine.
+fn options() -> RunOptions {
+    RunOptions {
+        engine: Some(Arc::new(Engine::new(templates()))),
+        ..RunOptions::default()
+    }
+}
+
+async fn collect(network: &str, scenario: Option<&str>, host: &str) -> DeviceRun {
+    collect_asked(network, scenario, host).await.0
 }
 
 /// The run, and every command the simulated network was asked.
@@ -49,8 +39,8 @@ async fn collect_asked(
     network: &str,
     scenario: Option<&str>,
     host: &str,
-) -> Option<(DeviceRun, Vec<corelens_sim::console::Asked>)> {
-    collect_with(network, scenario, host, &RunOptions::default()).await
+) -> (DeviceRun, Vec<corelens_sim::console::Asked>) {
+    collect_with(network, scenario, host, &options()).await
 }
 
 async fn collect_with(
@@ -58,11 +48,7 @@ async fn collect_with(
     scenario: Option<&str>,
     host: &str,
     options: &RunOptions,
-) -> Option<(DeviceRun, Vec<corelens_sim::console::Asked>)> {
-    let location = dev_sidecar().or_else(|| {
-        eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
-        None
-    })?;
+) -> (DeviceRun, Vec<corelens_sim::console::Asked>) {
     let net = Network::load(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("networks")
@@ -72,7 +58,10 @@ async fn collect_with(
     let scenario = scenario.map(|s| net.scenario(s).unwrap());
     let sim = Simulator::start(&net, scenario.as_ref(), 0).await.unwrap();
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let mut session = RustStart::new(templates())
+        .start()
+        .await
+        .expect("the session engine starts");
     let target = Target {
         host: host.into(),
         port: sim.port(),
@@ -88,9 +77,9 @@ async fn collect_with(
         enable: Some("not-a-real-enable".into()),
         private_key: None,
     };
-    let run = collect_device(&mut sidecar, &catalogs, &target, &auth, options, &Quiet).await;
-    sidecar.quit().await;
-    Some((run, sim.asked()))
+    let run = collect_device(&mut session, &catalogs, &target, &auth, options, &Quiet).await;
+    session.quit().await;
+    (run, sim.asked())
 }
 
 fn rows<'a>(run: &'a DeviceRun, cmd: &str) -> &'a [serde_json::Value] {
@@ -114,9 +103,7 @@ fn rows<'a>(run: &'a DeviceRun, cmd: &str) -> &'a [serde_json::Value] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_collector_reads_a_simulated_distribution_switch_whole() {
-    let Some(run) = collect("campus", None, "127.31.1.11").await else {
-        return;
-    };
+    let run = collect("campus", None, "127.31.1.11").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("cisco_ios"));
     assert_eq!(rows(&run, "show version")[0]["hostname"], "DIST-1");
@@ -163,9 +150,7 @@ async fn the_collector_reads_a_simulated_distribution_switch_whole() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_adjacency_stuck_in_exstart_is_in_the_collected_rows() {
-    let Some(run) = collect("campus", Some("ospf-exstart"), "127.31.1.2").await else {
-        return;
-    };
+    let run = collect("campus", Some("ospf-exstart"), "127.31.1.2").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     let ospf = rows(&run, "show ip ospf neighbor");
     let stuck: Vec<_> = ospf
@@ -186,9 +171,7 @@ async fn an_adjacency_stuck_in_exstart_is_in_the_collected_rows() {
 /// reply longer than a page comes back whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paging_fortigate_is_read_whole_and_its_configuration_is_never_touched() {
-    let Some((run, asked)) = collect_asked("branch-fortigate", None, "127.33.1.2").await else {
-        return;
-    };
+    let (run, asked) = collect_asked("branch-fortigate", None, "127.33.1.2").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     let configured: Vec<&str> = asked
         .iter()
@@ -215,9 +198,7 @@ async fn a_paging_fortigate_is_read_whole_and_its_configuration_is_never_touched
 /// them over REST, and the FortiGate is not asked them over SSH as well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fortigate_s_policy_is_read_over_ssh_without_a_token_and_only_over_rest_with_one() {
-    let Some((run, asked)) = collect_asked("branch-fortigate", None, "127.33.1.1").await else {
-        return;
-    };
+    let (run, asked) = collect_asked("branch-fortigate", None, "127.33.1.1").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     let policy = run
         .results
@@ -257,12 +238,9 @@ async fn a_fortigate_s_policy_is_read_over_ssh_without_a_token_and_only_over_res
 
     let token = RunOptions {
         api: ["fortios".to_string()].into_iter().collect(),
-        ..RunOptions::default()
+        ..options()
     };
-    let Some((run, asked)) = collect_with("branch-fortigate", None, "127.33.1.1", &token).await
-    else {
-        return;
-    };
+    let (run, asked) = collect_with("branch-fortigate", None, "127.33.1.1", &token).await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     let times = |c: &str| asked.iter().filter(|a| a.command == c).count();
     for c in [
@@ -300,9 +278,7 @@ async fn a_fortigate_s_policy_is_read_over_ssh_without_a_token_and_only_over_res
 /// server come back as rows of their own readers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_collector_reads_an_nx_os_leaf_s_access_lists_bindings_and_aaa_servers() {
-    let Some(run) = collect("fabric", None, "127.32.1.11").await else {
-        return;
-    };
+    let run = collect("fabric", None, "127.32.1.11").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("cisco_nxos"));
     let acl = rows(&run, "show access-lists");
@@ -366,9 +342,7 @@ async fn the_collector_reads_an_nx_os_leaf_s_access_lists_bindings_and_aaa_serve
 /// the interfaces they are applied to, and its RADIUS and TACACS+ servers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_collector_reads_a_junos_switch_s_filters_bindings_and_aaa_servers() {
-    let Some(run) = collect("access-junos", None, "127.37.1.11").await else {
-        return;
-    };
+    let run = collect("access-junos", None, "127.37.1.11").await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     assert_eq!(run.os.as_deref(), Some("juniper_junos"));
     let terms = rows(

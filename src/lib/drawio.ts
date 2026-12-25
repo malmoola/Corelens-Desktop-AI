@@ -82,10 +82,13 @@ function fontKeys(label: Pick<TextStyle, 'bold' | 'italic' | 'size' | 'color' | 
 
 function styleFor(d: DeviceNodeData): string {
   const basic = BASIC[d.deviceType];
-  if (basic) return basic;
+  if (basic) return `${basic}corelensType=${d.deviceType};`;
   const stencil = STENCIL[d.deviceType];
   const font = fontKeys(d.labelStyle);
-  return stencil ? `${STENCIL_STYLE}shape=mxgraph.networks.${stencil};${font}` : `rounded=1;whiteSpace=wrap;html=1;${font}`;
+  // The kind itself, under a name of our own that draw.io keeps and passes
+  // over: it has one switch for every kind of switch, and one server.
+  const kind = `corelensType=${d.deviceType};`;
+  return kind + (stencil ? `${STENCIL_STYLE}shape=mxgraph.networks.${stencil};${font}` : `rounded=1;whiteSpace=wrap;html=1;${font}`);
 }
 
 function pageModel(page: DrawioPage, used: Set<string>): string {
@@ -139,7 +142,9 @@ function pageModel(page: DrawioPage, used: Set<string>): string {
     // The line's own text is the ports where there are both, else the
     // label, and is written in that one's style.
     const ownFont = fontKeys(ports ? d.portLabelStyle : d.labelStyle);
-    const style = `endArrow=none;html=0;${d.waypoints?.length ? 'edgeStyle=none;' : ''}${colour}${dashed}${ownFont}`;
+    // That the text is the two ports, whatever they are called.
+    const pair = ports ? 'corelensPorts=1;' : '';
+    const style = `endArrow=none;html=0;${pair}${d.waypoints?.length ? 'edgeStyle=none;' : ''}${colour}${dashed}${ownFont}`;
     cells.push(
       `<mxCell id="${id(e.id)}" value="${esc(value)}" style="${style}" parent="${layer}" source="${id(e.source)}" target="${id(e.target)}" edge="1">` +
         `<mxGeometry relative="1" as="geometry">${points ? `<Array as="points">${points}</Array>` : ''}</mxGeometry></mxCell>`,

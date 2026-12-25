@@ -1,5 +1,6 @@
 import { t } from '../i18n';
 import { canPlanRollback, canReadBack, deviceStateShown, heldForComparison, slotKey, tone, typedReason } from '../lib/changes';
+import { placeText } from '../lib/devicePort';
 import { type Change, type ChangeRollbackMechanism, type ChangeTarget, type ChangeTrial } from '../lib/ipc';
 import { BlastRadius } from './BlastRadius';
 import { ChangeChecks, ChangeDiff, HeldChoice } from './ChangeChecks';
@@ -56,8 +57,8 @@ export function TargetCard({
         ) : (
           <strong>{target.device}</strong>
         )}
-        <span className="cv-help">
-          {target.address} · {target.platformName}
+        <span className="cv-help" data-field="change-place">
+          {placeText(target.address, target.port)} · {target.platformName}
         </span>
         <span className={`cv-change-risk is-${target.assessment.class}`} data-hint="change-risk">
           {t(`changes.risk.${target.assessment.class}`)}

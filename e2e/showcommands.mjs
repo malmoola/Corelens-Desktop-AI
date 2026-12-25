@@ -227,6 +227,11 @@ check("after a restart the list comes back",
 check("and so does the paging choice",
   (await page.locator(".cv-show-commands select").inputValue()) === "cisco-asa");
 
+// What to take is kept with the project, as the list is: the running
+// configuration unticked before the restart is still unticked.
+check("and so is what to take: Running config is as it was left, unticked",
+  !(await checkbox("Running config").isChecked()));
+await checkbox("Running config").check();
 await checkbox("Show commands").uncheck();
 await field("Username").fill("e2e-user");
 await field("Password").fill("e2e-not-a-password");
@@ -348,6 +353,10 @@ check("removing a set takes its commands off the devices it matched", cellCAfter
 // ------------------------------------------------- file name patterns
 
 await openBackups();
+// What to take is kept with the project, and the run above left the
+// running configuration unticked: ticked again for the previews below.
+await checkbox("Running config").check();
+await settle(page);
 const patternInput = page.locator(".cv-file-pattern input");
 const patternHelp = page.locator(".cv-file-pattern .cv-help");
 check("the file name field ships blank — the default naming", (await patternInput.inputValue()) === "");
@@ -364,6 +373,12 @@ await settle(page);
 check("a pattern that would overwrite captures says why",
   (await patternHelp.innerText()).includes("{stamp}"), await patternHelp.innerText());
 check("and Back up stays off until it is fixed", await backUp().isDisabled());
+{
+  // A button that cannot be pressed says under it what stops it.
+  const missing = await page.locator('[data-hint="backup-missing"] [data-missing]').evaluateAll((els) => els.map((e) => `${e.dataset.missing}: ${e.textContent.trim()}`));
+  check("with the line under it saying it is the file names that stop it",
+    JSON.stringify(missing) === '["fileNames: Correct File names."]', JSON.stringify(missing));
+}
 
 await patternInput.fill("{sit}_{stamp}_{kind}");
 await settle(page);
@@ -374,6 +389,8 @@ await settle(page);
 check("a good pattern previews the picked device's name",
   (await patternHelp.innerText()).includes("_LAB-SW-A_20260828-101530_running-config.txt"),
   await patternHelp.innerText());
+check("and with the pattern good, nothing is said to be missing",
+  (await page.locator('[data-hint="backup-missing"]').count()) === 0 && !(await backUp().isDisabled()));
 check("and Back up is available again", !(await backUp().isDisabled()));
 await backUp().click();
 await settle(page);

@@ -36,3 +36,22 @@ export function shortInterface(name: string): string {
   }
   return trimmed;
 }
+
+/** How Comware and VRP write a port in their tables, and in full, onto the
+ *  one form a port is compared by. */
+const ALSO_WRITTEN: [RegExp, string][] = [
+  [/^(?:ten-gigabitethernet|xgigabitethernet|xge)(?=\d)/, 'te'],
+  [/^(?:twenty-fivegige|25ge)(?=\d)/, 'twe'],
+  [/^(?:fortygige|fge|40ge)(?=\d)/, 'fo'],
+  [/^(?:hundredgige|hge|100ge)(?=\d)/, 'hu'],
+  [/^ge(?=\d)/, 'gi'],
+  [/^(?:bridge-aggregation|bagg)(?=\d)/, 'bagg'],
+  [/^(?:vl-interface|vlan-interface|vlif|vlanif|vl)(?=\d)/, 'vl'],
+];
+
+/** A port to compare by: two spellings of one port of one device give the same. */
+export function portKey(name: string | null | undefined): string {
+  const short = shortInterface(name ?? '').trim().toLowerCase();
+  for (const [pattern, prefix] of ALSO_WRITTEN) if (pattern.test(short)) return short.replace(pattern, prefix);
+  return short;
+}

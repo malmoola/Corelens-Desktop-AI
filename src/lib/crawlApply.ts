@@ -22,13 +22,16 @@ export interface CrawlApplied {
   links: number;
   /** How many devices it updated with what the run read. */
   updated: number;
+  /** How many links already drawn it corrected, and how many went into
+   *  the port-channel they are cables of. */
+  corrected: { links: number; folded: number };
   /** What earlier draws left behind and this one folded away. */
   tidied: { devices: number; links: number };
 }
 
 export function crawlChangesOn(doc: ProjectDocument, pageId: string, accepted: readonly Change[]): CrawlApplied {
   const page = doc.pages.find((p) => p.id === pageId);
-  if (!page || accepted.length === 0) return { doc, added: [], links: 0, updated: 0, tidied: { devices: 0, links: 0 } };
+  if (!page || accepted.length === 0) return { doc, added: [], links: 0, updated: 0, corrected: { links: 0, folded: 0 }, tidied: { devices: 0, links: 0 } };
   const before = new Set(page.edges.map((e) => e.id));
   const applied = applyChanges(page, accepted);
   // What earlier draws left behind goes with this one. Nothing with a
@@ -49,6 +52,10 @@ export function crawlChangesOn(doc: ProjectDocument, pageId: string, accepted: r
     added: applied.added.filter((n) => kept.has(n.id)),
     links: edges.filter((e) => !before.has(e.id)).length,
     updated: new Set(accepted.filter((c) => c.kind === 'changed' && c.patch).map((c) => c.patch!.id)).size,
+    corrected: {
+      links: new Set(accepted.filter((c) => c.kind === 'changed' && c.subject === 'link').map((c) => c.id)).size,
+      folded: new Set(accepted.filter((c) => c.kind === 'changed' && c.subject === 'link').flatMap((c) => c.removeEdgeIds ?? [])).size,
+    },
     tidied: { devices: next.devices, links: next.links },
   };
 }

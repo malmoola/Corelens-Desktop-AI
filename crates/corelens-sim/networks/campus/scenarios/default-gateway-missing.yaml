@@ -12,6 +12,7 @@ expect:
 # Every reply this fault changes, on every device whose output it changes.
 overrides:
   - {device: ACC-2, command: "show ip route 0.0.0.0", file: default-gateway-missing/acc-2/show-ip-route-0-0-0-0.txt}
+  - {device: ACC-2, command: "show ip route", file: default-gateway-missing/acc-2/show-ip-route.txt}
   - {device: ACC-2, command: "show running-config", file: default-gateway-missing/acc-2/show-running-config.txt}
   - {device: ACC-2, command: "show ntp status", file: default-gateway-missing/acc-2/show-ntp-status.txt}
   - {device: ACC-2, command: "show logging", file: default-gateway-missing/acc-2/show-logging.txt}

@@ -8,6 +8,7 @@
  * already has the device at its far end. The ticked rows are drawn round
  * the device by the functions a crawl's review uses, as one undo step.
  */
+import { timesNow } from './useTimes';
 import { useEffect, useMemo, useState } from 'react';
 import { create } from 'zustand';
 
@@ -19,6 +20,7 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
 import { planSsh } from '../lib/sshLaunch';
 import { useStore } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+import { DrawnDevice } from './ShowOnDiagram';
 
 interface Ask {
   nodeId: string;
@@ -44,7 +46,9 @@ export function NeighboursDialog() {
   return <Flow key={`${ask.pageId}:${ask.nodeId}`} ask={ask} />;
 }
 
-const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : '');
+// Read when it is drawn: the Times setting is the application's, changed
+// only on the start screen, never while this is on the screen.
+const when = (ms: number | null) => (ms ? timesNow().when(ms, false) : '');
 
 function placeText(r: NeighbourRow): string {
   // The name it is drawn under, where that is not the name it gave.
@@ -118,7 +122,7 @@ function Flow({ ask }: { ask: Ask }) {
     setBusy('live');
     setProblem(null);
     try {
-      const r = await ipc.deviceNeighboursLive({ projectId: meta.id, address: login.address.trim().split('/')[0]!.trim(), credentialId: login.credentialId });
+      const r = await ipc.deviceNeighboursLive({ projectId: meta.id, address: login.address.trim().split('/')[0]!.trim(), credentialId: login.credentialId, ...(login.port ? { port: login.port } : {}) });
       if (r.state === 'failed') {
         // What was listed before stays: a refused login is no reading.
         setProblem(t('neighbours.failed', { name, why: reasonFor(r.failure ?? '') }));
@@ -236,7 +240,10 @@ function Flow({ ask }: { ask: Ask }) {
                     <td className="cv-mono">{r.address}</td>
                     <td>{r.platform}</td>
                     <td>{r.protocol === 'cdp' ? 'CDP' : 'LLDP'}</td>
-                    <td data-field="neighbour-place">{placeText(r)}</td>
+                    <td data-field="neighbour-place">
+                      {/* Where it is drawn, as the way there: the dialog closes as the view moves. */}
+                      <DrawnDevice nodeId={r.nodeId} name={r.drawnAs || r.name} onGo={close}>{placeText(r)}</DrawnDevice>
+                    </td>
                   </tr>
                 ))}
               </tbody>

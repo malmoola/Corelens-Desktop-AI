@@ -63,7 +63,8 @@ await page.addInitScript(({ p }) => {
         description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      // The project's Discover form has SSH on 2222, which its runs used.
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", scanPort: "2222" });
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12 });
       if (cmd === "list_credentials") return Promise.resolve([
         { id: "snmp-ro", label: "Read-only SNMP", kind: "snmp", username: "", detail: "", hasSecondSecret: false },
@@ -256,8 +257,8 @@ await pathPanel.getByLabel("Saved SSH credential for the source device").selectO
 await pathPanel.locator("button", { hasText: /^Check$/ }).click();
 await settle(page);
 const fromDevice = await st(() => window.__calls.filter((c) => c.cmd === "ping_from_device").at(-1)?.args);
-check("and the device's own ping is asked for, by address and credential id", JSON.stringify(fromDevice) ===
-  JSON.stringify({ device: "192.0.2.10", credentialId: "ssh-ro", target: "192.0.2.12", count: 3 }), JSON.stringify(fromDevice));
+check("and the device's own ping is asked for, by address and credential id, on the SSH port its run reached it on", JSON.stringify(fromDevice) ===
+  JSON.stringify({ device: "192.0.2.10", credentialId: "ssh-ro", target: "192.0.2.12", count: 3, port: 2222 }), JSON.stringify(fromDevice));
 check("with its result", /Reachable\. SW-A pinged SW-C \(192\.0\.2\.12\): 2 of 3 replies, 2 ms average\./.test(await pathPanel.locator(".cv-path-result").textContent()));
 // The check and the drawn path save as CSV, through the save dialog.
 await pathPanel.locator('[data-action="path-check-csv"]').click();

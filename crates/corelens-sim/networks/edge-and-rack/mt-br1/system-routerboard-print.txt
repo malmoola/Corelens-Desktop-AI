@@ -1,0 +1,8 @@
+       routerboard: yes
+        board-name: SIM-RB5009
+             model: SIM-RB5009-CODE
+     serial-number: FAKEMT630001
+     firmware-type: simulated
+  factory-firmware: 7.1
+  current-firmware: 7.14.3
+  upgrade-firmware: 7.14.3

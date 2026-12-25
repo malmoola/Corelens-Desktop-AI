@@ -39,6 +39,28 @@ export function dtg(ms: number, options: DtgOptions = {}): string {
   return `${time}${zone} ${month} ${pad(year)}`;
 }
 
+/** The time of day of a DTG alone: `1430Z`, or `1430:07Z` with seconds. */
+export function dtgClock(ms: number, options: DtgOptions = {}): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '—';
+  const local = options.local ?? false;
+  const hour = local ? d.getHours() : d.getUTCHours();
+  const minute = local ? d.getMinutes() : d.getUTCMinutes();
+  const second = local ? d.getSeconds() : d.getUTCSeconds();
+  return `${pad(hour)}${pad(minute)}${options.seconds ? `:${pad(second)}` : ''}${local ? 'L' : 'Z'}`;
+}
+
+/** The day of a DTG alone: `31 AUG 26`, in Zulu unless `local`. */
+export function dtgDay(ms: number, options: Pick<DtgOptions, 'local'> = {}): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '—';
+  const local = options.local ?? false;
+  const day = local ? d.getDate() : d.getUTCDate();
+  const month = MONTHS[local ? d.getMonth() : d.getUTCMonth()]!;
+  const year = (local ? d.getFullYear() : d.getUTCFullYear()) % 100;
+  return `${pad(day)} ${month} ${pad(year)}`;
+}
+
 /** How long a state lasted, said the way an operator says it. */
 export function spanOf(fromMs: number, toMs: number): string {
   const s = Math.max(0, Math.round((toMs - fromMs) / 1000));

@@ -22,7 +22,8 @@ import { canvasPalette, deviceColor, statusColors, statusMark, type Ground } fro
 import type { TopoEdge, TopoNode } from '../state/store';
 import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type HealthStatus, type LinkData } from '../types/domain';
 import { lineColourOf } from './drawnLinks';
-import { colourForKey, keyForData, type ColourBy } from './tinting';
+import type { Padding } from './fitRoom';
+import { groupColour, keyForData, type ColourBy } from './tinting';
 
 /** A page of fewer objects than this is never drawn far: it is drawn as it
  *  always was, at every zoom. Counted before any fan folds, so a page does
@@ -72,7 +73,7 @@ export function fitFor(
   bounds: { x: number; y: number; width: number; height: number },
   width: number,
   height: number,
-  padding = 0.1,
+  padding: Padding = 0.1,
   maxZoom = 2,
   minZoom = 0.01,
 ): View {
@@ -166,8 +167,10 @@ export interface FarSceneInput {
   /** The device the inspector shows: marked as a selected one is, which
    *  is how a device found by name is pointed at. */
   picked?: string | null;
-  /** Whether a link between these two is on a traced path. */
-  traced?: (source: string, target: string) => boolean;
+  /** Whether a link is on a traced path. */
+  traced?: (id: string) => boolean;
+  /** A traced path is what is lit: every other link steps back. */
+  onlyTraced?: boolean;
 }
 
 function kindOf(n: TopoNode): FarKind {
@@ -196,7 +199,7 @@ export function farScene(input: FarSceneInput): FarScene {
       const status = input.statusOf(n.id);
       alarm = status === 'down' || status === 'warning';
       const key = colourBy !== 'health' ? keyForData(d, colourBy) : null;
-      const own = d.style?.iconColor ?? (key ? colourForKey(key, ground) : deviceColor(d.deviceType, ground));
+      const own = d.style?.iconColor ?? (key ? groupColour(colourBy, key, ground) : deviceColor(d.deviceType, ground));
       // Health is what the page is watched for: a device that has one to
       // show is drawn in it, unless the page is coloured by something else.
       colour = colourBy === 'health' ? (statusMark(status, ground) ?? own) : alarm ? statusColors(ground)[status] : own;
@@ -228,7 +231,7 @@ export function farScene(input: FarSceneInput): FarScene {
     if (a === undefined || b === undefined) continue;
     const data = (e.data ?? {}) as Partial<LinkData>;
     const status = input.linkStatusOf(e.id);
-    const traced = input.traced ? input.traced(e.source, e.target) : false;
+    const traced = input.traced ? input.traced(e.id) : false;
     links.push({
       id: e.id,
       a,
@@ -236,7 +239,7 @@ export function farScene(input: FarSceneInput): FarScene {
       colour: traced ? palette.pathTrace : (lineColourOf(data, ground) ?? (status === 'unknown' ? neutral : colours[status])),
       width: data.width ?? 2,
       selected: Boolean(e.selected),
-      dimmed: lit !== null && !(lit.has(e.source) && lit.has(e.target)),
+      dimmed: (lit !== null && !(lit.has(e.source) && lit.has(e.target))) || (Boolean(input.onlyTraced) && !traced),
       traced,
     });
   }

@@ -52,6 +52,31 @@ describe('what the browser draws for us follows the chrome', () => {
     expect(css).toContain('::-ms-reveal');
   });
 
+  it('keeps a dropdown\u2019s chosen text inside the dropdown', () => {
+    // A dropdown drawn by us (`appearance: none`) whose chosen option is
+    // longer than the control is wide: WebKitGTK counts the text past the
+    // control's edge as the overflow of whatever holds the control, so the
+    // panel around it scrolled sideways by the length of the option (640
+    // pixels of form in a panel of 492). Chromium does not, which is why no
+    // browser check sees it.
+    const select = ruleBody('select.cv-input');
+    expect(select, 'select.cv-input should exist').toBeTruthy();
+    expect(select).toMatch(/overflow:\s*hidden/);
+    expect(select).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it('draws a tick box and a round choice itself, dark where they are not chosen', () => {
+    // WebKitGTK draws an empty one as a solid white square or disc whatever
+    // the scheme. A tint of the engine's control (`accent-color`) reaches only
+    // the chosen ones.
+    const both = ruleBody('input[type="checkbox"], input[type="radio"]');
+    expect(both, 'the rule for both should exist').toBeTruthy();
+    expect(both).toMatch(/appearance:\s*none/);
+    expect(both).toMatch(/background:\s*var\(--bg-raised\)/);
+    expect(both).toMatch(/border:\s*1px solid var\(--edge-strong\)/);
+    for (const chosen of ['input[type="checkbox"]:checked', 'input[type="checkbox"]:indeterminate', 'input[type="radio"]:checked']) expect(css, chosen).toContain(`${chosen}::before`);
+  });
+
   it('draws its own eye as a control rather than as faint text', () => {
     // `--text-faint` is for text that is deliberately receding. A button is
     // not that, and this one was invisible for exactly that reason.

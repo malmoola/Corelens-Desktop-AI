@@ -59,9 +59,11 @@ const POLICY_OFF = {
 
 const browser = await chromium.launch();
 
-async function start(policy, vaultLocked = false) {
+// `noVault`: no vault was ever made on this computer, so there is nothing
+// to unlock and nothing saved.
+async function start(policy, vaultLocked = false, noVault = false) {
   const page = await browser.newPage({ viewport: { width: 1700, height: 1100 } });
-  await page.addInitScript(({ p, policy, vaultLocked }) => {
+  await page.addInitScript(({ p, policy, vaultLocked, noVault }) => {
     const listeners = {}, callbacks = {};
     let next = 1;
     let sessions = 0;
@@ -88,9 +90,11 @@ async function start(policy, vaultLocked = false) {
         if (cmd === "list_projects") return Promise.resolve([meta]);
         if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
         if (cmd === "admin_policy") return Promise.resolve(policy ?? []);
-        if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: !vaultLocked, credentials: 3, minimumPassphrase: 12, keptInKeychain: !vaultLocked });
+        if (cmd === "vault_status") return Promise.resolve(noVault
+          ? { exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12, keptInKeychain: false }
+          : { exists: true, unlocked: !vaultLocked, credentials: 3, minimumPassphrase: 12, keptInKeychain: !vaultLocked });
         // The vault: a login of the project's, a device's own, and an API key that is never offered to a shell.
-        if (cmd === "list_credentials") return Promise.resolve(vaultLocked ? [] : [
+        if (cmd === "list_credentials") return Promise.resolve(vaultLocked || noVault ? [] : [
           { id: "cred-ops", label: "Ops", kind: "ssh", username: "ops", detail: "", hasSecondSecret: false },
           { id: "cred-dev", label: "CORE-SW1 login", kind: "ssh", username: "netadmin", detail: "", hasSecondSecret: false },
           { id: "cred-api", label: "REST key", kind: "api", username: "", detail: "", hasSecondSecret: false },
@@ -102,6 +106,12 @@ async function start(policy, vaultLocked = false) {
           }
           // A device that refuses whatever login it is offered.
           if (args.address === "198.51.100.77") return Promise.reject("198.51.100.77 refused the login. Check the user name and password.");
+          // A login that takes its time: the session opens when the harness says.
+          if (args.address === "198.51.100.88") {
+            sessions += 1;
+            const id = `ssh-${sessions}`;
+            return new Promise((resolve) => { window.__releaseSlow = () => resolve(id); });
+          }
           sessions += 1;
           return Promise.resolve(`ssh-${sessions}`);
         }
@@ -110,12 +120,21 @@ async function start(policy, vaultLocked = false) {
           sessions += 1;
           return Promise.resolve(`telnet-${sessions}`);
         }
-        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+        // A settings table for the form's earlier addresses, and every write to it.
+        window.__settings ??= {};
+        window.__settingWrites ??= [];
+        if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", ...window.__settings });
+        if (cmd === "set_setting") {
+          window.__settingWrites.push(args);
+          if (args.value === null || args.value === undefined) delete window.__settings[args.key];
+          else window.__settings[args.key] = args.value;
+          return Promise.resolve();
+        }
         if (cmd === "save_project") return Promise.resolve();
         return Promise.resolve([]);
       },
     };
-  }, { p: project, policy, vaultLocked });
+  }, { p: project, policy, vaultLocked, noVault });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await settle(page);
@@ -143,6 +162,12 @@ const pass = form.locator('[data-field="connect-password"]');
 const go = form.locator('[data-action="connect-open"]');
 const problem = () => form.locator(".cv-problem").innerText().catch(() => "");
 const docBefore = await page.evaluate(() => JSON.stringify(window.__cvStore.getState().doc));
+
+// The address field offers the project's devices by name and address.
+const offered = async () => form.locator('[data-region="connect-offers"] option').evaluateAll((os) => os.map((o) => ({ value: o.value, label: o.label })));
+check("the address field offers the project's devices by name and address",
+  (await address.getAttribute("list")) !== null && JSON.stringify((await offered())[0]) === JSON.stringify({ value: "192.0.2.10", label: "CORE-SW1" }),
+  JSON.stringify(await offered()));
 
 const logins = await login.locator("option").allInnerTexts();
 check("the saved logins offered are the device logins of the vault, a device's own among them",
@@ -310,6 +335,50 @@ await settle(page);
 check("the form opened again has no user name and no password in it",
   (await user.inputValue()) === "" && (await pass.inputValue()) === "");
 
+// The addresses opened from the form are offered again after the
+// project's devices, and kept with the project as addresses alone.
+{
+  const offers = await offered();
+  check("the form opened again offers the addresses it opened before, after the devices",
+    offers[0]?.value === "192.0.2.10" && offers.some((o) => o.value === "198.51.100.21" && o.label === "Connected to before"),
+    JSON.stringify(offers));
+  check("but not one whose session was refused", !offers.some((o) => o.value === "198.51.100.77"), JSON.stringify(offers));
+  const writes = await page.evaluate(() => window.__settingWrites);
+  check("only the recent addresses are written to settings", writes.length > 0 && writes.every((w) => w.key === "sshRecentAddresses"), JSON.stringify(writes.map((w) => w.key)));
+  const stored = await page.evaluate(() => window.__settings.sshRecentAddresses ?? "");
+  const list = (() => { try { return JSON.parse(stored); } catch { return null; } })();
+  check("as a list of addresses, newest first",
+    Array.isArray(list) && list[0] === "198.51.100.21" && list.every((a) => typeof a === "string" && /^[0-9A-Za-z.:-]+$/.test(a)), stored);
+  const everyWrite = JSON.stringify(writes);
+  check("and no write to settings holds the password, the user name or a port",
+    !everyWrite.includes(FAKE) && !everyWrite.includes("typed-user") && !everyWrite.includes("2222") && !everyWrite.includes("2022"), everyWrite);
+}
+
+// A session that opens after another project was opened adds its address
+// to neither project's list.
+{
+  await address.fill("198.51.100.88");
+  await login.selectOption("cred-dev");
+  await go.click();
+  await settle(page);
+  const before = await page.evaluate(() => window.__settingWrites.length);
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    window.__keptMeta = s.meta;
+    window.__cvStore.setState({ meta: { ...s.meta, id: "elsewhere" } });
+  });
+  await page.evaluate(() => window.__releaseSlow());
+  await settle(page);
+  const late = await page.evaluate((n) => window.__settingWrites.slice(n), before);
+  check("a session that opens after the project changed writes no recent address", late.length === 0, JSON.stringify(late));
+  await page.evaluate(() => window.__cvStore.setState({ meta: window.__keptMeta }));
+  await settle(page);
+  if ((await form.count()) === 0 || !(await form.isVisible())) {
+    await page.locator('[data-action="connect-toggle"]').click();
+    await settle(page);
+  }
+}
+
 // ------------------------------------------------------------ IPv6, host name
 
 await address.fill("[2001:db8::20]");
@@ -399,6 +468,40 @@ check("with the password empty, and the user name too", (await pass.inputValue()
 check("over SSH", (await form.locator('[data-field="connect-protocol"]').inputValue()) === "ssh");
 check("and sends nothing", (await page.evaluate(() => window.__opened.length + window.__telnet.length)) === sentBefore);
 
+// Connecting again from the form opens in the ended tab: one tab for the
+// address, its screen kept, not a dead one beside a live one.
+{
+  const tabKey = typedSession?.tabKey;
+  await user.fill("typed-user");
+  await pass.fill(FAKE);
+  await go.click();
+  await settle(page);
+  const same = await page.evaluate(() => window.__cvStore.getState().sshSessions.filter((x) => x.address === "198.51.100.21"));
+  check("connecting again from the form reuses the ended tab", same.length === 1 && same[0].status === "open" &&
+    same[0].tabKey === tabKey && same[0].id !== typedSession?.id, JSON.stringify(same));
+  check("and it is the tab in front", (await page.evaluate(() => window.__cvStore.getState().sshActive)) === same[0]?.id);
+  check("one tab of that name on the strip", (await page.locator(".cv-ssh-tab", { hasText: "198.51.100.21:2222" }).count()) === 1,
+    (await page.locator(".cv-ssh-tab").allInnerTexts()).join(" | "));
+}
+
+// An address typed that is a drawn device's is that device's session: its
+// name on the tab, and the device named to the backend.
+{
+  if ((await form.count()) === 0) {
+    await page.locator('[data-action="connect-toggle"]').click();
+    await settle(page);
+  }
+  await address.fill("192.0.2.10");
+  await portField.fill("2262");
+  await login.selectOption("cred-ops");
+  await go.click();
+  await settle(page);
+  const call = await page.evaluate(() => window.__opened.at(-1));
+  check("an address typed that a drawn device has opens as that device's session", call?.address === "192.0.2.10" && call?.deviceId === "a", JSON.stringify(call));
+  const named = await page.evaluate(() => window.__cvStore.getState().sshSessions.find((x) => x.address === "192.0.2.10"));
+  check("in a tab named after the device", named?.label === "CORE-SW1" && named?.nodeId === "a", JSON.stringify(named));
+}
+
 // ------------------------------------------------ nothing drawn or kept
 
 const docAfter = await page.evaluate(() => JSON.stringify(window.__cvStore.getState().doc));
@@ -437,15 +540,56 @@ const locked = await start(null, true);
 const form3 = locked.locator('[data-region="ssh-connect"]');
 check("with the vault locked no saved login can be chosen",
   await form3.locator('select[aria-label="Saved login"]').isDisabled());
+{
+  const shown = await form3.locator('select[aria-label="Saved login"]').evaluate((el) => el.selectedOptions[0]?.textContent ?? "");
+  check("and the field says the vault is locked", shown === "Vault locked", shown);
+}
 await form3.locator('[data-field="connect-address"]').fill("198.51.100.60");
 await form3.locator('[data-field="connect-user"]').fill("typed-user");
 await form3.locator('[data-field="connect-password"]').fill(FAKE);
+// The vault opened where the login is chosen: Enter in its passphrase
+// field opens the vault. It does not also press Connect on the form the
+// field stands in, which would dial the address with whatever is typed.
+{
+  await form3.locator('[data-action="unlock-vault"]').click();
+  const passphrase = form3.locator('.cv-keep-cred-form input[type="password"]').first();
+  await passphrase.waitFor();
+  const before = await locked.evaluate(() => ({ opened: window.__opened.length, unlocks: window.__calls.filter((c) => c === "unlock_vault").length }));
+  // Nothing typed yet: Enter has nothing to open the vault with, and still dials nothing.
+  await passphrase.press("Enter");
+  await settle(locked);
+  const empty = await locked.evaluate(() => ({ opened: window.__opened.length, unlocks: window.__calls.filter((c) => c === "unlock_vault").length }));
+  check("Enter in an empty vault passphrase field neither opens the vault nor presses Connect",
+    empty.opened === before.opened && empty.unlocks === before.unlocks, `${JSON.stringify(before)} ${JSON.stringify(empty)}`);
+  await passphrase.fill("not-a-real-passphrase");
+  await passphrase.press("Enter");
+  await settle(locked);
+  const after = await locked.evaluate(() => ({ opened: window.__opened.length, unlocks: window.__calls.filter((c) => c === "unlock_vault").length }));
+  check("Enter with the passphrase typed opens the vault, once", after.unlocks === before.unlocks + 1, `${JSON.stringify(before)} ${JSON.stringify(after)}`);
+  check("and does not press Connect on the form around it: no session is opened", after.opened === before.opened, `${JSON.stringify(before)} ${JSON.stringify(after)}`);
+}
+
 await form3.locator('[data-action="connect-open"]').click();
 await settle(locked);
 const lockedCall = await locked.evaluate(() => window.__opened.at(-1));
 check("and a typed login still opens a session",
   lockedCall?.address === "198.51.100.60" && JSON.stringify(lockedCall?.login) === JSON.stringify({ username: "typed-user", password: FAKE }) &&
   (await locked.locator(".cv-ssh-tab", { hasText: "198.51.100.60" }).count()) === 1, JSON.stringify(lockedCall));
+
+await locked.close();
+
+// ------------------------------------------------ no vault yet
+
+const none = await start(null, false, true);
+const form4 = none.locator('[data-region="ssh-connect"]');
+{
+  const select = form4.locator('select[aria-label="Saved login"]');
+  const shown = await select.evaluate((el) => el.selectedOptions[0]?.textContent ?? "");
+  check("where no vault was ever made the field says so, and does not call it locked", shown === "No vault yet", shown);
+  check("no saved login can be chosen, there being none", await select.isDisabled());
+  const why = (await select.getAttribute("title")) ?? "";
+  check("and it says how one comes to be, with nothing to unlock", /saving a login makes/i.test(why) && !/unlock/i.test(why), why);
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

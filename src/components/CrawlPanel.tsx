@@ -1,20 +1,23 @@
 import { scannedOf } from '../lib/subnetScan';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
-import { incompleteNote } from '../lib/incomplete';
 import { monitoredEdges, monitoredNodes } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
-import { startDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
+import { startDiscoverRun, stopDiscoverRun, watchDiscoverRuns } from '../lib/discoverRun';
+import { watchCollectionRuns } from '../lib/collectionRun';
 import {
   ipc,
   isDesktop,
   type CrawlDetails,
   type CrawledDevice,
+  type CollectionInput,
+  type CollectionRunSummary,
+  type CollectionScope,
   type CrawlResult,
   type DeviceClassName,
   type Neighbor,
@@ -22,66 +25,80 @@ import {
   type StoredSettings,
 } from '../lib/ipc';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
+import { useVaultRefusal, useVaultState } from './VaultGate';
 import { CollectionPanel } from './CollectionPanel';
+import { PortInput } from './PortInput';
+import { platformName, roleName } from '../lib/discoveryNames';
+import { runName } from '../lib/runName';
+import { isStopping } from '../lib/jobs';
+import { INFRASTRUCTURE_KINDS, OFFERED_PLATFORMS, againInput, formOf, heldInput, leavesALimit, loginGiven, publicRangesOf, savedOf, waitsForThePerson, whereInput, withOfferedPlatform, withoutPublicRanges, type ScopeForm } from '../lib/collectAgain';
 import { DiscoverDeviceList } from './DiscoverDeviceList';
 import { bindingsFor, ruleProblem, type CredentialRule } from '../lib/credentialBindings';
-import { leftOutGroups, leftOutLine, withSeeds } from '../lib/leftOut';
+import { leftOutGroups, leftOutLine, notVisited, limitAddresses, SEEDS_MOST, withSeedsCounted, type SeedsAdded } from '../lib/leftOut';
+import { lastOpenableRun, offeredRunLine, openRunResult } from '../lib/lastRun';
 import { UnreachedList } from './UnreachedList';
+import { FailedDevices } from './FailedDevices';
+import { ShowInFolder } from './ShowInFolder';
+import { CrawlResultsTable } from './CrawlResultsTable';
 import {
-  classicRunning, crawlDebugLogPath, crawlFailures, crawlForm, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
-  resultRows, startCrawlRun, watchCrawlRuns,
+  classicRunning, crawlDebugLogPath, crawlFailures, crawlForm, crawlKeptLeftOut, crawlLeftOut, crawlLiveFailed, crawlPush, crawlResult, crawlReview, crawlRows, crawlSeenKeys, crawlStatus, crawlSupportResult, crawlTable,
+  resultRows, startCrawlRun, watchCrawlRuns, type Found,
 } from '../lib/crawlRun';
 import { useKept } from '../lib/keptState';
 import { uid } from '../lib/id';
 import { seedsFromCsv } from '../lib/seeds';
-import { discoverySuggestions, fillSummary } from '../lib/discoverySuggestions';
+import { discoverySuggestions, filledFrom, fillSummary } from '../lib/discoverySuggestions';
 import { dryRun, inCidr, ipToInt, parseCidr, type DryRunPlan } from '../lib/dryRun';
 import { reconcile, type Change } from '../lib/reconcile';
-import { keptIdentities, reviewable } from '../lib/reviewFilter';
+import { keptIdentities, listedIdentities, reviewable } from '../lib/reviewFilter';
+import { REVIEW_FILTER_FROM, reviewGroups, withTicks, type ReviewKind } from '../lib/reviewGroups';
+import { CLASS_LABEL, resultMatches } from '../lib/resultRows';
+import { canDiscover, fromVault, runBar } from '../lib/discoverReady';
 import { readProfile, type CrawlProfile } from '../lib/crawlProfiles';
-import { crawlFindings, FINDING_LABEL, type DrawnLink } from '../lib/crawlFindings';
+import { crawlFindings, drawnCables, FINDING_LABEL } from '../lib/crawlFindings';
 import { onKnownEndpointsSaved, readKnownEndpoints, type KnownEntry } from '../lib/knownEndpoints';
+import { howJudged } from '../lib/incomplete';
 import { INTENT_KINDS, intentFindings, intentUnjudged, newIntentRule, ruleComplete, ruleLabel, type IntentKind, type IntentRule } from '../lib/intentChecks';
 import { stateCounts, STATE_LABEL, tableRows, type CrawlTable } from '../lib/crawlTable';
 import { SubnetList } from './SubnetList';
 import { publicRangeNote } from '../lib/subnetReach';
 import { forbidOlderSshFromSetting, forbidOlderSshToSetting, olderSshForRun } from '../lib/olderSsh';
 import { collectorPace, PACE_CHOICES, paceFromSetting, paceToSetting } from '../lib/runPace';
-import { failureAdvice, failureHeading, reasonWithoutAddress } from '../lib/failures';
 import { newProbe } from '../lib/probes';
 import { foldedMessage } from '../lib/earlierDraws';
 import { buildTopology } from '../lib/topology';
-import { ChangeReport } from './ChangeReport';
+import { ChangeReport, type ComparedPage } from './ChangeReport';
 import { inferredSwitches, selectAttached, vendorCounts, attachedRows, sortAttachedRows, type AttachedColumn } from '../lib/attached';
+import { USUAL_PORT } from '../lib/devicePort';
+import type { HandedTarget } from '../lib/backupTargets';
 import type { DeviceNodeData } from '../types/domain';
 import { activePage } from '../lib/pages';
-import { loginKindsFromSetting, loginKindsToSetting, oneOf } from '../lib/scanMemory';
+import {
+  DEVICE_LIMIT_DEFAULT,
+  DEVICE_LIMITS,
+  deviceLimitFromSetting,
+  deviceLimitToSetting,
+  jumpServerFromSetting,
+  jumpServerToSetting,
+  loginKindsFromSetting,
+  loginKindsToSetting,
+  oneOf,
+} from '../lib/scanMemory';
 
 import { ChromeIcon } from './chromeIcons';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
-import { useEnginesInUse, useSessionEngineSwitchState } from '../lib/sessionEngineSwitch';
-const CLASS_LABEL: Record<DeviceClassName, string> = {
-  router: 'Router',
-  switch: 'Switch',
-  firewall: 'Firewall',
-  'wireless-controller': 'Wireless controller',
-  'access-point': 'Access point',
-  phone: 'Phone',
-  camera: 'Camera',
-  printer: 'Printer',
-  server: 'Server',
-  endpoint: 'Endpoint',
-  unknown: 'Unknown',
-};
+import { standsForDevice } from '../lib/deviceKind';
+
+/** The platforms a collector run can be told its devices are, and the
+ *  roles; the hosts too: Linux and Proxmox (`hosts`), ESXi, Windows. */
+const ROLES = ['switch', 'router', 'firewall', 'wlc', 'host'];
 
 /** The glyphs the canvas already knows, keyed by discovered class. */
-/** Classes the crawl logs into by default. */
-const INFRASTRUCTURE: DeviceClassName[] = ['router', 'switch', 'firewall', 'wireless-controller'];
+/** A list's choices with the one in force among them: an earlier run may
+ *  have been sent a number the form does not offer. */
+const offering = (choices: readonly number[], now: number): number[] => (choices.includes(now) ? [...choices] : [...choices, now].sort((a, b) => a - b));
 /** How many addresses of one reason the not-visited list shows; the rest are counted. */
 const LEFT_OUT_SHOWN = 200;
-/** The most devices the collector takes at once while any OS goes through
- *  the Python sidecar, a process per device; `at_once_for` in collection.rs. */
-const COLLECTOR_SIDECAR_AT_ONCE = 8;
 
 /** Everything that can be ticked as somewhere to log in to. Phones, printers
  *  and cameras are on the list because someone may genuinely want to, not
@@ -217,13 +234,19 @@ export function CrawlPanel({
   /** Hands devices to the Backups tab, which owns the credentials and the
    *  folder. Duplicating the backup form here would mean two places to keep
    *  right. */
-  onBackup: (targets: { address: string; name: string }[]) => void;
+  onBackup: (targets: HandedTarget[]) => void;
 }) {
   // The document is read when a button is pressed, never followed: the form
   // shows nothing of the page, and following it drew the whole form again
   // for every click, drop and key on the canvas.
   const meta = useStore((s) => s.meta);
   const [seed, setSeed] = useState('');
+  // Addresses a run left behind, added to the seeds up to what a run takes.
+  const addSeeds = (addresses: string[]): SeedsAdded => {
+    const got = withSeedsCounted(seed, addresses);
+    setSeed(got.text.split(/\n/).join(', '));
+    return got;
+  };
   const [subnets, setSubnets] = useState<string[]>([]);
   // The subnets whose scan box is ticked.
   const [sweep, setSweep] = useState<string[]>([]);
@@ -271,8 +294,13 @@ export function CrawlPanel({
     sessionRetries, loginGapSecs: loginGap, jumpGapSecs: jumpGap, commandPauseMs: commandPause,
   }), [concurrency, perHost, retries, sessionRetries, loginGap, jumpGap, commandPause]);
   const [port, setPort] = useState(22);
+  // Whether the port fields hold a port: while one does not, nothing starts.
+  const [portOk, setPortOk] = useState(true);
+  const [jumpPortOk, setJumpPortOk] = useState(true);
   const [credentialId, setCredentialId] = useState<string | null>(null);
   const [maxHops, setMaxHops] = useState(4);
+  // The most devices one run may visit; kept with the project.
+  const [maxDevices, setMaxDevices] = useState(DEVICE_LIMIT_DEFAULT);
   const [preference, setPreference] = useState<'loopback' | 'management' | 'first'>('loopback');
   // SNMP is optional and only used where SSH is refused, so it lives behind a
   // disclosure rather than adding six more fields to the main row.
@@ -297,19 +325,43 @@ export function CrawlPanel({
   const discoverDevices = useStore((s) => s.discoverDevices);
   const [status, setStatus] = useKept(crawlStatus);
   const running = runningClassic || discoverRun !== null;
+  // Stop was pressed, here or on the job strip.
+  const stopping = useStore((s) => Boolean(s.discoverRun?.stopping) || isStopping(s.jobs, s.discoverRun ? 'collect' : 'crawl'));
   // The collector chosen: the controls only the classic crawler reads say
   // so, and the ones only the collector reads are offered.
   const collectorChosen = engine === 'collector';
   useEffect(() => {
     void watchDiscoverRuns();
+    // The live log and the end of a run started here, heard with the
+    // runs view under Advanced folded.
+    watchCollectionRuns();
   }, []);
   useEffect(() => {
     if (discoverRun) setStatus(discoverRun.status);
   }, [discoverRun, setStatus]);
-  // The REST side for a FortiGate or AOS-CX, as the Collect tab has it.
+  // The REST side for a FortiGate or AOS-CX, and for the FMC named under Advanced.
   const [apiCredentialId, setApiCredentialId] = useState<string | undefined>();
+  // The collector's own options, under Advanced: the platform and role
+  // given instead of recognised, light commands only, the FMC that manages
+  // the FTDs, and asking again what a device refused on its last run,
+  // which belongs to one press and is not kept.
+  const [osHint, setOsHint] = useState('');
+  const [role, setRole] = useState('');
+  const [lightOnly, setLightOnly] = useState(false);
+  const [fmcHost, setFmcHost] = useState('');
+  const [askAgain, setAskAgain] = useState(false);
+  // A folder of captured output, read through the collector with no device.
+  const [importFolder, setImportFolder] = useState('');
+  // Collect again: what an earlier run was pointed at, held for the next
+  // Discover when its login has to be typed or its subnets hold a public
+  // range; and what Collect again did, said on the run timeline. The form
+  // shows the held run meanwhile: `formWas` is what it held before, which
+  // is what the project keeps of its scan and what the form goes back to.
+  const [againScope, setAgainScope] = useState<{ run: string; scope: CollectionScope; formWas: ScopeForm } | null>(null);
+  const [againNote, setAgainNote] = useState<string | null>(null);
   const [pushMessage, setPushMessage] = useKept(crawlPush);
   const [problem, setProblem] = useState<string | null>(null);
+  useVaultRefusal(problem, () => setProblem(null));
   const [rows, setRows] = useKept(crawlRows);
   // Written only by the final result, never by the event stream. The two
   // arrive on separate channels with no ordering between them, so letting both
@@ -323,41 +375,33 @@ export function CrawlPanel({
   // Chosen before the run: the classes the crawl is allowed to log into.
   // Everything discovered is drawn either way — this only decides what gets a
   // connection attempt, which is what sets off intrusion alerts.
-  const [loginClasses, setLoginClasses] = useState<DeviceClassName[]>(INFRASTRUCTURE);
+  const [loginClasses, setLoginClasses] = useState<DeviceClassName[]>([...INFRASTRUCTURE_KINDS]);
   const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
   const telnetOff = !!useAdminPolicy()?.telnetOff;
   // Reach each device by hopping through the one that found it.
   const [hopThrough, setHopThrough] = useState(false);
-  // The older SSH algorithms, which both session engines treat alike: a
-  // device that agrees on none of the newer ones is connected to once
-  // more with the older ones offered after them. The addresses named here
-  // are offered them at the first connection, and the tick forbids the
-  // second connection for every device not named. Offered with the
-  // collector, whichever engine carries a session; the classic crawler
+  // The older SSH algorithms: a device that agrees on none of the newer
+  // ones is connected to once more with the older ones offered after
+  // them. The addresses named here are offered them at the first
+  // connection, and the tick forbids the second connection for every
+  // device not named. Offered with the collector; the classic crawler
   // reads neither.
   const [legacySsh, setLegacySsh] = useState('');
   const [forbidOlderSsh, setForbidOlderSsh] = useState(false);
   const olderSsh = useMemo(() => ({ addresses: legacySsh, forbidOthers: forbidOlderSsh }), [legacySsh, forbidOlderSsh]);
-  const engineSwitch = useSessionEngineSwitchState();
-  const enginesOn = engineSwitch.on;
-  const engines = useEnginesInUse(enginesOn);
-  // One session engine for every device on this run, or as Settings has
-  // each OS (the Rust engine by default). Never saved: a run put on the
-  // Python sidecar is not the next run's default.
-  const [runEngine, setRunEngine] = useState<'settings' | 'rust' | 'sidecar'>('settings');
-  const sessionEngineOverride = enginesOn && runEngine !== 'settings' ? runEngine : undefined;
-  // Whether every session of this run goes through the Rust engine: the
-  // run's own engine where one is chosen, otherwise each OS's.
-  const everyRust = sessionEngineOverride === 'rust' || (sessionEngineOverride !== 'sidecar' && engines.everyRust);
   const legacyOffered = collectorChosen;
   // A jump server the devices are reached through, by an SSH tunnel the
-  // Rust session engine opens, the default engine, so it is offered with
-  // the collector whatever the switch. Its login is a saved one of its
-  // own, never the devices' and never offered to a device in turn.
+  // collector's session opens, so it is offered with the collector. Its
+  // login is a saved one of its own, never the devices' and never offered
+  // to a device in turn.
   const jumpOffered = collectorChosen;
   const [jumpOn, setJumpOn] = useState(false);
   const [jumpHost, setJumpHost] = useState('');
   const [jumpPort, setJumpPort] = useState(22);
+  // Counted up each time the form's ports are set from here (a kept scan,
+  // a held run, a profile), so that a port field left empty shows the port
+  // again even where it is the one the form already held.
+  const [portsGiven, setPortsGiven] = useState(0);
   const [jumpCredentialId, setJumpCredentialId] = useState<string | undefined>(undefined);
   const [jumpReach, setJumpReach] = useState('');
   const jumpServer = jumpOffered && jumpOn
@@ -366,6 +410,7 @@ export function CrawlPanel({
   // A jump server ticked without its address or its own login cannot be
   // used, so the run does not start until both are given.
   const jumpIncomplete = !!jumpServer && (!jumpServer.host || !jumpServer.credentialId);
+  const portsOk = portOk && (!jumpServer || jumpPortOk);
   // Silent devices — the ones that announce nothing — are drawn only when
   // asked for. A flat /24 can hold two hundred, and drawing them all buries
   // the topology the diagram exists to show.
@@ -382,6 +427,8 @@ export function CrawlPanel({
   const [backupPassword, setBackupPassword] = useState('');
   const [backupEnable, setBackupEnable] = useState('');
   const [result, setResult] = useKept(crawlResult);
+  // The result whose changes were last applied to the diagram, if it is still the one shown.
+  const [appliedFrom, setAppliedFrom] = useState<Found | null>(null);
 
   // Filter, applied after the crawl.
   const [classes, setClasses] = useState<DeviceClassName[]>([]);
@@ -416,7 +463,9 @@ export function CrawlPanel({
         if (st.scanSweep) setSweep(st.scanSweep.split(',').filter(Boolean));
         if (st.scanFollowAnywhere) setFollowAnywhere(st.scanFollowAnywhere === 'true');
         if (st.scanPort) setPort(Number(st.scanPort) || 22);
+        setPortsGiven((n) => n + 1);
         if (st.scanMaxHops) setMaxHops(Number(st.scanMaxHops) || 4);
+        if (st.scanMaxDevices) setMaxDevices(deviceLimitFromSetting(st.scanMaxDevices));
         // What *this project* keeps wins over the machine-wide
         // setting. The setting is one scan's shape for whoever opens the app;
         // the project's credentials belong to the estate it describes, and a
@@ -442,6 +491,24 @@ export function CrawlPanel({
         if (st.scanHopThrough) setHopThrough(st.scanHopThrough === 'true');
         if (st.scanSecondFactor) setSecondFactor(st.scanSecondFactor === 'true');
         if (forbidOlderSshFromSetting(st.scanForbidOlderSsh)) setForbidOlderSsh(true);
+        // The addresses offered the older SSH algorithms, the jump server
+        // (its saved login by id, never a typed one) and the API login by
+        // id: a site reached through a jump server is reached through it
+        // again after a look at another tab.
+        if (st.scanLegacySsh) setLegacySsh(st.scanLegacySsh);
+        const jump = jumpServerFromSetting(st.scanJumpServer);
+        if (jump) {
+          setJumpOn(jump.on);
+          setJumpHost(jump.host);
+          setJumpPort(jump.port);
+          setJumpCredentialId(jump.credentialId);
+          setJumpReach(jump.reach);
+        }
+        if (st.scanApiCredentialId) setApiCredentialId(st.scanApiCredentialId);
+        if (st.scanOsHint && OFFERED_PLATFORMS.includes(st.scanOsHint)) setOsHint(st.scanOsHint);
+        if (st.scanRole) setRole(st.scanRole);
+        if (st.scanLightOnly) setLightOnly(st.scanLightOnly === 'true');
+        if (st.scanFmcHost) setFmcHost(st.scanFmcHost);
         // How hard this estate's runs push: kept with the project.
         if (st.scanPace) {
           const kept = paceFromSetting(st.scanPace);
@@ -471,26 +538,44 @@ export function CrawlPanel({
     };
   }, []);
 
+  // The fields an earlier run is shown in when it is collected again.
+  const scopeForm = useMemo<ScopeForm>(() => ({
+    engine, seed, port, osHint, role, lightOnly, credentialId, apiCredentialId, fmcHost,
+    maxHops, maxDevices, subnets, sweep, followAnywhere, loginClasses, transport, hopThrough,
+    jump: { on: jumpOn, host: jumpHost, port: jumpPort, credentialId: jumpCredentialId, reach: jumpReach },
+  }), [engine, seed, port, osHint, role, lightOnly, credentialId, apiCredentialId, fmcHost, maxHops, maxDevices, subnets, sweep, followAnywhere, loginClasses, transport, hopThrough, jumpOn, jumpHost, jumpPort, jumpCredentialId, jumpReach]);
+
   // Saved as it is changed rather than on scan, so a run that is set up and
   // then abandoned is still there tomorrow.
   useEffect(() => {
     if (!restored) return;
+    // A run held from Collect again is in the form for one press: what
+    // the project keeps of those fields is what the form held before it.
+    const own = savedOf(scopeForm, againScope?.formWas);
     const save: [keyof StoredSettings, string | null][] = [
-      ['scanSeed', seed.trim() || null],
-      ['scanSubnets', subnets.length ? subnets.join(',') : null],
-      ['scanSweep', scannedOf(subnets, sweep).join(',') || null],
-      ['scanFollowAnywhere', followAnywhere ? 'true' : null],
-      ['scanPort', String(port)],
-      ['scanMaxHops', String(maxHops)],
-      ['scanCredentialId', credentialId],
+      ['scanSeed', own.seed.trim() || null],
+      ['scanSubnets', own.subnets.length ? own.subnets.join(',') : null],
+      ['scanSweep', scannedOf(own.subnets, own.sweep).join(',') || null],
+      ['scanFollowAnywhere', own.followAnywhere ? 'true' : null],
+      ['scanPort', String(own.port)],
+      ['scanMaxHops', String(own.maxHops)],
+      ['scanMaxDevices', deviceLimitToSetting(own.maxDevices)],
+      ['scanCredentialId', own.credentialId],
       ['scanSnmpRows', snmpOpen ? snmpRowsShape(snmpRows) : null],
-      ['scanLoginKinds', loginKindsToSetting(loginClasses)],
-      ['scanEngine', engine === 'collector' ? null : engine],
-      ['scanTransport', transport === 'ssh' ? null : transport],
-      ['scanHopThrough', hopThrough ? 'true' : null],
+      ['scanLoginKinds', loginKindsToSetting(own.loginClasses)],
+      ['scanEngine', own.engine === 'collector' ? null : own.engine],
+      ['scanTransport', own.transport === 'ssh' ? null : own.transport],
+      ['scanHopThrough', own.hopThrough ? 'true' : null],
       ['scanSecondFactor', secondFactor ? 'true' : null],
       ['scanForbidOlderSsh', forbidOlderSshToSetting(forbidOlderSsh)],
       ['scanPace', paceToSetting(runPace)],
+      ['scanLegacySsh', legacySsh.trim() || null],
+      ['scanJumpServer', jumpServerToSetting(own.jump)],
+      ['scanApiCredentialId', own.apiCredentialId || null],
+      ['scanOsHint', own.osHint || null],
+      ['scanRole', own.role || null],
+      ['scanLightOnly', own.lightOnly ? 'true' : null],
+      ['scanFmcHost', own.fmcHost.trim() || null],
     ];
     // One write for the key that changed, not one for each key at every
     // keystroke, and none for a form that still says what was read.
@@ -500,24 +585,73 @@ export function CrawlPanel({
       void ipc.setSetting(key, value).catch(() => {});
     }
     scanWritten.current = new Map([...(written ?? []), ...save]);
-  }, [restored, seed, subnets, sweep, followAnywhere, port, maxHops, credentialId, snmpOpen, snmpRows, loginClasses, engine, transport, hopThrough, secondFactor, forbidOlderSsh, runPace]);
+  }, [restored, scopeForm, snmpOpen, snmpRows, secondFactor, forbidOlderSsh, runPace, legacySsh, againScope]);
 
   // Whether the form could start a run, for the first-crawl tour: the
   // same two conditions the Discover button is enabled on.
   const formSeed = Boolean(seed.trim());
-  const formLogin = Boolean(credentialId || (username && password));
+  const formLogin = loginGiven({ credentialId, username, password }, againScope !== null);
   useEffect(() => {
     crawlForm.set((was) => (was.seed === formSeed && was.login === formLogin ? was : { seed: formSeed, login: formLogin }));
   }, [formSeed, formLogin]);
+  // A run takes the saved logins it uses out of the vault before it begins.
+  // Locked, the vault stops a run a saved login was chosen for: the run's
+  // own, the jump server's, the API's or an SNMP row's. A run that starts
+  // with a typed login goes without the others the project keeps, which the
+  // form says beforehand and the bar goes on saying of the run.
+  const { vault } = useVaultState();
+  const vaultShut = vault.exists && !vault.unlocked;
+  const [savedLogins, setSavedLogins] = useState<{ id: string; kind: string }[]>([]);
+  useEffect(() => {
+    if (!vaultShut) return;
+    let live = true;
+    void ipc.listCredentials().then((all) => { if (live) setSavedLogins(all.map(({ id, kind }) => ({ id, kind }))); }).catch(() => { if (live) setSavedLogins([]); });
+    return () => { live = false; };
+  }, [vaultShut, meta?.id]);
+  // The saved SNMP logins a run is sent: the rows' own, then the project's.
+  const projectSnmp = useStore((s) => s.doc.credentialDefaults?.snmp);
+  const snmpRowIds = snmpOpen ? snmpRowsForRun(snmpRows).savedIds : [];
+  const allSnmpIds = snmpOpen ? [...new Set([...snmpRowIds, ...(projectSnmp ?? [])])] : [];
+  // As text, so the panel is drawn again when they change and not at every
+  // edit of the diagram.
+  const ruled = useStore((s) => (vaultShut ? [...new Set(bindingsFor(s.doc).map((b) => b.credentialId))].join('\n') : ''));
+  const ruledIds = useMemo(() => new Set(ruled.split('\n')), [ruled]);
+  const vaultUse = fromVault({
+    shut: vaultShut,
+    chosen: Boolean(credentialId || jumpServer?.credentialId || (collectorChosen && apiCredentialId)
+      || snmpRowIds.length > 0 || againScope?.scope.snmpCredentialId),
+    kept: savedLogins.filter((c) => c.kind === 'ssh' || ruledIds.has(c.id) || allSnmpIds.includes(c.id)).length,
+  });
+  // Without the project's own, where a typed login goes without the vault.
+  const snmpSavedIds = vaultShut && !vaultUse.waits ? snmpRowIds : allSnmpIds;
+  /** What the Discover button waits for, which the run bar names. */
+  const ready = { seed: formSeed, login: formLogin, vaultLocked: vaultUse.waits, portsOk, jumpIncomplete };
+  const [ofRunLeftOut] = useKept(crawlKeptLeftOut);
+  const bar = runBar(ready, problem ?? status, running, { now: vaultUse.leftOut, ofRun: ofRunLeftOut });
 
   // A topology built from a collection run opens here, in the same
   // table and review a crawl fills — the way saved SNMP walks are read; and
   // A Discover run on the collector ends here the same way, with
   // the devices that failed and why.
   const pendingCrawlResult = useStore((s) => s.pendingCrawlResult);
+  // A result somebody asked to see is far below the form it was asked for
+  // from: the panel goes to where it begins, and the keyboard with it.
+  const resultRef = useRef<HTMLDivElement>(null);
+  const reveal = useRef(false);
+  useEffect(() => {
+    if (!reveal.current || !result) return;
+    reveal.current = false;
+    // Once the whole of it is laid out: until then what is under it is too
+    // short for it to be brought to the top.
+    const win = dockOwnerWindow();
+    win.requestAnimationFrame(() => win.setTimeout(() => {
+      resultRef.current?.scrollIntoView({ block: 'start' });
+      resultRef.current?.focus({ preventScroll: true });
+    }));
+  }, [result]);
   useEffect(() => {
     if (!pendingCrawlResult) return;
-    const built = { devices: pendingCrawlResult.devices, notVisited: pendingCrawlResult.notVisited };
+    const built = { devices: pendingCrawlResult.devices, notVisited: pendingCrawlResult.notVisited, cancelled: pendingCrawlResult.cancelled || undefined, readAt: pendingCrawlResult.readAt ?? Date.now(), within: pendingCrawlResult.within };
     crawlSeenKeys.set(new Set());
     setRows(resultRows(built, crawlSeenKeys.get()));
     setFailures((pendingCrawlResult.failures ?? []).map((f) => ({ address: f.address, reason: f.reason })));
@@ -525,8 +659,43 @@ export function CrawlPanel({
     setLeftOut(pendingCrawlResult.leftOut ?? null);
     setResult(built);
     setStatus(pendingCrawlResult.label);
+    reveal.current = Boolean(pendingCrawlResult.reveal);
     useStore.getState().setPendingCrawlResult(null);
   }, [pendingCrawlResult, setRows, setFailures, setLiveFailed, setLeftOut, setResult, setStatus]);
+
+  // A run's result is here until the project is closed. After that the tab
+  // opens empty while the run itself is kept with the project: the newest
+  // one that has a result is named above the form, one press from the
+  // review. Looked for only while there is nothing of a run to show, and
+  // again whenever a run ends, so that one collected from Advanced, which
+  // fills no review rows, is the one named.
+  // The offered run's name is written the way the Times setting says:
+  // read here so that the line is written again when the setting changes.
+  useStore((s) => s.settings.timeFormat);
+  const nothingFound = !running && rows.length === 0;
+  const [lastRun, setLastRun] = useState<CollectionRunSummary | null>(null);
+  const [openingLast, setOpeningLast] = useState(false);
+  const openProject = meta?.id ?? null;
+  const runsEnded = useStore((s) => s.runsEnded);
+  const collecting = useStore((s) => s.collectionRun.busy);
+  useEffect(() => {
+    if (!openProject || !nothingFound) return;
+    let live = true;
+    void ipc
+      .listCollectionRuns(openProject)
+      .then((runs) => { if (live) setLastRun(lastOpenableRun(runs)); })
+      .catch(() => { if (live) setLastRun(null); });
+    return () => { live = false; };
+  }, [openProject, nothingFound, runsEnded, collecting]);
+  const offeredRun = nothingFound && lastRun && lastRun.projectId === openProject ? lastRun : null;
+  const openLastRun = () => {
+    if (!offeredRun) return;
+    setProblem(null);
+    setOpeningLast(true);
+    void openRunResult(offeredRun)
+      .catch((err: unknown) => setProblem(err instanceof Error ? err.message : String(err)))
+      .finally(() => setOpeningLast(false));
+  };
 
   // The classic crawler's events and result are heard by one listener that
   // outlives the panel: a crawl goes on while another tab is shown, and
@@ -546,7 +715,7 @@ export function CrawlPanel({
         const r = await ipc.readSnmpWalk(await file.text());
         if (r.device) devices.push(r.device);
         for (const p of r.problems) notes.push(`${file.name}: ${p}`);
-        if (r.unknownRows > 0) notes.push(`${file.name}: ${r.unknownRows} rows named by MIBs this does not read (${r.unknownNames.slice(0, 3).join(', ')}${r.unknownNames.length > 3 ? '…' : ''}) — walk with -On to keep everything.`);
+        if (r.unknownRows > 0) notes.push(`${file.name}: ${t('plural.row', { count: r.unknownRows })} named by MIBs this does not read (${r.unknownNames.slice(0, 3).join(', ')}${r.unknownNames.length > 3 ? '…' : ''}) — walk with -On to keep everything.`);
       } catch (e) {
         notes.push(`${file.name}: ${String(e)}`);
       }
@@ -554,7 +723,7 @@ export function CrawlPanel({
     const names = new Set(devices.map((d) => d.hostname.toLowerCase()));
     const heard = new Map<string, Neighbor>();
     for (const d of devices) for (const n of d.neighbors) if (!names.has(n.shortName.toLowerCase())) heard.set(n.shortName.toLowerCase(), n);
-    const walked = { devices, notVisited: [...heard.values()] };
+    const walked = { devices, notVisited: [...heard.values()], readAt: Date.now() };
     crawlSeenKeys.set(new Set());
     setRows(resultRows(walked, crawlSeenKeys.get()));
     setFailures([]);
@@ -568,9 +737,8 @@ export function CrawlPanel({
   const snmpForRun = () =>
     snmpOpen ? snmpRowsForRun(snmpRows) : { typed: [], savedIds: [] };
 
-  /** A run, or under the collector with `planOnly` the preview of its plan:
-   *  each seed logged in to and recognised, and nothing more sent. */
-  const start = async (planOnly = false) => {
+  /** What an earlier run left in the review and the status, cleared for a new one from `seedText`. */
+  const clearForRun = (seedText: string) => {
     setProblem(null);
     setRows([]);
     setFailures([]);
@@ -581,69 +749,187 @@ export function CrawlPanel({
     setResult(null);
     // A live table left by an earlier run is not this run's.
     setTable(new Map());
-    seedRef.current = seed.trim();
-    if (engine === 'collector') {
+    seedRef.current = seedText.trim();
+  };
+
+  /** Sends one collector run, its live log under Advanced started afresh.
+   *  `again`: it repeats an earlier run's scope, and is compared when it ends. */
+  const launchCollection = async (input: CollectionInput, login: Parameters<typeof startDiscoverRun>[1], backup: Parameters<typeof startDiscoverRun>[2], again: boolean, keptLeftOut = 0) => {
+    useStore.getState().setCollectionRun({ live: [], finished: null, again: again ? true : null });
+    try {
+      await startDiscoverRun(input, login, backup, keptLeftOut);
+    } catch (err) {
+      useStore.getState().setCollectionRun({ again: null });
+      setProblem(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  /** Puts `form` in the fields a held run is shown in. */
+  const showInForm = (form: ScopeForm) => {
+    setEngine(form.engine);
+    setSeed(form.seed);
+    setPort(form.port);
+    setPortsGiven((n) => n + 1);
+    setOsHint(form.osHint);
+    setRole(form.role);
+    setLightOnly(form.lightOnly);
+    setCredentialId(form.credentialId);
+    setApiCredentialId(form.apiCredentialId);
+    setFmcHost(form.fmcHost);
+    setMaxHops(form.maxHops);
+    setMaxDevices(form.maxDevices);
+    setSubnets(form.subnets);
+    setSweep(form.sweep);
+    setFollowAnywhere(form.followAnywhere);
+    setLoginClasses(form.loginClasses);
+    setTransport(form.transport);
+    setHopThrough(form.hopThrough);
+    setJumpOn(form.jump.on);
+    setJumpHost(form.jump.host);
+    setJumpPort(form.jump.port);
+    setJumpCredentialId(form.jump.credentialId);
+    setJumpReach(form.jump.reach);
+  };
+
+  /** Lets go of a held run: the form shows the project's own scan again. */
+  const letGoOfHeld = () => {
+    if (againScope) showInForm(againScope.formWas);
+    setAgainScope(null);
+  };
+
+  /** Collect again, from the run timeline: the chosen run's scope sent in
+   *  one press with its saved login, the form untouched; where the login
+   *  was typed or the subnets hold a public range, shown in this form and
+   *  held for Discover. Either way the scan the project keeps is its own. */
+  const collectAgain = (run: CollectionRunSummary) => {
+    const projectId = meta?.id;
+    if (!projectId || !run.scope) return;
+    // A platform an earlier version offered and this one has no catalog for
+    // is left out of the form, of the scope held for Discover and of what
+    // one press sends: each device is then recognised by its own answer.
+    const s = withOfferedPlatform(run.scope);
+    const waits = waitsForThePerson(s);
+    if (waits) {
+      // What the form held before the first run was put in it, not the
+      // run it may be showing now.
+      const formWas = againScope?.formWas ?? scopeForm;
+      showInForm(formOf(s));
+      setAgainScope({ run: runName(run.startedMs), scope: s, formWas });
+      setProblem(null);
+      setAgainNote(
+        waits.typeLogin
+          ? t('collect.again.typeLogin', { run: runName(run.startedMs) }) + (waits.publicRanges.length ? ` ${t('collect.again.alsoPublic')}` : '')
+          : t('collect.again.heldForPublic', { run: runName(run.startedMs) }),
+      );
+      return;
+    }
+    letGoOfHeld();
+    setAgainNote(null);
+    clearForRun(s.targets);
+    void launchCollection({ ...againInput(s, projectId, { keepDiagnostic: supportCapture, askAgain }), ...olderSshForRun(olderSsh, s), ...collectorPace(runPace) }, undefined, undefined, true);
+  };
+
+  /** The held scope with the subnets the form now shows for it. */
+  const heldScope = useMemo(() => (againScope ? { ...againScope.scope, ...whereInput(scopeForm) } : null), [againScope, scopeForm]);
+  /** The public ranges it would let the run into. */
+  const againPublic = useMemo(() => (heldScope ? publicRangesOf(heldScope) : []), [heldScope]);
+  /** The form without them: the run then stays inside its other subnets. */
+  const leavePublicOut = () => {
+    if (!againScope || !heldScope) return;
+    const left = formOf(withoutPublicRanges(heldScope));
+    setSubnets(left.subnets);
+    setSweep(left.sweep);
+    setAgainNote(t('collect.again.publicLeft', { ranges: againPublic.join(', '), run: againScope.run }));
+  };
+
+  /** Captured output read into a run, as a collection reads a device's answers; nothing is contacted. */
+  const importCaptures = () => {
+    const projectId = meta?.id;
+    if (!projectId) { setProblem(t('discover.needProject')); return; }
+    setProblem(null);
+    const folder = importFolder.trim();
+    // The status is the import's from here: an earlier run's line is not.
+    setStatus(t('collect.importing', { folder }));
+    useStore.getState().setCollectionRun({ busy: true });
+    void ipc.importCaptures(projectId, folder)
+      .then((id) => { setStatus(t('collect.imported', { folder })); useStore.getState().setCollectionRun({ busy: false, finished: id }); })
+      .catch((e: unknown) => { setStatus(null); useStore.getState().setCollectionRun({ busy: false }); setProblem(e instanceof Error ? e.message : String(e)); });
+  };
+
+  /** A run, or under the collector with `planOnly` the preview of its plan:
+   *  each seed logged in to and recognised, and nothing more sent. */
+  const start = async (planOnly = false) => {
+    clearForRun(seed);
+    // A held run is the collector's, whatever the engine now says.
+    if (engine === 'collector' || againScope) {
       const projectId = useStore.getState().meta?.id;
       if (!projectId) {
         setProblem(t('discover.needProject'));
         return;
       }
       // The one saved SNMP login the collector's fallback takes.
-      const snmpSaved = snmpOpen ? (snmpForRun().savedIds[0] ?? useStore.getState().doc.credentialDefaults?.snmp?.[0]) : undefined;
-      try {
-        await startDiscoverRun(
-          {
-            projectId,
-            targets: seed.trim(),
-            port,
-            planOnly,
-            lightOnly: false,
-            credentialId: credentialId ?? undefined,
-            keepDiagnostic: supportCapture,
-            // The chips and the transport apply to the collector too.
-            loginClasses,
-            transport,
-            hopThrough,
-            // The addresses offered the older SSH algorithms at once, and
-            // whether any other device may be connected to again with them.
-            ...olderSshForRun(olderSsh),
-            sessionEngineOverride,
-            apiCredentialId: apiCredentialId || undefined,
-            snmpCredentialId: snmpSaved || undefined,
-            follow: { maxHops, maxDevices: 500, subnetLimit: subnets.join(', ') || undefined, followAnywhere },
-            // The ticked subnets, swept and logged into after the neighbours;
-            // not for a preview, which logs in to the seeds alone.
-            scanSubnets: planOnly ? undefined : scannedOf(subnets, sweep),
-            // The project's other saved SSH logins, tried in turn when
-            // a device refuses the first — the same set the classic crawler
-            // uses. The one chosen above is not repeated.
-            // The jump server's own login is never one of them.
-            fallbackCredentialIds: [
-              useStore.getState().doc.credentialDefaults?.ssh,
-              ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
-            ].filter((id): id is string => !!id && id !== credentialId && id !== jumpServer?.credentialId),
-            // The saved-login rules and each device's own login, as the
-            // classic crawler is sent them: offered first where they apply.
-            bindings: bindingsFor(useStore.getState().doc),
-            jumpServer,
-            // The pace, as the classic crawler is sent it: one login at a
-            // time behind a push factor, devices at once, each device's
-            // time, and the retries of a port that did not answer.
-            secondFactor,
-            atOnce: concurrency,
-            perHostTimeoutSecs: perHost,
-            retries,
-            // A login or command that timed out tried again, the gaps
-            // between logins and the pause between commands.
-            ...collectorPace(runPace),
-          },
-          credentialId ? undefined : { username, password, enablePassword: enablePassword || undefined },
-          // The second login, where one was typed.
-          backupUsername.trim() ? { username: backupUsername.trim(), password: backupPassword, enablePassword: backupEnable || undefined } : undefined,
-        );
-      } catch (err) {
-        setProblem(err instanceof Error ? err.message : String(err));
-      }
+      const snmpSaved = snmpSavedIds[0];
+      const form: CollectionInput = {
+        projectId,
+        targets: seed.trim(),
+        port,
+        osHint: osHint || undefined,
+        roleOverride: role || undefined,
+        planOnly,
+        lightOnly,
+        credentialId: credentialId ?? undefined,
+        keepDiagnostic: supportCapture,
+        askAgain,
+        fmcHost: fmcHost.trim() || undefined,
+        // How far to follow and inside which subnets, the ticked ones
+        // swept and logged into after the neighbours, the chips, the
+        // transport and the jump server.
+        ...whereInput(scopeForm),
+        // The addresses offered the older SSH algorithms at once, and
+        // whether any other device may be connected to again with them.
+        ...olderSshForRun(olderSsh),
+        apiCredentialId: apiCredentialId || undefined,
+        snmpCredentialId: snmpSaved || undefined,
+        // No sweep for a preview, which logs in to the seeds alone.
+        ...(planOnly ? { scanSubnets: undefined } : {}),
+        // The project's other saved SSH logins, tried in turn when
+        // a device refuses the first — the same set the classic crawler
+        // uses. The one chosen above is not repeated.
+        // The jump server's own login is never one of them.
+        fallbackCredentialIds: [
+          useStore.getState().doc.credentialDefaults?.ssh,
+          ...(useStore.getState().doc.credentialDefaults?.sshMore ?? []),
+        ].filter((id): id is string => !!id && id !== credentialId && id !== jumpServer?.credentialId),
+        // The saved-login rules and each device's own login, as the
+        // classic crawler is sent them: offered first where they apply.
+        bindings: bindingsFor(useStore.getState().doc),
+        // The pace, as the classic crawler is sent it: one login at a
+        // time behind a push factor, devices at once, each device's
+        // time, and the retries of a port that did not answer.
+        secondFactor,
+        atOnce: concurrency,
+        perHostTimeoutSecs: perHost,
+        retries,
+        // A login or command that timed out tried again, the gaps
+        // between logins and the pause between commands.
+        ...collectorPace(runPace),
+      };
+      // Collecting a held scope again: what the form cannot show of it (the
+      // saved-login rules, the logins tried after the first) is the earlier
+      // run's, and the run is compared with it when it ends.
+      const held = againScope;
+      const again = !!held && !planOnly;
+      const input = held ? { ...heldInput(held.scope, form), ...olderSshForRun(olderSsh, held.scope) } : form;
+      // Sent, it is held no longer, and the form is the project's again.
+      if (again) { letGoOfHeld(); setAgainNote(null); }
+      await launchCollection(
+        input,
+        credentialId ? undefined : { username, password, enablePassword: enablePassword || undefined },
+        // The second login, where one was typed.
+        backupUsername.trim() ? { username: backupUsername.trim(), password: backupPassword, enablePassword: backupEnable || undefined } : undefined,
+        again,
+        vaultUse.leftOut,
+      );
       return;
     }
     try {
@@ -655,7 +941,7 @@ export function CrawlPanel({
           crawlClasses: loginClasses,
           followAnywhere,
           maxHops,
-          maxDevices: 500,
+          maxDevices,
           secondFactor,
           addressPreference: preference,
           port,
@@ -673,7 +959,7 @@ export function CrawlPanel({
           // from a crawl. The passphrases are fetched inside Rust
           // and never travel through the interface.
           // And, when SNMP is asked for, the project's SNMP ones too.
-          snmpCredentialIds: [...new Set([...snmpForRun().savedIds, ...(snmpOpen ? (useStore.getState().doc.credentialDefaults?.snmp ?? []) : [])])],
+          snmpCredentialIds: snmpSavedIds,
           details,
           reverseDns,
           debugLog,
@@ -701,6 +987,7 @@ export function CrawlPanel({
               },
             ]
           : undefined,
+        vaultUse.leftOut,
       );
     } catch (err) {
       setRunning(false);
@@ -714,18 +1001,10 @@ export function CrawlPanel({
     return [...by.entries()].sort((a, b) => b[1] - a[1]);
   }, [rows]);
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return rows.filter((r) => {
-      if (classes.length && !classes.includes(r.klass)) return false;
-      if (!q) return true;
-      return (
-        r.name.toLowerCase().includes(q) ||
-        r.address.includes(q) ||
-        (r.platform ?? '').toLowerCase().includes(q)
-      );
-    });
-  }, [rows, classes, search]);
+  const visible = useMemo(
+    () => rows.filter((r) => (!classes.length || classes.includes(r.klass)) && resultMatches(r, search)),
+    [rows, classes, search],
+  );
 
   const picked = visible.filter((r) => r.picked);
 
@@ -739,13 +1018,21 @@ export function CrawlPanel({
     useStore.getState().setStatusMessage(
       `Sending ${t('plural.device', { count: backupable.length })} to the Backups tab`,
     );
-    onBackup(backupable.map((r) => ({ address: r.probeTarget || r.address, name: r.name })));
+    // With the port the run logged in to each on, where that is not 22, and
+    // then on the address it was dialled at: the port was proven there.
+    const portOf = new Map((result?.devices ?? []).map((d) => [d.address, d.sshPort]));
+    onBackup(backupable.map((r) => {
+      const port = portOf.get(r.address);
+      return port && port !== USUAL_PORT.ssh ? { address: r.address, name: r.name, sshPort: port } : { address: r.probeTarget || r.address, name: r.name };
+    }));
   };
 
   const toggleClass = (c: DeviceClassName) =>
     setClasses((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
-  const toggleRow = (key: string) =>
-    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, picked: !r.picked } : r)));
+  // The same function at every draw, and every row but the one ticked the
+  // same object: the table below draws only the row that changed.
+  const toggleRow = useCallback((key: string) =>
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, picked: !r.picked } : r))), [setRows]);
   const setAllVisible = (picked: boolean) => {
     const keys = new Set(visible.map((v) => v.key));
     setRows((prev) => prev.map((r) => (keys.has(r.key) ? { ...r, picked } : r)));
@@ -800,6 +1087,68 @@ export function CrawlPanel({
     [result],
   );
 
+  /**
+   * The crawl compared with a page: the topology it would draw there and
+   * what that changes, one item at a time. The review lists these changes
+   * and the report above it tells them before anything is pressed, so both
+   * read this one comparison. Nothing is written.
+   */
+  // By the project's id alone: saving gives the project a new description
+  // of itself, and that is nothing to compare again for.
+  const projectId = meta?.id ?? null;
+  const compare = useCallback(
+    (page: ComparedPage) => {
+      if (!result || !projectId) return null;
+      const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
+
+      const topo = buildTopology(result, projectId, {
+        origin: { x: 80, y: bottom + 80 },
+        nodeStyle: page.canvas.nodeStyle,
+        linkPath: page.canvas.linkStyle?.pathType,
+        attached: addAttached ? chosenAttached : [],
+        inferred: addAttached ? inferred : [],
+        // A second crawl updates the diagram rather than drawing another copy
+        // of the network beside it, so re-running discovery is something you can
+        // do weekly instead of once. Scoped to the active page.
+        existingNodes: page.nodes,
+        existingEdges: page.edges,
+        // One result was read once: its tables carry that time however
+        // often it is compared, so a device that took them is not offered
+        // the same reading again as a newer one.
+        collectedAt: result.readAt,
+        // An address a check is aimed at stays on its device.
+        checks: useStore.getState().doc.probes,
+        // Cables on the Physical view, layer-3 hops on the Logical one,
+        // where the page has them.
+        views: {
+          physical: (page.canvas.layers ?? []).find((l) => l.name.toLowerCase() === 'physical')?.id,
+          logical: (page.canvas.layers ?? []).find((l) => l.name.toLowerCase() === 'logical')?.id,
+        },
+      });
+
+      // The run's own subnets, where it kept them: the form may hold others by now.
+      const limits = (result.within ?? subnets).map(parseCidr).filter((c): c is NonNullable<typeof c> => c !== null);
+      const inScope = limits.length
+        ? (address: string) => {
+            const ip = ipToInt(address);
+            return ip !== null && limits.some((c) => inCidr(ip, c));
+          }
+        : null;
+      // With no limit nothing is offered for removal, and what was not
+      // found is still told, to the report.
+      // Nor is anything concluded of a device the run failed on, or from
+      // a run that was stopped.
+      return { topo, changes: reconcile({ page, topo, devices: result.devices, cancelled: result.cancelled, failed: failures.map((f) => f.address), inScope, tellNotFound: true }) };
+    },
+    [result, projectId, addAttached, chosenAttached, inferred, subnets, failures],
+  );
+  const changesFor = useCallback((page: ComparedPage) => compare(page)?.changes ?? null, [compare]);
+
+  // The devices a run failed on, made the seeds of the next: in place of
+  // what is there, so the run that follows is of those devices. Nothing is
+  // started.
+  const seedFromFailed = useCallback((addresses: string[]) => setSeed(addresses.join(', ')), []);
+
   const build = () => {
     if (!result || !meta) return;
     // The ticked rows, by every identity each one has.
@@ -817,40 +1166,15 @@ export function CrawlPanel({
     // A name two rows share is two devices' name: `keptIdentities`.
     const keep = keptIdentities(picked, rows);
     const page = activePage(useStore.getState().doc);
-    const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
-
-    const topo = buildTopology(result, meta.id, {
-      origin: { x: 80, y: bottom + 80 },
-      attached: addAttached ? chosenAttached : [],
-      inferred: addAttached ? inferred : [],
-      // A second crawl updates the diagram rather than drawing another copy
-      // of the network beside it, so re-running discovery is something you can
-      // do weekly instead of once. Scoped to the active page.
-      existingNodes: page.nodes,
-      existingEdges: page.edges,
-      // An address a check is aimed at stays on its device.
-      checks: useStore.getState().doc.probes,
-      // Cables on the Physical view, layer-3 hops on the Logical one,
-      // where the page has them.
-      views: {
-        physical: (page.canvas.layers ?? []).find((l) => l.name.toLowerCase() === 'physical')?.id,
-        logical: (page.canvas.layers ?? []).find((l) => l.name.toLowerCase() === 'logical')?.id,
-      },
-    });
+    const compared = compare(page);
+    if (!compared) return;
 
     // Nothing is written yet. The crawl's changes are listed for
     // review — additions and updates ticked, removals and moves not — and
     // only what is accepted is applied, as one undo step. What reaches the
     // review is `reviewable`'s decision.
-    const limits = subnets.map(parseCidr).filter((c): c is NonNullable<typeof c> => c !== null);
-    const inScope = limits.length
-      ? (address: string) => {
-          const ip = ipToInt(address);
-          return ip !== null && limits.some((c) => inCidr(ip, c));
-        }
-      : null;
-    const changes = reviewable(reconcile({ page, topo, devices: result.devices, inScope }), page, topo, keep);
-    setReview({ changes, ticked: new Set(changes.filter((c) => c.accept).map((c) => c.id)), dangling: topo.danglingLinks });
+    const changes = reviewable(compared.changes, page, compared.topo, keep, listedIdentities(rows));
+    setReview({ changes, ticked: new Set(changes.filter((c) => c.accept).map((c) => c.id)), dangling: compared.topo.danglingLinks });
   };
 
   const applyReview = () => {
@@ -871,8 +1195,14 @@ export function CrawlPanel({
     const folded = foldedMessage(tidied);
     if (folded) parts.push(folded);
     useStore.getState().setStatusMessage(parts.join(' '));
+    // What was added is selected and brought into view: it is placed below
+    // everything already on the page, which on a page that has a diagram is
+    // off the screen.
+    useStore.getState().showAdded(added.map((n) => n.id));
     setReview(null);
     setAllVisible(false);
+    // The report above the review now tells of a result that was applied.
+    if (accepted.length > 0) setAppliedFrom(result);
   };
 
   if (!isDesktop) {
@@ -886,15 +1216,25 @@ export function CrawlPanel({
     id: uid(), name, seed, subnets, maxHops, preference, port, transport,
     credentialId: credentialId ?? null, snmp: snmpOpen ? snmpRowsShape(snmpRows) : null, details, reverseDns,
     concurrency, perHostTimeoutSecs: perHost, retries, secondFactor, hopThrough, followAnywhere,
+    // What the remembered scan keeps and a profile did not: the Scan
+    // boxes, the kinds to log in to, the engine, the older SSH tick and the
+    // collector's pacing.
+    sweep: scannedOf(subnets, sweep), loginKinds: [...loginClasses], engine, forbidOlderSsh,
+    sessionRetries, loginGapSecs: loginGap, jumpGapSecs: jumpGap, commandPauseMs: commandPause,
   });
   const applyProfile = (raw: CrawlProfile) => {
     const p = readProfile(raw);
     if (!p) return;
+    // A profile is another scan chosen for the form. A run held from
+    // Collect again is let go of first, so that the profile lands on the
+    // project's own form, and what it leaves alone is the project's.
+    if (againScope) { letGoOfHeld(); setAgainNote(null); }
     setSeed(p.seed);
     setSubnets(p.subnets);
     setMaxHops(p.maxHops);
     setPreference(p.preference);
     setPort(p.port);
+    setPortsGiven((n) => n + 1);
     setTransport(p.transport);
     setCredentialId(p.credentialId);
     const rows = p.snmp ? restoreSnmpRows(p.snmp) : [];
@@ -908,12 +1248,33 @@ export function CrawlPanel({
     setSecondFactor(p.secondFactor);
     setHopThrough(p.hopThrough);
     setFollowAnywhere(p.followAnywhere);
+    // A profile saved before it held these has none of them: each control
+    // is then left as it is.
+    if (p.sweep) setSweep(p.sweep);
+    const kinds = p.loginKinds;
+    if (kinds) setLoginClasses(LOGIN_CHOICES.map((c) => c.value).filter((k) => kinds.includes(k)));
+    if (p.engine) setEngine(p.engine);
+    if (p.forbidOlderSsh !== undefined) setForbidOlderSsh(p.forbidOlderSsh);
+    if (p.sessionRetries !== undefined) setSessionRetries(p.sessionRetries);
+    if (p.loginGapSecs !== undefined) setLoginGap(p.loginGapSecs);
+    if (p.jumpGapSecs !== undefined) setJumpGap(p.jumpGapSecs);
+    if (p.commandPauseMs !== undefined) setCommandPause(p.commandPauseMs);
     setPlan(null);
     useStore.getState().setStatusMessage(`Loaded the ${p.name} profile. Passwords are not part of a profile.`);
   };
 
   return (
-    <div className="cv-discover">
+    <div className="cv-discover is-barred">
+      <div className="cv-discover-scroll">
+      {offeredRun && (
+        <p className="cv-discover-last-run" data-region="discover-last-run" data-run={offeredRun.id}>
+          {offeredRunLine(offeredRun)}{' '}
+          <button type="button" className="cv-btn cv-btn-small" data-action="open-last-run" disabled={openingLast}
+            title={t('discover.lastRunOpenTitle')} onClick={openLastRun}>
+            {t(openingLast ? 'discover.lastRunOpening' : 'discover.lastRunOpen')}
+          </button>
+        </p>
+      )}
       <CrawlProfiles disabled={running} current={currentProfile} apply={applyProfile} />
 
       {/* Four decisions, in order. Everything else has a default and
@@ -957,12 +1318,13 @@ export function CrawlPanel({
             // public one there is leave to log in to whatever answers in
             // it. Those are named in the status line instead, and one
             // typed by hand stays.
+            // What it says afterwards counts what went in, not what the
+            // project holds: pressed again it adds nothing and says so.
             const found = discoverySuggestions(useStore.getState().doc);
-            if (found.seeds.length) {
-              setSeed((was) => [...new Set([...was.split(/[\s,;]+/).filter(Boolean), ...found.seeds])].join(', '));
-            }
-            if (found.subnets.length) setSubnets((was) => [...new Set([...was, ...found.subnets])]);
-            useStore.getState().setStatusMessage(fillSummary(found, subnets));
+            const filled = filledFrom(seed, subnets, found);
+            if (filled.seed !== seed) setSeed(filled.seed);
+            if (filled.added.subnets) setSubnets(filled.subnets);
+            useStore.getState().setStatusMessage(fillSummary(found, subnets, filled.added));
           }}>
           {t('discover.fill')}
         </button>
@@ -976,12 +1338,26 @@ export function CrawlPanel({
                 branch access switch is readily a dozen, and the crawler has
                 always accepted up to the 32 the backend clamps to. The
                 dropdown was the only thing stopping it. */}
-            {[1, 2, 3, 4, 6, 8, 12, 16, 24, 32].map((h) => <option key={h} value={h}>{h}</option>)}
+            {offering([1, 2, 3, 4, 6, 8, 12, 16, 24, 32], maxHops).map((h) => <option key={h} value={h}>{h}</option>)}
           </select>
         </label>
-        <label className="cv-field cv-field-narrow">
-          <span>Probe address</span>
-          <select className="cv-input" value={preference} disabled={running}
+        {/* Where the run stops: the addresses still waiting are listed
+            after it, ready to be the next run's seeds. */}
+        <label className="cv-field cv-field-narrow" title={t('discover.maxDevicesHelp')}>
+          <span>{t('discover.maxDevices')}</span>
+          <select className="cv-input" value={maxDevices} disabled={running} data-field="discover-max-devices"
+            onChange={(e) => setMaxDevices(Number(e.target.value))}>
+            {offering(DEVICE_LIMITS, maxDevices).map((n) => <option key={n} value={n}>{n.toLocaleString()}</option>)}
+          </select>
+        </label>
+        {/* The classic crawler's alone: the collector is not sent it, so
+            with the collector chosen it is off and says whose it is. */}
+        <label className="cv-field cv-field-narrow" title={collectorChosen ? t('discover.probeAddressClassicOnly') : undefined}>
+          <span>
+            {t('discover.probeAddress')}
+            {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
+          </span>
+          <select className="cv-input" value={preference} disabled={running || collectorChosen} data-field="discover-probe-address"
             onChange={(e) => setPreference(e.target.value as typeof preference)}>
             <option value="loopback">Loopback</option>
             <option value="management">Management</option>
@@ -1035,8 +1411,7 @@ export function CrawlPanel({
           })}
         </div>
         <span className="cv-help">
-          Everything found is drawn, including whatever is not ticked here. Unticking something
-          means Corelens will not try to log in to it — nothing more.
+          {t('crawl.loginKindsHint')}
         </span>
       </div>
 
@@ -1067,10 +1442,10 @@ export function CrawlPanel({
         </CredentialPicker>
         <label className="cv-field cv-field-narrow">
           <span>Port</span>
-          <input className="cv-input" type="number" value={port} disabled={running}
-            onChange={(e) => setPort(Number(e.target.value) || 22)} />
+          <PortInput value={port} revision={portsGiven} disabled={running} onChange={setPort} onValid={setPortOk} />
         </label>
       </div>
+      {!portOk && <p className="cv-help" data-hint="port-problem">{t('discover.portProblem')}</p>}
       {/* Telnet is never chosen for anyone. It puts every credential and every
           byte of output on the wire in clear text, which is not a flaw in the
           implementation — it is what the protocol is — so the run has to ask
@@ -1150,15 +1525,7 @@ export function CrawlPanel({
                 </label>
                 <label className="cv-field cv-field-narrow">
                   <span>{t('discover.jumpServerPort')}</span>
-                  <input
-                    className="cv-input"
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={jumpPort}
-                    disabled={running}
-                    onChange={(e) => setJumpPort(Math.min(65535, Math.max(1, Number(e.target.value) || 22)))}
-                  />
+                  <PortInput value={jumpPort} revision={portsGiven} disabled={running} onChange={setJumpPort} onValid={setJumpPortOk} />
                 </label>
                 <label className="cv-field">
                   <span>{t('discover.jumpServerLogin')}</span>
@@ -1182,6 +1549,7 @@ export function CrawlPanel({
                 />
               </label>
               <p className="cv-help">{t('discover.jumpServerHelp')}</p>
+              {!jumpPortOk && <p className="cv-help" data-hint="jump-port-problem">{t('discover.portProblem')}</p>}
               {jumpIncomplete && (
                 <p className="cv-help" data-hint="jump-incomplete">{t('discover.jumpServerIncomplete')}</p>
               )}
@@ -1345,7 +1713,10 @@ export function CrawlPanel({
 
       <div className="cv-discover-form">
         {engine === 'collector' && (
-          <SavedCredentialSelect kind="api" label={t('collect.apiCredential')} value={apiCredentialId} onChange={setApiCredentialId} />
+          <label className="cv-field">
+            <span>{t('collect.apiCredential')}</span>
+            <SavedCredentialSelect kind="api" label={t('collect.apiCredential')} value={apiCredentialId} onChange={setApiCredentialId} />
+          </label>
         )}
       </div>
       </section>
@@ -1379,10 +1750,6 @@ export function CrawlPanel({
           </select>
         </label>
       </div>
-      {/* The collector's sidecar is a process per device: while any OS of this run goes through it, the run is held to its limit, and says so. */}
-      {collectorChosen && concurrency > COLLECTOR_SIDECAR_AT_ONCE && !everyRust && (
-        <p className="cv-help" data-region="at-once-cap">{t('discover.atOnceCap', { most: COLLECTOR_SIDECAR_AT_ONCE })}</p>
-      )}
       <fieldset className="cv-crawl-details" disabled={running || collectorChosen}>
         <legend>Also read from each device</legend>
         {collectorChosen && <span className="cv-engine-tag" data-engine-tag="classic">{t('discover.tag.classic')}</span>}
@@ -1433,18 +1800,18 @@ export function CrawlPanel({
         return (
           <div className="cv-failure-log cv-support-result">
             <span className="cv-help">
-              {supportResult
-                ? t('crawl.diagnostic.written', { count: supportResult.files })
-                : t('crawl.diagnostic.logOnly')}
+              {supportResult?.repliesOnly
+                ? t('crawl.diagnostic.repliesKept', { count: supportResult.files })
+                : supportResult
+                  ? t('crawl.diagnostic.written', { count: supportResult.files })
+                  : t('crawl.diagnostic.logOnly')}
               {supportResult?.problem ? ` — ${supportResult.problem}` : ''}
             </span>
             <code className="cv-failure-log-path">{folder}</code>
             <button type="button" className="cv-btn cv-btn-small" onClick={() => void dockOwnerWindow().navigator.clipboard.writeText(folder)}>
               {t('crawl.support.copyPath')}
             </button>
-            <button type="button" className="cv-btn cv-btn-small" onClick={() => void ipc.openAttachment(folder, true)}>
-              {t('crawl.support.openFolder')}
-            </button>
+            <ShowInFolder path={folder} className="cv-btn cv-btn-small" />
           </div>
         );
       })()}
@@ -1452,9 +1819,10 @@ export function CrawlPanel({
       </section>
 
       {/* 4 — Advanced, folded: which engine, a dry run, walks saved
-          elsewhere, and the engine's own view — the plan preview, the
-          command log, the shadow report and the topology it built, which
-          was the Collect tab. */}
+          elsewhere, the collector's own options and captured output read
+          in, and the runs it made: the timeline, the plan preview, the
+          command log and the topology it built, which was the Collect
+          tab. */}
       <details className="cv-step cv-discover-advanced" data-step="advanced" open={advanced}
         onToggle={(e) => setAdvanced((e.currentTarget as HTMLDetailsElement).open)}>
         <summary className="cv-step-head"><b>4</b> {t('discover.step.advanced')}</summary>
@@ -1480,23 +1848,24 @@ export function CrawlPanel({
                 // other SSH login the project keeps, then the second login typed.
                 const defaults = useStore.getState().doc.credentialDefaults;
                 const ssh = saved.filter((c) => c.kind === 'ssh');
-                const others = [...new Set([defaults?.ssh, ...(defaults?.sshMore ?? []), ...ssh.map((c) => c.id)])]
+                // Left out with the vault locked, as the run leaves them.
+                const others = vaultUse.leftOut > 0 ? [] : [...new Set([defaults?.ssh, ...(defaults?.sshMore ?? []), ...ssh.map((c) => c.id)])]
                   .filter((id): id is string => !!id && id !== credentialId && ssh.some((c) => c.id === id));
                 const moreLogins = [
                   ...others.map(label),
                   ...(backupUsername.trim() ? [`${backupUsername.trim()} (second login typed above)`] : []),
                 ];
                 setPlan(dryRun({
-                  seed, subnets, followAnywhere, maxHops, maxDevices: 500, port, details, reverseDns, concurrency,
+                  seed, subnets, followAnywhere, maxHops, maxDevices, port, details, reverseDns, concurrency,
                   perHostTimeoutSecs: perHost, retries, secondFactor, transport,
-                  bindings: bindingsFor(useStore.getState().doc),
+                  bindings: vaultUse.leftOut > 0 ? [] : bindingsFor(useStore.getState().doc),
+                  keptLeftOut: vaultUse.leftOut,
+                  vaultWaits: vaultUse.waits,
                   snmpCount: snmp.typed.length + snmp.savedIds.length,
                   engine,
                   moreLogins,
                   hopThrough,
-                  snmpSaved: snmpOpen && Boolean(snmp.savedIds[0] ?? defaults?.snmp?.[0]),
-                  // Whether the sidecar's limit on how many at once applies.
-                  everyRust,
+                  snmpSaved: snmpSavedIds.length > 0,
                 }, label, runLogin));
               });
             }}>
@@ -1515,36 +1884,61 @@ export function CrawlPanel({
           </label>
         )}
       </div>
-      {/* Who logs in, apart from which program discovers: offered while the
-          switch lets the Python sidecar be used instead of the Rust
-          default. It governs the collector's runs, Discover's and the
-          Collect form's below alike, so it stays under the classic crawler
-          too, tagged. */}
-      {enginesOn && (
-        <label className="cv-field" data-region="run-session-engine">
-          <span>
-            {t('discover.runSessionEngine')}
-            {!collectorChosen && <span className="cv-engine-tag" data-engine-tag="collector">{t('discover.tag.collector')}</span>}
+      {/* What only the collector reads of a run: the platform and role
+          given rather than recognised, light commands only, the FMC that
+          manages the FTDs, and asking again what was refused last time. */}
+      <fieldset className="cv-collector-options" data-region="collector-options" disabled={running}>
+        <legend>
+          {t('discover.collectorOptions')}
+          {!collectorChosen && <span className="cv-engine-tag" data-engine-tag="collector">{t('discover.tag.collector')}</span>}
+        </legend>
+        <div className="cv-discover-form">
+          <label className="cv-field cv-field-narrow">
+            <span>{t('collect.osHint')}</span>
+            <select className="cv-input" data-field="discover-os-hint" value={osHint} onChange={(e) => setOsHint(e.target.value)}>
+              <option value="">{t('collect.osHintAny')}</option>
+              {OFFERED_PLATFORMS.map((p) => <option key={p} value={p}>{platformName(p)}</option>)}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow">
+            <span>{t('collect.role')}</span>
+            <select className="cv-input" data-field="discover-role" value={role} onChange={(e) => setRole(e.target.value)}>
+              <option value="">{t('collect.roleAuto')}</option>
+              {ROLES.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow">
+            <span>{t('collect.fmcHost')}</span>
+            <input className="cv-input cv-mono" data-field="discover-fmc-host" value={fmcHost} spellCheck={false} placeholder="192.0.2.5" onChange={(e) => setFmcHost(e.target.value)} />
+          </label>
+          <label className="cv-check"><input type="checkbox" data-field="discover-light-only" checked={lightOnly} onChange={(e) => setLightOnly(e.target.checked)} /> {t('collect.lightOnly')}</label>
+          <label className="cv-check" title={t('collect.askAgainHint')}><input type="checkbox" data-field="discover-ask-again" checked={askAgain} onChange={(e) => setAskAgain(e.target.checked)} /> {t('collect.askAgain')}</label>
+        </div>
+      </fieldset>
+      {/* Output captured elsewhere, one folder a device, read through the
+          collector's parsers into a run of its own. Nothing is contacted. */}
+      <div className="cv-discover-form" data-region="import-captures">
+        <label className="cv-field">
+          <span>{t('collect.importFolder')}</span>
+          <span className="cv-picked-folder">
+            <input className="cv-input cv-mono" data-field="import-captures-folder" value={importFolder} spellCheck={false} onChange={(e) => setImportFolder(e.target.value)} />
+            <button type="button" className="cv-btn cv-btn-small" data-action="import-captures-browse" disabled={running || collecting}
+              onClick={() => {
+                void ipc.pickFolder(t('collect.importChoose'), importFolder.trim() || undefined)
+                  .then((picked) => { if (picked) setImportFolder(picked); })
+                  .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+              }}>
+              {t('collect.importBrowse')}
+            </button>
           </span>
-          <select className="cv-input" data-field="run-session-engine" value={runEngine} disabled={running}
-            onChange={(e) => setRunEngine(oneOf(e.target.value, ['settings', 'rust', 'sidecar'] as const) ?? 'settings')}>
-            <option value="settings">{t('discover.runSessionEngineSettings')}</option>
-            <option value="rust">{t('discover.runSessionEngineRust')}</option>
-            <option value="sidecar">{t('discover.runSessionEngineSidecar')}</option>
-          </select>
-          <span className="cv-help" data-hint="run-session-engine-hint">
-            {runEngine === 'rust' ? t('discover.runSessionEngineRustHint')
-              : runEngine === 'sidecar' ? t('discover.runSessionEngineSidecarHint')
-                : engineSwitch.variable === 'rust' ? t('discover.runSessionEngineVariableHint')
-                  : t('discover.runSessionEngineSettingsHint')}
-          </span>
-          {!collectorChosen && <span className="cv-help">{t('discover.runSessionEngineClassicHint')}</span>}
+          <span className="cv-field-hint">{t('collect.importHint')}</span>
         </label>
-      )}
+        <button type="button" className="cv-btn" data-action="import-captures" disabled={running || collecting || !importFolder.trim()} onClick={importCaptures}>{t('collect.import')}</button>
+      </div>
       {/* The collector's retries and pacing: for large networks whose
-          devices time out or throttle logins. They govern the collector's
-          runs, Discover's and the Collect form's below alike, and are kept
-          with the project; the classic crawler keeps its own pace. */}
+          devices time out or throttle logins. They govern every run of the
+          collector started here, and are kept with the project; the
+          classic crawler keeps its own pace. */}
       <fieldset className="cv-crawl-details" data-region="collector-pace" disabled={running}>
         <legend>
           {t('discover.pace.legend')}
@@ -1609,41 +2003,41 @@ export function CrawlPanel({
               <li>{t('discover.uses.api')}</li>
               <li>{t('discover.uses.snmpSaved')}</li>
               <li>{t('discover.uses.legacySsh')}</li>
-              <li>{t('discover.uses.sessionEngine')}</li>
               <li>{t('discover.uses.planPreview')}</li>
               <li>{t('discover.uses.collectorPace')}</li>
+              <li>{t('discover.uses.collectorOptions')}</li>
+              <li>{t('discover.uses.importCaptures')}</li>
             </ul>
           </div>
           <div data-engine-list="classic" aria-current={collectorChosen ? undefined : 'true'}>
             <h5>{t('discover.uses.classic')}</h5>
             <ul>
               <li>{t('discover.uses.snmpTyped')}</li>
+              <li>{t('discover.uses.probeAddress')}</li>
               <li>{t('discover.uses.alsoRead')}</li>
             </ul>
           </div>
         </div>
         <p className="cv-engine-uses-foot">{t('discover.uses.why')}</p>
       </div>
-        {advanced && <CollectionPanel sessionEngineOverride={sessionEngineOverride} olderSsh={olderSsh} pace={collectorPace(runPace)} />}
+        {advanced && <CollectionPanel busy={running || collecting} onCollectAgain={collectAgain} againNote={againNote} setAgainNote={setAgainNote} onAddSeeds={addSeeds} />}
       </details>
 
-<div className="cv-discover-run">
-        {/* In the right dock this bar is sticky at the foot, so the one-line
-            summary of the run and the Discover/Stop button stay in sight as
-            the form scrolls. Hidden along the bottom, where the full status
-            line below has room. */}
-        <span className="cv-discover-run-summary">{problem ? problem : (status ?? (running ? t('crawl.running') : t('crawl.ready')))}</span>
-        {running ? (
-          <button type="button" className="cv-btn cv-btn-stop" onClick={() => void (discoverRun ? ipc.cancelCollection() : ipc.cancelCrawl())}>
-            Stop
-          </button>
-        ) : (
-          <button type="button" className="cv-btn cv-btn-start" data-region="crawl-start" onClick={() => void start()}
-            disabled={!seed.trim() || (!credentialId && (!username || !password)) || jumpIncomplete}>
-            Discover
-          </button>
-        )}
-      </div>
+      {/* A run collected again, held for the next Discover: what it repeats,
+          and the public ranges it would be let into, kept or left out. */}
+      {againScope && (
+        <p className="cv-help" data-hint="collect-again-pending">
+          {t('collect.again.pending', { run: againScope.run })}
+        </p>
+      )}
+      {againScope && againPublic.length > 0 && (
+        <p className="cv-help" data-hint="collect-again-public">
+          {t('collect.again.public', { count: againPublic.length, ranges: againPublic.join(', '), run: againScope.run })}{' '}
+          {heldScope && leavesALimit(heldScope) && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="again-leave-public" onClick={leavePublicOut}>{t('collect.again.leavePublic', { count: againPublic.length })}</button>
+          )}
+        </p>
+      )}
 
       {pushMessage && (
         <p className="cv-discover-push" role="status">
@@ -1653,9 +2047,12 @@ export function CrawlPanel({
 
       {plan && <DryRunPanel plan={plan} onClose={() => setPlan(null)}
         onPreview={plan.collector && !running ? () => { setPlan(null); void start(true); } : undefined}
-        previewDisabled={!credentialId && (!username || !password)} />}
+        previewDisabled={!formLogin || !portsOk || ready.vaultLocked} />}
       {discoverDevices ? <DiscoverDeviceList list={discoverDevices} reveal={discoverRun?.runId === discoverDevices.runId} /> : table.size > 0 && <LiveCrawlTable table={table} />}
-      {result && <CrawlFindingsList result={result} />}
+      {/* Where what a run found begins: a press that opens a result comes here. */}
+      <div ref={resultRef} tabIndex={-1} className="cv-discover-result" data-region="discover-result" />
+      {/* Nothing read, nothing to judge: a preview of a plan, a run nothing answered. */}
+      {result && result.devices.length > 0 && <CrawlFindingsList result={result} />}
 
       <p className="cv-discover-status">
         {problem ? <span className="cv-discover-problem">{problem}</span>
@@ -1677,18 +2074,13 @@ export function CrawlPanel({
               value={search} onChange={(e) => setSearch(e.target.value)} />
           </div>
 
-          {result && <ChangeReport result={result} />}
+          {result && <ChangeReport result={result} changesFor={changesFor} applied={appliedFrom === result} />}
 
           {review && (
             <ReconcileReview
               review={review}
-              onToggle={(id) => setReview((r) => {
-                if (!r) return r;
-                const ticked = new Set(r.ticked);
-                if (ticked.has(id)) ticked.delete(id);
-                else ticked.add(id);
-                return { ...r, ticked };
-              })}
+              onToggle={(id) => setReview((r) => (r ? { ...r, ticked: withTicks(r.ticked, [id], !r.ticked.has(id)) } : r))}
+              onSet={(ids, on) => setReview((r) => (r ? { ...r, ticked: withTicks(r.ticked, ids, on) } : r))}
               onApply={applyReview}
               onCancel={() => setReview(null)}
             />
@@ -1725,49 +2117,11 @@ export function CrawlPanel({
               Back up {backupable.length}
             </button>
             <span className="cv-help">
-              {visible.length} of {rows.length} shown
-              {failures.length > 0 && ` · ${failures.length} could not be reached`}
+              {[t('crawl.results.shown', { shown: visible.length, count: rows.length }), ...(failures.length > 0 ? [t('crawl.results.notRead', { count: failures.length })] : [])].join(' · ')}
             </span>
           </div>
 
-          <table className="cv-table cv-discover-table">
-            <thead>
-              <tr>
-                <th />
-                <th>Device</th>
-                <th>Kind</th>
-                <th>Probe address</th>
-                <th>Platform</th>
-                <th>How</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((r) => (
-                <tr key={r.key}>
-                  <td>
-                    <input type="checkbox" checked={r.picked} aria-label={`Include ${r.name}`}
-                      onChange={() => toggleRow(r.key)} />
-                  </td>
-                  <td>{r.name}</td>
-                  <td>{CLASS_LABEL[r.klass]}</td>
-                  <td className="cv-mono">{r.probeTarget || '—'}</td>
-                  <td>{r.platform ?? '—'}</td>
-                  <td className={r.reached ? 'cv-reached' : 'cv-seen'}>
-                    {r.via === 'ssh'
-                      ? 'Logged in'
-                      : r.via === 'snmp'
-                        ? 'SNMP only'
-                        : r.via === 'reported'
-                          ? 'Described by its controller'
-                          : r.via === 'route'
-                            ? t('crawl.via.route')
-                            : 'Seen by a neighbour'}
-                    {r.incomplete && <div className="cv-read-in-part" data-hint="read-in-part">{incompleteNote(r.incomplete)}</div>}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <CrawlResultsTable rows={visible} onToggle={toggleRow} />
         </>
       )}
 
@@ -1903,9 +2257,10 @@ export function CrawlPanel({
       {!running && leftOut && leftOut.notFollowed.length > 0 && (
         // Open by itself when the device limit is what ended the run: that
         // is news, where a neighbour beyond the hops is the form at work.
-        <details className="cv-discover-failures" data-region="discover-left-out" open={leftOut.deviceLimit !== null ? true : undefined}>
-          <summary>{t('discover.notVisitedTitle', { count: leftOut.notFollowed.length })}</summary>
-          {leftOutLine(leftOut) && <p className="cv-help"><strong>{leftOutLine(leftOut)}</strong></p>}
+        <details className={`cv-discover-failures${notVisited(leftOut).onlyHosts ? ' is-note' : ''}`} data-region="discover-left-out" open={leftOut.deviceLimit !== null ? true : undefined}>
+          <summary>{notVisited(leftOut).title}</summary>
+          {leftOutLine(leftOut) && <LimitLine line={leftOutLine(leftOut) ?? ''} addresses={limitAddresses(leftOut)}
+            onAdd={addSeeds} />}
           <p className="cv-help">{t('discover.notVisitedHelp')}</p>
           {leftOutGroups(leftOut).map((group) => (
             <div className="cv-failure-group" key={group.reason}>
@@ -1924,64 +2279,42 @@ export function CrawlPanel({
       )}
 
       {/* What the run's tables named and nothing followed; ticked ones join the seeds. */}
-      {!running && <UnreachedList place="review" left={leftOut} onAdd={(addresses) => setSeed((was) => withSeeds(was, addresses).split(/\n/).join(', '))} />}
+      {!running && <UnreachedList place="review" left={leftOut} onAdd={addSeeds} />}
 
-      {!running && failures.length > 0 && (
-        <details className="cv-discover-failures">
-          <summary>{t('plural.device', { count: failures.length })} could not be reached</summary>
-          {/* Grouped by why, with what to do about it. Four
-              controller-managed access points used to read as four identical
-              timeouts, which invites the wrong fix — a longer timeout. They
-              now read as one group saying the devices are up and offer no
-              SSH. */}
-          {[...new Map(failures.map((f) => [f.kind ?? 'other', f.kind])).keys()].map((kind) => {
-            const group = failures.filter((f) => (f.kind ?? 'other') === kind);
-            const advice = failureAdvice(group[0]?.kind);
-            return (
-              <div className="cv-failure-group" key={kind}>
-                <h5>
-                  {failureHeading(group[0]?.kind)} <span className="cv-muted">({group.length})</span>
-                </h5>
-                {advice && <p className="cv-help">{advice}</p>}
-                <ul>
-                  {group.map((f) => (
-                    <li key={f.address}>
-                      <code>{f.address}</code> — {reasonWithoutAddress(f.address, f.reason)}
-                      {/* A device that answered and then never reached
-                          a prompt left what it sent on disk. The path is shown
-                          rather than hidden behind a button, because the whole
-                          point is that somebody can find the file and send it
-                          on — often from a different machine to this one. */}
-                      {f.transcriptPath && (
-                        <div className="cv-failure-log">
-                          <span className="cv-help">
-                            What it sent was saved, so it can be read or sent on:
-                          </span>
-                          <code className="cv-failure-log-path">{f.transcriptPath}</code>
-                          <button
-                            type="button"
-                            className="cv-btn cv-btn-small"
-                            onClick={() => void dockOwnerWindow().navigator.clipboard.writeText(f.transcriptPath ?? '')}
-                          >
-                            Copy path
-                          </button>
-                          <button
-                            type="button"
-                            className="cv-btn cv-btn-small"
-                            onClick={() => void ipc.openAttachment(f.transcriptPath ?? '', true)}
-                          >
-                            Open folder
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            );
-          })}
-        </details>
-      )}
+      {/* The devices that failed, by why; their addresses can be made the
+          seeds of the next run, or copied. */}
+      {!running && <FailedDevices failures={failures} onUseAsSeeds={seedFromFailed} />}
+      </div>
+
+      {/* The run bar, at the foot of the panel wherever the panel is: how the
+          run goes or went, what Discover waits for, and Discover or Stop. It
+          is beside what scrolls, not within it. */}
+      <div className="cv-discover-run">
+        <div className="cv-discover-run-said">
+          {/* A run's progress is one line, so the bar keeps its height while
+              a run goes; how it ended, what went wrong and what is wanted
+              are read whole. */}
+          <span className={`cv-discover-run-summary${running ? '' : ' is-whole'}`} title={bar.line}>{bar.line}</span>
+          {!running && againScope && (
+            <span className="cv-discover-run-needs" data-hint="again-held">
+              {t('collect.again.held', { run: againScope.run })}{' '}
+              <button type="button" className="cv-btn cv-btn-small" data-action="again-forget" onClick={() => { letGoOfHeld(); setAgainNote(null); }}>{t('collect.again.forget')}</button>
+            </span>
+          )}
+          {bar.needs && <span className="cv-discover-run-needs" data-hint="run-needs" title={bar.needs}>{bar.needs}</span>}
+          {bar.note && <span className="cv-discover-run-needs" data-hint="run-kept-left-out" title={bar.note}>{bar.note}</span>}
+        </div>
+        {running ? (
+          <button type="button" className="cv-btn cv-btn-stop" disabled={stopping} onClick={() => (discoverRun ? stopDiscoverRun() : void ipc.cancelCrawl())}>
+            {t(stopping ? 'discover.stopping' : 'discover.stop')}
+          </button>
+        ) : (
+          <button type="button" className="cv-btn cv-btn-start" data-region="crawl-start" onClick={() => void start()}
+            disabled={!canDiscover(ready)}>
+            {t('discover.run')}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -2029,6 +2362,45 @@ function CredentialRules({ disabled }: { disabled: boolean }) {
         Add a rule
       </button>
     </details>
+  );
+}
+
+/**
+ * The line that says the device limit ended the run, with the addresses it
+ * left waiting made the next run's seeds, or copied, in one press. Nothing
+ * is sent from here; the person still presses Discover.
+ */
+function LimitLine({ line, addresses, onAdd }: { line: string; addresses: string[]; onAdd: (addresses: string[]) => SeedsAdded }) {
+  // What the last press came to, for as long as the list is the one it was said of.
+  const of = addresses.join('\n');
+  const [said, setSaid] = useState<{ of: string; text: string } | null>(null);
+  const note = said?.of === of ? said.text : null;
+  const copy = () => {
+    void dockOwnerWindow()
+      .navigator.clipboard.writeText(of)
+      .then(() => setSaid({ of, text: t('discover.failed.copied', { count: addresses.length }) }))
+      .catch(() => setSaid({ of, text: t('discover.failed.notCopied') }));
+  };
+  return (
+    <p className="cv-help" data-hint="discover-limit-line">
+      <strong>{line}</strong>
+      {addresses.length > 0 && (
+        <span className="cv-failed-actions">
+          <button type="button" className="cv-btn cv-btn-small" data-action="limit-as-seeds"
+            onClick={() => {
+              const got = onAdd(addresses);
+              const text = t('unreached.added', { count: got.added, button: t('discover.run') });
+              setSaid({ of, text: got.leftOut > 0 ? `${text} ${t('discover.seedsLeftOut', { count: got.leftOut, most: SEEDS_MOST })}` : text });
+            }}>
+            {t('discover.limitAddSeeds', { count: addresses.length })}
+          </button>
+          <button type="button" className="cv-btn cv-btn-small" data-action="limit-copy" onClick={copy}>
+            {t('discover.failed.copy')}
+          </button>
+        </span>
+      )}
+      {note && <span className="cv-help" role="status" data-hint="limit-note">{note}</span>}
+    </p>
   );
 }
 
@@ -2088,8 +2460,14 @@ function DryRunPanel({ plan, onClose, onPreview, previewDisabled }: {
   onPreview?: () => void;
   previewDisabled?: boolean;
 }) {
+  // Pressed under Advanced, the result is drawn far below the button: it is
+  // brought into sight, or the press seems to do nothing.
+  const at = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    at.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [plan]);
   return (
-    <section className="cv-dry-run" aria-label="Dry run" data-engine={plan.collector ? 'collector' : 'classic'}>
+    <section ref={at} className="cv-dry-run" aria-label="Dry run" data-engine={plan.collector ? 'collector' : 'classic'}>
       <header>
         <strong>Dry run</strong>
         <span className="cv-help">Nothing was sent: no ping, no DNS, no login.{plan.collector ? ` ${t('dryRun.collectorEngine')}` : ''}</span>
@@ -2151,6 +2529,7 @@ function CrawlProfiles({
   const remove = useStore((s) => s.deleteCrawlProfile);
   const [chosen, setChosen] = useState('');
   const [name, setName] = useState('');
+  const [deleting, setDeleting] = useState(false);
   return (
     <div className="cv-crawl-profiles">
       <label className="cv-field cv-field-narrow">
@@ -2158,6 +2537,7 @@ function CrawlProfiles({
         <select className="cv-input" value={chosen} disabled={disabled || profiles.length === 0}
           onChange={(e) => {
             setChosen(e.target.value);
+            setDeleting(false);
             const p = profiles.find((x) => x.id === e.target.value);
             if (p) {
               apply(p);
@@ -2171,7 +2551,7 @@ function CrawlProfiles({
       <input className="cv-input" aria-label="Profile name" placeholder="Name these settings" value={name} disabled={disabled}
         onChange={(e) => setName(e.target.value)} />
       <button type="button" className="cv-btn cv-btn-small" disabled={disabled || !name.trim()}
-        title="Seeds, limits, tables and saved credentials — never a password"
+        title={t('crawl.profile.saveTitle')}
         onClick={() => {
           save(current(name.trim()));
           const saved = (useStore.getState().doc.crawlProfiles ?? []).find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
@@ -2180,14 +2560,25 @@ function CrawlProfiles({
         }}>
         Save profile
       </button>
-      {chosen && (
-        <button type="button" className="cv-btn cv-btn-small" disabled={disabled}
-          onClick={() => {
-            remove(chosen);
-            setChosen('');
-          }}>
-          Delete profile
+      {chosen && !deleting && (
+        <button type="button" className="cv-btn cv-btn-small" disabled={disabled} data-action="delete-profile"
+          onClick={() => setDeleting(true)}>
+          {t('crawl.profile.delete')}
         </button>
+      )}
+      {/* A profile goes only once its name has been pressed a second time. */}
+      {chosen && deleting && (
+        <>
+          <button type="button" className="cv-btn cv-btn-small cv-btn-danger" disabled={disabled} data-action="confirm-delete-profile"
+            onClick={() => {
+              remove(chosen);
+              setChosen('');
+              setDeleting(false);
+            }}>
+            {t('crawl.profile.confirmDelete', { name: profiles.find((p) => p.id === chosen)?.name ?? name.trim() })}
+          </button>
+          <button type="button" className="cv-btn cv-btn-small" onClick={() => setDeleting(false)}>{t('crawl.profile.keep')}</button>
+        </>
       )}
     </div>
   );
@@ -2199,7 +2590,7 @@ function CrawlProfiles({
 const NO_RULES: IntentRule[] = [];
 
 /** What the crawl says is wrong, worst first. */
-function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'> }) {
+function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | 'firstSeenKeys'> & { cancelled?: boolean } }) {
   // What the devices and links are and say, and the rules: not the pages,
   // which are new with every click and drop on the canvas.
   const drawnNodes = useStore(monitoredNodes);
@@ -2222,27 +2613,23 @@ function CrawlFindingsList({ result }: { result: Pick<CrawlResult, 'devices' | '
     return () => { live = false; stop(); };
   }, [projectId]);
   const findings = useMemo(() => {
-    // Links already drawn between devices, by the names a crawl knows them by.
-    const nameOf = new Map(
-      drawnNodes
-        .filter((n) => n.type === 'device')
-        .map((n) => {
-          const d = n.data as DeviceNodeData;
-          return [n.id, d.hostname || d.label] as const;
-        }),
-    );
-    const drawn: DrawnLink[] = drawnEdges
-      .map((e) => ({ a: nameOf.get(e.source) ?? '', b: nameOf.get(e.target) ?? '' }))
-      .filter((l) => l.a && l.b);
+    // Cables already drawn between devices, by the names a crawl knows them by.
+    const drawn = drawnCables(drawnNodes.filter(standsForDevice), drawnEdges);
     // The user's own rules, judged against the same crawl.
     return [...crawlFindings(result, drawn, known), ...intentFindings(result.devices, intentRules)];
   }, [drawnNodes, drawnEdges, intentRules, result, known]);
   const unjudged = useMemo(() => intentUnjudged(result.devices, intentRules), [intentRules, result]);
+  // Nothing flagged is a clean result only where everything was read.
+  const judged = useMemo(() => howJudged(result), [result]);
   return (
     <>
-      {findings.length === 0 ? (
+      {findings.length > 0 ? null : judged.kind === 'whole' ? (
         <EmptyState icon="check" title={t('empty.findings.what')} line={t('empty.findings.why')} />
       ) : (
+        <EmptyState icon="alert" title={t('empty.findings.partWhat')}
+          line={judged.kind === 'part' ? t('empty.findings.partWhy', { count: judged.devices }) : t('empty.findings.stoppedWhy')} />
+      )}
+      {findings.length === 0 ? null : (
         <details className="cv-findings" open>
           <summary>
             Findings <span className="cv-palette-count">{findings.length}</span>
@@ -2323,26 +2710,44 @@ function IntentRulesEditor() {
   );
 }
 
-const KIND_HEADING: Record<Change['kind'], string> = {
+const KIND_HEADING: Record<Exclude<ReviewKind, 'part'>, string> = {
   added: 'New',
   changed: 'Changed',
   moved: 'Moved — not applied unless ticked',
   removed: 'Not found this time — not removed unless ticked',
 };
 
-/** Each change a crawl would make, to accept or reject. */
+/**
+ * Each change a crawl would make, to accept or reject.
+ *
+ * By kind, each kind counted with how many of it are ticked, and ticked or
+ * unticked at once: a second crawl of a large page lists every moved device
+ * unticked, and accepting them was one click a device. A long review has a
+ * filter box; All and None then act on what the filter shows, and a change
+ * it hides stays as it was ticked.
+ */
 function ReconcileReview({
   review,
   onToggle,
+  onSet,
   onApply,
   onCancel,
 }: {
   review: { changes: Change[]; ticked: Set<string> };
   onToggle: (id: string) => void;
+  /** Ticks or unticks several changes at once. */
+  onSet: (ids: string[], ticked: boolean) => void;
   onApply: () => void;
   onCancel: () => void;
 }) {
-  const kinds = (['added', 'changed', 'moved', 'removed'] as const).filter((k) => review.changes.some((c) => c.kind === k));
+  const [typed, setTyped] = useState('');
+  // A box that is not shown filters nothing: what was typed into a long
+  // review does not narrow the short one that follows it.
+  const filterable = review.changes.length > REVIEW_FILTER_FROM;
+  const query = filterable ? typed : '';
+  const groups = useMemo(() => reviewGroups(review.changes, review.ticked, query), [review.changes, review.ticked, query]);
+  const shown = groups.reduce((n, g) => n + g.shown.length, 0);
+  const partCommon = review.changes.find((c) => c.partCommon)?.partCommon;
   return (
     <section className="cv-reconcile" aria-label="Review the crawl's changes">
       <header>
@@ -2350,22 +2755,51 @@ function ReconcileReview({
         <span className="cv-help">Nothing has been changed yet. Untick anything you do not want.</span>
       </header>
       {review.changes.length === 0 && <p className="cv-help">The diagram already matches what the crawl found.</p>}
-      {kinds.map((kind) => (
-        <div key={kind} className={`cv-reconcile-group is-${kind}`}>
-          <h4>{KIND_HEADING[kind]}</h4>
-          <ul>
-            {review.changes.filter((c) => c.kind === kind).map((c) => (
-              <li key={c.id}>
-                <label className="cv-check">
-                  <input type="checkbox" checked={review.ticked.has(c.id)} onChange={() => onToggle(c.id)} />
-                  <span className="cv-reconcile-title">{c.title}</span>
-                </label>
-                {c.details.length > 0 && <span className="cv-reconcile-detail">{c.details.join(' · ')}</span>}
-              </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+      {filterable && (
+        <p className="cv-reconcile-filter">
+          <input className="cv-input cv-list-filter" data-region="review-filter"
+            placeholder={t('crawl.review.filter')} aria-label={t('crawl.review.filter')}
+            value={typed} onChange={(e) => setTyped(e.target.value)} />
+          {query.trim() !== '' && (
+            <span className="cv-help" role="status" data-hint="review-filtered">
+              {t('crawl.review.filtered', { shown, count: review.changes.length })}
+            </span>
+          )}
+        </p>
+      )}
+      {partCommon && <p className="cv-help" data-hint="part-common">{partCommon}</p>}
+      {groups.map((group) => {
+        const ids = group.shown.map((c) => c.id);
+        return (
+          <div key={group.kind} className={`cv-reconcile-group is-${group.kind}`}>
+            <div className="cv-reconcile-head">
+              <h4>{group.kind === 'part' ? t('crawl.review.part') : KIND_HEADING[group.kind]}</h4>
+              <span className="cv-muted" data-field="review-count">{t('crawl.review.count', { ticked: group.ticked, count: group.total })}</span>
+              <button type="button" className="cv-btn cv-btn-small" data-action="review-all"
+                title={t('crawl.review.allTitle')} disabled={ids.every((id) => review.ticked.has(id))}
+                onClick={() => onSet(ids, true)}>
+                {t('crawl.review.all')}
+              </button>
+              <button type="button" className="cv-btn cv-btn-small" data-action="review-none"
+                title={t('crawl.review.noneTitle')} disabled={!ids.some((id) => review.ticked.has(id))}
+                onClick={() => onSet(ids, false)}>
+                {t('crawl.review.none')}
+              </button>
+            </div>
+            <ul>
+              {group.shown.map((c) => (
+                <li key={c.id}>
+                  <label className="cv-check">
+                    <input type="checkbox" checked={review.ticked.has(c.id)} onChange={() => onToggle(c.id)} />
+                    <span className="cv-reconcile-title">{c.title}</span>
+                  </label>
+                  {c.details.length > 0 && <span className="cv-reconcile-detail">{c.details.join(' · ')}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        );
+      })}
       <div className="cv-discover-actions">
         <button type="button" className="cv-btn cv-btn-small cv-btn-start" onClick={onApply} disabled={review.ticked.size === 0}>
           Apply {t('plural.change', { count: review.ticked.size })}

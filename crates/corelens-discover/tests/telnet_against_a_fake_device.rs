@@ -13,8 +13,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use corelens_discover::ssh::{Credentials, Secret, SshError};
-use corelens_discover::telnet::TelnetDevice;
+use corelens_discover::ssh::{Credentials, Received, Secret, SshError};
+use corelens_discover::telnet::{TelnetDevice, LOGIN_LINE_ENDS, LOGIN_QUIET};
 
 const IAC: u8 = 255;
 const DO: u8 = 253;
@@ -312,4 +312,523 @@ async fn nothing_listening_fails_quickly() {
         ),
         "{err}"
     );
+}
+
+/// What a scripted device does next.
+enum Step {
+    /// Sends these bytes.
+    Say(&'static [u8]),
+    /// Waits for a line end, and keeps the line it ended.
+    Hear,
+    /// Says nothing for this long, and keeps whatever arrives meanwhile.
+    Quiet(Duration),
+}
+
+/// A device that follows `steps` and then holds the connection open, as
+/// one waiting at its prompt does. What it heard, one entry for each
+/// `Hear` and each `Quiet` in their order, is handed over once the steps
+/// are done or the client has gone.
+async fn scripted(steps: Vec<Step>) -> (u16, tokio::sync::oneshot::Receiver<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (done, heard_by_it) = tokio::sync::oneshot::channel();
+
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut heard: Vec<Vec<u8>> = Vec::new();
+        // What arrived after the end of a line already taken.
+        let mut carry: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 1024];
+        'steps: for step in steps {
+            match step {
+                Step::Say(bytes) => {
+                    if socket.write_all(bytes).await.is_err() {
+                        break 'steps;
+                    }
+                }
+                Step::Hear => loop {
+                    if let Some(end) = carry.iter().position(|b| *b == b'\n') {
+                        let rest = carry.split_off(end + 1);
+                        heard.push(std::mem::replace(&mut carry, rest));
+                        break;
+                    }
+                    match socket.read(&mut buf).await {
+                        Ok(0) | Err(_) => break 'steps,
+                        Ok(n) => carry.extend_from_slice(&buf[..n]),
+                    }
+                },
+                Step::Quiet(time) => {
+                    let until = tokio::time::Instant::now() + time;
+                    let mut arrived = std::mem::take(&mut carry);
+                    let mut gone = false;
+                    loop {
+                        match tokio::time::timeout_at(until, socket.read(&mut buf)).await {
+                            Err(_) => break,
+                            Ok(Ok(0)) | Ok(Err(_)) => {
+                                gone = true;
+                                break;
+                            }
+                            Ok(Ok(n)) => arrived.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    heard.push(arrived);
+                    if gone {
+                        break 'steps;
+                    }
+                }
+            }
+        }
+        let _ = done.send(heard);
+        let _ = socket.read(&mut buf).await;
+    });
+    (port, heard_by_it)
+}
+
+/// What the scripted device heard, once it has finished.
+async fn heard(by_it: tokio::sync::oneshot::Receiver<Vec<Vec<u8>>>) -> Vec<Vec<u8>> {
+    tokio::time::timeout(Duration::from_secs(10), by_it)
+        .await
+        .expect("the device did not finish what it had to do")
+        .expect("the device went away")
+}
+
+/// A login that draws no options, as a console line does.
+async fn log_in_to(port: u16, login_timeout: Duration) -> Result<TelnetDevice, SshError> {
+    TelnetDevice::connect_bare(
+        "127.0.0.1",
+        port,
+        &creds(),
+        Duration::from_secs(5),
+        login_timeout,
+    )
+    .await
+}
+
+/// A console line draws nothing until a key is pressed. The login only
+/// read, and ended as a timeout; now a bare line end is typed once the line
+/// has said nothing for a while, and the questions it then asks are
+/// answered: the user name and the password once each, to their own
+/// questions, and nothing but a line end before them.
+#[tokio::test]
+async fn a_console_that_draws_nothing_until_a_key_is_pressed_is_logged_in_to() {
+    let (port, by_it) = scripted(vec![
+        Step::Hear,
+        Step::Say(b"\r\nUser Access Verification\r\n\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-CONSOLE>"),
+    ])
+    .await;
+
+    let started = std::time::Instant::now();
+    let device = log_in_to(port, Duration::from_secs(20))
+        .await
+        .expect("a line end wakes the console and the login goes on");
+    assert!(
+        started.elapsed() >= LOGIN_QUIET,
+        "the line end was typed before the device had been quiet: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(device.hostname(), "SW-CONSOLE");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ],
+        "a bare line end, then each answer once"
+    );
+    device.close().await;
+}
+
+/// A notice held open until a key is pressed, before the login and again
+/// after the password: each gets one bare line end, and neither the user
+/// name nor the password is typed at it.
+#[tokio::test]
+async fn a_notice_that_waits_for_a_key_gets_a_line_end_before_and_after_the_password() {
+    let (port, by_it) = scripted(vec![
+        Step::Say(b"\r\nAuthorised use only.\r\n\r\nPress any key to continue"),
+        Step::Hear,
+        Step::Say(b"\r\n\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"Password: "),
+        Step::Hear,
+        Step::Say(b"\r\nYour last login was yesterday.\r\n\r\nPress any key to continue"),
+        Step::Hear,
+        Step::Say(b"\r\nSW-ANYKEY# "),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(30))
+        .await
+        .expect("each notice is passed with a line end");
+    assert_eq!(device.hostname(), "SW-ANYKEY");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec(),
+            b"\r\n".to_vec()
+        ]
+    );
+    device.close().await;
+}
+
+/// A device that never says anything is typed a bare line end three times
+/// and no more, however long the login may still wait, and nothing else:
+/// no user name and no password goes to a device that asked for neither.
+#[tokio::test]
+async fn a_device_that_never_speaks_is_typed_three_line_ends_and_nothing_else() {
+    // Long enough for a fourth line end, were there one.
+    let login_timeout = LOGIN_QUIET * (LOGIN_LINE_ENDS as u32 + 1) + Duration::from_secs(1);
+    let (port, by_it) = scripted(vec![Step::Quiet(login_timeout + Duration::from_secs(5))]).await;
+
+    let err = log_in_to(port, login_timeout)
+        .await
+        .map(|_| ())
+        .expect_err("a device that never speaks is not logged in to");
+    assert!(
+        matches!(
+            err,
+            SshError::CommandTimeout { .. } | SshError::NoPrompt { .. }
+        ),
+        "{err}"
+    );
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![b"\r\n".repeat(LOGIN_LINE_ENDS)],
+        "three line ends, and nothing of the login"
+    );
+}
+
+/// A device that takes its time to ask for the password, and then to check
+/// it, is left alone meanwhile: a line end typed then would be the answer
+/// to its next question, or leave a second prompt behind.
+#[tokio::test]
+async fn nothing_is_typed_while_a_device_takes_its_time_over_a_login() {
+    let slow = LOGIN_QUIET + Duration::from_secs(1);
+    let (port, by_it) = scripted(vec![
+        Step::Say(b"\r\nUsername: "),
+        Step::Hear,
+        Step::Quiet(slow),
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Quiet(slow),
+        Step::Say(b"\r\nSW-SLOW>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(30))
+        .await
+        .expect("the login goes on once the device answers");
+    assert_eq!(device.hostname(), "SW-SLOW");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"netops\r\n".to_vec(),
+            Vec::new(),
+            b"correct-horse\r\n".to_vec(),
+            Vec::new()
+        ],
+        "each answer once, and nothing while the device was quiet"
+    );
+    device.close().await;
+}
+
+/// A device that is only slow to ask its first question has, by the time
+/// it asks, been typed a line end by a login that wakes silent lines. It
+/// takes that for an empty user name and asks for a password: nobody's.
+/// The saved password is not typed there. The question is answered with
+/// nothing, the device asks for the user name again, and the name and the
+/// password then go once each, to their own questions.
+#[tokio::test]
+async fn a_device_slow_to_ask_is_not_given_the_password_for_an_empty_name() {
+    let (port, by_it) = scripted(vec![
+        Step::Quiet(LOGIN_QUIET + Duration::from_secs(1)),
+        Step::Say(b"\r\nUsername: \r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\n% Login invalid\r\n\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-LATE>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(40))
+        .await
+        .expect("the login goes on once the device asks for the user name");
+    assert_eq!(device.hostname(), "SW-LATE");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            b"\r\n".to_vec(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ],
+        "the line end, nothing for nobody's password, then each answer once"
+    );
+    device.close().await;
+}
+
+/// A console line that was already waiting at its user-name question
+/// before the connection draws only the password question after the line
+/// end. That question is nobody's as well: it is answered with nothing
+/// first, and the login goes on when the device asks for the user name.
+#[tokio::test]
+async fn a_password_question_after_a_line_end_at_a_silent_line_is_first_answered_with_nothing() {
+    let (port, by_it) = scripted(vec![
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\n% Login invalid\r\n\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-WAITING>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(40))
+        .await
+        .expect("the login goes on once the device asks for the user name");
+    assert_eq!(device.hostname(), "SW-WAITING");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            b"\r\n".to_vec(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ]
+    );
+    device.close().await;
+}
+
+/// A silent line that asks only for passwords, never for a user name, is
+/// one with a line password: asked again with no user-name question
+/// between, it is given the saved password, as a device that asks for one
+/// straight away is.
+#[tokio::test]
+async fn a_silent_line_that_asks_only_for_a_password_is_given_it_at_the_second_asking() {
+    let (port, by_it) = scripted(vec![
+        Step::Hear,
+        Step::Say(b"\r\nUser Access Verification\r\n\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-LINE>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(40))
+        .await
+        .expect("a line password is given once the device has shown it asks for nothing else");
+    assert_eq!(device.hostname(), "SW-LINE");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            b"\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ]
+    );
+    device.close().await;
+}
+
+/// A device that says it echoes, is slow to ask, and then takes its time
+/// between its questions: the line end was its user name, and the name
+/// typed at the question still on the screen was read as nobody's
+/// password. It was not written back, so the password question that
+/// follows is not the password's for that name and the password is held,
+/// however long the device then says nothing. Typed there, the device read
+/// it as the next user name, wrote it back in clear and kept it in its
+/// log. Once the device asks for the user name again the name goes again,
+/// is written back, and the password goes to the question after it.
+#[tokio::test]
+async fn the_password_is_held_where_an_echoing_device_did_not_write_the_user_name_back() {
+    let slow = LOGIN_QUIET + Duration::from_secs(1);
+    let (port, by_it) = scripted(vec![
+        Step::Say(&[IAC, WILL, OPT_ECHO]),
+        // The line end is typed while it says nothing.
+        Step::Quiet(slow),
+        Step::Say(b"\r\nUsername: "),
+        // It has read the line end as the name and is asking its server:
+        // the name arrives meanwhile.
+        Step::Quiet(slow),
+        Step::Say(b"\r\nPassword: "),
+        // It has read the name as that password and is checking it.
+        Step::Quiet(slow),
+        Step::Say(b"\r\n% Login invalid\r\n\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"netops\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-ECHO>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(60))
+        .await
+        .expect("the login goes on once the device is in step");
+    assert_eq!(device.hostname(), "SW-ECHO");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            // Its offer to echo agreed to, and the line end.
+            [&[IAC, DO, OPT_ECHO][..], &b"\r\n"[..]].concat(),
+            b"netops\r\n".to_vec(),
+            Vec::new(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ],
+        "the password went once, after the name was written back"
+    );
+    device.close().await;
+}
+
+/// A notice held open until a key is pressed gets one line end, however
+/// long the device then takes to ask for the login: the notice stayed in
+/// what had been read, and was answered again every few seconds, each
+/// line end an empty answer to the question that followed.
+#[tokio::test]
+async fn a_notice_is_given_its_key_once_however_long_the_device_then_takes() {
+    let (port, by_it) = scripted(vec![
+        Step::Say(b"\r\nAuthorised use only.\r\n\r\nPress any key to continue"),
+        Step::Hear,
+        Step::Quiet(LOGIN_QUIET * 2 + Duration::from_secs(1)),
+        Step::Say(b"\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-ONEKEY>"),
+    ])
+    .await;
+
+    let device = log_in_to(port, Duration::from_secs(40))
+        .await
+        .expect("the login goes on once the device asks");
+    assert_eq!(device.hostname(), "SW-ONEKEY");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            b"\r\n".to_vec(),
+            Vec::new(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec()
+        ],
+        "one line end for the notice, and nothing while the device was quiet"
+    );
+    device.close().await;
+}
+
+/// A crawl's login waits for the device to ask, as it always did: a
+/// device slow to draw its first question is typed nothing meanwhile, and
+/// the name and the password go once each when it asks.
+#[tokio::test]
+async fn a_crawl_types_nothing_at_a_device_slow_to_ask() {
+    let (port, by_it) = scripted(vec![
+        Step::Quiet(LOGIN_QUIET + Duration::from_secs(1)),
+        Step::Say(b"\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        Step::Say(b"\r\nSW-CRAWL>"),
+        Step::Hear,
+        Step::Say(b"terminal length 0\r\nSW-CRAWL>"),
+    ])
+    .await;
+
+    let device = TelnetDevice::connect(
+        "127.0.0.1",
+        port,
+        &creds(),
+        Duration::from_secs(5),
+        Duration::from_secs(20),
+    )
+    .await
+    .expect("the login goes on once the device asks");
+    assert_eq!(device.hostname(), "SW-CRAWL");
+
+    let heard = heard(by_it).await;
+    assert_eq!(
+        heard,
+        vec![
+            Vec::new(),
+            b"netops\r\n".to_vec(),
+            b"correct-horse\r\n".to_vec(),
+            b"terminal length 0\r\n".to_vec()
+        ],
+        "nothing while the device was quiet, then each answer once"
+    );
+    device.close().await;
+}
+
+/// What a session engine reads over telnet is the bytes the device sent. A
+/// description in an encoding that is not UTF-8 came through as replacement
+/// characters, and a byte that could begin a character was kept back from
+/// the engine until more arrived.
+#[tokio::test]
+async fn bytes_that_are_not_utf8_reach_a_session_engine_as_they_came() {
+    let (port, by_it) = scripted(vec![
+        Step::Say(b"\r\nUsername: "),
+        Step::Hear,
+        Step::Say(b"\r\nPassword: "),
+        Step::Hear,
+        // The prompt, and with it the first byte of a two-byte character.
+        Step::Say(b"\r\nSW-BYTES>\xc4"),
+        Step::Hear,
+        // Its second byte, a Latin-1 letter, and a literal 255, which
+        // travels doubled.
+        Step::Say(b"\xe3 caf\xe9 \xff\xff\r\nSW-BYTES>"),
+    ])
+    .await;
+
+    let mut device = log_in_to(port, Duration::from_secs(10))
+        .await
+        .expect("the login is plain text");
+    assert_eq!(device.hostname(), "SW-BYTES");
+
+    // The byte the login's last read ended on is handed over first.
+    assert_eq!(
+        device.next_bytes(Duration::from_secs(2)).await,
+        Received::Data(vec![0xc4])
+    );
+    device
+        .send_bytes(b"show interfaces description\r\n")
+        .await
+        .expect("the command is written");
+    let mut reply: Vec<u8> = Vec::new();
+    while !reply.ends_with(b"SW-BYTES>") {
+        match device.next_bytes(Duration::from_secs(5)).await {
+            Received::Data(bytes) => reply.extend_from_slice(&bytes),
+            other => panic!("{other:?} after {reply:?}"),
+        }
+    }
+    assert_eq!(reply, b"\xe3 caf\xe9 \xff\r\nSW-BYTES>".to_vec());
+
+    let heard = heard(by_it).await;
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    device.close().await;
 }

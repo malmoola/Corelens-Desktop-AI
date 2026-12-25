@@ -40,14 +40,34 @@
 //! `checkpoint_owed` record is appended to the chain instead, once until the
 //! chain is signed, and the next unlock signs every chain.
 //!
-//! **What this does not show.** A checkpoint table emptied together with
-//! the chain's tail, or the whole database put back to an earlier state,
-//! leaves a ledger that agrees with itself. A copy kept somewhere else (an
+//! **What the application keeps of them.** A list of every checkpoint
+//! signed, in order (`ledger_checkpoint_made`), and in the operating
+//! system's keychain beside the sealed key how many the list held when one
+//! was last signed and a hash over them ([`HEAD_ACCOUNT`]). A chain with a
+//! checkpoint on the list and not in the ledger is missing signatures
+//! ([`Standing`]); where the list itself does not agree with the keychain,
+//! which it cannot be made to, any chain may be, and each is held to be.
+//!
+//! **A chain missing signatures is not signed again by itself**, whatever
+//! asks for a checkpoint: that would vouch for what somebody may have
+//! changed after taking out the signatures that said otherwise. It is not
+//! pruned either. It goes on being reported until a person decides: leave
+//! it so, or sign it from here on ([`sign_from_here`]), which writes a
+//! record in the chain saying that signatures before it were missing. A
+//! deleted project's chain is decided on with the application's
+//! ([`missing_of_deleted_projects`]). A chain no checkpoint has signed yet is signed as any other.
+//!
+//! **Where nothing is kept.** An installation updated from a version that
+//! kept no such list has every chain signed once, as before, and the list
+//! taken then. So has one whose person put other data in place through the
+//! application ([`SigningKeys::other_data`]), and a new ledger.
+//!
+//! **What this does not show.** Whoever can write this account's keychain
+//! can make the list agree with anything. A copy kept somewhere else (an
 //! export, a forwarded record) is what shows that.
 
-// Some of what verifying reports is not shown in the window yet.
-#![cfg_attr(not(test), allow(dead_code))]
-
+use corelens_diagnose::report::counted;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
 
 use base64::Engine as _;
@@ -64,15 +84,31 @@ use corelens_discover::vault::{self, SealedSecret, VaultKey};
 /// The keychain account the sealed key is kept under, beside the vault key.
 pub const KEY_ACCOUNT: &str = "ledger-signing-key";
 
+/// The keychain account that holds how many entries the list of checkpoints
+/// made had when one was last signed, and the hash over them.
+pub const HEAD_ACCOUNT: &str = "ledger-checkpoints";
+
 /// The application chain's record of a key made, and of the key it replaces.
 pub const KEY_KIND: &str = "signing_key";
 
 /// The application chain's record of a key destroyed with the vault.
 pub const KEY_DESTROYED_KIND: &str = "signing_key_destroyed";
 
+/// The record a chain gets when a person has it signed from here on
+/// although signatures before it were missing.
+pub const MISSING_KIND: &str = "signatures_missing";
+
 /// The record a chain gets when a checkpoint was due and could not be
 /// signed.
 pub const OWED_KIND: &str = "checkpoint_owed";
+
+/// On the list of checkpoints made: a signature of this chain is missing,
+/// and which it was is not known.
+const GONE: &str = "gone";
+
+/// On the list of checkpoints made: a person had this chain signed from here
+/// on, so what is missing of it before this is said by the chain itself.
+const ACCEPTED: &str = "accepted";
 
 /// Every 500th record of a chain is followed by a checkpoint.
 pub const EVERY: i64 = 500;
@@ -85,7 +121,8 @@ const DOMAIN: &str = "corelens-ledger-checkpoint-v1";
 /// never be taken for a checkpoint's.
 const EXPORT_DOMAIN: &str = "corelens-ledger-export-v1";
 
-/// The checkpoints table, append-only.
+/// The checkpoints table, append-only, and the list of those made, which
+/// the keychain vouches for.
 pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS ledger_checkpoint (
@@ -109,7 +146,13 @@ pub fn tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TRIGGER IF NOT EXISTS ledger_checkpoint_no_delete BEFORE DELETE ON ledger_checkpoint
         BEGIN
             SELECT RAISE(ABORT, 'a signed checkpoint cannot be removed');
-        END;",
+        END;
+
+        CREATE TABLE IF NOT EXISTS ledger_checkpoint_made (
+            n INTEGER PRIMARY KEY AUTOINCREMENT,
+            chain TEXT NOT NULL,
+            signature TEXT NOT NULL
+        );",
     )
 }
 
@@ -120,43 +163,53 @@ trait Store: Send + Sync {
     fn forget(&self) -> Result<(), String>;
 }
 
-/// The operating system's keychain.
-struct Keychain;
+/// One account of the operating system's keychain, and what is kept there,
+/// for a message.
+struct Keychain {
+    account: &'static str,
+    what: &'static str,
+}
 
 impl Keychain {
-    fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new(crate::keychain::SERVICE, KEY_ACCOUNT)
+    fn entry(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(crate::keychain::SERVICE, self.account)
             .map_err(|e| format!("the system keychain is not available: {e}"))
     }
 }
 
 impl Store for Keychain {
     fn get(&self) -> Result<Option<String>, String> {
-        match Self::entry()?.get_password() {
+        match self.entry()?.get_password() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(format!("the system keychain could not be read: {e}")),
         }
     }
     fn set(&self, value: &str) -> Result<(), String> {
-        Self::entry()?
-            .set_password(value)
-            .map_err(|e| format!("the signing key could not be kept in the system keychain: {e}"))
+        self.entry()?.set_password(value).map_err(|e| {
+            format!(
+                "{} could not be kept in the system keychain: {e}",
+                self.what
+            )
+        })
     }
     fn forget(&self) -> Result<(), String> {
-        match Self::entry()?.delete_credential() {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(format!(
-                "the signing key could not be removed from the system keychain: {e}"
+                "{} could not be removed from the system keychain: {e}",
+                self.what
             )),
         }
     }
 }
 
 /// A store in memory, for tests: each application state its own.
+#[cfg(test)]
 #[derive(Default)]
 struct Memory(Mutex<Option<String>>);
 
+#[cfg(test)]
 impl Store for Memory {
     fn get(&self) -> Result<Option<String>, String> {
         Ok(self.0.lock().map_err(|_| "poisoned".to_string())?.clone())
@@ -176,22 +229,65 @@ impl Store for Memory {
 pub struct SigningKeys {
     store: Box<dyn Store>,
     making: Mutex<()>,
+    /// What is kept of the checkpoints signed, and the lock that writes it
+    /// from one reading of the ledger at a time.
+    head: Box<dyn Store>,
+    heading: Mutex<()>,
 }
 
 impl SigningKeys {
     /// The operating system's keychain: what the application uses.
     pub fn keychain() -> Self {
         Self {
-            store: Box::new(Keychain),
+            store: Box::new(Keychain {
+                account: KEY_ACCOUNT,
+                what: "the signing key",
+            }),
             making: Mutex::new(()),
+            head: Box::new(Keychain {
+                account: HEAD_ACCOUNT,
+                what: "the number of signed checkpoints",
+            }),
+            heading: Mutex::new(()),
+        }
+    }
+
+    /// Other data was put in place of what the ledger was in, by the person
+    /// and through the application, or a first vault is made on a ledger
+    /// nothing ever signed: what is kept of the checkpoints may be of
+    /// another ledger. If it does not agree with the one there is, it is
+    /// taken anew when every chain is signed next, instead of the chains
+    /// being reported. A failure is logged.
+    pub fn other_data(&self) {
+        let Ok(_one_at_a_time) = self.heading.lock() else {
+            return;
+        };
+        let marked = match self.head.get() {
+            Ok(kept) => match kept.as_deref().and_then(KeptHead::read) {
+                Some(kept) if !kept.other_data => self.head.set(
+                    &KeptHead {
+                        other_data: true,
+                        ..kept
+                    }
+                    .text(),
+                ),
+                _ => Ok(()),
+            },
+            Err(e) => Err(e),
+        };
+        if let Err(e) = marked {
+            crate::applog::warn("ledger", &e);
         }
     }
 
     /// A store of its own in memory, for a test's application state.
+    #[cfg(test)]
     pub fn in_memory() -> Self {
         Self {
             store: Box::new(Memory::default()),
             making: Mutex::new(()),
+            head: Box::new(Memory::default()),
+            heading: Mutex::new(()),
         }
     }
 }
@@ -429,6 +525,9 @@ pub enum Outcome {
     Covered,
     /// The chain has no records.
     Empty,
+    /// Checkpoints this computer signed of the chain are missing from the
+    /// ledger, so it was not signed: a person decides ([`sign_from_here`]).
+    Missing,
     /// Nothing could be signed; the chain says it is owed, in the record
     /// numbered here (appended now, or already its last).
     Owed { seq: i64, because: String },
@@ -439,18 +538,82 @@ pub enum Outcome {
 /// already. Takes the vault and then the database, neither held by the
 /// caller.
 pub fn checkpoint(state: &AppState, chain: &str, reason: &str) -> Result<Outcome, String> {
+    let done = checkpoint_each(state, &[chain.to_string()], reason)
+        .remove(0)
+        .map(|(_, done)| done)?;
+    if matches!(done, Outcome::Signed { .. }) {
+        keep_head(state);
+    }
+    Ok(done)
+}
+
+/// [`checkpoint`] of each chain named, or, with none named, of every chain
+/// the ledger holds, with what is kept of the checkpoints left for the
+/// caller to bring up to date ([`keep_head`]). At least one result.
+fn checkpoint_each(
+    state: &AppState,
+    chains: &[String],
+    reason: &str,
+) -> Vec<Result<(String, Outcome), String>> {
     let key = signing_key(state);
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| "the database could not be opened for writing".to_string())?;
-    checkpoint_with(
-        &conn,
-        chain,
-        reason,
-        key.as_ref().map_err(Clone::clone),
-        now_ms(),
-    )
+    let busy = || {
+        vec![Err(
+            "the database could not be opened for writing".to_string()
+        )]
+    };
+    let Ok(_one_at_a_time) = state.ledger_keys.heading.lock() else {
+        return busy();
+    };
+    // Only where something can be signed is the keychain asked what was; and
+    // where it does not say, nothing is.
+    let (key, kept) = match key {
+        Ok(key) => match kept_head(state) {
+            Ok(kept) => (Ok(key), kept),
+            Err(e) => (Err(Unsigned::Failed(e)), None),
+        },
+        Err(e) => (Err(e), None),
+    };
+    let Ok(conn) = state.db.lock() else {
+        return busy();
+    };
+    let standing = match &key {
+        Ok(_) => match Standing::read(&conn, kept.as_ref()) {
+            Ok(s) => s,
+            Err(e) => {
+                return vec![Err(format!(
+                    "the checkpoints signed could not be read, so nothing was signed: {e}"
+                ))]
+            }
+        },
+        Err(_) => Standing::Unknown,
+    };
+    let every = if chains.is_empty() {
+        match conn
+            .prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        {
+            Ok(every) => every,
+            Err(e) => return vec![Err(format!("the chains to sign could not be listed: {e}"))],
+        }
+    } else {
+        chains.to_vec()
+    };
+    every
+        .into_iter()
+        .map(|chain| {
+            if standing.of(&chain) == CheckpointsThere::Missing {
+                return Ok((chain, Outcome::Missing));
+            }
+            checkpoint_with(
+                &conn,
+                &chain,
+                reason,
+                key.as_ref().map_err(Clone::clone),
+                now_ms(),
+            )
+            .map(|done| (chain, done))
+        })
+        .collect()
 }
 
 fn checkpoint_with(
@@ -536,25 +699,426 @@ pub fn checkpoint_logged(state: &AppState, chain: &str, reason: &str) {
 
 /// A checkpoint of every chain the ledger holds. Each failure is logged.
 pub fn checkpoint_all(state: &AppState, reason: &str) {
-    let chains: Vec<String> = match state.db.lock() {
-        Ok(conn) => match conn
-            .prepare("SELECT DISTINCT chain FROM ledger ORDER BY chain")
-            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
-        {
-            Ok(c) => c,
-            Err(e) => {
-                crate::applog::warn(
-                    "ledger",
-                    &format!("the chains to sign could not be listed: {e}"),
-                );
-                return;
-            }
-        },
-        Err(_) => return,
-    };
-    for chain in chains {
-        checkpoint_logged(state, &chain, reason);
+    let mut missing = 0;
+    for done in checkpoint_each(state, &[], reason) {
+        match done {
+            Ok((_, Outcome::Missing)) => missing += 1,
+            Ok(_) => {}
+            Err(e) => crate::applog::warn("ledger", &e),
+        }
     }
+    if missing > 0 {
+        crate::applog::warn(
+            "ledger",
+            &format!(
+                "checkpoints this computer signed are missing from {}: not signed again until a person decides in Audit",
+                counted(missing, "chain", "chains")
+            ),
+        );
+    }
+    // With the vault locked nothing was signed, and the keychain is not
+    // asked.
+    if state.vault_key.lock().is_ok_and(|k| k.is_some()) {
+        keep_head(state);
+    }
+}
+
+/// What the keychain keeps of the checkpoints made: how many entries the
+/// list of them had, and the hash over those.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeptHead {
+    count: i64,
+    hash: String,
+    /// The person put other data in place: see [`SigningKeys::other_data`].
+    other_data: bool,
+}
+
+impl KeptHead {
+    /// `None` for what an earlier form wrote, which counted otherwise.
+    fn read(text: &str) -> Option<KeptHead> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        (v["v"] == 2).then_some(())?;
+        Some(KeptHead {
+            count: v["count"].as_i64()?,
+            hash: v["hash"].as_str()?.to_string(),
+            other_data: v["otherData"] == true,
+        })
+    }
+
+    fn text(&self) -> String {
+        json!({ "v": 2, "count": self.count, "hash": self.hash, "otherData": self.other_data })
+            .to_string()
+    }
+}
+
+/// What the keychain keeps, asked before the database is taken.
+fn kept_head(state: &AppState) -> Result<Option<KeptHead>, String> {
+    Ok(state
+        .ledger_keys
+        .head
+        .get()?
+        .as_deref()
+        .and_then(KeptHead::read))
+}
+
+/// Whether the checkpoints this computer signed of a chain are all still in
+/// the ledger, by what the keychain keeps of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointsThere {
+    /// Every one that was signed of it is there.
+    All,
+    /// Some are gone or changed: removed, or the database was put back to
+    /// an earlier copy.
+    Missing,
+    /// Nothing is kept yet, or the keychain could not be read.
+    Unknown,
+}
+
+/// How the checkpoints in the ledger stand against those made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing is kept of the checkpoints yet, or what is kept is of other
+    /// data the person put away.
+    Unknown,
+    /// The list of checkpoints made is the one the keychain vouches for:
+    /// the chains missing some, each with how many, where that is known.
+    Known(BTreeMap<String, Option<i64>>),
+    /// The list is not the one the keychain vouches for: it was changed, or
+    /// the database was put back to an earlier copy.
+    Altered,
+}
+
+impl Standing {
+    fn read(conn: &Connection, kept: Option<&KeptHead>) -> rusqlite::Result<Standing> {
+        let Some(kept) = kept else {
+            return Ok(Standing::Unknown);
+        };
+        let there: HashSet<(String, String)> = conn
+            .prepare("SELECT chain, signature FROM ledger_checkpoint")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut head = Head::default();
+        let mut agrees = kept.count == 0 && head.is(kept);
+        let mut missing: BTreeMap<String, Option<i64>> = BTreeMap::new();
+        let mut q =
+            conn.prepare("SELECT chain, signature FROM ledger_checkpoint_made ORDER BY n")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            let made: (String, String) = (r.get(0)?, r.get(1)?);
+            head.add(&made.0, &made.1);
+            agrees |= head.count == kept.count && head.is(kept);
+            match made.1.as_str() {
+                // Only one the keychain vouches for settles anything.
+                ACCEPTED if head.count <= kept.count => {
+                    missing.remove(&made.0);
+                }
+                ACCEPTED => {}
+                GONE => {
+                    missing.insert(made.0, None);
+                }
+                _ if there.contains(&made) => {}
+                _ => {
+                    let n = missing.entry(made.0).or_insert(Some(0));
+                    *n = n.map(|n| n + 1);
+                }
+            }
+        }
+        Ok(match (agrees, kept.other_data) {
+            (true, _) => Standing::Known(missing),
+            (false, true) => Standing::Unknown,
+            (false, false) => Standing::Altered,
+        })
+    }
+
+    /// How a chain stands.
+    pub fn of(&self, chain: &str) -> CheckpointsThere {
+        match self {
+            Standing::Unknown => CheckpointsThere::Unknown,
+            Standing::Altered => CheckpointsThere::Missing,
+            Standing::Known(missing) if missing.contains_key(chain) => CheckpointsThere::Missing,
+            Standing::Known(_) => CheckpointsThere::All,
+        }
+    }
+}
+
+/// The hash over the list of checkpoints made, entry by entry.
+#[derive(Default)]
+struct Head {
+    count: i64,
+    hash: sha2::Sha256,
+}
+
+impl Head {
+    fn add(&mut self, chain: &str, signature: &str) {
+        use sha2::Digest as _;
+        self.hash
+            .update(ledger::canonical(&json!([chain, signature])).as_bytes());
+        self.hash.update(b"\n");
+        self.count += 1;
+    }
+
+    fn is(&self, kept: &KeptHead) -> bool {
+        self.count == kept.count && self.hash() == kept.hash
+    }
+
+    fn hash(&self) -> String {
+        use sha2::Digest as _;
+        hex(&self.hash.clone().finalize())
+    }
+
+    fn of(conn: &Connection) -> rusqlite::Result<KeptHead> {
+        let mut head = Head::default();
+        let mut q =
+            conn.prepare("SELECT chain, signature FROM ledger_checkpoint_made ORDER BY n")?;
+        let mut rows = q.query([])?;
+        while let Some(r) = rows.next()? {
+            head.add(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?);
+        }
+        Ok(KeptHead {
+            count: head.count,
+            hash: head.hash(),
+            other_data: false,
+        })
+    }
+}
+
+/// How every chain's checkpoints stand. Takes the database, not held by the
+/// caller; the keychain is asked before it.
+pub fn standing(state: &AppState) -> Standing {
+    let Ok(_one_at_a_time) = state.ledger_keys.heading.lock() else {
+        return Standing::Unknown;
+    };
+    let kept = match kept_head(state) {
+        Ok(k) => k,
+        Err(e) => {
+            crate::applog::warn("ledger", &e);
+            None
+        }
+    };
+    let Ok(conn) = state.db.lock() else {
+        return Standing::Unknown;
+    };
+    // A list that cannot be read is not one that agrees.
+    Standing::read(&conn, kept.as_ref()).unwrap_or_else(|e| {
+        crate::applog::warn("ledger", &e.to_string());
+        Standing::Altered
+    })
+}
+
+/// Every chain there is or was: with records, with a checkpoint, or on the
+/// list of checkpoints made.
+fn chains_known(conn: &Connection) -> rusqlite::Result<BTreeSet<String>> {
+    conn.prepare(
+        "SELECT chain FROM ledger UNION SELECT chain FROM ledger_checkpoint
+         UNION SELECT chain FROM ledger_checkpoint_made",
+    )
+    .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+}
+
+/// The chains of projects that are no longer here and that are missing
+/// signatures. No project and no workspace holds one, so the application's
+/// scope is where it is said, and where a person decides about it. Takes the
+/// database, not held by the caller.
+pub fn missing_of_deleted_projects(state: &AppState) -> Result<Vec<String>, String> {
+    let standing = standing(state);
+    let conn = state
+        .db
+        .lock()
+        .map_err(|_| "the database could not be read".to_string())?;
+    let fail = |e: rusqlite::Error| format!("the deleted projects' chains could not be read: {e}");
+    let here: HashSet<String> = conn
+        .prepare("SELECT id FROM projects")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .map_err(fail)?;
+    Ok(chains_known(&conn)
+        .map_err(fail)?
+        .into_iter()
+        .filter(|chain| {
+            chain
+                .strip_prefix("project:")
+                .is_some_and(|id| !here.contains(id))
+                && standing.of(chain) == CheckpointsThere::Missing
+        })
+        .collect())
+}
+
+/// Brings the list of checkpoints made up to those there are now, and the
+/// keychain with it. A failure stops nothing and is logged.
+fn keep_head(state: &AppState) {
+    let Ok(_one_at_a_time) = state.ledger_keys.heading.lock() else {
+        return;
+    };
+    if let Err(e) = keep_head_now(state) {
+        crate::applog::warn("ledger", &e);
+    }
+}
+
+/// [`keep_head`], with its lock held by the caller. What is on the list
+/// stays there, so a checkpoint removed is not forgotten by the next one
+/// signed. A list the keychain does not vouch for is written anew with every
+/// chain there is said to be missing signatures. Nothing kept yet is taken
+/// once every chain is signed, since a chain without a checkpoint could
+/// until then have lost it.
+fn keep_head_now(state: &AppState) -> Result<(), String> {
+    let was = kept_head(state)?;
+    let fail = |e: rusqlite::Error| format!("the checkpoints signed could not be listed: {e}");
+    let now = {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be opened for writing".to_string())?;
+        let tx = conn.unchecked_transaction().map_err(fail)?;
+        match Standing::read(&tx, was.as_ref()).map_err(fail)? {
+            Standing::Unknown => {
+                let every_chain_signed: bool = tx
+                    .query_row(
+                        "SELECT NOT EXISTS (SELECT 1 FROM ledger WHERE chain NOT IN (SELECT chain FROM ledger_checkpoint))",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(fail)?;
+                if !every_chain_signed {
+                    return Ok(());
+                }
+                tx.execute("DELETE FROM ledger_checkpoint_made", [])
+                    .map_err(fail)?;
+            }
+            Standing::Known(_) => {
+                // One nothing vouches for: written, and not by a decision
+                // that was seen through.
+                tx.execute(
+                    "DELETE FROM ledger_checkpoint_made WHERE signature = ?1
+                     AND n NOT IN (SELECT n FROM ledger_checkpoint_made ORDER BY n LIMIT ?2)",
+                    params![ACCEPTED, was.as_ref().map_or(0, |w| w.count)],
+                )
+                .map_err(fail)?;
+            }
+            Standing::Altered => {
+                let chains = chains_known(&tx).map_err(fail)?;
+                tx.execute("DELETE FROM ledger_checkpoint_made", [])
+                    .map_err(fail)?;
+                for chain in chains {
+                    made(&tx, &chain, GONE).map_err(fail)?;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO ledger_checkpoint_made (chain, signature)
+             SELECT chain, signature FROM ledger_checkpoint c
+             WHERE (chain, signature) NOT IN (SELECT chain, signature FROM ledger_checkpoint_made)
+             ORDER BY id",
+            [],
+        )
+        .map_err(fail)?;
+        let now = Head::of(&tx).map_err(fail)?;
+        // The list first: one longer than what the keychain keeps still
+        // agrees with it, should the process end here.
+        tx.commit().map_err(fail)?;
+        now
+    };
+    if was.as_ref() == Some(&now) {
+        return Ok(());
+    }
+    state.ledger_keys.head.set(&now.text())
+}
+
+/// What a version that kept nothing of the checkpoints leaves: no list,
+/// and nothing in the keychain.
+#[cfg(test)]
+pub fn forget_what_is_kept(state: &AppState) {
+    state.ledger_keys.head.forget().unwrap();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute("DROP TABLE ledger_checkpoint_made", [])
+        .unwrap();
+    tables(&state.db.lock().unwrap()).unwrap();
+}
+
+/// An entry at the end of the list of checkpoints made.
+fn made(conn: &Connection, chain: &str, signature: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "INSERT INTO ledger_checkpoint_made (chain, signature) VALUES (?1, ?2)",
+        params![chain, signature],
+    )
+}
+
+/// A person has a chain signed from here on although signatures of it are
+/// missing: a record in the chain says so, and a checkpoint signs the chain
+/// with it. Returns whether the chain was missing any; one that is not is
+/// left alone. Takes the vault and then the database, neither held by the
+/// caller.
+pub fn sign_from_here(state: &AppState, chain: &str) -> Result<bool, String> {
+    let key = signing_key(state).map_err(|e| e.because())?;
+    let _one_at_a_time = state
+        .ledger_keys
+        .heading
+        .lock()
+        .map_err(|_| "the ledger's checkpoints could not be read".to_string())?;
+    // First the list, so that what is settled here is on one the keychain
+    // vouches for.
+    keep_head_now(state)?;
+    let kept = kept_head(state)?;
+    let fail = |e: rusqlite::Error| format!("{chain} could not be signed from here on: {e}");
+    {
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be opened for writing".to_string())?;
+        let missing = match Standing::read(&conn, kept.as_ref()).map_err(fail)? {
+            Standing::Known(missing) => match missing.get(chain) {
+                Some(n) => *n,
+                None => return Ok(false),
+            },
+            Standing::Unknown => return Ok(false),
+            Standing::Altered => return Err("the checkpoints signed could not be read".to_string()),
+        };
+        let left: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM ledger_checkpoint WHERE chain = ?1",
+                params![chain],
+                |r| r.get(0),
+            )
+            .map_err(fail)?;
+        let at_ms = now_ms();
+        let tx = conn.unchecked_transaction().map_err(fail)?;
+        let record = Record {
+            at_ms,
+            kind: MISSING_KIND.into(),
+            project_id: chain.strip_prefix("project:").map(str::to_string),
+            actor: ledger::ENGINEER.into(),
+            body: json!({
+                "what": "Checkpoints this computer signed of this chain before this record were missing from the ledger. The chain is signed from this record on, as asked; nothing here vouches for the records before it.",
+                "missing": missing,
+                "left": left,
+                "osAccount": ledger::os_account(),
+            }),
+        };
+        ledger::append(&tx, chain, &record).map_err(fail)?;
+        made(&tx, chain, ACCEPTED).map_err(fail)?;
+        checkpoint_with(&tx, chain, "signed from here on", Ok(&key), at_ms)?;
+        tx.execute(
+            "INSERT INTO ledger_checkpoint_made (chain, signature) SELECT chain, signature FROM ledger_checkpoint WHERE chain = ?1 ORDER BY id DESC LIMIT 1",
+            params![chain],
+        )
+        .map_err(fail)?;
+        let now = Head::of(&tx).map_err(fail)?;
+        tx.commit().map_err(fail)?;
+        state.ledger_keys.head.set(&now.text())?;
+    }
+    Ok(true)
+}
+
+/// The records of a chain that say it was signed from there on although
+/// signatures before them were missing: each one's number and time.
+pub fn signed_from(conn: &Connection, chain: &str) -> rusqlite::Result<Option<(i64, i64)>> {
+    conn.query_row(
+        "SELECT seq, at_ms FROM ledger WHERE chain = ?1 AND kind = ?2 ORDER BY seq DESC LIMIT 1",
+        params![chain, MISSING_KIND],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// After a record numbered `seq` is noted: every 500th is followed by a
@@ -607,9 +1171,31 @@ fn block_unsigned(conn: &Connection, chain: &str, block: i64) -> rusqlite::Resul
     Ok(!owed)
 }
 
+/// A vault was made: what [`vault_opened`] does. Where nothing in the ledger
+/// was ever signed, which is a new ledger the first vault is made on, what
+/// the keychain may still keep is of a ledger that is gone, such as one
+/// deleted with its folder.
+pub fn vault_made(state: &AppState) {
+    let never_signed = state.db.lock().is_ok_and(|conn| {
+        current_fingerprint(&conn).is_ok_and(|f| f.is_none())
+            && conn
+                .query_row(
+                    "SELECT NOT EXISTS (SELECT 1 FROM ledger_checkpoint) AND NOT EXISTS (SELECT 1 FROM ledger_checkpoint_made)",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false)
+    });
+    if never_signed {
+        state.ledger_keys.other_data();
+    }
+    vault_opened(state);
+}
+
 /// The vault was opened: the key is made if there is none, the ledger is
 /// pruned to its retention where that was put off while the vault was
-/// locked, and every chain is signed, what was owed included.
+/// locked, and every chain is signed, what was owed included, but for one
+/// missing signatures.
 pub fn vault_opened(state: &AppState) {
     if let Err(e) = signing_key(state) {
         crate::applog::warn("ledger", &format!("no signing key: {}", e.because()));
@@ -635,21 +1221,41 @@ pub enum Pruning {
 /// together or not at all. Runs only when the anchors can be signed: with
 /// the vault locked nothing is pruned, and the next unlock does it. The
 /// application's chain keeps the record of the key it signs with now,
-/// since that record is what names the key, and everything after it.
+/// since that record is what names the key, and everything after it. A
+/// chain missing signatures is left as it is until a person has decided.
 /// Takes the vault and then the database, neither held by the caller.
 pub fn prune(state: &AppState, now_ms: i64) -> Result<Pruning, String> {
     let key = match signing_key(state) {
         Ok(k) => k,
         Err(e) => return Ok(Pruning::Skipped(e.because())),
     };
-    let conn = state
-        .db
-        .lock()
-        .map_err(|_| "the database could not be opened for writing".to_string())?;
-    prune_with(&conn, &key, now_ms)
+    let done = {
+        let _one_at_a_time = state
+            .ledger_keys
+            .heading
+            .lock()
+            .map_err(|_| "the ledger's checkpoints could not be read".to_string())?;
+        let kept = kept_head(state)?;
+        let conn = state
+            .db
+            .lock()
+            .map_err(|_| "the database could not be opened for writing".to_string())?;
+        let standing = Standing::read(&conn, kept.as_ref())
+            .map_err(|e| format!("the ledger could not be pruned: {e}"))?;
+        prune_with(&conn, &key, now_ms, &standing)?
+    };
+    if matches!(&done, Pruning::Done(d) if !d.is_empty()) {
+        keep_head(state);
+    }
+    Ok(done)
 }
 
-fn prune_with(conn: &Connection, key: &SigningKey, now_ms: i64) -> Result<Pruning, String> {
+fn prune_with(
+    conn: &Connection,
+    key: &SigningKey,
+    now_ms: i64,
+    standing: &Standing,
+) -> Result<Pruning, String> {
     let fail = |e: rusqlite::Error| format!("the ledger could not be pruned: {e}");
     let days = super::audit::retention_days(conn);
     let cutoff = now_ms - days * 86_400_000;
@@ -660,6 +1266,9 @@ fn prune_with(conn: &Connection, key: &SigningKey, now_ms: i64) -> Result<Prunin
     let keep_key = newest(conn, KEY_KIND).map_err(fail)?.map(|(seq, _, _)| seq);
     let mut done = Vec::new();
     for chain in chains {
+        if standing.of(&chain) == CheckpointsThere::Missing {
+            continue;
+        }
         let keep = if chain == APP_CHAIN { keep_key } else { None };
         let tx = conn.unchecked_transaction().map_err(fail)?;
         let Some(anchor) = ledger::prune(&tx, &chain, cutoff, now_ms, keep).map_err(fail)? else {
@@ -680,8 +1289,8 @@ pub fn prune_logged(state: &AppState, now_ms: i64) {
         Ok(Pruning::Done(d)) => crate::applog::info(
             "ledger",
             &format!(
-                "pruned {} chain(s) to the retention, each with a signed anchor",
-                d.len()
+                "pruned {} to the retention, each with a signed anchor",
+                counted(d.len(), "chain", "chains")
             ),
         ),
         Ok(Pruning::Skipped(why)) => crate::applog::info(
@@ -809,6 +1418,21 @@ pub struct SignedVerification {
 impl SignedVerification {
     pub fn ok(&self) -> bool {
         self.chain.ok() && self.problem.is_none()
+    }
+
+    /// Whether a checkpoint signed now could make the chain hold, where
+    /// signatures of it are missing: its records follow one another, and no
+    /// checkpoint that is left says otherwise.
+    pub fn can_be_signed_from_here(&self) -> bool {
+        self.chain.ok()
+            && !matches!(
+                self.problem,
+                Some(
+                    Problem::BadSignature { .. }
+                        | Problem::Rewritten { .. }
+                        | Problem::Truncated { .. }
+                )
+            )
     }
 }
 
@@ -1603,6 +2227,7 @@ mod tests {
         let keys = SigningKeys {
             store: Box::new(RefusesRemoval),
             making: Mutex::new(()),
+            ..SigningKeys::in_memory()
         };
         let e = vault_discarded(&keys, &c).unwrap_err();
         assert!(e.contains("refused"), "{e}");
@@ -1784,6 +2409,39 @@ mod tests {
         );
     }
 
+    /// Pruning signs a chain and removes what an examination would need: one
+    /// missing signatures is left as it is, and the others are pruned.
+    #[test]
+    fn a_chain_missing_signatures_is_not_pruned_until_a_person_decided() {
+        let state = state();
+        let now = now_ms();
+        let other = ledger::project_chain("p2");
+        {
+            let c = state.db.lock().unwrap();
+            crate::db::set_setting(&c, super::super::audit::RETENTION_SETTING, Some("30")).unwrap();
+            for name in [&chain(), &other] {
+                at_times(&c, name, &[now - 40 * DAY, now - 35 * DAY, now - DAY]);
+            }
+        }
+        checkpoint_all(&state, "test");
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER ledger_checkpoint_no_delete; DELETE FROM ledger_checkpoint WHERE chain = 'project:p1';")
+            .unwrap();
+        let Pruning::Done(done) = prune(&state, now).unwrap() else {
+            panic!("the vault is open")
+        };
+        assert_eq!(done.len(), 1, "{done:?}");
+        assert_eq!(done[0].0, other);
+        assert_eq!(records_of(&state, &chain()).len(), 3);
+        assert_eq!(standing(&state).of(&chain()), CheckpointsThere::Missing);
+        assert!(sign_from_here(&state, &chain()).unwrap());
+        assert!(matches!(prune(&state, now).unwrap(), Pruning::Done(d) if d.len() == 1));
+        assert!(verified(&state, &pin(&state)).ok());
+    }
+
     #[test]
     fn with_the_vault_locked_nothing_is_pruned_until_the_next_unlock() {
         let state = state();
@@ -1878,7 +2536,7 @@ mod tests {
         at_times(&c, APP_CHAIN, &[now - 150 * DAY]);
         at_times(&c, &chain(), &[now - 150 * DAY, now - DAY]);
         assert_eq!(
-            prune_with(&c, &k, now).unwrap(),
+            prune_with(&c, &k, now, &Standing::Unknown).unwrap(),
             Pruning::Done(vec![(APP_CHAIN.to_string(), 5), (chain(), 3)])
         );
         assert_eq!(

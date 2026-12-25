@@ -16,12 +16,8 @@ os: cisco_asa
 name: ASA / FTD
 ntc_platform: cisco_asa
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
-# The Rust session engine has met a virtual ASAv 9.24(1) in a lab, both
-# units of a failover pair, and agreed with the sidecar on every command.
+# Whether the session engine has met a real device of this OS: a virtual
+# ASAv 9.24(1) in a lab, both units of a failover pair.
 session_verified: lab
 fingerprint:
   probe: show version

@@ -69,6 +69,24 @@ describe('the isolation rules', () => {
     expect(granted).toContain('core:webview:allow-print');
   });
 
+  // A presentation is shown on the window's full screen. Refused here, or
+  // not granted, it would stay in its frame.
+  it('let a presentation fill the screen, and the main window do nothing else', () => {
+    const at = (payload: unknown, cmd = 'plugin:window|set_fullscreen') => rules.check({ cmd, callback: 1, error: 2, payload });
+    expect(at({ label: 'main', value: true })).toBeNull();
+    expect(at({ label: 'main', value: false })).toBeNull();
+    for (const bad of [undefined, null, [], {}, { label: 'panel-crash', value: true }, { label: 'main', value: 'yes' }, { label: 'main', value: true, monitor: 1 }]) {
+      expect(at(bad), JSON.stringify(bad)).toMatch(/main window, on or off/);
+    }
+    for (const cmd of ['set_position', 'set_size', 'close', 'hide', 'set_always_on_top', 'set_simple_fullscreen', 'set_fullscreen_on_monitor']) {
+      expect(at({ label: 'main', value: true }, `plugin:window|${cmd}`), cmd).toMatch(/no use for/);
+    }
+    expect(rules.check({ cmd: 'window_full_screen', callback: 1, error: 2, payload: {} })).toBeNull();
+    const capability = JSON.parse(readText(join(process.cwd(), 'src-tauri/capabilities/default.json'))) as { windows: string[]; permissions: string[] };
+    expect(capability.windows).toEqual(['main']);
+    expect(capability.permissions.filter((p) => p.startsWith('core:window:'))).toEqual(['core:window:allow-set-title', 'core:window:allow-set-fullscreen']);
+  });
+
   it('refuse what the page has no business sending', () => {
     const at = (payload: unknown, cmd = 'save_export') => rules.check({ cmd, callback: 1, error: 2, payload });
     expect(rules.check({ cmd: 'drop_everything', callback: 1, error: 2, payload: {} })).toMatch(/no command called drop_everything/);

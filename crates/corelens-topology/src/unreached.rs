@@ -677,6 +677,7 @@ mod tests {
         use crate::model::{Node, NodeRoute};
         let routes: Vec<NodeRoute> = (0..1500u32)
             .map(|i| NodeRoute {
+                own_context: false,
                 vrf: None,
                 prefix: format!("10.{}.{}.0/24", 100 + i / 256, i % 256),
                 proto: "O".into(),

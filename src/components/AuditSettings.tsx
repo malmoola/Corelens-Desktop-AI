@@ -6,27 +6,55 @@
  * JSON lines for `--verify-audit`, the records as CSV, and a project's
  * change record. Inside a project, its ledger forwarded to a syslog server. What verifying proves, and what it cannot, is said first.
  */
+import { useTimes } from './useTimes';
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, isDesktop, type AuditFilter, type AuditListing, type AuditScope, type LedgerRecord } from '../lib/ipc';
-import { saveExport, slug } from '../lib/exports';
+import { fileStamp, saveExport, slug } from '../lib/exports';
+import { SavedTo } from './ShowInFolder';
+import { recordKind } from '../lib/recordKinds';
 import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
 import { useStore } from '../state/store';
 import { AuditVerify } from './AuditVerify';
 import { SyslogForwarding } from './SyslogForwarding';
 import { workspaceLabel } from './Workspaces';
-import { useSettingsSection } from './settingsSection';
+import { useSectionShown, useSettingsSection } from './settingsSection';
+import { problemText } from '../lib/problem';
 
 type Kind = AuditScope['kind'];
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const said = (e: unknown) => (problemText(e));
 
 /** A `datetime-local` field's value as milliseconds, or none. */
 function msOf(value: string): number | null {
   if (!value) return null;
   const ms = new Date(value).getTime();
   return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * A day and a time a list can be limited by, empty for no limit. WebKitGTK
+ * writes this moment, in grey, into an empty one, which read as the list
+ * being cut there: left empty it says "Any time", and filled in only in part
+ * it says that it limits nothing yet.
+ */
+function AnyTimeField({ label, field, value, onChange }: { label: string; field: string; value: string; onChange: (value: string) => void }) {
+  const [inIt, setInIt] = useState(false);
+  // Some of it was filled in and not all: it has no value, and is not empty.
+  const [part, setPart] = useState(false);
+  const any = value === '' && !inIt && !part;
+  return (
+    <label className="cv-field cv-field-narrow cv-any-time">
+      <span className="cv-field-label">{label}</span>
+      <input className={`cv-input${any ? ' is-any' : ''}`} type="datetime-local" data-field={field} value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={() => setInIt(true)}
+        onBlur={(e) => { setInIt(false); setPart(e.target.validity.badInput); }} />
+      {any && <span className="cv-any-time-said" data-hint={`${field}-any`}>{t('audit.anyTime')}</span>}
+      {value === '' && !any && <span className="cv-help" data-hint={`${field}-part`}>{t('audit.timeNotWhole')}</span>}
+    </label>
+  );
 }
 
 /** A record's body as it is shown when opened. */
@@ -37,7 +65,12 @@ function bodyText(r: LedgerRecord): string {
 }
 
 export function AuditSettings({ where }: { where: 'app' | 'project' }) {
+  const times = useTimes();
   const section = useSettingsSection();
+  const shown = useSectionShown('audit');
+  // Counted up by a verifying or a signing: the list beside it is then as
+  // new as what was verified.
+  const [again, setAgain] = useState(0);
   const meta = useStore((s) => s.meta);
   const tree = useStore((s) => s.workspaceTree);
   const projects = useStore((s) => s.projects);
@@ -70,7 +103,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
   const [saved, setSaved] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!isDesktop) return;
+    if (!isDesktop || !shown) return;
     let live = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
     setProblem(null);
@@ -86,30 +119,34 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
     return () => {
       live = false;
     };
-  }, [scope, asked]);
+  }, [scope, asked, shown, again]);
 
+  const filtered = !!(asked.kind || asked.device || asked.fromMs || asked.toMs);
   const base = kind === 'app' ? 'corelens' : kind === 'workspace' ? `${slug(workspace?.name ?? 'workspace')}-workspace` : slug(projectName);
-  const save = async (what: string, make: () => Promise<string>, name: string, type: string) => {
+  // The project's own records go where its exports go. What a workspace or
+  // the application holds is of more projects than this one, and is asked
+  // for: one customer's records never land in another's folder unseen.
+  const exportFolder = useStore((s) => s.settings.exportFolder);
+  const save = async (make: () => Promise<string>, name: string, type: string, ofProject: boolean) => {
     setProblem(null);
     setSaved(null);
     try {
-      if (await saveExport(name, await make(), type)) setSaved(what);
+      setSaved(await saveExport(name, await make(), type, ofProject ? exportFolder : null));
     } catch (e) {
       setProblem(said(e));
     }
   };
   const exportLedger = () =>
     save(
-      'ledger',
       () => (kind === 'app' ? ipc.auditExport(null, 'app') : kind === 'workspace' ? ipc.auditExportWorkspace(workspaceId) : ipc.auditExport()),
-      `${base}-ledger.jsonl`,
+      `${base}-ledger-${fileStamp()}.jsonl`,
       'application/x-ndjson',
+      kind === 'project',
     );
-  const exportCsv = () => save('csv', () => ipc.auditRecordsCsv(scope, asked), `${base}-ledger-records.csv`, 'text/csv');
-  const exportChanges = () => save('changes', () => ipc.changeExport('md'), `${slug(projectName)}-config-changes.md`, 'text/markdown');
+  const exportCsv = () => save(() => ipc.auditRecordsCsv(scope, asked), `${base}-ledger-records-${fileStamp()}.csv`, 'text/csv', kind === 'project');
+  const exportChanges = () => save(() => ipc.changeExport('md'), `${slug(projectName)}-config-changes-${fileStamp()}.md`, 'text/markdown', true);
 
   const scopes: Kind[] = where === 'project' ? ['project', 'workspace', 'app'] : ['app', 'workspace'];
-  const filtered = !!(asked.kind || asked.device || asked.fromMs || asked.toMs);
 
   return (
     <section {...section('audit')} className="cv-settings-block" data-region="audit" data-scope={kind}>
@@ -146,37 +183,36 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
 
       <div className="cv-ai-part" data-region="audit-records-part">
         <h3>{t('audit.recordsTitle')}</h3>
-        <div className="cv-row cv-audit-filters" data-region="audit-filters">
-          <label className="cv-field cv-field-narrow">
-            <span className="cv-field-label">{t('audit.kind')}</span>
-            <select className="cv-input" data-field="audit-kind" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}>
-              <option value="">{t('audit.allKinds')}</option>
-              {(listing?.kinds ?? []).map((k) => (
-                <option key={k} value={k}>{k}</option>
-              ))}
-            </select>
-          </label>
-          <label className="cv-field cv-field-narrow">
-            <span className="cv-field-label">{t('audit.device')}</span>
-            <input className="cv-input cv-mono" data-field="audit-device" list="audit-devices" spellCheck={false} autoComplete="off" value={filter.device}
-              placeholder={t('audit.devicePlaceholder')} onChange={(e) => setFilter({ ...filter, device: e.target.value })} />
-            <datalist id="audit-devices">
-              {(listing?.devices ?? []).map((d) => <option key={d} value={d} />)}
-            </datalist>
-          </label>
-          <label className="cv-field cv-field-narrow">
-            <span className="cv-field-label">{t('audit.from')}</span>
-            <input className="cv-input" type="datetime-local" data-field="audit-from" value={filter.from} onChange={(e) => setFilter({ ...filter, from: e.target.value })} />
-          </label>
-          <label className="cv-field cv-field-narrow">
-            <span className="cv-field-label">{t('audit.to')}</span>
-            <input className="cv-input" type="datetime-local" data-field="audit-to" value={filter.to} onChange={(e) => setFilter({ ...filter, to: e.target.value })} />
-          </label>
-          {filtered && (
-            <button type="button" className="cv-btn cv-btn-small" data-action="audit-clear-filter" onClick={() => setFilter({ kind: '', device: '', from: '', to: '' })}>
-              {t('audit.clearFilter')}
-            </button>
-          )}
+        {/* What and where on one line, when on the next: two dates side by side. */}
+        <div className="cv-audit-filters" data-region="audit-filters">
+          <div className="cv-row">
+            <label className="cv-field cv-field-narrow">
+              <span className="cv-field-label">{t('audit.kind')}</span>
+              <select className="cv-input" data-field="audit-kind" value={filter.kind} onChange={(e) => setFilter({ ...filter, kind: e.target.value })}>
+                <option value="">{t('audit.allKinds')}</option>
+                {(listing?.kinds ?? []).map((k) => (
+                  <option key={k} value={k}>{recordKind(k)}</option>
+                ))}
+              </select>
+            </label>
+            <label className="cv-field cv-field-narrow">
+              <span className="cv-field-label">{t('audit.device')}</span>
+              <input className="cv-input cv-mono" data-field="audit-device" list="audit-devices" spellCheck={false} autoComplete="off" value={filter.device}
+                placeholder={t('audit.devicePlaceholder')} onChange={(e) => setFilter({ ...filter, device: e.target.value })} />
+              <datalist id="audit-devices">
+                {(listing?.devices ?? []).map((d) => <option key={d} value={d} />)}
+              </datalist>
+            </label>
+          </div>
+          <div className="cv-row">
+            <AnyTimeField label={t('audit.from')} field="audit-from" value={filter.from} onChange={(from) => setFilter((f) => ({ ...f, from }))} />
+            <AnyTimeField label={t('audit.to')} field="audit-to" value={filter.to} onChange={(to) => setFilter((f) => ({ ...f, to }))} />
+            {filtered && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="audit-clear-filter" onClick={() => setFilter({ kind: '', device: '', from: '', to: '' })}>
+                {t('audit.clearFilter')}
+              </button>
+            )}
+          </div>
         </div>
         {!isDesktop && <p className="cv-help">{t('audit.desktopOnly')}</p>}
         {listing && (
@@ -192,7 +228,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
               <li key={`${r.chain}:${r.seq}`} data-chain={r.chain} data-seq={r.seq} data-kind={r.kind} data-redacted={r.redacted ? 'true' : undefined}>
                 <details>
                   <summary>
-                    <span className="cv-mono">{new Date(r.atMs).toLocaleString()}</span> <strong>{r.kind}</strong>
+                    <span className="cv-mono">{times.when(r.atMs)}</span> <strong title={r.kind}>{recordKind(r.kind)}</strong>
                     {' · '}
                     <span data-hint="audit-where">{r.chain === 'app' ? t('audit.chainApp') : (r.project ?? t('audit.chainGone'))}</span>
                     {' · '}
@@ -211,7 +247,7 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
         )}
       </div>
 
-      <AuditVerify scope={scope} names={names} />
+      <AuditVerify scope={scope} names={names} onRead={() => setAgain((n) => n + 1)} />
 
       <div className="cv-ai-part" data-region="audit-exports">
         <h3>{t('audit.exportsTitle')}</h3>
@@ -224,8 +260,8 @@ export function AuditSettings({ where }: { where: 'app' | 'project' }) {
           {kind === 'project' && (
             <button type="button" className="cv-btn cv-btn-small" data-action="audit-export-changes" onClick={() => void exportChanges()}>{t('audit.exportChanges')}</button>
           )}
-          {saved && <span className="cv-help" role="status" data-hint="audit-saved">{t('audit.saved')}</span>}
         </div>
+        <SavedTo path={saved} />
         {kind !== 'project' && <p className="cv-help" data-hint="audit-changes-where">{t('audit.changesWhere')}</p>}
       </div>
       {where === 'project' && <SyslogForwarding projectId={projectId} />}

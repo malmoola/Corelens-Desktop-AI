@@ -18,10 +18,24 @@
  * and not shown, because the screen it belongs to is hidden, keeps nothing:
  * it must not take Tab from the screen a person is looking at.
  *
+ * Escape closes the box on top the way its own button does: the button
+ * marked `data-escape` (Cancel, Close, Not now, or the No of a question) is
+ * pressed, unless it is disabled because something is under way. A box
+ * with no such button handles Escape itself. Heard on the window, so it
+ * works wherever the focus is, also after a click on the dialog's text
+ * has left the focus on the page itself.
+ *
+ * Because it works wherever the focus is, the button marked never decides
+ * a proposal somebody else raised. A change, a discovery, an
+ * investigation or a Meraki live tool waiting for approval opens its dialog by itself, over a
+ * terminal or a field being typed in, and an Escape meant for that would
+ * deny, on the record, what nobody had read. Those dialogs wait for one of
+ * their own buttons; `dialogEscape.test.ts` holds the rule.
+ *
  * Only what is drawn over a dialog's backdrop uses this. The shortcut list
- * and the traceroute card lie over the diagram and leave its keys working
- * (find, the command palette), so the keyboard is not theirs to keep; the
- * command palette lies under the chat and keeps Tab in its own field.
+ * lies over the diagram and leaves its keys working (find, the command
+ * palette), so the keyboard is not its to keep; the command palette lies
+ * under the chat and keeps Tab in its own field.
  */
 
 /** The boxes that are open, in the order they opened. */
@@ -79,7 +93,24 @@ export function nextStop(stops: HTMLElement[], at: Element | null, back: boolean
   return null;
 }
 
+/** The button Escape presses in a box: the first marked for it. */
+export const ESCAPE_BUTTON = '[data-escape]';
+
+function onEscape(e: KeyboardEvent) {
+  const box = onTop();
+  const button = box?.querySelector<HTMLButtonElement>(ESCAPE_BUTTON);
+  if (!button) return;
+  // Nothing behind the dialog hears it, whatever else listens on the window.
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (!button.disabled) button.click();
+}
+
 function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    if (!e.defaultPrevented && !e.isComposing) onEscape(e);
+    return;
+  }
   if (e.key !== 'Tab') return;
   const box = onTop();
   if (!box) return;
@@ -114,10 +145,17 @@ function onFocus(e: FocusEvent) {
 export function keepKeyboardIn(box: HTMLElement | null): void {
   if (!box) return;
   if (!open.includes(box)) open.push(box);
-  if (!listening) {
-    listening = true;
-    // On the window and first, so nothing behind the dialog hears the key.
-    window.addEventListener('keydown', onKey, true);
-    document.addEventListener('focusin', onFocus);
-  }
+  listen();
 }
+
+function listen() {
+  if (listening) return;
+  listening = true;
+  // On the window and first, so nothing behind the dialog hears the key.
+  window.addEventListener('keydown', onKey, true);
+  document.addEventListener('focusin', onFocus);
+}
+
+// From the start, before any screen adds its own keys to the window: the
+// first listener there is the only one sure to hear a key before the rest.
+if (typeof window !== 'undefined' && typeof document !== 'undefined') listen();

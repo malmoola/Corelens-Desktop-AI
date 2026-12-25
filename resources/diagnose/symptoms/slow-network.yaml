@@ -3,7 +3,7 @@
 # The order also sets what an automatic run asks first: a hypothesis weighs less the further down it is.
 format: 1
 id: slow-network
-version: 1
+version: 2
 title: "The network is slow"
 words: ["slow", "everything is slow", "network slow", "slow at busy times", "slow transfers", "retransmits", "takes forever", "choppy", "internet slow", "slow for everyone"]
 hypotheses:
@@ -16,5 +16,6 @@ hypotheses:
   - { cause: trunk_vlan_pruned, why: "A VLAN cut from a trunk sends its traffic the long way round, through the other distribution switch and the link between them, which fills at busy times." }
   - { cause: fhrp_split, why: "Both gateways active for a VLAN send its traffic across the inter-switch link." }
   - { cause: stp_root_moved, why: "Spanning tree moved the root and now sends traffic the long way round." }
+  - { cause: mac_flapping, why: "The switches learn the same addresses on two ports in turn: a loop floods every port with copies." }
 notes:
   - "Ask which users and which applications: slow for everyone and slow for one site are different problems."

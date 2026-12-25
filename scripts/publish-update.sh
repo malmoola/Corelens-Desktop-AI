@@ -15,12 +15,20 @@
 #   2. puts those two files, as assets of a release of the same name, in
 #      the repository kept for installers;
 #   3. writes the update file with each installer at its asset there, and
-#      publishes it at the update address.
+#      publishes it at the update address. When that puts a newer version
+#      there, the update file that was live is first kept as
+#      before/X.Y.Z.json (X.Y.Z being the newer version), in the same
+#      commit: it names the version before, with its installers and
+#      signatures, and is what a copy of X.Y.Z asks when its person chooses
+#      to go back to the previous version. Each release has its own file,
+#      written once: a later release, or an earlier one put back, does not
+#      change what a version goes back to.
 #
 # Run a second time for the same version it changes nothing: a file that
 # is already there, whole and the same, is left as it is, so the address
 # the update file names for it stays good. It refuses to put an older version at the
-# update address than the one there, unless told --older.
+# update address than the one there, unless told --older, and then leaves
+# the files under before/ as they are.
 set -euo pipefail
 
 version="${1:?usage: publish-update.sh X.Y.Z [--older]}"
@@ -85,21 +93,24 @@ wrote="$(said_by "$work/published.json")"
 [ "$wrote" = "$version" ] || { echo "the update file that was written says '$wrote', not $version: nothing is published" >&2; exit 1; }
 
 git -C "$updates" pull --quiet --ff-only origin main
-mkdir -p "$updates/corelens-desktop-ai"
-if [ -f "$updates/corelens-desktop-ai/latest.json" ] && [ "$older" != "--older" ]; then
-  live="$(said_by "$updates/corelens-desktop-ai/latest.json")"
-  newest="$(printf '%s\n%s\n' "$live" "$version" | sort -V | tail -1)"
-  if [ -n "$live" ] && [ "$newest" != "$version" ]; then
-    echo "the update address says $live, which is newer than $version: nothing is published (say --older to put it back)" >&2
-    exit 1
-  fi
-fi
-cp "$work/published.json" "$updates/corelens-desktop-ai/latest.json"
+# Which file goes where is decided in one place, which is tested: the live
+# file kept as this version's file under before/ when a newer version
+# replaces it, an older version refused unless --older.
+node "$here/scripts/update-manifest.mjs" --put "$updates/corelens-desktop-ai" "$work/published.json" ${older:+"$older"}
 git -C "$updates" add corelens-desktop-ai/latest.json
+if [ -d "$updates/corelens-desktop-ai/before" ]; then
+  git -C "$updates" add corelens-desktop-ai/before
+fi
 if git -C "$updates" diff --cached --quiet; then
   echo "the update address already says $version"
 else
   git -C "$updates" commit --quiet -m "Corelens Desktop AI $version"
   git -C "$updates" push --quiet origin main
   echo "published: https://updates.ritajit.com/corelens-desktop-ai/latest.json says $version"
+fi
+# What a copy of this version is told when its person goes back.
+if [ -f "$updates/corelens-desktop-ai/before/$version.json" ]; then
+  echo "           https://updates.ritajit.com/corelens-desktop-ai/before/$version.json says $(said_by "$updates/corelens-desktop-ai/before/$version.json")"
+else
+  echo "           no file says which version came before $version: its copies are offered none to go back to"
 fi

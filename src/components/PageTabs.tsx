@@ -313,7 +313,7 @@ export const PageTabs = memo(function PageTabs() {
         className="cv-page-tab-add"
         title={t('pageTabs.addAPage')}
         aria-label={t('pageTabs.addAPage')}
-        onClick={() => addPage('Page')}
+        onClick={() => addPage()}
       >
         +
       </button>

@@ -26,10 +26,10 @@ npm run tauri build -- --bundles nsis
 ```
 
 The installer is `target\release\bundle\nsis\Corelens Desktop AI_<version>_x64-setup.exe`.
-This leaves out the collector's private Python (the catalog-driven *Collect*
-tab); crawling, the terminal, backups and everything MCP uses work without
-it. To include it, run `pwsh sidecar/build/windows.ps1` first (needs Python
-3.12) and add `--config src-tauri/tauri.sidecar.conf.json` to the build.
+This leaves out the Visio converter the published installer carries (it
+turns Visio stencils into icons); everything MCP uses works without it.
+`scripts/build-windows-local.ps1` builds the installer with it, as CI does
+(`BUILD_NOTES_WINDOWS.md`).
 
 **Or from CI.** Actions → *build* → *Run workflow* on a branch other than
 `main` builds every installer without publishing a release; the Windows one

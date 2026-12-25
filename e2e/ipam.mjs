@@ -45,6 +45,8 @@ const project = {
           collectedAt: NOW, ports: [], vlans: [], spanningTree: [],
           routes: [
             { family: 4, prefix: "192.0.2.128/25", protocol: "connected", nextHops: [], interface: "Vlan10" },
+            // Its own address on it, which is no subnet.
+            { family: 4, prefix: "192.0.2.129/32", protocol: "connected", nextHops: [], interface: "Vlan10" },
             { family: 4, prefix: "0.0.0.0/0", protocol: "static", nextHops: ["192.0.2.254"] },
           ],
         },
@@ -106,6 +108,12 @@ await page.locator('.cv-register-tabs button', { hasText: "Addresses" }).click()
 await settle(page);
 
 const rowFor = (cidr) => page.locator(".cv-ipam-subnet", { hasText: cidr }).first();
+// What can be done with a subnet is behind the button at its row's end.
+const rowDo = async (cidr, what) => {
+  await rowFor(cidr).locator(".cv-ipam-more button").click();
+  await page.locator(".cv-menu button", { hasText: what }).click();
+  await settle(page);
+};
 const cellText = async (cidr, n) => (await rowFor(cidr).locator("td").nth(n).innerText()).trim();
 
 // ----------------------------------------------- what it knows without being told
@@ -193,7 +201,7 @@ await settle(page);
 
 // ------------------------------------------- addresses the register owns
 
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
+await rowDo("203.0.113.64/29", "Add address");
 await settle(page);
 check("the address form starts on the next free address",
   (await field("Address").inputValue()) === "203.0.113.65", await field("Address").inputValue());
@@ -220,7 +228,7 @@ check("saying what it is held as", (await addressCell("203.0.113.65", "Held as")
   await addressCell("203.0.113.65", "Held as"));
 
 // An address in use by something not on the diagram — a printer, a server.
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
+await rowDo("203.0.113.64/29", "Add address");
 await settle(page);
 await field("Address").fill("203.0.113.67");
 await field("Name").fill("Warehouse printer");
@@ -231,7 +239,7 @@ check("an address in use elsewhere can be recorded", (await cellText("203.0.113.
   await cellText("203.0.113.64/29", 3));
 
 // An excluded address is neither free nor used.
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Add address" }).click();
+await rowDo("203.0.113.64/29", "Add address");
 await settle(page);
 await field("Address").fill("203.0.113.70");
 await field("Name").fill("Reserved by the router");
@@ -265,7 +273,7 @@ check("and removed", !entries.some((e) => e.address === "203.0.113.70"), JSON.st
 // ------------------------------------------------- editing the subnets
 
 // A subnet the app worked out for itself is named, which adopts it.
-await rowFor("198.51.100.0/24").locator("button", { hasText: "Rename" }).click();
+await rowDo("198.51.100.0/24", "Rename");
 await settle(page);
 await field("Name").fill("Server VLAN");
 await field("VLAN").fill("120");
@@ -281,7 +289,7 @@ check("the device on it is still there", (await page.evaluate(() =>
   window.__cvStore.getState().doc.ipam.subnets.length)) === 2);
 
 // Renaming a declared one.
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Edit" }).click();
+await rowDo("203.0.113.64/29", "Edit");
 await settle(page);
 await field("Name").fill("Point to point — renamed");
 await page.locator(".cv-ipam-add button", { hasText: "Save" }).first().click();
@@ -290,7 +298,7 @@ check("a declared subnet can be renamed",
   (await cellText("203.0.113.64/29", 1)) === "Point to point — renamed", await cellText("203.0.113.64/29", 1));
 
 // A bad VLAN is refused rather than stored.
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Edit" }).click();
+await rowDo("203.0.113.64/29", "Edit");
 await settle(page);
 await field("VLAN").fill("9999");
 await page.locator(".cv-ipam-add button", { hasText: "Save" }).first().click();
@@ -301,7 +309,7 @@ await page.locator(".cv-ipam-add button", { hasText: "Cancel" }).first().click()
 await settle(page);
 
 // Removing a subnet returns it to derived — the addresses on it are real.
-await rowFor("198.51.100.0/24").locator("button", { hasText: "Remove" }).click();
+await rowDo("198.51.100.0/24", "Remove");
 await settle(page);
 check("removing an adopted subnet leaves the subnet itself",
   (await rowFor("198.51.100.0/24").count()) === 1);
@@ -320,7 +328,7 @@ check("one undo restores a removed subnet",
 
 // ----------------------------------------------- ranges, and what free means
 
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Add range" }).click();
+await rowDo("203.0.113.64/29", "Add range");
 await settle(page);
 await field("From").fill("203.0.113.68");
 await field("To").fill("203.0.113.69");
@@ -345,7 +353,7 @@ check("and it is listed above the addresses",
   (await page.locator(".cv-ipam-ranges tbody tr").allInnerTexts()).some((t) => t.includes("Guest pool")));
 
 // A range that runs backwards is refused rather than stored.
-await rowFor("203.0.113.64/29").locator("button", { hasText: "Add range" }).click();
+await rowDo("203.0.113.64/29", "Add range");
 await settle(page);
 await field("From").fill("203.0.113.70");
 await field("To").fill("203.0.113.66");
@@ -403,7 +411,7 @@ check("one undo puts the device back", back.label === "LAB-SW" && back.address =
 
 // ------------------------------------------------ the fuller record
 
-await rowFor("192.0.2.128/25").locator("button", { hasText: "Add address" }).click();
+await rowDo("192.0.2.128/25", "Add address");
 await settle(page);
 await field("Address").fill("192.0.2.200");
 await field("Name").fill("Badge reader");
@@ -544,7 +552,7 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
     return id;
   });
   await settle(page);
-  await rowFor("198.18.5.0/24").locator("button", { hasText: "Add address" }).click();
+  await rowDo("198.18.5.0/24", "Add address");
   await settle(page);
   await field("Name").fill("Lab server");
   await page.locator(".cv-ipam-add button", { hasText: "Add" }).first().click();
@@ -554,7 +562,7 @@ check("and one undo puts all of them back", afterUndo.length === 0, `${afterUndo
     made?.vrfId === lab && made?.address === "198.18.5.1", JSON.stringify(made));
   check("and counts in that subnet", (await cellText("198.18.5.0/24", 3)).includes("1 of 254"), await cellText("198.18.5.0/24", 3));
 
-  await rowFor("198.18.5.0/24").locator("button", { hasText: "Add range" }).click();
+  await rowDo("198.18.5.0/24", "Add range");
   await settle(page);
   await field("From").fill("198.18.5.100");
   await field("To").fill("198.18.5.199");
@@ -692,7 +700,7 @@ await settle(page);
 check("a subnet shows its site under its name",
   (await rowFor("203.0.113.128/28").innerText()).includes("Lab Site A"), await rowFor("203.0.113.128/28").innerText());
 
-await rowFor("203.0.113.128/28").locator("button", { hasText: "Add address" }).click();
+await rowDo("203.0.113.128/28", "Add address");
 await settle(page);
 await field("Name").fill("Lab camera");
 await field("Tenant").selectOption({ label: "Lab Tenant" });
@@ -773,6 +781,28 @@ await settle(page);
 const history = await page.locator(".cv-register-body").innerText();
 check("the history names the device and the field, not their ids",
   history.includes("LAB-SW") && history.includes("CKT-LAB-77") && !/\bn2\b/.test(history), history.slice(0, 400));
+
+// ---- from an address to its device
+// An address that belongs to a drawn device names it, and the name is the
+// way there: the register closes and that device is selected on the diagram.
+await page.locator(".cv-register-tabs button", { hasText: "Addresses" }).click();
+await settle(page);
+if ((await rowFor("192.0.2.128/25").count()) > 0) await expand("192.0.2.128/25");
+{
+  const link = page.locator('.cv-ipam-addresses tbody tr [data-action="show-on-diagram"]').first();
+  const named = (await link.count()) ? (await link.innerText()).trim() : "";
+  check("an address on a drawn device names the device as a link", named !== "", `${await page.locator('.cv-ipam-addresses [data-action="show-on-diagram"]').count()} links`);
+  if (named) {
+    await link.click();
+    await settle(page);
+    const went = await page.evaluate(() => {
+      const s = window.__cvStore.getState();
+      const node = s.doc.pages.flatMap((p) => p.nodes).find((n) => n.id === s.selectedNodeId);
+      return { register: s.registerOpen, label: node?.data.label ?? null };
+    });
+    check("following it closes the register and selects that device on the diagram", went.register === false && went.label === named, JSON.stringify({ ...went, named }));
+  }
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

@@ -119,11 +119,16 @@ const where = () => page.evaluate(() =>
   Object.fromEntries(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }])));
 const openId = () => page.evaluate(() => window.__cvStore.getState().meta?.id ?? null);
 const status = () => page.evaluate(() => window.__cvStore.getState().statusMessage ?? "");
-const slot = () => page.evaluate((id) => {
-  const raw = localStorage.getItem(`corelens.recovery.${id}`);
-  if (!raw) return null;
-  return Object.fromEntries(JSON.parse(raw).document.pages[0].nodes.map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }]));
-}, ID);
+/** Where the copy kept for recovery has each device: it holds what differs
+ *  from the project as it was last saved, which is the backend's. */
+const slot = async () => {
+  const kept = await page.evaluate((id) => JSON.parse(localStorage.getItem(`corelens.recovery.${id}`) ?? "null"), ID);
+  if (!kept) return null;
+  const at = (nodes) => Object.fromEntries(nodes.filter((n) => n.position).map((n) => [n.id, { x: Math.round(n.position.x), y: Math.round(n.position.y) }]));
+  if (kept.document) return at(kept.document.pages[0].nodes);
+  return { ...(await savedPlaces()), ...at((kept.change.pages[0].nodes?.put ?? []).map((n) => ({ id: n.id, ...n.set }))) };
+};
+
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 /** Where the copy the backend holds has each device. */
 const savedPlaces = async () => {

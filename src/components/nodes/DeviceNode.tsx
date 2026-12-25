@@ -1,13 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
 
 import { DeviceGlyph } from '../icons';
+import { isCollapsed } from '../../lib/collapse';
 import { glyphExtent, glyphIsRound } from '../../lib/glyphExtents';
 import { drawsStacked } from '../../lib/stacked';
 import { cssOf } from '../../lib/textStyle';
 import { BOUNDARIES, boundaryChip, boundaryIdProblem, isBoundaryKind } from '../../lib/boundaries';
 import { canvasPalette, deviceColor, statusColors, statusMark } from '../../theme';
-import { colourForKey, keyForData } from '../../lib/tinting';
+import { groupColour, keyForData } from '../../lib/tinting';
 import { useStore } from '../../state/store';
 import { deviceViewOf, useSameFields } from '../../state/canvasSelectors';
 import { openThreads } from '../../lib/comments';
@@ -19,6 +20,8 @@ import type { DeviceNodeData, HealthStatus, ProbeRuntime } from '../../types/dom
 import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../../types/domain';
 import { t } from '../../i18n';
 import { ChromeIcon } from '../chromeIcons';
+import { areaCaptionOf, subscribeAreaCaptions } from './areaCaptions';
+import { nameGrows, subscribeNameGrowth } from './nameGrowth';
 import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
 import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 import { STAR_PATH } from '../../themes/blueprint-classic';
@@ -50,15 +53,17 @@ function StarMark({ className }: { className: string }) {
 }
 
 /** The monitored-objects table, brought to the cursor. While validation is
- *  running, the row for this device's primary probe — last result, round-trip
+ *  running, the row for the probe this device's state is read from — last result, round-trip
  *  time, when it was checked — floats over the node on hover, so reading a
  *  device's health does not mean finding it again in the panel. Ticks once a
  *  second so "4s ago" does not silently go stale under a held cursor. */
-function LiveCard({ label, status, ink, live }: {
+export function LiveCard({ label, status, ink, live, result }: {
   label: string;
   status: HealthStatus;
   ink: string;
   live: ProbeRuntime;
+  /** The last result, naming the check where it is not the primary one. */
+  result: string;
 }) {
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -76,7 +81,7 @@ function LiveCard({ label, status, ink, live }: {
       </div>
       <dl>
         <dt>{t('deviceNode.lastResult')}</dt>
-        <dd>{live.lastSummary ?? '—'}</dd>
+        <dd>{result || '—'}</dd>
         <dt>{t('deviceNode.rtt')}</dt>
         <dd>{rtt}</dd>
         <dt>{t('deviceNode.checked')}</dt>
@@ -236,6 +241,8 @@ const CARD_ART = 30;
 
 function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   const d = data as DeviceNodeData;
+  const caption = useSyncExternalStore(subscribeAreaCaptions, () => areaCaptionOf(id));
+  const roomy = useSyncExternalStore(subscribeNameGrowth, () => nameGrows(id));
   // Everything this device reads from the store, in one selector compared
   // field by field, so a write about something else re-renders nothing.
   // Its probe result is its own primary probe's, so an answer from anywhere
@@ -244,7 +251,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   // to be asked for, and close up the stylesheet hides this again.
   const {
     status, running, nodeStyle, glyphVariant: pageGlyphVariant, ground, theme, editingNow, hit, dimmed,
-    colourBy, links, live,
+    colourBy, links, live, result,
   } = useStore(useSameFields((s) => deviceViewOf(s, id)));
   // The card waits a beat so a cursor crossing the canvas does not strobe
   // cards, and a drag never grows one mid-move.
@@ -280,9 +287,10 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   // Health is the default and is what the app is for. Colouring by subnet or
   // by tag answers a different question, and while it is on it wins — a
   // diagram cannot say two things with one colour.
-  const grouped = colourBy !== 'health' ? keyForData(d, colourBy) : null;
+  const isShape = SHAPE_DEVICE_TYPES.has(d.deviceType);
+  const grouped = colourBy !== 'health' && !isShape ? keyForData(d, colourBy) : null;
   const color = grouped
-    ? colourForKey(grouped, ground)
+    ? groupColour(colourBy, grouped, ground)
     : deviceColor(d.deviceType, ground);
   // Status is drawn beside the glyph, never on its stroke: a ring and a
   // badge for warning and down, a dot for healthy, nothing for a device
@@ -293,10 +301,11 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   const amber = statusColors(ground).warning;
   const card =
     running && live && hover ? (
-      <LiveCard label={d.label} status={status} ink={statusInk} live={live} />
+      <LiveCard label={d.label} status={status} ink={statusInk} live={live} result={result} />
     ) : null;
   // The native tooltip yields to the card — both at once says one thing twice.
-  const hoverTitle = running && live ? undefined : `${d.label} — ${STATUS_LABEL[status]}`;
+  // A shape nobody checks has no status to give: it is not "not checked".
+  const hoverTitle = running && live ? undefined : isShape && status === 'unknown' ? d.label || undefined : `${d.label} — ${STATUS_LABEL[status]}`;
   const address =
     d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
   // A device with no name of its own is labelled with its address, and showing
@@ -308,11 +317,14 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   // rule says — but drawn as *confirmed* healthy it is a claim the app cannot
   // stand behind, and for the fifteen seconds the default thresholds take, a
   // device someone has just unplugged looks perfectly fine.
-  const missed = live && live.consecutiveFailures > 0 ? live.consecutiveFailures : 0;
+  // Past the threshold the count says nothing more: a second check that has
+  // failed is a warning on the device, not "25 of 3 missed".
+  const missed = live && live.consecutiveFailures > 0 && live.consecutiveFailures < live.failureThreshold ? live.consecutiveFailures : 0;
   const failing = missed > 0 && status !== 'down' && status !== 'disabled';
+  // A folded site's box is drawn, not kept: it has no size to pull.
+  const sizable = Boolean(selected) && !d.locked && !isCollapsed(id);
   const missedLabel = failing ? `${missed} of ${live?.failureThreshold ?? '?'} missed` : null;
 
-  const isShape = SHAPE_DEVICE_TYPES.has(d.deviceType);
   const isText = d.deviceType === 'text';
   // The annotation shapes are boxes by definition — a rectangle drawn as a
   // glyph is not a rectangle — so they keep the drawn form either way.
@@ -367,7 +379,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
             underneath, which is the link. */}
         <div className="cv-glyph-hit" style={hitStyle} />
         <NodeResizer
-          isVisible={Boolean(selected) && !d.locked}
+          isVisible={sizable}
           keepAspectRatio
           minWidth={36}
           minHeight={36}
@@ -412,7 +424,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
             key={status}
             className={`cv-glyph-badge cv-status-pulse is-${status}`}
             style={{ background: mark }}
-            title={`${STATUS_LABEL[status]}${live?.lastSummary ? ` — ${live.lastSummary}` : ''}`}
+            title={`${STATUS_LABEL[status]}${result ? ` — ${result}` : ''}`}
           >
             <span aria-hidden>{STATUS_GLYPH[status]}</span>
             <span className="cv-sr">{STATUS_LABEL[status]}</span>
@@ -423,7 +435,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
             key={status}
             className="cv-glyph-dot cv-status-pulse"
             style={{ background: mark }}
-            title={`${STATUS_LABEL[status]}${live?.lastSummary ? ` — ${live.lastSummary}` : ''}`}
+            title={`${STATUS_LABEL[status]}${result ? ` — ${result}` : ''}`}
           >
             <span className="cv-sr">{STATUS_LABEL[status]}</span>
           </span>
@@ -453,7 +465,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
         {/* Text sits under the glyph and is allowed to be wider than it, so
             adding an address moves nothing and resizes nothing. */}
         <EditableLabel
-          className="cv-glyph-label"
+          className={`cv-glyph-label${roomy ? ' has-room' : ''}`}
           style={cssOf(d.labelStyle)}
           value={d.label}
           onCommit={(label) => rename(id, { label })}
@@ -545,7 +557,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
         </svg>
       )}
       <NodeResizer
-        isVisible={Boolean(selected) && !d.locked}
+        isVisible={sizable}
         minWidth={80}
         minHeight={56}
         lineClassName="cv-resize-line"
@@ -567,7 +579,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
           key={status}
           className={`cv-status-badge cv-status-pulse${alarm ? '' : ' is-dot'}`}
           style={{ background: mark }}
-          title={`${STATUS_LABEL[status]}${live?.lastSummary ? ` — ${live.lastSummary}` : ''}`}
+          title={`${STATUS_LABEL[status]}${result ? ` — ${result}` : ''}`}
         >
           <span aria-hidden>{STATUS_GLYPH[status]}</span>
           <span className="cv-sr">{STATUS_LABEL[status]}</span>
@@ -607,7 +619,7 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
             )}
           </div>
         )}
-        <div className="cv-node-text">
+        <div className="cv-node-text" data-caption={isZone ? caption : undefined}>
           {/* What kind of area, and which one. */}
           {isZone && boundaryChip(d) && (
             <span

@@ -218,6 +218,7 @@ pub fn commands_for(platform_hint: &str) -> &'static [&'static str] {
         "vyatta",
         "aireos",
         "aruba controller",
+        "onyx",
         "cumulus",
         "sonic",
         "unifi",

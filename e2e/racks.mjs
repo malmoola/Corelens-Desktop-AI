@@ -51,7 +51,10 @@ const project = {
 };
 
 const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
+// Tall enough for the top and the bottom U of a 42U rack to be in sight
+// together under the screen's controls and over the window's foot: the
+// drags below go from one to the other, and a drag here does not scroll.
+const page = await browser.newPage({ viewport: { width: 1500, height: 1040 } });
 // Every Export section open, as this harness drives exports in them.
 await page.addInitScript(() => { window.__cvExportGroupsOpen = true; });
 await page.addInitScript(({ p }) => {
@@ -250,6 +253,54 @@ await settle(page);
 await dragInto(item("sw"), "RACK-01", 39, 1);
 check("but a half-depth one on the front can", (await uOf("sw")) === 39, `${await uOf("sw")} ${await message()}`);
 
+// ---------------------------------------------- a window 1000 px high
+// The window's foot keeps its bottom right corner clear under every full
+// screen, and its height comes out of the screen's: in a window 1000 px
+// high a 42U rack at 100 % no longer has its top and its bottom U in sight
+// together. One step out it has, and a device goes from the top of the
+// rack to the bottom in one drag.
+{
+  await page.setViewportSize({ width: 1500, height: 1000 });
+  await settle(page);
+  await page.locator('.cv-racks-zoomctl button[aria-label="Zoom out"]').click();
+  await settle(page);
+  const zoom = parseInt(await page.locator(".cv-racks-zoomvalue").innerText(), 10) / 100;
+  await slots("RACK-01").evaluate((el) => { el.closest(".cv-racks-stage").scrollTop = 0; });
+  await settle(page);
+  const sight = await slots("RACK-01").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const stage = el.closest(".cv-racks-stage").getBoundingClientRect();
+    const foot = document.querySelector(".cv-foot")?.getBoundingClientRect();
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), stageTop: Math.round(stage.top), stageBottom: Math.round(stage.bottom), footTop: foot && foot.height > 0 ? Math.round(foot.top) : window.innerHeight };
+  });
+  check("at 1000 px high, one step out, a 42U rack is in sight from its top U to its bottom U",
+    zoom < 1 && sight.top >= sight.stageTop - 1 && sight.bottom <= Math.min(sight.stageBottom, sight.footTop) + 1, JSON.stringify({ zoom, ...sight }));
+  // The lowest U nothing holds, on either face.
+  const was = await uOf("sw");
+  const low = await st(() => {
+    const held = new Set();
+    for (const n of window.__cvStore.getState().doc.pages[0].nodes) {
+      if (n.data.rack !== "RACK-01" || !n.data.rackU) continue;
+      for (let u = n.data.rackU; u < n.data.rackU + (n.data.rackUnits || 1); u++) held.add(u);
+    }
+    for (let u = 1; u <= 42; u++) if (!held.has(u)) return u;
+    return 0;
+  });
+  const dragZoomed = async (source, u) => {
+    const units = await slots("RACK-01").evaluate((el) => Math.round(el.clientHeight / 14));
+    const sb = await source.boundingBox();
+    await source.dragTo(slots("RACK-01"), { sourcePosition: { x: Math.min(20, sb.width / 2), y: Math.max(2, Math.min(4, sb.height / 3)) }, targetPosition: { x: 40 * zoom, y: (2 + (units - u) * UNIT + UNIT / 2) * zoom } });
+    await settle(page);
+  };
+  await dragZoomed(item("sw"), low);
+  check("and a device goes from the top of the rack to the bottom in one drag", low > 0 && low < 12 && was > 30 && (await uOf("sw")) === low, JSON.stringify({ was, low, now: await uOf("sw"), said: await message() }));
+  await dragZoomed(item("sw"), was);
+  check("and back to the top", (await uOf("sw")) === was, `${await uOf("sw")} ${await message()}`);
+  await page.locator(".cv-racks-zoomvalue").click();
+  await page.setViewportSize({ width: 1500, height: 1040 });
+  await settle(page);
+}
+
 // Exporting the elevation.
 await page.locator(".cv-racks button", { hasText: "Export front as SVG" }).click();
 await settle(page);
@@ -268,6 +319,18 @@ await settle(page);
 const copy = await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.data.label === "SRV-1" && n.id !== "srv").data);
 check("a pasted copy is not in the original's U", copy.rack === "RACK-01" && copy.rackU === undefined, JSON.stringify(copy));
 check("and waits to be placed", (await page.locator(".cv-rack-foot").first().textContent()).includes("Not placed: SRV-1"));
+
+// ------------------------------------------------ devices with no height
+// No discovery reads a height, so a found switch that names its rack has none.
+await st(() => window.__cvStore.getState().updateNodeData("laptop", { label: "FOUND-SW", deviceType: "access-switch", rack: "R1" }));
+await settle(page);
+await page.locator(".cv-racks button", { hasText: "Build racks from devices" }).click();
+await settle(page);
+check("a device with no height makes the rack it names", (await st(() => window.__cvStore.getState().doc.racks.map((r) => r.name))).includes("R1") && (await uOf("laptop")) === 42, String(await uOf("laptop")));
+check("and the message says it was taken as 1U, and where to change it", /No height in U was set for FOUND-SW, so it is taken as 1U: Rack units in the inspector/.test(await message()), await message());
+await page.locator(".cv-racks button", { hasText: "Build racks from devices" }).click();
+await settle(page);
+check("built again, it says there is nothing to add", (await message()) === "Nothing to add: every device that names a rack is already in it.", await message());
 
 // ------------------------------------------------------------- cables
 // Back to the diagram: the inspector is part of the workspace, which the

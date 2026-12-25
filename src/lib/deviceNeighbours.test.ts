@@ -188,14 +188,19 @@ describe('the ticked neighbours onto the page', () => {
     const centre = { x: core.position.x + 88, y: core.position.y + 48 };
     const all = [...(doc.pages[0]!.nodes as TopoNode[]), ...added];
     for (const n of added) {
-      const far = Math.hypot(n.position.x + 88 - centre.x, n.position.y + 48 - centre.y);
+      // Stored at the size the page draws it: here, a symbol.
+      expect([n.width, n.height]).toEqual([76, 76]);
+      const far = Math.hypot(n.position.x + 38 - centre.x, n.position.y + 38 - centre.y);
       // Within the second ring, and never on the device.
       expect(far).toBeGreaterThan(200);
       expect(far).toBeLessThan(900);
       for (const other of all) {
         if (other.id === n.id) continue;
-        const apartX = Math.abs(n.position.x - other.position.x) >= 176;
-        const apartY = Math.abs(n.position.y - other.position.y) >= 96;
+        // Each in its own box, with clear space round it.
+        const w = other.width ?? 176;
+        const h = other.height ?? 96;
+        const apartX = other.position.x - n.position.x >= 76 + 40 || n.position.x - other.position.x >= w + 40;
+        const apartY = other.position.y - n.position.y >= 76 + 40 || n.position.y - other.position.y >= h + 40;
         expect(apartX || apartY, `${(n.data as DeviceNodeData).label} over ${(other.data as DeviceNodeData).label}`).toBe(true);
       }
     }
@@ -262,6 +267,23 @@ describe('the ticked neighbours onto the page', () => {
   it('plans nothing for a node that is not a device on that page', () => {
     const doc = project();
     expect(plan(doc, 'all', reading(said), 'fw').changes).toEqual([]);
+  });
+});
+
+describe('a neighbour the project holds on a page drawn the other way', () => {
+  it('is stored at the size this page draws its devices, and at its own where both pages draw them alike', () => {
+    for (const [here, there, size] of [['glyph', 'card', [76, 76]], ['card', 'glyph', [176, 96]], ['card', 'card', [200, 120]]] as const) {
+      const doc = project();
+      doc.pages.forEach((p, i) => {
+        p.canvas = { ...p.canvas, nodeStyle: i ? there : here };
+      });
+      const other = doc.pages[1]!.nodes as TopoNode[];
+      doc.pages[1]!.nodes = other.map((n) => ({ ...n, ...(there === 'glyph' ? { width: 76, height: 76 } : { width: 200, height: 120 }) })) as never;
+      const rows = neighbourRows(doc, doc.pages[0]!.id, 'core', reading(said));
+      const plan = planNeighbours({ doc, pageId: doc.pages[0]!.id, nodeId: 'core', reading: reading(said), ticked: new Set(rows.map((r) => r.key)), projectId: 'p' });
+      const fw = plan.changes.flatMap((c) => c.addNodes ?? []).find((n) => (n.data as DeviceNodeData).label === 'EDGE-FW')!;
+      expect([fw.width, fw.height], `${here} page, held on a ${there} page`).toEqual(size);
+    }
   });
 });
 

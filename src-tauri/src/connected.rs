@@ -476,6 +476,66 @@ fn device_facts(d: &corelens_topology::DeviceIn, config: Option<&str>) -> Device
     f
 }
 
+/// The word for a neighbour that carries the network on rather than ends it.
+fn network_word(class: corelens_discover::types::DeviceClass) -> Option<&'static str> {
+    use corelens_discover::types::DeviceClass as C;
+    match class {
+        C::Switch => Some("Switch"),
+        C::Router => Some("Router"),
+        C::Firewall => Some("Router, firewall"),
+        _ => None,
+    }
+}
+
+/// The ports a phone is on, as (switch, port), each with the MACs there that
+/// are the phone's: those learned in the port's voice VLAN (a phone's is in
+/// the data VLAN as well), and those of a neighbour that says it is one.
+fn phone_ports(
+    input: &[corelens_topology::DeviceIn],
+    graph: &corelens_topology::Graph,
+    facts: &HashMap<&str, DeviceFacts>,
+) -> HashMap<(String, String), BTreeSet<String>> {
+    let mut out: HashMap<(String, String), BTreeSet<String>> = HashMap::new();
+    for d in input {
+        let Some(node) = graph
+            .nodes
+            .iter()
+            .find(|n| n.device_ids.contains(&d.device_id))
+        else {
+            continue;
+        };
+        for r in d.rows("mac_table") {
+            let port = ifname::key(col(r, "interface"));
+            let voice = facts
+                .get(d.device_id.as_str())
+                .and_then(|f| f.ports.get(&port))
+                .and_then(|(_, c)| c.voice_vlan.as_deref());
+            if let Some(m) = ifname::mac(col(r, "mac"))
+                .filter(|_| voice.is_some_and(|v| v == col(r, "vlan").trim()))
+            {
+                out.entry((node.id.clone(), port)).or_default().insert(m);
+            }
+        }
+    }
+    for l in &graph.links {
+        for (here, there) in [(&l.a, &l.b), (&l.b, &l.a)] {
+            let phone = graph.node(&there.node).filter(|n| {
+                n.kind == corelens_topology::NodeKind::Neighbor
+                    && n.capabilities
+                        .iter()
+                        .any(|c| c.to_ascii_lowercase().contains("phone"))
+            });
+            if let (Some(n), Some(p)) = (phone, &here.port) {
+                out.entry((here.node.clone(), ifname::key(p)))
+                    .or_default()
+                    .extend(n.macs.iter().cloned());
+            }
+        }
+    }
+    out.retain(|_, macs| !macs.is_empty());
+    out
+}
+
 /// The connected devices and ports of the project's newest run, before
 /// names are looked up.
 fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> {
@@ -536,6 +596,7 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
         m
     };
     let notes = notes(conn, project);
+    let phones = phone_ports(&input, &graph, &facts);
 
     let mut devices: Vec<Facts> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -573,9 +634,16 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
                 }
             }
         }
+        f.behind_phone = phones
+            .get(&(node.to_string(), port_key.to_string()))
+            .is_some_and(|on| !on.contains(&key));
+        if f.behind_phone {
+            f.power = None;
+        }
         // Several devices on one port share its one authentication row
-        // only when the switch named no MAC.
-        if f.auth.is_none() {
+        // only when the switch named no MAC, and a computer never the
+        // phone's before it.
+        if f.auth.is_none() && !f.behind_phone {
             for df in facts_of(node) {
                 if let Some(a) = df.auth_port.get(port_key) {
                     f.auth = Some(a.clone());
@@ -620,6 +688,19 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
             }
             let port = here.port.clone().unwrap_or_default();
             let mac = t.macs.iter().next().cloned().unwrap_or_default();
+            // Heard on two switches, or on two ports, it is one device.
+            if seen.contains(&mac) {
+                continue;
+            }
+            // What it is on the diagram, it is here: an LLDP row gives its
+            // capabilities as letters, which name nothing to a person.
+            let mut capabilities = t.capabilities.clone();
+            let class = corelens_topology::crawl_view::class_of(t);
+            if let Some(word) = network_word(class) {
+                if !capabilities.iter().any(|c| c.eq_ignore_ascii_case(word)) {
+                    capabilities.push(word.into());
+                }
+            }
             let f = Facts {
                 switch: h.name.clone(),
                 switch_address: address_of(h),
@@ -634,7 +715,7 @@ fn gather(conn: &Connection, project: &str) -> CmdResult<(Report, Vec<IpAddr>)> 
                     name: t.name.clone(),
                     platform: t.platform.clone().unwrap_or_default(),
                     description: t.version.clone().unwrap_or_default(),
-                    capabilities: t.capabilities.clone(),
+                    capabilities,
                     protocol: if link
                         .evidence
                         .iter()
@@ -872,11 +953,10 @@ fn with_history(db: &Mutex<Connection>, project: &str, report: &mut Report) {
 
 /// The connected devices of `project`'s newest run, named and profiled.
 pub async fn report(db: &Mutex<Connection>, project: &str) -> CmdResult<Report> {
-    let (mut report, ips, (dns, local)) = {
-        let conn = db.lock().map_err(db_err)?;
-        let (r, ips) = gather(&conn, project)?;
-        (r, ips, lookups(&conn))
-    };
+    let (mut report, ips, (dns, local)) = crate::db::reading(db, |conn| {
+        let (r, ips) = gather(conn, project)?;
+        Ok((r, ips, lookups(conn)))
+    })?;
     with_history(db, project, &mut report);
     let dns_names = if dns {
         look_up(ips.clone(), false).await
@@ -1352,7 +1432,8 @@ pub async fn export_tool(
     let path =
         crate::asbuilt::write_bytes(&dir, "connected-devices", &report.run_id, "xlsx", &bytes)?;
     Ok(format!(
-        "Wrote the connected-devices workbook ({n} devices, {}) to {}. Sheets: Summary, All devices, one per VLAN, Port map, 802.1X and MAB readiness, Needs review, Changes. 802.1X usernames are left out; the engineer can include them by exporting from Inventory > Connected devices with the tick.",
+        "Wrote the connected-devices workbook ({}, {}) to {}. Sheets: Summary, All devices, one per VLAN, Port map, 802.1X and MAB readiness, Needs review, Changes. 802.1X usernames are left out; the engineer can include them by exporting from Inventory > Connected devices with the tick.",
+        crate::asbuilt::plural(n, "device", "devices"),
         scope.describe(),
         path.display()
     ))
@@ -1436,6 +1517,80 @@ mod tests {
             params![id, at],
         )
         .unwrap();
+    }
+
+    /// A computer plugged into a phone is no phone: the port's power is the
+    /// phone's, which is the one in the port's voice VLAN.
+    #[test]
+    fn the_computer_behind_a_phone_and_the_phone_are_told_apart() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        run(
+            &c,
+            "col-1",
+            1_000,
+            &[
+                ("0000.5e00.5301", "Gi1/0/1", "10"),
+                ("0000.5e00.5302", "Gi1/0/1", "10"),
+                ("0000.5e00.5302", "Gi1/0/1", "20"),
+                ("0000.5e00.5303", "Gi1/0/2", "10"),
+            ],
+        );
+        let mut port = Normalised {
+            table: "interface".into(),
+            columns: [("name".to_string(), "GigabitEthernet1/0/1".to_string())].into(),
+            extra: Default::default(),
+        };
+        port.extra.insert("voice_vlan".into(), "20".into());
+        assert!(cdb::write_row(&c, "col-1", "dev-acc-1", "step", &port).unwrap());
+        for p in ["Gi1/0/1", "Gi1/0/2"] {
+            put(
+                &c,
+                "col-1",
+                "poe",
+                &[("interface", p), ("watts", "6.3"), ("device", "IP Phone")],
+            );
+        }
+        let (r, _) = gather(&c, "p1").unwrap();
+        let kind = |tail: &str| {
+            let d = r.devices.iter().find(|d| d.facts.mac.ends_with(tail));
+            d.unwrap_or_else(|| panic!("{tail}: {:?}", r.devices))
+                .profile
+                .kind
+        };
+        use corelens_endpoints::Kind;
+        assert_eq!(kind("53:02"), Kind::IpPhone);
+        assert_eq!(kind("53:01"), Kind::Workstation);
+        // Alone on its port with no voice VLAN known, it is what is powered.
+        assert_eq!(kind("53:03"), Kind::IpPhone);
+    }
+
+    /// A switch nobody collected is a network device, and is listed once
+    /// however many of the run's switches hear it.
+    #[test]
+    fn a_switch_heard_on_two_ports_is_one_network_device() {
+        let c = Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&c);
+        run(&c, "col-1", 1_000, &[]);
+        for port in ["Gi1/0/1", "Gi1/0/2"] {
+            put(
+                &c,
+                "col-1",
+                "neighbor",
+                &[
+                    ("local_if", port),
+                    ("rem_sysname", "SMB-SW"),
+                    ("rem_chassis_id", "0000.5e00.5397"),
+                    ("rem_port_id", port),
+                    ("rem_platform", "Smart managed switch"),
+                    ("rem_caps", "B"),
+                    ("proto", "lldp"),
+                ],
+            );
+        }
+        let (r, _) = gather(&c, "p1").unwrap();
+        let kinds: Vec<_> = r.devices.iter().map(|d| d.profile.kind_label).collect();
+        assert_eq!(kinds, vec!["Network device"], "{:?}", r.devices);
     }
 
     #[test]

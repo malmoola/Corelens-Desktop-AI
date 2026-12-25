@@ -10,6 +10,7 @@
 //! The answers say what the run saw, when it saw it: a MAC was "seen on" a
 //! port in a run at a time, never "is at" one.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -17,7 +18,8 @@ use corelens_diagnose::analyses::{canon_port, vlan_set};
 use corelens_diagnose::model::TopoLink;
 use corelens_topology::identity::{name_key, split_prefix};
 use corelens_topology::ifname::mac as mac_of;
-use corelens_topology::{DeviceIn, Row};
+use corelens_topology::links::PortNames;
+use corelens_topology::{is_tunnel_port, DeviceIn, Row};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -62,7 +64,7 @@ const fn arg(
 pub const QUERIES: &[QuerySpec] = &[
     QuerySpec {
         name: "locate",
-        about: "Where a MAC, an address or a name was seen: the switch and port each MAC table learned it on, the likeliest port first (no LLDP or CDP neighbour on it and not a trunk), the ARP entries and the devices' own addresses for an address, the devices and neighbours of that name for a name.",
+        about: "Where a MAC, an address or a name was seen: the switch and port each MAC table learned it on, the likeliest port first (it leads to no other device: no LLDP or CDP neighbour, no link the run draws, not a trunk or a tunnel; at most one is), the ARP entries and the devices' own addresses for an address, the devices and neighbours of that name for a name.",
         args: &[arg("what", "string", true, "A MAC in any spelling, an IPv4 or IPv6 address, or a name.")],
     },
     QuerySpec {
@@ -444,16 +446,15 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// "in run X at T": where and when a fact was had.
+    /// The run as a sentence names it: by when it began. Its id is in the
+    /// answer and in every handle, which is what looks it up.
+    fn run_named(&self) -> String {
+        format!("the run of {}", when(self.run.started_ms))
+    }
+
+    /// "in the run of X, read at T": where and when a fact was had.
     fn in_run(&self, at: Option<i64>) -> String {
-        let at = self.at(at);
-        match (at, self.at_kind) {
-            (Some(ms), AtKind::Reply) => format!("in run {} at {}", self.run.id, when(ms)),
-            (Some(ms), AtKind::Import) => {
-                format!("in run {}, from files imported {}", self.run.id, when(ms))
-            }
-            (None, _) => format!("in run {} (no time recorded)", self.run.id),
-        }
+        self.in_run_cited(self.at(at))
     }
 
     fn cite(
@@ -582,24 +583,132 @@ fn fact(device: &str, says: String, fields: &[(&str, &str)], cites: Vec<Cite>) -
     }
 }
 
-/// Where a port leads, as one device's own tables say: to another device
-/// (an LLDP or CDP neighbour on it, or on a member of the bundle it is),
-/// or onwards (a trunk). `None` for a port that leads nowhere the run knows
-/// of: the likeliest place for a thing to be plugged in.
+/// Who a port names on its far side: an LLDP or CDP neighbour.
+struct Neighbour {
+    name: String,
+    /// The MACs its row is known by: its chassis id, or a name that is one.
+    macs: BTreeSet<String>,
+    /// It ends the network rather than carrying it on: a phone, a host.
+    ends: bool,
+}
+
+/// The far end of a link the run draws on a port.
+struct FarEnd {
+    name: String,
+    /// The run collected it.
+    read: bool,
+    /// The addresses its own tables have for it, those of every far end of
+    /// the port: the thing asked for may be the device itself, whether or
+    /// not it says so over LLDP or CDP.
+    macs: BTreeSet<String>,
+}
+
+/// Where a port leads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Leads {
+    /// Nowhere the run knows of: the place for a thing to be plugged in.
+    Nowhere,
+    /// To something the run did not read and that may have the thing behind
+    /// it: an unmanaged switch, a phone. The port is where it is for want of
+    /// one nearer.
+    Short(String),
+    /// On to another device, over a cable, a bundle, a trunk or a tunnel: the
+    /// thing is at the far side.
+    On(String),
+}
+
+/// Where each port of a device leads: by the device's own tables (an LLDP or
+/// CDP neighbour on it or on a member of the bundle it is, a trunk, a
+/// tunnel), and by the links the run draws on it. A port goes by several
+/// names in one device's replies, and each is looked up as the one its
+/// interface table has.
 pub(crate) struct Ports {
-    neighbours: BTreeMap<String, String>,
+    names: PortNames,
+    neighbours: BTreeMap<String, Vec<Neighbour>>,
+    /// Port → the far end of the run's links on it.
+    links: BTreeMap<String, FarEnd>,
     trunks: BTreeSet<String>,
     bundle_of: BTreeMap<String, String>,
 }
 
+/// Whether what a neighbour says it is ends the network: it is a phone,
+/// whatever else a phone says of itself (`Host Phone Two-port Mac Relay` over
+/// CDP, `B,T` over LLDP: it bridges for the one computer behind it), or every
+/// capability is a host's or a station's. `T` beside `I` is CDP's own code
+/// for an access point, which carries the network on.
+fn ends_the_network(caps: &str) -> bool {
+    let words: Vec<String> = caps
+        .split([',', ' ', ';'])
+        .map(|w| w.trim().to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |x: &str| words.iter().any(|w| w == x);
+    if words.iter().any(|w| w.contains("phone")) || (has("t") && !has("i")) {
+        return true;
+    }
+    !words.is_empty()
+        && words
+            .iter()
+            .all(|w| w.contains("host") || w.contains("station") || w == "h" || w == "p")
+}
+
 impl Ports {
     pub(crate) fn of(ctx: &Ctx, dev: &Dev) -> Ports {
-        let mut neighbours = BTreeMap::new();
+        let names = PortNames::of(dev.d);
+        let key = |p: &str| port_as(&names, p);
+        let mut neighbours: BTreeMap<String, Vec<Neighbour>> = BTreeMap::new();
         for r in dev.d.rows("neighbor") {
-            if let (Some(l), Some(rem)) = (r.get("local_if"), r.get("rem_sysname")) {
-                neighbours
-                    .entry(canon_port(l))
-                    .or_insert_with(|| rem.to_string());
+            let (Some(l), Some(rem)) = (r.get("local_if"), r.get("rem_sysname")) else {
+                continue;
+            };
+            neighbours.entry(key(l)).or_default().push(Neighbour {
+                name: rem.to_string(),
+                macs: [Some(rem), r.get("rem_chassis_id")]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(mac_of)
+                    .collect(),
+                ends: r.get("rem_caps").is_some_and(ends_the_network),
+            });
+        }
+        let me = name_key(&dev.name);
+        let far_end = |n: &str| {
+            let k = name_key(n);
+            let there = || ctx.devs.iter().filter(|d| name_key(&d.name) == k);
+            FarEnd {
+                name: n.to_string(),
+                read: there().next().is_some(),
+                macs: there()
+                    .flat_map(|d| {
+                        let of = |table: &str, column: &'static str| {
+                            d.d.rows(table)
+                                .iter()
+                                .filter_map(move |r| r.get(column).and_then(mac_of))
+                        };
+                        of("interface", "mac").chain(of("device", "base_mac"))
+                    })
+                    .collect(),
+            }
+        };
+        let mut links: BTreeMap<String, FarEnd> = BTreeMap::new();
+        for l in ctx.run.links {
+            for (near, port, far) in [(&l.a, &l.a_port, &l.b), (&l.b, &l.b_port, &l.a)] {
+                if name_key(near) != me || port.trim().is_empty() || name_key(far) == me {
+                    continue;
+                }
+                let mut far = far_end(far);
+                match links.entry(key(port)) {
+                    Entry::Vacant(at) => {
+                        at.insert(far);
+                    }
+                    Entry::Occupied(mut at) => {
+                        let at = at.get_mut();
+                        if far.read && !at.read {
+                            std::mem::swap(at, &mut far);
+                        }
+                        at.macs.append(&mut far.macs);
+                    }
+                }
             }
         }
         let mut trunks: BTreeSet<String> = dev
@@ -607,52 +716,98 @@ impl Ports {
             .rows("trunk")
             .iter()
             .filter_map(|r| r.get("interface"))
-            .map(canon_port)
+            .map(key)
             .collect();
         for (r, _) in ctx.adapted_rows(dev, "switchport") {
             if r.get("mode")
                 .is_some_and(|m| m.to_ascii_lowercase().contains("trunk"))
             {
-                trunks.insert(canon_port(&r["port"]));
+                trunks.insert(key(&r["port"]));
             }
         }
         let bundle_of = bundles(dev.d)
             .into_iter()
-            .map(|(m, b)| (m, canon_port(&b)))
+            .map(|(m, b)| (key(&m), key(&b)))
             .collect();
         Ports {
             neighbours,
+            links,
             trunks,
             bundle_of,
+            names,
         }
     }
 
-    pub(crate) fn leads(&self, port: &str) -> Option<String> {
-        let p = canon_port(port);
-        if let Some(rem) = self.neighbours.get(&p) {
-            return Some(format!("{rem} is an LLDP or CDP neighbour on it"));
+    /// Where the port leads for a thing of this MAC: a neighbour that is the
+    /// thing itself says it is plugged in there, and so does a link the run
+    /// draws to it.
+    pub(crate) fn leads(&self, port: &str, mac: &str) -> Leads {
+        if is_tunnel_port(port) {
+            return Leads::On("a tunnel to another switch".into());
         }
-        if let Some(rem) = self
+        let p = port_as(&self.names, port);
+        // The port itself, then the members of the bundle it is, then the
+        // rest of the bundle it is in.
+        let members = self
             .bundle_of
             .iter()
             .filter(|(_, b)| **b == p)
-            .find_map(|(m, _)| self.neighbours.get(m))
-        {
-            return Some(format!("a bundle to {rem}"));
+            .map(|(m, _)| (m, "a bundle to"));
+        let beside = self.bundle_of.get(&p).into_iter().flat_map(|b| {
+            std::iter::once((b, "a member of a bundle to")).chain(
+                self.bundle_of
+                    .iter()
+                    .filter(move |(_, x)| *x == b)
+                    .map(|(m, _)| (m, "a member of a bundle to")),
+            )
+        });
+        let mut short = None;
+        for (q, how) in std::iter::once((&p, "")).chain(members).chain(beside) {
+            let link = self.links.get(q);
+            if link.is_some_and(|far| far.macs.contains(mac)) {
+                return Leads::Nowhere;
+            }
+            for n in self.neighbours.get(q).into_iter().flatten() {
+                if n.macs.contains(mac) {
+                    return Leads::Nowhere;
+                }
+                let why = match how {
+                    "" => format!("{} is an LLDP or CDP neighbour on it", n.name),
+                    how => format!("{how} {}", n.name),
+                };
+                if !n.ends {
+                    return Leads::On(why);
+                }
+                short.get_or_insert(why);
+            }
+            if let Some(FarEnd {
+                name: far, read, ..
+            }) = link
+            {
+                if *read {
+                    return Leads::On(format!("the run draws a link to {far} on it"));
+                }
+                short.get_or_insert_with(|| format!("the run draws a link to {far} on it"));
+            }
+        }
+        if let Some(why) = short {
+            return Leads::Short(why);
         }
         if self.trunks.contains(&p) {
-            return Some("a trunk".into());
+            return Leads::On("a trunk".into());
         }
-        if let Some(rem) = self.bundle_of.get(&p).and_then(|b| {
-            self.neighbours
-                .iter()
-                .find(|(m, _)| self.bundle_of.get(*m) == Some(b))
-                .map(|(_, r)| r.clone())
-        }) {
-            return Some(format!("a member of a bundle to {rem}"));
-        }
-        None
+        Leads::Nowhere
     }
+
+    /// Whether a thing may be plugged into the port itself.
+    pub(crate) fn takes(&self, port: &str, mac: &str) -> bool {
+        !matches!(self.leads(port, mac), Leads::On(_))
+    }
+}
+
+/// A port under the one name its device's interface table has for it.
+fn port_as(names: &PortNames, port: &str) -> String {
+    canon_port(&names.named(port).unwrap_or_else(|| port.to_string()))
 }
 
 /// Not a port a thing is plugged into: the switch itself.
@@ -688,8 +843,11 @@ fn locate(ctx: &Ctx, what: &str) -> Said {
 }
 
 fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
-    let (mut edge, mut onward, mut other): (Vec<Fact>, Vec<Fact>, Vec<Fact>) =
-        (Vec::new(), Vec::new(), Vec::new());
+    // A port it may be plugged into, with whether something not read is on it
+    // and how many MACs were learned there: the one that leads nowhere, with
+    // the fewest others, is its own, and the rest are on the way to it.
+    let mut edge: Vec<((bool, usize), Fact)> = Vec::new();
+    let (mut onward, mut other): (Vec<Fact>, Vec<Fact>) = (Vec::new(), Vec::new());
     for dev in &ctx.devs {
         let ports = Ports::of(ctx, dev);
         for r in dev
@@ -717,6 +875,7 @@ fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
             };
             if let Some(f) = edge
                 .iter_mut()
+                .map(|(_, f)| f)
                 .chain(onward.iter_mut())
                 .chain(other.iter_mut())
                 .find(same)
@@ -744,33 +903,46 @@ fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
                 other.push(f);
                 continue;
             }
-            match ports.leads(port) {
-                None => {
+            let fields = [
+                ("mac", r.get("mac").unwrap_or("")),
+                ("port", port),
+                ("vlan", vlan),
+                ("type", r.get("type").unwrap_or("")),
+            ];
+            let seen = format!("{asked} was seen on {} {port}{in_vlan} {said}", dev.name);
+            let (short, says) = match ports.leads(port, mac) {
+                Leads::On(why) => {
                     let mut f = fact(
                         &dev.name,
-                        format!("{asked} was seen on {} {port}{in_vlan} {said}; no LLDP or CDP neighbour on that port and it is not a trunk", dev.name),
-                        &[("mac", r.get("mac").unwrap_or("")), ("port", port), ("vlan", vlan), ("type", r.get("type").unwrap_or(""))],
+                        format!("{seen}; that port leads on: {why}"),
+                        &fields,
                         vec![cite],
                     );
-                    f.likeliest = true;
-                    edge.push(f);
+                    f.fields.insert("leads".into(), why);
+                    onward.push(f);
+                    continue;
                 }
-                Some(why) => onward.push(fact(
-                    &dev.name,
-                    format!(
-                        "{asked} was seen on {} {port}{in_vlan} {said}; that port leads on: {why}",
-                        dev.name
-                    ),
-                    &[
-                        ("mac", r.get("mac").unwrap_or("")),
-                        ("port", port),
-                        ("vlan", vlan),
-                        ("type", r.get("type").unwrap_or("")),
-                        ("leads", &why),
-                    ],
-                    vec![cite],
-                )),
-            }
+                Leads::Short(why) => (
+                    true,
+                    format!("{seen}; what is on that port was not read: {why}"),
+                ),
+                Leads::Nowhere => (
+                    false,
+                    format!("{seen}; that port leads to no other device the run knows of"),
+                ),
+            };
+            let here = canon_port(port);
+            let beside: BTreeSet<String> = dev
+                .d
+                .rows("mac_table")
+                .iter()
+                .filter(|r| r.get("interface").map(canon_port).as_deref() == Some(here.as_str()))
+                .filter_map(|r| r.get("mac").and_then(mac_of))
+                .collect();
+            edge.push((
+                (short, beside.len()),
+                fact(&dev.name, says, &fields, vec![cite]),
+            ));
         }
         for r in dev
             .d
@@ -837,12 +1009,44 @@ fn locate_mac(ctx: &Ctx, mac: &str, asked: &str) -> (Vec<Fact>, Vec<String>) {
         }
     }
     let mut notes = Vec::new();
-    match (edge.len(), onward.len()) {
-        (0, 0) => notes.push(format!("No MAC table of run {} holds {asked}.", ctx.run.id)),
-        (0, _) => notes.push("Every port it was seen on leads on to another device (a trunk, a bundle or a port with an LLDP or CDP neighbour): the switch it is plugged into may not have been collected.".into()),
-        (1, _) => notes.push(format!("{} {} is the likeliest port: no LLDP or CDP neighbour on it and it is not a trunk. A MAC table says where frames from it were last seen when the run collected, not where it is now.", edge[0].device, edge[0].fields.get("port").map(String::as_str).unwrap_or(""))),
-        (_, _) => notes.push("It was seen on more than one port that leads nowhere the run knows of: it may have moved between the devices' answers, or sit behind a switch the run did not collect.".into()),
+    edge.sort_by_key(|(rank, _)| *rank);
+    let first = edge.first().map(|(rank, _)| *rank);
+    // One port is one place, in however many VLANs it learned the address: a
+    // phone's is in the data VLAN and in the voice one.
+    let place = |f: &Fact| {
+        let port = f.fields.get("port").map(String::as_str).unwrap_or("");
+        (f.device.clone(), canon_port(port))
+    };
+    let alike = edge
+        .iter()
+        .filter(|(r, _)| Some(*r) == first)
+        .map(|(_, f)| place(f))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let ports = edge
+        .iter()
+        .map(|(_, f)| place(f))
+        .collect::<BTreeSet<_>>()
+        .len();
+    match (alike, onward.len()) {
+        (0, 0) => notes.push(format!("No MAC table of {} holds {asked}.", ctx.run_named())),
+        (0, _) => notes.push("Every port it was seen on leads on to another device (a trunk, a bundle, a tunnel or a port with a neighbour or a link on it), so none is called the likeliest: the switch it is plugged into may not have been collected.".into()),
+        (1, _) => {
+            let at = place(&edge[0].1);
+            for (_, f) in edge.iter_mut().filter(|(_, f)| place(f) == at) {
+                f.likeliest = true;
+            }
+            let why = match (first.is_some_and(|(short, _)| short), ports) {
+                (true, _) => "it is the nearest port the run read, and what is on it was not read",
+                (false, 1) => "it leads to no other device the run knows of",
+                (false, _) => "of the ports that lead to no other device the run knows of, it has the fewest others on it",
+            };
+            let f = &edge[0].1;
+            notes.push(format!("{} {} is the likeliest port: {why}. A MAC table says where frames from it were last seen when the run collected, not where it is now.", f.device, f.fields.get("port").map(String::as_str).unwrap_or("")));
+        }
+        (_, _) => notes.push("It was seen on more than one port that leads nowhere the run knows of, and nothing tells them apart, so none is called the likeliest: it may have moved between the devices' answers, or sit behind a switch the run did not collect.".into()),
     }
+    let mut edge: Vec<Fact> = edge.into_iter().map(|(_, f)| f).collect();
     edge.extend(onward);
     edge.extend(other);
     (edge, notes)
@@ -930,8 +1134,8 @@ fn locate_ip(ctx: &Ctx, ip: IpAddr) -> Said {
     }
     if facts.is_empty() {
         notes.push(format!(
-            "No address, ARP entry or endpoint of run {} is {ip}.",
-            ctx.run.id
+            "No address, ARP entry or endpoint of {} is {ip}.",
+            ctx.run_named()
         ));
     } else if macs.is_empty()
         && !facts
@@ -939,8 +1143,8 @@ fn locate_ip(ctx: &Ctx, ip: IpAddr) -> Said {
             .any(|f| f.cites.iter().any(|c| c.table == "ip_address"))
     {
         notes.push(format!(
-            "No ARP entry of run {} resolves {ip} to a MAC, so no port can be named.",
-            ctx.run.id
+            "No ARP entry of {} resolves {ip} to a MAC, so no port can be named.",
+            ctx.run_named()
         ));
     }
     (facts, ctx.gaps(&ctx.all(), &["arp", "mac_table"]), notes)
@@ -1046,8 +1250,8 @@ fn locate_name(ctx: &Ctx, what: &str) -> Said {
     let mut notes = Vec::new();
     if facts.is_empty() {
         notes.push(format!(
-            "No device, neighbour or access point of run {} is called \"{}\".",
-            ctx.run.id,
+            "No device, neighbour or access point of {} is called \"{}\".",
+            ctx.run_named(),
             what.trim()
         ));
     }
@@ -1189,7 +1393,7 @@ fn ports_in_vlan(ctx: &Ctx, vlan: u16) -> Result<Said, String> {
         }
     }
     let notes = if facts.is_empty() {
-        vec![format!("VLAN {v} is known to run {}, and no port of it was found in any device's switchport, interface or VLAN table.", ctx.run.id)]
+        vec![format!("VLAN {v} is known to {}, and no port of it was found in any device's switchport, interface or VLAN table.", ctx.run_named())]
     } else {
         Vec::new()
     };
@@ -1200,11 +1404,10 @@ impl Ctx<'_> {
     /// `in_run` for a time a cite already carries (an import's is its time).
     fn in_run_cited(&self, at: Option<i64>) -> String {
         match (at, self.at_kind) {
-            (Some(ms), AtKind::Reply) => format!("in run {} at {}", self.run.id, when(ms)),
-            (Some(ms), AtKind::Import) => {
-                format!("in run {}, from files imported {}", self.run.id, when(ms))
-            }
-            (None, _) => format!("in run {} (no time recorded)", self.run.id),
+            (Some(ms), AtKind::Reply) => format!("in {}, read at {}", self.run_named(), when(ms)),
+            // An import's one time is both when the run began and its files'.
+            (Some(ms), AtKind::Import) => format!("in the run from files imported {}", when(ms)),
+            (None, _) => format!("in {} (no time recorded)", self.run_named()),
         }
     }
 }
@@ -1261,7 +1464,7 @@ fn trunk_vlan_not_on_far_side(ctx: &Ctx, vlan: Option<u16>) -> Result<Said, Stri
     let mut notes = Vec::new();
     match analysed.outcome(TRUNK_CHECK).map(|o| &o.state) {
         Some(State::NotAvailable { reason }) => notes.push(reason.clone()),
-        Some(State::NothingToCompare) => notes.push(format!("No trunk of run {} has both its ends collected, so none could be compared.", ctx.run.id)),
+        Some(State::NothingToCompare) => notes.push(format!("No trunk of {} has both its ends collected, so none could be compared.", ctx.run_named())),
         Some(State::Passed { says }) if facts.is_empty() || vlan.is_some() => notes.push(format!("The allowed lists at both ends of every trunk whose two ends the run collected were compared{}: {says}", vlan.map(|v| format!(" for VLAN {v}")).unwrap_or_default())),
         Some(State::Found { .. }) if facts.is_empty() => notes.push(format!("The allowed lists at both ends of every trunk whose two ends the run collected were compared; none lacks VLAN {} at one end.", vlan.unwrap_or_default())),
         _ => notes.push("The allowed lists at both ends of every trunk whose two ends the run collected were compared.".into()),
@@ -1469,7 +1672,10 @@ fn devices(ctx: &Ctx, filter: Option<&str>) -> Said {
         ));
     }
     let notes = match (&want, facts.is_empty()) {
-        (Some(w), true) => vec![format!("No device of run {} has \"{w}\" in its name, address, platform, role, model or serial.", ctx.run.id)],
+        (Some(w), true) => vec![format!(
+            "No device of {} has \"{w}\" in its name, address, platform, role, model or serial.",
+            ctx.run_named()
+        )],
         _ => Vec::new(),
     };
     (facts, ctx.gaps(&scope, &["device"]), notes)

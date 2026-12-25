@@ -236,8 +236,8 @@ impl Over<'_> {
                     cites: Vec::new(),
                 }]),
                 None => Err(format!(
-                    "Run {} has no device called {name}. Its devices: {}.",
-                    self.run.id,
+                    "The {} has no device called {name}. Its devices: {}.",
+                    self.run.named(),
                     self.names.join(", ")
                 )),
             },
@@ -280,7 +280,7 @@ impl Over<'_> {
                 out.extend(ifaces.into_iter().take(HOSTS_PER_PREFIX).map(|(_, r)| r));
                 out.extend(self.hosts_in(net, len, &words));
                 if out.is_empty() {
-                    return Err(format!("Nothing in run {} stands for {p}: no interface address and no ARP entry is in it.", self.run.id));
+                    return Err(format!("Nothing in the {} stands for {p}: no interface address and no ARP entry is in it.", self.run.named()));
                 }
                 Ok(out)
             }
@@ -325,8 +325,8 @@ impl Over<'_> {
                 }
                 if out.is_empty() {
                     return Err(format!(
-                        "VLAN {v} has no SVI with an address in run {}, so nothing stands for it.",
-                        self.run.id
+                        "VLAN {v} has no SVI with an address in the {}, so nothing stands for it.",
+                        self.run.named()
                     ));
                 }
                 let mut hosts: Vec<Representative> = Vec::new();

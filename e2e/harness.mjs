@@ -18,7 +18,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium as playwrightChromium } from "playwright";
+import { chromium as playwrightChromium, webkit as playwrightWebkit } from "playwright";
 
 const LONG_MS = 10_000;
 /** How long an action or a wait may take before the harness calls it hung. */
@@ -174,8 +174,19 @@ const watchRequests = (page) => {
   page.on("requestfailed", (r) => live.delete(r));
 };
 
-const prepare = async (context) => {
+// The harnesses drive the application as somebody who keeps the dock along the
+// bottom open has it: opened once, which this machine remembers. A page asked
+// for with `newInstall: true` starts as the first start does, with nothing
+// remembered.
+const dockKeptOpen = () => {
+  try {
+    if (localStorage.getItem("corelens.view.panelOpen") === null) localStorage.setItem("corelens.view.panelOpen", "1");
+  } catch { /* a frame with no storage of its own */ }
+};
+
+const prepare = async (context, { newInstall = false } = {}) => {
   await context.addInitScript(tracker, LONG_MS);
+  if (!newInstall) await context.addInitScript(dockKeptOpen);
   context.setDefaultTimeout(HANG_MS);
   context.setDefaultNavigationTimeout(HANG_MS);
   for (const p of context.pages()) watchRequests(p);
@@ -185,7 +196,7 @@ const prepare = async (context) => {
 
 const wrapBrowser = (browser) => {
   const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (...a) => prepare(await newContext(...a));
+  browser.newContext = async ({ newInstall, ...options } = {}) => prepare(await newContext(options), { newInstall });
   // A page opened straight from the browser has a context of its own.
   browser.newPage = async (...a) => {
     const context = await browser.newContext(...a);
@@ -197,9 +208,24 @@ const wrapBrowser = (browser) => {
   return browser;
 };
 
+/** What a check drives the app with: Chromium, or with BROWSER=webkit the
+ *  engine the application's window is on a Mac and on Linux. Any check runs
+ *  in either:
+ *
+ *      BROWSER=webkit ONLY='^selection$' bash scripts/run-harnesses.sh
+ *
+ *  (`npx playwright install webkit` first.) */
+const engine = process.env.BROWSER === "webkit" ? playwrightWebkit : playwrightChromium;
 export const chromium = {
-  async launch(...a) { return wrapBrowser(await playwrightChromium.launch(...a)); },
-  async launchPersistentContext(...a) { return prepare(await playwrightChromium.launchPersistentContext(...a)); },
+  async launch(...a) { return wrapBrowser(await engine.launch(...a)); },
+  async launchPersistentContext(...a) { return prepare(await engine.launchPersistentContext(...a)); },
+};
+
+/** Playwright's WebKit, with the same page: for a check of something WebKit
+ *  does and Chromium does not. The application's window is WebKit on a Mac
+ *  and on Linux. */
+export const webkit = {
+  async launch(...a) { return wrapBrowser(await playwrightWebkit.launch(...a)); },
 };
 
 /** Waits until the page has finished what has been set off in it: see the
@@ -294,4 +320,16 @@ export async function recordStore(page, pick) {
 export async function openSettingsSection(page, id) {
   await page.locator(`.cv-settings-nav-item[data-section="${id}"]`).click();
   await settle(page);
+}
+
+/** Answers the window's own question (lib/ask.ts) once it is on screen:
+ *  `yes` presses the button that goes ahead, otherwise the one that keeps.
+ *  Gives the question's text, or null when no question came. */
+export async function answerAsk(page, yes) {
+  const ask = page.locator('[data-region="ask"]');
+  if (!(await ask.waitFor({ timeout: 5000 }).then(() => true, () => false))) return null;
+  const text = await ask.innerText();
+  await ask.locator(`[data-action="ask-${yes ? "yes" : "no"}"]`).click();
+  await settle(page);
+  return text;
 }

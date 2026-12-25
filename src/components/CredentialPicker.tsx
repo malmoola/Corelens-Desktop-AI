@@ -4,7 +4,7 @@ import { credentialsUsedBy } from '../lib/credentialScope';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { deviceLogins } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
-import { VaultPassphraseForm } from './VaultGate';
+import { NO_VAULT, useVaultState, VaultPassphraseForm, vaultState } from './VaultGate';
 import { t } from '../i18n';
 
 /**
@@ -23,7 +23,9 @@ import { t } from '../i18n';
  * Settings. **Save** does that here, at the moment the password is in
  * front of someone: it makes the vault if there is none, puts the credential
  * in it, and writes the id — never the secret — on the project, so the
- * next scan or backup starts with it already chosen.
+ * next scan or backup offers it first, as a tick that is off until it is
+ * ticked: a run that logs in to many devices starts with a login chosen
+ * for it.
  *
  * The buttons are named **Save**,
  * **Replace**, **Wipe** — with **Forget for this project** kept beside Wipe
@@ -56,9 +58,8 @@ export function CredentialPicker({
   children: React.ReactNode;
 }) {
   const [saved, setSaved] = useState<CredentialSummary[]>([]);
-  const [unlocked, setUnlocked] = useState(false);
-  const [exists, setExists] = useState(false);
-  const [minimum, setMinimum] = useState(12);
+  const [vault, setVault] = useState(NO_VAULT);
+  const { unlocked, exists } = vault;
   // The keeping half: closed until asked for, because most runs are one-off.
   const [keeping, setKeeping] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -67,6 +68,8 @@ export function CredentialPicker({
   // run to go to Settings.
   const [replacing, setReplacing] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  // The passphrase asked for beside the saved login a locked vault holds.
+  const [opening, setOpening] = useState(false);
 
   const projectName = useStore((s) => s.meta?.name ?? '');
   const defaults = useStore((s) => s.doc.credentialDefaults);
@@ -108,17 +111,18 @@ export function CredentialPicker({
   // scan tries each in turn; the first is the one everything falls back to.
   const wanted = remember ? (kind === 'ssh' ? defaults?.ssh : defaults?.snmp?.[0]) : undefined;
 
+  // Whether the saved logins have been read.
+  const [listed, setListed] = useState(false);
   const refresh = useCallback(
     () =>
       Promise.all([
-        ipc.vaultStatus().then((v) => {
-          setUnlocked(v.unlocked);
-          setExists(v.exists);
-          setMinimum(v.minimumPassphrase);
-        }),
+        ipc.vaultStatus().then((v) => setVault(vaultState(v))),
         ipc
           .listCredentials()
-          .then((all) => setSaved(all.filter((c) => c.kind === kind)))
+          .then((all) => {
+            setSaved(all.filter((c) => c.kind === kind));
+            setListed(true);
+          })
           .catch(() => setSaved([])),
       ]).then(() => undefined),
     [kind],
@@ -165,6 +169,9 @@ export function CredentialPicker({
   // typed fields, which reads as a form that has lost its login box.
   const chosenUnresolved = Boolean(chosen) && !saved.some((c) => c.id === chosen);
   const fillable = Boolean(typed?.username.trim() && typed?.secret);
+  // A login that is offered or chosen while its vault is locked cannot be
+  // used: the way to open the vault is here, beside it.
+  const shut = exists && !unlocked && !keeping && (saved.length > 0 || Boolean(chosen));
 
   /** Ask the vault how it is *now*, then either keep straight away or put the
    *  passphrase form up. Reading it fresh matters: another chooser on the same
@@ -172,11 +179,7 @@ export function CredentialPicker({
    *  `exists` would still say there is none. */
   const openThenKeep = async () => {
     const v = await ipc.vaultStatus().catch(() => null);
-    if (v) {
-      setExists(v.exists);
-      setUnlocked(v.unlocked);
-      setMinimum(v.minimumPassphrase);
-    }
+    if (v) setVault(vaultState(v));
     if (v?.exists && v.unlocked) keep();
     else setKeeping(true);
   };
@@ -221,7 +224,7 @@ export function CredentialPicker({
           setKept('Replaced. The password behind it is the new one from now on.');
           return;
         }
-        setKept('Kept. This project will reach for it next time.');
+        setKept(t('credentialPicker.keptOffered'));
       })
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
@@ -261,7 +264,9 @@ export function CredentialPicker({
             <option value="">{t('credentialPicker.typeThemBelow')}</option>
             {chosenUnresolved && (
               <option value={chosen!}>
-                {unlocked ? 'A credential no longer saved' : 'Kept for this project — unlocking the vault…'}
+                {/* Listed with the vault locked too: one not in the list is
+                    gone, and no unlocking brings it. */}
+                {unlocked || listed ? t('credentialPicker.aCredentialNoLonger') : 'Kept for this project — unlocking the vault…'}
               </option>
             )}
             {offered.map((c) => (
@@ -283,6 +288,21 @@ export function CredentialPicker({
           Show {elsewhere} saved elsewhere on this computer
         </button>
       )}
+      {shut && !disabled && (opening ? (
+        <VaultPassphraseForm
+          vault={vault}
+          verb={t('credentialPicker.unlockUse')}
+          onProblem={setProblem}
+          onCancel={() => setOpening(false)}
+          onOpened={() => setOpening(false)}
+        />
+      ) : (
+        <button type="button" className="cv-btn cv-btn-small" data-action="unlock-vault" title={t('credentialPicker.unlockHint')}
+          onClick={() => { setProblem(null); setOpening(true); }}>
+          {t('credentialPicker.unlock')}
+        </button>
+      ))}
+      {!(remember && isDesktop) && problem && <p className="cv-problem">{problem}</p>}
       {/* Hidden rather than ignored when a saved credential is in use — except
           while replacing it, where typing the new login into them is the whole
           point. */}
@@ -367,7 +387,7 @@ export function CredentialPicker({
             </button>
           ) : (
             <VaultPassphraseForm
-              vault={{ exists, unlocked, minimum }}
+              vault={vault}
               verb="keep"
               onProblem={setProblem}
               onCancel={() => setKeeping(false)}
@@ -380,6 +400,27 @@ export function CredentialPicker({
       )}
     </>
   );
+}
+
+/**
+ * The saved SSH login a form that asks one device starts with: the
+ * project's own, or the only one it keeps. Offered as the form's choice,
+ * never sent until the form is; `undefined` where there is none, or several
+ * and none is the project's.
+ */
+export function useOfferedLogin(): string | undefined {
+  const projectLogin = useStore((s) => s.doc.credentialDefaults?.ssh);
+  const vaultRevision = useStore((s) => s.vaultRevision);
+  const [kept, setKept] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    void ipc.listCredentials()
+      .then((all) => { if (live) setKept(all.filter((c) => c.kind === 'ssh').map((c) => c.id)); })
+      .catch(() => { if (live) setKept([]); });
+    return () => { live = false; };
+  }, [vaultRevision]);
+  if (projectLogin && kept.includes(projectLogin)) return projectLogin;
+  return kept.length === 1 ? kept[0] : undefined;
 }
 
 /**
@@ -404,14 +445,19 @@ export function SavedCredentialSelect({
   triesAll?: boolean;
 }) {
   const [saved, setSaved] = useState<CredentialSummary[] | null>(null);
-  const [unlocked, setUnlocked] = useState(false);
   // Read again whenever the vault changes, as every other view of it is.
   // Read once, when it was drawn, it said "A credential no longer saved" of
   // a login saved a moment before on the same screen, stayed "Vault locked"
   // after the vault was opened there, and went on offering a deleted login.
+  const { vault } = useVaultState();
+  // Where no vault was ever made there is nothing to unlock, and "locked"
+  // would send a person looking for a passphrase.
+  const unlocked = vault.unlocked;
+  // A locked vault is opened where its logins are chosen, not only in Settings.
+  const [opening, setOpening] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const vaultRevision = useStore((s) => s.vaultRevision);
   useEffect(() => {
-    void ipc.vaultStatus().then((s) => setUnlocked(s.unlocked)).catch(() => setUnlocked(false));
     void ipc
       .listCredentials()
       // A device's API login is either kind: a REST login or a Palo Alto key.
@@ -425,10 +471,10 @@ export function SavedCredentialSelect({
       aria-label={label}
       value={value ?? ''}
       disabled={disabled || !unlocked}
-      title={!unlocked ? 'Unlock the credential vault to choose one' : undefined}
+      title={unlocked ? undefined : vault.exists ? t('credentialPicker.unlockToChoose') : t('credentialPicker.noVaultHint')}
       onChange={(e) => onChange(e.target.value || undefined)}
     >
-      <option value="">{!unlocked ? 'Vault locked' : saved?.length ? 'None' : 'Nothing saved yet'}</option>
+      <option value="">{!vault.exists && !unlocked ? t('credentialPicker.noVault') : !unlocked ? t('credentialPicker.vaultLocked') : saved?.length ? t('credentialPicker.none') : t('credentialPicker.nothingSaved')}</option>
       {missing && <option value={value}>{t('credentialPicker.aCredentialNoLonger')}</option>}
       {(saved ?? []).map((c) => (
         <option key={c.id} value={c.id}>
@@ -437,10 +483,24 @@ export function SavedCredentialSelect({
       ))}
     </select>
   );
-  if (!triesAll || kind !== 'ssh' || !value) return select;
+  const locked = vault.exists && !unlocked && !disabled;
+  const unlock = locked && (
+    opening ? (
+      <>
+        <VaultPassphraseForm vault={vault} verb={t('credentialPicker.unlockVerb')} onOpened={() => setOpening(false)} onCancel={() => setOpening(false)} onProblem={setProblem} />
+        {problem && <p className="cv-problem">{problem}</p>}
+      </>
+    ) : (
+      <button type="button" className="cv-btn cv-btn-small" data-action="unlock-vault" onClick={() => { setProblem(null); setOpening(true); }}>
+        {t('credentialPicker.unlock')}
+      </button>
+    )
+  );
+  if (!triesAll || kind !== 'ssh' || !value) return unlock ? <>{select}{unlock}</> : select;
   return (
     <>
       {select}
+      {unlock}
       <span className="cv-muted cv-cred-others" data-hint="others-tried">{t('credentialPicker.othersTried')}</span>
     </>
   );

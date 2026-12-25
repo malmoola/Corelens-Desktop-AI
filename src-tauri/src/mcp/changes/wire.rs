@@ -55,6 +55,7 @@ pub struct Wire<'s> {
     device: Device,
     name: String,
     address: String,
+    port: u16,
     trail: Trail<'s>,
     failures: Vec<String>,
     /// The commands sent most recently, as typed: what the next one is gated
@@ -78,11 +79,13 @@ impl<'s> Wire<'s> {
     }
 
     /// Takes the session, and records first what its login sent on its own.
-    pub fn new(device: Device, name: &str, address: &str, trail: Trail<'s>) -> Wire<'s> {
+    /// `at` is the address and port it was dialled on.
+    pub fn new(device: Device, name: &str, at: (&str, u16), trail: Trail<'s>) -> Wire<'s> {
         let mut wire = Wire {
             device,
             name: name.to_string(),
-            address: address.to_string(),
+            address: at.0.to_string(),
+            port: at.1,
             trail,
             failures: Vec::new(),
             typed: VecDeque::new(),
@@ -187,6 +190,7 @@ impl<'s> Wire<'s> {
             "step": self.trail.step,
             "device": self.name,
             "address": self.address,
+            "port": self.port,
             "sentMs": at_ms,
             "clock": "computed",
             "command": shown,

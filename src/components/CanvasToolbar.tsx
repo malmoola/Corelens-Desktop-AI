@@ -7,13 +7,15 @@
  * in the top bar; the ink tools used to float on the pane in a bar of
  * their own, which took the top-left band away from lassos and drops.
  */
-import { useEffect, useRef, useState } from 'react';
-import { useReactFlow, useStore as useFlowStore } from '@xyflow/react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useReactFlow, useStore as useFlowStore, useStoreApi } from '@xyflow/react';
 
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
-import { effectivePage, pageForContent } from '../lib/pageRect';
-import { boundsOf } from '../lib/farView';
+import { effectivePage, offTheSheet, pageForContent } from '../lib/pageRect';
+import { boundsOf, fitFor } from '../lib/farView';
+import { showFit } from '../lib/fittedView';
+import { fitPadding } from '../lib/fitRoom';
 import { PAGE_SIZES, pageRectFor, type Orientation, type PageSizeId } from '../lib/pageSize';
 import { useStore } from '../state/store';
 import { pinnedNodeCount, selectedNodeCount } from '../state/chromeSelectors';
@@ -22,10 +24,13 @@ import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { BLUEPRINT_THEME } from '../themes/blueprint-classic';
 import { arrangeByLayerMessage, layoutMessage, tidyMessage } from './arrangeMessages';
-import { arrangeWithElk } from './elkArrange';
+import { arrangeSelection, viewToResult } from './arrangeView';
 import { foldableRoles, holdersBelow, holdersOfRole, ROLE_WORD, siteKeys } from '../lib/clusters';
 import { COLOUR_BY } from '../lib/tinting';
 import { PORT_LABEL_MODES } from '../lib/portLabels';
+import { watchDiagramRoom } from '../lib/diagramRoom';
+import { crowdedLinks, subscribeChips } from './edges/chipRegistry';
+import { keepMenusInWindow } from '../lib/menuRoom';
 
 /** The pen's inks. Chosen to read on both grounds. */
 const COLOURS: [string, string][] = [
@@ -38,6 +43,7 @@ const COLOURS: [string, string][] = [
 
 export function CanvasToolbar() {
   const rf = useReactFlow();
+  const flow = useStoreApi();
   const gridSnap = useStore((s) => Boolean(s.doc.gridSnap));
   const ground = useStore((s) => s.settings.ground);
   const blueprint = useStore((s) => s.settings.canvasTheme === BLUEPRINT_THEME);
@@ -55,12 +61,11 @@ export function CanvasToolbar() {
   const legendHidden = canvas.legendHidden === true;
   const inkCount = (canvas.ink ?? []).length;
   const selected = useStore(selectedNodeCount);
-  const elkBusy = useStore((s) => s.elkBusy);
   const pinnedCount = useStore(pinnedNodeCount);
   const foldFans = useStore((s) => s.settings.foldFans);
   const farView = useStore((s) => s.settings.farView);
   const portMode = useStore((s) => s.doc.portLabels ?? 'always');
-  const colourBy = canvas.colourBy ?? 'health';
+  const colourBy = blueprint ? 'health' : canvas.colourBy ?? 'health';
   // What there is to fold, read when the menu opens rather than on every
   // change: every device's branch is walked to find the fans.
   const [folds, setFolds] = useState<{ sites: string[]; roles: ReturnType<typeof foldableRoles>; holders: Map<string, Set<string>> } | null>(null);
@@ -80,15 +85,28 @@ export function CanvasToolbar() {
   // than opened it. Every menu in the strip gets the dismissal the top bar's
   // export menu has.
   const strip = useRef<HTMLDivElement>(null);
+  // With its words where they fit in one row, without where they do not;
+  // and where its rows would leave the diagram no height, on one, with what
+  // that does not hold behind the button at its end.
+  useEffect(() => (strip.current ? watchDiagramRoom(strip.current) : undefined), []);
+  useEffect(() => (strip.current ? keepMenusInWindow(strip.current) : undefined), []);
+  const [more, setMore] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const openMenus = () => [...(strip.current?.querySelectorAll<HTMLDetailsElement>('details[open]') ?? [])];
     const away = (e: Event) => {
       for (const el of openMenus()) if (!el.contains(e.target as Node)) el.open = false;
+      if (!strip.current?.contains(e.target as Node)) setMore(false);
     };
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       const open = openMenus();
-      if (open.length === 0) return;
+      if (open.length === 0) {
+        if (moreButton.current?.getAttribute('aria-expanded') !== 'true') return;
+        setMore(false);
+        moreButton.current.focus();
+        return;
+      }
       for (const el of open) el.open = false;
       // Focus goes back to the control that opened it, or it lands on <body>
       // and the next Tab restarts from the top of the page.
@@ -117,39 +135,61 @@ export function CanvasToolbar() {
     }
     const rect = pageRectFor(id, orientation, { x: sheet.x, y: sheet.y });
     s.setCanvas({ pageSize: { id, orientation }, growPage: false, sheetRect: rect });
-    s.setStatusMessage(t('canvasTools.pageSet', { name: PAGE_SIZES.find((x) => x.id === id)?.name ?? id, orientation: t(`canvasTools.${orientation}`) }));
+    const said = { name: PAGE_SIZES.find((x) => x.id === id)?.name ?? id, orientation: t(`canvasTools.${orientation}`) };
+    const off = offTheSheet(pgNow().nodes, rect);
+    s.setStatusMessage(off > 0 ? t('canvasTools.pageSetOver', { ...said, count: off }) : t('canvasTools.pageSet', said));
   };
 
   const fit = () => {
     // Fits the sheet, not only what is on it: fitting to the devices alone
     // puts the page edge off-screen, and the edge is what says where the
-    // drawing surface is.
-    if (canvas.sheet ?? true) {
-      const sheet = effectivePage(canvas.sheetRect, pgNow().nodes);
-      rf.fitBounds({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, { padding: 0.08 });
-      if (rf.getZoom() > 2) rf.zoomTo(2);
-    } else {
+    // drawing surface is. The page is read as it is now: a layout calls
+    // this straight after it changed the page.
+    showFit(rf, () => {
+      const now = pgNow().canvas;
+      const { width, height, minZoom } = flow.getState();
+      if (!width || !height) return null;
+      const show = (box: { x: number; y: number; width: number; height: number }, padding: number, names: boolean) =>
+        fitFor(box, width, height, fitPadding(padding, height, names), 2, minZoom);
+      if (now.sheet ?? true) {
+        const sheet = effectivePage(now.sheetRect, pgNow().nodes);
+        return show({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, 0.08, false);
+      }
       // From where the document has the page's objects: React Flow holds
       // none of a large page drawn from far out.
       const b = boundsOf(pgNow().nodes);
-      if (!b) return;
-      rf.fitBounds(b, { padding: 0.2 });
-      if (rf.getZoom() > 2) rf.zoomTo(2);
-    }
+      return b ? show(b, 0.2, true) : null;
+    });
   };
 
   const pick = (mode: 'pen' | 'eraser') => setTool(tool?.mode === mode ? null : { mode, color, width });
-  const arrangeByLayer = () => useStore.getState().setStatusMessage(arrangeByLayerMessage(useStore.getState().flowLayout()));
-  const layOut = (kind: 'radial' | 'force' | 'orthogonal') => useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout(kind)));
-  const tidy = () => useStore.getState().setStatusMessage(tidyMessage(useStore.getState().tidyLayout()));
+  // What a layout did is shown: the page whole, as Fit shows it, and a selection only when it is no longer all in the window.
+  const show = (r: { moved: number; scope?: 'selection' | 'page'; already?: boolean }, whenLeft = false) => {
+    const { width, height } = flow.getState();
+    viewToResult(r, pgNow().nodes, rf, { width, height }, fit, whenLeft);
+  };
+  const arrangeByLayer = () => {
+    const r = useStore.getState().flowLayout();
+    useStore.getState().sayOfDiagram(arrangeByLayerMessage(r));
+    show(r);
+  };
+  const layOut = (kind: 'radial' | 'force') => {
+    const r = useStore.getState().autoLayout(kind);
+    useStore.getState().sayOfDiagram(layoutMessage(r));
+    show(r);
+  };
+  // Tidy keeps the arrangement, so the view stays while its result is in it.
+  const tidy = () => {
+    const r = useStore.getState().tidyLayout();
+    useStore.getState().sayOfDiagram(tidyMessage(r));
+    show(r, true);
+  };
   const arrangeSelected = (how: 'left' | 'centre' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down') => {
-    const ids = pgNow().nodes.filter((n) => n.selected).map((n) => n.id);
-    const moved = useStore.getState().arrange(ids, how);
-    useStore.getState().setStatusMessage(moved === 0 ? t('canvasTools.alreadyArranged') : t('canvasTools.moved', { count: moved }));
+    arrangeSelection(how);
   };
 
   return (
-    <div className="cv-canvas-tools" role="toolbar" aria-label={t('canvasTools.title')} data-region="canvas-tools" ref={strip}>
+    <div className={`cv-canvas-tools${more ? ' is-open' : ''}`} role="toolbar" aria-label={t('canvasTools.title')} data-region="canvas-tools" ref={strip}>
       {/* The view. */}
       <div className="cv-strip-group" role="group" aria-label={t('canvasTools.zoomLevel')}>
         {/* First in the row, and first in the DOM: the zoom menu behind it
@@ -166,8 +206,8 @@ export function CanvasToolbar() {
               <ChromeIcon name="chevron-down" className="cv-icon-caret" />
             </summary>
             <div className="cv-dropdown-menu" role="menu">
-              <button type="button" role="menuitem" title={t('canvasTools.layouts.tidyHint')} data-region="layout-tidy" onClick={(e) => { closeMenus(e); tidy(); }}>
-                {t('canvasTools.layouts.tidy')}
+              <button type="button" role="menuitem" title={t('canvasTools.arrangeLayersHint')} data-region="layout-layers" onClick={(e) => { closeMenus(e); arrangeByLayer(); }}>
+                {t('canvasTools.arrangeLayers')}
               </button>
               <button type="button" role="menuitem" title={t('canvasTools.layoutRadialHint')} data-region="layout-radial" onClick={(e) => { closeMenus(e); layOut('radial'); }}>
                 {t('canvasTools.layouts.radial')}
@@ -175,15 +215,10 @@ export function CanvasToolbar() {
               <button type="button" role="menuitem" data-region="layout-force" onClick={(e) => { closeMenus(e); layOut('force'); }}>
                 {t('canvasTools.layouts.force')}
               </button>
-              <button type="button" role="menuitem" data-region="layout-orthogonal" onClick={(e) => { closeMenus(e); layOut('orthogonal'); }}>
-                {t('canvasTools.layouts.orthogonal')}
-              </button>
-              <button type="button" role="menuitem" title={t('canvasTools.arrangeLayersHint')} data-region="layout-layers" onClick={(e) => { closeMenus(e); arrangeByLayer(); }}>
-                {t('canvasTools.arrangeLayers')}
-              </button>
-              <button type="button" role="menuitem" title={t('canvasTools.layoutElkHint')} data-region="layout-elk-menu" disabled={elkBusy}
-                onClick={(e) => { closeMenus(e); void arrangeWithElk(); }}>
-                {t('canvasTools.layoutElk')}
+              {/* Tidy is not a layout of its own: it keeps the one there. */}
+              <div className="cv-menu-sep" role="separator" />
+              <button type="button" role="menuitem" title={t('canvasTools.layouts.tidyHint')} data-region="layout-tidy" onClick={(e) => { closeMenus(e); tidy(); }}>
+                {t('canvasTools.layouts.tidy')}
               </button>
             </div>
           </details>
@@ -267,7 +302,7 @@ export function CanvasToolbar() {
           onClick={() => useStore.getState().setGridSnap(!gridSnap)} />
         <IconButton icon="ground" label={blueprint ? t('canvasTools.groundInTheme') : ground === 'light' ? t('canvasTools.groundDark') : t('canvasTools.groundLight')} pressed={blueprint || ground === 'light'} region="ground-toggle"
           disabled={blueprint}
-          onClick={() => useStore.getState().setSettings({ ground: ground === 'light' ? 'dark' : 'light' })} />
+          onClick={() => useStore.getState().setGround(ground === 'light' ? 'dark' : 'light')} />
         {/* The canvas theme: the standard look, or Blueprint Classic. */}
         <IconButton icon="blueprint" label={t('canvasTools.blueprintOn')} pressed={blueprint} region="theme-toggle"
           onClick={() => useStore.getState().setSettings({ canvasTheme: blueprint ? 'standard' : BLUEPRINT_THEME })} />
@@ -294,6 +329,7 @@ export function CanvasToolbar() {
                 {t(`canvasTools.ports.${mode}`)}
               </button>
             ))}
+            {portMode === 'always' && <PortsWithoutRoom />}
             <p className="cv-help">{t('canvasTools.portsHelp')}</p>
           </div>
         </details>
@@ -332,14 +368,10 @@ export function CanvasToolbar() {
             <ChromeIcon name="chevron-down" className="cv-icon-caret" />
           </summary>
           <div className="cv-dropdown-menu" role="menu">
-            <button type="button" role="menuitem" title={t('canvasTools.arrangeLayersHint')} onClick={(e) => { closeMenus(e); arrangeByLayer(); }}>{t('canvasTools.arrangeLayers')}</button>
-            <button type="button" role="menuitem" title={t('canvasTools.layoutRadialHint')} onClick={(e) => { closeMenus(e); useStore.getState().setStatusMessage(layoutMessage(useStore.getState().autoLayout('radial'))); }}>{t('canvasTools.layoutRadial')}</button>
-            <button type="button" role="menuitem" title={t('canvasTools.layoutElkHint')} data-region="layout-elk" disabled={elkBusy}
-              onClick={(e) => { closeMenus(e); void arrangeWithElk(); }}>
-              {t('canvasTools.layoutElk')}
-            </button>
+            {/* The layouts are one list, behind the arrow beside Arrange by
+                layer at the head of the strip. */}
             <button type="button" role="menuitem" title={t('canvasTools.unpinMovedHint')} disabled={pinnedCount === 0} data-region="unpin-moved"
-              onClick={(e) => { closeMenus(e); const n = useStore.getState().unpinMoved(); useStore.getState().setStatusMessage(t('canvasTools.unpinned', { devices: t('plural.device', { count: n }) })); }}>
+              onClick={(e) => { closeMenus(e); const n = useStore.getState().unpinMoved(); useStore.getState().sayOfDiagram(t('canvasTools.unpinned', { devices: t('plural.device', { count: n }) })); }}>
               {t('canvasTools.unpinMoved')}{pinnedCount ? ` (${pinnedCount})` : ''}
             </button>
             {/* Folding: sites into boxes, fans into chips, and everything back. */}
@@ -348,7 +380,7 @@ export function CanvasToolbar() {
                 closeMenus(e);
                 if (!folds) return;
                 useStore.getState().setFoldedGroups(folds.sites);
-                useStore.getState().setStatusMessage(t('canvasTools.collapsedSites', { sites: t('plural.siteFolded', { count: folds.sites.length }) }));
+                useStore.getState().sayOfDiagram(t('canvasTools.collapsedSites', { sites: t('plural.siteFolded', { count: folds.sites.length }) }));
               }}>
               {t('canvasTools.collapseBySite', { count: folds?.sites.length ?? 0 })}
             </button>
@@ -358,13 +390,13 @@ export function CanvasToolbar() {
                   closeMenus(e);
                   if (!folds) return;
                   useStore.getState().collapseMany(holdersOfRole(pgNow().nodes, folds.holders, r.role));
-                  useStore.getState().setStatusMessage(t('canvasTools.collapsedBelow', { role: ROLE_WORD[r.role].title, fans: t('plural.fan', { count: r.holders }), devices: t('plural.device', { count: r.devices }) }));
+                  useStore.getState().sayOfDiagram(t('canvasTools.collapsedBelow', { role: ROLE_WORD[r.role].title, fans: t('plural.fan', { count: r.holders }), devices: t('plural.device', { count: r.devices }) }));
                 }}>
                 {t('canvasTools.collapseBelow', { role: ROLE_WORD[r.role].title, fans: t('plural.fan', { count: r.holders }), devices: t('plural.device', { count: r.devices }) })}
               </button>
             ))}
             <button type="button" role="menuitem" data-region="expand-everything"
-              onClick={(e) => { closeMenus(e); useStore.getState().expandAll(); useStore.getState().setStatusMessage(t('canvasTools.expandedAll')); }}>
+              onClick={(e) => { closeMenus(e); useStore.getState().expandAll(); useStore.getState().sayOfDiagram(t('canvasTools.expandedAll')); }}>
               {t('canvasTools.expandEverything')}
             </button>
             <label className="cv-check" title={t('canvasTools.foldFansHint')}>
@@ -385,15 +417,9 @@ export function CanvasToolbar() {
             ))}
           </div>
         </details>
-        {/* While ELK works in its worker the window stays usable, and this
-            stops it. */}
-        {elkBusy && (
-          <IconButton icon="stop" label={t('canvasTools.elkStopHint')} word={t('canvasTools.elkStop')} region="elk-stop"
-            onClick={() => useStore.getState().stopElkLayout()} />
-        )}
         {/* What device colour means: health alone, or a property. */}
         <details className="cv-dropdown cv-colour-menu">
-          <summary className={`cv-icon-btn is-menu${colourBy === 'health' ? '' : ' is-on'}`} aria-label={t('canvasTools.colour')} title={t('canvasTools.colourHint')} data-region="colour-menu">
+          <summary className={`cv-icon-btn is-menu${colourBy === 'health' ? '' : ' is-on'}`} aria-label={t('canvasTools.colour')} title={blueprint ? t('canvasTools.colourInTheme') : t('canvasTools.colourHint')} data-region="colour-menu">
             <ChromeIcon name="colour" />
             <span className="cv-sr">{t('canvasTools.colour')}: {colourBy === 'health' ? t('canvasTools.colourOff') : t(`colourBy.${colourBy}`)}</span>
             <ChromeIcon name="chevron-down" className="cv-icon-caret" />
@@ -403,8 +429,9 @@ export function CanvasToolbar() {
               onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ colourBy: undefined }); }}>
               {t('canvasTools.colourOff')}
             </button>
+            {blueprint && <p className="cv-help">{t('canvasTools.colourInTheme')}</p>}
             {COLOUR_BY.filter((by) => by !== 'health').map((by) => (
-              <button key={by} type="button" role="menuitemradio" aria-checked={colourBy === by} className={colourBy === by ? 'is-on' : ''} data-region={`colour-${by}`}
+              <button key={by} type="button" role="menuitemradio" disabled={blueprint} aria-checked={colourBy === by} className={colourBy === by ? 'is-on' : ''} data-region={`colour-${by}`}
                 onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ colourBy: by }); }}>
                 {t(`colourBy.menu.${by}`)}
               </button>
@@ -415,8 +442,21 @@ export function CanvasToolbar() {
         <IconButton icon="overview" label={t('canvasTools.overview')} pressed={minimap} region="overview-toggle"
           onClick={() => useStore.getState().setSettings({ minimap: !minimap })} />
       </div>
+      {/* In sight only where the strip is kept to one row (lib/diagramRoom). */}
+      <button ref={moreButton} type="button" className={`cv-icon-btn cv-strip-more${more ? ' is-on' : ''}`} aria-expanded={more} title={t('canvasTools.more')} data-region="strip-more" onClick={() => setMore(!more)}>
+        <ChromeIcon name="more" />
+        <span className="cv-sr">{t('canvasTools.more')}</span>
+      </button>
     </div>
   );
+}
+
+/** How many links in sight have no room for their port labels, said in the
+ *  menu they are switched on in. Its own component, so that the strip is not
+ *  drawn again as the count changes. */
+function PortsWithoutRoom() {
+  const count = useSyncExternalStore(subscribeChips, crowdedLinks);
+  return count > 0 ? <p className="cv-help" data-region="ports-no-room">{t('canvasTools.portsNoRoom', { count })}</p> : null;
 }
 
 /**

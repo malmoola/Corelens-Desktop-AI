@@ -1,5 +1,5 @@
 //! The simulated campus's replies read as a collection reads them, with
-//! no sidecar and no device, and compared fact by fact: the network as it
+//! no session and no device, and compared fact by fact: the network as it
 //! is against itself, and against the scenarios that change it. A fault
 //! moves facts only where its replies changed, and only in the tables those
 //! replies feed.
@@ -407,6 +407,17 @@ fn hits_ages_and_uptimes_never_count() {
         ])
     };
     assert!(fact_diff("R1", "unlisted", &[other("1")], &[other("200")]).is_empty());
+    // Nor does the command as it was sent, which a reader of a kept run
+    // puts beside the columns: the same rows read with a command written
+    // another way are the same facts.
+    let sent = |cmd| row(&[("interface", "Po13"), ("native_vlan", "99"), ("_cmd", cmd)]);
+    for table in ["trunk", "unlisted"] {
+        let (was, is) = (
+            [sent("show interfaces trunk")],
+            [sent("show interface trunk")],
+        );
+        assert!(fact_diff("SW-A", table, &was, &is).is_empty(), "{table}");
+    }
     // What does count still counts.
     let changed = fact_diff(
         "R1",
@@ -430,4 +441,60 @@ fn hits_ages_and_uptimes_never_count() {
             .collect::<Vec<_>>(),
         ["next_hop"]
     );
+}
+
+/// A device tells one fact in the replies of several commands, each with
+/// its own words for it: `show spanning-tree` has VLAN 30's port as
+/// `VLAN0030`, `Po1`, `Root`, and `show spanning-tree detail` as `30`,
+/// `Port-channel1`, `root`. What changed in it is told once.
+#[test]
+fn a_fact_two_commands_tell_in_their_own_words_moves_once() {
+    let campus = Campus::new();
+    let (facts, _) = moved(&campus, &overrides("vlan-missing-on-trunk"));
+    let told: Vec<_> = facts
+        .iter()
+        .filter(|f| f.device == "ACC-3" && f.table == "stp")
+        .map(|f| {
+            let columns: Vec<_> = f
+                .columns
+                .iter()
+                .filter(|c| ["role", "state", "root_port"].contains(&c.column.as_str()))
+                .map(|c| (c.column.as_str(), c.before.as_str(), c.after.as_str()))
+                .collect();
+            (f.key.as_str(), columns)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("30", vec![("root_port", "Po1", "Te1/1/3")]),
+            ("30 Po1", vec![("role", "Root", "Desg")]),
+            (
+                "30 Te1/1/3",
+                vec![("role", "Altn", "Root"), ("state", "BLK", "FWD")]
+            ),
+        ],
+        "{facts:#?}"
+    );
+
+    // Nor is any port of any table named two ways among what moved.
+    for scenario in ["vlan-missing-on-trunk", "port-channel-member-suspended"] {
+        let (facts, _) = moved(&campus, &overrides(scenario));
+        let mut met: BTreeMap<(String, String, String), String> = BTreeMap::new();
+        for f in &facts {
+            let as_one = f
+                .key
+                .split(' ')
+                .map(corelens_topology::ifname::key)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let at = (f.device.clone(), f.table.clone(), as_one);
+            if let Some(before) = met.insert(at, f.key.clone()) {
+                panic!(
+                    "{scenario}: {} {} is told as `{before}` and as `{}`",
+                    f.device, f.table, f.key
+                );
+            }
+        }
+    }
 }

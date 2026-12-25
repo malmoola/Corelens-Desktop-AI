@@ -18,8 +18,7 @@ use serde_json::Value;
 use crate::capabilities::{apply_probe, initial_facts};
 use crate::fingerprint::{identify, is_refusal, probes, Identified};
 use crate::scrub::scrub;
-use crate::session::{guarded_run, CollectorSession};
-use crate::sidecar::{Auth, Reply, SidecarError};
+use crate::session::{guarded_run, Auth, CollectorSession, Reply, SessionError, ENGINE_FAILED};
 
 #[derive(Debug, Clone, Default)]
 pub struct Target {
@@ -38,7 +37,8 @@ pub struct Target {
     /// reach directly: the session opens to the first and runs each one's
     /// own `ssh` to the next. Empty: straight from here. A hop that does
     /// not land falls back to a direct session, as the classic crawler's
-    /// does, so no device is lost to it. The first may be a jump server
+    /// does, so no device is lost to it; a login refused on the way is
+    /// the answer, and is not offered again directly. The first may be a jump server
     /// ([`ViaHop::jump_server`]): the next device is then reached through
     /// its SSH tunnel, and a device behind one is never tried directly.
     pub via: Vec<ViaHop>,
@@ -61,6 +61,25 @@ impl Target {
     }
 }
 
+impl Target {
+    /// The port the hop typed on the last device of `via` names; 22 where
+    /// it names none, and nothing where the device is not hopped to.
+    fn last_hop_port(&self) -> Option<u16> {
+        let last = self.via.last().filter(|v| !v.is_jump_server())?;
+        let named = corelens_discover::hop::without_the_port(&last.hop_command, self.port);
+        Some(if named.is_some() { self.port } else { 22 })
+    }
+
+    /// The port its login is offered on first: the last hop's, or the first
+    /// its transport tries where it is dialled from here.
+    pub fn first_login_port(&self) -> u16 {
+        self.last_hop_port().unwrap_or_else(|| {
+            let ports = self.transport.login_ports(self.port);
+            ports.first().copied().unwrap_or(self.port)
+        })
+    }
+}
+
 /// One device a session goes through.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ViaHop {
@@ -75,7 +94,7 @@ pub struct ViaHop {
     /// A jump server's own login, set only on one: the next device is
     /// reached through an SSH `direct-tcpip` tunnel the jump server opens,
     /// and nothing is typed on it. Only the first device a session goes
-    /// through may be one. Never sent to the sidecar, which opens no tunnel.
+    /// through may be one. Never serialised.
     #[serde(skip)]
     pub jump_login: Option<JumpLogin>,
 }
@@ -133,14 +152,12 @@ impl Eq for JumpLogin {}
 pub fn hop_dialect_for_os(os: &str) -> Option<corelens_discover::hop::HopDialect> {
     use corelens_discover::hop::HopDialect;
     match os {
-        "cumulus" | "cumulus_nvue" | "sonic" | "vyos" | "ubiquiti_edgeos" | "hosts" | "esxi" => {
+        "cumulus" | "cumulus_nvue" | "sonic" | "vyos" | "ubiquiti_edgeos" | "hosts" => {
             Some(HopDialect::OpenSsh)
         }
         "cisco_ios" | "cisco_nxos" | "cisco_iosxr" => Some(HopDialect::CiscoDashL),
         "fortios" => Some(HopDialect::FortiOs),
-        "cisco_wlc_aireos" | "aruba_os" | "meraki" | "windows" | "cisco_viptela" | "generic" => {
-            None
-        }
+        "cisco_wlc_aireos" | "aruba_os" | "meraki" | "cisco_viptela" | "generic" => None,
         _ => Some(HopDialect::UserAtHost),
     }
 }
@@ -148,6 +165,53 @@ pub fn hop_dialect_for_os(os: &str) -> Option<corelens_discover::hop::HopDialect
 /// The command `via` runs to reach `next` as `user`.
 pub fn hop_command(os: &str, user: &str, next: &str) -> Option<String> {
     hop_dialect_for_os(os).map(|d| d.ssh_command(user, next))
+}
+
+/// Whose ssh client a device of this catalog `os` has, for whether it takes
+/// another port than 22: the makers' references are named on
+/// [`corelens_discover::hop::SshClient`].
+fn ssh_client_of_os(os: &str) -> corelens_discover::hop::SshClient {
+    use corelens_discover::hop::SshClient;
+    match os {
+        "cisco_ios" => SshClient::Ios,
+        "cisco_iosxr" => SshClient::IosXr,
+        "arista_eos" => SshClient::Eos,
+        "juniper_junos" => SshClient::Junos,
+        _ => SshClient::Unread,
+    }
+}
+
+/// [`hop_command`] in a run that logs in to every device on `port`: the
+/// command names the port where the device's client is known to take one,
+/// and is [`hop_command`]'s where it is not, which the device's log says
+/// ([`hops_without_the_port`]).
+pub fn hop_command_on(os: &str, user: &str, next: &str, port: u16) -> Option<String> {
+    hop_dialect_for_os(os).map(|d| {
+        d.ssh_command_in_run(user, next, port, ssh_client_of_os(os))
+            .0
+    })
+}
+
+/// What the log of the device at `host` says of each hop to it that names no port, in a run
+/// that logs in to every device on another than 22.
+fn hops_without_the_port(via: &[ViaHop], host: &str, port: u16, user: &str) -> Vec<String> {
+    let after = via.iter().skip(1).map(|v| (v.host.as_str(), v.port));
+    via.iter()
+        .zip(after.chain([(host, port)]))
+        .filter(|(link, (next, port))| {
+            *port != 22
+                && !link.is_jump_server()
+                && corelens_discover::hop::HopDialect::ALL
+                    .iter()
+                    .any(|d| d.ssh_command(user, next) == link.hop_command)
+        })
+        .map(|(link, (next, port))| {
+            format!(
+                "the hop from {} to {next} named no port: that device's ssh client is not known to take one, so it went to port 22 and not to this run's {port}",
+                link.host
+            )
+        })
+        .collect()
 }
 
 /// SSH, telnet when SSH does not answer, or telnet alone. Telnet is
@@ -213,8 +277,12 @@ pub(crate) async fn open_by_policy<S: CollectorSession>(
     options: &RunOptions,
     known: Option<&str>,
     run: &mut DeviceRun,
-) -> Result<Reply, SidecarError> {
+) -> Result<Reply, SessionError> {
+    let before = run.login_port.take();
     let opened = open_each_way(conn, session, target, os, auth, spec, options, known, run).await?;
+    if opened.status != "ok" {
+        run.login_port = before;
+    }
     note_opening(&opened, run);
     Ok(opened)
 }
@@ -237,7 +305,7 @@ async fn open_retrying<S: CollectorSession>(
     known: Option<&str>,
     deadline: Option<tokio::time::Instant>,
     run: &mut DeviceRun,
-) -> Result<Reply, SidecarError> {
+) -> Result<Reply, SessionError> {
     let tries = options.session_retries + 1;
     let mut attempt = 0u32;
     loop {
@@ -319,7 +387,7 @@ async fn open_each_way<S: CollectorSession>(
     options: &RunOptions,
     known: Option<&str>,
     run: &mut DeviceRun,
-) -> Result<Reply, SidecarError> {
+) -> Result<Reply, SessionError> {
     // A device behind a jump server is reached through it or not at all:
     // it is there because this machine does not reach it, and the person
     // said how it is reached.
@@ -404,6 +472,23 @@ async fn open_each_way<S: CollectorSession>(
         if through.status == "ok" {
             return Ok(through);
         }
+        // A login refused on the way (by a device gone through, or by the
+        // far one: its own login, or the secret its privilege asked for)
+        // is the answer. Opened straight from here next, the device was
+        // offered the same login and secret a second time, and where it
+        // is not reached from here the refusal became a timeout, which a
+        // run tries again through the hop.
+        if through.status == "auth" {
+            run.log.push(format!(
+                "the login was refused on the way to {} ({}); it was not offered again directly",
+                target.host,
+                through
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| through.status.clone()),
+            ));
+            return Ok(through);
+        }
         run.log.push(format!(
             "the hop did not land ({}); reaching {} directly",
             through
@@ -419,6 +504,10 @@ async fn open_each_way<S: CollectorSession>(
             target.host,
             telnet_port(target)
         ));
+        run.login_port = Some(LoginPort {
+            port: telnet_port(target),
+            telnet: true,
+        });
         return gated(
             options,
             &target.host,
@@ -498,6 +587,10 @@ async fn open_each_way<S: CollectorSession>(
             first.error.clone().unwrap_or_else(|| first.status.clone()),
             telnet_port(target)
         ));
+        run.login_port = Some(LoginPort {
+            port: telnet_port(target),
+            telnet: true,
+        });
         return gated(
             options,
             &target.host,
@@ -522,11 +615,37 @@ async fn open_each_way<S: CollectorSession>(
     Ok(first)
 }
 
+/// What a session said of the hops to `host` that went to port 22 though
+/// the run is on another: a line of the device's log for each, and the port
+/// the last one landed on.
+fn note_hops_on_22(opened: &Reply, host: &str, run: &mut DeviceRun) {
+    let went = opened
+        .extra
+        .get(crate::rust_session::HOPS_ON_22)
+        .and_then(Value::as_array);
+    for hop in went.into_iter().flatten() {
+        let (Some(from), Some(to), Some(port)) =
+            (hop[0].as_str(), hop[1].as_str(), hop[2].as_u64())
+        else {
+            continue;
+        };
+        if to == host {
+            run.hopped_on = Some(22);
+        }
+        let line = format!(
+            "nothing answered the hop from {from} to {to} on this run's port {port}, so it went to port 22"
+        );
+        if !run.log.contains(&line) {
+            run.log.push(line);
+        }
+    }
+}
+
 /// `open`, run while holding the run's login gate where it has one: one
 /// login waits on a person at a time, and the gate is free again once the
 /// session is open or refused. Every login of a run passes here, so here
 /// too it keeps the run's gaps (`RunOptions::pace`) to the device `host`
-/// and through the first device of `via`, whichever engine opens it.
+/// and through the first device of `via`.
 async fn gated<T>(
     options: &RunOptions,
     host: &str,
@@ -560,12 +679,26 @@ fn agreed_on_nothing(opened: &Reply) -> bool {
         == Some(true)
 }
 
+/// Whether an open ended with an SSH server whose key exchange started and
+/// did not complete: the group it offers for a group exchange is too
+/// small, as a rule. No login was sent.
+fn key_exchange_refused(opened: &Reply) -> bool {
+    opened
+        .extra
+        .get("ssh_key_exchange_refused")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
 /// One session opened over SSH from here: to the target, or to `first`,
 /// the first device on the way to it (`via`). The newer algorithms are
 /// offered; a device that agrees on none of them is connected to once
 /// more with the older ones offered after them, unless the run forbids
 /// that (`RunOptions::forbid_older_ssh`), so a device that agrees on
-/// something newer is never offered an older one. A device named in
+/// something newer is never offered an older one. So is a device whose
+/// key exchange with the newer ones did not complete: with the older ones
+/// allowed, the session engine leaves the group exchanges out and a fixed
+/// group both sides have is used. A device named in
 /// `RunOptions::legacy_ssh` is offered them at once. The log says which
 /// happened, what the device offers and what was agreed.
 #[allow(clippy::too_many_arguments)] // one open, every part of it
@@ -581,8 +714,22 @@ async fn open_over_ssh<S: CollectorSession>(
     via: &[ViaHop],
     first: &str,
     run: &mut DeviceRun,
-) -> Result<Reply, SidecarError> {
+) -> Result<Reply, SessionError> {
+    // Straight from here, or through a jump server's tunnel: the port is
+    // the device's. Typed on another device, it is that device's client
+    // that went there, to the run's port or to 22, and the run keeps none.
+    let own = via.is_empty() || (via.len() == 1 && via[0].is_jump_server());
+    run.login_port = own.then_some(LoginPort {
+        port: target.port,
+        telnet: false,
+    });
+    run.hopped_on = (!own).then(|| target.last_hop_port()).flatten();
     let word = ssh_word(first, target.port, options, run);
+    for said in hops_without_the_port(via, &target.host, target.port, &auth.username) {
+        if !run.log.contains(&said) {
+            run.log.push(said);
+        }
+    }
     let opened = gated(
         options,
         &target.host,
@@ -603,7 +750,9 @@ async fn open_over_ssh<S: CollectorSession>(
         ),
     )
     .await?;
-    if word != "ssh" || !agreed_on_nothing(&opened) {
+    note_hops_on_22(&opened, &target.host, run);
+    let exchange_refused = key_exchange_refused(&opened);
+    if word != "ssh" || !(agreed_on_nothing(&opened) || exchange_refused) {
         note_algorithms(&opened, first, run);
         return Ok(opened);
     }
@@ -613,15 +762,23 @@ async fn open_over_ssh<S: CollectorSession>(
         .and_then(Value::as_str)
         .map(|o| format!(" ({o})"))
         .unwrap_or_default();
+    // What stopped the first connection, for the log.
+    let stopped = if exchange_refused {
+        format!("the SSH key exchange with {first} did not complete with the newer algorithms")
+    } else {
+        format!("{first} agreed on none of the newer SSH algorithms{offers}")
+    };
     if options.forbid_older_ssh {
         run.log.push(format!(
-            "{first} agreed on none of the newer SSH algorithms{offers}; the older ones are not allowed in this run, so it was not connected to again"
+            "{stopped}; the older ones are not allowed in this run, so it was not connected to again"
         ));
         return Ok(opened);
     }
-    run.log.push(format!(
-        "{first} agreed on none of the newer SSH algorithms{offers}; connecting again with the older ones offered after them"
-    ));
+    run.log.push(if exchange_refused {
+        format!("{stopped}; connecting again with the older ones allowed, which leaves the group exchanges out if it stops there again")
+    } else {
+        format!("{stopped}; connecting again with the older ones offered after them")
+    });
     let mut again = gated(
         options,
         &target.host,
@@ -642,6 +799,7 @@ async fn open_over_ssh<S: CollectorSession>(
         ),
     )
     .await?;
+    note_hops_on_22(&again, &target.host, run);
     // The first connection showed an SSH server there. A second one that
     // failed before its own key exchange does not make it a device without
     // SSH, and its login is never sent to telnet for it.
@@ -652,7 +810,7 @@ async fn open_over_ssh<S: CollectorSession>(
     note_algorithms(&again, first, run);
     // What it took to get past the algorithms is known for the device's
     // other sessions, of this run and of the next.
-    if !agreed_on_nothing(&again) {
+    if !agreed_on_nothing(&again) && !key_exchange_refused(&again) {
         options.older_ssh_needed.learned(first, target.port);
     }
     Ok(again)
@@ -705,7 +863,7 @@ pub enum OlderSshFound {
 }
 
 /// Since when each device, by address and port, is known to need them.
-type OlderSshHosts = BTreeMap<(String, Option<u16>), OlderSshFound>;
+type OlderSshHosts = BTreeMap<(String, u16), OlderSshFound>;
 
 /// The devices, by address, known to agree on none of the newer SSH
 /// algorithms: each was refused once, connected to again with the older
@@ -720,12 +878,11 @@ type OlderSshHosts = BTreeMap<(String, Option<u16>), OlderSshFound>;
 /// (`take_change`). Names of hosts only.
 #[derive(Clone, Default)]
 pub struct OlderSshNeeded {
-    /// By address and port. What an earlier run learned has no port: it
-    /// was kept by address alone, and holds for the device at any.
+    /// By address and port: another port of an address is another device.
     hosts: Arc<std::sync::Mutex<OlderSshHosts>>,
     /// What this run changed: a host, and whether it needs them (learned)
     /// or is no longer known to (dropped by a run that forbids them).
-    changed: Arc<std::sync::Mutex<BTreeMap<String, bool>>>,
+    changed: Arc<std::sync::Mutex<BTreeMap<(String, u16), bool>>>,
 }
 
 impl std::fmt::Debug for OlderSshNeeded {
@@ -736,14 +893,17 @@ impl std::fmt::Debug for OlderSshNeeded {
 }
 
 impl OlderSshNeeded {
-    /// What earlier runs learned, by address.
+    /// What earlier runs learned, each as
+    /// [`corelens_discover::ssh::login_memory_place`] writes it: one with
+    /// no port in it was on port 22.
     pub fn from_earlier_runs(hosts: impl IntoIterator<Item = String>) -> Self {
         let known = OlderSshNeeded::default();
         if let Ok(mut h) = known.hosts.lock() {
             h.extend(
                 hosts
                     .into_iter()
-                    .map(|host| ((Self::key(&host), None), OlderSshFound::EarlierRun)),
+                    .map(|host| corelens_discover::ssh::read_memory_place(&Self::key(&host)))
+                    .map(|at| (at, OlderSshFound::EarlierRun)),
             );
         }
         known
@@ -762,10 +922,7 @@ impl OlderSshNeeded {
     pub fn of(&self, host: &str, port: u16) -> Option<OlderSshFound> {
         let hosts = self.hosts.lock().ok()?;
         let host = Self::key(host);
-        hosts
-            .get(&(host.clone(), Some(port)))
-            .or_else(|| hosts.get(&(host, None)))
-            .copied()
+        hosts.get(&(host, port)).copied()
     }
 
     /// The device at `host` and `port` agreed on none of the newer
@@ -776,15 +933,13 @@ impl OlderSshNeeded {
             .hosts
             .lock()
             .map(|mut h| {
-                let kept = h.contains_key(&(host.clone(), None));
-                h.insert((host.clone(), Some(port)), OlderSshFound::ThisRun)
+                h.insert((host.clone(), port), OlderSshFound::ThisRun)
                     .is_none()
-                    && !kept
             })
             .unwrap_or(false);
         if new {
             if let Ok(mut c) = self.changed.lock() {
-                c.insert(host, true);
+                c.insert((host, port), true);
             }
         }
     }
@@ -797,27 +952,24 @@ impl OlderSshNeeded {
         let known = self
             .hosts
             .lock()
-            .map(|mut h| {
-                let here = h.remove(&(host.clone(), Some(port))).is_some();
-                let kept = h.remove(&(host.clone(), None)).is_some();
-                here || kept
-            })
+            .map(|mut h| h.remove(&(host.clone(), port)).is_some())
             .unwrap_or(false);
         if known {
             if let Ok(mut c) = self.changed.lock() {
-                c.insert(host, false);
+                c.insert((host, port), false);
             }
         }
         known
     }
 
-    /// What the run has changed of `host` since this was last asked, for
+    /// What the run has changed of the device at `host` and `port` since
+    /// this was last asked, for
     /// the caller to keep: `true` where it was found to need the older
     /// algorithms, `false` where that is no longer to be remembered. Given
     /// once; asked host by host, so that a run with several devices under
     /// way keeps each one's with that device.
-    pub fn take_change(&self, host: &str) -> Option<bool> {
-        self.changed.lock().ok()?.remove(&Self::key(host))
+    pub fn take_change(&self, host: &str, port: u16) -> Option<bool> {
+        self.changed.lock().ok()?.remove(&(Self::key(host), port))
     }
 }
 
@@ -845,12 +997,10 @@ pub struct RunOptions {
     /// Stop after the plan: fingerprint, probe, plan, close — the preview the
     /// operator sees before a run. Nothing from `commands:` is sent.
     pub plan_only: bool,
-    /// The Rust TextFSM engine. With it, a catalog marked
-    /// `parser_engine: rust` is parsed in Rust (the sidecar only carries the
-    /// session); and with `shadow`, every other `textfsm:` reply is parsed by
-    /// both and the rows compared.
+    /// The TextFSM engine. With it, a `textfsm:` reply is read here and the
+    /// session is asked for the reply's text alone; without it, the session
+    /// reads the reply with the template itself.
     pub engine: Option<std::sync::Arc<corelens_catalog::textfsm::Engine>>,
-    pub shadow: bool,
     /// Per host, the step ids the device refused on its last run
     /// ("Invalid input", "Unknown action", …). They are not asked again; the
     /// log says so, and a run with `--ask-again` (an empty map) asks everything.
@@ -938,6 +1088,9 @@ pub enum Dialled {
     /// Nothing answered in time, or the network said the host is not
     /// there: worth another try. The reason, for the log.
     Silent(String),
+    /// The host is a name no address was found for: there is nothing to
+    /// dial, now or in a few seconds. What the system said, for the log.
+    Unknown(String),
 }
 
 /// A TCP connection to the port, dropped as soon as it is made; nothing is
@@ -953,6 +1106,9 @@ pub fn dial_tcp() -> Dialer {
             {
                 Ok(Ok(_)) => Dialled::Answered,
                 Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => Dialled::Refused,
+                Ok(Err(e)) if crate::failure::name_not_found(&host, &e) => {
+                    Dialled::Unknown(e.to_string())
+                }
                 Ok(Err(e)) => Dialled::Silent(e.to_string()),
                 Err(_) => Dialled::Silent(format!("no answer within {} ms", timeout.as_millis())),
             }
@@ -969,7 +1125,6 @@ impl Default for RunOptions {
             light_only: false,
             plan_only: false,
             engine: None,
-            shadow: false,
             known_unsupported: Default::default(),
             remembered_os: BTreeMap::new(),
             api: BTreeSet::new(),
@@ -996,13 +1151,8 @@ pub struct CommandOutcome {
     pub raw: String,
     pub duration_ms: u64,
     pub error: Option<String>,
-    /// What the other parser made of the same reply, when shadow mode is on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shadow: Option<Shadow>,
-    /// Which engine answered: the one that carried the command and read
-    /// its reply (`sidecar` or `rust`), `rust` too where the sidecar only
-    /// carried it and the rows were read in Rust; `snmp` or `api` for a
-    /// reply that came that way.
+    /// What answered: `rust` for a reply a session carried, `snmp` or
+    /// `api` for one that came that way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
     /// When the reply arrived, in milliseconds since the Unix epoch; 0 for
@@ -1061,60 +1211,23 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// One reply parsed twice.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Shadow {
-    /// `match`, `mismatch`, or `error` (the shadow parser failed where the primary did not, or the reverse).
-    pub verdict: String,
-    /// The first difference, for the command log: `row 3 field vlan: "10" vs "20"`, or the error.
-    pub detail: Option<String>,
-}
-
-/// What the sidecar is asked to parse a step with: nothing for a
-/// configuration, nothing when this OS has been flipped to the Rust engine
-/// — the sidecar then only carries the session — the catalog's parser
-/// otherwise.
-pub fn sidecar_parser(step: &Step, catalog: &Catalog, options: &RunOptions) -> String {
-    let rust_primary = step.parser.starts_with("textfsm:")
-        && options.engine.is_some()
-        && catalog.parser_engine.as_deref() == Some("rust");
-    // A Corelens reader reads the reply in Rust; the sidecar only carries it.
-    if step.parser == "raw" || rust_primary || step.parser.starts_with("reader:") {
+/// What the session is asked to read a step's reply with: nothing for a
+/// configuration, nothing for a reply read here once it has arrived (one of
+/// Corelens's own readers, or a template where the run has the TextFSM
+/// engine), the step's parser otherwise.
+pub fn session_parser(step: &Step, options: &RunOptions) -> String {
+    let read_here = step.parser.starts_with("reader:")
+        || (step.parser.starts_with("textfsm:") && options.engine.is_some());
+    if step.parser == "raw" || read_here {
         "none".to_string()
     } else {
         step.parser.clone()
     }
 }
 
-/// After the sidecar answered: a flipped OS gets its rows from the
-/// Rust engine; with shadow mode on, every other `textfsm:` reply is parsed
-/// by the Rust engine too and the two row sets compared.
-pub fn settle(
-    outcome: &mut CommandOutcome,
-    step: &Step,
-    catalog: &Catalog,
-    also: &[String],
-    options: &RunOptions,
-) {
-    settle_with(
-        outcome,
-        step,
-        catalog.parser_engine.as_deref() == Some("rust"),
-        also,
-        options,
-    );
-}
-
-/// `settle`, told whether the Rust engine's rows are the step's own
-/// (`rust_primary`) rather than reading that from the catalog: a reply read
-/// with no sidecar has no other parser to fall back on.
-pub(crate) fn settle_with(
-    outcome: &mut CommandOutcome,
-    step: &Step,
-    rust_primary: bool,
-    also: &[String],
-    options: &RunOptions,
-) {
+/// After the session answered: a reply one of Corelens's own readers or a
+/// template reads gets its rows here.
+pub fn settle(outcome: &mut CommandOutcome, step: &Step, also: &[String], options: &RunOptions) {
     if let Some(name) = step.parser.strip_prefix("reader:") {
         if outcome.status == "ok" || outcome.status == "parse_error" {
             match crate::readers::read(name, &outcome.raw) {
@@ -1141,49 +1254,39 @@ pub(crate) fn settle_with(
     if outcome.status != "ok" && outcome.status != "parse_error" {
         return;
     }
-    let rust = parse_with_template(engine, template, also, &outcome.raw);
-    if rust_primary {
-        match rust {
-            Ok(rows) => {
-                outcome.rows = rows;
-                outcome.status = "ok".into();
-                outcome.error = None;
-            }
-            Err(e) => {
-                outcome.rows.clear();
-                outcome.status = "parse_error".into();
-                outcome.error = Some(e);
-            }
+    match parse_with_template(engine, template, also, &outcome.raw) {
+        Ok(mut rows) => {
+            name_the_gateway(template, &outcome.raw, &mut rows);
+            outcome.rows = rows;
+            outcome.status = "ok".into();
+            outcome.error = None;
         }
-        outcome.engine = Some("rust".into());
-    } else if options.shadow {
-        outcome.shadow = Some(match (outcome.status.as_str(), rust) {
-            ("ok", Ok(rows)) => match first_difference(&outcome.rows, &rows) {
-                None => Shadow {
-                    verdict: "match".into(),
-                    detail: None,
-                },
-                Some(d) => Shadow {
-                    verdict: "mismatch".into(),
-                    detail: Some(d),
-                },
-            },
-            ("ok", Err(e)) => Shadow {
-                verdict: "error".into(),
-                detail: Some(format!("rust: {e}")),
-            },
-            (_, Ok(_)) => Shadow {
-                verdict: "error".into(),
-                detail: Some(format!(
-                    "sidecar: {}",
-                    outcome.error.clone().unwrap_or_default()
-                )),
-            },
-            (_, Err(_)) => Shadow {
-                verdict: "match".into(),
-                detail: Some("both parsers refused it".into()),
-            },
-        });
+        Err(e) => {
+            outcome.rows.clear();
+            outcome.status = "parse_error".into();
+            outcome.error = Some(e);
+        }
+    }
+    outcome.engine = Some("rust".into());
+}
+
+/// Templates of replies that state the switch's own default gateway beside
+/// its addresses, and pass over it.
+const STATES_ITS_GATEWAY: [&str; 2] = ["hp_procurve_show_ip", "cisco_s300_show_ip_interface"];
+
+/// The gateway such a reply states, on each of its rows.
+fn name_the_gateway(template: &str, raw: &str, rows: &mut [Value]) {
+    if !STATES_ITS_GATEWAY.contains(&template) {
+        return;
+    }
+    let Some(gateway) = corelens_discover::defaultroute::stated_gateway(raw) else {
+        return;
+    };
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        row.insert(
+            corelens_discover::defaultroute::STATED_GATEWAY.into(),
+            Value::String(gateway.to_string()),
+        );
     }
 }
 
@@ -1191,21 +1294,29 @@ pub(crate) fn settle_with(
 /// appears, so an entry without that line is lost, or its fields carried
 /// into the next. A reply to one of these is read one entry at a time.
 /// IOS's CDP detail template writes an entry at its `Version :` block,
-/// and IOS-XE 17 prints entries with no such block.
-const READ_ONE_ENTRY_AT_A_TIME: [&str; 1] = ["cisco_ios_show_cdp_neighbors_detail"];
+/// and IOS-XE 17 prints entries with no such block. The small business
+/// switches' switchport template reads one port to its end and stops on
+/// the next, where the command prints every port. Each with how a reply is
+/// cut into its entries.
+type Cut = fn(&str) -> Vec<String>;
+const READ_ONE_ENTRY_AT_A_TIME: [(&str, Cut); 2] = [
+    ("cisco_ios_show_cdp_neighbors_detail", cdp_entries),
+    ("cisco_s300_show_interfaces_switchport", port_entries),
+];
 
-/// A reply read with a template, as rows.
-fn parse_with_template(
+/// A reply read with a template, as rows: the way every reply a template
+/// reads is read, one entry at a time where the template asks for that.
+pub fn parse_with_template(
     engine: &corelens_catalog::textfsm::Engine,
     template: &str,
     also: &[String],
     raw: &str,
 ) -> Result<Vec<Value>, String> {
-    let entries = if READ_ONE_ENTRY_AT_A_TIME.contains(&template) {
-        cdp_entries(raw)
-    } else {
-        Vec::new()
-    };
+    let entries = READ_ONE_ENTRY_AT_A_TIME
+        .iter()
+        .find(|(name, _)| *name == template)
+        .map(|(_, cut)| cut(raw))
+        .unwrap_or_default();
     if entries.len() < 2 {
         return engine
             .parse(template, also, raw)
@@ -1251,6 +1362,26 @@ fn cdp_entries(raw: &str) -> Vec<String> {
     entries
 }
 
+/// A small business switch's `show interfaces switchport` cut into its
+/// ports: each begins at its `Port : gi1/1/2` line.
+fn port_entries(raw: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let opens = line
+            .split_once(':')
+            .is_some_and(|(label, _)| label.trim() == "Port");
+        if opens || entries.is_empty() {
+            entries.push(String::new());
+        }
+        if let Some(entry) = entries.last_mut() {
+            entry.push_str(line);
+            entry.push('\n');
+        }
+    }
+    entries.retain(|e| !e.trim().is_empty());
+    entries
+}
+
 /// A step's other form, its placeholders filled the way the plan
 /// filled the step's own.
 pub fn fallback_of(catalog: &Catalog, step: &Step) -> Option<String> {
@@ -1270,35 +1401,6 @@ pub fn fallback_of(catalog: &Catalog, step: &Step) -> Option<String> {
     })
 }
 
-/// The first place two row sets differ, or `None` when they are the same.
-pub fn first_difference(primary: &[Value], shadow: &[Value]) -> Option<String> {
-    if primary.len() != shadow.len() {
-        return Some(format!("{} rows vs {}", primary.len(), shadow.len()));
-    }
-    for (i, (a, b)) in primary.iter().zip(shadow).enumerate() {
-        if a == b {
-            continue;
-        }
-        let (Some(ao), Some(bo)) = (a.as_object(), b.as_object()) else {
-            return Some(format!("row {i}: {a} vs {b}"));
-        };
-        let mut keys: Vec<&String> = ao.keys().chain(bo.keys()).collect();
-        keys.sort();
-        keys.dedup();
-        for k in keys {
-            let (x, y) = (ao.get(k), bo.get(k));
-            if x != y {
-                let show = |v: Option<&Value>| {
-                    v.map(|v| v.to_string())
-                        .unwrap_or_else(|| "(absent)".into())
-                };
-                return Some(format!("row {i} field {k}: {} vs {}", show(x), show(y)));
-            }
-        }
-    }
-    None
-}
-
 impl From<Reply> for CommandOutcome {
     fn from(r: Reply) -> Self {
         let stall = r
@@ -1306,20 +1408,20 @@ impl From<Reply> for CommandOutcome {
             .get("stall")
             .and_then(|s| serde_json::from_value(s.clone()).ok());
         // The engine that carried the command says so; a reply that does
-        // not is the sidecar's.
+        // not (a refused command, a session that is not open) came from
+        // the same engine.
         let engine = r
             .extra
             .get("engine")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .or_else(|| Some("sidecar".into()));
+            .or_else(|| Some("rust".into()));
         CommandOutcome {
             status: r.status,
             rows: r.rows,
             raw: r.raw,
             duration_ms: r.duration_ms,
             error: r.error,
-            shadow: None,
             engine,
             finished_ms: now_ms(),
             stall,
@@ -1425,7 +1527,10 @@ pub struct DeviceRun {
     /// none for it before — the caller remembers it then.
     pub host_key: Option<String>,
     pub host_key_first_seen: bool,
-    /// Why the run stopped before its plan, if it did: `auth`, `host_key`, `timeout`, `unrecognised`, `sidecar`, …
+    /// Why the run stopped before its plan, if it did: `auth`,
+    /// `enable_refused`, `enable_missing`, `host_key`,
+    /// `timeout` (a command's), `unrecognised`, `engine`, …; and for a
+    /// session that did not open, what stopped it (`crate::failure`).
     pub failure: Option<String>,
     /// The devices the session went through, first to last, when it was
     /// reached by hopping; empty when it was reached directly.
@@ -1440,6 +1545,52 @@ pub struct DeviceRun {
     /// the login, and no part of what a run is kept as.
     #[serde(skip)]
     pub logged_in: bool,
+    /// The port of the device's own the session was opened to, and whether
+    /// over telnet. None where the session was typed on another device
+    /// (`reached_via`): what port the device answers on from here is not
+    /// known from that.
+    #[serde(skip)]
+    pub login_port: Option<LoginPort>,
+    /// The port the last hop went to, where the session was typed on another
+    /// device: the run's, or 22.
+    #[serde(skip)]
+    pub hopped_on: Option<u16>,
+    /// The line of `log` that says why the device failed, as the session
+    /// put it, for the caller to keep apart from what it adds of its own.
+    #[serde(skip)]
+    pub why: Option<String>,
+}
+
+/// The port a session was opened to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoginPort {
+    pub port: u16,
+    pub telnet: bool,
+}
+
+impl DeviceRun {
+    /// Whether the device answered anything: its version, or one of the
+    /// commands it was sent. One the run was stopped on before that has
+    /// nothing to keep.
+    pub fn answered(&self) -> bool {
+        !self.version_text.is_empty()
+            || self.probes.iter().any(|p| p.outcome.status == "ok")
+            || self.results.iter().any(|r| r.outcome.status == "ok")
+    }
+
+    /// The port the login went to: the device's own where it was dialled,
+    /// the last hop's where the session was typed on another device.
+    pub fn login_went_to(&self) -> Option<u16> {
+        self.login_port.map(|at| at.port).or(self.hopped_on)
+    }
+
+    /// Whether it refused the login, or the secret its privileged level
+    /// asks for.
+    pub fn login_refused(&self) -> bool {
+        self.failure
+            .as_deref()
+            .is_some_and(crate::failure::login_refused)
+    }
 }
 
 /// Progress, for a screen that watches the run.
@@ -1682,11 +1833,58 @@ pub async fn collect_device<S: CollectorSession>(
     options: &RunOptions,
     sink: &dyn RunSink,
 ) -> DeviceRun {
+    let mut run = DeviceRun::default();
+    collect_device_into(conn, catalogs, target, auth, options, sink, &mut run).await;
+    run
+}
+
+/// [`collect_device`], written into `run` as the device answers: its
+/// identity, its probes, its plan and each command's reply are there the
+/// moment they are known. A caller that stops waiting part-way (the run
+/// was stopped) still holds everything the device had answered by then,
+/// with no failure set, since the device did not fail.
+pub async fn collect_device_into<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    sink: &dyn RunSink,
+    run: &mut DeviceRun,
+) {
+    collect_whole(conn, catalogs, target, auth, options, sink, run).await;
+    // What was said last is why it failed; whatever a caller adds to the
+    // log after this is its own.
+    run.why = run
+        .failure
+        .is_some()
+        .then(|| run.log.last().cloned())
+        .flatten();
+}
+
+/// One device, opened as its last run identified it where that is known,
+/// and fingerprinted afresh where it turns out to be something else.
+async fn collect_whole<S: CollectorSession>(
+    conn: &mut S,
+    catalogs: &[Catalog],
+    target: &Target,
+    auth: &Auth,
+    options: &RunOptions,
+    sink: &dyn RunSink,
+    run: &mut DeviceRun,
+) {
+    let fresh = || DeviceRun {
+        host: target.host.clone(),
+        ..Default::default()
+    };
+    *run = fresh();
     let Some(remembered) = remembered_catalog(catalogs, target, options) else {
-        return collect_device_as(conn, catalogs, target, auth, options, sink, None).await;
+        collect_device_as(conn, catalogs, target, auth, options, sink, None, run).await;
+        crate::unread::mark(&mut run.results);
+        return;
     };
     let started = tokio::time::Instant::now();
-    let tried = collect_device_as(
+    collect_device_as(
         conn,
         catalogs,
         target,
@@ -1694,13 +1892,18 @@ pub async fn collect_device<S: CollectorSession>(
         options,
         sink,
         Some(remembered),
+        run,
     )
     .await;
-    if tried.failure.as_deref() != Some(NOT_AS_REMEMBERED) {
-        return tried;
+    if run.failure.as_deref() != Some(NOT_AS_REMEMBERED) {
+        crate::unread::mark(&mut run.results);
+        return;
     }
     // Afresh: the key the device just presented is the one to hold it to,
     // its port has answered, and what is left of its time is what it has.
+    // The first try's log leads the second's from its start, so a run
+    // stopped during the second still says what the first did.
+    let tried = std::mem::replace(run, fresh());
     let again = Target {
         known_host_key: target
             .known_host_key
@@ -1716,15 +1919,13 @@ pub async fn collect_device<S: CollectorSession>(
         remembered_os: BTreeMap::new(),
         ..options.clone()
     };
-    let mut run = collect_device_as(conn, catalogs, &again, auth, &later, sink, None).await;
-    let mut log = tried.log;
-    log.append(&mut run.log);
-    run.log = log;
+    run.log = tried.log;
+    collect_device_as(conn, catalogs, &again, auth, &later, sink, None, run).await;
+    crate::unread::mark(&mut run.results);
     if tried.host_key_first_seen {
         run.host_key_first_seen = true;
-        run.host_key = run.host_key.or(tried.host_key);
+        run.host_key = run.host_key.take().or(tried.host_key);
     }
-    run
 }
 
 /// What a device opened as its remembered OS ends with when that OS
@@ -1749,6 +1950,7 @@ fn remembered_catalog<'c>(
         .filter(|c| c.fingerprint.is_some() && c.session.variants.is_empty())
 }
 
+#[allow(clippy::too_many_arguments)] // the device's run, written where the caller can see it
 async fn collect_device_as<S: CollectorSession>(
     conn: &mut S,
     catalogs: &[Catalog],
@@ -1757,11 +1959,8 @@ async fn collect_device_as<S: CollectorSession>(
     options: &RunOptions,
     sink: &dyn RunSink,
     remembered: Option<&Catalog>,
-) -> DeviceRun {
-    let mut run = DeviceRun {
-        host: target.host.clone(),
-        ..Default::default()
-    };
+    run: &mut DeviceRun,
+) {
     let session = format!("s-{}", target.host);
     let deadline = options
         .device_budget
@@ -1770,9 +1969,9 @@ async fn collect_device_as<S: CollectorSession>(
     // 0. Where retries were asked for, the login port is dialled until it
     // answers, before any login is sent.
     if options.retries > 0 && target.via.is_empty() {
-        if let Err(failure) = wait_for_the_port(target, options, deadline, &mut run, sink).await {
+        if let Err(failure) = wait_for_the_port(target, options, deadline, run, sink).await {
             run.failure = Some(failure);
-            return run;
+            return;
         }
     }
 
@@ -1799,11 +1998,11 @@ async fn collect_device_as<S: CollectorSession>(
             })
         }
         (None, None) => {
-            match fingerprint(conn, catalogs, target, auth, options, deadline, &mut run).await {
+            match fingerprint(conn, catalogs, target, auth, options, deadline, run).await {
                 Ok(found) => found,
                 Err(failure) => {
                     run.failure = Some(failure);
-                    return run;
+                    return;
                 }
             }
         }
@@ -1812,7 +2011,7 @@ async fn collect_device_as<S: CollectorSession>(
         run.failure = Some("unrecognised".into());
         run.log
             .push("no catalog's fingerprint matched what the device answered".into());
-        return run;
+        return;
     };
     sink.event(RunEvent::Identified(&identified));
     run.os = Some(identified.os.clone());
@@ -1836,14 +2035,14 @@ async fn collect_device_as<S: CollectorSession>(
             auth,
             options,
             deadline,
-            &mut run,
+            run,
         )
         .await
         {
             Ok(found) => run.version_text = found.map(|f| f.answer).unwrap_or_default(),
             Err(failure) => {
                 run.failure = Some(failure);
-                return run;
+                return;
             }
         }
     }
@@ -1868,8 +2067,8 @@ async fn collect_device_as<S: CollectorSession>(
             catalog.os
         ));
     }
-    if out_of_time(deadline, options, "its session opened", &mut run) {
-        return run;
+    if out_of_time(deadline, options, "its session opened", run) {
+        return;
     }
     let opened = match open_retrying(
         conn,
@@ -1881,20 +2080,19 @@ async fn collect_device_as<S: CollectorSession>(
         options,
         known.as_deref(),
         deadline,
-        &mut run,
+        run,
     )
     .await
     {
         Ok(r) => r,
         Err(e) => {
-            run.failure = Some("sidecar".into());
+            run.failure = Some(ENGINE_FAILED.into());
             run.log.push(e.to_string());
-            return run;
+            return;
         }
     };
     if opened.status != "ok" {
-        run.failure = Some(opened.status.clone());
-        run.log.push(opened.error.clone().unwrap_or_default());
+        run.failure = Some(crate::failure::of_open(&opened));
         // A timeout here may be a port that never answered or a login
         // still waiting on its approval, so the login is not sent again
         // to fingerprint it. The run's failed row makes the next run
@@ -1905,10 +2103,11 @@ async fn collect_device_as<S: CollectorSession>(
                 catalog.os
             ));
         }
-        return run;
+        run.log.push(opened.error.clone().unwrap_or_default());
+        return;
     }
     run.logged_in = true;
-    note_host_key(&mut run, target, &opened);
+    note_host_key(run, target, &opened);
     run.prompt = opened
         .extra
         .get("prompt")
@@ -1959,12 +2158,12 @@ async fn collect_device_as<S: CollectorSession>(
                                 .is_some_and(|i| i.os == catalog.os)
                     }
                     Err(e) => {
-                        run.failure = Some("sidecar".into());
+                        run.failure = Some(ENGINE_FAILED.into());
                         run.log.push(e.to_string());
-                        if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+                        if !matches!(e, SessionError::Timeout(_) | SessionError::Closed) {
                             let _ = conn.close(&session).await;
                         }
-                        return run;
+                        return;
                     }
                 };
                 if !confirmed {
@@ -1974,7 +2173,7 @@ async fn collect_device_as<S: CollectorSession>(
                     ));
                     let _ = conn.close(&session).await;
                     run.failure = Some(NOT_AS_REMEMBERED.into());
-                    return run;
+                    return;
                 }
                 run.identified_by = Some(fp.probe.clone());
             }
@@ -1997,9 +2196,9 @@ async fn collect_device_as<S: CollectorSession>(
         }
     }
     for probe in &catalog.caps_probe {
-        if out_of_time(deadline, options, &format!("`{}`", probe.cmd), &mut run) {
+        if out_of_time(deadline, options, &format!("`{}`", probe.cmd), run) {
             let _ = conn.close(&session).await;
-            return run;
+            return;
         }
         if let Some(g) = &probe.gate {
             if !corelens_catalog::Gate::parse(g)
@@ -2023,13 +2222,13 @@ async fn collect_device_as<S: CollectorSession>(
         {
             Ok(r) => r.into(),
             Err(e) => {
-                run.failure = Some("sidecar".into());
+                run.failure = Some(ENGINE_FAILED.into());
                 run.log.push(e.to_string());
-                // A sidecar that timed out or closed cannot answer a close.
-                if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+                // An engine that timed out or closed cannot answer a close.
+                if !matches!(e, SessionError::Timeout(_) | SessionError::Closed) {
                     let _ = conn.close(&session).await;
                 }
-                return run;
+                return;
             }
         };
         // The flags are read from the reply's own text, which a reply no
@@ -2048,6 +2247,11 @@ async fn collect_device_as<S: CollectorSession>(
         sink.event(RunEvent::Probe(&pr));
         run.probes.push(pr);
     }
+
+    // What the device is, as far as its probes say, is on the run from
+    // here: a reading cut short after them still knows its role.
+    run.role = facts.role.clone();
+    run.caps = facts.caps.iter().cloned().collect();
 
     // Which of the device's commands its API answers instead.
     facts.api = options.api.clone();
@@ -2091,7 +2295,7 @@ async fn collect_device_as<S: CollectorSession>(
                 &session,
                 catalog,
                 &steps,
-                &mut run,
+                run,
                 &mut ran,
                 sink,
                 options,
@@ -2111,9 +2315,9 @@ async fn collect_device_as<S: CollectorSession>(
             // is opened again for it.
             // Not when the device's time is spent: the log says so, and
             // the failure below is what happened to the session.
-            let may_reopen = matches!(e, SidecarError::SessionGone) && reopens < most_reopens;
-            let late = may_reopen
-                && out_of_time(deadline, options, "the session was opened again", &mut run);
+            let may_reopen = matches!(e, SessionError::SessionGone) && reopens < most_reopens;
+            let late =
+                may_reopen && out_of_time(deadline, options, "the session was opened again", run);
             let last = run.results.last();
             let lost = last.is_some_and(|r| r.outcome.status != "timeout");
             // The step that timed out, when it is to be asked again.
@@ -2161,7 +2365,7 @@ async fn collect_device_as<S: CollectorSession>(
                     options,
                     known.as_deref(),
                     deadline,
-                    &mut run,
+                    run,
                 )
                 .await
                 {
@@ -2182,28 +2386,28 @@ async fn collect_device_as<S: CollectorSession>(
                         .push(format!("the session could not be opened again: {e}")),
                 }
             }
-            // The device's session went, not the sidecar.
+            // The device's session went, not the engine.
             run.failure = Some(
                 match &e {
-                    SidecarError::SessionGone if lost => "connection",
-                    SidecarError::SessionGone => "timeout",
-                    _ => "sidecar",
+                    SessionError::SessionGone if lost => "connection",
+                    SessionError::SessionGone => "timeout",
+                    _ => ENGINE_FAILED,
                 }
                 .into(),
             );
             run.log
-                .push(if matches!(e, SidecarError::SessionGone) && lost {
+                .push(if matches!(e, SessionError::SessionGone) && lost {
                     "the device's connection was lost".to_string()
                 } else {
                     e.to_string()
                 });
-            // A sidecar that timed out is still busy with the stuck
+            // An engine that timed out is still busy with the stuck
             // command, and one that closed is gone; asking either to close
             // the session only waits. The caller replaces it.
-            if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+            if !matches!(e, SessionError::Timeout(_) | SessionError::Closed) {
                 let _ = conn.close(&session).await;
             }
-            return run;
+            return;
         }
         if run.failure.as_deref() == Some("budget") {
             break;
@@ -2260,7 +2464,6 @@ async fn collect_device_as<S: CollectorSession>(
     run.role = facts.role.clone();
     run.caps = facts.caps.iter().cloned().collect();
     let _ = conn.close(&session).await;
-    run
 }
 
 /// Whether the device's time (`RunOptions::device_budget`) is spent. When
@@ -2290,8 +2493,9 @@ fn out_of_time(
 /// `RunOptions::retries` more times, 2 s, 4 s and 6 s apart. Only the port is
 /// dialled, so nothing of a login has been sent when a dial is repeated.
 /// A port that refused, or answered, goes on to the session as before. One
-/// that never answered ends the device with `timeout`, unless telnet may
+/// that never answered ends the device with `no_answer`, unless telnet may
 /// still be tried after SSH, which the session then does as it always has.
+/// A name no address was found for ends it at once with `name_unknown`.
 async fn wait_for_the_port(
     target: &Target,
     options: &RunOptions,
@@ -2323,17 +2527,25 @@ async fn wait_for_the_port(
                 }
                 return Ok(());
             }
+            Dialled::Unknown(why) => {
+                run.log
+                    .push(format!("no address was found for its name ({why})"));
+                return Err(crate::failure::NAME_UNKNOWN.into());
+            }
             Dialled::Silent(why) => why,
         };
         if attempt >= options.retries {
+            let telnet_next = target.transport == Transport::SshThenTelnet;
+            if !telnet_next {
+                run.log.push("no login was sent to it on that port".into());
+            }
             run.log.push(format!(
                 "nothing answered on port {port} in {tries} tries ({why})"
             ));
-            if target.transport == Transport::SshThenTelnet {
+            if telnet_next {
                 return Ok(());
             }
-            run.log.push("no login was sent to it on that port".into());
-            return Err("timeout".into());
+            return Err(crate::failure::NO_ANSWER.into());
         }
         attempt += 1;
         let wait = Duration::from_secs(2 * u64::from(attempt));
@@ -2356,7 +2568,7 @@ async fn wait_for_the_port(
 }
 
 /// Record the key the device presented; first sight only when Corelens had none.
-fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &crate::sidecar::Reply) {
+fn note_host_key(run: &mut DeviceRun, target: &Target, opened: &Reply) {
     if let Some(k) = opened.extra.get("jump_host_key").and_then(Value::as_str) {
         if run.jump_host_key.is_none() {
             run.jump_host_key_first_seen = target
@@ -2438,6 +2650,65 @@ fn step_key(s: &Step) -> String {
     format!("{}\u{0}{}", s.id, s.cmd)
 }
 
+/// The session opened to find out what a device is: no catalog's, and
+/// with the `banner` of every catalog as `banners`. A device that asks a
+/// notice's question at its login, or in its shell before its prompt, is
+/// answered there as its own catalog's session would answer it; given no
+/// answer it refused this session, so its own was never opened and each
+/// other saved login was offered to it in turn.
+///
+/// With them goes the `login` of every catalog as `logins`: the questions
+/// of a device that asks for the user name and the password again in its
+/// shell. Left at its first question, such a device drew no prompt and
+/// was never identified unless the person had named what it was.
+pub(crate) fn fingerprint_spec(catalogs: &[Catalog]) -> Value {
+    let mut banners: Vec<Value> = Vec::new();
+    let mut logins: Vec<Value> = Vec::new();
+    for catalog in catalogs {
+        let own = std::iter::once(&catalog.session);
+        let variants = catalog.session.variants.iter().map(|v| &*v.session);
+        for session in own.chain(variants) {
+            let login = session
+                .rest
+                .get("login")
+                .and_then(|l| serde_json::to_value(l).ok());
+            let asked = |key: &str| {
+                login
+                    .as_ref()
+                    .and_then(|l| l.get(key))
+                    .and_then(Value::as_str)
+                    .filter(|q| !q.trim().is_empty())
+            };
+            if let (Some(user), Some(password)) =
+                (asked("username_prompt"), asked("password_prompt"))
+            {
+                let login = serde_json::json!({
+                    "username_prompt": user,
+                    "password_prompt": password,
+                });
+                if !logins.contains(&login) {
+                    logins.push(login);
+                }
+            }
+            let banner = session
+                .rest
+                .get("banner")
+                .and_then(|b| serde_json::to_value(b).ok())
+                .filter(|b| b.get("prompt").and_then(Value::as_str).is_some());
+            if let Some(banner) = banner {
+                let notice = serde_json::json!({
+                    "prompt": banner["prompt"],
+                    "answer": banner.get("answer").and_then(Value::as_str).unwrap_or(""),
+                });
+                if !banners.contains(&notice) {
+                    banners.push(notice);
+                }
+            }
+        }
+    }
+    serde_json::json!({ "banners": banners, "logins": logins })
+}
+
 pub(crate) async fn fingerprint<S: CollectorSession>(
     conn: &mut S,
     catalogs: &[Catalog],
@@ -2459,7 +2730,7 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
         target,
         "generic",
         auth,
-        &Value::Object(Default::default()),
+        &fingerprint_spec(catalogs),
         options,
         target.known_host_key.as_deref(),
         deadline,
@@ -2468,11 +2739,12 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
     .await
     .map_err(|e| {
         run.log.push(e.to_string());
-        "sidecar".to_string()
+        ENGINE_FAILED.to_string()
     })?;
     if opened.status != "ok" {
+        let failure = crate::failure::of_open(&opened);
         run.log.push(opened.error.unwrap_or_default());
-        return Err(opened.status);
+        return Err(failure);
     }
     run.logged_in = true;
     note_host_key(run, target, &opened);
@@ -2492,10 +2764,10 @@ pub(crate) async fn fingerprint<S: CollectorSession>(
             Ok(r) => r,
             Err(e) => {
                 run.log.push(e.to_string());
-                if !matches!(e, SidecarError::Timeout(_) | SidecarError::Closed) {
+                if !matches!(e, SessionError::Timeout(_) | SessionError::Closed) {
                     let _ = conn.close(&session).await;
                 }
-                return Err("sidecar".into());
+                return Err(ENGINE_FAILED.into());
             }
         };
         run.log
@@ -2525,7 +2797,7 @@ async fn run_steps<S: CollectorSession>(
     deadline: Option<tokio::time::Instant>,
     timed_out: &mut BTreeMap<String, u32>,
     spacing: &mut crate::pace::CommandSpacing,
-) -> Result<(), SidecarError> {
+) -> Result<(), SessionError> {
     let has_contexts = catalog.session.contexts.is_some() && !run.contexts.is_empty();
     let mut current: Option<String> = None; // None = system
     for step in steps {
@@ -2607,7 +2879,7 @@ async fn run_steps<S: CollectorSession>(
             .find(|c| c.id == step.id)
             .map(|c| c.also.clone())
             .unwrap_or_default();
-        let parser = sidecar_parser(step, catalog, options);
+        let parser = session_parser(step, options);
         let key = step_key(step);
         // Asked again after it timed out: that try gives way to this one.
         if timed_out.contains_key(&key) {
@@ -2664,9 +2936,9 @@ async fn run_steps<S: CollectorSession>(
             };
             sink.event(RunEvent::Step(&sr));
             run.results.push(sr);
-            return Err(SidecarError::SessionGone);
+            return Err(SessionError::SessionGone);
         }
-        settle(&mut outcome, step, catalog, &also, options);
+        settle(&mut outcome, step, &also, options);
         // A reply that read to nothing — refused, or not the form its
         // reader knows — is asked again in the command's other form, read by
         // the same parser. The step then names the form that answered. One
@@ -2701,9 +2973,9 @@ async fn run_steps<S: CollectorSession>(
                 };
                 sink.event(RunEvent::Step(&sr));
                 run.results.push(sr);
-                return Err(SidecarError::SessionGone);
+                return Err(SessionError::SessionGone);
             }
-            settle(&mut second, &alt_step, catalog, &also, options);
+            settle(&mut second, &alt_step, &also, options);
             if !second.rows.is_empty() || outcome.status != "ok" {
                 run.log
                     .push(format!("{}: read nothing; asked `{alt}` instead", step.cmd));
@@ -2739,6 +3011,39 @@ async fn run_steps<S: CollectorSession>(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The session opened to find out what a device is is handed the
+    /// banner of every catalog that has one, each once: the notice
+    /// accepted at an SSH login, the key pressed at a shell's banner, and
+    /// the banner any key passes. With them it is handed the questions of
+    /// every catalog's login in the shell, and nothing else of any
+    /// catalog's session.
+    #[test]
+    fn the_fingerprint_session_is_handed_every_catalog_s_banner() {
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources/catalog");
+        let catalogs = corelens_catalog::load_dir(&dir).unwrap();
+        let spec = fingerprint_spec(&catalogs);
+        let banners = spec["banners"].as_array().expect("a list");
+        for notice in [
+            json!({"prompt": "Do you accept", "answer": "yes"}),
+            json!({"prompt": "(Press 'a' to accept):", "answer": "a"}),
+            json!({"prompt": "any key to continue", "answer": ""}),
+        ] {
+            assert_eq!(
+                banners.iter().filter(|b| **b == notice).count(),
+                1,
+                "{notice} in {banners:?}"
+            );
+        }
+        assert_eq!(
+            spec["logins"],
+            json!([{"username_prompt": "User:", "password_prompt": "ssword"}]),
+            "{spec}"
+        );
+        assert_eq!(spec.as_object().map(|o| o.len()), Some(2), "{spec}");
+        assert_eq!(fingerprint_spec(&[]), json!({"banners": [], "logins": []}));
+    }
 
     /// What a device listed is asked about only by names that are one
     /// plain word, once each, from the command the catalog names and no

@@ -429,6 +429,7 @@ fn judged(devices: &[DeviceInput]) -> Report {
             targeted: false,
             budget: None,
             online_advisories: None,
+            beside: None,
         },
     )
 }
@@ -701,6 +702,203 @@ async fn a_vlan_missing_on_one_end_of_a_trunk_is_the_cause_of_the_split_gateway_
             .all(|c| !c.contains("switchport trunk allowed")),
         "only SW2 was changed"
     );
+}
+
+/// The report as a file said a step waited for approval after it had been
+/// denied: it is written from the stored report, which knows only that the
+/// step was proposed.
+#[tokio::test]
+async fn an_exported_report_says_what_was_decided_of_each_step() {
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let r = lab
+        .diagnose(
+            json!({ "scope": "project", "symptom": "phones in VLAN 20 cannot reach anything" }),
+        )
+        .await;
+    let step = r.plan[0].seq;
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let host = lab.host(&emit_change);
+    let written = || {
+        let conn = lab.state.db.lock().unwrap();
+        let (_, kept) = store::get(&conn, &r.id).unwrap().unwrap();
+        let told = for_model(&conn, "Example project", &kept);
+        drop(conn);
+        let md = export_md(&lab.state, &kept).unwrap();
+        let heading = |s: &str| {
+            s.lines()
+                .find(|l| l.starts_with(&format!("### Step {step} ")))
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(heading(&told), heading(&md));
+        heading(&md)
+    };
+    assert!(written().contains("(not proposed)"), "{}", written());
+    assert!(
+        !r.plan[0].rollback.contains("platform's own rollback"),
+        "{}",
+        r.plan[0].rollback
+    );
+    {
+        let proposing = propose_step(&host, "p1", &r.id, step);
+        tokio::pin!(proposing);
+        let c = lab.pending(&mut proposing).await;
+        assert!(written().contains("waiting for approval"), "{}", written());
+        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], None).unwrap();
+        proposing.await.unwrap();
+    }
+    let now = written();
+    assert!(
+        now.contains("(denied, so nothing was sent (change") && !now.contains("waiting"),
+        "{now}"
+    );
+}
+
+/// A fix plan promised the platform's own rollback on a switch whose
+/// approval dialog said it had none: what undoes a step is said from the
+/// same table as the dialog's.
+#[test]
+fn a_step_promises_no_revert_its_device_does_not_have() {
+    let with = "hostname SW1\n!\narchive\n path flash:cfg\n!\nend\n";
+    let without = "hostname SW1\n!\nend\n";
+    let said = |r| reverts_by_itself(Platform::CiscoIos, r);
+    assert!(said(Some(without)).contains("does not put it back by itself"));
+    assert!(said(Some(with)).contains("also puts it back by itself"));
+    assert!(said(None).contains("the approval dialog says whether this one does"));
+    assert!(reverts_by_itself(Platform::CiscoNxOs, None).starts_with("The device does not"));
+    let net = crate::mcp::changes::safety::net(Platform::CiscoNxOs);
+    assert!(net.timer.is_none());
+    // Junos commits: nothing there waits for a save.
+    assert!(!reverts_by_itself(Platform::Junos, None).contains("not saved"));
+    // A FortiGate saves as it commits unless it is set to save by hand,
+    // which is not known until its configuration is read.
+    let forti = |r| reverts_by_itself(Platform::FortiOs, r);
+    assert!(forti(None).contains("cfg-save manual") && forti(None).contains("separate save"));
+    assert!(!forti(Some("config system global\nend\n")).contains("save"));
+    assert!(
+        forti(Some("config system global\n    set cfg-save manual\nend\n"))
+            .contains("not saved until a separate save")
+    );
+}
+
+/// What a report says of a step is what its device holds now: a change
+/// rolled back since, kept against its checks or left half undone is not
+/// "carried out"; and every step an undecided one let go of names it.
+#[tokio::test]
+async fn a_steps_words_follow_what_became_of_its_change() {
+    use crate::mcp::changes::{ChangeStatus, TargetStatus};
+    let mut b = sw2();
+    b.trunks = vec![("Gi1/0/1", "trunk", "1", "1,10")];
+    let lab = lab(&[sw1(), b], &[]).await;
+    let mut r = lab
+        .diagnose(
+            json!({ "scope": "project", "symptom": "phones in VLAN 20 cannot reach anything" }),
+        )
+        .await;
+    let step = r.plan[0].seq;
+    let shown = Arc::clone(&lab.shown);
+    let emit_change = move |c: &Change| shown.lock().unwrap().push(c.clone());
+    let host = lab.host(&emit_change);
+    let mut c = {
+        let proposing = propose_step(&host, "p1", &r.id, step);
+        tokio::pin!(proposing);
+        let c = lab.pending(&mut proposing).await;
+        decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], None).unwrap();
+        proposing.await.unwrap();
+        c
+    };
+    for (change, target, says) in [
+        (
+            ChangeStatus::Done,
+            TargetStatus::Verified,
+            "approved and carried out",
+        ),
+        (
+            ChangeStatus::Done,
+            TargetStatus::RolledBack,
+            "rolled back since",
+        ),
+        (
+            ChangeStatus::Failed,
+            TargetStatus::RolledBack,
+            "it failed and was rolled back",
+        ),
+        (
+            ChangeStatus::Done,
+            TargetStatus::Kept,
+            "kept although its checks failed",
+        ),
+        (
+            ChangeStatus::Failed,
+            TargetStatus::VerifyFailed,
+            "still on the device",
+        ),
+        (
+            ChangeStatus::Failed,
+            TargetStatus::PushFailed,
+            "none of its lines is left",
+        ),
+        (
+            ChangeStatus::Failed,
+            TargetStatus::RollbackFailed,
+            "may still be on the device",
+        ),
+    ] {
+        c.status = change;
+        c.targets[0].status = target;
+        assert!(
+            carried_out(&c).contains(says),
+            "{target:?}: {}",
+            carried_out(&c)
+        );
+    }
+    // Three steps on one switch, the first left undecided.
+    let mut later = r.plan[0].clone();
+    later.status = StepStatus::Ready;
+    later.proposal_id = None;
+    r.plan[0].status = StepStatus::Proposed;
+    for n in 1..=3 {
+        let mut s = later.clone();
+        s.seq = step + n;
+        if n == 2 {
+            s.status = StepStatus::Manual;
+        }
+        r.plan.push(s);
+    }
+    let first = |ended: ChangeStatus| {
+        r.plan
+            .iter()
+            .map(|s| left_by(&r, s, &|b| (b.seq == step).then_some(ended)))
+            .collect::<Vec<_>>()
+    };
+    let left = first(ChangeStatus::TimedOut);
+    assert_eq!(left[r.plan.len() - 1], Some(step), "{left:?}");
+    assert_eq!(left[r.plan.len() - 3], Some(step), "{left:?}");
+    assert!(first(ChangeStatus::Denied).iter().all(Option::is_none));
+}
+
+/// A device that has a route to the far end, but to nowhere: the packet is
+/// dropped there, whatever the ports say.
+#[tokio::test]
+async fn a_path_through_a_null_route_never_passes() {
+    let mut a = sw1();
+    a.route_to_dst = Some("Routing entry for 127.0.0.0/8\n  Known via \"static\", distance 1, metric 0 (connected)\n  Routing Descriptor Blocks:\n  * directly connected, via Null0\n      Route metric is 0, traffic share count is 1\n");
+    let mut b = sw2();
+    b.route_to_dst = Some("Routing entry for 127.0.0.0/8\n  Known via \"connected\", distance 0, metric 0 (connected, via interface)\n  Routing Descriptor Blocks:\n  * directly connected, via Vlan10\n");
+    let lab = lab(&[a, b], &[]).await;
+    let r = lab
+        .diagnose(json!({ "scope": "path", "src": "SW1", "dst": "SW2" }))
+        .await;
+    let summary = r.summary.join("\n");
+    assert!(
+        summary.contains("breaks at SW1") && summary.contains("Null0"),
+        "{summary}"
+    );
+    assert_eq!(find(&r, "path.null_route").len(), 1, "{}", says(&r));
+    assert_eq!(r.path.as_ref().unwrap().first_break, Some(0));
 }
 
 // A fix step proposed from a diagnosis is a record, and so is what the
@@ -1058,6 +1256,77 @@ async fn a_stopped_run_keeps_what_it_read() {
     );
 }
 
+/// Stopped before it had read a device, a run said nothing was wrong,
+/// counted a check as passed and called every fault of the run before it
+/// resolved; and the run after it had no fault to compare with.
+#[tokio::test]
+async fn a_run_stopped_before_it_read_a_device_says_nothing_of_the_network() {
+    let mut broken = sw1();
+    broken.errdisabled = vec![("Gi0/2", "bpduguard")];
+    let lab = lab(&[broken, sw2()], &[]).await;
+    let whole = lab.diagnose(json!({ "scope": "project" })).await;
+    assert!(!whole.findings.is_empty(), "{}", says(&whole));
+
+    let (tx, rx) = watch::channel(false);
+    let _ = tx.send(true);
+    let r = lab.diagnose_with(json!({ "scope": "project" }), rx).await;
+    assert!(r.cancelled && r.devices.iter().all(|d| !d.reached));
+    let summary = r.summary.join("\n");
+    assert!(!summary.contains("Nothing wrong found"), "{summary}");
+    assert!(
+        summary.contains("stopped before any device was read"),
+        "{summary}"
+    );
+    assert!(r.passed.is_empty(), "{:?}", r.passed);
+    let d = r.diff.as_ref().expect("compared with the run before");
+    assert_eq!(d.resolved, Vec::<String>::new());
+    assert_eq!(d.not_checked.len(), whole.findings.len(), "{d:?}");
+    assert!(summary.contains("not checked again"), "{summary}");
+    let md = corelens_diagnose::report::markdown("Example project", &r);
+    assert!(
+        !md.contains("- resolved:") && !md.contains("playbooks ."),
+        "{md}"
+    );
+
+    // The next run is compared with the whole one, not with this.
+    let next = lab.diagnose(json!({ "scope": "project" })).await;
+    let d = next.diff.as_ref().unwrap();
+    assert_eq!(d.previous_id, whole.id);
+    assert!(d.new.is_empty() && d.resolved.is_empty(), "{d:?}");
+}
+
+/// A fault on a device that did not answer this time is not gone.
+#[tokio::test]
+async fn a_fault_on_a_device_not_read_again_is_not_resolved() {
+    let mut broken = sw1();
+    broken.errdisabled = vec![("Gi0/2", "bpduguard")];
+    let lab = lab(&[sw2(), broken], &[]).await;
+    let whole = lab.diagnose(json!({ "scope": "project" })).await;
+    let on_sw1 = whole.findings.iter().filter(|f| f.device == "SW1").count();
+    assert!(on_sw1 > 0, "{}", says(&whole));
+    // Nothing answers at SW1's address any more.
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let mut p = db::load_project(&conn, "p1").unwrap().unwrap();
+        let moved = p.document.to_string().replace("127.0.0.1", "127.0.0.77");
+        p.document = serde_json::from_str(&moved).unwrap();
+        db::upsert_project(&conn, &p).unwrap();
+    }
+    let r = lab.diagnose(json!({ "scope": "project" })).await;
+    assert_eq!(r.devices.iter().filter(|d| d.reached).count(), 1);
+    let d = r.diff.as_ref().unwrap();
+    assert!(
+        !d.resolved.iter().any(|x| x.starts_with("SW1")),
+        "{:?}",
+        d.resolved
+    );
+    assert!(
+        d.not_checked.iter().any(|x| x.starts_with("SW1")),
+        "{:?}",
+        d.not_checked
+    );
+}
+
 #[tokio::test]
 async fn text_planted_in_a_description_or_a_port_name_never_becomes_a_command() {
     let mut a = sw1();
@@ -1396,6 +1665,23 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
         "{:?}",
         elsewhere[0]
     );
+    // Another project cannot delete it, and nor can a call with no project.
+    {
+        let conn = lab.state.db.lock().unwrap();
+        assert_eq!(
+            store::delete_pattern(&conn, elsewhere[0].id, "p2").unwrap(),
+            0
+        );
+        assert_eq!(
+            store::delete_pattern(&conn, elsewhere[0].id, "").unwrap(),
+            0
+        );
+        assert_eq!(
+            store::patterns_for(&conn, "p1").unwrap().len(),
+            1,
+            "still kept"
+        );
+    }
     // A complaint of another kind does not bring it up.
     let other = lab
         .diagnose(json!({ "scope": "project", "symptom": "large file transfers stall" }))
@@ -1413,6 +1699,9 @@ async fn a_verified_fix_becomes_a_pattern_the_next_complaint_finds() {
         "{:?}",
         left[0]
     );
+    // Left by a deleted project, it belongs to none and is deleted by none.
+    assert_eq!(store::delete_pattern(&conn, left[0].id, "p1").unwrap(), 0);
+    assert_eq!(store::delete_pattern(&conn, left[0].id, "").unwrap(), 0);
 }
 
 /// Proposes one plan step as the window does and returns once its change
@@ -2458,7 +2747,7 @@ fn the_score_filter_covers_everything_diagnose_reads() {
             .filter(|p| !covered(p)),
     );
     missing.extend(
-        ["sidecar/", "Cargo.lock", "src-tauri/Cargo.toml"]
+        ["Cargo.lock", "src-tauri/Cargo.toml"]
             .iter()
             .map(|s| s.to_string())
             .filter(|p| !covered(p)),
@@ -2500,7 +2789,6 @@ fn the_score_filter_runs_only_on_what_diagnose_reads() {
         "crates/corelens-path/src/lib.rs",
         "crates/corelens-discover/src/cdp.rs",
         "crates/corelens-sim/src/lib.rs",
-        "sidecar/corelens_sidecar/run.py",
         "Cargo.lock",
     ] {
         assert!(
@@ -2580,6 +2868,7 @@ fn ise_identities_are_masked_for_the_model_while_connected_devices_are_closed_to
     // A later run compared with it does not quote it either.
     let mut later = judged(&[]);
     later.diff = Some(corelens_diagnose::model::RunDiff {
+        not_checked: Vec::new(),
         previous_id: "first".into(),
         previous_ms: 0,
         new: Vec::new(),
@@ -3275,4 +3564,126 @@ async fn a_step_whose_proposal_cannot_be_made_says_so_and_can_be_proposed_again(
     decide_as_operator(&lab.state, &lab.hub, &c.id, vec![], &[], None).unwrap();
     let _ = proposing.await;
     assert!(lab.configured().is_empty(), "{:?}", lab.configured());
+}
+
+/// A kept pattern is deleted only from the project that kept it: another
+/// project's Diagnose form cannot take it away from the one it belongs to.
+#[test]
+fn a_pattern_is_deleted_only_by_its_own_project() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    db::migrate_for_tests(&conn);
+    let commands = vec!["interface Gi1/0/2".to_string()];
+    let keep = |project: &str, run: &str| {
+        store::save_pattern(
+            &conn,
+            &store::NewPattern {
+                saved_ms: 1,
+                project_id: project,
+                playbook: "dhcp_no_address",
+                cause: "dhcp_helper",
+                platform: "cisco_ios",
+                symptom: "phones get no IP address",
+                commands: &commands,
+                run_id: run,
+                step: 1,
+            },
+        )
+        .unwrap()
+    };
+    let mine = keep("p1", "r1");
+    let theirs = keep("p2", "r2");
+    assert_eq!(store::delete_pattern(&conn, theirs, "p1").unwrap(), 0);
+    assert_eq!(
+        store::patterns_for(&conn, "p1").unwrap().len(),
+        2,
+        "the other project's stays"
+    );
+    assert_eq!(store::delete_pattern(&conn, mine, "p1").unwrap(), 1);
+    let left = store::patterns_for(&conn, "p2").unwrap();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].id == theirs && left[0].same_project, "{left:?}");
+}
+
+/// One end of a trunk cut and not saved: a diagnosis of that switch alone
+/// compares it with what was read of its neighbour before. Its unsaved
+/// lines are a risk and no cause, and saving them, which would keep the
+/// fault through a restart, is left for the engineer to propose.
+#[tokio::test]
+async fn unsaved_lines_that_may_be_the_fault_are_not_proposed_to_be_saved() {
+    let mut cut = sw1();
+    cut.trunks[0].3 = "1,10";
+    let lab = lab(&[cut, sw2()], &[]).await;
+    // Nothing read before: the unsaved lines are all there is to say.
+    lab.devs[0].edit_running(" switchport trunk allowed vlan 1,10");
+    let one = json!({ "scope": "devices", "targets": ["SW1"], "depth": "full" });
+    let r = lab.diagnose(one.clone()).await;
+    assert!(r.known_before.is_empty(), "{:?}", r.known_before);
+    let save = |r: &Report| {
+        r.plan
+            .iter()
+            .find(|s| s.kind == FixKind::Save && s.device == "SW1")
+            .cloned()
+            .expect("unsaved changes have a step")
+    };
+    let unsaved = r
+        .causes
+        .iter()
+        .find(|c| c.id.starts_with("unsaved|"))
+        .expect("the unsaved lines are listed");
+    assert!(unsaved.risk, "{unsaved:?}");
+    assert!(
+        !r.summary.iter().any(|l| l.contains("Most likely cause")),
+        "{:?}",
+        r.summary
+    );
+    let alone = save(&r);
+
+    // The project's diagnosis finds the trunk, with the same lines unsaved.
+    let whole = lab
+        .diagnose(json!({ "scope": "project", "depth": "full" }))
+        .await;
+    assert!(
+        find(&whole, "x.trunk_vlan_mismatch")
+            .iter()
+            .any(|f| f.device == "SW1"),
+        "{}",
+        says(&whole)
+    );
+    let held = save(&whole);
+    assert_eq!(held.status, StepStatus::Suggested, "{held:?}");
+    assert!(held.note.contains("VLAN 20"), "{}", held.note);
+
+    // And the one switch is not cleared by a trunk it alone cannot show.
+    let r = lab.diagnose(one).await;
+    let known: Vec<_> = r
+        .known_before
+        .iter()
+        .filter(|k| k.check == "x.trunk_vlan_mismatch")
+        .collect();
+    assert_eq!(known.len(), 1, "{:?}", r.known_before);
+    assert_eq!(
+        (known[0].device.as_str(), known[0].beside.as_str()),
+        ("SW1", "SW2")
+    );
+    assert_eq!(known[0].at_ms, whole.started_ms);
+    assert!(
+        r.summary
+            .iter()
+            .any(|l| l.contains("VLAN 20") && l.contains("SW2") && l.contains("diagnosis of")),
+        "{:?}",
+        r.summary
+    );
+    assert!(
+        !r.summary.iter().any(|l| l.contains("Most likely cause")),
+        "{:?}",
+        r.summary
+    );
+    let held = save(&r);
+    assert_eq!(held.status, StepStatus::Suggested, "{held:?}");
+    assert!(
+        held.note.contains("saving would keep it") && held.note.contains("VLAN 20"),
+        "{}",
+        held.note
+    );
+    assert_eq!(alone.commands, held.commands);
 }

@@ -1,10 +1,13 @@
+import { useTimes } from './useTimes';
+import { Said } from './Said';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
-import { applyProgress, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, startRun, stepState, waitingProposals, type LiveRun } from '../lib/diagnose';
+import { applyProgress, askedWords, byReason, bySeverity, canKeepAsPattern, canProposeAgain, explainPrompt, findingSources, fraction, leftBy, otherBreaks, phaseOf, planOrder, startRun, stepState, stoppedLate, uncheckedOnce, waitingProposals, waitsFor, type LiveRun } from '../lib/diagnose';
 import { saveExport, slug } from '../lib/exports';
+import { restampEvidence } from '../lib/stamps';
 import { MAX_DIAGNOSE_NETWORKS, merakiRunChoice, scopeNames, toggled } from '../lib/merakiScope';
-import { ipc, isDesktop, MERAKI_APP_KEY_ID, type MerakiNetwork, type MerakiScope, type MerakiScopeAsked, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePreview, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
+import { ipc, isDesktop, MERAKI_APP_KEY_ID, type MerakiNetwork, type MerakiScope, type MerakiScopeAsked, type DiagnoseArgs, type DiagnoseGap, type DiagnoseInvestigation, type DiagnosePattern, type DiagnosePreview, type DiagnoseProgress, type DiagnoseReport, type DiagnoseSpecialist, type DiagnoseScopeKind, type DiagnoseSummary } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { legsOf, pagesFor, reportLegs } from '../lib/diagnosisOverlay';
 import { diagnosisMapSvg } from '../lib/diagnosisMap';
@@ -13,8 +16,11 @@ import { artworkSummary } from '../lib/thirdPartyArt';
 import { useStore } from '../state/store';
 import { IconButton } from './chromeIcons';
 import { advisoryDeviceOf, approveAdvisoriesForDiagnosis } from './AdvisoryCheck';
+import { NumberField } from './NumberField';
+import { ShowInFolder } from './ShowInFolder';
 import type { DeviceNodeData } from '../types/domain';
 import type { AdvisoryDevice } from '../lib/ipc';
+import { isDevice } from '../lib/deviceKind';
 
 /**
  * Diagnose network: choose what to diagnose, watch the read-only sweep
@@ -25,6 +31,7 @@ import type { AdvisoryDevice } from '../lib/ipc';
  * changes anything itself.
  */
 export function DiagnosePanel() {
+  const times = useTimes();
   const open = useStore((s) => s.diagnoseOpen);
   const request = useStore((s) => s.diagnoseRequest);
   const setOpen = useStore((s) => s.setDiagnoseOpen);
@@ -42,6 +49,14 @@ export function DiagnosePanel() {
   const [report, setReport] = useState<DiagnoseReport | null>(null);
   const [history, setHistory] = useState<DiagnoseSummary[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
+  // No diagnosis can log in to anything: no vault was made yet, or it is
+  // locked. Said in the form, with the way to where that is put right.
+  const [noLogins, setNoLogins] = useState<'none' | 'locked' | null>(null);
+  // A form whose run could not start waits as it was filled in, the panel
+  // closed and opened again meanwhile.
+  const waits = useRef(false);
+  // The file last saved from a report, and which report it was.
+  const [written, setWritten] = useState<{ report: string; path: string } | null>(null);
   const [preview, setPreview] = useState<DiagnosePreview[]>([]);
   // Off by default: asking the online advisory sources is chosen per run,
   // and approved before anything is sent.
@@ -109,7 +124,7 @@ export function DiagnosePanel() {
     if (!doc) return out;
     for (const page of doc.pages) {
       for (const n of page.nodes) {
-        if (n.type !== 'device') continue;
+        if (!isDevice(n)) continue;
         const d = n.data as { label?: string; site?: string };
         out.push({ label: String(d.label ?? ''), site: String(d.site ?? ''), selected: page.id === activePage(doc).id && !!n.selected });
       }
@@ -119,9 +134,43 @@ export function DiagnosePanel() {
   const sites = useMemo(() => [...new Set(devices.map((d) => d.site).filter(Boolean))].sort(), [devices]);
   const selected = devices.filter((d) => d.selected).map((d) => d.label);
 
-  const loadHistory = useCallback(() => {
-    void ipc.diagnoseList(30).then(setHistory).catch(() => setHistory([]));
+  // The note of a cleared history lasts until the history has runs again,
+  // or the form is opened again (`fresh`), in this project or another.
+  const [historyNote, setHistoryNote] = useState<string | null>(null);
+  const loadHistory = useCallback((fresh = false) => {
+    void ipc.diagnoseList(30).then((h) => {
+      setHistory(h);
+      if (fresh || h.length > 0) setHistoryNote(null);
+    }).catch(() => {
+      setHistory([]);
+      if (fresh) setHistoryNote(null);
+    });
   }, []);
+  // The fixes kept as patterns, listed with the earlier diagnoses so that
+  // one kept by mistake, or no longer true, can be taken away.
+  const [patterns, setPatterns] = useState<DiagnosePattern[]>([]);
+  const loadPatterns = useCallback(() => {
+    void ipc.diagnosePatterns().then(setPatterns).catch(() => setPatterns([]));
+  }, []);
+  const clearHistory = useCallback(async () => {
+    try {
+      const cleared = await ipc.diagnoseClear();
+      setHistoryNote(t('diagnose.cleared', { count: cleared }));
+      setProblem(null);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+    loadHistory();
+  }, [loadHistory]);
+  const deletePattern = useCallback(async (id: number) => {
+    try {
+      setPatterns(await ipc.diagnosePatternDelete(id));
+      setProblem(null);
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+      loadPatterns();
+    }
+  }, [loadPatterns]);
 
   const showReport = useCallback(async (id: string) => {
     try {
@@ -139,7 +188,7 @@ export function DiagnosePanel() {
     // As the project is when the run is asked for.
     for (const page of useStore.getState().doc.pages) {
       for (const n of page.nodes) {
-        if (n.type !== 'device') continue;
+        if (!isDevice(n)) continue;
         const d = n.data as DeviceNodeData;
         const label = String(d.label ?? '');
         if (!label || seen.has(label)) continue;
@@ -152,37 +201,84 @@ export function DiagnosePanel() {
     return out;
   }, []);
 
+  /** A run that could not be carried out leaves nothing to look at: the
+   *  form comes back as it was filled in, with why over it. */
+  const didNotRun = useCallback((why: string) => {
+    waits.current = true;
+    setRun(null);
+    setProblem(why ? t('diagnose.failed', { error: why }) : null);
+  }, []);
+  /** Whether saved logins can be used; where not, the form says so. */
+  const loginsReady = useCallback(async (): Promise<boolean> => {
+    const v = await ipc.vaultStatus().catch(() => null);
+    if (v?.unlocked !== false) return true;
+    setNoLogins(v.exists ? 'locked' : 'none');
+    didNotRun('');
+    return false;
+  }, [didNotRun]);
+
+  // A run says what it is about, and may even have ended, before this
+  // window has been told its id: what came before that is kept, and is
+  // taken when the id comes.
+  const early = useRef<DiagnoseProgress[]>([]);
+  const began = useCallback((id: string, about: string) => {
+    const said = early.current.filter((p) => p.runId === id);
+    early.current = [];
+    waits.current = false;
+    const failed = said.find((p) => p.kind === 'failed');
+    if (failed) {
+      didNotRun(failed.error);
+      return;
+    }
+    setRun(said.reduce(applyProgress, startRun(id, about)));
+    if (said.some((p) => p.kind === 'finished')) {
+      void showReport(id);
+      loadHistory();
+    }
+  }, [showReport, loadHistory, didNotRun]);
+
   const start = useCallback(async (a: DiagnoseArgs) => {
     setProblem(null);
+    setNoLogins(null);
     setReport(null);
     try {
+      if (!(await loginsReady())) return;
       if (onlineAdvisories) {
         const approval = await approveAdvisoriesForDiagnosis(scopeDevices(a));
         // Cancelled: the run does not start.
         if (approval === undefined) return;
         a = { ...a, advisoryApproval: approval };
       }
-      const id = await ipc.diagnoseStart(a);
-      setRun(startRun(id));
+      // Diagnose reads the project as it is saved: a port or a login typed
+      // on a device a moment ago is written before it is looked for.
+      const now = useStore.getState();
+      if (now.dirty) await now.saveProject({ auto: true });
+      began(await ipc.diagnoseStart(a), askedWords(a));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      didNotRun(e instanceof Error ? e.message : String(e));
     }
-  }, [onlineAdvisories, scopeDevices]);
+  }, [began, onlineAdvisories, scopeDevices, loginsReady, didNotRun]);
 
-  const startMeraki = useCallback(async (ids: string[], depth: DiagnoseArgs['depth'], symptom: string | null | undefined) => {
+  const startMeraki = useCallback(async (ids: string[], names: string, depth: DiagnoseArgs['depth'], symptom: string | null | undefined) => {
     setProblem(null);
+    setNoLogins(null);
     setReport(null);
     try {
       const id = await ipc.diagnoseMerakiStart(MERAKI_APP_KEY_ID, ids, depth === 'full' ? 'full' : 'quick', symptom?.trim() || null);
-      setRun(startRun(id));
+      began(id, names);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      didNotRun(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [began, didNotRun]);
 
   useEffect(() => {
-    if (open) loadHistory();
+    if (open) loadHistory(true);
   }, [open, projectId, loadHistory]);
+  // Read again whenever the form is shown: a pattern is kept from a report.
+  const formShown = open && !run && !report;
+  useEffect(() => {
+    if (formShown) loadPatterns();
+  }, [formShown, projectId, loadPatterns]);
 
   // A path report is drawn on the map when it opens; any report can be
   // with Show on map. It goes off the map with the report and the panel.
@@ -207,27 +303,67 @@ export function DiagnosePanel() {
     if (report.path) st.showDiagnosis(report);
   }, [open, report]);
 
+  // The plan on screen, in its own order, is the order its steps are
+  // reviewed in: the approval dialog goes on by it, not by which proposal
+  // was made first.
+  useEffect(() => {
+    useStore.getState().setPlanOrder(open && report ? planOrder(report) : []);
+  }, [open, report]);
+
   // A button elsewhere (a device, a link, two devices) asks for a run.
   useEffect(() => {
     if (!request) return;
     // Taken once. Left in the store it was acted on again every time this
     // panel was put on the screen anew: the same run, started unasked.
     useStore.setState({ diagnoseRequest: null });
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
+    // Opened again, for nothing in particular, after a run that could not
+    // start: the form is still the one that was filled in.
+    if (waits.current && !request.start && request.args.scope === 'project') {
+      setRun(null);
+      setReport(null);
+      return;
+    }
+    waits.current = false;
     setArgs({ depth: 'auto', ...request.args });
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     if (request.start) void start({ depth: 'auto', ...request.args });
     else {
       setRun(null);
       setReport(null);
+      setProblem(null);
+      setNoLogins(null);
     }
   }, [request, start]);
+  // Another project's form is another form.
+  useEffect(() => {
+    waits.current = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a project opened since starts over
+    setNoLogins(null);
+  }, [projectId]);
+  // A login saved, or the vault opened, since: the way is clear.
+  const vaultRevision = useStore((s) => s.vaultRevision);
+  useEffect(() => {
+    if (!open || !noLogins) return;
+    let live = true;
+    void ipc.vaultStatus().then((v) => { if (live && v.unlocked) setNoLogins(null); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [open, noLogins, vaultRevision]);
 
+  const shownRun = useRef<string | null>(null);
+  useEffect(() => {
+    shownRun.current = run?.runId ?? null;
+  }, [run]);
   useEffect(() => {
     let stop: (() => void) | undefined;
     let gone = false;
     void ipc
       .onDiagnose((p) => {
         if (p.projectId && p.projectId !== useStore.getState().meta?.id) return;
+        if (p.runId !== shownRun.current) early.current = [...early.current.slice(-499), p];
+        if (p.runId === shownRun.current && p.kind === 'failed') {
+          didNotRun(p.error);
+          return;
+        }
         setRun((r) => {
           if (!r) return r;
           const next = applyProgress(r, p);
@@ -252,22 +388,60 @@ export function DiagnosePanel() {
       gone = true;
       stop?.();
     };
-  }, [showReport, loadHistory]);
+  }, [showReport, loadHistory, didNotRun]);
+
+  // A step proposed through a vendor's API stands where its change does:
+  // the report is read again when that moves.
+  const apiSteps = (report?.plan ?? []).map((s) => s.apiProposalId ?? '').filter(Boolean).join(' ');
+  const reportId = report?.id;
+  useEffect(() => {
+    if (!open || !reportId || !apiSteps) return;
+    let stop: (() => void) | undefined;
+    let gone = false;
+    void ipc
+      .onApiChange((c) => { if (apiSteps.split(' ').includes(c.id)) void showReport(reportId); })
+      .then((s) => {
+        if (gone) s();
+        else stop = s;
+      });
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  }, [open, reportId, apiSteps, showReport]);
 
   if (!open || !projectId) return null;
   const running = run && !run.finished;
   const kinds: DiagnoseScopeKind[] = ['project', 'site', 'devices', 'path'];
   const merakiChoice = merakiRunChoice(merakiTicks, merakiNets ?? []);
-  const canRun =
-    isDesktop &&
-    !running &&
-    (meraki ? merakiChoice.canRun : (args.budget == null || args.budget >= 3) &&
-    (args.scope === 'project' || (args.scope === 'site' && !!args.site) || (args.scope === 'devices' && (args.targets?.length || selected.length) > 0) || (args.scope === 'path' && !!args.src?.trim() && !!args.dst?.trim())));
+  // Why Run diagnosis cannot be pressed yet, in the words it is grey for.
+  const blocked = ((): string | null => {
+    if (meraki) return merakiChoice.canRun ? null : t('diagnose.why.meraki');
+    if (args.budget != null && args.budget < 3) return t('diagnose.budgetLow', { min: 3 });
+    switch (args.scope) {
+      case 'project':
+        return null;
+      case 'site':
+        return args.site ? null : sites.length === 0 ? t('diagnose.noSites') : t('diagnose.why.site');
+      case 'devices':
+        return (args.targets?.length || selected.length) > 0 ? null : t('diagnose.noSelection');
+      case 'path':
+        return args.src?.trim() && args.dst?.trim() ? null : t('diagnose.why.path');
+    }
+  })();
+  const canRun = isDesktop && !running && blocked === null;
   const runArgs = (): DiagnoseArgs => (args.scope === 'devices' && !args.targets?.length ? { ...args, targets: selected } : args);
 
+  // Where the project's other exports go. Said in the panel, which lies
+  // over the line where the window says it of the others.
+  const saved = async (r: DiagnoseReport, name: string, content: string | Uint8Array, mime: string) => {
+    const path = await saveExport(name, content, mime, useStore.getState().settings.exportFolder);
+    setProblem(null);
+    if (path) setWritten({ report: r.id, path });
+  };
   const exportMd = async (r: DiagnoseReport) => {
     try {
-      await saveExport(`${slug(projectName)}-diagnosis-${r.id}.md`, await ipc.diagnoseExportMd(r.id), 'text/markdown');
+      await saved(r, `${slug(projectName)}-diagnosis-${r.id}.md`, await ipc.diagnoseExportMd(r.id), 'text/markdown');
     } catch (e) {
       setProblem(String(e));
     }
@@ -278,7 +452,7 @@ export function DiagnosePanel() {
       // page is on screen and whether or not the report is on the map.
       const st = useStore.getState();
       const mapSvg = st.meta ? diagnosisMapSvg(st.doc, st.meta, r, { vendorSafe: st.exportVendorSafe }) : null;
-      await saveExport(`${slug(projectName)}-diagnosis-${r.id}.pdf`, await ipc.diagnoseExportPdf(r.id, mapSvg), 'application/pdf');
+      await saved(r, `${slug(projectName)}-diagnosis-${r.id}.pdf`, await ipc.diagnoseExportPdf(r.id, mapSvg), 'application/pdf');
     } catch (e) {
       setProblem(String(e));
     }
@@ -299,6 +473,15 @@ export function DiagnosePanel() {
       </header>
       <div className="cv-diagnose-body">
         {problem && <p className="cv-help cv-update-problem" role="alert" data-hint="diagnose-problem">{problem}</p>}
+        {noLogins && (
+          <div className="cv-diagnose-keep" role="alert" data-region="diagnose-no-logins" data-vault={noLogins}>
+            <h4>{t('diagnose.noLogins.title')}</h4>
+            <p>{t(`diagnose.noLogins.${noLogins}`)}</p>
+            <button type="button" className="cv-btn cv-btn-primary" data-action="diagnose-to-logins" onClick={() => { setOpen(false); useStore.getState().openProjectSettings('credentials'); }}>
+              {t(noLogins === 'none' ? 'diagnose.noLogins.save' : 'diagnose.noLogins.unlock')}
+            </button>
+          </div>
+        )}
         {merakiAsked.map((a) => (
           <p key={a.organizationId} className="cv-help" data-region="diagnose-meraki-asked">
             {t('meraki.scope.asked', { name: a.organizationName, devices: a.devices.join(', ') })}{' '}
@@ -309,7 +492,7 @@ export function DiagnosePanel() {
         ))}
 
         {!run && !report && (
-          <form className="cv-diagnose-form" onSubmit={(e) => { e.preventDefault(); if (!canRun) return; if (meraki) void startMeraki(merakiChoice.ids, args.depth, args.symptom); else void start(runArgs()); }}>
+          <form className="cv-diagnose-form" onSubmit={(e) => { e.preventDefault(); if (!canRun) return; if (meraki) void startMeraki(merakiChoice.ids, (merakiNets ?? []).filter((n) => merakiChoice.ids.includes(n.id)).map((n) => n.name).join(', '), args.depth, args.symptom); else void start(runArgs()); }}>
             <fieldset>
               <legend>{t('diagnose.scope')}</legend>
               {kinds.map((k) => (
@@ -340,7 +523,8 @@ export function DiagnosePanel() {
                 {merakiChoice.tooMany && <p className="cv-help cv-update-problem" data-hint="diagnose-meraki-too-many">{t('diagnose.meraki.tooMany', { max: MAX_DIAGNOSE_NETWORKS })}</p>}
               </fieldset>
             )}
-            {!meraki && args.scope === 'site' && (
+            {!meraki && args.scope === 'site' && sites.length === 0 && <p className="cv-help" data-hint="diagnose-no-sites">{t('diagnose.noSites')}</p>}
+            {!meraki && args.scope === 'site' && sites.length > 0 && (
               <label className="cv-field">
                 {t('diagnose.site')}
                 <select className="cv-input" data-field="diagnose-site" value={args.site ?? ''} onChange={(e) => setArgs({ ...args, site: e.target.value })}>
@@ -358,12 +542,16 @@ export function DiagnosePanel() {
               <>
                 <label className="cv-field">{t('diagnose.src')}<input className="cv-input" data-field="diagnose-src" list="cv-diagnose-devices" value={args.src ?? ''} onChange={(e) => setArgs({ ...args, src: e.target.value })} /></label>
                 <label className="cv-field">{t('diagnose.dst')}<input className="cv-input" data-field="diagnose-dst" list="cv-diagnose-devices" value={args.dst ?? ''} onChange={(e) => setArgs({ ...args, dst: e.target.value })} /></label>
-                <label className="cv-field">{t('diagnose.port')}<input className="cv-input" data-field="diagnose-port" inputMode="numeric" value={args.port ?? ''} onChange={(e) => { const n = Number.parseInt(e.target.value, 10); setArgs({ ...args, port: Number.isFinite(n) && n > 0 && n < 65536 ? n : null }); }} /></label>
+                <label className="cv-field">{t('diagnose.port')}<NumberField className="cv-input" data-field="diagnose-port" inputMode="numeric" min={1} max={65535} optional value={args.port ?? null} onCommit={(port) => setArgs({ ...args, port })} /></label>
                 <datalist id="cv-diagnose-devices">{devices.map((d) => <option key={d.label} value={d.label} />)}</datalist>
               </>
             )}
             <label className="cv-field">
-              {t('diagnose.depth')}
+              {/* What the chosen depth does is said in words beside its name: a dropdown shows one line and cuts it. */}
+              <div className="cv-diagnose-depth">
+                {t('diagnose.depth')}
+                <span className="cv-help" data-hint="diagnose-depth-about">{depthChosen === 'quick' ? t('diagnose.depth.quick.about') : depthChosen === 'full' ? t('diagnose.depth.full.about') : t('diagnose.depth.auto.about')}</span>
+              </div>
               <select className="cv-input" data-field="diagnose-depth" value={args.depth ?? 'auto'} onChange={(e) => setArgs({ ...args, depth: e.target.value as 'auto' | 'quick' | 'full' })}>
                 <option value="auto">{t('diagnose.depth.auto')}</option>
                 <option value="quick">{t('diagnose.depth.quick')}</option>
@@ -373,8 +561,8 @@ export function DiagnosePanel() {
             {!meraki && (<>
             <label className="cv-field">
               {t('diagnose.budget')}
-              <input className="cv-input" data-field="diagnose-budget" inputMode="numeric" placeholder={t('diagnose.budgetNone')} title={t('diagnose.budgetHint')} value={args.budget ?? ''}
-                onChange={(e) => { const n = Number.parseInt(e.target.value, 10); setArgs({ ...args, budget: Number.isFinite(n) && n > 0 ? n : null }); }} />
+              <NumberField className="cv-input" data-field="diagnose-budget" inputMode="numeric" placeholder={t('diagnose.budgetNone')} title={t('diagnose.budgetHint')} min={1} optional value={args.budget ?? null}
+                onCommit={(budget) => setArgs({ ...args, budget })} />
             </label>
             {args.budget != null && args.budget < 3 && <p className="cv-help cv-update-problem" data-hint="diagnose-budget-low">{t('diagnose.budgetLow', { min: 3 })}</p>}
             {preview.length > 0 && (
@@ -428,25 +616,29 @@ export function DiagnosePanel() {
             </label>
             </>)}
             <p className="cv-help">{t('diagnose.readOnly')}</p>
-            <button type="submit" className="cv-btn cv-btn-primary" data-action="diagnose-run" disabled={!canRun}>{t('diagnose.run')}</button>
+            <button type="submit" className="cv-btn cv-btn-primary" data-action="diagnose-run" disabled={!canRun} title={blocked ?? undefined}>{t('diagnose.run')}</button>
             <h4>{t('diagnose.history')}</h4>
             {history.length === 0 && <p className="cv-help">{t('diagnose.noHistory')}</p>}
             <ul className="cv-diagnose-history" data-region="diagnose-history">
               {history.map((h) => (
                 <li key={h.id}>
                   <button type="button" className="cv-link" data-action="diagnose-open-report" onClick={() => void showReport(h.id)}>
-                    {new Date(h.startedMs).toLocaleString()} · {h.scope} · {h.critical} critical, {h.warning} warning{h.topCause ? ` · ${h.topCause}` : ''}
+                    {times.when(h.startedMs, false)} · {h.scope} · {h.critical} critical, {h.warning} warning{h.topCause ? ` · ${h.topCause}` : ''}
                   </button>
                 </li>
               ))}
             </ul>
+            {history.length > 0 && <ClearHistory onClear={clearHistory} />}
+            {historyNote && <p className="cv-help" role="status" data-hint="diagnose-history-cleared">{historyNote}</p>}
+            <KeptPatterns patterns={patterns} when={(ms) => times.when(ms, false)} onDelete={deletePattern} />
           </form>
         )}
 
         {run && !report && (
           <div className="cv-diagnose-progress" data-region="diagnose-progress">
-            <p>{t('diagnose.running', { scope: run.scope || '…' })}</p>
+            <p>{t('diagnose.running', { scope: run.scope })}</p>
             <progress max={1} value={fraction(run)} aria-label={t('diagnose.running', { scope: run.scope })} />
+            {phaseOf(run) !== 'reading' && <p className="cv-help" role="status" data-hint="diagnose-phase" data-phase={phaseOf(run)}>{t(phaseOf(run) === 'judging' ? 'diagnose.phase.judging' : args.scope === 'path' && !meraki ? 'diagnose.phase.path' : 'diagnose.phase.starting')}</p>}
             <ul>
               {run.order.map((d) => {
                 const s = run.devices[d];
@@ -459,18 +651,77 @@ export function DiagnosePanel() {
                 );
               })}
             </ul>
-            {run.error && <p className="cv-help cv-update-problem" role="alert">{t('diagnose.failed', { error: run.error })}</p>}
             {running && (
-              <button type="button" className="cv-btn cv-btn-stop" data-action="diagnose-cancel" onClick={() => void ipc.diagnoseCancel(run.runId)}>
-                {t('diagnose.cancel')}
+              <button type="button" className="cv-btn cv-btn-stop" data-action="diagnose-cancel" disabled={run.stopping}
+                onClick={() => {
+                  setRun({ ...run, stopping: true });
+                  void ipc.diagnoseCancel(run.runId);
+                }}>
+                {t(run.stopping ? 'diagnose.stopping' : 'diagnose.cancel')}
               </button>
             )}
+            {run.stopping && <p className="cv-help" role="status" data-hint="diagnose-stopping">{t('diagnose.stoppingNote')}</p>}
           </div>
         )}
 
-        {report && <ReportView report={report} changes={changes} onReview={(id) => openApproval(id)} onExportMd={() => void exportMd(report)} onExportPdf={() => void exportPdf(report)} onProposeAgain={(seq) => void ipc.diagnosePropose(report.id, seq).catch((e) => setProblem(String(e)))} onKeep={async (seq) => { try { await ipc.diagnosePatternSave(report.id, seq); return null; } catch (e) { return String(e); } }} />}
+        {report && <ReportView report={report} late={stoppedLate(run, report)} written={written?.report === report.id ? written.path : null} onWritten={(path) => setWritten({ report: report.id, path })} changes={changes} onReview={(id) => openApproval(id)} onExportMd={() => void exportMd(report)} onExportPdf={() => void exportPdf(report)} onProposeAgain={(seq) => void ipc.diagnosePropose(report.id, seq).catch((e) => setProblem(String(e)))} onKeep={async (seq) => { try { await ipc.diagnosePatternSave(report.id, seq); return null; } catch (e) { return String(e); } }} />}
       </div>
     </section>
+  );
+}
+
+/** Deletes the open project's earlier diagnoses, once the engineer has
+ *  said yes to the question. */
+function ClearHistory({ onClear }: { onClear: () => Promise<void> }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-clear-history" onClick={() => setAsking(true)}>{t('diagnose.clearHistory')}</button>;
+  }
+  return (
+    <div className="cv-diagnose-keep" data-region="diagnose-clear-ask">
+      <p>{t('diagnose.clearAsk')}</p>
+      <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="diagnose-clear-yes" onClick={() => { setAsking(false); void onClear(); }}>{t('diagnose.clearYes')}</button>
+      <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-clear-no" onClick={() => setAsking(false)}>{t('diagnose.clearNo')}</button>
+    </div>
+  );
+}
+
+/** The fixes kept as patterns, newest first. One of this project's has
+ *  Delete; one kept in another project shows only the kind of cause, as the
+ *  backend gives it, and is deleted only from the project that kept it. */
+function KeptPatterns({ patterns, when, onDelete }: { patterns: DiagnosePattern[]; when: (ms: number) => string; onDelete: (id: number) => Promise<void> }) {
+  const [asking, setAsking] = useState<number | null>(null);
+  return (
+    <div className="cv-diagnose-patterns" data-region="diagnose-patterns">
+      <h4>{t('diagnose.patterns')}</h4>
+      {patterns.length === 0 ? (
+        <p className="cv-help" data-hint="diagnose-no-patterns">{t('diagnose.noPatterns')}</p>
+      ) : (
+        <>
+          <p className="cv-help">{t('diagnose.patternsHint')}</p>
+          <ul className="cv-diagnose-history">
+            {patterns.map((p) => (
+              <li key={p.id} data-pattern={p.id}>
+                <span>
+                  <strong>{p.cause}</strong> · {p.playbook}{p.platform ? ` · ${p.platform}` : ''} · {when(p.savedMs)}
+                  {p.sameProject && p.symptom ? <> · “{p.symptom}”</> : null}
+                  {!p.sameProject && <span className="cv-help"> · {t('diagnose.patternElsewhere')}</span>}
+                </span>
+                {!p.sameProject ? null : asking === p.id ? (
+                  <span className="cv-diagnose-keep" data-region="diagnose-pattern-delete-ask">
+                    {t('diagnose.patternDeleteAsk')}{' '}
+                    <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="diagnose-pattern-delete-yes" onClick={() => { setAsking(null); void onDelete(p.id); }}>{t('diagnose.patternDeleteYes')}</button>
+                    <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-pattern-delete-no" onClick={() => setAsking(null)}>{t('diagnose.patternDeleteNo')}</button>
+                  </span>
+                ) : (
+                  <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-pattern-delete" onClick={() => setAsking(p.id)}>{t('diagnose.patternDelete')}</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -501,7 +752,7 @@ function Gaps({ gaps }: { gaps: DiagnoseGap[] }) {
     <ul>
       {byReason(gaps).map((g) => (
         <li key={g.why} data-reason={g.why}>
-          {g.devices.map((d, i) => <span key={d}>{i > 0 && ', '}<strong data-device={d}>{d}</strong></span>)} — {g.why}
+          {g.devices.map((d, i) => <span key={d}>{i > 0 && ', '}<strong data-device={d}>{d}</strong></span>)} — <Said text={g.why} />
         </li>
       ))}
     </ul>
@@ -520,7 +771,7 @@ function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
           <ul>
             {inv.unknown.map((u) => (
               <li key={u.cause} data-hypothesis={u.cause} data-state={u.state}>
-                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.investigation.state.${u.state}`)}</span> <strong>{u.title}</strong> <span className="cv-help">{u.why}</span>
+                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.investigation.state.${u.state}`)}</span> <strong>{u.title}</strong> <span className="cv-help"><Said text={u.why} /></span>
                 {u.devices.length > 0 && <Gaps gaps={u.devices} />}
               </li>
             ))}
@@ -541,7 +792,7 @@ function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
         {inv.byHand.length > 0 && (
           <>
             <h4>{t('diagnose.investigation.byHand')}</h4>
-            <ul data-hint="diagnose-by-hand">{inv.byHand.map((n, i) => <li key={i}>{n}</li>)}</ul>
+            <ul data-hint="diagnose-by-hand">{inv.byHand.map((n, i) => <li key={i}><Said text={n} /></li>)}</ul>
           </>
         )}
       </div>
@@ -549,8 +800,13 @@ function InvestigationView({ inv }: { inv: DiagnoseInvestigation }) {
   );
 }
 
-function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProposeAgain, onKeep }: {
+function ReportView({ report, late, written, onWritten, changes, onReview, onExportMd, onExportPdf, onProposeAgain, onKeep }: {
   report: DiagnoseReport;
+  /** Stop was pressed once there was nothing left to stop. */
+  late: boolean;
+  /** Where the last file saved from this report went. */
+  written: string | null;
+  onWritten: (path: string) => void;
   changes: ReturnType<typeof useStore.getState>['aiChanges'];
   onReview: (id: string | null) => void;
   onExportMd: () => void;
@@ -559,7 +815,9 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
   /** Keeps a verified fix as a pattern; resolves to an error to show, or null. */
   onKeep: (seq: number) => Promise<string | null>;
 }) {
+  const times = useTimes();
   const waiting = waitingProposals(report, changes);
+  const unchecked = uncheckedOnce(report.notChecked);
   const titleOf = (id: string) => report.findings.find((f) => f.id === id);
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const [downloadProblem, setDownloadProblem] = useState<string | null>(null);
@@ -569,7 +827,8 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
     setDownloadProblem(null);
     try {
       const bytes = await ipc.proposalDownload(id, 'md');
-      await saveExport(`${slug(projectName)}-proposal-${id}.md`, bytes, 'text/markdown');
+      const path = await saveExport(`${slug(projectName)}-proposal-${id}.md`, bytes, 'text/markdown', useStore.getState().settings.exportFolder);
+      if (path) onWritten(path);
     } catch (e) {
       setDownloadProblem(e instanceof Error ? e.message : String(e));
     }
@@ -582,9 +841,11 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         <ExportVendorSafe />
         <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-explain" onClick={() => useStore.getState().askAi(null, explainPrompt(report))}>{t('diagnose.explain')}</button>
       </div>
+      {written && <p className="cv-help" role="status" data-hint="diagnose-saved">{t('changes.saved', { path: written })} <ShowInFolder path={written} /></p>}
       <MapControls report={report} />
       <h4>{t('diagnose.summary')}</h4>
-      <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}>{l}</li>)}</ul>
+      <ul className="cv-diagnose-summary" data-region="diagnose-summary">{report.summary.map((l, i) => <li key={i}><Said text={l} /></li>)}</ul>
+      {late && <p className="cv-help" data-hint="diagnose-stop-late">{t('diagnose.stopLate')}</p>}
       {report.cancelled && <p className="cv-help">{t('diagnose.stoppedNote')}</p>}
 
       {(report.specialists?.length ?? 0) > 0 && (
@@ -603,7 +864,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       {(report.timeline?.length ?? 0) > 1 && (
         <details className="cv-diagnose-timeline" data-region="diagnose-timeline">
           <summary>{t('diagnose.timeline', { count: report.timeline!.length })}</summary>
-          <ol>{report.timeline!.map((s, i) => <li key={i}><strong>{s.title}</strong> — {s.detail}</li>)}</ol>
+          <ol>{report.timeline!.map((s, i) => <li key={i}><strong>{s.title}</strong> — <Said text={s.detail} /></li>)}</ol>
         </details>
       )}
       {(report.seenBefore?.length ?? 0) > 0 && (
@@ -612,7 +873,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <ul>
             {report.seenBefore!.map((p) => (
               <li key={p.pattern} data-pattern={p.pattern} data-found={p.foundNow ? 'yes' : 'no'}>
-                {t('diagnose.seenLine', { when: new Date(p.savedMs).toLocaleDateString(), title: p.title })} — {t(p.foundNow ? 'diagnose.seenFound' : 'diagnose.seenNotFound')}
+                {t('diagnose.seenLine', { when: times.day(p.savedMs), title: p.title })} — {t(p.foundNow ? 'diagnose.seenFound' : 'diagnose.seenNotFound')}
                 {p.sameProject && p.symptom && <span className="cv-help"> · “{p.symptom}”</span>}
                 {p.sameProject && p.commands.length > 0 && <pre className="cv-mono">{p.commands.join('\n')}</pre>}
               </li>
@@ -626,14 +887,14 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <ul className="cv-diagnose-hypotheses" data-region="diagnose-hypotheses">
             {report.hypotheses!.map((h) => (
               <li key={h.cause} data-hypothesis={h.cause} data-status={h.status} className={`is-${h.status}`}>
-                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.hypothesis.${h.status}`)}</span> <strong>{h.title}</strong> <span className="cv-help">{h.why}</span>
+                <span className="cv-diagnose-hypothesis-status">{t(`diagnose.hypothesis.${h.status}`)}</span> <strong>{h.title}</strong> <span className="cv-help"><Said text={h.why} /></span>
                 {h.status === 'not_checked' && (h.left?.length ?? 0) > 0 && (
                   <div className="cv-help" data-hint="diagnose-hypothesis-left">
                     {t('diagnose.hypothesis.left', { count: h.left!.length })}
                     <Gaps gaps={h.left!} />
                   </div>
                 )}
-                {h.note && <div className="cv-help" data-hint="diagnose-hypothesis-note">{h.note}</div>}
+                {h.note && <div className="cv-help" data-hint="diagnose-hypothesis-note"><Said text={h.note} /></div>}
               </li>
             ))}
           </ul>
@@ -646,13 +907,13 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       <ol className="cv-diagnose-causes">
         {report.causes.map((c) => (
           <li key={c.id} data-cause={c.id.split('|')[0]} className={`is-${c.severity}`}>
-            <strong>{c.title}</strong> <span className="cv-help">{t('diagnose.confidence', { pct: Math.round(c.confidence * 100) })}</span>
-            <p>{c.why}</p>
+            <strong>{c.title}</strong> <span className="cv-help">{c.risk ? t('diagnose.riskNotCause') : t('diagnose.confidence', { pct: Math.round(c.confidence * 100) })}</span>
+            <p><Said text={c.why} /></p>
             {c.supporting.length > 0 && (
-              <details><summary>{t('diagnose.supporting')}</summary><pre className="cv-mono">{c.supporting.join('\n')}</pre></details>
+              <details><summary>{t('diagnose.supporting')}</summary><pre className="cv-mono">{c.supporting.map((l) => restampEvidence(l, times.when)).join('\n')}</pre></details>
             )}
             {c.rulingOut.length > 0 && (
-              <details><summary>{t('diagnose.rulingOut')}</summary><ul>{c.rulingOut.map((r, i) => <li key={i}>{r}</li>)}</ul></details>
+              <details><summary>{t('diagnose.rulingOut')}</summary><ul>{c.rulingOut.map((r, i) => <li key={i}><Said text={r} /></li>)}</ul></details>
             )}
           </li>
         ))}
@@ -671,16 +932,17 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
       {downloadProblem && <p className="cv-help cv-update-problem" role="alert">{downloadProblem}</p>}
       <ol className="cv-diagnose-plan" data-region="diagnose-plan">
         {report.plan.map((s) => {
-          const state = stepState(s, changes);
+          const state = stepState(s, changes, report.queue, report.api);
+          const undecided = state === 'left' ? leftBy(s, report.plan, changes) : null;
           return (
             <li key={s.seq} data-step={s.seq} data-state={state}>
-              <strong>{s.title}</strong> <span className="cv-help">· {s.device} · {t(`diagnose.step.${state}`)}</span>
+              <strong>{s.title}</strong> <span className="cv-help">· {s.device} · {undecided !== null ? t('diagnose.step.leftBy', { step: undecided }) : t(`diagnose.step.${state}`, { step: waitsFor(s, report.queue) ?? '' })}</span>
               {s.commands.length > 0 && <pre className="cv-mono">{s.commands.join('\n')}</pre>}
-              {s.risk && <p><em>{t('diagnose.risk')}:</em> {s.risk}</p>}
-              <p><em>{t('diagnose.impact')}:</em> {s.impact}</p>
+              {s.risk && <p><em>{t('diagnose.risk')}:</em> <Said text={s.risk} /></p>}
+              <p><em>{t('diagnose.impact')}:</em> <Said text={s.impact} /></p>
               {s.verify.length > 0 && <p><em>{t('diagnose.verify')}:</em> <code>{s.verify.join(', ')}</code></p>}
-              <p className="cv-help"><em>{t('diagnose.rollback')}:</em> {s.rollback}</p>
-              {s.note && <p className="cv-help">{s.note}</p>}
+              <p className="cv-help"><em>{t('diagnose.rollback')}:</em> <Said text={s.rollback} /></p>
+              {s.note && <p className="cv-help" data-hint="diagnose-step-note"><Said text={s.note} /></p>}
               {state === 'pending' && s.proposalId && (
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-open-step" onClick={() => onReview(s.proposalId)}>{t('aiChat.openApproval')}</button>
               )}
@@ -691,7 +953,7 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
                 <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-download-step" title={t('changes.downloadHint')} onClick={() => void downloadStep(s.apiProposalId ?? s.proposalId ?? '')}>{t('changes.downloadProposal')}</button>
               )}
               {canProposeAgain(state) && (
-                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{state === 'suggested' ? t('diagnose.proposeSuggested') : t('diagnose.proposeAgain')}</button>
+                <button type="button" className="cv-btn cv-btn-small" data-action="diagnose-propose-again" onClick={() => onProposeAgain(s.seq)}>{state === 'suggested' || state === 'left' ? t('diagnose.proposeSuggested') : t('diagnose.proposeAgain')}</button>
               )}
               {canKeepAsPattern(s, changes, !!report.symptom) && <KeepPattern seq={s.seq} report={report} onKeep={onKeep} />}
             </li>
@@ -712,11 +974,13 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
                 onMouseLeave={() => useStore.getState().setDiagnosisHover(null)}
               >
                 <strong>{h.device}</strong> <span className="cv-help">({h.inPort || '-'} → {h.outPort || '-'}){report.path?.firstBreak === i ? ` — ${t('diagnose.breaksHere')}` : ''}</span>
-                <ul>{h.checks.map((c, j) => <li key={j} className={c.ok ? 'is-ok' : 'is-bad'}>{c.what}: {c.detail}</li>)}</ul>
+                <ul>{h.checks.map((c, j) => <li key={j} className={c.ok ? 'is-ok' : 'is-bad'}>{c.what}: <Said text={c.detail} /></li>)}</ul>
               </li>
             ))}
           </ol>
-          {report.path.note && <p className="cv-help">{report.path.note}</p>}
+          {otherBreaks(report.path).map((b) => <p key={b.leg} data-hint="diagnose-other-break">{t('diagnose.otherBreak', { n: b.leg, device: b.device, why: b.why })}</p>)}
+          {(report.path.openEnds ?? []).map((s) => <p key={s} data-hint="diagnose-open-end"><Said text={s} /></p>)}
+          {report.path.note && <p className="cv-help"><Said text={report.path.note} /></p>}
         </>
       )}
 
@@ -727,14 +991,15 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
           <ul className="cv-diagnose-findings">
             {g.findings.map((f) => (
               <li key={f.id} data-check={f.check}>
-                <strong>{f.device}</strong> — {f.says}
-                {f.evidence.length > 0 && <pre className="cv-mono">{f.evidence.join('\n')}</pre>}
+                <strong>{f.device}</strong> — <Said text={f.says} />
+                {f.evidence.length > 0 && <pre className="cv-mono">{f.evidence.map((l) => restampEvidence(l, times.when)).join('\n')}</pre>}
                 {findingSources(f).length > 0 && (
                   <ul className="cv-help cv-diagnose-cites" data-region="diagnose-cites">
                     {findingSources(f).map((c, i) => (
                       <li key={i}>
-                        {t('diagnose.cite', { device: c.device, command: c.command, time: c.atMs > 0 ? new Date(c.atMs).toLocaleString() : t('diagnose.citeNoTime') })}
+                        {t('diagnose.cite', { device: c.device, command: c.command, time: c.atMs > 0 ? times.when(c.atMs) : t('diagnose.citeNoTime') })}
                         {c.earlierRun && <> ({t('diagnose.citeEarlier')})</>}
+                        {c.collected && <> ({t('diagnose.citeCollected')})</>}
                       </li>
                     ))}
                   </ul>
@@ -756,20 +1021,21 @@ function ReportView({ report, changes, onReview, onExportMd, onExportPdf, onProp
         </details>
       )}
       <details open={report.notChecked.some((n) => n.check === '*')}>
-        <summary>{t('diagnose.notChecked')} ({report.notChecked.length})</summary>
-        <ul data-region="diagnose-not-checked">{report.notChecked.map((n, i) => <li key={i}><strong>{n.device}</strong> {n.check === '*' ? '' : `${n.check}: `}{n.why}</li>)}</ul>
+        <summary>{t('diagnose.notChecked')} ({unchecked.length})</summary>
+        <ul data-region="diagnose-not-checked">{unchecked.map((n, i) => <li key={i}>{n.title ? <>{n.title} — <Said text={n.why} /> <span className="cv-help">({n.devices.join(', ')})</span></> : <><strong>{n.devices.join(', ')}</strong> <Said text={n.why} /></>}</li>)}</ul>
       </details>
       {report.diff && (
         <>
           <h4>{t('diagnose.diff')}</h4>
-          <p>{t('diagnose.diffLine', { new: report.diff.new.length, resolved: report.diff.resolved.length, unchanged: report.diff.unchanged })}</p>
+          <p>{t(report.diff.notChecked?.length ? 'diagnose.diffLineUnchecked' : 'diagnose.diffLine', { new: report.diff.new.length, resolved: report.diff.resolved.length, unchanged: report.diff.unchanged, unchecked: report.diff.notChecked?.length ?? 0 })}</p>
           <ul>
             {report.diff.new.map((id) => <li key={id}>+ {titleOf(id)?.device} — {titleOf(id)?.says}</li>)}
             {report.diff.resolved.map((x, i) => <li key={i}>− {x}</li>)}
+            {(report.diff.notChecked ?? []).map((x, i) => <li key={`u${i}`}>{t('diagnose.diffUnchecked', { finding: x })}</li>)}
           </ul>
         </>
       )}
-      <p className="cv-help">{t('diagnose.playbooks', { list: report.playbooks.join(', ') })}</p>
+      <p className="cv-help">{report.playbooks.length > 0 ? t('diagnose.playbooks', { list: report.playbooks.join(', ') }) : t('diagnose.playbooksNone')}</p>
     </div>
   );
 }

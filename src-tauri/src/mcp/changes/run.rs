@@ -30,7 +30,7 @@ pub(super) fn note_readings(
 ) -> Result<(), String> {
     let t = &c.targets[i];
     for (p, r) in planned.plan.steps.iter().zip(reads) {
-        let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
+        let body = json!({ "seq": t.seq, "device": t.device, "address": t.address, "port": t.port, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
         note(host, c, kind, ledger::CORELENS, body, secrets)?;
     }
     Ok(())
@@ -59,24 +59,27 @@ pub(super) async fn read_neighbours(
 ) -> Vec<Vec<checks::Read>> {
     let mut out = Vec::new();
     for n in neighbours {
-        let address = super::super::login_for(host.state, project_id, &n.id).map(|(_, a, _)| a);
-        match address {
-            Ok(a) if a == n.address => {}
-            Ok(a) => {
-                out.push(checks::not_read(&n.planned, &format!("{} is at {a} in the project now, not at {}, the address the proposal listed, so Corelens did not dial it", n.label, n.address), secrets));
+        let login = match super::super::login_for(host.state, project_id, &n.id, host.ssh_port) {
+            Ok(l) if l.address == n.address && l.port == n.port => l,
+            Ok(l) => {
+                let (now, then) = (
+                    crate::device_port::place(&l.address, l.port),
+                    crate::device_port::place(&n.address, n.port),
+                );
+                out.push(checks::not_read(&n.planned, &format!("{} is at {now} in the project now, not at {then}, the address the proposal listed, so Corelens did not dial it", n.label), secrets));
                 continue;
             }
             Err(e) => {
                 out.push(checks::not_read(&n.planned, &e, secrets));
                 continue;
             }
-        }
+        };
         // The login and the identification after it: under the device's
         // timer, all of it within the login's allowance.
-        let login = open_session_as(
+        let login = open_login(
             host,
             project_id,
-            &n.id,
+            login,
             NEIGHBOUR_USE,
             For {
                 change: change_id,
@@ -99,14 +102,16 @@ pub(super) async fn read_neighbours(
                 continue;
             }
         };
-        if session.address != n.address || session.platform != n.platform {
+        if session.address != n.address || session.port != n.port || session.platform != n.platform
+        {
+            let at = session.place();
             session.wire.close().await;
             out.push(checks::not_read(
                 &n.planned,
                 &format!(
                     "{} ({}) identifies as {}, not as {}, the platform its checks were planned for",
                     n.label,
-                    session.address,
+                    at,
                     session.platform.name(),
                     n.platform.name()
                 ),
@@ -144,10 +149,22 @@ pub(super) fn note_neighbour_readings(
 ) -> Result<(), String> {
     let t = &c.targets[i];
     for (p, r) in n.planned.plan.steps.iter().zip(reads) {
-        let body = json!({ "seq": t.seq, "device": n.label, "address": n.address, "of": t.device, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
+        let body = json!({ "seq": t.seq, "device": n.label, "address": n.address, "port": n.port, "of": t.device, "ranMs": r.reading.ran_ms, "clock": r.reading.clock, "command": p.command, "step": p.step, "status": r.reading.status, "output": r.reading.output, "why": r.reading.why });
         note(host, c, kind, ledger::CORELENS, body, secrets)?;
     }
     Ok(())
+}
+
+/// How many of the lines typed the running configuration holds, where the
+/// device confirmed `elsewhere` of them another way.
+pub(super) fn lines_there(typed: usize, elsewhere: usize) -> String {
+    let lines = counted(typed, "configuration line", "configuration lines");
+    match (typed, typed.saturating_sub(elsewhere)) {
+        (1, 1) => format!("The {lines} is in the running configuration."),
+        (n, there) if n == there => format!("All {lines} are in the running configuration."),
+        (_, 1) => format!("1 of {lines} is in the running configuration."),
+        (_, there) => format!("{there} of {lines} are in the running configuration."),
+    }
 }
 
 /// One planned check as the record's verification list says it.
@@ -159,8 +176,8 @@ pub(super) fn check_said(r: &checks::CheckRow) -> String {
         checks::Compared::Facts => {
             let regressed = r.regressions();
             format!(
-                "Compared before and after: {} fact(s) moved, {} of them not expected.",
-                r.moved.len(),
+                "Compared before and after: {} moved, {} of them not expected.",
+                counted(r.moved.len(), "fact", "facts"),
                 regressed
             )
         }
@@ -259,6 +276,7 @@ pub(super) async fn run_target_logged(
         host.state,
         &target,
         &change.targets[i].address,
+        change.targets[i].port,
         Some(&change.id),
     ) {
         let t = &mut change.targets[i];
@@ -269,7 +287,7 @@ pub(super) async fn run_target_logged(
     // Nothing is sent to the device, not even the login's reads, before
     // the ledger holds that its push started.
     let t = &change.targets[i];
-    let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "platform": t.platform_name, "lines": t.commands.len() });
+    let started = json!({ "seq": t.seq, "device": t.device, "address": t.address, "port": t.port, "platform": t.platform_name, "lines": t.commands.len() });
     if let Err(e) = note(
         host,
         change,
@@ -286,14 +304,10 @@ pub(super) async fn run_target_logged(
     change.targets[i].status = TargetStatus::Running;
     change.targets[i].message = "Logging in…".into();
     record(host, change);
-    let (address, platform) = (
-        change.targets[i].address.clone(),
-        change.targets[i].platform,
-    );
     let mut s = match open_approved(
         host,
         project_id,
-        (&target, &address, platform),
+        &change.targets[i],
         For {
             change: &change.id,
             step: "push",
@@ -317,9 +331,9 @@ pub(super) async fn run_target_logged(
         crate::applog::warn(
             "change",
             &format!(
-                "change {id} on device {}: {} exchange(s) not recorded in the ledger",
+                "change {id} on device {}: {} not recorded in the ledger",
                 i + 1,
-                s.wire.failures().len()
+                counted(s.wire.failures().len(), "exchange", "exchanges")
             ),
         );
     }
@@ -486,7 +500,7 @@ pub(super) async fn run_on(
             t.message = format!(
                 "Nothing was changed: {} ({}), which this change reaches, could not be read before it ({}). Its checks could never be compared after the change, so the change could not be confirmed; only reads were sent. Propose it again once {} can be read.",
                 gate_line(&n.label, secrets),
-                n.address,
+                crate::device_port::place(&n.address, n.port),
                 gate(&why, secrets),
                 gate_line(&n.label, secrets)
             );
@@ -788,10 +802,19 @@ pub(super) async fn run_on(
         .neighbours
         .iter()
         .zip(neighbours_before.iter().zip(&neighbours_after))
-        .map(|(n, (b, a))| checks::compare(&n.planned, &n.label, &n.address, b, a, secrets))
+        .map(|(n, (b, a))| {
+            checks::compare(&n.planned, &n.label, (&n.address, n.port), b, a, secrets)
+        })
         .collect();
     let compared = checks::combine(
-        checks::compare(&lines.checks, &device, &address, &baseline, &post, secrets),
+        checks::compare(
+            &lines.checks,
+            &device,
+            (&address, change.targets[i].port),
+            &baseline,
+            &post,
+            secrets,
+        ),
         others,
     );
     // Each check names its device, its command and when it ran; the time
@@ -805,7 +828,7 @@ pub(super) async fn run_on(
         }
     };
     if let Some((c, at)) = &took {
-        let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
+        let body = json!({ "seq": change.targets[i].seq, "device": device, "address": address, "port": change.targets[i].port, "ranMs": at, "clock": "computed", "command": c.command, "ok": c.ok, "output": c.output });
         noted(note(
             host,
             change,
@@ -820,6 +843,7 @@ pub(super) async fn run_on(
             "seq": change.targets[i].seq,
             "device": row.device,
             "address": row.address,
+            "port": row.port,
             "of": device,
             "ranMs": row.after.as_ref().map(|r| r.ran_ms),
             "baselineMs": row.before.as_ref().map(|r| r.ran_ms),
@@ -1304,7 +1328,7 @@ pub(super) async fn refused_line(
                     let t = &mut change.targets[i];
                     if back {
                         t.status = TargetStatus::PushFailed;
-                        t.message = format!("A line was refused ({why}); the {} line(s) typed before it were rolled back by their reverse, and nothing else was touched.", entered.len());
+                        t.message = format!("A line was refused ({why}); the {} typed before it {} rolled back by {} reverse, and nothing else was touched.", counted(entered.len(), "line", "lines"), if entered.len() == 1 { "was" } else { "were" }, if entered.len() == 1 { "its" } else { "their" });
                     } else {
                         t.status = TargetStatus::RollbackFailed;
                         t.message = format!("A line was refused ({why}); the lines typed before it were taken out by their reverse, but the running configuration still differs from before the push. Check the device by hand.");
@@ -1452,14 +1476,7 @@ pub(super) async fn lines_took_effect(
         } else {
             String::new()
         };
-        let first = if confirmed.is_empty() {
-            format!("All {configured} configuration line(s) are in the running configuration.")
-        } else {
-            format!(
-                "{} of {configured} configuration line(s) are in the running configuration.",
-                configured - confirmed.len()
-            )
-        };
+        let first = lines_there(configured, confirmed.len());
         return Check {
             command: TOOK_EFFECT.into(),
             ok: true,

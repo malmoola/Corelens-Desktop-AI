@@ -68,6 +68,7 @@ const stub = {
       attached("192.0.2.61", "00:00:5e:00:53:62", "Gi0/2"),
     ])], notVisited: [], failures: [], cancelled: false },
   },
+  began: NOW - 10 * DAY - 60000,
   sweeps: [
     { id: "sweep-2", takenAt: NOW - 1 * DAY, subnets: ["192.0.2.0/24"], scanned: 254, alive: 3, complete: true },
     { id: "sweep-1", takenAt: NOW - 8 * DAY, subnets: ["192.0.2.0/24"], scanned: 254, alive: 3, complete: true },
@@ -107,6 +108,7 @@ await page.addInitScript(({ p, s }) => {
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project")
         return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
+      if (cmd === "list_collection_runs") return Promise.resolve([{ id: "col-1", projectId: p.meta.id, seed: "192.0.2.2", startedMs: s.began, finishedMs: s.began + 60000, status: "finished", planOnly: false, diagnosticDir: null, source: "live", devices: 1 }]);
       if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
       if (cmd === "list_crawl_runs") return Promise.resolve(s.crawls);
@@ -156,6 +158,8 @@ const options = await page.locator(".cv-ingest-run option").allInnerTexts();
 check("every kept run is offered, newest first: sweeps, a collection, a crawl",
   options.length === 4 && options[0].startsWith("Sweep") && options[1].startsWith("Sweep")
     && options[2].startsWith("Collection") && options[3].startsWith("Crawl"), options.join(" | "));
+check("the collection by when it began and what it was pointed at, not by the id it is kept under",
+  options[2].includes(await page.evaluate(async (ms) => (await import("/src/lib/runName.ts")).runName(ms), NOW - 10 * DAY - 60000)) && options[2].endsWith(": 192.0.2.2") && !/col-1/.test(options[2]), options[2]);
 check("the newest is planned at once",
   (await page.locator(".cv-ingest-ready").innerText()).startsWith("3 addresses"),
   await page.locator(".cv-ingest-ready").innerText());
@@ -307,6 +311,14 @@ const csv = await page.evaluate(() => {
 check("the comparison exports as CSV",
   csv.startsWith("Address,Change,MAC before,MAC after,Name") && csv.includes("192.0.2.30,MAC changed,00:00:5e:00:53:30,00:00:5e:00:53:99,SWAPPED"),
   csv.slice(0, 200));
+{
+  const show = page.locator('.cv-lab-said [data-action="show-in-folder"]');
+  check("the line saying where the comparison went offers Show in folder", /Saved to \/exports\//.test(await page.locator(".cv-lab-said").innerText().catch(() => "")) && (await show.count()) === 1);
+  await show.click().catch(() => undefined);
+  await settle(page);
+  const opened = await page.evaluate(() => window.__cvCalls.filter((c) => c.cmd === "open_attachment").at(-1)?.args ?? null);
+  check("which shows that file's folder", typeof opened?.path === "string" && opened.path.startsWith("/exports/") && opened.reveal === true, JSON.stringify(opened));
+}
 
 await browser.close();
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);

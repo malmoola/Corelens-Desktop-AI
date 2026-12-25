@@ -37,7 +37,9 @@ pub use sweep::{
     parse_cidr, parse_subnets, parse_sweepable_cidr, within_any, Cidr, CidrError, SweepEvent,
     SweepHit, SweepOptions,
 };
-pub use traceroute::{run_traceroute, TracerouteHop, TracerouteProbe, TracerouteResult};
+pub use traceroute::{
+    run_traceroute, run_traceroute_until, TracerouteHop, TracerouteProbe, TracerouteResult,
+};
 pub use types::{
     HealthStatus, ObjectKind, Outcome, ProbeConfig, ProbeKind, ProbeResult, StatusTransition,
 };

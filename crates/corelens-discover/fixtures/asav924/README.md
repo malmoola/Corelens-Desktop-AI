@@ -13,5 +13,5 @@ Every file here is the active unit's reply to the command its name spells;
 (its own rules for traffic to the management interface).
 
 The readers in `crates/corelens-collect/src/readers/asa.rs` are tested on
-them, and the session conformance suite has both session engines read each
+them, and the session conformance suite has the session engine read each
 one as the ASA catalog's step for its command.

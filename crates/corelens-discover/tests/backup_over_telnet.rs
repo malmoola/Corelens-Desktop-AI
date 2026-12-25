@@ -208,6 +208,8 @@ async fn back_up(options: BackupOptions) -> (corelens_discover::capture::BackupR
     });
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "sw-telnet".into(),
             ..Default::default()
@@ -332,6 +334,8 @@ async fn a_refused_login_over_telnet_fails_the_device_and_says_so() {
     let (tx, _rx) = mpsc::channel(256);
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "sw-telnet".into(),
             ..Default::default()
@@ -350,5 +354,120 @@ async fn a_refused_login_over_telnet_fails_the_device_and_says_so() {
     .await;
     assert!(run.saved.is_empty());
     assert_eq!(run.failed.len(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// ------------------------------------- asked again, and how it was reached
+
+use corelens_discover::capture::{read_again, BackupEvent, Reread, RereadError, TRYING_TELNET};
+
+/// One device asked again for its running configuration, with every note
+/// the asking said on the way.
+async fn ask_again(
+    options: BackupOptions,
+    login: Credentials,
+) -> (
+    Result<corelens_discover::capture::Reading, RereadError>,
+    Vec<String>,
+) {
+    let (tx, mut rx) = mpsc::channel(256);
+    let asked = read_again(
+        &BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
+            address: "127.0.0.1".into(),
+            name: "sw-telnet".into(),
+            ..Default::default()
+        },
+        &login,
+        &options,
+        &Reread::Configuration(BackupKind::Running),
+        corelens_discover::showcmd::Paging::Auto,
+        "20261202-130000",
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        &tx,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await;
+    // A note is in the channel before the asking goes on, so every one
+    // said is here by the time it has returned.
+    let mut notes = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        if let BackupEvent::Note { text, .. } = event {
+            notes.push(text);
+        }
+    }
+    (asked, notes)
+}
+
+/// A device asked again over telnet says so in what it returns: whoever
+/// shows the answer can say the login and the answer crossed in clear text.
+#[tokio::test]
+async fn a_device_asked_again_over_telnet_says_it_was_telnet() {
+    let (port, connections) = telnet_switch().await;
+    let root = temp_root("again-only");
+    let (asked, notes) =
+        ask_again(options(root.clone(), Transport::Telnet, 22, port), login()).await;
+    let reading = asked.unwrap_or_else(|e| panic!("the device was asked again: {e}"));
+    assert!(reading.telnet, "reached over telnet");
+    assert!(reading.text.contains("interface GigabitEthernet1/0/200"));
+    assert_eq!(reading.commands, ["show running-config"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    // Telnet was chosen, not fallen back to: there is nothing to note.
+    assert!(notes.is_empty(), "{notes:?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Where nothing answers on SSH and the run allows telnet, the asking says
+/// telnet is tried before it is dialled, and the answer says it came over
+/// telnet. The same form over SSH would have said neither.
+#[tokio::test]
+async fn asked_again_where_nothing_answers_on_ssh_telnet_is_tried_and_said() {
+    let (telnet, connections) = telnet_switch().await;
+    let root = temp_root("again-fallback");
+    let (_held, ssh_port) = closed_port();
+    let (asked, notes) = ask_again(
+        options(root.clone(), Transport::SshThenTelnet, ssh_port, telnet),
+        login(),
+    )
+    .await;
+    let reading = asked.unwrap_or_else(|e| panic!("the device was asked again: {e}"));
+    assert!(reading.telnet, "reached over telnet");
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        notes,
+        [TRYING_TELNET],
+        "said once, before telnet is dialled"
+    );
+    assert!(TRYING_TELNET.contains("trying telnet") && TRYING_TELNET.contains("clear text"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A login the device refuses over telnet has still crossed in clear text:
+/// the note that telnet is tried was said before the refusal, so a failed
+/// asking can say so too.
+#[tokio::test]
+async fn asked_again_a_login_refused_over_telnet_was_still_said_to_go_over_telnet() {
+    let (telnet, connections) = telnet_switch().await;
+    let root = temp_root("again-refused");
+    let (_held, ssh_port) = closed_port();
+    let (asked, notes) = ask_again(
+        options(root.clone(), Transport::SshThenTelnet, ssh_port, telnet),
+        Credentials {
+            username: "fake-user".into(),
+            password: Secret::new("not-the-password"),
+            enable_password: None,
+        },
+    )
+    .await;
+    match asked {
+        Err(RereadError::Connect { error, .. })
+            if matches!(*error, corelens_discover::ssh::SshError::AuthFailed { .. }) => {}
+        Err(other) => panic!("failed for another reason: {other}"),
+        Ok(_) => panic!("a refused login was accepted"),
+    }
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+    assert_eq!(notes, [TRYING_TELNET]);
     let _ = std::fs::remove_dir_all(root);
 }

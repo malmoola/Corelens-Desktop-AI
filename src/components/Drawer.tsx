@@ -23,6 +23,7 @@ import { AttachmentsSection, NeighboursSection } from './inspector/DeviceRelatio
 import { InventorySection } from './inspector/InventorySection';
 import { ChromeIcon } from './chromeIcons';
 import { DiagnoseFindingDrawer, DiagnoseHopDrawer } from './DiagnoseDrawers';
+import { isContainer } from '../lib/deviceKind';
 
 /** What the drawer shows. Window state, never the document. */
 export type DrawerContent =
@@ -117,7 +118,9 @@ function DeviceDrawer({ nodeId }: { nodeId: string }) {
       </div>
       <button type="button" className="cv-btn cv-btn-small" onClick={() => select(nodeId, null)}>{t('drawer.selectOnCanvas')}</button>
       {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} />}
-      <NeighboursSection nodeId={nodeId} />
+      {/* A section or a boundary holds devices and is linked to none; a
+          cloud or a box may be, and shows what it is linked to. */}
+      {!isContainer(node) && <NeighboursSection nodeId={nodeId} />}
       <AttachmentsSection nodeId={nodeId} data={d} />
       <section className="cv-section">
         <h3>{t('drawer.history')}</h3>

@@ -1,8 +1,7 @@
 //! The read-only allowlist, as the collector applies it to every command
 //! before it is sent — catalog entries included. `scripts/allowlist.mjs`
-//! and `sidecar/corelens_sidecar/allowlist.py` implement the same rule and
-//! return the same reason strings; `resources/catalog/allowlist-cases.json`
-//! pins all three to one fixture.
+//! implements the same rule and returns the same reason strings;
+//! `resources/catalog/allowlist-cases.json` pins the two to one fixture.
 //!
 //! The spec's non-negotiable reads: commands must match
 //! `^(show|get|display|dis |diagnose|execute (traceroute|ping)|test |ping|traceroute|/.* print)`
@@ -74,21 +73,6 @@ const LITERALS: &[&str] = &[
     "bridge fdb show",
     "lldpcli show ",
     "lldpctl",
-    "esxcli network nic list",
-    "esxcli network vswitch standard list",
-    "vim-cmd hostsvc/net/query_networkhint",
-    "Get-NetIPConfiguration",
-    "Get-NetRoute",
-    "Get-NetNeighbor",
-    // The JSON forms of the ESXi and Windows reads.
-    "esxcli --formatter=json system version get",
-    "esxcli --formatter=json system hostname get",
-    "esxcli --formatter=json network nic list",
-    "esxcli --formatter=json network ip interface ipv4 get",
-    "esxcli --formatter=json network ip route ipv4 list",
-    "esxcli --formatter=json network ip neighbor list",
-    "Get-NetAdapter",
-    "Get-NetIPAddress",
     "net show ",
     "nv show ",
     "pveversion",
@@ -257,7 +241,6 @@ const FILTERS: &[&str] = &[
     "grep",
     "head",
     "tail",
-    "ConvertTo-Json",
     "format-json",
     "utility",
     "refresh",
@@ -1162,7 +1145,7 @@ mod tests {
         }
     }
 
-    /// The fixture shared with the JavaScript and Python implementations.
+    /// The fixture shared with the JavaScript implementation.
     #[test]
     fn the_shared_cases_agree() {
         let path = concat!(

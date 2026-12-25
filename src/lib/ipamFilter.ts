@@ -20,7 +20,7 @@
  * means to search for that text, and refusing the whole query because
  * `printer` is not a field would be the least useful possible response.
  */
-import type { IpamAddress, IpamCustomField } from './ipam';
+import { covers, toValue, writtenAddress, type IpamAddress, type IpamCustomField } from './ipam';
 import { fieldKey } from './ipamMeta';
 import { matchesQuery, splitQuery, type QueryTerm } from './queryGrammar';
 
@@ -60,7 +60,7 @@ export function parseFilter(query: string, customFields: readonly IpamCustomFiel
 /** The text a bare word searches: everything a person might remember. */
 function haystack(a: IpamAddress): string {
   return [
-    a.address, a.label, a.hostname, a.fqdn, a.owner, a.purpose, a.note, a.mac,
+    writtenAddress(a), a.label, a.hostname, a.fqdn, a.owner, a.purpose, a.note, a.mac,
     a.vlan, a.kind, a.assignment, a.source, ...(a.tags ?? []),
     a.site?.name, a.tenant?.name, a.deviceLabel, a.deviceInterface, ...Object.values(a.custom ?? {}),
   ]
@@ -96,7 +96,7 @@ function fieldValue(a: IpamAddress, field: string): string[] {
     case 'label':
       return [a.label];
     case 'address':
-      return [a.address];
+      return [writtenAddress(a)];
     case 'site':
       return a.site ? [a.site.name] : [];
     case 'tenant':
@@ -158,16 +158,14 @@ export function matchesFilter(a: IpamAddress, terms: readonly FilterTerm[], seen
     if (seenHits(term.value, seen.lastSeen.get(a.address), seen.now) === term.negated) return false;
   }
   const rest = terms.filter((term) => term.field !== 'seen');
+  // A pool is one row, and is found by any address in it.
+  const inside = a.toValue === undefined ? [] : rest.map((term) => term.value).filter((v) => {
+    const value = toValue(v);
+    return value !== null && covers(a, value);
+  });
   return matchesQuery(rest, {
-    text: haystack(a),
-    values: (field) => fieldValue(a, field),
+    text: [haystack(a), ...inside].join(' '),
+    values: (field) => (field === 'address' ? [...fieldValue(a, field), ...inside] : fieldValue(a, field)),
     exact: (field) => EXACT.has(field) || field.startsWith('custom='),
   });
-}
-
-/** Every tag in use, sorted, for offering them rather than making people recall. */
-export function tagsInUse(addresses: readonly IpamAddress[]): string[] {
-  const all = new Set<string>();
-  for (const a of addresses) for (const tag of a.tags ?? []) all.add(tag);
-  return [...all].sort();
 }

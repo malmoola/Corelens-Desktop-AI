@@ -1,9 +1,9 @@
 name: Prepare macOS code signing
 description: >
   Imports the Developer ID certificate into a keychain of its own and points
-  the Tauri bundler and the sidecar script at it, with the notarization key
-  beside it. Does nothing when no certificate secret is configured, so forks
-  and pull requests still build, signed ad hoc.
+  the Tauri bundler at it, with the notarization key beside it. Does nothing
+  when no certificate secret is configured, so forks and pull requests still
+  build, signed ad hoc.
 
 inputs:
   certificate:

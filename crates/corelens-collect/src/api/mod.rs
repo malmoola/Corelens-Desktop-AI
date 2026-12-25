@@ -709,7 +709,6 @@ pub async fn collect_for(
             raw: r.outcome.raw,
             duration_ms: r.outcome.duration_ms,
             error: r.outcome.error,
-            shadow: None,
             engine: Some("api".into()),
             finished_ms: crate::run::now_ms(),
             stall: None,

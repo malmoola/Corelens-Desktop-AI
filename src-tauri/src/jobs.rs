@@ -37,14 +37,22 @@ pub enum Kind {
     /// The icon-library scan, which converts stencils through
     /// LibreOffice and can run for minutes on a big folder.
     IconScan,
-    /// The catalog-driven collection through the sidecar.
+    /// The catalog-driven collection.
     Collect,
     /// A sweep's hosts asked over SNMP what they are.
     SweepIdentify,
+    /// A traceroute run by a device over its SSH session, which can wait
+    /// minutes on hops that do not answer.
+    Traceroute,
+    /// A traceroute this computer runs itself.
+    TraceHere,
+    /// One capture compared with what its device answers now.
+    CompareLive,
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    /// The job as a sentence begins with it: "A crawl".
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Kind::Crawl => "A crawl",
             Kind::Backup => "A backup",
@@ -53,6 +61,9 @@ impl Kind {
             Kind::IconScan => "An icon-library scan",
             Kind::Collect => "A collection",
             Kind::SweepIdentify => "An SNMP identification",
+            Kind::Traceroute => "A traceroute from a device",
+            Kind::TraceHere => "A traceroute from this machine",
+            Kind::CompareLive => "A comparison with a device",
         }
     }
 }
@@ -224,9 +235,13 @@ impl Jobs {
         }
     }
 
-    /// Claims the slot for `kind`, or says who has it.
+    /// Claims the slot for `kind`, or says who has it. A job that was told
+    /// to stop and is still winding down gives its place up here, and is
+    /// reported as ended: its ticket finds another job in the slot when it
+    /// is dropped and says nothing, and whoever follows the reports would
+    /// have it stopping for good.
     pub fn start(self: &Arc<Self>, kind: Kind) -> Result<Ticket, String> {
-        let snapshot = {
+        let (replaced, snapshot, ticket) = {
             let mut slots = self.slots.lock().map_err(|e| e.to_string())?;
             if let Some(running) = slots.get(&kind) {
                 if !running.token.is_cancelled() {
@@ -259,8 +274,11 @@ impl Jobs {
                 total: None,
             };
             let snapshot = running.snapshot(kind, JobState::Running);
-            slots.insert(kind, running);
+            let replaced = slots
+                .insert(kind, running)
+                .map(|old| old.snapshot(kind, JobState::Cancelled));
             (
+                replaced,
                 snapshot,
                 Ticket {
                     jobs: Arc::clone(self),
@@ -270,7 +288,9 @@ impl Jobs {
                 },
             )
         };
-        let (snapshot, ticket) = snapshot;
+        if let Some(ended) = replaced {
+            self.report(ended);
+        }
         self.report(snapshot);
         Ok(ticket)
     }
@@ -304,6 +324,12 @@ impl Jobs {
             }
             None => false,
         }
+    }
+
+    /// How many jobs are running or stopping, without waiting: none is
+    /// counted where the registry is in use at that moment.
+    pub fn count_now(&self) -> usize {
+        self.slots.try_lock().map(|slots| slots.len()).unwrap_or(0)
     }
 
     /// Every job running or stopping right now, oldest first.
@@ -412,6 +438,35 @@ mod tests {
         assert!(!jobs.is_running(Kind::Crawl));
     }
 
+    /// Every job said to be stopping is said to have ended, also one whose
+    /// place the next one took while it was winding down; and once only.
+    #[test]
+    fn a_job_that_was_stopped_is_reported_ended_when_another_takes_its_place() {
+        let jobs = Arc::new(Jobs::default());
+        let heard = recorded(&jobs);
+        let old = jobs.start(Kind::Collect).unwrap();
+        jobs.cancel(Kind::Collect);
+        let new = jobs.start(Kind::Collect).unwrap();
+        drop(old);
+        drop(new);
+        let told: Vec<(u64, JobState)> = heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| (s.id, s.state))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (1, JobState::Running),
+                (1, JobState::Stopping),
+                (1, JobState::Cancelled),
+                (2, JobState::Running),
+                (2, JobState::Complete),
+            ]
+        );
+    }
+
     #[test]
     fn cancelling_nothing_is_harmless() {
         let jobs = Jobs::default();
@@ -493,5 +548,26 @@ mod tests {
         let _newer = jobs.start(Kind::Backup).unwrap();
         progress.set("late", 5, None);
         assert_eq!(jobs.list()[0].done, 0);
+    }
+
+    /// A device's traceroute is a job of its own, named on the wire as the
+    /// page spells it, one at a time, and stopped by its id.
+    #[test]
+    fn a_traceroute_from_a_device_is_a_job_that_can_be_stopped() {
+        let jobs = Arc::new(Jobs::default());
+        let ticket = jobs.start(Kind::Traceroute).unwrap();
+        let refused = jobs.start(Kind::Traceroute).err().unwrap();
+        assert!(
+            refused.starts_with("A traceroute from a device is already running"),
+            "{refused}"
+        );
+        let listed = jobs.list();
+        assert_eq!(
+            serde_json::to_string(&listed[0].kind).unwrap(),
+            "\"traceroute\""
+        );
+        assert!(jobs.cancel_id(listed[0].id));
+        assert!(ticket.token().is_cancelled());
+        assert!(!jobs.is_running(Kind::Traceroute));
     }
 }

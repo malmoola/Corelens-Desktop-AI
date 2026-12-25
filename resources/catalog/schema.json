@@ -14,9 +14,7 @@
     "phase": { "type": "integer", "minimum": 1, "maximum": 4 },
     "note": { "type": "string" },
     "structured_output": { "enum": ["json_pipe", "xml_pipe", "xml_api", "api"] },
-    "parser_engine": { "enum": ["sidecar", "rust"], "description": "who parses textfsm: commands; rust once shadow mode shows zero mismatches" },
-    "session_engine": { "enum": ["sidecar", "rust"], "description": "which session engine carries this OS's sessions by default; sidecar until the Rust engine has been compared with it on this OS" },
-    "session_verified": { "enum": ["unverified", "lab"], "description": "whether the Rust session engine has met a real device of this OS; unverified until a support capture, apart from the commands' verified:" },
+    "session_verified": { "enum": ["unverified", "lab"], "description": "whether the session engine has met a real device of this OS; unverified until a support capture, apart from the commands' verified:" },
     "fingerprint": {
       "type": ["object", "null"],
       "required": ["probe", "match_regex"],
@@ -37,7 +35,7 @@
     "live_path": { "type": "array", "items": { "$ref": "#/$defs/command" } }
   },
   "$defs": {
-    "role": { "enum": ["access_switch", "l3_switch", "switch", "router", "firewall", "wlc", "ap", "host", "unknown", "linux-proxmox", "esxi", "windows", "ftd"] },
+    "role": { "enum": ["access_switch", "l3_switch", "switch", "router", "firewall", "wlc", "ap", "host", "unknown", "linux-proxmox", "ftd"] },
     "flag": {
       "enum": ["switching", "routing", "vrf", "ospf", "eigrp", "bgp", "isis", "rip", "fhrp", "pbr", "nat", "ipsec", "gre", "dmvpn", "sdwan", "mpls", "vxlan_evpn", "stack", "vss_svl", "vpc_mlag_vsx", "vpc", "ha", "fex", "cdp", "lldp", "wlc", "vdom", "vsys", "multi_context", "structured_output", "fortilink", "advanced_routing", "l2vpn", "fw_zone", "proxmox", "poe", "dot1x"]
     },
@@ -82,7 +80,7 @@
         "cli_parser": { "$ref": "#/$defs/parser", "description": "on a parser: api command, how the reply to cmd is read when it is sent over SSH, which happens only when the run does not read that OS through its API" },
         "feeds": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/table" } },
         "weight": { "enum": ["light", "heavy"] },
-        "timeout": { "type": "integer", "minimum": 1, "description": "seconds; to the sidecar the whole time the command may take, to the Rust session engine how long nothing may arrive, with a reply still arriving read up to three times as long (ten minutes at most)" },
+        "timeout": { "type": "integer", "minimum": 1, "description": "seconds; how long nothing may arrive, with a reply still arriving read up to three times as long (ten minutes at most)" },
         "verified": { "enum": ["lab", "docs", "unverified"] },
         "evidence": { "type": "string" },
         "corelens_reader": { "type": "boolean" },

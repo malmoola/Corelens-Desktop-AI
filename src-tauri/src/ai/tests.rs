@@ -264,51 +264,8 @@ impl Desk {
                 provider: p,
                 max_tool_calls,
                 tool_output_chars: 12_000,
-                library: None,
                 copilot: None,
                 context,
-                resume: false,
-            },
-            text,
-            &emit,
-            &|_| {},
-        )
-        .await
-    }
-
-    async fn turn_with_library(
-        &self,
-        p: &dyn Provider,
-        text: &str,
-        library: snowflake::Library,
-    ) -> Result<(), String> {
-        let activity = |_: &Activity| {};
-        let emit_change = |_: &crate::mcp::changes::Change| {};
-        let host = Host {
-            state: &self.state,
-            templates: Some(ntc()),
-            ssh_port: self.dev.port,
-            emit: &activity,
-            changes: Some(&self.hub),
-            emit_change: &emit_change,
-            source: Source::Chat {
-                provider: p.id().into(),
-                model: p.model().into(),
-            },
-            app: None,
-        };
-        let events = Arc::clone(&self.events);
-        let emit = move |e: ChatEvent| events.lock().unwrap().push(e);
-        chat::run_turn(
-            &host,
-            "p1",
-            &ChatConfig {
-                provider: p,
-                max_tool_calls: 15,
-                tool_output_chars: 12_000,
-                library: Some(library),
-                copilot: None,
-                context: None,
                 resume: false,
             },
             text,
@@ -913,6 +870,20 @@ fn nothing_is_built_while_the_chat_is_off() {
     assert_eq!(s.max_tool_calls, 150);
 }
 
+/// A keychain that cannot be read says nothing about whether a key is
+/// kept: the page would hold every question back for want of a key there is.
+#[test]
+fn a_keychain_that_cannot_be_read_is_not_a_key_that_is_missing() {
+    let keys = super::kept_keys(|p| match p {
+        "anthropic" => Err("The system keychain could not be read: fixture".into()),
+        "openai" => Ok(true),
+        _ => Ok(false),
+    });
+    assert_eq!(keys.get("anthropic"), None);
+    assert_eq!(keys.get("openai"), Some(&true));
+    assert_eq!(keys.get("snowflake"), Some(&false));
+}
+
 /// The tool limits are the code's and no setting's: the page cannot set
 /// them, and a value stored some other way is not read.
 #[test]
@@ -1303,62 +1274,14 @@ async fn a_model_that_keeps_calling_a_tool_that_does_not_exist_is_stopped() {
     );
 }
 
+/// A Snowflake turn offers no search of a plan library, and a call to one
+/// is refused as a tool Corelens does not have.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_snowflake_turn_searches_the_plan_library_and_sends_back_nothing_secret() {
-    let desk = desk().await;
-    // A section of an invented plan, with a device password pasted into it.
-    let found = json!({ "results": [
-        { "@scores": { "cosine_similarity": 0.5 }, "chunk": format!("# A5. Verify\n| Check | Expected |\n| ping core | replies |\nlogin with {PASSWORD}"), "plan": "EXAMPLE_Firewall_Runbook.docx" }
-    ] });
-    let mut replies =
-        chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "rollback steps" }));
-    replies.insert(1, found.to_string());
-    let fake = fake_provider("text/event-stream", replies).await;
-    let p = snowflake::Snowflake::new(
-        zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
-        "claude-sonnet-5-5".into(),
-        &fake.base,
-    );
-    let lib = snowflake::Library {
-        host: fake.base.clone(),
-        service: "EXAMPLE_DB.LIBRARY.PLAN_SEARCH".into(),
-        token: zeroize::Zeroizing::new("FIXTURE-pat-not-a-real-token-0000".into()),
-    };
-    desk.turn_with_library(&p, "write a cutover plan for SW1", lib)
-        .await
-        .unwrap();
-    let bodies = fake.bodies.lock().unwrap().clone();
-    assert_eq!(bodies.len(), 3, "turn, search, turn: {bodies:#?}");
-    assert!(
-        bodies[0].contains(chat::LIBRARY_TOOL) && bodies[0].contains("shape their plans use"),
-        "the tool and the prompt are offered"
-    );
-    let search: Value = serde_json::from_str(&bodies[1]).unwrap();
-    assert_eq!(
-        search,
-        json!({ "query": "rollback steps", "limit": 5, "columns": ["chunk", "plan"] })
-    );
-    assert!(
-        bodies[2].contains("A5. Verify") && bodies[2].contains("EXAMPLE_Firewall_Runbook.docx"),
-        "the section goes back with its document"
-    );
-    assert!(
-        !bodies[2].contains(PASSWORD),
-        "a secret in a plan is removed before it goes back"
-    );
-    for b in &bodies {
-        assert!(!b.contains("FIXTURE-pat"), "no token in a body");
-    }
-    let events = desk.events.lock().unwrap();
-    assert!(events.iter().any(|e| matches!(e, ChatEvent::ToolResult { name, is_error: false, .. } if name == chat::LIBRARY_TOOL)), "{events:#?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_plan_library_is_not_offered_without_one() {
+async fn a_snowflake_turn_offers_no_plan_library() {
     let desk = desk().await;
     let fake = fake_provider(
         "text/event-stream",
-        chat_completions_replies(chat::LIBRARY_TOOL, json!({ "query": "x" })),
+        chat_completions_replies("search_plan_library", json!({ "query": "x" })),
     )
     .await;
     let p = snowflake::Snowflake::new(
@@ -1368,7 +1291,7 @@ async fn the_plan_library_is_not_offered_without_one() {
     );
     desk.turn(&p, "write a plan", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
-    assert!(!bodies[0].contains(chat::LIBRARY_TOOL), "not offered");
+    assert!(!bodies[0].contains("search_plan_library"), "not offered");
     assert!(
         bodies[1].contains("There is no tool called search_plan_library"),
         "and refused if asked for anyway"
@@ -1776,10 +1699,45 @@ fn local_only_switched_on_holds_in_the_settings() {
     .is_ok());
     let off = super::set_setting(&state, "aiLocalOnly".into(), None).unwrap();
     assert!(!off.local_only);
+    assert_eq!(
+        off.ollama_base_url, "http://127.0.0.1:11500",
+        "an address typed while it was on is the one that stays"
+    );
     assert!(
         super::set_setting(&state, "aiProvider".into(), Some("openai".into())).is_ok(),
         "off: any provider again"
     );
+}
+
+/// Local only is a switch, not a change of what was chosen: turned off, the
+/// provider and the addresses are those from before it, and while it is on
+/// the page can say which provider comes back.
+#[test]
+fn local_only_switched_off_gives_back_the_provider_and_the_addresses() {
+    let state = crate::mcp::roundtrip::app_state_as("unused", true);
+    let set = |k: &str, v: Option<&str>| {
+        super::set_setting(&state, k.into(), v.map(str::to_string)).unwrap()
+    };
+    set("aiProvider", Some("anthropic"));
+    set("aiOllamaBaseUrl", Some("http://192.0.2.10:11434"));
+    set("aiLocalBaseUrl", Some("http://192.0.2.10:1234/v1"));
+    let on = set("aiLocalOnly", Some("1"));
+    assert_eq!(on.provider, "ollama");
+    assert_eq!(on.provider_after.as_deref(), Some("anthropic"));
+    assert!(
+        super::on_this_computer(&on.ollama_base_url) && super::on_this_computer(&on.local_base_url)
+    );
+    // Pressed twice, it still knows what was there before.
+    set("aiLocalOnly", Some("1"));
+    let off = set("aiLocalOnly", None);
+    assert_eq!(off.provider, "anthropic");
+    assert_eq!(off.provider_after, None);
+    assert_eq!(off.ollama_base_url, "http://192.0.2.10:11434");
+    assert_eq!(off.local_base_url, "http://192.0.2.10:1234/v1");
+    // A local provider chosen while it is on is a choice, and stays.
+    set("aiLocalOnly", Some("1"));
+    assert_eq!(set("aiProvider", Some("local")).provider_after, None);
+    assert_eq!(set("aiLocalOnly", None).provider, "local");
 }
 
 /// With local only on, a call over the AI bridge is refused with its
@@ -3503,7 +3461,6 @@ async fn turn_in(
             provider: p,
             max_tool_calls: 5,
             tool_output_chars: 12_000,
-            library: None,
             copilot: None,
             context: None,
             resume: false,
@@ -3974,7 +3931,6 @@ impl Desk {
                 provider: p,
                 max_tool_calls: 15,
                 tool_output_chars: 12_000,
-                library: None,
                 copilot: Some(c),
                 context: None,
                 resume: false,

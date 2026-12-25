@@ -1,7 +1,7 @@
 import { writeFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, neighboursInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, saveProjectArgs, leanDocument, LEAN_SAVES, sweepOptions, visioDrawing, terminalLogin } from './ipcPayloads';
+import { advisoryDevice, backupCheck, backupInput, baselineInput, connectedScope, deviceNote, deviceKeys, clientError, collectionInput, compareLiveInput, pageNote, neighboursInput, pathLiveInput, pathRequest, topologyViewOptions, crawlInput, credentialInput, eventRow, probeConfig, projectPackage, saveCredential, saveProjectArgs, leanDocument, LEAN_SAVES, sweepOptions, visioDrawing, terminalLogin } from './ipcPayloads';
 import type { EventRow, Probe } from '../types/domain';
 import { leanWhenShorter, wholeOf } from './longStrings';
 import { readText } from './sourceText.fixture';
@@ -61,7 +61,7 @@ const payloads: Record<string, unknown> = {
     perHostTimeoutSecs: 120, retries: 1, debugLog: true, supportCapture: true, reach: 'throughParentThenDirect', scanSubnets: ['192.0.2.0/24'], fallbackCredentialIds: ['cred-ssh-2'], projectId: 'project-1', ...extra,
   }),
   backup_input: backupInput({
-    credentialId: 'cred-ssh', targets: [{ address: '192.0.2.10', name: 'CORE-SW1', commands: ['show version'], site: 'HQ', ...extra }],
+    credentialId: 'cred-ssh', targets: [{ address: '192.0.2.10', name: 'CORE-SW1', commands: ['show version'], site: 'HQ', sshPort: 2222, telnetPort: 2323, ...extra }],
     kinds: ['running', 'startup'], secondFactor: false, port: 22, showCommands: ['show inventory'], paging: 'auto', filePattern: '{device}-{stamp}', snmpCopy: { credentialId: 'cred-snmp-rw', port: 161, ...extra }, tables: true, transport: 'sshThenTelnet', ...extra,
   }),
   sweep_options: sweepOptions({ timeoutMs: 800, concurrency: 64, identify: true, scanPorts: true, ports: [22, 161], ...extra }),
@@ -75,7 +75,11 @@ const payloads: Record<string, unknown> = {
     request: { from: '192.0.2.50', to: '203.0.113.50', vrf: 'default', protocol: 'tcp', port: 443, sourcePort: 50000, downDevices: [], downLinks: [{ device: 'ACC1', interface: 'Gi1/0/50', ...extra }], traceroute: null, noReverse: true, ...extra },
   }),
   neighbours_input: neighboursInput({ projectId: 'project-1', address: '192.0.2.10', credentialId: 'cred-ssh', port: 22, ...extra }),
-  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], legacySshHosts: ['192.0.2.12'], forbidOlderSsh: true, bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], sessionShadow: true, sessionEngineOverride: 'rust', secondFactor: true, atOnce: 8, perHostTimeoutSecs: 300, retries: 1, sessionRetries: 2, loginGapSecs: 5, jumpGapSecs: 2, commandPauseMs: 250, jumpServer: { host: '192.0.2.5', port: 2222, credentialId: 'cred-ssh-jump', reach: '198.51.100.0/24', ...extra }, ...extra }),
+  compare_live_input: compareLiveInput({
+    device: 'CORE-SW1', filename: '20260101-120000-running-config-CORE-SW1-192.0.2.10-2026-01-01.txt', address: '192.0.2.10', site: 'HQ',
+    credentialId: 'cred-ssh', port: 22, telnetPort: 2323, transport: 'sshThenTelnet', paging: 'auto', filePattern: '{device}-{stamp}-{kind}', ...extra,
+  }),
+  collection_input: collectionInput({ projectId: 'project-1', targets: '192.0.2.10\n192.0.2.11', port: 22, osHint: 'cisco_ios', roleOverride: 'switch', planOnly: false, lightOnly: true, credentialId: 'cred-ssh', keepDiagnostic: true, askAgain: false, loginClasses: ['router', 'switch'], transport: 'sshThenTelnet', hopThrough: true, connectTimeoutSecs: 8, authTimeoutSecs: 20, apiCredentialId: 'cred-api', fmcHost: '192.0.2.5', snmpCredentialId: 'cred-snmp', follow: { maxHops: 3, maxDevices: 50, subnetLimit: '192.0.2.0/24', followAnywhere: true, ...extra }, fallbackCredentialIds: ['cred-ssh-2', 'cred-ssh-3'], scanSubnets: ['192.0.2.0/24'], legacySshHosts: ['192.0.2.12'], forbidOlderSsh: true, bindings: [{ scope: 'subnet', value: '192.0.2.0/24', credentialId: 'cred-ssh-branch', ...extra }, { scope: 'device', value: '192.0.2.9', credentialId: 'cred-ssh-fw', ...extra }], secondFactor: true, atOnce: 8, perHostTimeoutSecs: 300, retries: 1, sessionRetries: 2, loginGapSecs: 5, jumpGapSecs: 2, commandPauseMs: 250, jumpServer: { host: '192.0.2.5', port: 2222, credentialId: 'cred-ssh-jump', reach: '198.51.100.0/24', ...extra }, ...extra }),
   save_credential: saveCredential({ id: 'cred-ssh', label: 'Read-only', kind: 'ssh', username: 'reader', secret: 'not-a-real-password', secondSecret: 'not-a-real-enable', detail: '', forWorkspace: false, ...extra }),
   check: backupCheck({ id: 'check-1', name: 'NTP synchronised', command: 'show ntp status', expect: 'contains', pattern: 'synchronized', ignoreCase: true, block: 'line vty', severity: 'critical', roles: ['router'], ...extra }),
   baseline_input: baselineInput({ id: 'baseline-1', name: 'Access switches', groupKind: 'role', groupValue: 'access', ignore: ['^snmp-server location '], text: 'hostname {{host}}\nntp server 192.0.2.123\n', ...extra }),
@@ -83,6 +87,7 @@ const payloads: Record<string, unknown> = {
   device_note: deviceNote({ kind: 'printer', owner: 'Example Team', location: 'Example Room', notes: 'Example note', ...extra }),
   advisory_device: advisoryDevice({ key: 'node-1', label: 'EDGE-FW1', vendor: 'Example Vendor', model: 'EX-100', software: 'Example OS Version 1.2.3', platform: 'cisco_ios', version: '17.9.4a', ...extra }),
   device_keys: deviceKeys({ site: 'Example Site', role: 'access', vendor: 'Cisco', tags: ['floor-2'], ...extra }),
+  page_note: pageNote({ ageSeconds: 3, upSeconds: 1340, devices: 150, links: 190, pages: 2, inFront: 152, monitoring: true, jobs: 1, shells: 2, lastAction: 'page-switch', lastActionSeconds: 12, heapMb: 38, ...extra }),
   client_error: clientError({ where: 'The tools', kind: 'TypeError', message: "Cannot read properties of null (reading 'host')", stack: 'TypeError: x\n    at HostKeySettings (http://localhost:1420/src/components/HostKeySettings.tsx:81:31)', ...extra }),
   visio_drawing: visioDrawing({
     title: 'Lab', ...extra,

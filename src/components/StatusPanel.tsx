@@ -1,14 +1,18 @@
+import type { HandedTarget } from '../lib/backupTargets';
 import { followPointer } from '../lib/pointerDrag';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useReactFlow } from '@xyflow/react';
-import { findNodes } from '../lib/findNodes';
+import { matchNodes } from '../lib/findNodes';
 import { dockOwnerWindow } from '../lib/dockWindow';
+import { healthRuleName } from '../lib/healthRuleName';
 import { ErrorBoundary } from './ErrorBoundary';
 import { t } from '../i18n';
 
 import { useRuntimeSlowly, useStore, type DockTab, type TopoEdge, type TopoNode } from '../state/store';
 import { monitoredEdges, monitoredNodes } from '../state/chromeSelectors';
+import { countedByHealth } from '../lib/deviceKind';
 import { JobsBar } from './JobsBar';
+import { DockTabsMore } from './DockTabsMore';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { eventsToCsv } from '../lib/csv';
@@ -22,11 +26,15 @@ import { TracertPanel } from './TracertPanel';
 import { WhereIsPanel } from './WhereIsPanel';
 import { SshPanel } from './SshPanel';
 import { STATUS_COLOR } from './edges/LiveEdge';
-import { linkStatus } from '../health/evaluate';
+import { DEVICE_LABEL } from './icons';
+import { decidingProbe, linkStatus } from '../health/evaluate';
+import { resultOf } from '../lib/probeWords';
 import { formatTime } from '../lib/timeFormat';
+import { countsSaid, useLastChecks } from './useLastChecks';
 import { ChromeIcon, IconButton } from './chromeIcons';
 import { dockSideFor, dockWidthClass } from '../lib/dockPlacement';
 import { attachDock, detachDock } from './DockHost';
+import { StatusShowInFolder } from './ShowInFolder';
 import type { DeviceNodeData, HealthStatus, LinkData, ProbeRuntime } from '../types/domain';
 import { STATUS_GLYPH, STATUS_LABEL } from '../types/domain';
 import { activePage, pageNodeById } from '../lib/pages';
@@ -71,7 +79,9 @@ function linksAt(edges: readonly TopoEdge[]): Map<string, number> {
 
 type Row = TreeLeafRow & {
   name: string;
+  /** What `type:` finds; `typeName` is what the column says. */
   type: string;
+  typeName: string;
   target: string;
   status: HealthStatus;
   detail: string;
@@ -153,7 +163,7 @@ const ObjectRows = memo(function ObjectRows({
             </td>
             <td className="cv-kind">{r.kind}</td>
             <td className="cv-name">{r.name}</td>
-            <td>{r.type}</td>
+            <td>{r.typeName}</td>
             <td className="cv-mono">{r.target || <span className="cv-dash">—</span>}</td>
             <td className="cv-num">{r.rtt != null ? r.rtt.toFixed(0) : <span className="cv-dash">—</span>}</td>
             <td className="cv-num cv-stale">{r.checked ?? <span className="cv-dash">—</span>}</td>
@@ -187,6 +197,7 @@ function BranchRow({ branch, open, onToggle }: { branch: TreeBranch<Row>; open: 
       }}
     >
       <td colSpan={8}>
+        <span className="cv-tree-line">
         <span className="cv-tree-toggle" aria-hidden="true">
           <ChromeIcon name={open ? 'chevron-down' : 'chevron-right'} size={12} />
         </span>
@@ -195,6 +206,7 @@ function BranchRow({ branch, open, onToggle }: { branch: TreeBranch<Row>; open: 
         <span className="cv-tree-label">{branch.label}</span>{' '}
         <span className="cv-tree-count">{branch.count}</span>{' '}
         {problems.length > 0 && <span className={`cv-status-chip is-${branch.worst}`}><span className="cv-count-dot" aria-hidden="true" />{problems.join(' · ')}</span>}
+        </span>
       </td>
     </tr>
   );
@@ -258,6 +270,9 @@ export function StatusPanel() {
   const timeFormat = useStore((s) => s.settings.timeFormat);
   const session = useStore((s) => s.session);
   const statusMessage = useStore((s) => s.statusMessage);
+  // With nothing being checked, what the checks said when they last ran is
+  // said as that, with when it was.
+  const lastChecks = useLastChecks();
   const nodeStatusOf = useStore((s) => s.nodeStatus);
   const select = useStore((s) => s.select);
 
@@ -303,7 +318,7 @@ export function StatusPanel() {
   }, [dockFilterRequest, setTab]);
   // Devices handed over from a crawl, so a discovery can go straight to a
   // backup without being drawn first.
-  const [handedOver, setHandedOver] = useState<{ address: string; name: string }[]>([]);
+  const [handedOver, setHandedOver] = useState<HandedTarget[]>([]);
   // And from the inspector's Backup button, the same way.
   const backupHandover = useStore((s) => s.backupHandover);
   useEffect(() => {
@@ -364,7 +379,9 @@ export function StatusPanel() {
     if (!el) return;
     const startY = e.clientY;
     const startH = el.getBoundingClientRect().height;
-    const room = (el.parentElement?.getBoundingClientRect().height ?? window.innerHeight) - 120;
+    // As tall as the body, less what the diagram keeps (lib/diagramRoom).
+    const kept = parseFloat(el.parentElement?.style.getPropertyValue('--main-least') ?? '') || 120;
+    const room = (el.parentElement?.getBoundingClientRect().height ?? window.innerHeight) - kept;
     e.currentTarget.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => setDockHeight(Math.max(120, Math.min(room, startH + (startY - ev.clientY))));
     const up = (ev: PointerEvent) => keepHeight(Math.max(120, Math.min(room, startH + (startY - ev.clientY))));
@@ -409,11 +426,14 @@ export function StatusPanel() {
       else probesOf.set(p.objectId, [p]);
     }
     const counts: Record<string, number> = {};
+    const checked = new Set(probesOf.keys());
     // In the order the rows are built in: the devices, then the links.
     const ofNodes: HealthStatus[] = [];
     const ofEdges: HealthStatus[] = [];
     for (const n of nodes) {
-      if (n.type !== 'device') continue;
+      // A section, a boundary or a box nobody checks is not a thing that
+      // was not checked: it is neither counted nor a row.
+      if (!countedByHealth(n, checked)) continue;
       const status = nodeStatusOf(n.id);
       ofNodes.push(status);
       counts[status] = (counts[status] ?? 0) + 1;
@@ -432,7 +452,7 @@ export function StatusPanel() {
       ofEdges.push(status);
       counts[status] = (counts[status] ?? 0) + 1;
     }
-    return { probesOf, counts, ofNodes, ofEdges, total: ofNodes.length + ofEdges.length };
+    return { probesOf, checked, counts, ofNodes, ofEdges, total: ofNodes.length + ofEdges.length };
   }, [nodes, edges, probes, runtime, session.state, nodeStatusOf]);
 
   // The rows are built for the table, and for a filter that lights the
@@ -445,14 +465,16 @@ export function StatusPanel() {
     // page a device or link is drawn on.
     const labelOf = new Map(nodes.map((n) => [n.id, (n.data as DeviceNodeData | undefined)?.label]));
     const siteOf = new Map(nodes.map((n) => [n.id, ((n.data as DeviceNodeData | undefined)?.site ?? '').trim()]));
-    const { probesOf } = health;
+    const { probesOf, checked } = health;
     let at = 0;
     for (const n of nodes) {
-      if (n.type !== 'device') continue;
+      if (!countedByHealth(n, checked)) continue;
       const d = n.data as DeviceNodeData;
       const own = probesOf.get(n.id) ?? [];
-      const primary = own.find((p) => p.isPrimary && p.enabled) ?? own.find((p) => p.enabled);
-      const live = primary ? runtime.get(primary.id) : undefined;
+      // The check the state is read from, so that what the row says and
+      // what it is coloured by are one check's.
+      const deciding = decidingProbe(own, runtime);
+      const live = deciding ? runtime.get(deciding.id) : undefined;
       out.push({
         id: n.id,
         kind: 'node',
@@ -460,9 +482,10 @@ export function StatusPanel() {
         role: roleOf(d),
         name: d.label,
         type: d.deviceType,
-        target: primary?.target ?? '',
+        typeName: DEVICE_LABEL[d.deviceType] ?? d.deviceType,
+        target: deciding?.target ?? '',
         status: health.ofNodes[at++]!,
-        detail: missedNote(live) ?? live?.lastSummary ?? '',
+        detail: resultOf(deciding, own, missedNote(live) ?? live?.lastSummary ?? ''),
         checked: checkedAgo(live, now),
         rtt: live?.lastRttMs ?? null,
         tags: d.tags ?? [],
@@ -481,6 +504,7 @@ export function StatusPanel() {
         role: 'links',
         name: `${nameOf(e.source)} ↔ ${nameOf(e.target)}`,
         type: d.healthRule?.type ?? 'manual',
+        typeName: healthRuleName(d.healthRule?.type),
         target: linkProbes[0]?.target ?? '',
         status: health.ofEdges[at++]!,
         detail: missedNote(live) ?? live?.lastSummary ?? '',
@@ -512,7 +536,7 @@ export function StatusPanel() {
   const lit = useMemo(() => {
     if (!query.trim()) return NOTHING_LIT;
     const plain = terms.every((term) => term.field === null && !term.negated);
-    if (plain) return findNodes(docNodes, plainText(terms), 200).map((h) => h.id);
+    if (plain) return matchNodes(docNodes, plainText(terms)).map((h) => h.id);
     const onPage = new Set(docNodes.map((n) => n.id));
     return filtered.filter((r) => r.kind === 'node' && onPage.has(r.id)).map((r) => r.id);
   }, [query, terms, docNodes, filtered]);
@@ -543,6 +567,7 @@ export function StatusPanel() {
   const tree = useMemo(() => buildTree(filtered, (site) => site || t('dock.noSite')), [filtered]);
   const [manualOpen, setManualOpen] = useState<Map<string, boolean>>(() => new Map());
   const bodyRef = useRef<HTMLDivElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   // How many rows the panel's body shows without scrolling.
   const [fits, setFits] = useState(40);
   useEffect(() => {
@@ -641,7 +666,7 @@ export function StatusPanel() {
   // What a crawl hands to the Backups tab, and that tab saying it has taken
   // it: the same two functions at every draw, so the tabs they are given to
   // are not drawn again with the dock.
-  const handOver = useCallback((targets: { address: string; name: string }[]) => {
+  const handOver = useCallback((targets: HandedTarget[]) => {
     setHandedOver(targets);
     setTab('backup');
   }, [setTab]);
@@ -690,6 +715,9 @@ export function StatusPanel() {
         {statusMessage && (
           <span className="cv-panel-message is-inline" role="status" aria-live="polite" title={statusMessage}>{statusMessage}</span>
         )}
+        {/* Beside a path that was just written: the way to its folder. */}
+        {statusMessage && <StatusShowInFolder />}
+        {statusMessage && <StatusAway />}
         {/* The strip stays in sight with the dock folded away. */}
         <DockStrip compact />
       </div>
@@ -724,6 +752,7 @@ export function StatusPanel() {
       )}
       <div className="cv-panel-tabs">
         <div
+          ref={tabsRef}
           className="cv-tabs"
           role="tablist"
           aria-label="Panels"
@@ -770,6 +799,8 @@ export function StatusPanel() {
             );
           })}
         </div>
+        <DockTabsMore row={tabsRef} tab={tab} onChoose={setTab}
+          labels={Object.fromEntries(DOCK_GROUPS.flatMap((g) => g.tabs).map((id) => [id, label(id)]))} />
         <span className="cv-panel-tools">
           {/* The dock taking the canvas's room, down the right for a wide table, and away. */}
           {dockSide === 'bottom' && (
@@ -839,7 +870,15 @@ export function StatusPanel() {
         </div>
       )}
 
-      {statusMessage && <div className="cv-panel-message" role="status" aria-live="polite">{statusMessage}</div>}
+      {/* What was last said. It goes by itself (see statusLifetime), and
+          at once by its button. */}
+      {statusMessage && (
+        <div className="cv-panel-message" role="status" aria-live="polite">
+          <span>{statusMessage}</span>
+          <StatusShowInFolder />
+          <StatusAway />
+        </div>
+      )}
 
       <div className="cv-panel-body" ref={bodyRef}>
         {/* A boundary of the tab's own, so one that fails leaves the strip
@@ -878,7 +917,7 @@ export function StatusPanel() {
               <tr>
                 <th>Status</th>
                 <th>Kind</th>
-                <th>Name</th>
+                <th className="cv-name-head">Name</th>
                 <th>Type / rule</th>
                 <th>Target</th>
                 <th className="cv-num">RTT ms</th>
@@ -892,7 +931,7 @@ export function StatusPanel() {
                   <td colSpan={8}>
                     <span className="cv-nocheck">
                       <ChromeIcon name="alert" />
-                      {t('dock.neverChecked')}
+                      {lastChecks ? t('dock.lastChecked', { when: formatTime(lastChecks.checkedAt, timeFormat, false), counts: countsSaid(lastChecks) }) : t('dock.neverChecked')}
                       <button type="button" className="cv-link-btn" data-region="banner-start-checks"
                         onClick={() => void useStore.getState().startValidation()}>{t('topbar.startChecks')}</button>
                     </span>
@@ -936,10 +975,14 @@ export function StatusPanel() {
                   );
                 })
               )}
+              {/* Nothing listed: because nothing is drawn, or because the
+                  filter leaves nothing. One cell across every column. */}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="cv-help">
-                    Nothing matches this filter.
+                  <td colSpan={8}>
+                    {health.total === 0
+                      ? <EmptyState icon="note" title={t('empty.objects.what')} line={t('empty.objects.why')} />
+                      : <EmptyState icon="filter" title={t('empty.events.filtered')} />}
                   </td>
                 </tr>
               )}
@@ -956,7 +999,7 @@ export function StatusPanel() {
               </button>
               <button type="button" className="cv-btn cv-btn-small"
                 onClick={() => void saveExport(`${slug(meta?.name ?? 'events')}-events-selected.csv`, eventsToCsv(events.filter((e) => pickedEvents.has(e.id))), 'text/csv', exportFolder)
-                  .then((path) => { if (path) useStore.getState().setStatusMessage(t('select.exported', { path })); })
+                  .then((path) => { if (path) useStore.getState().setStatusMessage(t('select.exported', { path }), path); })
                   .catch(() => undefined)}>
                 {t('select.exportCsv')}
               </button>
@@ -1046,6 +1089,14 @@ export function StatusPanel() {
           the dock's bottom, with the clock in the format Settings chose. */}
       <DockStrip />
     </div>
+  );
+}
+
+/** Puts what the status line says away. */
+export function StatusAway() {
+  return (
+    <IconButton icon="x" label={t('status.dismiss')} region="status-away" className="cv-status-away"
+      onClick={() => useStore.getState().setStatusMessage(null)} />
   );
 }
 

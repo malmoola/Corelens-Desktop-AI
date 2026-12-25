@@ -4,14 +4,14 @@
 # each end as device and full port name; a bundle is its member cables.
 # Cables to what is not simulated are not listed.
 cables:
-  - [ONYX-1, Eth1/1, esx-01, vmnic0]
   - [ONYX-1, Eth1/2, pve-1, eno1]
-  - [ONYX-1, Eth1/3, WIN-1, Ethernet]
   - [ONYX-1, Eth1/21, OS10-1, ethernet1/1/49]
   - [ONYX-1, Eth1/22, OS10-1, ethernet1/1/50]
   # A guest's virtual port on its host: lnx-1 on pve-1's tap100i0.
   - [pve-1, tap100i0, lnx-1, ens18]
 # Where each host is plugged in: its MAC, the switch and the port. From the
 # plan and the access switch's own forwarding table, not from a discovery.
-# None: every server and guest here is itself collected.
-endpoints: []
+# The two servers that are not simulated; every other one is collected.
+endpoints:
+  - ["00:50:56:a8:41:01", ONYX-1, Eth1/1]
+  - ["00:15:5d:a8:43:01", ONYX-1, Eth1/3]

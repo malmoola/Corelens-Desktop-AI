@@ -89,7 +89,9 @@ const start = async (mode) => {
         if (cmd === "crash_report_dismiss" || cmd === "crash_report_delete") { pending = null; return Promise.resolve(); }
         if (cmd === "pick_export_target") return Promise.resolve({ token: "tok-1", path: `/chosen/${args.filename}` });
         if (cmd === "text_report_save") return Promise.resolve({ path: "/chosen/report.txt", files: 1, bytes: 300 });
-        if (cmd === "open_log_folder") return Promise.resolve();
+        if (cmd === "open_log_folder") return window.__noFileManager
+          ? Promise.reject("The log folder could not be shown: this computer has no program set to open folders. It is /example/data/logs.")
+          : Promise.resolve();
         return Promise.resolve([]);
       },
     };
@@ -265,6 +267,16 @@ check("Escape closes it and Help stays", (await viewer().count()) === 0 && (awai
 await help.locator('[data-action="open-log-folder"]').click();
 await settle(page);
 check("Open the log folder asks the backend to open it", (await calls("open_log_folder")).length === 1);
+// Where no program shows folders, the backend's sentence is said once, as
+// it is, saying where the folder is.
+await page.evaluate(() => { window.__noFileManager = true; });
+await help.locator('[data-action="open-log-folder"]').click();
+await settle(page);
+{
+  const said = await page.evaluate(() => window.__cvStore.getState().statusMessage ?? "");
+  check("a folder that cannot be shown is said once, with where it is",
+    said === "The log folder could not be shown: this computer has no program set to open folders. It is /example/data/logs.", said);
+}
 check("nothing went to the network", offsite.length === 0, offsite.join(" "));
 
 await browser.close();

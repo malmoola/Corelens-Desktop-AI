@@ -1,6 +1,6 @@
 //! The simulated edge firewall's rules that name objects, decided once its
 //! objects are read from `show config running`. Its replies are read the
-//! way a collection reads them, with no device and no sidecar; every
+//! way a collection reads them, with no device and no session; every
 //! decision names the steps it rests on, and each of those is a reply of
 //! the run with the device and the time it came.
 

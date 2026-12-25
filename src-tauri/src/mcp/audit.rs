@@ -9,6 +9,7 @@
 //! shared folder; read, cleared and exported from Settings as a change
 //! record, as JSON lines or as CSV.
 
+use corelens_diagnose::report::counted;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
@@ -240,8 +241,8 @@ pub fn when(ms: i64) -> String {
 pub fn change_record(project: &str, entries: &[Entry]) -> String {
     let mut out = format!(
         "# Change record — {project}\n\nWhat an AI assistant asked Corelens Desktop AI to do, and what Corelens returned to it, \
-         with passwords, keys and community strings removed. Oldest first. {} call(s).\n\n",
-        entries.len()
+         with passwords, keys and community strings removed. Oldest first. {}.\n\n",
+        counted(entries.len(), "call", "calls")
     );
     for e in entries.iter().rev() {
         out.push_str(&format!(

@@ -181,6 +181,10 @@ pub struct Cite {
     /// previous run cites that run's answer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub run: String,
+    /// `run` is a collection run, which a path was modeled over, not a
+    /// diagnosis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collected: bool,
 }
 
 /// The answer that filled some of a table's rows.
@@ -209,13 +213,25 @@ pub struct Passed {
     pub says: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Why a device has no answers when the run was stopped before its turn
+/// ended.
+pub const STOPPED: &str = "The run was stopped before this device was finished.";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NotChecked {
     pub device: String,
     /// The check, or `*` for everything on that device.
     pub check: String,
+    /// What the check is called; empty for a whole device, and in a report
+    /// stored before checks were named here.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub why: String,
+    /// The device does not have what the check is about (it runs no BGP):
+    /// nothing was missed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub absent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +247,10 @@ pub struct Cause {
     pub findings: Vec<String>,
     pub supporting: Vec<String>,
     pub ruling_out: Vec<String>,
+    /// What could be lost, not what is broken: it is said beside the
+    /// causes of the faults found, and is never the most likely of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub risk: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,6 +278,10 @@ pub enum StepStatus {
 pub struct PlanStep {
     pub seq: u32,
     pub cause: String,
+    /// What was found on this step's device, where the cause is named for
+    /// the device at the other end of the link: why this one is changed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub at_this_end: String,
     pub device: String,
     pub kind: FixKind,
     pub title: String,
@@ -337,6 +361,11 @@ pub struct RunDiff {
     /// Findings of the previous run not found this time, as it said them.
     pub resolved: Vec<String>,
     pub unchanged: usize,
+    /// Findings of the previous run that this one did not look at again
+    /// (their device was not read, or their command not asked), as it said
+    /// them: neither here nor gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_checked: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,6 +389,10 @@ pub struct HopCheck {
     /// when not known.
     #[serde(default)]
     pub asked_ms: i64,
+    /// It was answered in the collection run the path was modeled over, not
+    /// in this diagnosis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -376,6 +409,32 @@ pub struct Hop {
     pub faults: Vec<String>,
 }
 
+/// How a modeled path stops before the far end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndKind {
+    /// The device has no route onward, or a null route: what its routing
+    /// table says now can show that to be out of date.
+    NoRoute,
+    /// It is dropped for another reason: a policy that denies it, a loop, a
+    /// port that is down. The device has a route all the same.
+    Dropped,
+    /// Where it goes on from there was not read, so it is not known.
+    Unknown,
+}
+
+/// Where a modeled path stops before the far end, and why.
+#[derive(Debug, Clone)]
+pub struct PathEnd {
+    pub device: String,
+    pub kind: EndKind,
+    /// Why, as a sentence without its full stop.
+    pub why: String,
+    /// The route or rule it was read from.
+    pub evidence: Vec<String>,
+    /// The answers of the collection run those stand in.
+    pub cites: Vec<Cite>,
+}
+
 /// One of the paths a packet may take between the two ends.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -383,6 +442,10 @@ pub struct PathLeg {
     pub hops: Vec<Hop>,
     /// The index of the first hop where it breaks.
     pub first_break: Option<usize>,
+    /// The device a modeled path stops at before the far end; none for one
+    /// that arrives, or that follows the drawn links.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -400,11 +463,55 @@ pub struct PathResult {
     /// first is `hops` itself, the rest the other equal-cost paths.
     #[serde(default)]
     pub legs: Vec<PathLeg>,
+    /// What is not known of how an end is plugged in, as sentences: a
+    /// device that was left off the path for it was not checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_ends: Vec<String>,
+    /// The path was modeled over a collection run, which says where it
+    /// stops; not taken from the links as they are drawn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modeled: bool,
+}
+
+impl PathResult {
+    /// Whether some of the way was not looked at: a path stops before the
+    /// far end, or how an end is plugged in is not known.
+    pub fn incomplete(&self) -> bool {
+        !self.open_ends.is_empty() || self.legs.iter().any(|l| l.ends_at.is_some())
+    }
 }
 
 /// The tables the analyses read, per device, kept with the run so the
 /// next one can say what moved.
 pub type Tables = BTreeMap<String, BTreeMap<String, Vec<BTreeMap<String, String>>>>;
+
+/// What was read of a device this run did not read, by an earlier
+/// diagnosis or a collection run.
+#[derive(Debug, Clone, Default)]
+pub struct Beside {
+    pub tables: BTreeMap<String, Vec<BTreeMap<String, String>>>,
+    pub role: String,
+    /// When the diagnosis or the collection run began.
+    pub at_ms: i64,
+    /// Read by a collection run; by a diagnosis otherwise.
+    pub collected: bool,
+}
+
+/// A fault between a device this run read and one it did not: what the
+/// first says now, beside what was read of the second before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnownBefore {
+    /// The device of this run.
+    pub device: String,
+    /// The one read before.
+    pub beside: String,
+    pub at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collected: bool,
+    pub check: String,
+    pub says: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -462,6 +569,10 @@ pub struct Report {
     /// inside, by its id; none for any other run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inside: Option<String>,
+    /// The faults known from what was read before of the devices beside
+    /// those of this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_before: Vec<KnownBefore>,
 }
 
 /// One command a run sent a device.
@@ -474,7 +585,8 @@ pub struct Asked {
     /// When the reply arrived, Corelens's clock, in milliseconds since the
     /// epoch; 0 when not known.
     pub at_ms: i64,
-    /// What went wrong instead of an answer.
+    /// What went wrong instead of an answer, or why the answer said nothing:
+    /// the device refused the command, or its output could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -655,6 +767,8 @@ pub struct TimelineStep {
 #[serde(rename_all = "snake_case")]
 pub enum HypothesisStatus {
     Found,
+    /// Its check found something, which a likelier cause explains.
+    Explained,
     RuledOut,
     NotChecked,
 }
@@ -678,6 +792,12 @@ pub struct Hypothesis {
 }
 
 impl Report {
+    /// The most likely cause of what is wrong; none where all there is to
+    /// say is a risk.
+    pub fn top_cause(&self) -> Option<&Cause> {
+        self.causes.first().filter(|c| !c.risk)
+    }
+
     pub fn finding(&self, id: &str) -> Option<&Finding> {
         self.findings.iter().find(|f| f.id == id)
     }

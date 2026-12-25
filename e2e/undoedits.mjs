@@ -159,6 +159,101 @@ check("and redo brings both back", (await dataOf("a")).vendor === "Fabrikam" && 
   check("one undo takes back a check that was added, and only that", withNew !== had && (await probes()) === had && (await dataOf("a")).vendor === "Fabrikam", `${had} -> ${withNew} -> ${await probes()}`);
 }
 
+// ------------------------------------------------- a change note's boxes
+{
+  const note = page.locator('.react-flow__node:has(.cv-note)').first();
+  const box = note.locator('.cv-note-check input').first();
+  const bodyOf = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.type === "note").data.body);
+  await st(() => {
+    const s = window.__cvStore.getState();
+    s.addNode({ id: "cn", type: "note", position: { x: 0, y: 380 }, width: 260, height: 160, data: { title: "Change note", body: "## Pre-check\n- [ ] Baseline captured\n- [ ] Step 1", variant: "change", fontSize: 13, locked: false } });
+    s.selectNone();
+    s.requestFit();
+  });
+  await settle();
+  const before = await steps();
+  const b = await box.boundingBox();
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await settle();
+  check("a click on a change note's box ticks it, in the note's own text", (await box.isChecked()) && (await bodyOf()) === "## Pre-check\n- [x] Baseline captured\n- [ ] Step 1", JSON.stringify(await bodyOf()));
+  check("as one step", (await steps()) === before + 1, `${(await steps()) - before} step(s)`);
+  check("and the keyboard is still the diagram's", (await st(() => document.activeElement?.tagName)) !== "INPUT");
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await settle();
+  check("a second click clears it", !(await box.isChecked()) && (await steps()) === before + 2);
+  await page.keyboard.press("Control+z");
+  await settle();
+  check("one Undo ticks it again", await box.isChecked());
+  // Its words are what the note is taken hold of by, and tick nothing.
+  await note.locator(".cv-note-check span").first().click();
+  await settle();
+  check("a click on the words beside it selects the note and ticks nothing", (await box.isChecked()) && (await selected()) === "cn", await selected());
+  await page.keyboard.press("Escape");
+  // The box is seen on either ground: its outline against the note under it.
+  for (const ground of ["dark", "light"]) {
+    await st((g) => window.__cvStore.getState().setSettings({ ground: g }), ground);
+    await settle();
+    const ratio = await box.evaluate((el) => {
+      const rgb = (c) => c.match(/[\d.]+/g).slice(0, 3).map(Number);
+      const lum = (c) => { const [r, g, b] = rgb(c).map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const [a, b] = [lum(getComputedStyle(el).borderTopColor), lum(getComputedStyle(el.closest(".cv-note")).backgroundColor)];
+      return getComputedStyle(el).appearance === "none" ? (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) : 0;
+    });
+    check(`on the ${ground} ground a box stands out from its note`, ratio >= 3, ratio.toFixed(2));
+  }
+  await st(() => window.__cvStore.getState().setSettings({ ground: "dark" }));
+}
+
+// ---------------------------------------------- one drag of the eraser
+{
+  await st(() => {
+    const s = window.__cvStore.getState();
+    for (const [i, x] of [40, 80, 120].entries()) s.addInkStroke({ id: `ink${i}`, points: [x, 130, x, 210], color: "#ff5050", width: 3 });
+    s.setInkTool({ mode: "eraser", color: "#ff5050", width: 3 });
+  });
+  await settle();
+  const at = (fx, fy) => st(([fx, fy]) => { const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform); const b = document.querySelector(".react-flow__pane").getBoundingClientRect(); return { x: b.x + m.e + fx * m.a, y: b.y + m.f + fy * m.a }; }, [fx, fy]);
+  const ink = () => st(() => (window.__cvStore.getState().doc.pages[0].canvas.ink ?? []).length);
+  const a = await at(20, 170), z = await at(140, 170);
+  const before = await steps();
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(z.x, z.y, { steps: 60 });
+  await page.mouse.up();
+  await settle();
+  check("one drag of the eraser over three strokes takes one step", (await ink()) === 0 && (await steps()) === before + 1, `${await ink()} left, ${(await steps()) - before} step(s)`);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+z");
+  await settle();
+  check("and one Undo brings them all back", (await ink()) === 3, String(await ink()));
+}
+
+// -------------------------------------------- the page a step is on
+{
+  const front = () => page.locator(".cv-page-tab.is-active").innerText().then((s) => s.trim());
+  const pageTab = (name) => page.locator(".cv-page-tab", { hasText: new RegExp(`^${name}`) }).first();
+  await st(() => { const s = window.__cvStore.getState(); s.addPage("Branch"); s.setActivePage("p1"); s.selectNone(); s.selectOnly("a", null); });
+  await settle();
+  await offEverything();
+  await page.keyboard.press("Control+c");
+  await settle();
+  const pasteOn = async (name) => { await pageTab(name).click(); await settle(); await offEverything(); await page.keyboard.press("Control+v"); await settle(); };
+  await pasteOn("Branch");
+  await pasteOn("Core");
+  await offEverything();
+  await page.keyboard.press("Control+z");
+  await settle();
+  await page.keyboard.press("Control+z");
+  await settle();
+  check("(two pastes on two pages, both undone)", (await front()) === "Branch" && (await st(() => window.__cvStore.getState().doc.pages.find((p) => p.name === "Branch").nodes.length)) === 0, await front());
+  await page.keyboard.press("Control+y");
+  await settle();
+  check("Redo shows the page it changes", (await front()) === "Branch" && (await page.locator(".react-flow__node").count()) === 1, `${await front()}, ${await page.locator(".react-flow__node").count()} drawn`);
+  await page.keyboard.press("Control+y");
+  await settle();
+  check("and the next one the page that one changes", (await front()) === "Core", await front());
+}
+
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");
 process.exit(failures ? 1 : 0);

@@ -16,6 +16,7 @@
 //! recorded in the activity list and the ledger by the dispatcher, as
 //! every tool is.
 
+use corelens_diagnose::report::counted;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -403,14 +404,16 @@ async fn find_client(
         .map_err(|e| e.to_string())?;
     if found.is_empty() {
         return Ok(format!(
-            "{}No client matched in the last {days} day(s).",
-            head(net)
+            "{}No client matched in the last {}.",
+            head(net),
+            counted(days as usize, "day", "days")
         ));
     }
     Ok(format!(
-        "{}{} client(s) seen in the last {days} day(s). Pass a client's id to meraki_client_health.\n{}",
+        "{}{} seen in the last {}. Pass a client's id to meraki_client_health.\n{}",
         head(net),
-        found.len(),
+        counted(found.len(), "client", "clients"),
+        counted(days as usize, "day", "days"),
         mask.json(&found)
     ))
 }
@@ -478,9 +481,9 @@ async fn failures(
         .await
         .map_err(|e| e.to_string())?;
     Ok(format!(
-        "{}{} failed connection(s). Steps: assoc = association, auth = authentication (802.1X/PSK), dhcp = no address, dns = no name resolution.\n{}",
+        "{}{}. Steps: assoc = association, auth = authentication (802.1X/PSK), dhcp = no address, dns = no name resolution.\n{}",
         head(net),
-        s.total,
+        counted(s.total as usize, "failed connection", "failed connections"),
         mask.json(&s)
     ))
 }
@@ -539,9 +542,9 @@ async fn events(
             .or_default() += 1;
     }
     Ok(format!(
-        "{}{} event(s){} from the newest 500. By type: {}\n{}",
+        "{}{}{} from the newest 500. By type: {}\n{}",
         head(net),
-        ev.len(),
+        counted(ev.len(), "event", "events"),
         product.map(|p| format!(" of {p}")).unwrap_or_default(),
         serde_json::to_string(&by_type).unwrap_or_default(),
         mask.json(&ev.into_iter().take(100).collect::<Vec<_>>())

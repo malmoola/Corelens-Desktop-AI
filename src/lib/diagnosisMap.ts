@@ -15,6 +15,7 @@ import { renderDiagramSvg } from './diagram';
 import { pagesFor, reportLegs } from './diagnosisOverlay';
 import type { DiagnoseReport } from './ipc';
 import { printedPage } from './printedPage';
+import { formatTime } from './timeFormat';
 import { vendorSafeNodes } from './thirdPartyArt';
 import type { ProjectDocument } from '../state/store';
 import type { ProjectMeta } from '../types/domain';
@@ -42,7 +43,7 @@ export function diagnosisMapSvg(
   if (!page) return null;
   const printed = printedPage(page);
   return renderDiagramSvg({
-    meta: { ...meta, name: t('diagnose.mapPage.title', { project: meta.name, run: report.id, page: page.name }) },
+    meta: { ...meta, name: t('diagnose.mapPage.title', { project: meta.name, run: formatTime(report.startedMs, 'utc', false), page: page.name }) },
     nodes: options.vendorSafe ? vendorSafeNodes(printed.nodes) : printed.nodes,
     edges: printed.edges,
     // The report is a record of its run, not of the network now: the
@@ -59,5 +60,7 @@ export function diagnosisMapSvg(
     page: SHEET,
     diagnosis: report,
     now: options.now,
+    // A page of the report's own file, whose text says every time in UTC.
+    timeFormat: 'utc',
   });
 }

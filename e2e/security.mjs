@@ -8,7 +8,7 @@
 //     npm run dev            # in another terminal
 //     node e2e/security.mjs
 //     CPU=6 node e2e/security.mjs   # the same on a page slowed six times
-import { chromium, settle, until, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, until, openSettingsSection, answerAsk } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -283,26 +283,25 @@ check("inside the project its logins are named, with no secret and no eye", (awa
 {
   const row = page.locator('[data-region="project-credentials"] .cv-vault-table tr', { hasText: "Read-only SSH" });
   await row.getByRole("button", { name: "Delete" }).click();
-  await settle(page);
-  check("Delete on a saved login asks first, naming it", (await calls("delete_credential")).length === 0 && /Delete Read-only SSH\?/.test(await row.innerText()), await row.innerText());
-  await row.getByRole("button", { name: "Keep it" }).click();
-  await settle(page);
+  const asked = await answerAsk(page, false);
+  check("Delete on a saved login asks first, naming it", (await calls("delete_credential")).length === 0 && /Delete Read-only SSH\?/.test(asked ?? ""), asked ?? "no question");
   check("and keeping it removes nothing", (await calls("delete_credential")).length === 0 && (await row.getByRole("button", { name: "Delete" }).count()) === 1);
   await row.getByRole("button", { name: "Delete" }).click();
-  await row.getByRole("button", { name: "Delete it" }).click();
-  await settle(page);
+  await answerAsk(page, true);
   check("the second, explicit click is what deletes it", (await calls("delete_credential")).at(-1)?.args.id === "cred-ssh", JSON.stringify(await calls("delete_credential")));
 }
-check("and its host keys have a section of their own", (await page.locator('[data-region="project-hostkeys"]').count()) === 1 && (await calls("list_host_keys")).length >= 1);
+check("and its host keys have a section of their own", (await page.locator('[data-region="project-hostkeys"]').count()) === 1);
 // Forget names the row it is on. The row's id was cut at its first colon,
 // so a pinned certificate's was asked for as host "tls" and an IPv6 host's
 // as "[2001", nothing was removed, and the line said "Forgot".
 {
+  const before = (await calls("list_host_keys")).length;
   await openSettingsSection(page, "hostkeys");
+  check("the host keys are read when their section is shown", (await calls("list_host_keys")).length === before + 1);
   const keys = page.locator('[data-region="project-hostkeys"]');
   for (const id of ["tls:192.0.2.10:443", "[2001:db8::10]:22"]) {
     await keys.locator("tr", { hasText: id }).getByRole("button").click();
-    await settle(page);
+    check(`Forget on ${id} asks first, naming it`, (await answerAsk(page, true) ?? "").includes(id));
     const asked = (await calls("forget_host_key")).at(-1)?.args;
     check(`Forget on ${id} asks for that row`, asked?.host === id, JSON.stringify(asked));
     check("and says so because it was removed", new RegExp(`Forgot ${id.replace(/[[\]]/g, "\\$&")}`).test(await keys.innerText()), (await keys.innerText()).slice(-160));
@@ -310,7 +309,7 @@ check("and its host keys have a section of their own", (await page.locator('[dat
   // A row the backend did not find is not called forgotten.
   await page.evaluate(() => { const was = window.__TAURI_INTERNALS__.invoke; window.__TAURI_INTERNALS__.invoke = (cmd, args) => (cmd === "forget_host_key" ? Promise.resolve(false) : was(cmd, args)); });
   await keys.locator("tr", { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
-  await settle(page);
+  await answerAsk(page, true);
   check("a row that was not removed is not said to be forgotten", !/Forgot 192\.0\.2\.10:22/.test(await keys.innerText()) && /Nothing was removed/.test(await keys.innerText()), (await keys.innerText()).slice(-160));
 }
 // Settings read again with the project back in its workspace.
@@ -336,7 +335,7 @@ await log.locator('[data-action="credential-use-export-json"]').click();
 await settle(page);
 check("the use log is exported as CSV and as JSON", JSON.stringify((await calls("export_credential_use")).map((c) => c.args.format)) === '["csv","json"]' && (await calls("save_export")).length === savesBefore + 2);
 const useFiles = (await calls("pick_export_target")).map((c) => c.args.filename).slice(-2);
-check("each under the project's name, with its own extension", /-credential-use\.csv$/.test(useFiles[0] ?? "") && /-credential-use\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
+check("each under the project's name, with its own extension", /-credential-use-[\d-]{17}\.csv$/.test(useFiles[0] ?? "") && /-credential-use-[\d-]{17}\.json$/.test(useFiles[1] ?? ""), JSON.stringify(useFiles));
 check("what is saved is what Corelens exported", Buffer.from(String((await calls("save_export")).at(-2)?.args.contentsB64 ?? ""), "base64").toString("utf8").startsWith("credential_id,label"));
 check("the project's export is the project's log", (await calls("export_credential_use")).every((c) => c.args.workspace === false));
 // The workspace's log: every use of a login the workspace shares.
@@ -356,11 +355,11 @@ check("and one of them can be picked out, still in the workspace's log", (await 
 await log.locator('[data-action="credential-use-export-csv"]').click();
 await settle(page);
 check("the workspace's log is exported as the workspace's, under its name",
-  (await calls("export_credential_use")).at(-1)?.args.workspace === true && (await calls("pick_export_target")).at(-1)?.args.filename === "example-lab-workspace-credential-use.csv",
+  (await calls("export_credential_use")).at(-1)?.args.workspace === true && /^example-lab-workspace-credential-use-[\d-]{17}\.csv$/.test((await calls("pick_export_target")).at(-1)?.args.filename ?? ""),
   JSON.stringify((await calls("pick_export_target")).at(-1)?.args));
 check("what is saved is the workspace's lines, and no secret", /EDGE-FW1/.test(Buffer.from(String((await calls("save_export")).at(-1)?.args.contentsB64 ?? ""), "base64").toString("utf8")));
 await log.locator('[data-action="credential-use-clear"]').click();
-await settle(page);
+check("Clear on the use log asks first", (await calls("clear_credential_use")).length === 0 && /use log/.test(await answerAsk(page, true) ?? ""));
 check("Clear in the workspace's view clears the workspace's log", (await calls("clear_credential_use")).at(-1)?.args.workspace === true);
 await log.locator('[data-field="use-log-of"]').selectOption("project");
 await settle(page);
@@ -371,10 +370,10 @@ check("back to the project, the project's log is asked for again", (await calls(
 // nothing caught are each sent once, with the error's kind and stack; a
 // refusal's text is not sent at all.
 {
-  await page.evaluate(() => { window.__brokenHostKeys = true; });
   await openSettingsSection(page, "hostkeys");
+  await page.evaluate(() => { window.__brokenHostKeys = true; });
   await page.locator('[data-region="project-hostkeys"] tr', { hasText: "192.0.2.10:22" }).first().getByRole("button").click();
-  await settle(page);
+  await answerAsk(page, true);
   const rendered = await calls("log_client_error");
   check("a part that fails to render is reported once, under its name", rendered.length === 1 && rendered[0].args.error.where === "The tools" && rendered[0].args.error.kind === "TypeError" && /HostKeySettings/.test(rendered[0].args.error.stack), JSON.stringify(rendered).slice(0, 400));
   check("with exactly the fields the backend declares", rendered.length === 1 && Object.keys(rendered[0].args).join() === "error" && Object.keys(rendered[0].args.error).sort().join() === "kind,message,stack,where", JSON.stringify(rendered[0]?.args).slice(0, 200));

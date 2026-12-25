@@ -85,6 +85,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use corelens_diagnose::report::counted;
 use corelens_discover::dialect::Family;
 use corelens_discover::ssh::{connect_first_accepted, SshOptions};
 use serde::{Deserialize, Serialize};
@@ -140,11 +141,15 @@ const HELD: &str = "waiting for its timer or for your decision";
 
 /// Refuses `address` while a change of another id has a device there that
 /// is still waiting ([`Target::waiting`]). Read from the record, so it
-/// holds after Corelens is opened again.
+/// holds after Corelens is opened again. A device waiting there on another
+/// port holds it as well: the two can be one box that answers on both, and
+/// whether they are cannot be told from here, so the sentence says which
+/// port the other is on.
 fn not_held(
     state: &AppState,
     device: &str,
     address: &str,
+    port: u16,
     except: Option<&str>,
 ) -> Result<(), String> {
     let waiting = {
@@ -153,7 +158,22 @@ fn not_held(
     };
     match waiting.iter().find(|c| Some(c.id.as_str()) != except) {
         None => Ok(()),
-        Some(c) => Err(format!("{device} ({address}) takes no other change or save yet: change {} on it is {HELD}. Nothing was sent to the device. Read it now, or a rollback planned on that change and approved, settles it; then ask again.", c.id)),
+        Some(c) => {
+            let at = crate::device_port::place(address, port);
+            let there: Vec<u16> = c
+                .targets
+                .iter()
+                .filter(|t| t.address == address && t.waiting())
+                .map(|t| t.port)
+                .collect();
+            let on = match there.first() {
+                Some(p) if !there.contains(&port) => {
+                    format!("at the same address on port {p}, which may be the same device,")
+                }
+                _ => "on it".to_string(),
+            };
+            Err(format!("{device} ({at}) takes no other change or save yet: change {} {on} is {HELD}. Nothing was sent to the device. Read it now, or a rollback planned on that change and approved, settles it; then ask again.", c.id))
+        }
     }
 }
 
@@ -174,7 +194,7 @@ async fn confirm_waiting(cli: &mut Cli<'_, '_>, platform: Platform) -> Option<St
             .and_then(|out| platform::xr_sessions(&out));
         return match listed {
             Ok(0) => None,
-            Ok(n) => Some(format!("`{}` lists {n} configuration session(s) open on the device, and a trial commit made in one waits until that session confirms it or leaves", platform::XR_SESSIONS)),
+            Ok(n) => Some(format!("`{}` lists {} open on the device, and a trial commit made in one waits until that session confirms it or leaves", platform::XR_SESSIONS, counted(n, "configuration session", "configuration sessions"))),
             Err(why) => Some(format!("whether a trial commit waits in another configuration session could not be told: {why}")),
         };
     }
@@ -356,6 +376,12 @@ impl ChangeHub {
             .lock()
             .map(|p| p.contains_key(project))
             .unwrap_or(false)
+    }
+
+    /// How many approved changes, of any project, are being carried out
+    /// on their devices at this moment.
+    pub fn pushing_now(&self) -> usize {
+        self.pushing.lock().map(|p| p.values().sum()).unwrap_or(0)
     }
 
     /// Comes back once no approved change of `project` is being carried out.
@@ -566,6 +592,7 @@ fn shown(c: &Change) -> Value {
                 "seq": t.seq,
                 "device": t.device,
                 "address": t.address,
+                "port": t.port,
                 "platform": t.platform_name,
                 "commands": t.commands,
                 "touchesSecret": t.touches_secret,
@@ -597,14 +624,14 @@ fn note_device(host: &Host<'_>, c: &Change, i: usize, kind: &str, secrets: &reda
         c,
         kind,
         ledger::CORELENS,
-        json!({ "seq": t.seq, "device": t.device, "address": t.address, "status": t.status, "message": t.message }),
+        json!({ "seq": t.seq, "device": t.device, "address": t.address, "port": t.port, "status": t.status, "message": t.message }),
         secrets,
     );
 }
 
 fn say_unrecorded(t: &mut Target, failures: &[String]) {
     if let Some(first) = failures.first() {
-        t.message = format!("{} The ledger could not record {} exchange(s) with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, failures.len());
+        t.message = format!("{} The ledger could not record {} with the device ({first}); what was under way went on, since stopping half way would leave the device worse off.", t.message, counted(failures.len(), "exchange", "exchanges"));
     }
 }
 
@@ -1151,6 +1178,22 @@ mod tests {
         assert_eq!(csv_field("=HYPERLINK(\"x\")"), "\"'=HYPERLINK(\"\"x\"\")\"");
     }
 
+    /// The change export writes its cells as every other export does: a
+    /// cell that begins with a tab is guarded too, and no carriage return
+    /// is left inside a cell to split its row.
+    #[test]
+    fn a_change_export_cell_is_guarded_as_every_other_export_is() {
+        assert_eq!(csv_field("\tshow run"), "'\tshow run");
+        assert_eq!(csv_field("-1"), "'-1");
+        assert_eq!(csv_field("line one\r\nline two"), "line one line two");
+        assert_eq!(csv_field("a\rb\nc"), "a b c");
+        assert_eq!(csv_field("a, b"), "\"a, b\"");
+        assert_eq!(csv_field("plain"), "plain");
+        for cell in [csv_field("x\ry"), csv_field("\r=1+1")] {
+            assert!(!cell.contains('\r'), "{cell:?}");
+        }
+    }
+
     // Each device a change reaches is logged into and read after the push
     // and before the confirm, under the device's own timer, so the timer
     // frozen at proposal is sized with those logins and reads as well.
@@ -1186,6 +1229,7 @@ mod tests {
         .unwrap()
         .expect("an archive path gives IOS a timer");
         let neighbour = |n: u32| impact_source::Neighbour {
+            port: 22,
             id: format!("n{n}"),
             label: format!("R{n}"),
             address: format!("192.0.2.{n}"),
@@ -1225,7 +1269,7 @@ mod tests {
         );
         assert!(
             longer.minutes > by_itself.minutes,
-            "{} minute(s) against {}",
+            "{} minutes against {}",
             longer.minutes,
             by_itself.minutes
         );
@@ -1239,5 +1283,101 @@ mod tests {
             longer.command,
             format!("configure terminal revert timer {}", longer.minutes)
         );
+    }
+
+    /// A count and its noun agree in what the dialog and the record say.
+    #[test]
+    fn every_count_has_its_noun_in_the_form_it_asks_for() {
+        for (typed, elsewhere, said) in [
+            (
+                1,
+                0,
+                "The 1 configuration line is in the running configuration.",
+            ),
+            (
+                3,
+                0,
+                "All 3 configuration lines are in the running configuration.",
+            ),
+            (
+                3,
+                1,
+                "2 of 3 configuration lines are in the running configuration.",
+            ),
+            (
+                3,
+                2,
+                "1 of 3 configuration lines is in the running configuration.",
+            ),
+            (
+                1,
+                1,
+                "0 of 1 configuration line are in the running configuration.",
+            ),
+        ] {
+            assert_eq!(run::lines_there(typed, elsewhere), said);
+        }
+        let path = risk::ManagementPath {
+            address: "192.0.2.10".into(),
+            ..Default::default()
+        };
+        let lines = |n: usize| vec!["reload".to_string(); n];
+        assert_eq!(
+            risk::assess(Platform::CiscoIos, &lines(1), &path).summary,
+            "1 line can cut the device off or restart it; type the device's name to approve."
+        );
+        assert_eq!(
+            risk::assess(Platform::CiscoIos, &lines(2), &path).summary,
+            "2 lines can cut the device off or restart it; type the device's name to approve."
+        );
+        let checks = |moved: usize, not_compared: usize| checks::Checks {
+            rows: Vec::new(),
+            regressions: moved,
+            not_compared,
+            verdict: checks::Verdict::Regressed,
+        };
+        for (c, said) in [
+            (checks(1, 1), "1 fact moved that this change was not expected to move, and 1 planned check could not be compared fact by fact"),
+            (checks(2, 3), "2 facts moved that this change was not expected to move, and 3 planned checks could not be compared fact by fact"),
+        ] {
+            assert!(checks::held_because(&c).starts_with(said), "{}", checks::held_because(&c));
+        }
+    }
+
+    /// `minute(s)`, `line(s)`: a noun left open in anything this pipeline
+    /// writes, whatever the count.
+    #[test]
+    fn no_text_of_the_change_pipeline_leaves_a_noun_s_number_open() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                if e.path().is_dir() {
+                    sources(&e.path(), out);
+                } else if e.path().extension().is_some_and(|x| x == "rs") {
+                    out.push(e.path());
+                }
+            }
+        }
+        let open = regex::Regex::new(r#"[ }][a-z]+\((?:s|es)\)[ .,:;"]"#).unwrap();
+        assert!(open.is_match("a timer of {} minute(s): unless"));
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/mcp/changes"),
+            &mut files,
+        );
+        assert!(files.len() > 20);
+        let mut found = Vec::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for (n, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                if !code.starts_with("//")
+                    && !code.contains("open.is_match(")
+                    && open.is_match(line)
+                {
+                    found.push(format!("{}:{}: {code}", f.display(), n + 1));
+                }
+            }
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
     }
 }

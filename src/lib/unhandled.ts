@@ -23,6 +23,15 @@ export function describeRejection(reason: unknown): string {
   return 'Something failed.';
 }
 
+/**
+ * The browser's note that a size it was watching changed again while it was
+ * being told: it tells of it in the next frame instead, and nothing is lost.
+ * It comes to the window as an error, once whenever a panel that measures
+ * itself opens, in either of two wordings. A warning in the log for each
+ * hides the real ones, so it is not reported.
+ */
+const isResizeNotice = (message: unknown): boolean => typeof message === 'string' && /^(Error: )?ResizeObserver loop (completed with undelivered notifications|limit exceeded)\.?$/.test(message.trim());
+
 /** Installs the window handlers; returns what removes them. `report`
  *  receives the one-line description of a rejection and decides where it
  *  goes; `log`, when given, is told of every rejection and of every
@@ -39,6 +48,11 @@ export function watchUnhandled(
   };
   const onError = (e: Event) => {
     const { error, message } = e as ErrorEvent;
+    if (!error && isResizeNotice(message)) {
+      // Nor written by the browser among the page's own errors.
+      e.preventDefault?.();
+      return;
+    }
     // A script from elsewhere gives no error, only its message.
     log?.window('window', error ?? Object.assign(new Error(typeof message === 'string' ? message : ''), { name: 'ErrorEvent', stack: '' }));
   };
@@ -138,4 +152,20 @@ export function setErrorReporter(r: ReturnType<typeof createErrorReporter> | nul
 /** For an error boundary: a part of the interface failed to render. */
 export function reportBoundaryError(where: string, error: unknown) {
   reporter?.boundary(where, error);
+}
+
+/**
+ * A save that failed, with the reason the person was shown: the log a support
+ * bundle carries said only that an autosave had met "a string". A reason can
+ * quote where the file is, and a folder can be named after a customer, so the
+ * folders in `hide`, and any other path in it, are left out.
+ */
+export function reportSaveFailure(where: string, reason: unknown, hide: readonly (string | null | undefined)[] = []): void {
+  let text = describeRejection(reason);
+  for (const h of hide) if (h) text = text.split(h).join('<folder>');
+  text = text.replace(/<folder>[\\/][^:"”]*/g, '<folder>').replace(/(^|[\s("“])(?:[A-Za-z]:\\|\\\\|~?\/)[^\s:"”][^:"”]*/g, '$1<path>');
+  const failed = new Error(text);
+  failed.name = 'SaveFailed';
+  failed.stack = '';
+  reporter?.boundary(where, failed);
 }

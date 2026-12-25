@@ -1627,3 +1627,170 @@ fn a_record_being_written_is_out_before_local_only_is_saved() {
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }
+
+/// The worker on a thread of its own, rung from this thread in place of
+/// the application's worker.
+fn own_worker() -> Arc<Worker> {
+    let w = Arc::new(Worker::default());
+    TEST_WORKER.with(|t| *t.borrow_mut() = Some(Arc::clone(&w)));
+    w
+}
+
+/// Stops the test's worker when dropped, so a failed assertion ends the
+/// test rather than leaving it waiting on the worker's thread.
+struct StopsWorker(Arc<Worker>);
+
+impl Drop for StopsWorker {
+    fn drop(&mut self) {
+        self.0.bell.stop();
+    }
+}
+
+fn passes(w: &Worker) -> u64 {
+    w.last.lock().unwrap().0
+}
+
+/// Whether the last pass found anything to forward.
+fn busy(w: &Worker) -> bool {
+    w.last.lock().unwrap().1
+}
+
+/// With forwarding off everywhere the worker makes one pass at start and
+/// then none, records written or not, until forwarding is turned on; then
+/// it is woken and sends. Turned off again,
+/// it goes back to sleep; stopped, it ends.
+#[test]
+fn the_worker_sleeps_while_nothing_is_forwarded_and_wakes_when_it_is_turned_on() {
+    let state = state();
+    let w = own_worker();
+    let server = Server::start(0, None, Default::default());
+    std::thread::scope(|s| {
+        let worker = {
+            let (state, w) = (&state, Arc::clone(&w));
+            s.spawn(move || run(state, &w))
+        };
+        let _stops = StopsWorker(Arc::clone(&w));
+        wait_until("the first pass", || passes(&w) == 1);
+        assert!(!busy(&w), "nothing is forwarded");
+        wait_until("the worker to sleep", || w.bell.asleep());
+        for n in 1..=20 {
+            note(&state, n);
+        }
+        assert!(w.bell.asleep(), "a record written while off does not ring");
+        // Longer than a look used to wait: still no pass, so nothing but a
+        // ring wakes it.
+        std::thread::sleep(POLL + Duration::from_millis(500));
+        assert_eq!(passes(&w), 1, "no pass while nothing is forwarded");
+        assert!(
+            server.quiet().is_empty() && *server.connections.lock().unwrap() == 0,
+            "and nothing is dialled"
+        );
+
+        // Asleep without a timer, it can only have sent this because
+        // turning forwarding on rang it.
+        turn_on_to(&state, server.port, "tcp", None);
+        let got = server.wait_for(1);
+        assert_eq!(
+            got[0].record["kind"], ON_KIND,
+            "the record of turning it on"
+        );
+        assert!(passes(&w) > 1);
+        note(&state, 21);
+        assert_eq!(server.wait_for(2).len(), 2, "a record written is sent");
+
+        set(&state, P, false, None, None, None, None).unwrap();
+        wait_until("the worker to go back to sleep", || w.bell.asleep());
+        let asleep = passes(&w);
+        assert!(!busy(&w));
+        for n in 22..=30 {
+            note(&state, n);
+        }
+        assert!(w.bell.asleep(), "no ring for a record written while off");
+        assert_eq!(passes(&w), asleep, "and no pass");
+        assert_eq!(server.quiet().len(), 2, "nothing after turning it off");
+
+        stop();
+        worker.join().unwrap();
+    });
+    assert_eq!(
+        *server.connections.lock().unwrap(),
+        1,
+        "one connection, closed"
+    );
+}
+
+/// A pass that cannot read which projects forward does not take that for
+/// none: the worker keeps looking, uninvited, and a record written meanwhile
+/// still rings it. Once the read works again and nothing is forwarded, it
+/// sleeps.
+#[test]
+fn the_worker_keeps_looking_while_it_cannot_read_what_is_forwarded() {
+    let state = state();
+    let rename = |from: &str, to: &str| {
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}"))
+            .unwrap();
+    };
+    rename("syslog_forward", "syslog_forward_held");
+    assert!(
+        pass(&state, &mut Links::default(), &mut Retry::new()),
+        "an unread pass looks again"
+    );
+    let w = own_worker();
+    std::thread::scope(|s| {
+        let worker = {
+            let (state, w) = (&state, Arc::clone(&w));
+            s.spawn(move || run(state, &w))
+        };
+        let _stops = StopsWorker(Arc::clone(&w));
+        wait_until("the first pass", || passes(&w) >= 1);
+        assert!(busy(&w), "it does not know that nothing is forwarded");
+        assert!(!w.bell.asleep(), "so it does not sleep untimed");
+        assert!(w.awake.load(Ordering::SeqCst), "and a record rings it");
+        // A second pass with nobody ringing: it looked again by itself.
+        wait_until("a second pass, unrung", || passes(&w) >= 2);
+        assert!(busy(&w));
+        rename("syslog_forward_held", "syslog_forward");
+        wait_until("the worker to sleep once it can read", || w.bell.asleep());
+        assert!(!busy(&w));
+        stop();
+        worker.join().unwrap();
+    });
+}
+
+/// A worker stopped while it sleeps ends at once; one stopped while it
+/// forwards ends after its pass, its connection dropped.
+#[test]
+fn the_worker_ends_when_stopped_asleep_or_awake() {
+    let state = state();
+    let w = own_worker();
+    std::thread::scope(|s| {
+        let worker = {
+            let (state, w) = (&state, Arc::clone(&w));
+            s.spawn(move || run(state, &w))
+        };
+        let _stops = StopsWorker(Arc::clone(&w));
+        wait_until("the worker to sleep", || w.bell.asleep());
+        stop();
+        worker.join().unwrap();
+    });
+    let state = super::super::roundtrip::app_state();
+    let w = own_worker();
+    let server = Server::start(0, None, Default::default());
+    turn_on_to(&state, server.port, "tcp", None);
+    std::thread::scope(|s| {
+        let worker = {
+            let (state, w) = (&state, Arc::clone(&w));
+            s.spawn(move || run(state, &w))
+        };
+        let _stops = StopsWorker(Arc::clone(&w));
+        server.wait_for(1);
+        wait_until("the pass that sent it", || busy(&w));
+        stop();
+        worker.join().unwrap();
+    });
+    assert_eq!(server.quiet().len(), 1);
+}

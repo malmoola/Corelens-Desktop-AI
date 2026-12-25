@@ -1,5 +1,5 @@
 //! A simulated network read as a collection run, from its replies with no
-//! sidecar and no device: each device's rows as the run stores them, with
+//! session and no device: each device's rows as the run stores them, with
 //! the command line, its log line and the time behind each, and why each
 //! table a device holds no row of is empty. Shared by the tests here.
 
@@ -65,9 +65,7 @@ fn catalog_of(platform: Platform) -> &'static str {
         Platform::Sonic => "sonic",
         Platform::Onyx => "onyx",
         Platform::DellOs10 => "dell_os10",
-        Platform::Esxi => "esxi",
         Platform::Linux => "hosts",
-        Platform::Windows => "windows",
     }
 }
 

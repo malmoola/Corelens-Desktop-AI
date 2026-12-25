@@ -21,8 +21,11 @@
  * diagram gets an explicit unresolved node carrying the reason, because a gap
  * drawn as a line is a lie and a gap drawn as a gap is information.
  */
+import { t } from '../i18n';
 import { uid } from './id';
+import { isIpv4, isIpv6 } from './terminalTarget';
 import type { Hop, HopSegment, TraceResult } from './pathTrace';
+import type { TypeOf } from './stepTypes';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData, DeviceType, LinkData } from '../types/domain';
 
@@ -64,7 +67,7 @@ export interface AppStep {
 }
 
 /** The glyph and colour a step is drawn with, by what kind of step it is. */
-function lookOf(hop: Hop): { type: DeviceType; prefix: string } {
+function lookOf(hop: Hop, typeOf?: TypeOf): { type: DeviceType; prefix: string } {
   switch (hop.segment?.kind) {
     case 'nat':
       return { type: 'firewall', prefix: 'NAT' };
@@ -79,15 +82,18 @@ function lookOf(hop: Hop): { type: DeviceType; prefix: string } {
     case 'otv':
       return { type: 'core-switch', prefix: 'OTV' };
     default:
-      return { type: 'router', prefix: '' };
+      return { type: typeOf?.(hop.device) ?? 'router', prefix: '' };
   }
 }
 
 const ROW = 150;
 const COLUMN = 260;
 
-/** How wide a generated node is drawn. Matches what `buildTopology` uses. */
-const NODE = { width: 176, height: 96 };
+/** The box a generated device is stored at: the square its symbol is drawn
+ *  in, since the page it goes on is drawn as symbols. At a card's footprint
+ *  each was drawn stretched until the project was next opened, and was read
+ *  into this square then. */
+const NODE = { width: 76, height: 76 };
 
 /** What the arrow into a step is labelled with. */
 function edgeLabel(hop: Hop, first: string | null): string {
@@ -219,6 +225,16 @@ export function applicationNarrative(result: TraceResult, app: Application): str
       default:
         break;
     }
+    // Neither is a lookup in a routing table, and a walk that ended on a
+    // device says nothing of the destination being there or attached to it.
+    if (hop.step === 'stopped') {
+      lines.push(t('appPath.stoppedAt', { device: hop.device }));
+      continue;
+    }
+    if (hop.step === 'gateway') {
+      lines.push(t('appPath.toGateway', { device: hop.device, nextHop: hop.nextHop ?? '', out: hop.outInterface ? t('appPath.outOf', { port: hop.outInterface }) : '' }));
+      continue;
+    }
     if (isOwnAddress(hop)) {
       lines.push(`${hop.device} holds ${hop.prefix.replace(/\/32$/, '')} itself${hop.outInterface ? `, on ${hop.outInterface}` : ''}: the destination is this device.`);
       continue;
@@ -258,7 +274,9 @@ export function applicationNarrative(result: TraceResult, app: Application): str
         : `The path ends at ${last.device}, which is on the network holding ${finalTarget(path, app.destination)}.`,
     );
     if (result.paths.length > 1) {
-      lines.push(`${result.paths.length} equal-cost paths were found; each is drawn.`);
+      // Only a hop with several next hops of one cost makes them equal.
+      const equal = result.paths.some((p) => p.some((h) => (h.ecmp ?? 0) > 1));
+      lines.push(equal ? `${result.paths.length} equal-cost paths were found; each is drawn.` : `The traffic may take any of ${result.paths.length} paths; each is drawn.`);
     }
     const others = (result.endings ?? []).filter((e): e is string => e !== null);
     if (others.length > 0) lines.push(`${others.length} of them ${others.length === 1 ? 'does' : 'do'} not arrive: ${others[0]}`);
@@ -342,7 +360,7 @@ function flowEdge(source: string, target: string, label: string, notes: string, 
       ...(dashed ? { lineStyle: 'dashed' } : {}),
       // A generated page is a drawing, not a monitored diagram: these links
       // stand for a forwarding decision, not a cable that can be up or down.
-      healthRule: { type: 'always-ok' },
+      healthRule: { type: 'manual' },
     } as unknown as LinkData,
   } as TopoEdge;
 }
@@ -383,19 +401,24 @@ function addressesFor(addressesOf: AddressesOf | undefined, hostname: string): D
   }));
 }
 
-export function buildApplicationPage(result: TraceResult, app: Application, addressesOf?: AddressesOf): GeneratedPage {
+export function buildApplicationPage(result: TraceResult, app: Application, addressesOf?: AddressesOf, typeOf?: TypeOf): GeneratedPage {
   const nodes: TopoNode[] = [];
   const edges: TopoEdge[] = [];
   const flow = flowLabel(app);
   const paths = result.paths.length > 0 ? result.paths : [[]];
 
   // The source sits above everything, once, however many paths leave it.
-  const source = deviceNode(app.source.trim() || 'Source', 'generic', { x: 0, y: 0 }, {
+  // An address that is no device's was typed for a host: it is all that is
+  // known of it, and it is what the box says.
+  const from = app.source.trim();
+  const host = isIpv4(from) || isIpv6(from);
+  const known = addressesFor(addressesOf, from);
+  const source = deviceNode(from || 'Source', typeOf?.(from) ?? (host ? 'endpoint' : 'generic'), { x: 0, y: 0 }, {
     notes: `Source of ${flow}${app.vrf?.trim() ? ` in VRF ${app.vrf.trim()}` : ''}.`,
     discoveredVia: 'Application path',
     // A drawn device with no address can be neither probed nor
     // logged into; the crawl's own addresses come with it.
-    addresses: addressesFor(addressesOf, app.source.trim()),
+    addresses: host && known.length === 0 ? [{ id: uid(), label: 'Source', address: from, isPrimary: true }] : known,
   });
   nodes.push(source);
 
@@ -415,7 +438,7 @@ export function buildApplicationPage(result: TraceResult, app: Application, addr
     const drawn = owner ? path.slice(0, -1) : path;
 
     drawn.forEach((hop, row) => {
-      const look = lookOf(hop);
+      const look = lookOf(hop, typeOf);
       const node = deviceNode(
         // The kind of step is part of the label: an engineer reading the page
         // must be able to see at a glance that a box is a NAT or a VTEP and
@@ -475,7 +498,7 @@ export function buildApplicationPage(result: TraceResult, app: Application, addr
         target === app.destination.trim()
           ? `Destination of ${flow}.`
           : `Destination of ${flow}. Asked for as ${app.destination.trim()}; translated along the way.`;
-      const destination = deviceNode(owner ? owner.device : target, owner ? lookOf(owner).type : 'server', { x, y: (last + 1) * ROW }, {
+      const destination = deviceNode(owner ? owner.device : target, owner ? lookOf(owner, typeOf).type : 'server', { x, y: (last + 1) * ROW }, {
         ...(owner ? { hostname: owner.device, switchPort: owner.outInterface ?? undefined } : {}),
         addresses: [{ id: uid(), label: 'Destination', address: target, isPrimary: true }],
         notes: owner ? `${said} ${owner.why}` : said,

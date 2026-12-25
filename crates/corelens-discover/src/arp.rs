@@ -99,6 +99,19 @@ pub fn parse_arp_table_all(out: &str) -> HashMap<String, Vec<Ipv4Addr>> {
     every_address(out).into_iter().collect()
 }
 
+/// The virtual router's addresses a device answers for itself, from its own
+/// `show ip arp`: IOS lists its own addresses with a dash where a learned
+/// one has its age, and the one a group of routers shares (HSRP, VRRP, GLBP)
+/// under the group's MAC, on the router that answers for the group.
+pub fn own_virtual_addresses(out: &str) -> Vec<Ipv4Addr> {
+    out.lines()
+        .filter(|line| line.split_whitespace().any(|t| t == "-"))
+        .flat_map(every_address)
+        .filter(|(mac, _)| is_virtual_router_mac(mac))
+        .flat_map(|(_, ips)| ips)
+        .collect()
+}
+
 /// Of the addresses one MAC answered for, the one to reach the device on
 /// and the others, lowest first. Inside the crawl's limit beats outside;
 /// then the one sharing more leading bits with `near`, the device whose

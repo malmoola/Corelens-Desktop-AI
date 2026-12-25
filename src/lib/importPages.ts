@@ -20,6 +20,8 @@
  */
 import type { Probe } from '../types/domain';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
+import { isDevice } from './deviceKind';
+import { freePageName } from './pages';
 import type { Rack } from './rack';
 import type { Stack } from './stacking';
 
@@ -30,18 +32,6 @@ export interface ImportedPages {
   links: number;
   probes: number;
   racks: number;
-}
-
-function uniqueName(taken: Set<string>, name: string): string {
-  const base = name.trim() || 'Page';
-  let candidate = base;
-  let n = 2;
-  while (taken.has(candidate.toLowerCase())) {
-    candidate = `${base} ${n}`;
-    n += 1;
-  }
-  taken.add(candidate.toLowerCase());
-  return candidate;
 }
 
 const sameName = (a: string | undefined, b: string | undefined) =>
@@ -83,7 +73,8 @@ export function withImportedPages(
     return got;
   };
 
-  const taken = new Set(doc.pages.map((p) => p.name.toLowerCase()));
+  // The pages there are, and each brought across as it is named.
+  const named: { name: string }[] = [...doc.pages];
   let devices = 0;
   let links = 0;
   const pages: ProjectPage[] = chosen.map((page) => {
@@ -92,7 +83,7 @@ export function withImportedPages(
     const nodes = page.nodes.map((n) => {
       const data = { ...(n.data as Record<string, unknown>) };
       if (data.groupId !== undefined) data.groupId = group(data.groupId);
-      if (n.type === 'device') devices += 1;
+      if (isDevice(n)) devices += 1;
       return { ...n, id: ids.get(n.id)!, selected: false, data } as TopoNode;
     });
     const edges = page.edges.map((e) => {
@@ -112,10 +103,12 @@ export function withImportedPages(
         data,
       } as TopoEdge;
     });
+    const name = freePageName(named, page.name);
+    named.push({ name });
     return {
       ...page,
       id: newId(),
-      name: uniqueName(taken, page.name),
+      name,
       nodes,
       edges,
       canvas: JSON.parse(JSON.stringify(page.canvas)) as ProjectPage['canvas'],

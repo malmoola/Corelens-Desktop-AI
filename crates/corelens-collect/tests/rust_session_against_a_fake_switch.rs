@@ -1,25 +1,21 @@
 //! The Rust session engine logging into the fake IOS switch, driven by the
-//! collector end to end as the sidecar is in
-//! `real_sidecar_against_a_fake_switch.rs`: the same recognition, the same
-//! plan and the same rows. Then the two guards that hold whichever engine
-//! carries the session: a changed host key sends no credential, and a
-//! command the read-only allowlist refuses is never written to the channel.
-//!
-//! Runs with no Python. Where the development sidecar is present (as
-//! `CORELENS_SIDECAR_PYTHON` or `sidecar/.venv`) the rows are also compared
-//! with the sidecar's.
+//! collector end to end: recognition, the plan, the rows, a live check, a
+//! command the switch stays silent on for longer than the login wait. Then
+//! the two guards that hold whatever carries the session: a changed host
+//! key sends no credential, and a command the read-only allowlist refuses
+//! is never written to the channel.
 
 use std::path::PathBuf;
 
 use corelens_catalog::{load_dir, Catalog};
-use corelens_collect::run::{collect_device, DeviceRun, Quiet, RunOptions, Target, Transport};
+use corelens_collect::live;
+use corelens_collect::run::{collect_device, Quiet, RunOptions, Target, Transport};
 use corelens_collect::rust_session::{RustSession, RustStart};
-use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::session::{guarded_run, Auth, CollectorSession, StartSession};
 use serde_json::Value;
 
 mod fake_switch;
-use fake_switch::start_tapped;
+use fake_switch::{start_switch, start_tapped, SLOW_COMMAND, SLOW_FOR};
 
 const PASSWORD: &str = "correct-horse-fixture";
 const ENABLE: &str = "FIXTURE-enable-canary";
@@ -30,25 +26,6 @@ fn repo() -> PathBuf {
 
 fn templates() -> PathBuf {
     repo().join("resources/templates/ntc")
-}
-
-fn dev_sidecar() -> Option<SidecarLocation> {
-    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| repo().join("sidecar"));
-        return Some(SidecarLocation {
-            python: PathBuf::from(python),
-            cwd,
-            templates_dir: templates(),
-        });
-    }
-    let venv = repo().join("sidecar/.venv/bin/python");
-    venv.exists().then(|| SidecarLocation {
-        python: venv,
-        cwd: repo().join("sidecar"),
-        templates_dir: templates(),
-    })
 }
 
 async fn engine() -> RustSession {
@@ -97,23 +74,8 @@ async fn settled(tap: &fake_switch::Tap) -> Vec<String> {
     }
 }
 
-/// Per step: command, outcome, error and rows.
-fn steps(run: &DeviceRun) -> Vec<(String, String, Option<String>, Vec<Value>)> {
-    run.results
-        .iter()
-        .map(|r| {
-            (
-                r.step.cmd.clone(),
-                r.outcome.status.clone(),
-                r.outcome.error.clone(),
-                r.outcome.rows.clone(),
-            )
-        })
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows() {
+async fn the_rust_session_logs_into_the_fake_switch_and_the_collector_reads_it() {
     let (port, tap) = start_tapped().await;
     let catalogs = catalogs();
     let mut rust = engine().await;
@@ -127,8 +89,8 @@ async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows
     )
     .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
-    // No sidecar had any part in this run, and no reply says one had:
-    // the probes and the commands read as text alone included.
+    // Every reply names the Rust engine as the one that carried it, the
+    // probes and the commands read as text alone included.
     assert!(!run.probes.is_empty());
     for (cmd, outcome) in run
         .probes
@@ -139,7 +101,7 @@ async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows
         assert_eq!(
             outcome.engine.as_deref(),
             Some("rust"),
-            "`{cmd}` names another engine"
+            "`{cmd}` does not name the engine that carried it"
         );
     }
     assert_eq!(run.os.as_deref(), Some("cisco_ios"));
@@ -157,17 +119,25 @@ async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows
     assert_eq!(version.outcome.status, "ok");
     assert_eq!(version.outcome.rows[0]["hostname"], "SW1");
     assert_eq!(version.outcome.rows[0]["version"], "15.2(4)E7");
+    assert_eq!(version.outcome.rows[0]["serial"][0], "FAKE0000001");
     let arp = by("show ip arp");
     assert_eq!(arp.outcome.rows.len(), 2, "{}", arp.outcome.raw);
+    assert_eq!(arp.outcome.rows[0]["ip_address"], "192.0.2.1");
     assert_eq!(arp.outcome.rows[0]["mac_address"], "0000.0000.0001");
     let cdp = by("show cdp neighbors detail");
+    assert_eq!(cdp.outcome.rows[0]["neighbor_name"], "SW2.lab.example.net");
     assert_eq!(cdp.outcome.rows[0]["mgmt_address"], "192.0.2.11");
+    assert_eq!(
+        cdp.outcome.rows[0]["local_interface"],
+        "GigabitEthernet1/0/1"
+    );
     let cfg = by("show running-config");
     assert!(
         !cfg.outcome.raw.contains("FAKE-COMMUNITY") && !cfg.outcome.raw.contains("$1$FAKE"),
         "{}",
         cfg.outcome.raw
     );
+    assert!(cfg.outcome.raw.contains("hostname SW1"));
     assert!(
         run.results
             .iter()
@@ -207,40 +177,152 @@ async fn the_rust_session_logs_into_the_fake_switch_and_gives_the_sidecar_s_rows
         "a pattern was compiled twice"
     );
     rust.quit().await;
+}
 
-    if let Some(location) = dev_sidecar() {
-        let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
-        let by_sidecar = collect_device(
-            &mut sidecar,
-            &catalogs,
-            &target(port),
-            &auth(),
-            &RunOptions::default(),
-            &Quiet,
+/// A live check: the IOS catalog's `live_path` commands filled from a hop,
+/// sent under the same guard, the replies kept; a command that needs a
+/// value the hop lacks is skipped with the reason, never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_check_asks_the_device_about_one_destination() {
+    let port = start_switch().await;
+    let catalogs = catalogs();
+    let ios = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
+    let mut rust = engine().await;
+    let target = Target {
+        os_hint: Some("cisco_ios".into()),
+        ..target(port)
+    };
+    let auth = Auth {
+        username: "reader".into(),
+        password: PASSWORD.into(),
+        enable: None,
+        private_key: None,
+    };
+    let vars: std::collections::BTreeMap<String, String> = [
+        ("dst", "203.0.113.5"),
+        ("src", "192.0.2.10"),
+        ("vrf", "default"),
+        ("nh", "198.51.100.2"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let run = live::ask(
+        &mut rust,
+        ios,
+        &target,
+        &auth,
+        &RunOptions::default(),
+        &vars,
+        None,
+    )
+    .await;
+    assert_eq!(run.failure, None, "{:?}", run.log);
+    let by = |cmd: &str| {
+        run.answers
+            .iter()
+            .find(|a| a.command == cmd)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{cmd}: {:?}",
+                    run.answers
+                        .iter()
+                        .map(|a| (&a.command, &a.status))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    let route = by("show ip route 203.0.113.5");
+    assert_eq!(route.status, "ok");
+    assert!(route.raw.contains("198.51.100.2"), "{}", route.raw);
+    let cef = by("show ip cef exact-route 192.0.2.10 203.0.113.5");
+    assert!(cef.raw.contains("addr 198.51.100.2"), "{}", cef.raw);
+    // A value the hop did not give, and the traceroute (verify's job): not sent.
+    let mac = by("show mac address-table address (the next hop's MAC)");
+    assert_eq!(mac.status, "skipped");
+    assert!(mac
+        .reason
+        .as_deref()
+        .unwrap_or("")
+        .contains("the next hop's MAC"));
+    assert_eq!(
+        by("traceroute 203.0.113.5 source 192.0.2.10").status,
+        "skipped"
+    );
+    // A command the device refuses is recorded as such, not fatal.
+    assert_eq!(by("show ip arp 198.51.100.2").status, "unsupported");
+    assert!(run
+        .answers
+        .iter()
+        .filter(|a| a.status == "skipped")
+        .all(|a| a.reason.is_some()));
+    assert!(run.host_key_first_seen && run.host_key.is_some());
+    rust.quit().await;
+}
+
+/// A command the switch says nothing to for longer than the login wait is
+/// read whole: its own timeout is what bounds it, and the session is still
+/// in step for the command after it. The session asks the switch for one
+/// terminal, the one every session asks for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_silent_for_longer_than_the_login_wait_is_read() {
+    let (port, tap) = start_tapped().await;
+    let catalogs = catalogs();
+    let spec = serde_json::to_value(
+        &catalogs
+            .iter()
+            .find(|c| c.os == "cisco_ios")
+            .unwrap()
+            .session,
+    )
+    .unwrap();
+    let auth = Auth {
+        username: "reader".into(),
+        password: PASSWORD.into(),
+        enable: None,
+        private_key: None,
+    };
+    let mut rust = engine().await;
+    // A login wait half as long as the command stays silent.
+    let login_ms = (SLOW_FOR.as_millis() / 2) as u64;
+    let opened = rust
+        .open(
+            "s",
+            "127.0.0.1",
+            port,
+            "cisco_ios",
+            &auth,
+            &spec,
+            3000,
+            login_ms,
+            None,
+            "ssh",
+            &[],
         )
-        .await;
-        sidecar.quit().await;
-        assert_eq!(steps(&run), steps(&by_sidecar));
-        for (r, s) in run.results.iter().zip(&by_sidecar.results) {
-            assert_eq!(r.outcome.raw, s.outcome.raw, "`{}`", s.step.cmd);
-        }
-        assert_eq!(
-            (
-                run.os.clone(),
-                run.role.clone(),
-                run.caps.clone(),
-                run.prompt.clone()
-            ),
-            (
-                by_sidecar.os,
-                by_sidecar.role,
-                by_sidecar.caps,
-                by_sidecar.prompt
-            )
-        );
-    } else {
-        eprintln!("no development sidecar: the rows were not compared with the sidecar's");
-    }
+        .await
+        .unwrap();
+    assert_eq!(opened.status, "ok", "{:?}", opened.error);
+    let answered = guarded_run(&mut rust, "s", SLOW_COMMAND, "none", &[], 30_000)
+        .await
+        .unwrap();
+    assert_eq!(answered.status, "ok", "{:?}", answered.error);
+    assert!(
+        answered.raw.contains("System Temperature State: GREEN"),
+        "{:?}",
+        answered.raw
+    );
+    let next = guarded_run(&mut rust, "s", "show ip arp", "none", &[], 10_000)
+        .await
+        .unwrap();
+    assert_eq!(next.status, "ok", "{:?}", next.error);
+    assert!(next.raw.contains("0000.0000.0010"), "{:?}", next.raw);
+    let _ = rust.close("s").await;
+    rust.quit().await;
+    assert_eq!(
+        tap.terminals(),
+        [("vt100".to_string(), 200, 200)],
+        "one terminal asked for, 200 columns by 200 rows"
+    );
 }
 
 /// A host key other than the one remembered: `host_key`, never `error`,
@@ -486,13 +568,12 @@ async fn secrets_and_device_output_never_reach_the_log() {
     }
 }
 
-/// A login the switch refuses is submitted to it once, by either engine:
-/// the password method refused, with that method still on offer, is not
-/// followed by the same password under keyboard-interactive. Each
-/// submission is a failed login on the account. Both engines answer `auth`
-/// in the same words.
+/// A login the switch refuses is submitted to it once: the password
+/// method refused, with that method still on offer, is not followed by the
+/// same password under keyboard-interactive. Each submission is a failed
+/// login on the account. The answer is `auth`, in these words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_password_is_submitted_once_by_either_engine() {
+async fn a_refused_password_is_submitted_once() {
     let (port, tap) = start_tapped().await;
     let catalogs = catalogs();
     let spec = serde_json::to_value(
@@ -532,37 +613,10 @@ async fn a_refused_password_is_submitted_once_by_either_engine() {
     );
     assert_eq!(tap.offered(), 1, "the refused password was submitted again");
 
-    let Some(location) = dev_sidecar() else {
-        eprintln!("the sidecar's half skipped: no development sidecar");
-        return;
-    };
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let by_sidecar = sidecar
-        .open(
-            "s",
-            "127.0.0.1",
-            port,
-            "cisco_ios",
-            &wrong,
-            &spec,
-            5000,
-            5000,
-            None,
-            "ssh",
-            &[],
-        )
-        .await
-        .unwrap();
-    sidecar.quit().await;
-    assert_eq!(by_sidecar.status, "auth", "{:?}", by_sidecar.error);
-    assert_eq!(by_sidecar.error, by_rust.error);
-    assert_eq!(tap.offered(), 2, "the sidecar submitted it more than once");
-    for answered in [&by_rust, &by_sidecar] {
-        assert_eq!(
-            answered.extra.get("ssh_answered"),
-            Some(&Value::Bool(true)),
-            "{:?}",
-            answered.extra
-        );
-    }
+    assert_eq!(
+        by_rust.extra.get("ssh_answered"),
+        Some(&Value::Bool(true)),
+        "{:?}",
+        by_rust.extra
+    );
 }

@@ -18,9 +18,6 @@ export type Catalogue = { readonly [K in MessageKey]?: string | Plural };
 const catalogues: Record<string, Catalogue> = { en };
 let current = 'en';
 
-/** The languages there is a catalogue for. */
-export const availableLocales = (): string[] => Object.keys(catalogues);
-
 /** Adds or replaces a language. */
 export function addCatalogue(locale: string, messages: Catalogue) {
   catalogues[locale] = messages;

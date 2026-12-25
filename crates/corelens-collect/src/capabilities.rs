@@ -3,7 +3,9 @@
 //! regexes. The probe wins over the hint — a switch that answers `show ip
 //! protocols` with OSPF is routing whatever its model number says.
 
-use corelens_catalog::{Catalog, Facts};
+use std::collections::BTreeSet;
+
+use corelens_catalog::{Catalog, Command, Facts, Gate};
 use fancy_regex::Regex;
 
 /// The role the model regexes suggest, or `unknown`.
@@ -59,6 +61,50 @@ pub fn apply_probe(
     set
 }
 
+/// The facts to plan the reading of capture files by: the device's own,
+/// and for each command a file was captured of whose gate they do not
+/// meet, the capabilities that gate asks for, so that the file is read
+/// whatever the probes in the capture say.
+///
+/// They are for the plan alone and say nothing of the device. A gate names
+/// a capability it needs absent (`!cap.x`), which is never added: adding it
+/// would shut the very command out. And it names either of two
+/// (`cap.a || cap.b`): a file of such a command does not show the device to
+/// have both. What a device is reported able to do stays what its probes
+/// said, as on the run that captured the files.
+pub fn facts_to_read_captures(
+    catalog: &Catalog,
+    facts: &Facts,
+    captured: impl Fn(&Command) -> bool,
+) -> Facts {
+    let mut plan = facts.clone();
+    for command in catalog.commands.iter().filter(|c| captured(c)) {
+        let Ok(gate) = Gate::parse(&command.gate) else {
+            continue;
+        };
+        if !gate.eval(&plan) {
+            asked_for(&gate, false, &mut plan.caps);
+        }
+    }
+    plan
+}
+
+/// The capabilities a gate asks a device to have, the ones it asks it not
+/// to have left out.
+fn asked_for(gate: &Gate, absent: bool, caps: &mut BTreeSet<String>) {
+    match gate {
+        Gate::Cap(c) if !absent => {
+            caps.insert(c.clone());
+        }
+        Gate::Not(g) => asked_for(g, !absent, caps),
+        Gate::And(a, b) | Gate::Or(a, b) => {
+            asked_for(a, absent, caps);
+            asked_for(b, absent, caps);
+        }
+        Gate::Always | Gate::Cap(_) | Gate::Role(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// A real 6200 on 10.18 names no model in `show
@@ -87,6 +133,21 @@ mod tests {
         .into_iter()
         .find(|c| c.os == os)
         .unwrap()
+    }
+
+    /// A branch router with switch ports of its own is a router by the
+    /// number on its processor's line.
+    #[test]
+    fn a_cisco_branch_router_s_number_hints_a_router() {
+        let c = catalog("cisco_ios");
+        for (line, role) in [
+            ("Cisco C921-4P (revision 1.0) with 1005568K/42971K bytes of memory.", "router"),
+            ("Cisco C931-4P (revision 1.0) with 1005568K/42971K bytes of memory.", "router"),
+            ("cisco C891F-K9 (revision 1.0) with 488524K/35763K bytes of memory.", "router"),
+            ("cisco WS-C2960X-24TS-L (APM86XXX) processor (revision B0) with 524288K bytes of memory.", "switch"),
+        ] {
+            assert_eq!(role_hint(&c, line), role, "{line}");
+        }
     }
 
     /// Junos prints its model in lower case (`Model: ex4550-32f`), as
@@ -316,5 +377,45 @@ set network virtual-router default protocol ospf enable no
                 assert!(!facts.caps.contains(f), "{f} set from {text}");
             }
         }
+    }
+
+    /// Planning the reading of capture files: a command with a file is
+    /// planned whatever its gate asks for, a capability a gate asks to be
+    /// absent is never added, a gate already met adds nothing, and the
+    /// device's own facts are left as they were.
+    #[test]
+    fn a_capture_s_files_are_planned_without_changing_what_the_device_can_do() {
+        let c = catalog("panos");
+        let legacy = c
+            .commands
+            .iter()
+            .find(|x| x.gate == "cap.routing && !cap.advanced_routing")
+            .expect("a command asked where the advanced routing engine is off");
+        let own = Facts::with_caps(["nat"]);
+        let plan = facts_to_read_captures(&c, &own, |x| x.id == legacy.id);
+        assert_eq!(own, Facts::with_caps(["nat"]));
+        assert!(plan.caps.contains("routing"), "{:?}", plan.caps);
+        assert!(!plan.caps.contains("advanced_routing"), "{:?}", plan.caps);
+        assert!(Gate::parse(&legacy.gate).unwrap().eval(&plan));
+
+        let ios = catalog("cisco_ios");
+        let either = ios
+            .commands
+            .iter()
+            .find(|x| x.gate.contains("cap.switching || cap.routing"))
+            .expect("a command asked of a device that switches or routes");
+        // Met already by a switch: nothing is added for it.
+        let switch = Facts::with_caps(["switching"]);
+        assert_eq!(
+            facts_to_read_captures(&ios, &switch, |x| x.id == either.id),
+            switch
+        );
+        // Not met: the plan takes both, and the device's own facts neither.
+        let nothing = Facts::default();
+        let plan = facts_to_read_captures(&ios, &nothing, |x| x.id == either.id);
+        assert!(Gate::parse(&either.gate).unwrap().eval(&plan));
+        assert_eq!(nothing, Facts::default());
+        // No file, no change.
+        assert_eq!(facts_to_read_captures(&ios, &nothing, |_| false), nothing);
     }
 }

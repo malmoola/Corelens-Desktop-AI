@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 39;
+pub const SCHEMA_VERSION: i64 = 40;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -114,15 +114,9 @@ pub const DATA_FOLDER: &str = "Corelens Desktop AI";
 /// The database inside it.
 pub const DB_FILE: &str = "corelens.db";
 
-/// The names the app had before, newest first, each with the stem its
-/// database file carried. Their folders are read once, on the first start
-/// under the current name, and never written to again.
-const PREVIOUS_NAMES: &[(&str, &str)] = &[("Coreview", "coreview"), ("LiveTopo", "livetopo")];
-
-/// The data folder, without carrying anything across from an earlier
-/// name: what the MCP process uses, which must never copy or create a
-/// data folder of its own accord.
-pub fn data_dir_as_it_is() -> PathBuf {
+/// The data folder. Read as it is: nothing is copied into it and nothing is
+/// created here; the database's own open creates what it needs.
+pub fn data_dir() -> PathBuf {
     base_dir_for(
         DataHome::here(),
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
@@ -131,176 +125,6 @@ pub fn data_dir_as_it_is() -> PathBuf {
     )
     .unwrap_or_else(|| PathBuf::from("."))
     .join(DATA_FOLDER)
-}
-
-pub fn data_dir() -> PathBuf {
-    let base = base_dir_for(
-        DataHome::here(),
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    )
-    .unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join(DATA_FOLDER);
-    // Everything a Mac wrote before Application Support was used went to the
-    // XDG folder, and that includes the database.
-    let earlier_mac_home = if DataHome::here() == DataHome::MacOs {
-        dirs_next_local()
-    } else {
-        None
-    };
-    adopt_previous(&base, earlier_mac_home.as_deref(), &dir);
-    dir
-}
-
-/// Carries the newest data folder an earlier name left behind into the
-/// current one.
-///
-/// Renaming the product without this would leave every project on disk but
-/// invisible, which looks exactly like data loss. Deliberately conservative:
-/// it acts only when the current folder does not exist at all, so it can
-/// never overwrite newer data, and it copies rather than moves — the old
-/// folder is still there, untouched, for the earlier version to open if it
-/// is reinstalled. A failure is silent on purpose; a first run that starts
-/// empty is recoverable, one that refuses to start is not.
-fn adopt_previous(base: &Path, earlier_mac_home: Option<&Path>, new_dir: &Path) {
-    for (folder, stem) in PREVIOUS_NAMES {
-        for home in std::iter::once(base).chain(earlier_mac_home) {
-            let old_dir = home.join(folder);
-            if new_dir.exists() {
-                return;
-            }
-            if old_dir.is_dir() {
-                adopt_renamed(&old_dir, new_dir, stem);
-            }
-        }
-    }
-}
-
-/// Copies a whole data folder across, once, and never over anything already
-/// there — so a later run cannot overwrite newer data with older.
-fn adopt_from(old_dir: &Path, new_dir: &Path) {
-    if new_dir.exists() || !old_dir.is_dir() {
-        return;
-    }
-    if std::fs::create_dir_all(new_dir).is_err() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(old_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let to = new_dir.join(entry.file_name());
-        if kind.is_dir() {
-            // Logs and transcripts live in subfolders, and a half-copied
-            // folder is worse than an uncopied one.
-            adopt_from(&entry.path(), &to);
-        } else if kind.is_file() {
-            let _ = std::fs::copy(entry.path(), to);
-        }
-    }
-}
-
-/// `adopt_from`, with the database renamed on the way.
-///
-/// The database file was renamed along with everything else, so the copy has
-/// to be renamed too. Copying `coreview.db` verbatim leaves it sitting next to
-/// a freshly created empty `corelens.db`, which is the data loss this exists
-/// to prevent. The `-wal` and `-shm` siblings are carried under the same
-/// mapping so SQLite sees a coherent set rather than a database with a
-/// stranded journal.
-fn adopt_renamed(old_dir: &Path, new_dir: &Path, old_stem: &str) {
-    if new_dir.exists() || !old_dir.is_dir() {
-        return;
-    }
-    if std::fs::create_dir_all(new_dir).is_err() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(old_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let to = new_dir.join(renamed_db_file(&name, old_stem));
-        if kind.is_dir() {
-            adopt_from(&entry.path(), &to);
-        } else if kind.is_file() {
-            let _ = std::fs::copy(entry.path(), to);
-        }
-    }
-}
-
-/// The database and its journal under the current name; anything else as it
-/// was.
-fn renamed_db_file(name: &str, old_stem: &str) -> String {
-    match name.strip_prefix(old_stem) {
-        Some(rest) if rest.starts_with(".db") => {
-            format!("{}{rest}", DB_FILE.trim_end_matches(".db"))
-        }
-        _ => name.to_string(),
-    }
-}
-
-/// The bundle identifier, which names the folder the window's own storage
-/// lives in: view settings, undo history, recovery copies.
-pub const IDENTIFIER: &str = "com.ritajit.corelens-desktop-ai";
-/// The identifiers the app had before.
-const PREVIOUS_IDENTIFIERS: &[&str] = &["net.coreview.app"];
-
-/// Where the webview keeps its storage, per platform: WebView2's profile
-/// under `%LOCALAPPDATA%`, WebKitGTK's under the XDG data home, WKWebView's
-/// under `~/Library/WebKit`. Each is a folder named by the identifier.
-fn webview_homes(
-    home: DataHome,
-    local_app_data: Option<PathBuf>,
-    xdg_data_home: Option<PathBuf>,
-    user_home: Option<PathBuf>,
-) -> Option<PathBuf> {
-    match home {
-        DataHome::MacOs => user_home.map(|h| h.join("Library/WebKit")),
-        _ => base_dir_for(home, local_app_data, xdg_data_home, user_home),
-    }
-}
-
-/// Carries the window's storage from an earlier identifier, before the
-/// window opens.
-///
-/// A new identifier is a new, empty webview profile: without this the
-/// remembered view settings, every project's undo history and any
-/// recovery copy would be gone the first time the renamed app starts. Same
-/// rules as the data folder — once, copied, never over anything there.
-pub fn adopt_webview_data() {
-    let Some(home) = webview_homes(
-        DataHome::here(),
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
-        std::env::var_os("HOME").map(PathBuf::from),
-    ) else {
-        return;
-    };
-    adopt_webview_from(&home);
-}
-
-fn adopt_webview_from(home: &Path) {
-    let new_dir = home.join(IDENTIFIER);
-    for old in PREVIOUS_IDENTIFIERS {
-        if new_dir.exists() {
-            return;
-        }
-        adopt_from(&home.join(old), &new_dir);
-    }
-}
-
-fn dirs_next_local() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
 }
 
 /// Restricts the database to its owner.
@@ -377,6 +201,89 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
         }
     }
     Ok(conn)
+}
+
+/// How long a reading waits for the file where it is busy.
+const READING_WAITS: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A connection of its own on the database `conn` is open on, for reading
+/// only; none for a database that is in memory, or where it cannot be
+/// opened a second time.
+fn another(conn: &Connection) -> Option<Connection> {
+    use rusqlite::OpenFlags;
+    let path = conn.path().filter(|p| !p.is_empty())?;
+    let own = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    own.busy_timeout(READING_WAITS).ok()?;
+    Some(own)
+}
+
+/// The database read beside whatever else is using it.
+///
+/// The application has one connection behind one lock, and everything waits
+/// for it: a save, a login opened for a discovery, the run a discovery
+/// writes down as it starts. Reading a whole collection run takes far
+/// longer than any of those, and reading every run of a project longer
+/// still. The database is in write-ahead mode, where a reader neither waits
+/// for a writer nor keeps one waiting, so what reads runs does it on a
+/// connection of its own and holds the lock only to find the file.
+pub struct Reader<'a> {
+    db: &'a std::sync::Mutex<Connection>,
+    own: Option<Connection>,
+}
+
+/// The database for one reading: everything read through it is as it was at
+/// one moment, whatever is written meanwhile.
+pub enum Reading<'a> {
+    Own(rusqlite::Transaction<'a>),
+    /// No second connection could be opened: the lock is held for the reading.
+    Shared(std::sync::MutexGuard<'a, Connection>),
+}
+
+impl std::ops::Deref for Reading<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Reading::Own(tx) => tx,
+            Reading::Shared(conn) => conn,
+        }
+    }
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(db: &'a std::sync::Mutex<Connection>) -> Result<Self, String> {
+        let own = another(&*db.lock().map_err(|e| e.to_string())?);
+        Ok(Reader { db, own })
+    }
+
+    /// The database, for one reading.
+    pub fn take(&self) -> Result<Reading<'_>, String> {
+        match &self.own {
+            Some(own) => own
+                .unchecked_transaction()
+                .map(Reading::Own)
+                .map_err(|e| format!("Local database error: {e}")),
+            None => self
+                .db
+                .lock()
+                .map(Reading::Shared)
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+/// `read`, on the database as it is at this moment, with nobody kept
+/// waiting for it: see [`Reader`].
+pub fn reading<T>(
+    db: &std::sync::Mutex<Connection>,
+    read: impl FnOnce(&Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let reader = Reader::new(db)?;
+    let conn = reader.take()?;
+    read(&conn)
 }
 
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
@@ -600,6 +507,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::collection_db::shadow_columns(conn)?;
     crate::collection_db::typed_columns(conn)?;
     crate::collection_db::run_columns(conn)?;
+    crate::collection_db::login_port_columns(conn)?;
     crate::collection_db::provenance_columns(conn)?;
     crate::collection_db::raw_table(conn)?;
     crate::collection_db::topology_tables(conn)?;
@@ -624,11 +532,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::mcp::changes::record::tables(conn)?;
     credential_use_per_workspace(conn)?;
     crate::mcp::forward::table(conn)?;
-    crate::session_shadow::tables(conn)?;
+    session_comparison_tables(conn)?;
     crate::sweep_store::tables(conn)?;
     crate::baselines::tables(conn)?;
     accepted_logins_table(conn)?;
     crate::mcp::changes::api::store::tables(conn)?;
+    projects_by_workspace(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -680,12 +589,50 @@ const MIGRATIONS: &[Migration] = &[
     (32, crate::mcp::changes::record::tables),
     (33, credential_use_per_workspace),
     (34, crate::mcp::forward::table),
-    (35, crate::session_shadow::tables),
+    (35, session_comparison_tables),
     (36, crate::sweep_store::tables),
     (37, crate::baselines::tables),
     (38, accepted_logins_table),
     (39, crate::mcp::changes::api::store::tables),
+    (40, projects_by_workspace),
 ];
+
+/// Schema 35: the two tables versions up to 2.31.0 kept their comparison
+/// of two session engines in: a line per device and a locator per
+/// difference, never a reply. Nothing reads or writes them any more. They
+/// are still made, so a database is the same whichever version made it and
+/// an earlier version can open one made here; rows already there go with
+/// their run, and so with their project.
+fn session_comparison_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_shadow_devices (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            os TEXT NOT NULL,
+            primary_engine TEXT NOT NULL CHECK (primary_engine IN ('sidecar', 'rust')),
+            shadow_engine TEXT NOT NULL CHECK (shadow_engine IN ('sidecar', 'rust') AND shadow_engine <> primary_engine),
+            compared INTEGER NOT NULL,
+            mismatches INTEGER NOT NULL,
+            failure TEXT,
+            keyed_by TEXT NOT NULL CHECK (keyed_by IN ('vault', 'run')),
+            at_ms INTEGER NOT NULL,
+            PRIMARY KEY (run_id, device_id)
+        );
+        CREATE TABLE IF NOT EXISTS session_shadow_mismatches (
+            run_id TEXT NOT NULL REFERENCES collection_runs (id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            cmd TEXT NOT NULL,
+            context TEXT,
+            part TEXT NOT NULL CHECK (part IN ('status', 'text', 'rows', 'error', 'contexts')),
+            line INTEGER NOT NULL,
+            primary_hash TEXT NOT NULL,
+            shadow_hash TEXT NOT NULL,
+            PRIMARY KEY (run_id, device_id, seq)
+        );",
+    )
+}
 
 /// The setting that says the welcome has been seen on this computer.
 pub const WELCOME_SEEN_KEY: &str = "welcomeSeen";
@@ -1318,6 +1265,23 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// The samples of sessions that are gone. A check keeps tens of thousands of
+/// samples, so the table can hold millions of rows; this runs at every
+/// start, before the window opens. It walks the distinct session ids by
+/// jumping through `idx_samples_session` one id at a time, keeps the ids no
+/// session has, and deletes their rows through the same index, so only the
+/// orphans' rows are read and never the whole table.
+const PURGE_ORPHAN_SAMPLES: &str = "WITH RECURSIVE ids(id) AS (
+        SELECT (SELECT MIN(session_id) FROM probe_samples)
+        UNION ALL
+        SELECT (SELECT MIN(session_id) FROM probe_samples WHERE session_id > ids.id)
+          FROM ids WHERE ids.id IS NOT NULL
+    )
+    DELETE FROM probe_samples WHERE session_id IN (
+        SELECT id FROM ids
+         WHERE id IS NOT NULL AND id NOT IN (SELECT id FROM validation_sessions)
+    )";
+
 /// Removes anything left behind by a project that is already gone.
 ///
 /// Deleting a project used to leave its sessions, events and samples in place,
@@ -1330,10 +1294,7 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
 /// remove records without one.
 pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
     let tx = conn.unchecked_transaction()?;
-    let mut removed = tx.execute(
-        "DELETE FROM probe_samples WHERE session_id NOT IN (SELECT id FROM validation_sessions)",
-        [],
-    )?;
+    let mut removed = tx.execute(PURGE_ORPHAN_SAMPLES, [])?;
     removed += tx.execute(
         "DELETE FROM events WHERE project_id NOT IN (SELECT id FROM projects)",
         [],
@@ -2475,11 +2436,9 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 35] = [
+pub const PROJECT_KEYS: [&str; 46] = [
     // The engineer's word about each connected device, by MAC.
     "connectedDeviceNotes",
-    // Shadow mode — both parsers on every collection in this project.
-    "collectorShadow",
     // Where this customer's work is written.
     "backupFolder",
     "exportFolder",
@@ -2494,6 +2453,8 @@ pub const PROJECT_KEYS: [&str; 35] = [
     "backupPaging",
     "backupTables",
     "backupShowCommands",
+    "backupKinds",
+    "backupShowOn",
     // What a discovery was pointed at. These are **addresses on a
     // customer's network** — a seed and a list of subnets — and they used to
     // follow into a new project started from an address. A second
@@ -2508,6 +2469,7 @@ pub const PROJECT_KEYS: [&str; 35] = [
     "scanFollowAnywhere",
     "scanPort",
     "scanMaxHops",
+    "scanMaxDevices",
     "scanCredentialId",
     "scanSnmpRows",
     // What one estate's run may log in to and how. Kinds of device left
@@ -2518,9 +2480,26 @@ pub const PROJECT_KEYS: [&str; 35] = [
     "scanHopThrough",
     "scanSecondFactor",
     "scanForbidOlderSsh",
+    // How one estate is reached: the addresses offered the older SSH
+    // algorithms, its jump server and its API login, by id.
+    "scanLegacySsh",
+    "scanJumpServer",
+    "scanApiCredentialId",
+    // What one estate's collector is told about its devices, and the FMC
+    // that manages its FTDs.
+    "scanOsHint",
+    "scanRole",
+    "scanLightOnly",
+    "scanFmcHost",
+    // The ping sweep's subnets and options: addresses on one customer's
+    // network, never offered to another's project.
+    "sweepSubnets",
+    "sweepOptions",
+    // The addresses the terminal's Connect form opened a session to: one
+    // customer's devices, never offered in another's project.
+    "sshRecentAddresses",
     // How hard one estate's runs may push its devices.
     "scanPace",
-    "addressPreference",
     // The SFTP server devices send their configuration to under a backup
     // over SNMP. A customer's server, so it stays with the customer's
     // project.
@@ -2696,6 +2675,26 @@ fn accepted_logins_table(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Schema 40: the projects by workspace, in an index of their own.
+///
+/// Listing which workspace each project is in otherwise reads every row of
+/// `projects`, and the column sits after each project's whole document, so
+/// the list walked every stored drawing under the database lock. With the
+/// index the list is read from it alone. A database from before schema 20
+/// has no workspace column yet: on the way through `migrate` it is left
+/// alone, and the step itself runs after schema 20 has added the column.
+fn projects_by_workspace(conn: &Connection) -> rusqlite::Result<()> {
+    if !columns_of(conn, "projects")?
+        .iter()
+        .any(|(name, _)| name == "workspace_id")
+    {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_projects_workspace ON projects(workspace_id, id);",
+    )
+}
+
 /// The saved login each host of one project accepted last time, by host.
 pub fn accepted_logins(
     conn: &Connection,
@@ -2839,6 +2838,12 @@ pub fn destroy_vault(conn: &Connection) -> rusqlite::Result<usize> {
     let removed = conn.execute("DELETE FROM credentials", [])?;
     // Every login is gone: no host is remembered as accepting one.
     conn.execute("DELETE FROM accepted_logins", [])?;
+    // Nor does a project's setting name one: the login of its SFTP server or
+    // the API login of its discoveries, which its pages would wait for.
+    conn.execute(
+        "DELETE FROM project_settings WHERE key IN ('sftpCredentialId', 'scanApiCredentialId')",
+        [],
+    )?;
     // Wrapped by the key that is going: a new vault could not unwrap them.
     conn.execute("DELETE FROM workspace_keys", [])?;
     conn.execute("DELETE FROM vault_header", [])?;
@@ -3357,37 +3362,6 @@ mod tests {
         );
     }
 
-    /// The old folder is carried across, or a Mac user's projects would all
-    /// appear to have been deleted the day this shipped.
-    #[test]
-    fn the_folder_that_was_there_before_is_adopted_whole() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let old = root.path().join("old/Corelens Desktop");
-        std::fs::create_dir_all(old.join("logs")).expect("old");
-        std::fs::write(old.join("corelens.db"), b"a database").expect("db");
-        std::fs::write(old.join("logs/crawl-1.log"), b"a log").expect("log");
-        let new = root.path().join("new/Corelens Desktop");
-
-        super::adopt_from(&old, &new);
-        assert_eq!(
-            std::fs::read(new.join("corelens.db")).expect("db came across"),
-            b"a database"
-        );
-        assert_eq!(
-            std::fs::read(new.join("logs/crawl-1.log")).expect("subfolders come across too"),
-            b"a log",
-        );
-
-        // Already there: nothing is touched, so a later run cannot overwrite
-        // newer data with older.
-        std::fs::write(new.join("corelens.db"), b"newer").expect("newer");
-        super::adopt_from(&old, &new);
-        assert_eq!(
-            std::fs::read(new.join("corelens.db")).expect("db"),
-            b"newer"
-        );
-    }
-
     /// Everything the operator types lives in one file, and that file
     /// is not inside the program.
     ///
@@ -3847,225 +3821,69 @@ mod tests {
         assert_eq!(all.get("iconLibraryDir").map(String::as_str), Some("/i"));
     }
 
-    fn tmp_base() -> PathBuf {
-        std::env::temp_dir().join(format!("cv-adopt-{}", uuid::Uuid::new_v4()))
-    }
-
-    /// An installed Coreview's folder, database and all, opens under the
-    /// current name on the first start.
-    #[test]
-    fn adopts_the_folder_the_app_had_before_its_last_rename() {
-        let base = tmp_base();
-        let old = base.join("Coreview");
-        std::fs::create_dir_all(old.join("logs")).unwrap();
-        std::fs::create_dir_all(old.join("diagnostics/collection-1")).unwrap();
-        std::fs::write(old.join("coreview.db"), b"old-bytes").unwrap();
-        std::fs::write(old.join("coreview.db-wal"), b"old-wal").unwrap();
-        std::fs::write(old.join("coreview.db-shm"), b"old-shm").unwrap();
-        std::fs::write(old.join("logs/crawl-1.log"), b"a log").unwrap();
-        std::fs::write(old.join("diagnostics/collection-1/run.json"), b"{}").unwrap();
-
-        let new_dir = base.join(DATA_FOLDER);
-        adopt_previous(&base, None, &new_dir);
-
-        // Renamed, not just copied: the app opens corelens.db, so a verbatim
-        // copy would leave the projects stranded beside an empty database.
-        assert_eq!(std::fs::read(new_dir.join(DB_FILE)).unwrap(), b"old-bytes");
-        assert_eq!(
-            std::fs::read(new_dir.join("corelens.db-wal")).unwrap(),
-            b"old-wal"
-        );
-        assert_eq!(
-            std::fs::read(new_dir.join("corelens.db-shm")).unwrap(),
-            b"old-shm"
-        );
-        assert!(!new_dir.join("coreview.db").exists());
-        assert_eq!(
-            std::fs::read(new_dir.join("logs/crawl-1.log")).unwrap(),
-            b"a log"
-        );
-        assert_eq!(
-            std::fs::read(new_dir.join("diagnostics/collection-1/run.json")).unwrap(),
-            b"{}"
-        );
-        // Copied, not moved: the earlier version still finds its data.
-        assert_eq!(
-            std::fs::read(old.join("coreview.db")).unwrap(),
-            b"old-bytes"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn adopts_a_livetopo_database_when_there_is_nothing_newer() {
-        let base = tmp_base();
-        let old = base.join("LiveTopo");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("livetopo.db"), b"old-bytes").unwrap();
-        std::fs::write(old.join("livetopo.db-wal"), b"old-wal").unwrap();
-
-        let new_dir = base.join(DATA_FOLDER);
-        adopt_previous(&base, None, &new_dir);
-
-        assert_eq!(std::fs::read(new_dir.join(DB_FILE)).unwrap(), b"old-bytes");
-        assert_eq!(
-            std::fs::read(new_dir.join("corelens.db-wal")).unwrap(),
-            b"old-wal"
-        );
-        assert!(!new_dir.join("livetopo.db").exists());
-        assert!(old.join("livetopo.db").exists());
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// Both earlier names on disk: the newer one is what the operator was
-    /// last using, so it is the one carried across, and only it.
-    #[test]
-    fn the_newest_earlier_name_wins() {
-        let base = tmp_base();
-        std::fs::create_dir_all(base.join("Coreview")).unwrap();
-        std::fs::create_dir_all(base.join("LiveTopo")).unwrap();
-        std::fs::write(base.join("Coreview/coreview.db"), b"newer").unwrap();
-        std::fs::write(base.join("LiveTopo/livetopo.db"), b"older").unwrap();
-
-        let new_dir = base.join(DATA_FOLDER);
-        adopt_previous(&base, None, &new_dir);
-
-        assert_eq!(std::fs::read(new_dir.join(DB_FILE)).unwrap(), b"newer");
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// A Mac that last ran a build which wrote to the XDG folder.
-    #[test]
-    fn a_mac_folder_under_the_earlier_home_is_adopted_too() {
-        let base = tmp_base();
-        let xdg = base.join("xdg");
-        std::fs::create_dir_all(xdg.join("Coreview")).unwrap();
-        std::fs::write(xdg.join("Coreview/coreview.db"), b"from-xdg").unwrap();
-
-        let support = base.join("Application Support");
-        let new_dir = support.join(DATA_FOLDER);
-        adopt_previous(&support, Some(&xdg), &new_dir);
-
-        assert_eq!(std::fs::read(new_dir.join(DB_FILE)).unwrap(), b"from-xdg");
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn never_overwrites_data_that_is_already_there() {
-        let base = tmp_base();
-        let new_dir = base.join(DATA_FOLDER);
-        std::fs::create_dir_all(base.join("Coreview")).unwrap();
-        std::fs::create_dir_all(base.join("LiveTopo")).unwrap();
-        std::fs::create_dir_all(&new_dir).unwrap();
-        std::fs::write(base.join("Coreview/coreview.db"), b"old-bytes").unwrap();
-        std::fs::write(base.join("LiveTopo/livetopo.db"), b"older-bytes").unwrap();
-        std::fs::write(new_dir.join(DB_FILE), b"current-bytes").unwrap();
-
-        adopt_previous(&base, None, &new_dir);
-
-        assert_eq!(
-            std::fs::read(new_dir.join(DB_FILE)).unwrap(),
-            b"current-bytes"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn does_nothing_when_there_is_no_old_install() {
-        let base = tmp_base();
-        let new_dir = base.join(DATA_FOLDER);
-        adopt_previous(&base, None, &new_dir);
-        assert!(!new_dir.exists());
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// The window's storage under the old identifier opens under the new
-    /// one.
-    #[test]
-    fn the_webview_profile_comes_across_with_the_identifier() {
-        let base = tmp_base();
-        let old = base.join("net.coreview.app/EBWebView/Default/Local Storage");
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("leveldb.log"), b"kept views").unwrap();
-
-        adopt_webview_from(&base);
-
-        let came = base
-            .join(IDENTIFIER)
-            .join("EBWebView/Default/Local Storage/leveldb.log");
-        assert_eq!(std::fs::read(came).unwrap(), b"kept views");
-        assert!(old.join("leveldb.log").exists(), "copied, not moved");
-
-        // Once only: a later start never brings the old profile back over
-        // what the renamed app has written since.
-        std::fs::write(base.join(IDENTIFIER).join("newer"), b"x").unwrap();
-        std::fs::write(old.join("leveldb.log"), b"stale").unwrap();
-        adopt_webview_from(&base);
-        assert_eq!(
-            std::fs::read(
-                base.join(IDENTIFIER)
-                    .join("EBWebView/Default/Local Storage/leveldb.log")
-            )
-            .unwrap(),
-            b"kept views"
-        );
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    #[test]
-    fn the_webview_lives_where_each_platform_keeps_it() {
-        let p = |s: &str| Some(PathBuf::from(s));
-        assert_eq!(
-            webview_homes(DataHome::Windows, p("C:/L"), None, p("C:/U")),
-            p("C:/L")
-        );
-        assert_eq!(
-            webview_homes(DataHome::Xdg, None, None, p("/home/u")),
-            p("/home/u/.local/share")
-        );
-        assert_eq!(
-            webview_homes(DataHome::MacOs, None, None, p("/Users/u")),
-            p("/Users/u/Library/WebKit")
-        );
-    }
-
-    /// The identifier the code carries storage to is the one the bundle
-    /// is built with.
-    #[test]
-    fn the_identifier_is_the_bundle_s() {
-        let conf: serde_json::Value =
-            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert_eq!(conf["identifier"], IDENTIFIER);
-        assert!(!PREVIOUS_IDENTIFIERS.contains(&IDENTIFIER));
-    }
-
     /// This product installs beside Corelens Desktop and must never open,
     /// copy or write its data: a shared folder would be two programs on one
-    /// database.
+    /// database, and a shared identifier one window storage for both.
     #[test]
-    fn corelens_desktop_s_data_is_neither_used_nor_adopted() {
-        assert_ne!(DATA_FOLDER, "Corelens Desktop");
-        assert_ne!(IDENTIFIER, "com.corelens.desktop");
-        assert!(PREVIOUS_NAMES
-            .iter()
-            .all(|(folder, _)| *folder != "Corelens Desktop"));
-        assert!(!PREVIOUS_IDENTIFIERS.contains(&"com.corelens.desktop"));
+    fn corelens_desktop_s_data_is_never_used() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(DATA_FOLDER, "Corelens Desktop AI");
+        assert_eq!(conf["identifier"], "com.ritajit.corelens-desktop-ai");
     }
 
-    #[test]
-    fn only_the_database_is_renamed() {
-        assert_eq!(renamed_db_file("coreview.db", "coreview"), "corelens.db");
-        assert_eq!(
-            renamed_db_file("coreview.db-journal", "coreview"),
-            "corelens.db-journal"
-        );
-        assert_eq!(
-            renamed_db_file("coreview-notes.txt", "coreview"),
-            "coreview-notes.txt"
-        );
-        assert_eq!(renamed_db_file("logs", "coreview"), "logs");
-    }
     use super::*;
+
+    /// Reading a run keeps nobody waiting: it is done on a connection of
+    /// its own, with the lock free, and sees the database as it was when it
+    /// began whatever is written meanwhile. A database in memory has no
+    /// second connection, and is read under the lock.
+    #[test]
+    fn a_reading_holds_no_lock_and_sees_one_moment() {
+        let dir =
+            std::env::temp_dir().join(format!("cv-reading-{}-{}", std::process::id(), now_ms()));
+        let db = std::sync::Mutex::new(open(&dir.join("corelens.db")).unwrap());
+        let count = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM app_settings", [], |r| r.get(0))
+                .unwrap()
+        };
+        let add = |key: &str| {
+            db.try_lock()
+                .expect("the lock is free while a run is read")
+                .execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?1, 'x')",
+                    [key],
+                )
+                .unwrap();
+        };
+        let before = count(&db.lock().unwrap());
+        let seen = reading(&db, |c| {
+            let first = count(c);
+            add("written-meanwhile");
+            Ok((first, count(c)))
+        })
+        .unwrap();
+        assert_eq!(seen, (before, before), "one reading is of one moment");
+        assert_eq!(reading(&db, |c| Ok(count(c))).unwrap(), before + 1);
+        // Reading only: nothing is written over that connection.
+        assert!(reading(&db, |c| c
+            .execute("DELETE FROM app_settings", [])
+            .map_err(|e| e.to_string()))
+        .is_err());
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE t (n INTEGER); INSERT INTO t VALUES (7);")
+            .unwrap();
+        let memory = std::sync::Mutex::new(conn);
+        let seven: i64 = reading(&memory, |c| {
+            c.query_row("SELECT n FROM t", [], |r| r.get(0))
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(seven, 7);
+    }
 
     fn mem() -> Connection {
         let c = Connection::open_in_memory().unwrap();
@@ -4927,6 +4745,70 @@ mod tests {
         assert_eq!(count("SELECT COUNT(*) FROM validation_sessions"), 0);
         // Idempotent, since it runs at every start.
         assert_eq!(purge_orphans(&c).unwrap(), 0);
+    }
+
+    /// The samples of a session that is gone go at start, and nobody
+    /// else's: the same rows the plain `NOT IN` over the table removed.
+    #[test]
+    fn the_orphan_samples_go_and_every_other_sample_stays() {
+        let c = mem();
+        upsert_project(&c, &pkg("p1", "Kept")).unwrap();
+        open_session(&c, "s1", "p1", "Operator").unwrap();
+        open_session(&c, "s3", "p1", "Operator").unwrap();
+        for (session, probe, at) in [
+            ("s1", "a", 1),
+            ("s1", "a", 2),
+            ("s2", "a", 1),
+            ("s2", "b", 2),
+            ("s3", "b", 3),
+            ("s4", "c", 4),
+        ] {
+            c.execute(
+                "INSERT INTO probe_samples (session_id, probe_id, timestamp_ms, status, outcome) VALUES (?1, ?2, ?3, 'up', 'ok')",
+                params![session, probe, at],
+            )
+            .unwrap();
+        }
+        let left = || -> String {
+            c.query_row(
+                "SELECT group_concat(session_id || ':' || probe_id, ',') FROM (SELECT session_id, probe_id FROM probe_samples ORDER BY session_id, timestamp_ms)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(purge_orphans(&c).unwrap() >= 3);
+        assert_eq!(left(), "s1:a,s1:a,s3:b");
+        assert_eq!(purge_orphans(&c).unwrap(), 0, "idempotent");
+        c.execute("DELETE FROM probe_samples", []).unwrap();
+        assert_eq!(purge_orphans(&c).unwrap(), 0, "an empty table is no error");
+    }
+
+    /// The sweep at start never reads the samples table from end to end: it
+    /// steps through the session index and deletes through it.
+    #[test]
+    fn the_orphan_sample_sweep_walks_the_session_index() {
+        let c = Connection::open_in_memory().unwrap();
+        super::migrate(&c).unwrap();
+        let mut plan = c
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                super::PURGE_ORPHAN_SAMPLES
+            ))
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            steps.iter().all(|s| !s.starts_with("SCAN probe_samples")),
+            "the samples are never read from end to end: {steps:#?}"
+        );
+        assert!(
+            steps.iter().any(|s| s.contains("idx_samples_session")),
+            "{steps:#?}"
+        );
     }
 
     /// Test case 17: a saved project reloads with its diagram intact.
@@ -5935,7 +5817,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 39);
+        assert_eq!(SCHEMA_VERSION, 40);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -6052,15 +5934,16 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 39 with 33's to 39's shapes, and the
-    /// migrations are listed in order, 33 to 39.
+    /// A fresh database is made at 40 with 33's to 40's shapes, and the
+    /// migrations are listed in order, 33 to 40.
     #[test]
-    fn a_fresh_database_is_at_39_with_the_use_workspace_forwarding_shadows_sweeps_baselines_accepted_logins_and_api_changes(
+    fn a_fresh_database_is_at_40_with_the_use_workspace_forwarding_shadows_sweeps_baselines_accepted_logins_api_changes_and_projects_index(
     ) {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 39);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 40);
+        assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_workspace'"), 1);
         assert_eq!(
             n(
                 &c,
@@ -6080,8 +5963,8 @@ mod upgrading_from_the_version_before {
             "in order: {versions:?}"
         );
         assert_eq!(
-            &versions[versions.len() - 7..],
-            &[33, 34, 35, 36, 37, 38, 39]
+            &versions[versions.len() - 8..],
+            &[33, 34, 35, 36, 37, 38, 39, 40]
         );
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
@@ -6312,10 +6195,11 @@ mod upgrading_from_the_version_before {
         );
     }
 
-    /// A database at schema 34 gains the session shadow tables, once, and
-    /// deleting a project takes its shadows with its runs.
+    /// A database at schema 34 gains the two tables earlier versions kept
+    /// their comparisons of two session engines in, once; what such a
+    /// version stored there still goes with its project's runs.
     #[test]
-    fn a_schema_34_database_gains_the_session_shadows() {
+    fn a_schema_34_database_gains_the_session_comparison_tables() {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         c.execute_batch("DROP TABLE session_shadow_devices; DROP TABLE session_shadow_mismatches; UPDATE schema_info SET version = 34;").unwrap();
@@ -6335,23 +6219,25 @@ mod upgrading_from_the_version_before {
         .unwrap();
         crate::collection_db::open_run(&c, "run-1", "p1", "192.0.2.1", false, None, "live")
             .unwrap();
-        let found = corelens_collect::shadow::DeviceShadow {
-            host: "192.0.2.1".into(),
-            os: "cisco_ios".into(),
-            primary: "sidecar".into(),
-            shadow: "rust".into(),
-            compared: 3,
-            mismatches: vec![],
-            failure: None,
-        };
-        crate::session_shadow::write(&c, "run-1", "dev-1", &found, "run", 1).unwrap();
-        assert_eq!(n(&c, "SELECT count(*) FROM session_shadow_devices"), 1);
+        // A line and a locator as an earlier version wrote them.
+        c.execute(
+            "INSERT INTO session_shadow_devices
+                (run_id, device_id, host, os, primary_engine, shadow_engine, compared, mismatches, failure, keyed_by, at_ms)
+             VALUES ('run-1', 'dev-1', '192.0.2.1', 'cisco_ios', 'sidecar', 'rust', 3, 1, NULL, 'run', 1)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO session_shadow_mismatches
+                (run_id, device_id, seq, cmd, context, part, line, primary_hash, shadow_hash)
+             VALUES ('run-1', 'dev-1', 1, 'show version', NULL, 'text', 4, 'absent', 'absent')",
+            [],
+        )
+        .unwrap();
+        let kept = "SELECT (SELECT count(*) FROM session_shadow_devices) + (SELECT count(*) FROM session_shadow_mismatches)";
+        assert_eq!(n(&c, kept), 2);
         delete_project(&c, "p1").unwrap();
-        assert_eq!(
-            n(&c, "SELECT count(*) FROM session_shadow_devices"),
-            0,
-            "the project's shadows went with it"
-        );
+        assert_eq!(n(&c, kept), 0, "what was kept went with the project");
     }
 
     /// A database at schema 38 gains the record of API changes, once, and
@@ -6390,6 +6276,61 @@ mod upgrading_from_the_version_before {
         assert_eq!(left, "a2", "only the open project's is left");
     }
 
+    /// A database at schema 39 gains the index of projects by workspace,
+    /// once, and the list of where each project is read from it alone,
+    /// without a pass over the projects and their documents.
+    #[test]
+    fn a_schema_39_database_gains_the_projects_by_workspace_index() {
+        let c = Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("DROP INDEX idx_projects_workspace; UPDATE schema_info SET version = 39;")
+            .unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_workspace'";
+        assert_eq!(n(&c, has), 0);
+        apply_migrations(&c, MIGRATIONS).unwrap();
+        assert_eq!(n(&c, has), 1);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
+        migrate(&c).unwrap();
+        assert_eq!(n(&c, has), 1, "opened again: nothing changes");
+
+        let mut plan = c
+            .prepare("EXPLAIN QUERY PLAN SELECT id, workspace_id FROM projects")
+            .unwrap();
+        let steps: Vec<String> = plan
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            steps
+                .iter()
+                .any(|s| s.contains("COVERING INDEX idx_projects_workspace")),
+            "the list reads the index, not the table: {steps:#?}"
+        );
+    }
+
+    /// A database from before workspaces opens: the index waits for the
+    /// column, and is made by the step once schema 20 has added it.
+    #[test]
+    fn the_projects_index_waits_for_the_workspace_column() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, document TEXT NOT NULL DEFAULT '{}');",
+        )
+        .unwrap();
+        projects_by_workspace(&c).unwrap();
+        let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        let has = "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_workspace'";
+        assert_eq!(n(&c, has), 0, "no column, no index, and no error");
+        c.execute_batch(
+            "ALTER TABLE projects ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'unassigned';",
+        )
+        .unwrap();
+        projects_by_workspace(&c).unwrap();
+        assert_eq!(n(&c, has), 1);
+    }
+
     /// A database at schema 35 gains the kept sweeps, once, at migration
     /// 36.
     #[test]
@@ -6401,7 +6342,7 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 2, "a fresh database has them");
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
-        assert_eq!(&versions[versions.len() - 5..], &[35, 36, 37, 38, 39]);
+        assert_eq!(&versions[versions.len() - 6..], &[35, 36, 37, 38, 39, 40]);
         c.execute_batch(
             "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
         )
@@ -6461,6 +6402,7 @@ mod upgrading_from_the_version_before {
         migrate(&c).unwrap();
         c.execute_batch(
             "DROP TABLE ledger; DROP TABLE ledger_body; DROP TABLE ledger_permit; DROP TABLE ledger_checkpoint;
+             DROP TABLE ledger_checkpoint_made;
              UPDATE schema_info SET version = 21;
              INSERT INTO investigations (id, project_id, created_ms, body) VALUES ('i1', 'p1', 1, '{}');",
         )

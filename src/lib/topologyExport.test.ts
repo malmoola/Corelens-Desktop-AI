@@ -35,8 +35,8 @@ describe('the topology written out', () => {
   });
 
   it('Markdown has the devices, links, layer 3, shared subnets, overlays and findings', () => {
-    const md = topologyMarkdown(g, 'col-1');
-    expect(md).toContain('# Topology from collection col-1');
+    const md = topologyMarkdown(g, '2026-11-30 09:00:00');
+    expect(md).toContain('# Topology from the collection run of 2026-11-30 09:00:00');
     expect(md).toContain('| SW-A | collected | WS-C2960X-48TS-L | 192.0.2.1 |');
     expect(md).toContain('| SW-A Port-channel1 | SW-B Port-channel1 | cdp, Port-channel1 (2) | 1.0 |');
     expect(md).toContain('| SW-A Vlan10 | SW-B Vlan10 | 192.0.2.0/24 | ospf |');
@@ -47,7 +47,7 @@ describe('the topology written out', () => {
   });
 
   it('Markdown lists the hosts that could not be placed, with where they were learned', () => {
-    const md = topologyMarkdown(g, 'col-1');
+    const md = topologyMarkdown(g, '2026-11-30 09:00:00');
     expect(md).toContain('## Hosts not placed');
     expect(md).toContain('| 00000000c001 | 192.0.2.50 | SW-A GigabitEthernet1/0/1 |');
   });

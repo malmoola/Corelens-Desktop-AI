@@ -10,7 +10,7 @@ const node = (id: string, data: Record<string, unknown>): TopoNode =>
 
 const verdict = (over: Partial<BaselineVerdict>): BaselineVerdict => ({
   baselineId: 'b1', baselineName: 'Access', device: 'EXAMPLE-SW-A', address: '192.0.2.11', source: 'backup',
-  folder: 'EXAMPLE-SW-A', file: 'f', taken: '20260829-090000', missing: [], extra: [], missingCount: 0, extraCount: 0, ignored: 0, truncated: false,
+  folder: 'EXAMPLE-SW-A', file: 'f', taken: '20260829-090000', missing: [], extra: [], missingCount: 0, extraCount: 0, ignored: 0, truncated: false, secrets: 0, cut: 0,
   ...over,
 });
 

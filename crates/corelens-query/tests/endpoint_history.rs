@@ -141,6 +141,7 @@ fn as_runs(devices: &[Vec<DeviceIn>]) -> Vec<HistoryRun<'_>> {
             source: "live",
             started_ms: 3_000_000 - i as i64 * 1_000_000,
             devices: d,
+            in_part: Default::default(),
         })
         .collect()
 }
@@ -400,6 +401,56 @@ fn a_run_that_did_not_read_a_switch_mac_table_ends_the_count() {
         idle.unused_runs, 1,
         "the middle run says nothing of that port"
     );
+}
+
+/// A switch learns its neighbours' own addresses, and which are a device's
+/// own is read from that device. A run that did not get to the device has
+/// them in the tables of the ones it did read, and still they are not
+/// things plugged in: another run says whose they are.
+#[test]
+fn a_device_s_own_mac_is_no_endpoint_in_a_run_that_did_not_read_the_device() {
+    let mut d = runs();
+    let own = "0000.5e00.53fe";
+    // The oldest run read ACC-1 alone, which learned ACC-2's address.
+    d[2].truncate(1);
+    d[2][0].tables.get_mut("mac_table").unwrap().push(row(&[
+        ("mac", own),
+        ("interface", "Gi1/0/48"),
+        ("vlan", "10"),
+    ]));
+    for run in &mut d[..2] {
+        run[1]
+            .tables
+            .get_mut("interface")
+            .unwrap()
+            .push(row(&[("name", "Vlan10"), ("mac", own)]));
+    }
+    let h = history(&as_runs(&d));
+    assert!(!h.endpoints.iter().any(|t| t.key == "00005e0053fe"));
+}
+
+/// A device a run read in part says nothing of what is gone from it or
+/// unused on it, and does not end a count either.
+#[test]
+fn a_device_read_in_part_takes_no_part_in_what_is_gone_or_unused() {
+    let d = runs();
+    let mut read = as_runs(&d);
+    // The newest run's session with ACC-2 failed part-way.
+    read[0].in_part.insert("dev-acc-2".into());
+    let h = history(&read);
+    assert_eq!(track(&h, CAMERA).status, Status::NotRecollected);
+
+    // So did the middle run's with ACC-1, which lists every port down.
+    let mut read = as_runs(&d);
+    read[1].in_part.insert("dev-acc-1".into());
+    let h = history(&read);
+    let idle = h
+        .ports
+        .iter()
+        .find(|x| x.device == "ACC-1" && x.port == "GigabitEthernet1/0/4")
+        .unwrap();
+    assert_eq!(idle.unused_runs, 2, "the two runs that read it whole");
+    assert_eq!(idle.unused_since_ms, Some(1_000_000));
 }
 
 #[test]

@@ -316,6 +316,66 @@ async fn a_refused_login_is_said_as_that() {
     );
 }
 
+/// A person's session waits for the device to ask, as it always did: a
+/// device slow to draw its first question is typed nothing meanwhile, not
+/// a line end it would take for an empty user name, and the saved login
+/// goes to its questions when they come.
+#[tokio::test]
+async fn a_device_slow_to_ask_is_typed_nothing_until_it_asks() {
+    let slow = corelens_discover::telnet::LOGIN_QUIET + Duration::from_secs(1);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (heard_tx, mut heard) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Whatever arrives while the device says nothing.
+        let mut early = Vec::new();
+        let mut buf = [0u8; 256];
+        let until_it_asks = tokio::time::Instant::now() + slow;
+        while let Ok(Ok(n)) = tokio::time::timeout_at(until_it_asks, socket.read(&mut buf)).await {
+            if n == 0 {
+                return;
+            }
+            early.extend_from_slice(&buf[..n]);
+        }
+        heard_tx.send(early).unwrap();
+        socket.write_all(b"\r\nUsername: ").await.unwrap();
+        let mut seen = Vec::new();
+        until(&mut socket, &mut seen, b"\r\n").await;
+        heard_tx.send(std::mem::take(&mut seen)).unwrap();
+        socket.write_all(b"\r\nPassword: ").await.unwrap();
+        until(&mut socket, &mut seen, b"\r\n").await;
+        heard_tx.send(std::mem::take(&mut seen)).unwrap();
+        socket.write_all(b"\r\nSW-LATE#").await.unwrap();
+        let _ = socket.read(&mut buf).await;
+    });
+    let shell = TelnetShell::open(
+        "127.0.0.1",
+        port,
+        ShellLogin::Saved(&login()),
+        WAIT,
+        slow + Duration::from_secs(15),
+        80,
+        24,
+    )
+    .await
+    .expect("the session opens once the device asks");
+    let mut all = Vec::new();
+    while let Ok(more) = heard.try_recv() {
+        all.push(more);
+    }
+    assert_eq!(
+        all,
+        vec![
+            Vec::new(),
+            b"fake-user\r\n".to_vec(),
+            b"not-a-real-password\r\n".to_vec()
+        ],
+        "nothing while the device was quiet, then each answer once"
+    );
+    shell.close().await;
+}
+
 /// A device with only a line password asks for a password and no user
 /// name. The saved login's password is not the answer, and is not sent:
 /// the question is on the screen for the person.

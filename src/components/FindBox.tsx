@@ -15,12 +15,18 @@ import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
 import { t } from '../i18n';
 
-const WHERE: Record<Match['matchedOn'], string> = {
-  name: 'name',
-  address: 'address',
-  model: 'model',
-  tag: 'tag',
-  note: 'note',
+/** What a row says it matched on, before the value that matched. */
+const where = (on: Match['matchedOn']): string => {
+  switch (on) {
+    case 'name': return t('findBox.onName');
+    case 'address': return t('findBox.onAddress');
+    case 'hostname': return t('findBox.onHostname');
+    case 'mac': return t('findBox.onMac');
+    case 'serial': return t('findBox.onSerial');
+    case 'model': return t('findBox.onModel');
+    case 'tag': return t('findBox.onTag');
+    case 'note': return t('findBox.onNote');
+  }
 };
 
 export function FindBox({ onClose }: { onClose: () => void }) {
@@ -33,7 +39,7 @@ export function FindBox({ onClose }: { onClose: () => void }) {
   const [at, setAt] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const matches = useMemo(() => findNodes(nodes, query), [nodes, query]);
+  const { matches, more } = useMemo(() => findNodes(nodes, query), [nodes, query]);
 
   useEffect(() => inputRef.current?.focus(), []);
   // A new search starts at the top; keeping the old index would land the
@@ -93,27 +99,31 @@ export function FindBox({ onClose }: { onClose: () => void }) {
       {query.trim() !== '' && (
         <div className="cv-find-results" role="listbox">
           {matches.length === 0 ? (
-            <div className="cv-find-empty">Nothing matches “{query.trim()}”.</div>
+            <div className="cv-find-empty">{t('findBox.nothing', { query: query.trim() })}</div>
           ) : (
-            matches.map((m, i) => (
-              <button
-                key={m.id}
-                type="button"
-                role="option"
-                aria-selected={i === at}
-                className={i === at ? 'is-at' : ''}
-                onClick={() => {
-                  setAt(i);
-                  jump(i);
-                  onClose();
-                }}
-              >
-                <span className="cv-find-label">{m.label}</span>
-                <span className="cv-find-where">
-                  {m.matchedOn === 'name' ? m.detail : `${WHERE[m.matchedOn]}: ${m.detail}`}
-                </span>
-              </button>
-            ))
+            <>
+              {matches.map((m, i) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="option"
+                  aria-selected={i === at}
+                  className={i === at ? 'is-at' : ''}
+                  onClick={() => {
+                    setAt(i);
+                    jump(i);
+                    onClose();
+                  }}
+                >
+                  <span className="cv-find-label">{m.label}</span>
+                  <span className="cv-find-where">
+                    {m.matchedOn === 'name' ? m.detail : `${where(m.matchedOn)}: ${m.detail}`}
+                  </span>
+                </button>
+              ))}
+              {/* Said, never silently cut: the list holds the best of them. */}
+              {more > 0 && <div className="cv-find-more">{t('findBox.more', { count: more })}</div>}
+            </>
           )}
         </div>
       )}

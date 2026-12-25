@@ -136,7 +136,12 @@ export interface Hop {
    *  (CEF/FIB, what it really forwards by), its routing table, or a policy.
    *  The classic engine walks routing tables; the collected path says
    *  which it had. Absent for a step that is not a lookup. */
-  table?: 'forwarding' | 'routing' | 'policy';
+  table?: 'forwarding' | 'routing' | 'policy' | 'addresses';
+  /** A step that is no lookup in a table: a device with no routing table
+   *  handing its own packet to its subnet's gateway, or the device a walk
+   *  ended on with no decision read, which says nothing of where the packet
+   *  is. Only the collected path writes these. */
+  step?: 'gateway' | 'stopped';
   /** Recursive resolution: a BGP next-hop resolved through the IGP, and so
    *  on. Empty when the next hop was directly connected. */
   via: { prefix: string; protocol: string; nextHop: string | null }[];

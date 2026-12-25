@@ -12,7 +12,10 @@
 //! the approval dialog runs, with every rule a proposal has — the device's
 //! name typed for every high-risk device, saving its own approval.
 
+#[cfg(test)]
+mod endpoint_tests;
 pub mod meraki;
+mod path_end;
 pub mod pdf;
 #[cfg(test)]
 mod plan_order_tests;
@@ -34,10 +37,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use corelens_diagnose::host::HostEnd;
 use corelens_diagnose::model::HypothesisStatus;
 use corelens_diagnose::model::{
-    DeviceInput, Investigation, Output, Report, Scope, StepStatus, Stored, TimelineStep, TopoLink,
+    Beside, DeviceInput, Investigation, Output, PathEnd, Report, Scope, StepStatus, Stored,
+    TimelineStep, TopoLink, STOPPED,
 };
+use corelens_diagnose::path::{onto, StartVlan, Step};
 use corelens_diagnose::playbook::{Depth, FixKind, PathValues, Severity};
 use corelens_diagnose::{investigate, Library, PathPlan};
 use serde::{Deserialize, Serialize};
@@ -305,7 +311,14 @@ pub(crate) struct Resolved {
 }
 
 fn topo_links(document: &Value, all: &[project::Device]) -> Vec<TopoLink> {
-    let name: BTreeMap<&str, &str> = all.iter().map(|d| (d.id.as_str(), d.label())).collect();
+    // A line may be drawn through a cloud or a box: it is no device to ask,
+    // and is still what joins the two on either side of it.
+    let shapes = project::shapes(document);
+    let name: BTreeMap<&str, &str> = all
+        .iter()
+        .chain(&shapes)
+        .map(|d| (d.id.as_str(), d.label()))
+        .collect();
     project::links(document)
         .into_iter()
         .filter_map(|l| {
@@ -326,49 +339,111 @@ fn topo_links(document: &Value, all: &[project::Device]) -> Vec<TopoLink> {
         .collect()
 }
 
+/// An end of a path that follows the drawn links.
+struct Endpoint<'a> {
+    /// The device it is, or the one it is behind.
+    device: &'a project::Device,
+    ip: Option<std::net::Ipv4Addr>,
+    /// The switch port the host is plugged into, or the last one known on
+    /// the way to it, as the last project-wide run has it.
+    at: Option<corelens_diagnose::host::At>,
+    /// A host's address: what this run reads places it, or places it again.
+    host: Option<HostEnd>,
+}
+
 /// The device an endpoint means: a device of the project by name or
-/// address, or the device the last project-wide run saw the address on.
+/// address; the device that holds the address itself, by the last
+/// project-wide run; the switch that run learned a host's MAC address on,
+/// or the one that port leads to; or the device it saw the address on.
 fn endpoint<'a>(
     all: &'a [project::Device],
+    links: &[TopoLink],
     previous: Option<&Report>,
     what: &str,
-) -> Result<(&'a project::Device, Option<std::net::Ipv4Addr>), String> {
+    source: bool,
+) -> Result<Endpoint<'a>, String> {
+    use corelens_diagnose::host::{holder, Earlier, Place, Read};
     if let Ok(d) = project::resolve(all, what) {
         let ip = d.target().and_then(|a| a.parse().ok());
-        return Ok((d, what.parse().ok().or(ip)));
+        return Ok(Endpoint {
+            device: d,
+            ip: what.parse().ok().or(ip),
+            at: None,
+            host: None,
+        });
     }
     let Ok(ip) = what.trim().parse::<std::net::Ipv4Addr>() else {
         return Err(format!(
             "\"{what}\" is not a device of the project open in Corelens, nor an IPv4 address."
         ));
     };
-    if let Some(r) = previous {
-        let mut owner = None;
-        for (dev, tables) in &r.tables {
-            let has = |t: &str| {
-                tables.get(t).into_iter().flatten().any(|row| {
-                    row.get("ip")
-                        .map(|v| v.split(',').any(|x| x.trim() == what.trim()))
-                        .unwrap_or(false)
-                })
-            };
-            if has("ip_interfaces") || has("arp") {
-                owner = Some(dev.clone());
-                break;
-            }
-            if corelens_diagnose::path::vlan_of(
-                &BTreeMap::from([(dev.clone(), tables.clone())]),
-                ip,
-            )
-            .is_some()
-            {
-                owner = owner.or(Some(dev.clone()));
+    let read = previous.map(|r| Read {
+        tables: &r.tables,
+        sources: &r.sources,
+        links,
+    });
+    // Its own address: no host's, however like one its MAC address looks
+    // where it is learned.
+    if let Some(d) = read
+        .as_ref()
+        .and_then(|r| holder(r, what))
+        .and_then(|h| project::resolve(all, &h.device).ok())
+    {
+        return Ok(Endpoint {
+            device: d,
+            ip: Some(ip),
+            at: None,
+            host: None,
+        });
+    }
+    let earlier = previous
+        .zip(read.as_ref())
+        .map(|(r, read)| Earlier::of(read, r.started_ms, what));
+    let host = |device: &'a project::Device, at: Option<corelens_diagnose::host::At>| Endpoint {
+        device,
+        ip: Some(ip),
+        at,
+        host: Some(HostEnd {
+            address: what.trim().to_string(),
+            source,
+            earlier: earlier.clone(),
+        }),
+    };
+    match earlier.as_ref().map(|e| &e.place) {
+        Some(Place::Plugged(at)) => {
+            if let Ok(d) = project::resolve(all, &at.device) {
+                return Ok(host(d, Some(at.clone())));
             }
         }
-        if let Some(o) = owner {
-            if let Ok(d) = project::resolve(all, &o) {
-                return Ok((d, Some(ip)));
+        Some(Place::Behind(at, far)) => {
+            if let Some(d) = far.name().and_then(|f| project::resolve(all, f).ok()) {
+                return Ok(host(d, None));
             }
+            // Past here nothing of the diagram is known to be.
+            if let Ok(d) = project::resolve(all, &at.device) {
+                return Ok(host(d, Some(at.clone())));
+            }
+        }
+        _ => {}
+    }
+    if let Some(r) = previous {
+        let saw = |tables: &BTreeMap<String, Vec<BTreeMap<String, String>>>| {
+            tables.get("arp").into_iter().flatten().any(|row| {
+                row.get("ip")
+                    .is_some_and(|v| v.split(',').any(|x| x.trim() == what.trim()))
+            })
+        };
+        let routes = |dev: &String, tables: &BTreeMap<String, Vec<BTreeMap<String, String>>>| {
+            corelens_diagnose::path::vlan_of(&BTreeMap::from([(dev.clone(), tables.clone())]), ip)
+                .is_some()
+        };
+        let on = r
+            .tables
+            .iter()
+            .find(|(_, t)| saw(t))
+            .or_else(|| r.tables.iter().find(|(d, t)| routes(d, t)));
+        if let Some(d) = on.and_then(|(dev, _)| project::resolve(all, dev).ok()) {
+            return Ok(host(d, None));
         }
     }
     Err(format!("{what} is not the address of a device in the project, and no earlier diagnosis of the whole project saw it. Name the switch or gateway it sits behind, or diagnose the project first so Corelens knows where it is."))
@@ -381,39 +456,126 @@ fn endpoint<'a>(
 /// where it stops is what a diagnosis wants. `Err` says why the model could
 /// not be used.
 pub(crate) struct Modeled {
-    pub run: String,
-    pub chain: Vec<(String, String, String)>,
+    /// When the collection the path was modeled over was started.
+    pub collected_ms: i64,
+    pub chain: Vec<Step>,
     /// The other equal-cost paths, each a chain as `chain` is. A device of
     /// one that is not on the diagram keeps the name the model gives it.
-    pub others: Vec<Vec<(String, String, String)>>,
+    pub others: Vec<Vec<Step>>,
     /// The devices of the other paths that `chain` does not have and the
     /// diagram does.
     pub branches: Vec<String>,
     pub paths: usize,
+    /// Where each path stops short, `chain`'s first and then each of
+    /// `others`.
+    pub ends: Vec<Option<PathEnd>>,
+    /// What is not known of the way, as sentences.
+    pub open_ends: Vec<String>,
+    /// The ends that are hosts no MAC address table that was collected
+    /// places.
+    pub hosts: Vec<HostEnd>,
 }
 
-/// A modeled path as (device, port in, port out), each routing hop followed
-/// by the switches after it, every device named by `name`.
+/// A VLAN's number as a device wrote it.
+fn vlan_no(v: Option<&str>) -> Option<u16> {
+    v.and_then(|v| v.trim().parse().ok())
+}
+
+/// The VLAN an interface is the routed end of (`Vlan30`).
+fn vlan_of_svi(interface: Option<&str>) -> Option<u16> {
+    vlan_no(interface.and_then(corelens_path::walk::svi_vlan).as_deref())
+}
+
+/// A modeled path as steps, each routing hop followed by the switches after
+/// it, every device named by `name`, with the VLAN the packet is in at each
+/// port. A device that routes the packet and then switches it to a port is
+/// one step.
 fn chain_of(
     path: &corelens_path::walk::Path,
     name: &dyn Fn(&str) -> Result<String, String>,
-) -> Result<Vec<(String, String, String)>, String> {
+) -> Result<Vec<Step>, String> {
     let mut chain = Vec::new();
     for hop in &path.hops {
-        chain.push((
-            name(&hop.device)?,
-            hop.in_interface.clone().unwrap_or_default(),
-            hop.out_interface.clone().unwrap_or_default(),
-        ));
+        // Between two hosts of one subnet the packet does not cross their
+        // gateway: the switches it goes through are the path, and the
+        // gateway stands for it only where none of them is known.
+        if !hop.bridged || hop.l2.is_empty() {
+            onto(
+                &mut chain,
+                Step {
+                    device: name(&hop.device)?,
+                    in_port: hop.in_interface.clone().unwrap_or_default(),
+                    out_port: hop.out_interface.clone().unwrap_or_default(),
+                    in_vlan: vlan_of_svi(hop.in_interface.as_deref()),
+                    out_vlan: vlan_of_svi(hop.out_interface.as_deref()),
+                },
+            );
+        }
         for step in &hop.l2 {
-            chain.push((
-                name(&step.device)?,
-                step.in_port.clone().unwrap_or_default(),
-                step.out_port.clone().unwrap_or_default(),
-            ));
+            let vlan = vlan_no(step.vlan.as_deref());
+            onto(
+                &mut chain,
+                Step {
+                    device: name(&step.device)?,
+                    in_port: step.in_port.clone().unwrap_or_default(),
+                    out_port: step.out_port.clone().unwrap_or_default(),
+                    in_vlan: vlan,
+                    out_vlan: vlan,
+                },
+            );
         }
     }
     Ok(chain)
+}
+
+/// Puts the switches between a host and the first device that routes for it
+/// before that device: from the port the host's MAC address is learned on,
+/// each entered and left as the packet does. The switches were followed
+/// from the routing device, `starts[0]`; where equal-cost paths start at
+/// another one, only the switch the host is on is known to be theirs.
+fn from_the_host(
+    source: &corelens_path::walk::Source,
+    chain: Vec<Step>,
+    name: &dyn Fn(&str) -> String,
+) -> Vec<Step> {
+    let Some(first) = chain.first() else {
+        return chain;
+    };
+    let mut out: Vec<Step> = Vec::new();
+    let follows = source
+        .starts
+        .first()
+        .is_some_and(|s| name(s) == first.device);
+    if follows {
+        for step in source.leg.iter().rev() {
+            let vlan = vlan_no(step.vlan.as_deref());
+            onto(
+                &mut out,
+                Step {
+                    device: name(&step.device),
+                    in_port: step.out_port.clone().unwrap_or_default(),
+                    out_port: step.in_port.clone().unwrap_or_default(),
+                    in_vlan: vlan,
+                    out_vlan: vlan,
+                },
+            );
+        }
+    }
+    if let (true, Some(at)) = (out.is_empty(), &source.endpoint) {
+        onto(
+            &mut out,
+            Step {
+                device: name(&at.switch),
+                in_port: at.port.clone(),
+                in_vlan: vlan_no(at.vlan.as_deref()),
+                ..Default::default()
+            },
+        );
+    }
+    for step in chain {
+        onto(&mut out, step);
+    }
+    out
 }
 
 pub(crate) fn modeled_path(
@@ -424,36 +586,119 @@ pub(crate) fn modeled_path(
     dst: &str,
     port: Option<u16>,
 ) -> Result<Modeled, String> {
-    let run = crate::collection::newest_run(state, project_id)?
+    let (run, collected_ms) = crate::collection::newest_run_at(state, project_id)?
         .ok_or("the project has no collection run")?;
     let net = crate::collection::path_model(state, &run)?;
+    // A device drawn under another name than it was collected by is the one
+    // collected at its address.
+    let asked = |what: &str| -> String {
+        let what = what.trim();
+        if what.parse::<std::net::IpAddr>().is_ok() || net.find_box(what).is_some() {
+            return what.into();
+        }
+        let Ok(d) = project::resolve(all, what) else {
+            return what.into();
+        };
+        let address = d.target();
+        // Two boxes can answer on one address, each on its own port: the
+        // address alone then says neither.
+        let mut at = net
+            .boxes
+            .iter()
+            .filter(|b| address.as_deref() == Some(b.host.as_str()));
+        match (at.next(), at.next()) {
+            (Some(b), None) => Some(b.name.clone()),
+            (Some(_), Some(_)) => None,
+            _ => address,
+        }
+        .unwrap_or_else(|| what.into())
+    };
     let request = corelens_path::Request {
-        from: src.trim().into(),
-        to: dst.trim().into(),
+        from: asked(src),
+        to: asked(dst),
         port,
         ..Default::default()
     };
     let outcome = corelens_path::run(&net, &request);
+    let source = outcome.forward.source;
     let paths = outcome.forward.paths;
     let first = paths
         .first()
         .filter(|p| !p.hops.is_empty())
-        .ok_or_else(|| format!("collection run {run} has no path from {src} to {dst}"))?;
+        .ok_or_else(|| {
+            format!(
+                "the collection run of {} has no path from {src} to {dst}",
+                corelens_diagnose::report::when(collected_ms)
+            )
+        })?;
     let label = |name: &str| {
         project::resolve(all, name)
             .map(|d| d.label().to_string())
             .map_err(|_| format!("{name}, on the modeled path, is not a device of the diagram"))
     };
-    let chain = chain_of(first, &label)?;
-    let mut others: Vec<Vec<(String, String, String)>> = Vec::new();
+    let known = |name: &str| label(name).unwrap_or_else(|_| name.to_string());
+    let with_source = |chain: Vec<Step>| match &source {
+        Some(s) => from_the_host(s, chain, &known),
+        None => chain,
+    };
+    let chain = with_source(chain_of(first, &label)?);
+    let replies = path_end::Replies::of(state, &run, collected_ms)?;
+    let end_of = |p: &corelens_path::walk::Path| path_end::end_of(p, &net, &replies, &known);
+    let mut ends = vec![end_of(first)];
+    let mut others: Vec<Vec<Step>> = Vec::new();
     for p in paths.iter().skip(1).filter(|p| !p.hops.is_empty()) {
         let Ok(c) = chain_of(p, &|name: &str| {
             Ok(label(name).unwrap_or_else(|_| name.to_string()))
         }) else {
             continue;
         };
+        let c = with_source(c);
         if c != chain && !others.contains(&c) {
             others.push(c);
+            ends.push(end_of(p));
+        }
+    }
+    // An end that is an address, not a collected device, is plugged into a
+    // switch: known where its MAC address was learned.
+    let mut open_ends = Vec::new();
+    let mut hosts = Vec::new();
+    if net.find_box(&request.from).is_none()
+        && source.as_ref().is_some_and(|s| s.endpoint.is_none())
+    {
+        hosts.push(HostEnd {
+            address: src.trim().to_string(),
+            source: true,
+            earlier: None,
+        });
+    }
+    let unplaced = |p: &corelens_path::walk::Path| {
+        matches!(
+            p.ending,
+            corelens_path::walk::Ending::Delivered {
+                device: None,
+                endpoint: None
+            }
+        )
+    };
+    if paths.iter().any(unplaced) {
+        hosts.push(HostEnd {
+            address: dst.trim().to_string(),
+            source: false,
+            earlier: None,
+        });
+    }
+    // An address no device of the diagram has: what is past the device the
+    // path stops at is nobody the report could name as not asked.
+    if project::resolve(all, dst).is_err() {
+        for end in ends.iter().flatten() {
+            let said = format!(
+                "What is past {} on the way to {} was not checked.",
+                end.device,
+                dst.trim()
+            );
+            if !open_ends.contains(&said) {
+                open_ends.push(said);
+            }
         }
     }
     let mut branches: Vec<String> = Vec::new();
@@ -462,14 +707,17 @@ pub(crate) fn modeled_path(
             std::iter::once(h.device.as_str()).chain(h.l2.iter().map(|s| s.device.as_str()))
         }) {
             if let Ok(l) = label(name) {
-                if !chain.iter().any(|(c, _, _)| *c == l) && !branches.contains(&l) {
+                if !chain.iter().any(|s| s.device == l) && !branches.contains(&l) {
                     branches.push(l);
                 }
             }
         }
     }
     Ok(Modeled {
-        run,
+        collected_ms,
+        ends,
+        open_ends,
+        hosts,
         chain,
         others,
         branches,
@@ -540,32 +788,81 @@ pub(crate) fn resolve(
                         .and_then(|a| a.parse().ok())
                 })
             };
-            let (chain, others, branches, a_ip, b_ip) = match modeled {
+            let mut plan = PathPlan {
+                src: src.clone(),
+                dst: dst.clone(),
+                ..Default::default()
+            };
+            let (branches, a_ip, b_ip) = match modeled {
                 Ok(m) => {
-                    note = format!("The devices between them are the path Corelens modeled over collection run {}{}.", m.run, if m.paths > 1 { format!(", with all {} equal-cost paths diagnosed", m.paths) } else { String::new() });
-                    (m.chain, m.others, m.branches, ip_of(src), ip_of(dst))
+                    note = format!("The devices between them are the path Corelens modeled over the collection run of {}{}.", corelens_diagnose::report::when(m.collected_ms), if m.paths > 1 { format!(", with all {} equal-cost paths diagnosed", m.paths) } else { String::new() });
+                    plan.modeled = true;
+                    plan.chain = m.chain;
+                    plan.others = m.others;
+                    plan.ends = m.ends;
+                    plan.open_ends = m.open_ends;
+                    plan.hosts = m.hosts;
+                    // The far end is a device, and no path comes to it.
+                    if let Ok(d) = project::resolve(&all, dst) {
+                        let on = std::iter::once(&plan.chain)
+                            .chain(&plan.others)
+                            .flatten()
+                            .any(|s| s.device == d.label());
+                        if !on {
+                            let ends: Vec<&str> = plan
+                                .ends
+                                .iter()
+                                .flatten()
+                                .map(|e| e.device.as_str())
+                                .collect();
+                            plan.unasked.push((
+                                d.label().to_string(),
+                                match ends.first() {
+                                    Some(at) => format!("the path ends at {at}, before it"),
+                                    None => "it was not collected, so the path to it is known only as far as the port it is on".into(),
+                                },
+                            ));
+                        }
+                    }
+                    (m.branches, ip_of(src), ip_of(dst))
                 }
                 Err(why) => {
-                    let (a, a_ip) = endpoint(&all, previous.as_ref(), src)?;
-                    let (b, b_ip) = endpoint(&all, previous.as_ref(), dst)?;
-                    let chain = corelens_diagnose::path::route(&links, a.label(), b.label()).ok_or_else(|| format!("The project's links do not join {} and {}, so Corelens cannot tell which devices are between them ({why}). Draw the links, collect, or name the devices to diagnose instead.", a.label(), b.label()))?;
+                    let from = endpoint(&all, &links, previous.as_ref(), src, true)?;
+                    let to = endpoint(&all, &links, previous.as_ref(), dst, false)?;
+                    let (a, a_ip, b, b_ip) = (from.device, from.ip, to.device, to.ip);
+                    plan.chain = corelens_diagnose::path::route(&links, a.label(), b.label()).ok_or_else(|| format!("The project's links do not join {} and {}, so Corelens cannot tell which devices are between them ({why}). Draw the links, collect, or name the devices to diagnose instead.", a.label(), b.label()))?.into_iter().map(Step::from).collect();
+                    // The links say no VLAN: the source's, until a device
+                    // routes the packet out of it.
+                    let vlan = |ip: Option<std::net::Ipv4Addr>| {
+                        ip.zip(previous.as_ref())
+                            .and_then(|(ip, r)| corelens_diagnose::path::vlan_of(&r.tables, ip))
+                    };
+                    let id = vlan(a_ip);
+                    plan.vlan = StartVlan {
+                        id,
+                        all_the_way: id.is_some() && vlan(b_ip) == id,
+                    };
                     note = format!("The devices between them follow the diagram's links: {why}.");
-                    (chain, Vec::new(), Vec::new(), a_ip, b_ip)
+                    if let (Some(at), Some(step)) = (&from.at, plan.chain.first_mut()) {
+                        step.in_port.clone_from(&at.port);
+                        step.in_vlan = at.vlan;
+                    }
+                    if let (Some(at), Some(step)) = (&to.at, plan.chain.last_mut()) {
+                        step.out_port.clone_from(&at.port);
+                        step.out_vlan = at.vlan;
+                    }
+                    plan.hosts = [from.host, to.host].into_iter().flatten().collect();
+                    (Vec::new(), a_ip, b_ip)
                 }
             };
             let mut devs = Vec::new();
-            for name in chain.iter().map(|(n, _, _)| n).chain(branches.iter()) {
+            for name in plan.chain.iter().map(|s| &s.device).chain(branches.iter()) {
                 if let Ok(d) = project::resolve(&all, name) {
                     if !devs.iter().any(|x: &&project::Device| x.id == d.id) {
                         devs.push(d);
                     }
                 }
             }
-            let vlan = a_ip.and_then(|ip| {
-                previous
-                    .as_ref()
-                    .and_then(|r| corelens_diagnose::path::vlan_of(&r.tables, ip))
-            });
             let values = PathValues {
                 src: a_ip.map(|i| i.to_string()).unwrap_or_default(),
                 dst: b_ip.map(|i| i.to_string()).unwrap_or_default(),
@@ -578,19 +875,7 @@ pub(crate) fn resolve(
                 note =
                     format!("{note} No port was given: the firewall policy lookups used TCP 443.");
             }
-            (
-                devs,
-                Some((
-                    PathPlan {
-                        src: src.clone(),
-                        dst: dst.clone(),
-                        chain,
-                        others,
-                        vlan,
-                    },
-                    values,
-                )),
-            )
+            (devs, Some((plan, values)))
         }
     };
     let mut targets = Vec::new();
@@ -709,7 +994,45 @@ fn platform_of(ntc: &str) -> Option<Platform> {
     })
 }
 
-/// The change layer's own risk for each step, against what the run read.
+/// The running configuration the run read from a device, where it did.
+fn running_of(dev: &DeviceInput) -> Option<&str> {
+    dev.outputs
+        .iter()
+        .find(|o| o.command_id == "running")
+        .and_then(|o| o.text.as_deref())
+}
+
+/// Whether this device puts a change back by itself, and whether the change
+/// needs saving, as the approval dialog will say of it: from the same
+/// table, and from its configuration where the run read it.
+fn reverts_by_itself(platform: Platform, running: Option<&str>) -> String {
+    use crate::mcp::changes::safety;
+    let net = running.map_or_else(|| safety::net(platform), |r| safety::net_for(platform, r));
+    let mut said = match (&net.timer, running) {
+        (None, _) => "The device does not put a change back by itself.".to_string(),
+        (Some(_), Some(r)) if safety::has_timer(platform, r) => {
+            "The device also puts it back by itself unless the change is confirmed in time.".into()
+        }
+        (Some(t), read) => match (&t.needs, read) {
+            (Some(needs), Some(_)) => format!(
+                "The device does not put it back by itself: that needs {needs}, which it does not have."
+            ),
+            (Some(needs), None) => format!(
+                "Where the device has {needs}, it also puts the change back by itself unless it is confirmed in time; the approval dialog says whether this one does."
+            ),
+            (None, _) => "The device also puts it back by itself unless the change is confirmed in time.".into(),
+        },
+    };
+    if net.save.is_some() {
+        said.push_str(" The change is not saved until a separate save is approved.");
+    } else if platform == Platform::FortiOs && running.is_none() {
+        said.push_str(" A unit set to save only by hand (`cfg-save manual`) loses the change at a restart until a separate save is approved; the approval dialog says whether this one is.");
+    }
+    said
+}
+
+/// The change layer's own risk for each step, and what undoes it on its
+/// device, against what the run read.
 fn assess_plan(report: &mut Report, devices: &[DeviceInput]) {
     for step in &mut report.plan {
         if step.kind == FixKind::Save {
@@ -725,18 +1048,18 @@ fn assess_plan(report: &mut Report, devices: &[DeviceInput]) {
         let Some(platform) = platform_of(&dev.platform) else {
             continue;
         };
-        let running = dev
-            .outputs
-            .iter()
-            .find(|o| o.command_id == "running")
-            .and_then(|o| o.text.clone());
-        let path = match running {
-            Some(r) if platform.cisco_like() => risk::management_path(&r, &dev.address),
+        let path = match running_of(dev) {
+            Some(r) if platform.cisco_like() => risk::management_path(r, &dev.address),
             _ => risk::ManagementPath {
                 address: dev.address.clone(),
                 ..Default::default()
             },
         };
+        step.rollback = format!(
+            "{} {}",
+            corelens_diagnose::plan::ROLLBACK,
+            reverts_by_itself(platform, running_of(dev))
+        );
         let a = risk::assess(platform, &step.commands, &path);
         step.risk = format!("{:?}: {}", a.class, a.summary);
     }
@@ -825,15 +1148,20 @@ impl Asker<'_, '_> {
         });
         let mut tried: Vec<String> = Vec::new();
         if known_via.is_none() && reach.has_login() {
-            match crate::mcp::login_for(state, project_id, label) {
-                Ok((_, address, chain)) => {
+            match crate::mcp::login_for(state, project_id, label, self.host.ssh_port) {
+                Ok(crate::mcp::Prepared {
+                    address,
+                    port,
+                    chain,
+                    ..
+                }) => {
                     for (id, _) in chain.iter().take(1) {
                         crate::vault_commands::note_use(
                             state,
                             Some(project_id),
                             id,
                             "Diagnose: read-only commands",
-                            &address,
+                            &crate::device_port::place(&address, port),
                         );
                     }
                     let logins: Vec<_> = chain.iter().map(|(_, c)| c.clone()).collect();
@@ -842,7 +1170,7 @@ impl Asker<'_, '_> {
                         session::collect(
                             label,
                             &address,
-                            self.host.ssh_port,
+                            port,
                             &logins,
                             Arc::clone(&self.store_keys),
                             w.depth,
@@ -1042,7 +1370,7 @@ impl Asker<'_, '_> {
                     };
                     let got = tokio::select! {
                         c = work => c,
-                        _ = stopped(cancel) => session::Collected { unreachable: Some("The run was stopped before this device was finished.".into()), ..Default::default() },
+                        _ = stopped(cancel) => session::Collected { unreachable: Some(STOPPED.into()), ..Default::default() },
                     };
                     input.platform = got.platform;
                     input.outputs = got.outputs;
@@ -1054,7 +1382,12 @@ impl Asker<'_, '_> {
                     }
                     let secrets = crate::mcp::vault_secrets(state);
                     let err = input.unreachable.as_deref().map(|e| redact::gate(e, &secrets).unwrap_or_else(|_| redact::WITHHELD.into())).unwrap_or_default();
-                    say(if input.unreachable.is_some() { "unreachable" } else { "done" }, 0, 0, "", &err);
+                    let state = match input.unreachable.as_deref() {
+                        Some(STOPPED) => "stopped",
+                        Some(_) => "unreachable",
+                        None => "done",
+                    };
+                    say(state, 0, 0, "", if state == "stopped" { "" } else { &err });
                     input
                 };
                 Box::pin(fut) as Pin<Box<dyn Future<Output = DeviceInput> + Send + '_>>
@@ -1124,11 +1457,99 @@ impl Fixed<'_> {
     }
 }
 
+/// How many of the project's newest diagnoses are looked through for what
+/// was read of a device beside this run's.
+const BESIDE_RUNS: i64 = 10;
+
+/// What was read before of the devices drawn beside those this run read
+/// and not read by it: from the newest diagnosis or collection run that
+/// read each.
+fn beside(
+    state: &AppState,
+    project_id: &str,
+    links: &[TopoLink],
+    inputs: &[DeviceInput],
+) -> Result<BTreeMap<String, Beside>, String> {
+    let read: BTreeSet<&str> = inputs
+        .iter()
+        .filter(|d| d.unreachable.is_none() && !d.outputs.is_empty())
+        .map(|d| d.name.as_str())
+        .collect();
+    let wanted: BTreeSet<&str> = links
+        .iter()
+        .flat_map(|l| [(l.a.as_str(), l.b.as_str()), (l.b.as_str(), l.a.as_str())])
+        .filter(|(here, there)| read.contains(here) && !read.contains(there))
+        .map(|(_, there)| there)
+        .collect();
+    let mut out: BTreeMap<String, Beside> = BTreeMap::new();
+    if wanted.is_empty() {
+        return Ok(out);
+    }
+    let collected = crate::collection::newest_run_at(state, project_id)?;
+    let conn = state.db.lock().map_err(db_err)?;
+    for mut r in store::newest(&conn, project_id, BESIDE_RUNS).map_err(db_err)? {
+        let at_ms = r.started_ms;
+        for name in &wanted {
+            if out.contains_key(*name) {
+                continue;
+            }
+            let Some(tables) = r.tables.remove(*name).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            out.insert(
+                (*name).to_string(),
+                Beside {
+                    tables,
+                    at_ms,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    let Some((run, at_ms)) = collected else {
+        return Ok(out);
+    };
+    if wanted
+        .iter()
+        .all(|n| out.get(*n).is_some_and(|b| b.at_ms >= at_ms))
+    {
+        return Ok(out);
+    }
+    let all = match db::load_project(&conn, project_id).map_err(db_err)? {
+        Some(p) => crate::mcp::devices_named(&conn, project_id, &p.document),
+        None => return Ok(out),
+    };
+    // Each by the project's name for it: its address, or the name it gave
+    // where two devices answer on one address.
+    for d in crate::collection_db::query_input(&conn, &run).map_err(db_err)? {
+        let known = project::resolve(&all, &d.host)
+            .or_else(|_| project::resolve(&all, &corelens_query::adapt::device_name(&d)));
+        let Ok(device) = known else { continue };
+        let name = device.label();
+        if !wanted.contains(name) || out.get(name).is_some_and(|b| b.at_ms >= at_ms) {
+            continue;
+        }
+        let read = corelens_query::adapt(std::slice::from_ref(&d), &[]);
+        let Some(tables) = read.now.into_values().next().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        out.insert(
+            name.to_string(),
+            Beside {
+                tables,
+                role: device.field("role").to_string(),
+                at_ms,
+                collected: true,
+            },
+        );
+    }
+    Ok(out)
+}
+
 /// The top cause is a warning or worse and sure enough to stop on.
 fn confident(report: &Report) -> bool {
     report
-        .causes
-        .first()
+        .top_cause()
         .is_some_and(|c| c.severity >= Severity::Warning && c.confidence >= investigate::CONFIDENT)
 }
 
@@ -1150,7 +1571,7 @@ fn spent(inputs: &[DeviceInput], budget: Option<usize>) -> bool {
 
 /// The run's most likely cause so far, as a sentence.
 fn leader(report: &Report) -> String {
-    match report.causes.first() {
+    match report.top_cause() {
         Some(c) => format!(
             "Most likely: {} ({}% confidence).",
             c.title,
@@ -1175,10 +1596,13 @@ fn stage_step(
     let changed = hypotheses_changed(before, &report.hypotheses);
     TimelineStep {
         at_ms: now_ms(),
-        title: format!("{kind} on {reached} of {} device(s)", inputs.len()),
+        title: format!(
+            "{kind} on {reached} of {}",
+            corelens_diagnose::report::counted(inputs.len(), "device", "devices")
+        ),
         detail: format!(
             "{asked} answers read so far; {}{changed}",
-            match report.causes.first() {
+            match report.top_cause() {
                 Some(c) => format!(
                     "most likely: {} ({}% confidence)",
                     c.title,
@@ -1207,7 +1631,11 @@ pub async fn run(
     let focus_on = args.specialists()?;
     let state = host.state;
     if state.vault_key.lock().map(|k| k.is_none()).unwrap_or(true) {
-        return Err("The vault in Corelens is locked, so no login can be used and no device can be asked. The engineer unlocks it in the Corelens window, then ask again.".into());
+        return Err(crate::mcp::vault_closed(
+            state,
+            "no login can be used and no device can be asked",
+            ", then ask again.",
+        ));
     }
     let resolved = resolve(state, project_id, &scope, args.port)?;
     let names: Vec<String> = resolved
@@ -1267,6 +1695,7 @@ pub async fn run(
     let online_advisories: std::sync::OnceLock<
         BTreeMap<String, corelens_diagnose::advisories::Online>,
     > = std::sync::OnceLock::new();
+    let known_beside: std::sync::OnceLock<BTreeMap<String, Beside>> = std::sync::OnceLock::new();
     let sem = Arc::new(Semaphore::new(CONCURRENCY));
     let path_values = resolved.path.as_ref().map(|(_, v)| v.clone());
     let auto = args.auto();
@@ -1296,7 +1725,7 @@ pub async fn run(
         chain: resolved
             .path
             .as_ref()
-            .map(|(p, _)| p.chain.iter().map(|(d, _, _)| d.clone()).collect())
+            .map(|(p, _)| p.chain.iter().map(|s| s.device.clone()).collect())
             .unwrap_or_default(),
         path: resolved.path.is_some(),
         specialists: focus_on.as_deref(),
@@ -1349,6 +1778,7 @@ pub async fn run(
                 targeted,
                 budget,
                 online_advisories: online_advisories.get(),
+                beside: known_beside.get(),
             },
         );
         if !lost.is_empty() && !report.hypotheses.is_empty() {
@@ -1443,6 +1873,15 @@ pub async fn run(
             .extend(meraki::device_inputs(state, project_id, &resolved.meraki, depth, &tell).await);
     }
     cancelled = *cancel.borrow();
+    match beside(state, project_id, &resolved.links, &inputs) {
+        Ok(b) => {
+            let _ = known_beside.set(b);
+        }
+        Err(e) => crate::applog::warn(
+            "diagnose",
+            &format!("run {run_id}: what was read before was not looked up: {e}"),
+        ),
+    }
     let mut report = judge(&inputs, depth, false, cancelled, &lost);
     timeline.push(stage_step(
         if depth == Depth::Quick {
@@ -1688,7 +2127,7 @@ pub async fn run(
     if let Some(inv) = &mut investigation {
         let views = investigate::views(&fixed.ctx(&report, &inputs, &lost));
         let settled = confident(&report)
-            .then(|| report.causes.first().map(|c| c.title.clone()))
+            .then(|| report.top_cause().map(|c| c.title.clone()))
             .flatten();
         inv.unknown = investigate::unknowns(&views, settled.as_deref());
         inv.settled = settled.is_some();
@@ -1855,7 +2294,7 @@ fn hypotheses_changed(
         match h.status {
             HypothesisStatus::Found => found.push(h.title.as_str()),
             HypothesisStatus::RuledOut => ruled_out.push(h.title.as_str()),
-            HypothesisStatus::NotChecked => {}
+            HypothesisStatus::NotChecked | HypothesisStatus::Explained => {}
         }
     }
     let mut out = String::new();
@@ -1877,8 +2316,14 @@ fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {
         .find(|c| c.id == step.cause)
         .map(|c| c.title.clone())
         .unwrap_or_default();
+    // The cause names the device at one end; a step at the other says what
+    // was found there, so the change is not justified by another's port.
+    let here = match step.at_this_end.trim().trim_end_matches('.') {
+        "" => String::new(),
+        found => format!(". At this end: {found}"),
+    };
     let reason = format!(
-        "Diagnosis {} — fix plan step {}: {}. Root cause: {cause}.",
+        "Diagnosis {} — fix plan step {}: {}. Root cause: {cause}{here}.",
         report.id, step.seq, step.title
     );
     Some(match step.kind {
@@ -1900,11 +2345,26 @@ fn step_arguments(report: &Report, seq: u32) -> Option<(FixKind, Value)> {
 /// Turns one plan step into a pending proposal and waits, as any proposal
 /// does, for the engineer's decision. The report names the change before
 /// the wait, so the window can open it.
+#[cfg(test)]
 pub async fn propose_step(
     host: &Host<'_>,
     project_id: &str,
     report_id: &str,
     seq: u32,
+) -> Result<String, String> {
+    propose_step_told(host, project_id, report_id, seq, &|| {}).await
+}
+
+/// Turns one plan step into a pending proposal and waits, as any proposal
+/// does, for the engineer's decision. `began` is called once the stored
+/// report names the step's proposal, before the device is read for it and
+/// long before the engineer decides.
+async fn propose_step_told(
+    host: &Host<'_>,
+    project_id: &str,
+    report_id: &str,
+    seq: u32,
+    began: &(dyn Fn() + Send + Sync),
 ) -> Result<String, String> {
     let id = changes::fresh_id();
     let (kind, arguments) = {
@@ -1935,6 +2395,7 @@ pub async fn propose_step(
         store::put(&conn, project_id, "diagnose", &report).map_err(db_err)?;
         out
     };
+    began();
     let body = json!({ "report": report_id, "step": seq, "change": id, "kind": if kind == FixKind::Save { "save" } else { "change" }, "device": arguments.get("target") });
     crate::mcp::ledger::note_logged(
         host.state,
@@ -2019,64 +2480,254 @@ fn not_proposed(host: &Host<'_>, project_id: &str, report_id: &str, seq: u32, id
 pub(crate) static PROPOSING: std::sync::Mutex<Vec<(String, u32)>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Proposes every ready step of a report side by side, each waiting for
-/// its own decision; `after` is told of each step once its proposal has
-/// ended. A save is proposed only once every change step before it on the
-/// same device has ended (decided, and if approved, carried out), so that
-/// what the save shows, and is held to, is the configuration those
-/// changes left.
-pub(crate) async fn propose_plan(
-    host: &Host<'_>,
-    project_id: &str,
-    report: &Report,
-    after: &(dyn Fn(u32) + Send + Sync),
-) {
-    let ready: Vec<&corelens_diagnose::model::PlanStep> = report
+/// Where a ready step of a fix plan stands while this app is proposing the
+/// plan. Kept in memory by the app that is doing it and never in the
+/// stored report: a step still ready that nothing here holds was left by
+/// an app closed before its turn came, and nothing is proposing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Queued {
+    /// Proposed once the engineer has decided step `after`, the one
+    /// before it on the same device, and that step has finished. Let go
+    /// of, unproposed, if that step ends without their decision.
+    Waits { after: u32 },
+    /// Its turn has come: its device is being read for the proposal.
+    Proposing,
+}
+
+/// The ready steps being proposed, by report and step.
+static IN_HAND: Mutex<BTreeMap<(String, u32), Queued>> = Mutex::new(BTreeMap::new());
+
+/// Where a ready step stands, if this app is proposing it.
+fn in_hand(report_id: &str, seq: u32) -> Option<Queued> {
+    IN_HAND
+        .lock()
+        .ok()?
+        .get(&(report_id.to_string(), seq))
+        .copied()
+}
+
+/// A step in hand, until this is dropped: however its proposing ends, the
+/// step is let go.
+struct Held {
+    report: String,
+    seq: u32,
+}
+
+impl Held {
+    /// Takes the step, unless something already holds it.
+    fn take(report: &str, seq: u32, as_: Queued) -> Option<Self> {
+        let mut all = IN_HAND.lock().ok()?;
+        let key = (report.to_string(), seq);
+        if all.contains_key(&key) {
+            return None;
+        }
+        all.insert(key, as_);
+        Some(Self {
+            report: report.to_string(),
+            seq,
+        })
+    }
+
+    fn now(&self, as_: Queued) {
+        if let Ok(mut all) = IN_HAND.lock() {
+            all.insert((self.report.clone(), self.seq), as_);
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if let Ok(mut all) = IN_HAND.lock() {
+            all.remove(&(self.report.clone(), self.seq));
+        }
+    }
+}
+
+/// How a step's turn ended: `None` while it has not, `Some(true)` once the
+/// engineer has decided its proposal (and, approved, it was carried out),
+/// `Some(false)` when it ended any other way: not proposed, withdrawn, or
+/// left until its time ran out.
+type Ended = Option<bool>;
+
+/// The last step taken in hand on each device of each report, with what
+/// says how its turn ended: the step the next one taken on that device
+/// waits for, whichever plan takes it. A step proposed again by itself
+/// while another of its device waits for a decision is behind that one.
+static TAILS: Mutex<BTreeMap<(String, String), Turn>> = Mutex::new(BTreeMap::new());
+
+/// A step by its number, with what says how its turn ended.
+type Turn = (u32, watch::Receiver<Ended>);
+
+/// Whether a turn is over: it said how it ended, or what would have said
+/// so is gone.
+fn over(rx: &watch::Receiver<Ended>) -> bool {
+    rx.borrow().is_some() || rx.has_changed().is_err()
+}
+
+/// One step taken in hand.
+struct TakenStep {
+    step: corelens_diagnose::model::PlanStep,
+    /// The step before it on its device whose turn is not over, and what
+    /// says how that turn ends.
+    before: Option<Turn>,
+    held: Held,
+    /// Says how this step's own turn ended.
+    tell: watch::Sender<Ended>,
+}
+
+/// The ready steps of a report taken in hand to be proposed, in the plan's
+/// order, each with the step before it on the same device that it waits
+/// for. A step something already holds is left to that.
+pub(crate) struct Taken {
+    report: String,
+    steps: Vec<TakenStep>,
+}
+
+pub(crate) fn take_plan(report: &Report) -> Taken {
+    let mut steps: Vec<TakenStep> = Vec::new();
+    let mut ready: Vec<&corelens_diagnose::model::PlanStep> = report
         .plan
         .iter()
         // An API step is the API change path's to propose, not this one's.
         .filter(|s| s.status == StepStatus::Ready && s.kind != FixKind::Api)
         .collect();
-    let report_id = report.id.as_str();
-    let (tells, ends): (Vec<watch::Sender<bool>>, Vec<watch::Receiver<bool>>) =
-        ready.iter().map(|_| watch::channel(false)).unzip();
-    let futures: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = ready
-        .iter()
-        .zip(tells)
+    ready.sort_by_key(|s| s.seq);
+    let mut tails = TAILS.lock().unwrap_or_else(|e| e.into_inner());
+    tails.retain(|_, (_, rx)| !over(rx));
+    for step in ready {
+        let device = (report.id.clone(), step.device.to_ascii_lowercase());
+        let before = tails.get(&device).cloned();
+        let as_ = match &before {
+            Some((after, _)) => Queued::Waits { after: *after },
+            None => Queued::Proposing,
+        };
+        if let Some(held) = Held::take(&report.id, step.seq, as_) {
+            let (tell, ends) = watch::channel(None);
+            tails.insert(device, (step.seq, ends));
+            steps.push(TakenStep {
+                step: step.clone(),
+                before,
+                held,
+                tell,
+            });
+        }
+    }
+    Taken {
+        report: report.id.clone(),
+        steps,
+    }
+}
+
+/// Takes a report's ready steps in hand and proposes them, as the window's
+/// own task does.
+#[cfg(test)]
+pub(crate) async fn propose_plan(
+    host: &Host<'_>,
+    project_id: &str,
+    report: &Report,
+    after: &(dyn Fn(u32) + Send + Sync),
+    moved: &(dyn Fn() + Send + Sync),
+) {
+    propose_taken(host, project_id, take_plan(report), after, moved).await
+}
+
+/// Whether the engineer decided the proposal recorded as `id`: approved
+/// (and so carried out, however that went) or denied. Not one that was
+/// withdrawn or whose time ran out with nobody deciding.
+fn decided_by_the_engineer(host: &Host<'_>, id: &str) -> bool {
+    host.state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| changes::store::get(&conn, id).ok().flatten())
+        .is_some_and(|c| c.decided_by == "operator")
+}
+
+/// Proposes every step taken in hand, each waiting for its own decision.
+/// Steps on different devices are proposed side by side; steps on one
+/// device in the plan's order, each only once the engineer has decided the
+/// one before it on that device and, approved, it has been carried out, so
+/// that what a step shows, and is held to, is the configuration the steps
+/// before it left: a change's predicted diff, a save's startup against
+/// running.
+///
+/// A step whose turn ended any other way (it could not be proposed, or
+/// nobody decided it before its time ran out) lets nothing follow it: the
+/// steps behind it on that device are let go of, ready and in nobody's
+/// hands, for the engineer to propose. Proposing reads the device, and a
+/// device is not logged in to because a clock ran out.
+///
+/// `after` is told of each step once its proposal has ended; `moved`
+/// whenever where a step stands has changed, for whoever shows the plan to
+/// read it again.
+async fn propose_taken(
+    host: &Host<'_>,
+    project_id: &str,
+    taken: Taken,
+    after: &(dyn Fn(u32) + Send + Sync),
+    moved: &(dyn Fn() + Send + Sync),
+) {
+    let report_id = taken.report.as_str();
+    moved();
+    let futures: Vec<Pin<Box<dyn Future<Output = ()> + Send + '_>>> = taken
+        .steps
+        .into_iter()
         .map(
-            |(step, tell)| -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            |TakenStep {
+                 step,
+                 before,
+                 held,
+                 tell,
+             }|
+             -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
                 let seq = step.seq;
-                let first: Vec<watch::Receiver<bool>> = match step.kind {
-                    FixKind::Save => ready
-                        .iter()
-                        .zip(&ends)
-                        .filter(|(s, _)| {
-                            s.kind == FixKind::Change
-                                && s.seq < seq
-                                && s.device.eq_ignore_ascii_case(&step.device)
-                        })
-                        .map(|(_, rx)| rx.clone())
-                        .collect(),
-                    FixKind::Change | FixKind::Api => Vec::new(),
-                };
                 Box::pin(async move {
-                    for mut rx in first {
-                        // An error is a step that ended without saying so.
-                        let _ = rx.wait_for(|done| *done).await;
+                    if let Some((_, mut rx)) = before {
+                        // What says how it ended being gone is a turn that
+                        // ended without a decision.
+                        let decided = rx
+                            .wait_for(|ended| ended.is_some())
+                            .await
+                            .is_ok_and(|ended| *ended == Some(true));
+                        if !decided {
+                            drop(held);
+                            tell.send_replace(Some(false));
+                            moved();
+                            return;
+                        }
+                        held.now(Queued::Proposing);
+                        moved();
                     }
                     #[cfg(test)]
                     PROPOSING.lock().unwrap().push((report_id.to_string(), seq));
-                    if let Err(e) = propose_step(host, project_id, report_id, seq).await {
-                        crate::applog::info(
-                            "diagnose",
-                            &format!(
-                                "run {report_id} step {seq} not proposed: {}",
-                                e.chars().take(200).collect::<String>()
-                            ),
-                        );
-                    }
+                    // Let go once the stored report names the proposal:
+                    // from then on the report and the change say where the
+                    // step stands.
+                    let held = Mutex::new(Some(held));
+                    let began = || {
+                        if let Ok(mut h) = held.lock() {
+                            h.take();
+                        }
+                        moved();
+                    };
+                    let decided =
+                        match propose_step_told(host, project_id, report_id, seq, &began).await {
+                            Ok(id) => decided_by_the_engineer(host, &id),
+                            Err(e) => {
+                                crate::applog::info(
+                                    "diagnose",
+                                    &format!(
+                                        "run {report_id} step {seq} not proposed: {}",
+                                        e.chars().take(200).collect::<String>()
+                                    ),
+                                );
+                                false
+                            }
+                        };
+                    drop(held);
                     after(seq);
-                    tell.send_replace(true);
+                    tell.send_replace(Some(decided));
                 })
             },
         )
@@ -2084,9 +2735,12 @@ pub(crate) async fn propose_plan(
     join_all(futures).await;
 }
 
-/// Proposes every ready step of a report with [`propose_plan`], on a task
-/// of its own, from the window's app handle.
+/// Proposes every ready step of a report, on a task of its own, from the
+/// window's app handle.
 fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
+    // Taken before the task starts, so that a report read from now on says
+    // where each step stands.
+    let taken = take_plan(report);
     let (app, project_id, report) = (app.clone(), project_id.to_string(), report.clone());
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
@@ -2107,7 +2761,7 @@ fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
             },
             app: Some(app.clone()),
         };
-        let after = |_: u32| {
+        let moved = || {
             let _ = app.emit(
                 EVENT,
                 Progress {
@@ -2118,8 +2772,146 @@ fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
                 },
             );
         };
-        propose_plan(&host, &project_id, &report, &after).await;
+        let after = |_: u32| moved();
+        propose_taken(&host, &project_id, taken, &after, &moved).await;
     });
+}
+
+/// The step a ready one was left behind by, by its number: a step left
+/// undecided lets go of every later one on its device, so those between
+/// that were let go with it, and those to be done by hand, are passed over.
+/// `status` is that of the change a step was proposed as.
+fn left_by(
+    report: &Report,
+    step: &corelens_diagnose::model::PlanStep,
+    status: &dyn Fn(&corelens_diagnose::model::PlanStep) -> Option<changes::ChangeStatus>,
+) -> Option<u32> {
+    use changes::ChangeStatus;
+    let mut before: Vec<_> = report
+        .plan
+        .iter()
+        .filter(|b| b.seq < step.seq && b.device.eq_ignore_ascii_case(&step.device))
+        .collect();
+    before.sort_by_key(|b| std::cmp::Reverse(b.seq));
+    let last = before
+        .into_iter()
+        .find(|b| !matches!(b.status, StepStatus::Ready | StepStatus::Manual))?;
+    matches!(
+        status(last)?,
+        ChangeStatus::TimedOut | ChangeStatus::Withdrawn
+    )
+    .then_some(last.seq)
+}
+
+/// What became of a change that was approved and ran, by what its devices
+/// hold now: the change's own status stays as its run ended, whatever was
+/// rolled back or kept since.
+fn carried_out(c: &changes::Change) -> &'static str {
+    use changes::TargetStatus as T;
+    let approved: Vec<T> = c
+        .targets
+        .iter()
+        .map(|t| t.status)
+        .filter(|s| *s != T::Denied)
+        .collect();
+    let any = |s: T| approved.contains(&s);
+    let done = c.status == changes::ChangeStatus::Done;
+    if any(T::RollbackFailed) {
+        "approved, but its rollback failed: some of its lines may still be on the device"
+    } else if any(T::KeepFailed) {
+        "approved, but its checks failed and keeping it did not go through: read the device before relying on it"
+    } else if any(T::Interrupted) {
+        "approved, but it was interrupted: read the device before relying on it"
+    } else if any(T::VerifyFailed) {
+        "approved, but held by its checks: its lines are still on the device"
+    } else if any(T::DeviceRollingBack) {
+        "approved, but it was not confirmed: the device is putting it back by itself"
+    } else if any(T::Kept) {
+        "approved, and kept although its checks failed"
+    } else if any(T::RolledBack) && done {
+        "approved, carried out and rolled back since"
+    } else if any(T::RolledBack) {
+        "approved, but it failed and was rolled back"
+    } else if any(T::PushFailed) {
+        "approved, but it did not go through: none of its lines is left on the device"
+    } else if any(T::SaveFailed) {
+        "approved, but the save failed"
+    } else if done {
+        "approved and carried out"
+    } else {
+        "approved, but it failed"
+    }
+}
+
+/// Where each step of a report's plan stands now, in words, as the record
+/// of its change says: the stored report knows only that it was proposed.
+/// What the window's plan shows, for the report as a file and as a model
+/// reads it.
+pub(crate) fn steps_now(
+    conn: &rusqlite::Connection,
+    report: &Report,
+) -> corelens_diagnose::report::StepsNow {
+    use changes::api::model::ApiStatus;
+    use changes::ChangeStatus;
+    let record = |id: &str| changes::store::get(conn, id).ok().flatten();
+    let mut out = BTreeMap::new();
+    for s in &report.plan {
+        let words = if let Some(id) = &s.api_proposal_id {
+            let Some(c) = changes::api::store::get(conn, id).ok().flatten() else {
+                continue;
+            };
+            let said = match c.status {
+                ApiStatus::Pending => "proposed, waiting for approval in Corelens",
+                ApiStatus::Denied => "denied, so nothing was sent",
+                ApiStatus::Running => "approved, being made",
+                ApiStatus::Verified => "approved, made and read back as expected",
+                ApiStatus::Failed => "approved, but it failed",
+                ApiStatus::RollbackFailed => {
+                    "approved, but it failed and not everything could be put back"
+                }
+                ApiStatus::RolledBack => "approved, made and rolled back since",
+                ApiStatus::Interrupted => "interrupted when Corelens closed",
+                ApiStatus::Unverified => "approved and made, but it could not be read back",
+                ApiStatus::NotDeployed => "approved and made on the FMC, not deployed",
+            };
+            format!("{said} (change {id})")
+        } else if let Some(id) = s
+            .proposal_id
+            .as_ref()
+            .filter(|_| s.status == StepStatus::Proposed)
+        {
+            let Some(c) = record(id) else { continue };
+            let said = match c.status {
+                ChangeStatus::Pending => "proposed, waiting for approval in Corelens",
+                ChangeStatus::Denied => "denied, so nothing was sent",
+                ChangeStatus::TimedOut => "not decided in time, so nothing was sent",
+                ChangeStatus::Withdrawn => "withdrawn before it was decided, so nothing was sent",
+                ChangeStatus::Running => "approved, being carried out",
+                ChangeStatus::Done | ChangeStatus::Failed => carried_out(&c),
+                ChangeStatus::Interrupted => "interrupted when Corelens closed",
+            };
+            format!("{said} (change {id})")
+        } else if s.status == StepStatus::Ready && s.kind != FixKind::Api {
+            match in_hand(&report.id, s.seq) {
+                Some(Queued::Proposing) => "being proposed".into(),
+                Some(Queued::Waits { after }) => {
+                    format!("not proposed yet: it waits for step {after}")
+                }
+                // Left by a step before it on its device, or by an app
+                // closed before its turn.
+                None => match left_by(report, s, &|b| {
+                    Some(record(b.proposal_id.as_deref()?)?.status)
+                }) {
+                    Some(before) => format!("not proposed: step {before} was left undecided"),
+                    None => "not proposed".into(),
+                },
+            }
+        } else {
+            continue;
+        };
+        out.insert(s.seq, words);
+    }
+    out
 }
 
 /// A report as the model is handed it. The report is kept whole for the
@@ -2128,8 +2920,9 @@ fn spawn_plan(app: &AppHandle, project_id: &str, report: &Report) {
 /// compared with, are masked everywhere they appear, the way the Meraki
 /// tools mask clients.
 pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Report) -> String {
+    let steps = steps_now(conn, report);
     if crate::connected::ai_refused(conn).is_none() {
-        return corelens_diagnose::report::for_model(project, report);
+        return corelens_diagnose::report::for_model_now(project, report, &steps);
     }
     let mut ids = ise_identities(report);
     if let Some((_, previous)) = report
@@ -2140,7 +2933,7 @@ pub(crate) fn for_model(conn: &rusqlite::Connection, project: &str, report: &Rep
         ids.extend(ise_identities(&previous));
     }
     match masked(report, &ids) {
-        Some(r) => corelens_diagnose::report::for_model(project, &r),
+        Some(r) => corelens_diagnose::report::for_model_now(project, &r, &steps),
         None => "The report could not be masked for the model, so it is not shown here; the engineer can read it in Corelens.".into(),
     }
 }
@@ -2312,7 +3105,7 @@ pub async fn tool_counted(host: &Host<'_>, project_id: &str, arguments: &Value) 
         if !propose && suggested {
             text.push_str("This AI is set to diagnose only, so the fix plan's steps are suggestions only: none was proposed, and none may be. Give them to the engineer as recommendations with their commands; the engineer proposes a step from the report in Corelens if it is wanted.\n");
         } else if propose && host.app.is_some() && ready {
-            text.push_str("The ready plan steps are being proposed in Corelens now, each as its own pending proposal for the engineer to approve or deny; do not propose them again.\n");
+            text.push_str("The ready plan steps are being proposed in Corelens now, each as its own pending proposal for the engineer to approve or deny, the steps on one device one after another in the plan's order; do not propose them again.\n");
         }
         text
     });
@@ -2696,38 +3489,99 @@ pub fn diagnose_pattern_delete(
     state: State<'_, AppState>,
     id: i64,
 ) -> CmdResult<Vec<corelens_diagnose::model::PatternIn>> {
-    let project = open_project(&state).unwrap_or_default();
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
+    let project = open_project(&state).ok_or("Open a project first.")?;
     let conn = state.db.lock().map_err(db_err)?;
-    store::delete_pattern(&conn, id).map_err(db_err)?;
+    if store::delete_pattern(&conn, id, &project).map_err(db_err)? == 0 {
+        return Err("Only a pattern kept in the open project can be deleted from it.".into());
+    }
     store::patterns_for(&conn, &project).map_err(db_err)
 }
 
-#[tauri::command(async)]
-pub fn diagnose_get(state: State<'_, AppState>, run_id: String) -> CmdResult<Report> {
-    let project = open_project(&state).ok_or("Open a project first.")?;
+/// A report as the window is given it: the stored report, and where each
+/// step of its plan that is still ready stands in the plan this app is
+/// proposing. A ready step `queue` does not name is one nothing is
+/// proposing.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shown {
+    #[serde(flatten)]
+    pub report: Report,
+    pub queue: BTreeMap<u32, Queued>,
+    /// What became of each step proposed through a vendor's API, as the
+    /// record of its change says now. The window is told of the other
+    /// changes as they move.
+    pub api: BTreeMap<u32, changes::api::model::ApiStatus>,
+}
+
+fn api_now(
+    conn: &rusqlite::Connection,
+    report: &Report,
+) -> BTreeMap<u32, changes::api::model::ApiStatus> {
+    report
+        .plan
+        .iter()
+        .filter_map(|s| {
+            let id = s.api_proposal_id.as_deref()?;
+            let c = changes::api::store::get(conn, id).ok().flatten()?;
+            Some((s.seq, c.status))
+        })
+        .collect()
+}
+
+/// Where each ready step of a report stands in the plan being proposed.
+fn queue_of(report: &Report) -> BTreeMap<u32, Queued> {
+    report
+        .plan
+        .iter()
+        .filter(|s| s.status == StepStatus::Ready)
+        .filter_map(|s| Some((s.seq, in_hand(&report.id, s.seq)?)))
+        .collect()
+}
+
+/// One of the open project's reports, as it is stored.
+fn stored_report(state: &AppState, run_id: &str) -> CmdResult<Report> {
+    let project = open_project(state).ok_or("Open a project first.")?;
     let conn = state.db.lock().map_err(db_err)?;
-    match store::get(&conn, &run_id).map_err(db_err)? {
+    match store::get(&conn, run_id).map_err(db_err)? {
         Some((p, r)) if p == project => Ok(r),
         _ => Err("That diagnosis is not one of the open project's.".into()),
     }
+}
+
+#[tauri::command(async)]
+pub fn diagnose_get(state: State<'_, AppState>, run_id: String) -> CmdResult<Shown> {
+    let report = stored_report(&state, &run_id)?;
+    let api = api_now(&*state.db.lock().map_err(db_err)?, &report);
+    Ok(Shown {
+        queue: queue_of(&report),
+        api,
+        report,
+    })
 }
 
 /// A report as Markdown, for the page to save.
 #[tauri::command(async)]
 pub fn diagnose_export_md(state: State<'_, AppState>, run_id: String) -> CmdResult<String> {
     crate::licence::permit(&state, crate::licence::Action::Export)?;
-    let report = diagnose_get(state.clone(), run_id)?;
-    let name = open_project(&state)
-        .and_then(|p| {
-            state
-                .db
-                .lock()
-                .ok()
-                .and_then(|c| db::load_project(&c, &p).ok().flatten())
-        })
+    let report = stored_report(&state, &run_id)?;
+    export_md(&state, &report)
+}
+
+/// The open project's report as Markdown, its plan as it stands now.
+pub(crate) fn export_md(state: &AppState, report: &Report) -> CmdResult<String> {
+    let project = open_project(state).unwrap_or_default();
+    let conn = state.db.lock().map_err(db_err)?;
+    let name = db::load_project(&conn, &project)
+        .ok()
+        .flatten()
         .map(|p| p.meta.name)
         .unwrap_or_default();
-    Ok(corelens_diagnose::report::markdown(&name, &report))
+    Ok(corelens_diagnose::report::markdown_now(
+        &name,
+        report,
+        &steps_now(&conn, report),
+    ))
 }
 
 /// A report as a PDF, for the page to save. `map_svg` is the page's
@@ -2743,43 +3597,57 @@ pub fn diagnose_export_pdf(
     pdf::report_pdf(&md, map_svg.as_deref())
 }
 
-/// Proposes one step again (its proposal was denied or timed out).
+/// Makes one step of a stored report ready to be proposed again, and gives
+/// the report with that step alone as its plan: what [`spawn_plan`] then
+/// takes in hand. Behind any step of its device whose turn is not over.
+fn again(state: &AppState, project_id: &str, run_id: &str, seq: u32) -> CmdResult<Report> {
+    let conn = state.db.lock().map_err(db_err)?;
+    let (p, mut report) = store::get(&conn, run_id)
+        .map_err(db_err)?
+        .ok_or("That diagnosis is no longer kept.")?;
+    if p != project_id {
+        return Err("That diagnosis is not one of the open project's.".into());
+    }
+    let step = report
+        .plan
+        .iter_mut()
+        .find(|s| s.seq == seq)
+        .ok_or("That diagnosis has no such step.")?;
+    if step.status == StepStatus::Manual {
+        return Err("That step is for the engineer to do by hand.".into());
+    }
+    // One proposal a step: what is waiting its turn, or having its
+    // device read, is not proposed a second time beside that.
+    if step.status == StepStatus::Ready && in_hand(run_id, seq).is_some() {
+        return Err("That step is already being proposed.".into());
+    }
+    step.status = StepStatus::Ready;
+    step.proposal_id = None;
+    let step = step.clone();
+    store::put(&conn, project_id, "diagnose", &report).map_err(db_err)?;
+    Ok(Report {
+        plan: vec![step],
+        ..report
+    })
+}
+
+/// Proposes one step again (its proposal was denied or timed out), or for
+/// the first time where nothing proposed it. Where another step of its
+/// device is being proposed or waits for a decision, this one waits for
+/// that one, as it would in the plan.
 #[tauri::command]
 pub async fn diagnose_propose(app: AppHandle, run_id: String, seq: u32) -> CmdResult<()> {
     let state = app.state::<AppState>();
     crate::licence::permit(&state, crate::licence::Action::Proposal)?;
     let project_id = open_project(&state).ok_or("Open a project first.")?;
-    let one = {
-        let conn = state.db.lock().map_err(db_err)?;
-        let (p, mut report) = store::get(&conn, &run_id)
-            .map_err(db_err)?
-            .ok_or("That diagnosis is no longer kept.")?;
-        if p != project_id {
-            return Err("That diagnosis is not one of the open project's.".into());
-        }
-        let step = report
-            .plan
-            .iter_mut()
-            .find(|s| s.seq == seq)
-            .ok_or("That diagnosis has no such step.")?;
-        if step.status == StepStatus::Manual {
-            return Err("That step is for the engineer to do by hand.".into());
-        }
-        step.status = StepStatus::Ready;
-        step.proposal_id = None;
-        let step = step.clone();
-        store::put(&conn, &project_id, "diagnose", &report).map_err(db_err)?;
-        Report {
-            plan: vec![step],
-            ..report
-        }
-    };
+    let one = again(&state, &project_id, &run_id, seq)?;
     spawn_plan(&app, &project_id, &one);
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn diagnose_clear(state: State<'_, AppState>) -> CmdResult<usize> {
+    crate::licence::permit(&state, crate::licence::Action::Edit)?;
     let Some(project) = open_project(&state) else {
         return Ok(0);
     };

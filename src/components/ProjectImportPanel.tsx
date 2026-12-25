@@ -19,10 +19,12 @@ import { useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { ipc, isDesktop } from '../lib/ipc';
 import { withCredentialIds } from '../lib/credentialScope';
+import { isDevice } from '../lib/deviceKind';
 import { migrateDocument } from '../lib/migrate';
 import { parseProjectPackage, useStore, type ProjectPackageFile } from '../state/store';
 import { importNotes, readStamp, workspaceOf, type ImportNote } from '../lib/workspaces';
 import { workspaceLabel } from './Workspaces';
+import { problemText, problemWhy } from '../lib/problem';
 
 export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
   const [pkg, setPkg] = useState<ProjectPackageFile | null>(null);
@@ -76,7 +78,7 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
     setChosen(new Set(pages.map((p) => p.id)));
   };
   const failed = (err: unknown) =>
-    setError(t('importProject.unreadable', { why: err instanceof Error ? err.message : String(err) }));
+    setError(t('importProject.unreadable', { why: problemWhy(err) }));
 
   const pick = async () => {
     setError(null);
@@ -128,7 +130,7 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
         await ipc.placeImportedProject({ workspaceId: openWs }, stamp);
         setStricter([]);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(problemText(err));
         return;
       } finally {
         setBusy(false);
@@ -147,7 +149,7 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
         logins = got.count;
         useStore.getState().bumpVault();
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(problemText(err));
         return;
       } finally {
         setBusy(false);
@@ -204,7 +206,7 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
           <h3 className="cv-project-import-name">{pkg.meta.name}</h3>
           <ul className="cv-project-import-pages">
             {pages.map((p) => {
-              const devices = p.nodes.filter((n) => n.type === 'device').length;
+              const devices = p.nodes.filter(isDevice).length;
               return (
                 <li key={p.id}>
                   <label>
@@ -239,7 +241,7 @@ export function ProjectImportPanel({ onDone }: { onDone: () => void }) {
               <p className="cv-muted">{t('importProject.stricter', { to: openWsName })}</p>
               <ul className="cv-ws-notes">
                 {stricter.map((n) => (
-                  <li key={n} data-note={n} className="is-warn">{t(`workspaces.import.note.${n}`, { to: openWsName, problem: '' })}</li>
+                  <li key={n} data-note={n} className="is-warn">{t(`workspaces.import.note.${n}`, { to: openWsName, problem: '', count: 1 })}</li>
                 ))}
               </ul>
             </div>

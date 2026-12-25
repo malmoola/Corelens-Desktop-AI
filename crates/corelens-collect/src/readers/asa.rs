@@ -429,7 +429,8 @@ pub fn failover(raw: &str) -> Vec<Value> {
 /// ASA 9.24 prints three (`Grub Platform is BIOS`, `GRUB BIOS Version`,
 /// `Secure Boot is`), which left a 9.24 unit with no version, name or
 /// serial. Tested on ntc's four captures against their expected parse and
-/// on a 9.24 capture.
+/// on a 9.24 capture. On a Threat Defense image `version` is that image's
+/// own release, from its model line.
 pub fn version(raw: &str) -> Vec<Value> {
     use regex::Regex;
     use std::sync::LazyLock;
@@ -485,6 +486,22 @@ pub fn version(raw: &str) -> Vec<Value> {
                 None => {}
             }
         }
+    }
+    // A Threat Defense image names its own release on its model line
+    // (`Cisco Firepower 1120 Threat Defense (77) Version 7.4.1 (Build
+    // 172)`). The `Software Version` line under it, which the rules above
+    // read, is the release of the ASA engine inside it: not the release
+    // the device runs, and not the one its management center shows.
+    static THREAT_DEFENSE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"Threat Defense\b.*\sVersion\s+(\S+)").expect("a fixed pattern")
+    });
+    if let Some(own) = raw
+        .lines()
+        .find_map(|l| THREAT_DEFENSE.captures(l))
+        .and_then(|c| c.get(1))
+    {
+        row.insert("version".into(), json!(own.as_str()));
+        any = true;
     }
     if any {
         vec![Value::Object(row)]
@@ -824,6 +841,31 @@ mod tests {
         assert_eq!(r["failover"], "Active/Active");
         assert_eq!(r["interfaces"].as_array().map(Vec::len), Some(9));
         assert_eq!(r["image"], "boot:/asa9241-smp-k8.bin");
+    }
+
+    /// A Threat Defense image prints its own release on its model line
+    /// and, under it, the release of the ASA engine inside it. The first is
+    /// the release the device runs, the one its management center shows.
+    /// The reply is the simulated FTD's.
+    #[test]
+    fn a_threat_defense_image_s_release_is_its_own_and_not_its_engine_s() {
+        let raw = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../corelens-sim/networks/site-ftd-eos/ftd-1/show-version.txt"),
+        )
+        .unwrap();
+        assert!(raw.contains("Threat Defense (77) Version 7.4.1"));
+        assert!(raw.contains("Adaptive Security Appliance Software Version 9.20(2)2"));
+        let rows = version(&raw);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["version"], "7.4.1");
+        assert_eq!(rows[0]["hostname"], "FTD-1");
+        // An ASA has no such line, and its release is its own.
+        assert_eq!(
+            version("Cisco Adaptive Security Appliance Software Version 9.16(4)57\nfw up 3 days\n")
+                [0]["version"],
+            "9.16(4)57"
+        );
     }
 
     #[test]

@@ -25,10 +25,12 @@
  *
  * Pure, so every rule here is tested without a device.
  */
+import { standsForDevice } from './deviceKind';
 import { identity, serialsDisagree, shortInterface } from './topology';
 import { parseSerials } from './serials';
+import { chooseHandles } from './routeLinks';
 import type { Neighbor } from './ipc';
-import { isWayOut } from './neighbourKinds';
+import { isManagementPort, isWayOut } from './neighbourKinds';
 import type { TopoEdge, TopoNode } from '../state/store';
 import { linkMarkColours, readableOn, type Ground } from '../theme';
 import type { DeviceNodeData, DrawnSaid, LinkData, LinkMedia } from '../types/domain';
@@ -83,18 +85,7 @@ export interface DrawnLinksResult {
  *  one, not a crowd. */
 export const MAC_PORT_LIMIT = 8;
 
-/**
- * Whether a port is a device's management port rather than one of its
- * data ports: `mgmt0`, `Management1`, `fxp0`, `me0`, `oob`; and on a switch
- * `Gi0/0` or `Fa0`, the out-of-band port of the chassis. On a router those
- * two are ordinary ports, which is why the device is asked about.
- */
-export function isManagementPort(port: string, onSwitch: boolean): boolean {
-  const p = port.trim().toLowerCase().replace(/\s+/g, '');
-  if (!p) return false;
-  if (/^(mgmt|mgmteth|management|ma|oob|fxp|vme|me|em)\d+([/.:]\d+)*$/.test(p) || p === 'oob' || p === 'mgmt') return true;
-  return onSwitch && /^(gi|gigabitethernet|gig)0\/0$|^(fa|fastethernet)0$/.test(p);
-}
+export { isManagementPort };
 
 /**
  * What a port is made of, from what the device calls the thing in it and,
@@ -166,7 +157,16 @@ export function fillDrawnLinks(
   allReadings: readonly DeviceReading[],
   newId: () => string,
 ): DrawnLinksResult {
-  const devices = nodes.filter((n) => n.type === 'device');
+  // A line of text or a box with a device's name on it is not that device,
+  // and does not make two of it.
+  const devices = nodes.filter(standsForDevice);
+  // The sides of the two that face each other, where they stand.
+  const standing = new Map(nodes.map((n) => [n.id, n]));
+  const sidesOf = (a: string, b: string) => {
+    const from = standing.get(a);
+    const to = standing.get(b);
+    return from && to ? chooseHandles(from, to) : { sourceHandle: 'b', targetHandle: 't' };
+  };
   const dataOf = new Map(devices.map((n) => [n.id, n.data as DeviceNodeData]));
   const primaryOf = (d: DeviceNodeData) => bare(d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '');
   const namesOf = (d: DeviceNodeData) => [nameKey(d.label), nameKey(d.hostname)].filter(Boolean);
@@ -564,8 +564,7 @@ export function fillDrawnLinks(
         id: newId(),
         source: f.a,
         target: f.b,
-        sourceHandle: 'b',
-        targetHandle: 't',
+        ...sidesOf(f.a, f.b),
         type: 'live',
         data: {
           sourcePortLabel: f.aPort,
@@ -588,10 +587,11 @@ export function fillDrawnLinks(
     }
   }
 
-  // A link since chosen as logical or a tunnel is no longer a finding.
+  // A link since chosen as logical or a tunnel is no longer a finding, nor
+  // is one drawn to something that is no device.
   for (const e of edges) {
     const d = (e.data ?? {}) as LinkData;
-    if (d.drawnCheck === 'unmet' && (d.linkKind === 'logical' || d.linkKind === 'tunnel')) patches.set(e.id, { drawnCheck: undefined });
+    if (d.drawnCheck === 'unmet' && (d.linkKind === 'logical' || d.linkKind === 'tunnel' || !dataOf.has(e.source) || !dataOf.has(e.target))) patches.set(e.id, { drawnCheck: undefined });
   }
 
   const next = edges.map((e) => {

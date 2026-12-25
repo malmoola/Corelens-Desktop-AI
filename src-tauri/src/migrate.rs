@@ -43,6 +43,8 @@ pub const UNTESTED: &str = "Untested on a device. Corelens has not sent it anywh
 #[serde(rename_all = "camelCase")]
 pub struct RunSeen {
     pub id: String,
+    /// When it began, which is what it is named by.
+    pub started_ms: i64,
     /// `live` or `import`.
     pub source: String,
     /// What the times of its cites are.
@@ -349,13 +351,13 @@ pub(crate) fn translate(
             .collect();
         return Err(if names.is_empty() {
             format!(
-                "Collection run {} holds no firewall policy to translate.",
-                run.id
+                "The collection run of {} holds no firewall policy to translate.",
+                crate::mcp::audit::when(run.started_ms)
             )
         } else {
             format!(
-                "Collection run {} has no firewall \"{want}\". Its firewalls: {}.",
-                run.id,
+                "The collection run of {} has no firewall \"{want}\". Its firewalls: {}.",
+                crate::mcp::audit::when(run.started_ms),
                 names.join(", ")
             )
         });
@@ -455,6 +457,7 @@ pub(crate) fn translate(
     let mut m = Migration {
         run: RunSeen {
             id: run.id.clone(),
+            started_ms: run.started_ms,
             source: run.source.clone(),
             times: crate::timetravel::times_of(at_kind),
         },
@@ -553,8 +556,8 @@ pub fn markdown(m: &Migration) -> String {
         "collected live"
     };
     o.push_str(&format!(
-        "From collection run {} ({how}); times are {}. Zones mapped: {}.\n\n",
-        m.run.id,
+        "From the collection run of {} ({how}); times are {}. Zones mapped: {}.\n\n",
+        crate::mcp::audit::when(m.run.started_ms),
         m.run.times,
         m.map
             .iter()
@@ -1035,7 +1038,18 @@ mod tests {
             other => panic!("{other:?}"),
         }
         drop(conn);
-        // The Markdown carries the same, with its citations.
+        // The Markdown names the run by when it began, not by its id.
+        let (began, _) =
+            crate::collection_db::run_began_and_ended(&state.db.lock().unwrap(), &run).unwrap();
+        assert!(
+            m.markdown.contains(&format!(
+                "From the collection run of {} (",
+                crate::mcp::audit::when(began)
+            )) && !m.markdown.contains(&format!("collection run {run}")),
+            "{}",
+            m.markdown
+        );
+        // It carries the same, with its citations.
         assert!(
             m.markdown.contains(UNTESTED)
                 && m.markdown.contains("## Citations")

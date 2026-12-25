@@ -168,11 +168,11 @@ await page.addInitScript(({ p, script, servers, run }) => {
     get_diagram({ diagram_page }) {
       const doc = window.__saved;
       if (!diagram_page) {
-        return { ok: true, text: `The diagram in the Corelens window has ${doc.pages.length} page(s):\n` + doc.pages.map((pg) => `- ${pg.name}${pg.id === doc.activePageId ? " (open in the window)" : ""}: ${pg.nodes.length} device(s), ${pg.edges.length} link(s)`).join("\n") };
+        return { ok: true, text: `The diagram in the Corelens window has ${doc.pages.length} ${doc.pages.length === 1 ? "page" : "pages"}:\n` + doc.pages.map((pg) => `- ${pg.name}${pg.id === doc.activePageId ? " (open in the window)" : ""}: ${pg.nodes.length} devices, ${pg.edges.length} links`).join("\n") };
       }
       const pg = doc.pages.find((x) => x.name.toLowerCase() === diagram_page.toLowerCase());
       if (!pg) return { ok: false, text: `The diagram has no page called "${diagram_page}".` };
-      return { ok: true, text: `Page "${pg.name}": ${pg.nodes.length} device(s), ${pg.edges.length} link(s).\nDevices:\n` + pg.nodes.map((n) => `- ${n.data.label} [${n.id}]`).join("\n") };
+      return { ok: true, text: `Page "${pg.name}": ${pg.nodes.length} ${pg.nodes.length === 1 ? "device" : "devices"}, ${pg.edges.length} ${pg.edges.length === 1 ? "link" : "links"}.\nDevices:\n` + pg.nodes.map((n) => `- ${n.data.label} [${n.id}]`).join("\n") };
     },
     edit_diagram(args) {
       const names = [...(args.place ?? []), ...(args.remove ?? []), ...(args.keep_only ?? []), ...(args.connect ?? []).flatMap((c) => [c.a, c.b])];
@@ -347,7 +347,7 @@ check("all of it is one step", (await steps()) === 1, String(await steps()));
 // ------------------------------------------------- keep only
 const kept = await ask(KEEP);
 check("asked to keep only one switch and its servers, the model read the page as saved and edited it once",
-  kept.results.map((r) => r.tool).join(",") === "get_diagram,edit_diagram" && /10 device\(s\), 7 link\(s\)/.test(kept.results[0].text) && kept.results[1].ok, JSON.stringify(kept.results));
+  kept.results.map((r) => r.tool).join(",") === "get_diagram,edit_diagram" && /10 devices, 7 links/.test(kept.results[0].text) && kept.results[1].ok, JSON.stringify(kept.results));
 const after = await onPage("Servers");
 const mine = servers.filter((s) => s.on === "SW-A").map((s) => s.name);
 check("the page shows the switch and its servers and nothing else",
@@ -407,6 +407,13 @@ await st(() => {
 await settle();
 check("a discovery asked for over the bridge opens the approval dialog and starts nothing",
   (await page.locator('[data-region="discovery-approval"]').count()) === 1 && (await sent("start_collection")).length === asked);
+{
+  const before = (await sent("discovery_decide")).length;
+  await page.keyboard.press("Escape");
+  await settle();
+  check("Escape decides nothing on a discovery that waits for a decision",
+    (await sent("discovery_decide")).length === before && (await page.locator('[data-region="discovery-approval"]').count()) === 1);
+}
 await page.locator('[data-action="discovery-decline"]').click();
 await settle();
 check("declined, it is gone and nothing ran", (await page.locator('[data-region="discovery-approval"]').count()) === 0 && (await sent("start_collection")).length === asked && (await sent("discovery_decide")).at(-1).args.approve === false);

@@ -13,6 +13,7 @@
  */
 import type { DeviceType, LinkCap, LinkData } from '../types/domain';
 import { STAR_SIZE } from '../lib/starMark';
+import type { ColourBy } from '../lib/tinting';
 
 export type CanvasTheme = 'standard' | 'blueprint-classic';
 export const CANVAS_THEMES: readonly CanvasTheme[] = ['standard', 'blueprint-classic'];
@@ -248,6 +249,12 @@ export function readTitleBlock(): boolean {
  *  white, whatever the ground toggle says. */
 export function groundFor(theme: CanvasTheme, ground: 'dark' | 'light'): 'dark' | 'light' {
   return theme === 'blueprint-classic' ? 'light' : ground;
+}
+
+/** What a page's devices are coloured by in a theme: Blueprint Classic draws
+ *  each in the colours of its own art, so there it is nothing of the page's. */
+export function colouringFor(theme: CanvasTheme, by: ColourBy | undefined): ColourBy {
+  return theme === 'blueprint-classic' ? 'health' : by ?? 'health';
 }
 
 /** How a link is stroked in the theme. */

@@ -56,6 +56,12 @@ pub const NOT_KEPT: &[(&str, &str)] = &[
     ("vpn_peers", "site-to-site tunnel groups"),
     ("vpn_sas", "IKE security associations"),
     ("helpers", "DHCP relay addresses"),
+    // Kept by the collectors in each platform's own words for its trees;
+    // the loop check reads Cisco IOS's.
+    (
+        "stp_ports",
+        "spanning-tree port states in the form this check reads",
+    ),
 ];
 
 /// The analyses that compare with the run before: over one run alone they
@@ -448,6 +454,8 @@ fn tables_of(d: &DeviceIn) -> BTreeMap<&'static str, Built> {
         .collect();
     let mut t: BTreeMap<&'static str, Built> = BTreeMap::new();
     t.insert("switchport", switchport(d));
+    // What a bundle's members follow it in is compared once, on the bundle.
+    t.insert("bundles", bundle_rows(d));
     t.insert(
         "vlans",
         each(
@@ -595,19 +603,24 @@ fn bare(name: &str) -> String {
     name.split('(').next().unwrap_or(name).trim().to_string()
 }
 
-/// A device's bundle members, by port, to their bundle: from its bundles'
-/// member lists, from a port's own parent, and from a switchport mode that
-/// says `trunk (member of bundle Po13)`.
-pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
+/// Which ports each of a device's bundles is made of, a row a member, as
+/// the analyses read it (`bundle`, `members`): from its bundles' member
+/// lists, from a port's own parent, and from a switchport mode that says
+/// `trunk (member of bundle Po13)`. Each with the run's row that says so.
+fn bundle_rows(d: &DeviceIn) -> Built {
+    let mut out: Built = Vec::new();
+    let mut seen = BTreeSet::new();
     for r in d.rows("lag") {
         let Some(name) = r.get("name").map(bare).filter(|n| !n.is_empty()) else {
             continue;
         };
         for m in r.list("members") {
             let m = bare(&m);
-            if !m.is_empty() {
-                out.insert(canon_port(&m), name.clone());
+            if !m.is_empty() && seen.insert(canon_port(&m)) {
+                out.push((
+                    row(&[("bundle", name.clone()), ("members", m)]),
+                    vec![source("lag", r)],
+                ));
             }
         }
     }
@@ -621,10 +634,23 @@ pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
             ))
         });
         if let Some(p) = parent.filter(|p| !p.is_empty() && canon_port(p) != canon_port(port)) {
-            out.entry(canon_port(port)).or_insert(p);
+            if seen.insert(canon_port(port)) {
+                out.push((
+                    row(&[("bundle", p), ("members", port.to_string())]),
+                    vec![source("interface", r)],
+                ));
+            }
         }
     }
     out
+}
+
+/// A device's bundle members, by port, to their bundle.
+pub(crate) fn bundles(d: &DeviceIn) -> BTreeMap<String, String> {
+    bundle_rows(d)
+        .into_iter()
+        .map(|(r, _)| (canon_port(&r["members"]), r["bundle"].clone()))
+        .collect()
 }
 
 /// The run's rows, by device, read as Diagnose's analyses read a

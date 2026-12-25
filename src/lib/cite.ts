@@ -14,6 +14,7 @@
  * apart and says what a cite, a kept reply and a table's coverage mean.
  */
 import type { Cite, CiteResolved, Coverage, RawReply } from './ipc';
+import { tableName } from './discoveryNames';
 import { formatTime, type TimeFormat } from './timeFormat';
 import { t } from '../i18n';
 
@@ -94,12 +95,36 @@ export function splitHandles(text: string): AnswerPart[] {
   return parts;
 }
 
-/** A handle as a chip shows it: the table and the device, or the link's ends. */
-export function handleChip(handle: string): string {
+/**
+ * A handle as a chip shows it: the table and the device, or the link's
+ * ends. The table by the name a person reads (`MAC table` for
+ * `mac_table`), and the device by `deviceName` where whoever shows the
+ * chip knows what the device is called: a handle holds the collector's own
+ * name for it, which nobody typed and nothing else on the screen says.
+ */
+export function handleChip(handle: string, deviceName: (id: string) => string = (id) => id): string {
   const h = parseHandle(handle);
   if (!h) return handle;
-  if (h.kind === 'row') return t('cite.chipRow', { table: h.table, device: h.device });
+  if (h.kind === 'row') return t('cite.chipRow', { table: tableName(h.table), device: deviceName(h.device) });
   return t(h.kind === 'link' ? 'cite.chipLink' : 'cite.chipL3', { ends: h.ends.replace('~', ' ↔ ') });
+}
+
+/**
+ * What each device a set of facts cites is called. A fact names its device
+ * as the run read it; the cites behind it name the collector's own id for
+ * the device the row was read from. Where every cite of a fact is of one
+ * device, that device is the fact's, and its id is read as the fact's
+ * name; an id no fact settles is left as it is.
+ */
+export function citedDeviceNames(facts: readonly { device: string; cites: readonly Pick<Cite, 'device'>[] }[]): (id: string) => string {
+  const names = new Map<string, string>();
+  for (const f of facts) {
+    const ids = new Set(f.cites.map((c) => c.device));
+    if (ids.size !== 1 || !f.device) continue;
+    const [id] = [...ids];
+    if (id !== undefined && !names.has(id)) names.set(id, f.device);
+  }
+  return (id) => names.get(id) ?? id;
 }
 
 /** A time as the reader's chosen format gives it, or as a document's own

@@ -4,4 +4,5 @@ Image stamp:    /ws/swbuildm/rel_xian_qaoff/code/build/lvm(swbuildm_rel_xian_qao
                 3055
 Boot Image:     Primary
 
-Build Options:  Default
+Boot ROM Version:    WC.16.01.0010
+Active Boot ROM:     Primary

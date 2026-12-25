@@ -194,11 +194,9 @@ then turns itself off.
 - No cloud sync, no vendor backend. There is no Corelens server. It does not
   exist, so it cannot be breached, subpoenaed, or quietly switched on.
 
-The frontend ships **twelve** runtime dependencies — the Tauri API and its
+The frontend ships **ten** runtime dependencies — the Tauri API and its
 dialog plugin, React, React DOM, React Flow, Zustand, the xterm terminal and
-two of its add-ons, a YAML reader, and two Tauri plugins (`plugin-fs`,
-`plugin-opener`) that are listed but imported nowhere. None of them phone
-home.
+two of its add-ons, and a YAML reader. None of them phone home.
 
 ### The interface physically cannot reach the network
 
@@ -238,9 +236,8 @@ save/open dialogs. In its own words:
 > of its own. Exports and backups are written by Rust commands, and only to a
 > path or folder the user picked in a native dialog.
 
-Exactly one Tauri plugin is initialised in `src-tauri/src/main.rs`: the dialog
-plugin. (`@tauri-apps/plugin-fs` and `-opener` appear in `package.json` but are
-imported nowhere and never registered on the Rust side, so they are inert.)
+The Tauri plugins initialised in `src-tauri/src/main.rs` are the dialog
+plugin, the single-instance plugin and the updater. None of them gives the webview a path of its own.
 
 ### What Corelens *does* send, and where
 
@@ -257,14 +254,14 @@ more useful than a blanket "nothing leaves the machine", which would be false:
 | Ping sweep | Only when you run one, over a range you type | The range you typed |
 | Reverse DNS (PTR) | During a sweep, for addresses that answered | Your OS resolver — this is what `ping -a` does, so a swept host arrives named rather than numbered |
 | `traceroute` | Only when you click Traceroute | The target you chose |
-| SSH | Only when you start a crawl, a backup, a Tracert from a device, a Path check or Path-Trace check from a device, an SSH tab, **Get device info**, **Read now** in a device's **Neighbours**, or **Fill in drawn links from the devices** | Only the devices you listed — for the last three, the one device you clicked, or the devices drawn on the page, and never an address one of them reports |
+| SSH | Only when you start a crawl, a backup, **Compare with the device now** on one of a device's backups, a Tracert from a device, a Path check or Path-Trace check from a device, an SSH tab, **Get device info**, **Read now** in a device's **Neighbours**, or **Fill in drawn links from the devices** | Only the devices you listed — for the last three, the one device you clicked, or the devices drawn on the page, and never an address one of them reports |
 | A serial port of this computer | Only when you press **Console** | The console cable plugged into it. Not network traffic at all; nothing is sent until you type |
 | HTTPS to a device's own API | Only when you pick a saved API login for a run | That device (or its FMC), on the port saved with the login; the certificate is pinned on first use |
 | HTTPS to the Meraki Dashboard | Only when you start a Meraki backup, health check or discovery with your own key | `api.meraki.com` and its regional hosts, nothing else |
 | SNMP (read-only) | Only during a crawl, and only if you supply SNMP credentials | Only the devices you listed |
 | SNMP write (one row in Cisco's configuration-copy table) | Only when a backup's **Ask Cisco devices to send their configuration over SNMP** tick is on, with a read-write credential you chose | Only the devices you selected; the device then sends the file to the SFTP server you named in Settings |
 | SFTP (read one file) | Same tick, after the device reports the copy done | Only that SFTP server |
-| Telnet | Only when you explicitly choose it for a crawl or a backup, or choose **Telnet to this device** on a device | Only the devices you listed, or that one device |
+| Telnet | Only when you explicitly choose it for a crawl or a backup, press **Compare with the device now** while the backup form has it chosen, or choose **Telnet to this device** on a device | Only the devices you listed, or that one device |
 | HTTPS to the publisher's update address (one GET of `latest.json`, then the installer if you press **Install**) | Only when you press **Check for updates** under Settings, or at start if you have switched on the automatic check there, which is off by default | `updates.ritajit.com`, and where its manifest says the installer is; nothing else |
 | Opening a link | Only when you click a hyperlink you added | Your OS browser, `http(s)` only — the Rust command rejects `file://`, `javascript:` and anything else, with tests covering it |
 
@@ -392,14 +389,14 @@ by default; the privacy section above says exactly what the request carries.
 | Platform | Artifact | Contents |
 | --- | --- | --- |
 | Windows | `corelens-windows-v<version>` | NSIS `.exe`, signed, with `SHA256SUMS.txt` and the SBOMs |
-| macOS | `corelens-macos-v<version>` | universal `.dmg`, signed with a Developer ID and notarized (ad hoc without the Apple secrets), with the collector's Python for Apple Silicon (built on a tag, or on a run by hand with `macos` or `macos_only` ticked) |
+| macOS | `corelens-macos-v<version>` | universal `.dmg`, signed with a Developer ID and notarized (ad hoc without the Apple secrets) (built on a tag, or on a run by hand with `macos` or `macos_only` ticked) |
 
 Windows administrators: the installer is signed with the Corelens certificate,
 and `docs/INSTALL-WINDOWS.md` is how to check it and trust it (and what that
 does and does not do for SmartScreen and Defender).
 
 Mac users: `docs/INSTALL-MACOS.md` is how to tell a notarized build from one
-that is not, how to open each, and what the collector needs.
+that is not, how to open each, and where the app keeps things.
 
 Linux, the Windows `.msi` and the offline installer are all built by the
 workflow but switched off, so a tag or a run by hand produces the Windows
@@ -551,11 +548,10 @@ FortiOS and FortiSwitchOS, PAN-OS, ArubaOS-CX, ArubaOS-Switch, Meraki,
 NVIDIA Onyx, Cumulus Linux (NCLU and NVUE) and SONiC, HPE Comware, Huawei VRP,
 MikroTik, Cisco Small Business (SG/CBS), Cisco SD-WAN (Viptela), ArubaOS
 Mobility controllers, Extreme EXOS, Ruckus ICX, Ubiquiti EdgeOS, UniFi switches, VyOS,
-ESXi, Linux hosts and Windows; each says per command whether it
-is verified on hardware, from documentation, or not yet. In this
-release its SSH session is driven by a bundled Python sidecar (scrapli),
-installed beside the app, which never writes a file and takes a secret only
-on stdin; it is being replaced by Rust. The classic crawler below stays
+Linux and Proxmox hosts; each says per command whether it
+is verified on hardware, from documentation, or not yet. Its sessions
+are carried by the application itself: no second program is installed
+beside it. The classic crawler below stays
 selectable while the collector meets the rest of an estate.
 
 **Which devices the classic crawler can log into.** Each platform is a
@@ -918,7 +914,7 @@ modifying it, building derivative works from it, rebranding it, or reverse
 engineering it — needs written permission from Ritaj LLC, except where a
 component's own licence allows it (below).
 
-**The Mac App Store edition is not offered under this licence for now.**
+**A Mac App Store edition of Corelens is not offered under this licence for now.**
 
 Copyright © 2026 Ritaj LLC. All rights reserved. The full terms are in
 [`LICENSE`](LICENSE). "Corelens" is the name of this program and is not claimed
@@ -928,7 +924,7 @@ are trademarks of their owners; Corelens is not affiliated with or endorsed by
 any of them.
 
 **The components it is built on keep their own licences**, and nothing above
-changes them. All of them — 37 npm packages and 776 crates — are credited in
+changes them. All of them — 40 npm packages and 781 crates — are credited in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) with their licence texts in
 full, generated from the real dependency trees. That file and `LICENSE` are
 installed beside the application. Each component is licensed under its own
@@ -936,18 +932,19 @@ licence, which governs that component and which Corelens's licence neither
 limits nor alters.
 
 **There is no GPL, AGPL or SSPL anywhere in either tree**, so nothing Corelens
-is built on stops it being licensed commercially. Five crates are MPL-2.0,
+is built on stops it being licensed commercially. Eight crates are MPL-2.0,
 which is copyleft per file: linking them is expressly allowed, they are used
-unmodified, and the notices say where their source is. The collector uses
-paramiko, which is LGPL-2.1: you may modify it and replace it in your own
-installation, as section 6(b) of [`LICENSE`](LICENSE) sets out.
+unmodified, and the notices say where their source is. The Visio converter
+the Windows installer carries uses GNU libiconv, which is LGPL-2.1: you may
+modify it and replace it in your own installation, as section 6(b) of
+[`LICENSE`](LICENSE) sets out.
 
 ## Documentation
 
 - `ARCHITECTURE.md` — structure, data model, probe lifecycle, security boundaries
 - `docs/USER_GUIDE.md` — how to use it (also built into the app's Help)
 - `docs/INSTALL-WINDOWS.md` — installing on Windows and trusting the signature
-- `docs/INSTALL-MACOS.md` — installing on a Mac: first open, the collector on Apple Silicon, where it keeps things
+- `docs/INSTALL-MACOS.md` — installing on a Mac: first open, where it keeps things
 - `docs/SIGNING.md` — how the Windows installer is signed and scanned
 - `docs/PROBE_BEHAVIOR.md` — exact threshold and state-machine behaviour
 - `docs/BRAND_AND_LICENSING.md` — why no vendor icons ship, and where yours go

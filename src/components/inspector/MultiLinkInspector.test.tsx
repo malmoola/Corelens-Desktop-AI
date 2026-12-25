@@ -46,6 +46,27 @@ afterEach(() => {
 const control = (html: string, tag: 'select' | 'input', label: string) =>
   new RegExp(`<${tag}\\b[^>]*aria-label="${label}"[^>]*>`).exec(html)?.[0] ?? '';
 
+describe('devices and links selected together', () => {
+  const both = (devices: string[]) => {
+    useStore.setState((st) => ({
+      meta: { id: 'p', name: 'Lab', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 1, archived: false },
+      selectedNodeId: devices.length === 1 ? devices[0]! : null,
+      doc: { ...st.doc, pages: st.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: ['a', 'b', 'c'].map((id) => ({ ...dev(id), selected: devices.includes(id) })), edges: [link('l1')] as never } : p)) },
+    }));
+    return render(<Inspector />).replace(/<!-- -->/g, '');
+  };
+
+  it('counts the links in the heading, and says how many of each', () => {
+    const html = both(['a', 'b', 'c']);
+    expect(html).toContain('4 selected');
+    expect(html).toContain('3 devices, 1 link');
+  });
+
+  it('names a link selected beside one device', () => {
+    expect(both(['a'])).toContain('Selected with it: 1 link');
+  });
+});
+
 describe('several links selected', () => {
   it('offers the label font and text size for all of them, with the values they share', () => {
     const html = selected([link('l1', { font: 'mono', size: 14 }), link('l2', { font: 'mono', size: 14 }), link('l3', { font: 'mono', size: 14 })]);

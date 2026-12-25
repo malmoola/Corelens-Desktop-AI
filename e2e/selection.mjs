@@ -230,7 +230,7 @@ await pick("SW-A", "SW-B");
 }
 
 // --------------------------------- what stops being drawn stops being selected
-// Devices taken off the page by a filter, a hidden view or a fold are not
+// Devices taken off the page by a filter or a hidden view are not
 // on show, and what is not on show is not selected: Delete, pressed for
 // the one device still there, used to take the hidden ones with it.
 await reset();
@@ -276,6 +276,127 @@ await named("SW-B").click();
 await page.keyboard.up("Meta");
 await settle();
 check("Command+click adds a device to the selection, as Ctrl+click does", (await selected()) === "a,b", await selected());
+
+// ------------------------------------------- Shift+click adds to the selection
+// Shift is the hand as well: held with a drag it moves the view. A press
+// with it that goes nowhere is a click, and adds what is under it to the
+// selection or takes it out, as Ctrl+click does.
+await reset();
+await named("SW-A").click();
+await settle();
+{
+  const b = await box("b");
+  await page.keyboard.down("Shift");
+  await settle();
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await settle();
+  check("Shift+click adds a device to the selection", (await selected()) === "a,b", await selected());
+  const c = await box("c");
+  await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);
+  await settle();
+  check("…and the next one", (await selected()) === "a,b,c", await selected());
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+  await settle();
+  check("Shift+click on a selected device takes it out", (await selected()) === "a,c", await selected());
+  // The link from SW-X to SW-D, at its middle.
+  const link = await st(() => {
+    const path = document.querySelector('.react-flow__edge[data-id="e1"] .react-flow__edge-path');
+    const p = path.getPointAtLength(path.getTotalLength() / 2);
+    const m = path.getScreenCTM();
+    return { x: p.x * m.a + m.e, y: p.y * m.d + m.f };
+  });
+  await page.mouse.click(link.x, link.y);
+  await settle();
+  const links = () => st(() => window.__cvStore.getState().doc.pages[0].edges.filter((e) => e.selected).map((e) => e.id).join(","));
+  check("Shift+click on a link adds the link", (await links()) === "e1" && (await selected()) === "a,c", `${await links()} ${await selected()}`);
+  // On empty canvas it lets go of nothing.
+  await page.mouse.click(c.x + c.width / 2, c.y + 200);
+  await settle();
+  check("Shift+click on empty canvas leaves the selection as it is", (await links()) === "e1" && (await selected()) === "a,c", `${await links()} ${await selected()}`);
+  // And Shift with a drag is still the hand: the view moves, nothing is selected or moved.
+  const view = () => st(() => { const m = new DOMMatrixReadOnly(getComputedStyle(document.querySelector(".react-flow__viewport")).transform); return { x: Math.round(m.e), y: Math.round(m.f) }; });
+  const v0 = await view();
+  const at = await where("b");
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2 + 80, b.y + b.height / 2 + 50, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await settle();
+  const v1 = await view();
+  check("Shift and a drag still moves the view", Math.abs(v1.x - v0.x - 80) <= 2 && Math.abs(v1.y - v0.y - 50) <= 2, JSON.stringify([v0, v1]));
+  // Back to where it was: the devices nearest the canvas's edge stay on it
+  // for what is pressed below.
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await settle();
+  check("…and selects and moves nothing", (await selected()) === "a,c" && (await where("b")) === at, `${await selected()} ${await where("b")}`);
+}
+
+// --------------------------------------------- Duplicate copies the selection
+// Every selected device and the links between them, as copy and paste
+// does, a grid step over, selected, in one step.
+const pageNow = () => st(() => {
+  const pg = window.__cvStore.getState().doc.pages[0];
+  return {
+    nodes: pg.nodes.map((n) => ({ id: n.id, label: n.data.label, x: Math.round(n.position.x), y: Math.round(n.position.y), selected: Boolean(n.selected) })),
+    edges: pg.edges.map((e) => ({ id: e.id, source: e.source, target: e.target })),
+  };
+});
+for (const how of ["Ctrl+D", "Duplicate in the menu"]) {
+  await reset();
+  await pick("SW-X", "SW-D");
+  if (how === "Ctrl+D") await page.keyboard.press("Control+d");
+  else {
+    await named("SW-D").click({ button: "right" });
+    await settle();
+    await page.locator(".cv-menu button", { hasText: /^Duplicate$/ }).click();
+  }
+  await settle();
+  const now = await pageNow();
+  const copies = now.nodes.filter((n) => !["x", "a", "b", "c", "d"].includes(n.id));
+  const made = now.edges.filter((e) => e.id !== "e1");
+  const copyOf = (label) => copies.find((n) => n.label === label);
+  check(`${how} copies every selected device`, copies.length === 2 && Boolean(copyOf("SW-X")) && Boolean(copyOf("SW-D")), JSON.stringify(copies));
+  check("…a grid step over from where each is", copyOf("SW-X")?.x === 60 && copyOf("SW-X")?.y === 60 && copyOf("SW-D")?.x === 380 && copyOf("SW-D")?.y === 420, JSON.stringify(copies));
+  check("…and the link between them, joined to the copies", made.length === 1 && made[0].source === copyOf("SW-X")?.id && made[0].target === copyOf("SW-D")?.id, JSON.stringify(made));
+  check("…and the copies are what is selected", now.nodes.filter((n) => n.selected).map((n) => n.id).sort().join() === copies.map((n) => n.id).sort().join(), JSON.stringify(now.nodes.filter((n) => n.selected)));
+  await page.keyboard.press("Control+z");
+  await settle();
+  const back = await pageNow();
+  check("…and one Undo takes them all away", back.nodes.length === 5 && back.edges.length === 1, JSON.stringify([back.nodes.length, back.edges.length]));
+}
+// On a device that is not part of a selection, the menu's Duplicate copies
+// that device alone.
+await reset();
+await pick("SW-A", "SW-B");
+await named("SW-C").click({ button: "right" });
+await settle();
+await page.locator(".cv-menu button", { hasText: /^Duplicate$/ }).click();
+await settle();
+{
+  const now = await pageNow();
+  const copies = now.nodes.filter((n) => !["x", "a", "b", "c", "d"].includes(n.id));
+  check("Duplicate on a device outside the selection copies that device alone", copies.length === 1 && copies[0].label === "SW-C" && copies[0].selected, JSON.stringify(copies));
+}
+// What was copied before is still what Paste gives: Duplicate is not a copy.
+await reset();
+await named("SW-A").click();
+await page.keyboard.press("Control+c");
+await pick("SW-B", "SW-C");
+await page.keyboard.press("Control+d");
+await settle();
+await page.keyboard.press("Control+v");
+await settle();
+{
+  const now = await pageNow();
+  const labels = now.nodes.filter((n) => !["x", "a", "b", "c", "d"].includes(n.id)).map((n) => n.label).sort().join();
+  check("Duplicate leaves what was copied for Paste as it was", labels === "SW-A,SW-B,SW-C", labels);
+}
+await reset();
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

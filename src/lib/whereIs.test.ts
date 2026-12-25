@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AttachedDevice, CollectionRunSummary, CrawledDevice } from './ipc';
-import { askableRun, runAge, whereIs } from './whereIs';
+import { askableRun, askableRuns, factSays, readMore, runAge, whereIs } from './whereIs';
 
 const attached = (a: Partial<AttachedDevice>): AttachedDevice => ({
   mac: '0000.5e00.5301',
@@ -158,6 +158,25 @@ describe('the collection run a question goes to', () => {
     expect(askableRun(runs)?.id).toBe('new');
     expect(askableRun([run({ planOnly: true })])).toBeNull();
     expect(askableRun([])).toBeNull();
+  });
+
+  it('lists every run that can be asked, and names one that read more where a run found nothing', () => {
+    const small = run({ id: 'small', startedMs: 9000, devices: 2 });
+    const full = run({ id: 'full', startedMs: 1000, devices: 7 });
+    const runs = askableRuns([full, run({ id: 'plan', startedMs: 5000, planOnly: true }), small]);
+    expect(runs.map((r) => r.id)).toEqual(['small', 'full']);
+    expect(readMore(runs, small)?.id).toBe('full');
+    expect(readMore(runs, full)).toBeNull();
+  });
+
+  it('leaves the run and the time out of what a fact says, which are said once above it and beside its command', () => {
+    expect(factSays('CORE-1 resolved 192.0.2.10 to 0200.0c21.0040 on Vlan100 in the run of 2026-12-25 04:46:25 UTC, read at 2026-12-25 04:46:30 UTC'))
+      .toBe('CORE-1 resolved 192.0.2.10 to 0200.0c21.0040 on Vlan100');
+    expect(factSays('0200.0c21.0040 was seen on ACC-1 Gi1/0/1 in VLAN 10 in the run of 2026-12-25 04:46:25 UTC, read at 2026-12-25 04:46:30 UTC; it is not a trunk'))
+      .toBe('0200.0c21.0040 was seen on ACC-1 Gi1/0/1 in VLAN 10; it is not a trunk');
+    expect(factSays('CORE-1 has 192.0.2.1 in the run from files imported 2026-12-25 04:46:30 UTC')).toBe('CORE-1 has 192.0.2.1');
+    expect(factSays('CORE-1 has 192.0.2.1 in the run of 2026-12-25 04:46:25 UTC (no time recorded)')).toBe('CORE-1 has 192.0.2.1');
+    expect(factSays('ports in running order')).toBe('ports in running order');
   });
 
   it('says how old it is in the largest whole unit', () => {

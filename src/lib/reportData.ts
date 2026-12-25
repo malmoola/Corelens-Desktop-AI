@@ -6,6 +6,8 @@ import { availabilityModel, type AvailabilityModel, type MonitoredSpan, type Rep
 import { reportRows } from './baselines';
 import type { BackupChecksView, BeforeAfterModel } from './beforeAfterDoc';
 import { cableSchedule } from './cableSchedule';
+import { isDevice } from './deviceKind';
+import { linkStyleDefaults } from './linkDefaults';
 import { allEdges, allNodes } from './pages';
 import { availability, type Sample } from './sparkline';
 import type { AsBuiltView, ModelSummaryView, ReportInput, ReportSection, ReportTemplate } from './reportPdf';
@@ -59,6 +61,8 @@ export interface ReportSources {
   modelSummary?: { summary: AsBuiltSummary; reviewed: boolean };
 }
 
+/** A time as the report's tables write it: UTC, year first, whatever the
+ *  Times setting. A report is a record sent on and read in other zones. */
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
 /**
@@ -87,7 +91,7 @@ function recordOf(model: AvailabilityModel, p: Probe): ReportCheck | undefined {
 }
 
 export function reportInput(s: ReportSources): ReportInput {
-  const devices = allNodes(s.doc).filter((n) => n.type === 'device' && !['zone', 'text', 'rectangle', 'rounded', 'circle', 'diamond', 'callout', 'cloud'].includes((n.data as DeviceNodeData).deviceType));
+  const devices = allNodes(s.doc).filter(isDevice);
   const nameOf = new Map(devices.map((n) => [n.id, (n.data as DeviceNodeData).label]));
   const counts = { healthy: 0, warning: 0, down: 0, unknown: 0, disabled: 0, maintenance: 0 } as Record<HealthStatus, number>;
   for (const n of devices) counts[s.nodeStatus(n.id)] += 1;
@@ -279,8 +283,8 @@ export function asBuiltView(a: AsBuilt): AsBuiltView {
   const collectedMs = r.finishedMs ?? r.startedMs;
   const n = a.totals;
   return {
-    runId: r.id,
-    runLine: t('asbuilt.runLine', { run: r.id, how, started: utc(r.startedMs), finished: r.finishedMs !== null ? t('asbuilt.finished', { time: utc(r.finishedMs) }) : '', status: r.status }),
+    run: utc(r.startedMs),
+    runLine: t('asbuilt.runLine', { run: utc(r.startedMs), how, finished: r.finishedMs !== null ? t('asbuilt.finished', { time: utc(r.finishedMs) }) : '', status: r.status }),
     totals: t('asbuilt.totals', {
       devices: t('plural.device', { count: n.devices }),
       reached: n.reached,
@@ -317,11 +321,14 @@ export function asBuiltView(a: AsBuilt): AsBuiltView {
 /**
  * The run's topology as the review would place it on an empty page: the
  * same builder the crawl review hands to the diagram, with nothing drawn
- * yet for it to match.
+ * yet for it to match. The report draws devices as their symbols.
  */
 export function runDiagram(built: TopologyBuilt, projectId: string): { nodes: TopoNode[]; edges: TopoEdge[] } {
-  const topo = buildTopology({ devices: built.devices, notVisited: built.notVisited }, projectId, { origin: { x: 80, y: 80 }, existingNodes: [], existingEdges: [] });
-  return { nodes: topo.nodes, edges: topo.edges };
+  const topo = buildTopology({ devices: built.devices, notVisited: built.notVisited }, projectId, { origin: { x: 80, y: 80 }, nodeStyle: 'glyph', existingNodes: [], existingEdges: [] });
+  // In the look a link has on a new page: with none, each was drawn with an
+  // arrowhead at the end it happened to be read at.
+  const style = linkStyleDefaults(undefined);
+  return { nodes: topo.nodes, edges: topo.edges.map((e) => ({ ...e, data: { ...style, ...(e.data ?? {}) } }) as TopoEdge) };
 }
 
 /** A project's collection runs an as-built may be read from, newest first:

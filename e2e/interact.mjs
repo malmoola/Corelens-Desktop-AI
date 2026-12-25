@@ -156,6 +156,43 @@ const clickLink = async (id) => {
   await settle(page);
 };
 const nodeCount = () => page.locator(".react-flow__node").count();
+
+// Stands everything on the page that is not a section a clear step from the
+// next, in the rows it is in, from the corner the page starts at: 240 px
+// across and 210 px down. One undo step, as a layout is. The checks that
+// click, drag and box devices are written for a page that stands like this.
+const spreadOut = async () => {
+  await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const doc = s.doc;
+    const pg = doc.pages.find((p) => p.id === doc.activePageId) ?? doc.pages[0];
+    const free = pg.nodes.filter((n) => n.data?.deviceType !== "zone" && !n.data?.locked);
+    if (free.length === 0) return;
+    const byY = [...free].sort((a, b) => a.position.y - b.position.y);
+    const rows = [[byY[0]]];
+    let anchor = byY[0].position.y;
+    for (const n of byY.slice(1)) {
+      if (n.position.y - anchor <= 70) rows[rows.length - 1].push(n);
+      else { rows.push([n]); anchor = n.position.y; }
+    }
+    const x0 = Math.min(...free.map((n) => n.position.x));
+    const y0 = Math.min(...free.map((n) => n.position.y));
+    const widest = Math.max(...rows.map((r) => r.length));
+    const to = new Map();
+    rows.forEach((row, r) => {
+      const indent = ((widest - row.length) * 240) / 2;
+      [...row].sort((a, b) => a.position.x - b.position.x).forEach((n, i) => to.set(n.id, { x: Math.round(x0 + indent + i * 240), y: Math.round(y0 + r * 210) }));
+    });
+    if (free.every((n) => n.position.x === to.get(n.id).x && n.position.y === to.get(n.id).y)) return;
+    s.commit("Spread out");
+    const now = window.__cvStore.getState().doc;
+    window.__cvStore.setState({
+      doc: { ...now, pages: now.pages.map((p) => (p.id === pg.id ? { ...p, nodes: p.nodes.map((n) => (to.has(n.id) ? { ...n, position: to.get(n.id) } : n)), canvas: { ...p.canvas, sheetRect: undefined } } : p)) },
+      dirty: true,
+    });
+  });
+  await settle(page);
+};
 /** Counts the renders of the named components from now until the returned
  *  function is called, which gives the counts. Read from React's commits
  *  through the hook the dev server installs for fast refresh: a component
@@ -790,7 +827,22 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
 
     const status = await page.locator(".cv-panel-message").first().textContent().catch(() => "");
     check("tidying says what it did", /tidy|even|row/i.test(status ?? ""), String(status).slice(0, 90));
+    // Pressed again, there is nothing left to tidy: nothing moves and no
+    // undo step is added.
+    const steps = () => page.evaluate(() => window.__cvStore.getState().past.length);
+    const places = () => page.evaluate(() => JSON.stringify(window.__cvStore.getState().doc.pages[0].nodes.map((n) => [n.id, n.position])));
+    const [was, stood] = [await steps(), await places()];
+    await page.locator('[data-region="layout-menu"]').click();
+    await settle(page);
+    await item.click();
+    await settle(page);
+    check("tidying again moves nothing and adds no undo step", (await steps()) === was && (await places()) === stood, `${was} -> ${await steps()}`);
+    const said = await page.locator(".cv-panel-message").first().textContent().catch(() => "");
+    check("and says there was nothing to tidy", /^Nothing to tidy/.test(said ?? ""), String(said).slice(0, 90));
   }
+  // The checks that follow were written for devices standing a clear step
+  // apart from the page's corner.
+  await spreadOut();
 }
 
 // ---------------------------------------------------------------- folding
@@ -891,7 +943,11 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
   if (await item.count()) {
     await item.click();
     await settle(page);
-    check("it writes two files, devices and links", downloads.length === 2, `${downloads.length} downloads`);
+    // In a browser each file is a download of its own, and Playwright's
+    // WebKit reports the last of two begun together. The application writes
+    // its files itself, one after the other, whatever draws its window.
+    const both = process.env.BROWSER !== "webkit";
+    check("it writes two files, devices and links", downloads.length === (both ? 2 : 1), `${downloads.length} downloads`);
 
     const fs = await import("node:fs/promises");
     const read = async (which) => {
@@ -902,10 +958,10 @@ const dragNode = async (selector, dx, dy, witnessSelector) => {
     const devicesCsv = await read("devices");
     const linksCsv = await read("links");
 
-    check("the devices file names every device on the diagram",
+    if (both) check("the devices file names every device on the diagram",
       /Core switch/.test(devicesCsv) && /Access switch/.test(devicesCsv) && /Bystander/.test(devicesCsv),
       devicesCsv.split("\n").slice(0, 2).join(" / "));
-    check("the devices file carries the header the importer reads",
+    if (both) check("the devices file carries the header the importer reads",
       /^Name,Type,IP,Probe type,Port,Notes,Tags/.test(devicesCsv), devicesCsv.slice(0, 60));
     check("the links file references devices by name, with ports",
       /Core switch/.test(linksCsv) && /Gi1\/0\/1/.test(linksCsv), linksCsv.split("\n").slice(0, 3).join(" / "));
@@ -1320,17 +1376,92 @@ async function bandRight() {
 // ---------------------------------------------------------------- holding
 // A link can be held in place deliberately, and there has to be a way back.
 {
+  // A link just drawn is held nowhere, wherever on the ring it was started:
+  // it was once held to the point pressed, when that faced the other
+  // device, and stayed there when its device was moved round to the other
+  // side. It is held by moving an end of it to a place. Links already leave
+  // from the side this one is started on, and a press on the end of one
+  // takes hold of that end; Alt held starts a new link there all the same.
+  const dev = ".react-flow__node:not(:has(.cv-note))";
+  const ids = await page.locator(dev).evaluateAll((els) => [els[0]?.getAttribute("data-id"), els[2]?.getAttribute("data-id")]);
+  const side = await page.evaluate(async ([a, b]) => {
+    const { canvasShapeOf, facingSide } = await import("/src/lib/linkLayout.ts");
+    const st = window.__cvStore.getState();
+    const pg = st.doc.pages.find((x) => x.id === st.doc.activePageId) ?? st.doc.pages[0];
+    const shapeOf = canvasShapeOf(pg.canvas.nodeStyle ?? "glyph");
+    const of = (id) => shapeOf(pg.nodes.find((n) => n.id === id));
+    return facingSide(of(a), of(b));
+  }, ids);
+  const from = await page.locator(dev).first().boundingBox();
+  const to = await page.locator(dev).nth(2).boundingBox();
+  const linksBefore = await page.locator(".react-flow__edge").count();
+  const edgesBefore = await page.evaluate(() => {
+    const st = window.__cvStore.getState();
+    return (st.doc.pages.find((x) => x.id === st.doc.activePageId) ?? st.doc.pages[0]).edges.length;
+  });
+  let heldId = null;
+  await page.mouse.move(from.x + from.width / 2, from.y + 22);
+  await settle(page);
+  const bb = await page.locator(".cv-link-band.is-live").first().boundingBox().catch(() => null);
+  check("the device offers its ring band again", bb !== null);
+  if (bb) {
+    const mid = { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 };
+    const press = {
+      r: { x: bb.x + bb.width - 4, y: mid.y + 12 },
+      l: { x: bb.x + 4, y: mid.y + 12 },
+      t: { x: mid.x + 12, y: bb.y + 4 },
+      b: { x: mid.x + 12, y: bb.y + bb.height - 4 },
+    }[side];
+    await page.mouse.move(press.x, press.y);
+    await settle(page);
+    const under = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      return el ? `${el.tagName.toLowerCase()}.${String(el.getAttribute("class") ?? "").split(" ").slice(0, 2).join(".")}` : "nothing";
+    }, press);
+    await page.keyboard.down("Alt");
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + 22, { steps: 18 });
+    await page.mouse.up();
+    await page.keyboard.up("Alt");
+    await settle(page);
+    const drawn = await page.evaluate(() => {
+      const st = window.__cvStore.getState();
+      const pg = st.doc.pages.find((x) => x.id === st.doc.activePageId) ?? st.doc.pages[0];
+      const e = pg.edges[pg.edges.length - 1];
+      return { id: e?.id ?? null, count: pg.edges.length, held: Boolean(e?.data?.sourceAnchor), target: Boolean(e?.data?.targetAnchor) };
+    });
+    if (drawn.count === edgesBefore + 1) heldId = drawn.id;
+    check("a link started on the side facing the other device is drawn",
+      (await page.locator(".react-flow__edge").count()) === linksBefore + 1, `${linksBefore} -> ${drawn.count}, side ${side}, pressed on ${under}`);
+    check("…and is held nowhere: both its ends follow their devices", !drawn.held && !drawn.target, JSON.stringify(drawn));
+    // Its end slid a quarter of the way round the ring by its handle.
+    await page.evaluate((id) => window.__cvStore.getState().selectOnly(null, id), drawn.id);
+    await settle(page);
+    const grip = await page.locator(".cv-edge-endpoint").first().boundingBox();
+    const reach = bb.width / 2;
+    const round = side === "l" || side === "r" ? { x: mid.x, y: mid.y - reach } : { x: mid.x - reach, y: mid.y };
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(round.x, round.y, { steps: 12 });
+    await page.mouse.up();
+    await settle(page);
+    const placed = await page.evaluate((id) => {
+      const st = window.__cvStore.getState();
+      const e = (st.doc.pages.find((x) => x.id === st.doc.activePageId) ?? st.doc.pages[0]).edges.find((x) => x.id === id);
+      return { source: Boolean(e?.data?.sourceAnchor), target: Boolean(e?.data?.targetAnchor) };
+    }, drawn.id);
+    check("an end of it moved round its device is held there, the other left to follow", placed.source && !placed.target, JSON.stringify(placed));
+  }
+
   await paneMenu();
   await settle(page);
   const item = page.locator(".cv-menu button", { hasText: "Let every link follow its devices" });
   check("the canvas menu offers releasing held links", (await item.count()) === 1);
   if (await item.count()) {
-    // The links drawn from a ring band above leave from where they were
-    // started, so they are held; let go of them first.
     await item.click();
     await settle(page);
     const first = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
-    check("links drawn from a point of the ring are held there, and can be let go",
+    check("a link with an end held in place can be let go",
       /released/.test(first), first.slice(0, 90));
     await paneMenu();
     await settle(page);
@@ -1339,6 +1470,12 @@ async function bandRight() {
     const said = (await page.locator(".cv-panel-message").first().textContent()) ?? "";
     check("with none held it says so rather than pretending to work",
       /already follows/.test(said), said.slice(0, 90));
+  }
+  // The link drawn for this goes again, so what follows meets the page it
+  // always met.
+  if (heldId) {
+    await page.evaluate((id) => window.__cvStore.getState().onEdgesChange([{ type: "remove", id }]), heldId);
+    await settle(page);
   }
 }
 
@@ -1716,13 +1853,8 @@ await dismissRecovery();
   // the bulk editor exists to remove.
   {
     // The drag checks above leave devices stacked on one another, so a click
-    // lands on whichever is on top. Tidying spreads them out again — which is
-    // what it is for.
-    // Tidy is in the strip's layout menu, beside Arrange by layer.
-    await page.locator('[data-region="layout-menu"]').click();
-    await settle(page);
-    await page.locator('[data-region="layout-tidy"]').click();
-    await settle(page);
+    // lands on whichever is on top. They are spread out again first.
+    await spreadOut();
     await page.locator("button", { hasText: "Fit view" }).first().click();
     await settle(page);
     // Clicked on each device own glyph: after the drag checks above, node
@@ -1954,16 +2086,18 @@ await dismissRecovery();
   await page.locator(".cv-dropdown summary", { hasText: "Export" }).first().click();
   await settle(page);
 
-  const paperSelect = page.locator(".cv-dropdown-field select").first();
+  // Asked for here because this page was given no size of its own; one
+  // that was is exported at that size (e2e/pagesetup.mjs).
+  const paperSelect = page.locator('[data-field="export-paper"]');
   check("the export menu offers a page size", (await paperSelect.count()) === 1);
 
-  const before = await page.locator(".cv-dropdown-field .cv-help").innerText();
+  const before = await page.locator('[data-hint="export-page"]').innerText();
   check("it starts sized to the diagram", /sized to the diagram/i.test(before), before);
 
   await paperSelect.selectOption("a4");
   await settle(page);
-  const after = await page.locator(".cv-dropdown-field .cv-help").innerText();
-  check("it says what will happen on that page", /A4 landscape/.test(after), after);
+  const after = await page.locator('[data-hint="export-page"]').innerText();
+  check("it says what will happen on that page", /^A4 landscape: /.test(after), after);
 
   await page.locator(".cv-dropdown-menu button", { hasText: "Diagram as SVG" }).click();
   await settle(page);
@@ -1994,11 +2128,7 @@ await dismissRecovery();
 // already placed and none of them quite in line, which is one command rather
 // than five careful drags.
 {
-  // Tidy is in the strip's layout menu, beside Arrange by layer.
-  await page.locator('[data-region="layout-menu"]').click();
-  await settle(page);
-  await page.locator('[data-region="layout-tidy"]').click();
-  await settle(page);
+  await spreadOut();
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
 
@@ -2100,11 +2230,7 @@ await dismissRecovery();
 // Two switches and the link between them, repeated for eleven wiring closets,
 // is most of what drawing a real network consists of.
 {
-  // Tidy is in the strip's layout menu, beside Arrange by layer.
-  await page.locator('[data-region="layout-menu"]').click();
-  await settle(page);
-  await page.locator('[data-region="layout-tidy"]').click();
-  await settle(page);
+  await spreadOut();
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
 
@@ -2166,11 +2292,7 @@ await dismissRecovery();
 // How it is driven, which is the way Lucidchart and Visio do it because that
 // is what anyone opening this already knows.
 {
-  // Tidy is in the strip's layout menu, beside Arrange by layer.
-  await page.locator('[data-region="layout-menu"]').click();
-  await settle(page);
-  await page.locator('[data-region="layout-tidy"]').click();
-  await settle(page);
+  await spreadOut();
   await page.locator("button", { hasText: "Fit view" }).first().click();
   await settle(page);
   await page.locator(".react-flow__pane").click({ position: { x: 40, y: 40 } });
@@ -3439,9 +3561,31 @@ await dismissRecovery();
   // picker is in the start screen's Settings ▸ Display.
   await page.reload({ waitUntil: "networkidle" });
   await settle(page);
+  // Every time in the window is written the chosen way, not only the
+  // timeline's: a project's card on the start screen says when it was
+  // last changed in the same 12-hour clock.
+  {
+    const modified = (await page.locator(".cv-project-date").first().innerText().catch(() => "")).trim();
+    check("a project's card writes when it was modified the chosen way", /^Modified \d{4}-\d{2}-\d{2} \d{1,2}:\d{2} (AM|PM)$/.test(modified), modified);
+  }
   await page.locator('[data-action="app-settings"]').click();
   await settle(page);
   await openSettingsSection(page, "display");
+  // And it follows a change made here at once, with no reload.
+  {
+    const picker = page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" });
+    await picker.selectOption("dtg-zulu");
+    await settle(page);
+    await page.locator('[data-action="app-settings"]').click();
+    await settle(page);
+    const zulu = (await page.locator(".cv-project-date").first().innerText().catch(() => "")).trim();
+    check("and follows the picker as soon as it is changed", /^Modified \d{6}Z [A-Z]{3} \d{2}$/.test(zulu), zulu);
+    await page.locator('[data-action="app-settings"]').click();
+    await settle(page);
+    await openSettingsSection(page, "display");
+    await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).selectOption("local-12");
+    await settle(page);
+  }
   check("the picker is in the start screen's Settings and follows the setting",
     (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).count()) === 1
       && (await page.locator("[data-region=display] select").filter({ hasText: "12-hour clock" }).inputValue()) === "local-12");

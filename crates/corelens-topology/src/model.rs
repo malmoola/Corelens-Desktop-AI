@@ -133,12 +133,24 @@ pub struct Node {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct NodeRoute {
     pub vrf: Option<String>,
+    /// Read in a firewall's virtual domain or context, which is a firewall
+    /// of its own: its table is named, and leads out of the network as a
+    /// global one does. A VRF's is a customer's or a management port's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub own_context: bool,
     pub prefix: String,
     pub proto: String,
     pub next_hops: Vec<String>,
     pub interface: Option<String>,
     pub ad: Option<u32>,
     pub metric: Option<u32>,
+}
+
+impl NodeRoute {
+    /// The IPv4 default route of a table that leads out of the network.
+    pub fn is_way_out(&self) -> bool {
+        self.prefix == "0.0.0.0/0" && (self.vrf.is_none() || self.own_context)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, PartialOrd, Ord)]
@@ -432,11 +444,28 @@ pub struct Graph {
     /// table, by node id: which device's table, which kind of table and
     /// which MAC said so.
     pub arp_addresses: BTreeMap<String, TableAddress>,
+    /// Each collected node's own tables in the crawl's shapes (spanning
+    /// tree, port states, VLAN modes, VLANs, counters, uptime), by node id, for the
+    /// crawl view. Not part of the graph as it is written out.
+    #[serde(skip)]
+    pub details: BTreeMap<String, crate::details::NodeDetails>,
 }
 
 impl Graph {
     pub fn node(&self, id: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    /// Whether the device itself named a neighbour over CDP or LLDP: only
+    /// then does its not naming a device say anything of that device. A
+    /// cable another device's table gave it is not its own word.
+    pub fn names_neighbours(&self, node: &Node) -> bool {
+        self.links
+            .iter()
+            .filter(|l| matches!(l.kind, LinkKind::Cdp | LinkKind::Lldp))
+            .filter(|l| l.a.node == node.id || l.b.node == node.id)
+            .flat_map(|l| &l.evidence)
+            .any(|e| node.device_ids.contains(&e.device))
     }
 }
 

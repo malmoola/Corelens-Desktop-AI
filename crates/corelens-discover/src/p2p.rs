@@ -11,8 +11,10 @@
 //! device says both its interface and the prefix length; `show ip interface
 //! brief` names no mask. A subnet three or more devices claim is a reused
 //! number in different VRFs or different sites, and is joined only where the
-//! VRF tells the pairs apart. A tunnel's subnet is not a cable, and a pair
-//! a discovery protocol already joined is left as it is.
+//! VRF tells the pairs apart. A tunnel's subnet is not a cable, nor is one
+//! between two VLAN interfaces: such an interface is no port, and the VLAN
+//! may reach the other device over any link that carries it. A pair a
+//! discovery protocol already joined is left as it is.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -65,6 +67,30 @@ fn is_tunnel(interface: Option<&str>) -> bool {
         || ["tu", "st", "tun", "gre"].iter().any(|p| numbered(p))
         || i.starts_with("gr-")
         || i.starts_with("ip-")
+}
+
+/// The routed interface of a VLAN, which no cable plugs into: IOS's `Vlan10`,
+/// Comware's `Vlan-interface10`, VRP's `Vlanif10`, Junos's `irb.10`, FastIron's
+/// `ve10`, OS10's `vlan10`, a Linux bridge's `br10`.
+pub fn is_vlan_interface(interface: Option<&str>) -> bool {
+    let Some(i) = interface else { return false };
+    let i = i.trim().to_ascii_lowercase();
+    [
+        "vlan-interface",
+        "vlanif",
+        "vlan",
+        "vl",
+        "irb",
+        "bvi",
+        "ve",
+        "br",
+    ]
+    .iter()
+    .filter_map(|p| i.strip_prefix(p))
+    .any(|rest| {
+        let rest = rest.trim_start_matches(['.', ' ', '-']);
+        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+    })
 }
 
 fn is_connected(r: &Route) -> bool {
@@ -146,6 +172,9 @@ pub fn join_point_to_point(devices: &mut [CrawledDevice]) -> usize {
         if already_joined(&devices[a.device], &devices[b.device])
             || already_joined(&devices[b.device], &devices[a.device])
         {
+            continue;
+        }
+        if is_vlan_interface(a.interface.as_deref()) && is_vlan_interface(b.interface.as_deref()) {
             continue;
         }
         let to_b = record(&devices[b.device], &a, &b, net_parsed);
@@ -320,6 +349,38 @@ mod tests {
             0,
             "Junos's and PAN-OS's tunnels too"
         );
+    }
+
+    /// A /30 between two VLAN interfaces is a routed neighbour and no cable:
+    /// what carries the VLAN between them is another link. A routed port on
+    /// one side is where a cable plugs in.
+    #[test]
+    fn a_slash_30_between_two_vlan_interfaces_is_not_a_cable() {
+        let at = |iface: &str, me: &str| {
+            format!("C        192.0.2.12/30 is directly connected, {iface}\nL        {me}/32 is directly connected, {iface}\n")
+        };
+        let joined = |a: &str, b: &str| {
+            let mut d = vec![
+                router("A", "203.0.113.1", &at(a, "192.0.2.13")),
+                router("B", "203.0.113.2", &at(b, "192.0.2.14")),
+            ];
+            // As the platform writes it, which the text above may not read.
+            for (d, iface) in d.iter_mut().zip([a, b]) {
+                for r in &mut d.details.routes {
+                    r.interface = Some(iface.into());
+                }
+            }
+            join_point_to_point(&mut d)
+        };
+        for (a, b) in [
+            ("Vlan100", "Vlanif100"),
+            ("Vlan-interface100", "Vlan100"),
+            ("irb.100", "ve100"),
+        ] {
+            assert_eq!(joined(a, b), 0, "{a} and {b}");
+        }
+        assert_eq!(joined("GigabitEthernet0/0/1", "Vlan100"), 1);
+        assert_eq!(joined("GigabitEthernet0/0/1", "GigabitEthernet0/0/2"), 1);
     }
 
     #[test]

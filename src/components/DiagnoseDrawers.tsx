@@ -5,16 +5,25 @@
  * device or a link. Everything shown that came from a device is text,
  * quoted as the report has it with secrets already removed.
  */
+import { Said } from './Said';
+import { timesNow } from './useTimes';
 import { useMemo } from 'react';
 
 import { t } from '../i18n';
+import { topCause } from '../lib/diagnose';
+import { restampEvidence } from '../lib/stamps';
 import { hopEvidence, hopNodeOnPage, nodeIdsByName } from '../lib/diagnosisOverlay';
 import type { DiagnoseFinding } from '../lib/ipc';
 import { activePage } from '../lib/pages';
 import { useStore } from '../state/store';
 
-/** When an answer was read, in local time, or that it was not recorded. */
-const when = (ms: number | null | undefined) => (ms && ms > 0 ? new Date(ms).toLocaleString() : t('diagnose.drawer.notRecorded'));
+/** When an answer was read, written the way the Times setting says, or
+ *  that it was not recorded. The setting is the application's, changed only
+ *  on the start screen, so it is read when this is drawn. */
+const when = (ms: number | null | undefined) => (ms && ms > 0 ? timesNow().when(ms) : t('diagnose.drawer.notRecorded'));
+
+/** Lines of evidence, one under the other. */
+const evidenceText = (lines: string[]) => lines.map((l) => restampEvidence(l, timesNow().when)).join('\n');
 
 /** Selects a device on the canvas: the one given, or the first of a name. */
 function SelectDevice({ name, nodeId }: { name: string; nodeId?: string | null }) {
@@ -36,16 +45,17 @@ function Gone() {
 
 /** One finding: what it says, its evidence lines, and where it was read. */
 function FindingBlock({ f }: { f: DiagnoseFinding }) {
-  const cites = f.cites && f.cites.length > 0 ? f.cites.map((c) => ({ device: c.device, command: c.command, atMs: c.atMs })) : [{ device: f.device, command: f.command ?? '', atMs: f.askedMs ?? 0 }];
+  const cites = f.cites && f.cites.length > 0 ? f.cites.map((c) => ({ device: c.device, command: c.command, atMs: c.atMs, collected: !!c.collected })) : [{ device: f.device, command: f.command ?? '', atMs: f.askedMs ?? 0, collected: false }];
   return (
     <li className={`cv-diag-drawer-finding is-${f.severity}`} data-finding={f.id} data-severity={f.severity}>
       <strong>{f.title}</strong> <span className="cv-help">({f.severity}, {f.layer})</span>
-      <p>{f.says}</p>
-      {f.evidence.length > 0 && <pre className="cv-mono" data-hint="diagnosis-evidence">{f.evidence.join('\n')}</pre>}
+      <p><Said text={f.says} /></p>
+      {f.evidence.length > 0 && <pre className="cv-mono" data-hint="diagnosis-evidence">{evidenceText(f.evidence)}</pre>}
       <ul className="cv-help" data-hint="diagnosis-read-from">
         {cites.map((c, i) => (
           <li key={i}>
             {t('diagnose.drawer.readFrom', { device: c.device, command: c.command || t('diagnose.drawer.notRecorded'), time: when(c.atMs) })}
+            {c.collected && <> ({t('diagnose.citeCollected')})</>}
           </li>
         ))}
       </ul>
@@ -80,9 +90,10 @@ export function DiagnoseHopDrawer({ runId, leg, hop }: { runId: string; leg: num
           <ul className="cv-diag-drawer-checks" data-region="diagnosis-hop-checks">
             {ev.checks.map((c, i) => (
               <li key={i} data-verdict={c.verdict}>
-                <span className={`cv-diag-verdict is-${c.verdict}`}>{t(`diagnose.drawer.verdict.${c.verdict}`)}</span> <strong>{c.what}</strong>: {c.detail}
+                <span className={`cv-diag-verdict is-${c.verdict}`}>{t(`diagnose.drawer.verdict.${c.verdict}`)}</span> <strong>{c.what}</strong>: <Said text={c.detail} />
                 <div className="cv-help" data-hint="diagnosis-check-source">
                   {t('diagnose.drawer.asked', { command: c.command ?? t('diagnose.drawer.notRecorded'), time: when(c.askedMs) })}
+                  {c.collected && <> ({t('diagnose.citeCollected')})</>}
                 </div>
               </li>
             ))}
@@ -92,7 +103,7 @@ export function DiagnoseHopDrawer({ runId, leg, hop }: { runId: string; leg: num
       {ev.evidence.length > 0 && (
         <section className="cv-section">
           <h3>{t('diagnose.drawer.evidence')}</h3>
-          <pre className="cv-mono" data-hint="diagnosis-evidence">{ev.evidence.join('\n')}</pre>
+          <pre className="cv-mono" data-hint="diagnosis-evidence">{evidenceText(ev.evidence)}</pre>
         </section>
       )}
       {tables.length > 0 && (
@@ -136,7 +147,7 @@ export function DiagnoseFindingDrawer({ runId, findings }: { runId: string; find
   const list = useMemo(() => (report ? findings.map((id) => report.findings.find((f) => f.id === id)).filter((f): f is DiagnoseFinding => Boolean(f)) : []), [report, findings]);
   if (!report || list.length === 0) return <Gone />;
   const devices = [...new Set(list.map((f) => f.device))];
-  const top = report.causes[0];
+  const top = topCause(report);
   const isCause = top ? list.some((f) => top.findings[0] === f.id) : false;
   return (
     <div className="cv-drawer-diagnosis" data-region="diagnosis-findings">

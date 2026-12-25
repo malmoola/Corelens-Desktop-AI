@@ -116,8 +116,10 @@ const looks = () => page.evaluate(() => {
 /** Points along links, where the pointer is on a link and not on a device. */
 const pointsOnLinks = () => page.evaluate(() => {
   const out = [];
-  for (const path of document.querySelectorAll(".react-flow__edge .react-flow__edge-path")) {
-    const id = path.closest(".react-flow__edge")?.getAttribute("data-id");
+  // Along the middle of each link: a bundle is drawn as two lines, one after
+  // the other in its path.
+  for (const path of document.querySelectorAll(".cv-edge-hit path[data-id]")) {
+    const id = path.getAttribute("data-id");
     const m = path.getScreenCTM();
     const len = path.getTotalLength();
     for (const f of [0.35, 0.5, 0.65]) {

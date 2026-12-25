@@ -107,9 +107,98 @@ pub fn safe(class: Placeholder, value: &str) -> bool {
     }
 }
 
+/// The field of a finding on a port-channel that names the member ports
+/// taking the setting from it, by commas.
+pub const BUNDLE_MEMBERS: &str = "bundle_members";
+
+/// The field of a finding on a port that is cabled to a member port of
+/// another device's port-channel, on a device that did not say which of
+/// its own ports are bundled: that port-channel, as `DEVICE PORT`. Such a
+/// port is, nearly always, a member of a bundle this run did not read.
+pub const BUNDLE_UNSEEN: &str = "bundle_unseen";
+
 const API_ROLLBACK: &str = "The setting's value before the change is in the finding's evidence; putting it back is the same call with that value.";
 
-const ROLLBACK: &str = "Corelens snapshots the running configuration before pushing and arms the platform's own rollback; if verification fails, one click in the approval dialog rolls the device back. The change is not saved until a separate save is approved.";
+/// What undoes a change on any platform. What a device does by itself
+/// depends on it, and is added by whoever knows the device: nothing here
+/// promises a revert it may not have.
+pub const ROLLBACK: &str = "Corelens keeps a copy of the running configuration before pushing. If a check fails afterwards, the approval dialog offers a rollback, which is an approval of its own.";
+
+/// The checks of layer 1 that a line of configuration can be behind. The
+/// others count what a cable, an optic or the traffic does.
+const CONFIGURED_L1: &[&str] = &[
+    "l1.giants",
+    "l1.half_duplex",
+    "x.addressed_port_down",
+    "x.duplex_mismatch",
+    "x.expected_up_down",
+    "x.mtu_mismatch",
+    "x.port_shut",
+];
+
+/// Whether the running configuration may be the reason of what a check
+/// found: not of a fan, a cable or a device's load, nor of a diagram that
+/// draws what the network does not have.
+pub fn configured(f: &crate::model::Finding) -> bool {
+    use crate::playbook::{Layer, Severity};
+    f.severity >= Severity::Warning
+        && !matches!(f.check.as_str(), "x.link_not_seen" | "x.neighbor_not_drawn")
+        && match f.layer {
+            Layer::L2 | Layer::L3 | Layer::Services | Layer::Firewall | Layer::Path => true,
+            Layer::L1 => CONFIGURED_L1.contains(&f.check.as_str()),
+            Layer::Health | Layer::Drift => false,
+        }
+}
+
+/// Holds back each step that saves a device's configuration while a fault
+/// that configuration may be the reason of is known, here or from before:
+/// saved, the fault would outlive a restart. The step stays, for the
+/// engineer to propose, and says what it would keep.
+pub fn hold_saves(
+    steps: &mut [PlanStep],
+    findings: &[crate::model::Finding],
+    before: &[crate::model::KnownBefore],
+) {
+    for s in steps
+        .iter_mut()
+        .filter(|s| s.kind == FixKind::Save && s.status == StepStatus::Ready)
+    {
+        let names = |f: &crate::model::Finding| {
+            f.device.eq_ignore_ascii_case(&s.device)
+                || f.fields
+                    .get("peer")
+                    .is_some_and(|p| p.eq_ignore_ascii_case(&s.device))
+        };
+        let known: Vec<&str> = findings
+            .iter()
+            .filter(|f| configured(f) && names(f))
+            .map(|f| f.says.as_str())
+            .chain(
+                before
+                    .iter()
+                    .filter(|k| k.device.eq_ignore_ascii_case(&s.device))
+                    .map(|k| k.says.as_str()),
+            )
+            .collect();
+        if known.is_empty() {
+            continue;
+        }
+        let more = known.len().saturating_sub(HELD_NAMED);
+        let mut said = known[..known.len() - more]
+            .iter()
+            .map(|k| k.trim_end_matches('.'))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if more > 0 {
+            said.push_str(&format!("; and {more} more"));
+        }
+        s.status = StepStatus::Suggested;
+        s.note = format!("Not proposed: what runs on {} now may be the reason of a fault, and saving would keep it through a restart. {said}. Mend that first, then save.", s.device);
+    }
+}
+
+/// The most faults a held save names.
+const HELD_NAMED: usize = 3;
 
 /// The plan for these causes, in their order. `playbook_of` gives a
 /// device's playbook; a device without one gets a manual step.
@@ -118,12 +207,19 @@ pub fn build<'a>(
     playbook_of: &dyn Fn(&str) -> Option<&'a Playbook>,
 ) -> Vec<PlanStep> {
     let mut steps: Vec<PlanStep> = Vec::new();
-    for r in causes {
-        let Some(fix_id) = &r.fix else { continue };
-        let device = r.anchor.device.clone();
+    // A fault both ends of a link report is mended at each end that has a
+    // fix for it: this end's step, then the far one's.
+    let ends = causes.iter().flat_map(|r| {
+        std::iter::once((r, &r.anchor, &r.fix, ""))
+            .chain(r.far_ends.iter().map(move |(f, x)| (r, f, x, &f.says[..])))
+    });
+    for (r, anchor, fix_id, at_this_end) in ends {
+        let Some(fix_id) = fix_id else { continue };
+        let device = anchor.device.clone();
         let mut step = PlanStep {
             seq: 0,
             cause: r.cause.id.clone(),
+            at_this_end: at_this_end.to_string(),
             device: device.clone(),
             kind: FixKind::Change,
             title: String::new(),
@@ -157,12 +253,12 @@ pub fn build<'a>(
             continue;
         };
         step.kind = fix.kind;
-        step.title = crate::rules::fill(&fix.title, &device, &r.anchor.fields);
-        step.impact = crate::rules::fill(&fix.impact, &device, &r.anchor.fields);
+        step.title = crate::rules::fill(&fix.title, &device, &anchor.fields);
+        step.impact = crate::rules::fill(&fix.impact, &device, &anchor.fields);
         let mut values: BTreeMap<String, String> = BTreeMap::new();
         let mut unsafe_ = Vec::new();
         for (name, class) in &fix.params {
-            let v = r.anchor.fields.get(name).cloned().unwrap_or_default();
+            let v = anchor.fields.get(name).cloned().unwrap_or_default();
             if safe(*class, &v) {
                 values.insert(name.clone(), v);
             } else {
@@ -171,7 +267,7 @@ pub fn build<'a>(
         }
         if let Some(words) = &fix.by_hand {
             step.status = StepStatus::Manual;
-            step.note = crate::rules::fill(words, &device, &r.anchor.fields);
+            step.note = crate::rules::fill(words, &device, &anchor.fields);
             steps.push(step);
             continue;
         }
@@ -180,6 +276,54 @@ pub fn build<'a>(
             step.note = format!("What the device said for {} is not a value Corelens will put into a command, so none is written; fix it by hand.", unsafe_.join(", "));
             steps.push(step);
             continue;
+        }
+        // A port cabled into another device's port-channel is a member of
+        // one of its own, whichever this run did not read. A line on a
+        // member alone sets it apart from its bundle, which most platforms
+        // answer by suspending it: no line is written for it.
+        if let Some(far) = anchor
+            .fields
+            .get(BUNDLE_UNSEEN)
+            .filter(|far| !far.is_empty())
+        {
+            let port = anchor
+                .fields
+                .get("port")
+                .map(String::as_str)
+                .unwrap_or("This port");
+            step.status = StepStatus::Manual;
+            step.note = format!(
+                "{port} is cabled to a member port of {far}, a port-channel, so it is most likely a member of a port-channel on {device} that this run did not read. A line on a member port alone would set it apart from its bundle, so no commands are written; fix it by hand, on that port-channel."
+            );
+            steps.push(step);
+            continue;
+        }
+        // A finding on a port-channel names the member ports that take the
+        // setting from it. The lines are written once, for the bundle, only
+        // where the playbook says its platform carries them to the members
+        // itself, and the step says so. Where it does not, Corelens does
+        // not know whether the members need lines of their own, and a fix
+        // that might be half of one is not written.
+        if let Some(members) = anchor.fields.get(BUNDLE_MEMBERS).filter(|m| !m.is_empty()) {
+            let named = members
+                .split(',')
+                .all(|m| safe(Placeholder::Interface, m.trim()));
+            match &fix.bundle {
+                Some(words) if named => {
+                    step.impact.push(' ');
+                    step.impact
+                        .push_str(&crate::rules::fill(words, &device, &anchor.fields));
+                }
+                _ => {
+                    step.status = StepStatus::Manual;
+                    step.note = format!(
+                        "This is a port-channel with member ports, and the {} playbook does not say that a line on the bundle reaches them, so no commands are written; fix it by hand, on the bundle and on its members where they need it.",
+                        pb.name
+                    );
+                    steps.push(step);
+                    continue;
+                }
+            }
         }
         if step.kind == FixKind::Api {
             match &fix.api {
@@ -194,7 +338,7 @@ pub fn build<'a>(
                             .before
                             .iter()
                             .map(|(k, v)| {
-                                (k.clone(), crate::rules::fill(v, &device, &r.anchor.fields))
+                                (k.clone(), crate::rules::fill(v, &device, &anchor.fields))
                             })
                             .collect(),
                         ..Default::default()
@@ -217,7 +361,7 @@ pub fn build<'a>(
             continue;
         }
         if let Some(api) = &fix.api {
-            step.api = Some(api_call(api, &device, &values, &r.anchor.fields));
+            step.api = Some(api_call(api, &device, &values, &anchor.fields));
             step.status = StepStatus::Manual;
             step.note = API_NOTE.into();
             step.rollback = "The FMC keeps the previous policy revision; until a change is deployed the device runs the old one.".into();
@@ -311,6 +455,139 @@ fn api_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The plan for a VLAN missing on `port` of SW1, a port-channel of
+    /// `members` when given, under `playbook`.
+    fn vlan_plan(port: &str, members: Option<&str>, playbook: &Playbook) -> Vec<PlanStep> {
+        let more: Vec<(&str, &str)> = members.map(|m| (BUNDLE_MEMBERS, m)).into_iter().collect();
+        vlan_plan_with(port, &more, playbook)
+    }
+
+    /// The plan for VLAN 30 missing on `port` of SW1, the finding holding
+    /// the fields of `more` beside its own.
+    fn vlan_plan_with(port: &str, more: &[(&str, &str)], playbook: &Playbook) -> Vec<PlanStep> {
+        let lib = crate::Library::embedded();
+        let mut fields: BTreeMap<String, String> = [
+            ("port", port),
+            ("vlan", "30"),
+            ("peer", "SW2"),
+            ("peer_port", "Po1"),
+            ("allowed", "10,20"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        for (k, v) in more {
+            fields.insert(k.to_string(), v.to_string());
+        }
+        let anchor = crate::analyses::make(
+            &lib.analyses,
+            "x.trunk_vlan_mismatch",
+            "SW1",
+            fields,
+            Vec::new(),
+        )
+        .unwrap();
+        let ranked = [Ranked {
+            far_ends: Vec::new(),
+            cause: crate::model::Cause {
+                id: format!("trunk_vlan_pruned|{}", anchor.id),
+                title: String::new(),
+                severity: anchor.severity,
+                confidence: 0.9,
+                why: String::new(),
+                findings: vec![anchor.id.clone()],
+                risk: false,
+                supporting: Vec::new(),
+                ruling_out: Vec::new(),
+            },
+            fix: anchor.fix.clone(),
+            anchor,
+        }];
+        build(&ranked, &|_| Some(playbook))
+    }
+
+    // A port-channel's fix was written three times: for the bundle and for
+    // each member, which the switch configures from the bundle itself.
+    #[test]
+    fn a_fix_on_a_port_channel_is_its_own_lines_and_says_its_members_follow() {
+        let lib = crate::Library::embedded();
+        for (platform, verify) in [
+            ("cisco_ios", "show interfaces Po13 switchport"),
+            ("cisco_nxos", "show interface Po13 switchport"),
+        ] {
+            let pb = lib.playbook(platform).unwrap();
+            let plan = vlan_plan("Po13", Some("Twe1/0/5, Twe1/0/6"), pb);
+            assert_eq!(plan.len(), 1, "{platform}: {plan:#?}");
+            let step = &plan[0];
+            assert_eq!(step.status, StepStatus::Ready, "{platform}: {step:?}");
+            assert_eq!(
+                step.commands,
+                ["interface Po13", " switchport trunk allowed vlan add 30"],
+                "{platform}"
+            );
+            assert_eq!(step.verify, [verify], "{platform}");
+            assert!(
+                step.impact.contains(
+                    "applies these lines to its member ports (Twe1/0/5, Twe1/0/6) itself"
+                ),
+                "{platform}: {}",
+                step.impact
+            );
+            // A port of its own says nothing of members.
+            let alone = vlan_plan("Gi1/0/1", None, pb);
+            assert!(!alone[0].impact.contains("member"), "{}", alone[0].impact);
+            assert_eq!(alone[0].status, StepStatus::Ready);
+        }
+    }
+
+    #[test]
+    fn a_fix_on_a_port_channel_is_left_to_the_engineer_where_the_playbook_does_not_say_members_follow(
+    ) {
+        let lib = crate::Library::embedded();
+        let mut pb = lib.playbook("cisco_ios").unwrap().clone();
+        for f in &mut pb.fixes {
+            f.bundle = None;
+        }
+        let plan = vlan_plan("Po13", Some("Twe1/0/5, Twe1/0/6"), &pb);
+        assert_eq!(plan.len(), 1, "{plan:#?}");
+        assert_eq!(plan[0].status, StepStatus::Manual);
+        assert!(plan[0].commands.is_empty(), "{:?}", plan[0].commands);
+        assert!(
+            plan[0]
+                .note
+                .contains("does not say that a line on the bundle reaches them"),
+            "{}",
+            plan[0].note
+        );
+        // A member's name that is not a port's name writes no command either.
+        let pb = lib.playbook("cisco_ios").unwrap();
+        let plan = vlan_plan("Po13", Some("Twe1/0/5, Twe1/0/6\nreload"), pb);
+        assert_eq!(plan[0].status, StepStatus::Manual);
+        assert!(plan[0].commands.is_empty(), "{:?}", plan[0].commands);
+    }
+
+    // A port cabled into another switch's port-channel, on a switch that
+    // did not say which of its ports are bundled, got a line of its own:
+    // the line that sets a member apart from its bundle.
+    #[test]
+    fn a_port_cabled_into_a_bundle_its_switch_did_not_name_gets_no_line_of_its_own() {
+        let lib = crate::Library::embedded();
+        for platform in ["cisco_ios", "cisco_nxos"] {
+            let pb = lib.playbook(platform).unwrap();
+            let plan = vlan_plan_with("Eth1/1", &[(BUNDLE_UNSEEN, "SW2 Po13")], pb);
+            assert_eq!(plan.len(), 1, "{platform}: {plan:#?}");
+            assert_eq!(plan[0].status, StepStatus::Manual, "{platform}");
+            assert!(plan[0].commands.is_empty(), "{:?}", plan[0].commands);
+            assert!(
+                plan[0].note.contains("Eth1/1")
+                    && plan[0].note.contains("SW2 Po13")
+                    && plan[0].note.contains("by hand"),
+                "{}",
+                plan[0].note
+            );
+        }
+    }
 
     #[test]
     fn only_values_of_the_right_shape_reach_a_command() {

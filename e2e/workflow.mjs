@@ -116,6 +116,75 @@ await page.keyboard.press("ArrowDown");
 await page.keyboard.press("Escape");
 check("Escape closes it", (await palette.count()) === 0);
 
+// More than the list shows: the foot says how many of how many.
+{
+  const was = await st(() => window.__cvStore.getState().doc);
+  await st(() => {
+    const s = window.__cvStore.getState();
+    const like = s.doc.pages[0].nodes.find((n) => n.type === "device");
+    const more = Array.from({ length: 45 }, (_, i) => ({ ...like, id: `zz${i}`, selected: false, data: { ...like.data, label: `ZZ-FLOOR05-${i}`, addresses: [], inventory: undefined } }));
+    window.__cvStore.setState({ doc: { ...s.doc, pages: s.doc.pages.map((p, n) => (n === 0 ? { ...p, nodes: [...p.nodes, ...more] } : p)) } });
+  });
+  await blur();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("ZZ-FLOOR05");
+  await settle(page);
+  const foot = await page.locator(".cv-command-foot").innerText();
+  check("a list that shows a part of what was found says so", foot === "40 of 45 shown. Type more to narrow it.", foot);
+  await page.keyboard.press("Escape");
+  await st((doc) => window.__cvStore.setState({ doc }), was);
+  await settle(page);
+}
+
+// What the pointer happens to rest on is not chosen: typing keeps the best
+// match until the pointer is moved. And names that differ only at their ends
+// can be told apart.
+{
+  const names = [1, 2, 3].map((n) => `XQ-S04-BLDG03-FLOOR05-IDF3-IDF-A${n}-ACCESS-SWITCH-0${n}`);
+  const was = await st(() => window.__cvStore.getState().doc);
+  await st((labels) => {
+    const s = window.__cvStore.getState();
+    const device = s.doc.pages[0].nodes.find((n) => n.type === "device");
+    const pages = s.doc.pages.map((p, i) => (i ? p : { ...p, nodes: [...p.nodes, ...labels.map((label, n) => ({ ...device, id: `long-${n}`, selected: false, position: { x: n * 200, y: 900 }, data: { ...device.data, label, addresses: [], hostname: "", mac: "", inventory: undefined } }))] }));
+    window.__cvStore.setState({ doc: { ...s.doc, pages } });
+  }, names);
+  await settle(page);
+  await blur();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("S04-BLDG03-FLOOR05");
+  await settle(page);
+  const boxes = await palette.locator("li").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }));
+  const cut = await palette.locator("li").evaluateAll((els) => els.flatMap((e) => [...e.querySelectorAll(".cv-command-title, .cv-command-detail")].filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent)));
+  check("the three names that share their first thirty letters are listed, each to its end", boxes.length >= 3 && cut.length === 0, JSON.stringify({ rows: boxes.length, cut }));
+  const field = await palette.evaluate((el) => { const p = el.getBoundingClientRect(); const f = el.querySelector("input").getBoundingClientRect(); return { left: Math.round(f.left - p.left), right: Math.round(p.right - f.right) }; });
+  check("the search field stays inside its box", field.right >= 0 && field.left >= 0, JSON.stringify(field));
+  await page.keyboard.press("Escape");
+  await settle(page);
+  await page.mouse.move(boxes[2].x, boxes[2].y);
+  await blur();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("S04-BLDG03-FLOOR05");
+  await settle(page);
+  // What the engine sends when the list opens under a pointer at rest.
+  await palette.locator("li").nth(2).evaluate((el, at) => {
+    for (const type of ["mouseover", "mousemove"]) el.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: at.x, clientY: at.y }));
+  }, boxes[2]);
+  await settle(page);
+  const chosen = () => palette.locator("li").evaluateAll((els) => els.findIndex((e) => e.getAttribute("aria-selected") === "true"));
+  check("with the pointer resting on the third result the first stays chosen", (await chosen()) === 0, String(await chosen()));
+  await page.mouse.move(boxes[2].x + 6, boxes[2].y);
+  await page.mouse.move(boxes[2].x + 12, boxes[2].y);
+  await settle(page);
+  check("and moving the pointer chooses what is under it", (await chosen()) === 2, String(await chosen()));
+  await page.keyboard.type("-IDF3");
+  await settle(page);
+  check("typing again goes back to the first", (await chosen()) === 0, String(await chosen()));
+  await page.keyboard.press("Escape");
+  await page.mouse.move(5, 5);
+  await st((doc) => window.__cvStore.setState({ doc }), was);
+  await settle(page);
+}
+
 await blur();
 await page.keyboard.press("Control+k");
 await page.keyboard.type(">rack");
@@ -146,6 +215,7 @@ const filterMenu = page.locator(".cv-filter-menu");
 await filterMenu.locator("summary").click();
 // Every field is a field's height, and the whole panel fits a 930 px window.
 await page.setViewportSize({ width: 1600, height: 930 });
+await settle(page);
 const filterBoxes = await page.evaluate(() => {
   const menu = document.querySelector(".cv-filter-menu .cv-dropdown-menu");
   const fields = [...menu.querySelectorAll(":scope > label.cv-field")].map((l) => l.getBoundingClientRect().height);
@@ -201,7 +271,7 @@ check("the filter offers the roles the page has", roleOptions.join("|") === "Any
 await filterMenu.locator("label", { hasText: /^Role/ }).locator("select").selectOption("Access");
 await settle(page);
 check("filtering by role dims everything else", JSON.stringify(await dimmed()) === JSON.stringify(["core", "fw", "host", "note1"]), JSON.stringify(await dimmed()));
-check("and says what is lit", /Filtered · 2 of 6 lit/.test(await page.locator(".cv-dim-chip").textContent()), await page.locator(".cv-dim-chip").textContent());
+check("and says what is lit", /Filtered · 2 of 5 devices lit/.test(await page.locator(".cv-dim-chip").textContent()), await page.locator(".cv-dim-chip").textContent());
 check("links to dimmed devices are dimmed too", (await page.locator('.react-flow__edge.is-dimmed').count()) === 4);
 await filterMenu.locator("label", { hasText: /^Role/ }).locator("select").selectOption("");
 await filterMenu.locator("label", { hasText: /^Subnet/ }).locator("input").fill("192.0.2.0/24");
@@ -493,6 +563,20 @@ await settle(page);
 await page.locator('[data-action="app-settings"]').click();
 await settle(page);
 await openSettingsSection(page, "display");
+// Reduce motion, the switch above it, is kept for this computer the same way.
+{
+  const motion = page.locator("label", { hasText: /^Reduce motion$/ }).locator("input");
+  const was = await motion.isChecked();
+  await motion.setChecked(!was);
+  await settle(page);
+  const now = await page.evaluate(() => ({ kept: localStorage.getItem("corelens.view.reduceMotion"), on: window.__cvStore.getState().settings.reduceMotion }));
+  check("Reduce motion is remembered for this computer when it is changed", now.on === !was && now.kept === (was ? "0" : "1"), JSON.stringify(now));
+  await motion.setChecked(was);
+  await settle(page);
+  check("and when it is changed back",
+    (await page.evaluate(() => localStorage.getItem("corelens.view.reduceMotion"))) === (was ? "1" : "0"));
+  await page.evaluate(() => localStorage.removeItem("corelens.view.reduceMotion"));
+}
 await page.locator("label", { hasText: /^High contrast$/ }).locator("input").check();
 await settle(page);
 await page.locator('[data-action="app-settings"]').click();

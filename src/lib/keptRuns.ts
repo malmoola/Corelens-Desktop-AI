@@ -13,6 +13,7 @@
  * into the project. Asked again, the runs are listed again, so a run kept in
  * the meantime is counted.
  */
+import { collectionRunOf } from './collectedPath';
 import { ipc } from './ipc';
 import type { IngestCandidate } from './ipamIngest';
 import { crawlSightings, sweepSightings } from './ipamIngest';
@@ -20,12 +21,15 @@ import type { ObservedRun, Reconciled, RunKind } from './ipamSightings';
 import { reconcile } from './ipamSightings';
 import { kept } from './keptState';
 import { onProjectLeft } from './projectLeft';
+import { crawlRunNamed, runName } from './runName';
 
 export interface KeptRun {
   id: string;
   at: number;
   kind: RunKind;
-  /** What a person recognises it by: a crawl's seed, a sweep's subnets. */
+  /** Its name: when a collection run began, or when the others were taken. */
+  named: string;
+  /** What a person recognises it by: what a run was pointed at, a sweep's subnets. */
   label: string;
   complete: boolean;
   subnets?: string[];
@@ -34,21 +38,25 @@ export interface KeptRun {
 /** Every kept run of a project, newest first. */
 export async function listKeptRuns(projectId: string): Promise<KeptRun[]> {
   const [crawls, sweeps] = await Promise.all([ipc.listCrawlRuns(projectId), ipc.listSweepRuns(projectId)]);
+  // A collection's run is kept as a crawl under its id; its own list says
+  // when it began and what it was pointed at.
+  const collections = crawls.some((c) => collectionRunOf(c.seed)) ? await ipc.listCollectionRuns(projectId).catch(() => []) : [];
   const runs: KeptRun[] = [];
   for (const c of crawls) {
     if (c.status === 'running') continue;
-    const collection = c.seed.startsWith('collection ');
+    const { name, from } = crawlRunNamed(c, collections);
     runs.push({
       id: c.id,
       at: c.takenAt,
-      kind: collection ? 'collection' : 'crawl',
-      label: collection ? c.seed.slice('collection '.length) : c.seed,
+      kind: collectionRunOf(c.seed) ? 'collection' : 'crawl',
+      named: name,
+      label: from,
       // A run written before runs had a status reads as complete.
       complete: (c.status ?? 'complete') === 'complete',
     });
   }
   for (const s of sweeps) {
-    runs.push({ id: s.id, at: s.takenAt, kind: 'sweep', label: s.subnets.join(', '), complete: s.complete, subnets: s.subnets });
+    runs.push({ id: s.id, at: s.takenAt, kind: 'sweep', named: runName(s.takenAt), label: s.subnets.join(', '), complete: s.complete, subnets: s.subnets });
   }
   return runs.sort((a, b) => b.at - a.at);
 }

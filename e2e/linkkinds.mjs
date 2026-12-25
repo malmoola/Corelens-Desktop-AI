@@ -93,7 +93,7 @@ await settle(page);
 
 const path = (id) => page.locator(`.react-flow__edge[data-id="${id}"] .react-flow__edge-path`).first();
 const styleOf = (id) => path(id).evaluate((el) => ({
-  dash: el.style.strokeDasharray, width: parseFloat(el.style.strokeWidth), mask: el.getAttribute("mask"), end: el.getAttribute("marker-end"), start: el.getAttribute("marker-start"),
+  dash: el.style.strokeDasharray, width: parseFloat(el.style.strokeWidth), lines: (el.getAttribute("d").match(/M/g) ?? []).length, end: el.getAttribute("marker-end"), start: el.getAttribute("marker-start"),
 }));
 const st = (fn, arg) => page.evaluate(fn, arg);
 
@@ -104,9 +104,11 @@ const st = (fn, arg) => page.evaluate(fn, arg);
   const t = await styleOf("et");
   const l = await styleOf("el");
   const w = await styleOf("ew");
-  check("a cable is a plain solid line", !c.dash && !c.mask, JSON.stringify(c));
-  check("a bundle is doubled: drawn wide with its middle masked out", b.mask === 'url("#cv-double-eb")' || b.mask === "url(#cv-double-eb)", JSON.stringify(b));
-  check("and its mask exists", (await page.locator("mask#cv-double-eb").count()) === 1);
+  check("a cable is a plain solid line", !c.dash && c.lines === 1, JSON.stringify(c));
+  check("a bundle is doubled: two thin lines side by side", b.lines === 2 && b.width < c.width, JSON.stringify(b));
+  // WebKit keeps a mask as a picture made at the zoom it was first asked
+  // for: a line drawn through one was gone after a zoom but for slivers.
+  check("and nothing on the canvas is drawn through a mask", (await page.locator(".react-flow mask").count()) === 0);
   check("a tunnel is dashed", t.dash.replace(/px/g, "") === "6, 4", JSON.stringify(t));
   check("a logical hop is dotted", l.dash.replace(/px/g, "") === "1.5, 3", JSON.stringify(l));
   check("a transit circuit is heavier than a cable", w.width > c.width, `${w.width} vs ${c.width}`);
@@ -122,10 +124,10 @@ const st = (fn, arg) => page.evaluate(fn, arg);
   await kind.selectOption("bundle");
   await settle(page);
   const now = await styleOf("ec");
-  check("choosing Bundle doubles the line", !!now.mask, JSON.stringify(now));
+  check("choosing Bundle doubles the line", now.lines === 2, JSON.stringify(now));
   await kind.selectOption("auto");
   await settle(page);
-  check("and Auto puts it back", !(await styleOf("ec")).mask);
+  check("and Auto puts it back", (await styleOf("ec")).lines === 1);
   await st(() => window.__cvStore.getState().select(null, null));
   await settle(page);
 }
@@ -196,6 +198,41 @@ const portsMode = async (mode) => {
   check("selecting the device shows all of its chips", (await shown("Te1/1/1")) && (await shown("Te1/1/5")));
   await st(() => window.__cvStore.getState().select(null, null));
   await settle(page);
+  // Pointed at, with nothing selected: a device shows the chips at its end
+  // of each of its links, a link shows its own, and neither shows anyone
+  // else's. They go again when the pointer does.
+  {
+    const centreOf = async (id) => { const b = await page.locator(`.react-flow__node[data-id="${id}"]`).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+    const away = async () => { const pane = await page.locator(".react-flow__pane").boundingBox(); await page.mouse.move(pane.x + pane.width - 30, pane.y + pane.height - 30, { steps: 3 }); await settle(page); };
+    await away();
+    check("with nothing pointed at, the hub's chips wait", !(await shown("Te1/1/1")) && !(await shown("Te1/1/5")));
+    const hubAt = await centreOf("hub");
+    await page.mouse.move(hubAt.x, hubAt.y, { steps: 4 });
+    await settle(page);
+    check("pointing at a device shows the chips at its end of its links", (await shown("Te1/1/1")) && (await shown("Te1/1/3")) && (await shown("Te1/1/5")));
+    check("…and not the chips at their far ends", !(await shown("Gi0/3")) && !(await shown("Gi0/1")));
+    const leaf = await centreOf("h3");
+    await page.mouse.move(leaf.x, leaf.y, { steps: 6 });
+    await settle(page);
+    check("moved to the device at one far end, that device's chip shows", await shown("Gi0/3"));
+    check("…and the first one's chips wait again", !(await shown("Te1/1/1")) && !(await shown("Te1/1/3")) && !(await shown("Te1/1/5")));
+    await away();
+    check("and with the pointer off every device, none shows", !(await shown("Te1/1/3")));
+    // A link, at the middle of its line.
+    const mid = await page.evaluate(() => {
+      const path = document.querySelector('.react-flow__edge[data-id="eh3"] .react-flow__edge-path');
+      const p = path.getPointAtLength(path.getTotalLength() / 2);
+      const m = path.getScreenCTM();
+      return { x: p.x * m.a + m.e, y: p.y * m.d + m.f };
+    });
+    await page.mouse.move(mid.x - 30, mid.y, { steps: 2 });
+    await page.mouse.move(mid.x, mid.y, { steps: 4 });
+    await settle(page);
+    check("pointing at a link shows its own chips", await shown("Te1/1/3"));
+    check("…and not the links' beside it", !(await shown("Te1/1/2")) && !(await shown("Te1/1/4")));
+    await away();
+    check("and they wait again when the pointer leaves it", !(await shown("Te1/1/3")));
+  }
   // Close up the count goes; shown on hover, the chips still wait.
   const hub = await page.locator('[data-id="hub"]').boundingBox();
   await page.mouse.move(hub.x + hub.width / 2, hub.y + hub.height / 2);
@@ -205,6 +242,23 @@ const portsMode = async (mode) => {
   }
   await settle(page);
   check("zoomed in past 120 % the canvas says so", (await page.locator(".cv-canvas.is-close").count()) === 1);
+  // The pointer was left on the hub to zoom about it, and a device pointed
+  // at shows its chips: off every device and link, they wait.
+  check("shown on hover, the chips show close up for the device the pointer is on", await shown("Te1/1/4"));
+  {
+    const spot = await page.evaluate(() => {
+      const pane = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      const taken = [...document.querySelectorAll(".react-flow__node, .cv-edge-hit path")].map((n) => n.getBoundingClientRect());
+      for (let y = pane.top + 40; y < pane.bottom - 40; y += 30) {
+        for (let x = pane.left + 40; x < pane.right - 40; x += 30) {
+          if (taken.every((b) => x < b.left - 40 || x > b.right + 40 || y < b.top - 40 || y > b.bottom + 40)) return { x, y };
+        }
+      }
+      return null;
+    });
+    await page.mouse.move(spot.x, spot.y, { steps: 4 });
+    await settle(page);
+  }
   check("and shown on hover, the chips still wait close up", !(await shown("Te1/1/4")));
   check("and the count is gone", !(await page.locator('[data-id="hub"] [data-region="node-links"]').isVisible()));
   await portsMode("hidden");
@@ -253,7 +307,7 @@ const portsMode = async (mode) => {
 // --- arrows only on a traced path ---------------------------------------
 {
   check("an undirected link carries no arrow", !(await styleOf("er1")).end && !(await styleOf("er1")).start);
-  await st(() => window.__cvStore.getState().setCanvasPath(["r3", "r2", "r1"]));
+  await st(() => window.__cvStore.getState().setCanvasPath(new Map([["er2", -1], ["er1", -1]])));
   await settle(page);
   const one = await styleOf("er1");
   const two = await styleOf("er2");

@@ -639,25 +639,6 @@ pub fn cite_resolve(
     resolve(&conn, &project_id, &handle)
 }
 
-/// Why a run's table holds what it does for one device, in the open project.
-#[tauri::command(async)]
-pub fn cite_coverage(
-    app: tauri::AppHandle,
-    state: State<'_, AppState>,
-    run_id: String,
-    device_id: String,
-    table: String,
-) -> Result<Coverage, String> {
-    let catalogs = corelens_catalog::load_dir(&crate::collection::catalog_dir(&app)?)
-        .map_err(|e| format!("The discovery catalogs could not be read: {e}"))?;
-    let conn = state.db.lock().map_err(|e| e.to_string())?;
-    let of = run_of(&conn, &run_id)
-        .map_err(|e| e.to_string())?
-        .ok_or("That collection run no longer exists.")?;
-    crate::commands::not_another_project(&state, &of.project)?;
-    coverage(&conn, &run_id, &device_id, &table, &catalogs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -109,27 +109,26 @@ may not, without prior written permission from Ritaj LLC:
       agreement and a component's licence differ for that component, the
       component's licence prevails.
 
-  (b) Components under the GNU Lesser General Public License. The
-      collector included with Corelens uses paramiko, which is licensed
-      under the GNU Lesser General Public License, version 2.1 or later.
-      Despite section 5, you may modify paramiko, and any other component
-      that THIRD-PARTY-NOTICES.md lists under that licence, for your own
-      use; replace it in your installation with a modified version; modify
-      the collector's own files to the extent needed to use it with a
-      modified version of such a component; and reverse engineer Corelens
-      to the extent needed to debug such modifications. Such components are
-      installed as ordinary source files in the collector's folder
-      (sidecar\Lib\site-packages on Windows;
-      Contents/Resources/sidecar/lib/python3.12/site-packages inside the
-      application on macOS), and how to obtain their source is set out in
-      THIRD-PARTY-NOTICES.md. This permission is limited to those
-      components, the collector's use of them, and the debugging of such
-      modifications. It does not cover the Microsoft Distributable Code.
+  (b) Components under the GNU Lesser General Public License. The Visio
+      converter included with the Windows version of Corelens uses GNU
+      libiconv, which is licensed under the GNU Lesser General Public
+      License, version 2.1 or later. Despite section 5, you may modify GNU
+      libiconv, and any other component that THIRD-PARTY-NOTICES.md lists
+      under that licence, for your own use; replace it in your installation
+      with a modified version; modify the Visio converter's own files to
+      the extent needed to use it with a modified version of such a
+      component; and reverse engineer Corelens to the extent needed to
+      debug such modifications. Such components are installed as separate
+      library files in the Visio converter's folder (the visio folder of
+      the installation directory on Windows), and how to obtain their
+      source is set out in THIRD-PARTY-NOTICES.md. This permission is
+      limited to those components, the Visio converter's use of them, and
+      the debugging of such modifications. It does not cover the Microsoft
+      Distributable Code.
 
   (c) Microsoft Distributable Code. The Windows version of Corelens
       includes Microsoft Visual C++ runtime code ("Microsoft Distributable
-      Code"), in the application and in the Python interpreter of its
-      collector. For that code, you may not:
+      Code"), in the application. For that code, you may not:
 
         (i)   alter any copyright, trademark or patent notice in it;
 

@@ -1,5 +1,5 @@
 //! The named questions over a collection run of the simulated campus, read
-//! from its replies with no sidecar and no device: each fact cites its
+//! from its replies with no session and no device: each fact cites its
 //! device, command, command log line, time and evidence handle.
 
 use std::collections::BTreeMap;
@@ -183,7 +183,8 @@ fn cited(a: &Answer) {
         }
         assert!(
             f.says
-                .contains(&format!("in run {RUN} at 2026-01-01 00:00:0")),
+                .contains("in the run of 2026-01-01 00:00:00 UTC, read at 2026-01-01 00:00:0")
+                && !f.says.contains(RUN),
             "{}",
             f.says
         );
@@ -216,7 +217,7 @@ fn a_host_mac_lands_at_its_access_switch_and_port() {
     assert_eq!(first.fields["vlan"], "10");
     assert!(
         first.says.starts_with(
-            "02:10:01:01:00:01 was seen on ACC-1 Gi1/0/1 in VLAN 10 in run col-sim at "
+            "02:10:01:01:00:01 was seen on ACC-1 Gi1/0/1 in VLAN 10 in the run of 2026-01-01 00:00:00 UTC, read at "
         ),
         "{}",
         first.says
@@ -275,6 +276,54 @@ fn a_host_mac_lands_at_its_access_switch_and_port() {
         (likeliest[0].device.as_str(), port_of(likeliest[0]).as_str()),
         ("ACC-1", "gi1/0/1")
     );
+}
+
+/// A run is named by when it began in every sentence of an answer: its id
+/// is in the answer's own field and in the handles, and is not a name. Asked
+/// for what the run holds and for what it does not, which is a note.
+#[test]
+fn no_sentence_names_the_run_by_its_id() {
+    let (devices, links) = collected(&campus(None));
+    for (query, args) in [
+        ("locate", json!({ "what": "02:10:01:01:00:01" })),
+        ("locate", json!({ "what": "00:00:5e:00:53:99" })),
+        ("locate", json!({ "what": "10.10.0.101" })),
+        ("locate", json!({ "what": "203.0.113.77" })),
+        ("locate", json!({ "what": "10.10.0.1" })),
+        ("locate", json!({ "what": "ACC-1" })),
+        ("locate", json!({ "what": "nobody-here" })),
+        ("ports_in_vlan", json!({ "vlan": 10 })),
+        ("trunk_vlan_not_on_far_side", json!({})),
+        ("who_routes", json!({ "prefix": "10.10.0.0/24" })),
+        ("devices", json!({})),
+        ("devices", json!({ "filter": "nobody-here" })),
+        ("neighbors_of", json!({ "name": "ACC-1" })),
+        ("interfaces", json!({})),
+    ] {
+        let a = asked(&devices, &links, query, args.clone()).unwrap();
+        assert!(
+            !a.facts.is_empty() || !a.notes.is_empty(),
+            "{query} {args}: {a:?}"
+        );
+        for said in a
+            .facts
+            .iter()
+            .map(|f| &f.says)
+            .chain(&a.notes)
+            .chain(a.coverage.iter().map(|g| &g.says))
+        {
+            assert!(!said.contains(RUN), "{query} {args}: {said}");
+        }
+        if a.facts.is_empty() && query != "trunk_vlan_not_on_far_side" {
+            assert!(
+                a.notes
+                    .iter()
+                    .any(|n| n.contains("the run of 2026-01-01 00:00:00 UTC")),
+                "{query} {args}: {:?}",
+                a.notes
+            );
+        }
+    }
 }
 
 #[test]

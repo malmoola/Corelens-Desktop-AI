@@ -2395,6 +2395,17 @@ fn a_shared_slash_30_is_drawn_as_a_link_when_no_protocol_said_so() {
         r2.neighbors.iter().filter(|n| n.short_name == "R1").count(),
         1
     );
+
+    // Between two VLAN interfaces it is a routed neighbour and no cable:
+    // the VLAN is carried over some other link.
+    let g = build(&[
+        r("r1", "R1", "Vlan100", "203.0.113.1", "198.51.100.1"),
+        r("r2", "R2", "Vlan100", "203.0.113.2", "198.51.100.2"),
+    ]);
+    assert!(g.l3.iter().any(|l| l.subnet.ends_with("/30")), "{:?}", g.l3);
+    for d in &crawl_view::view(&g).devices {
+        assert!(d.neighbors.is_empty(), "{}: {:?}", d.hostname, d.neighbors);
+    }
 }
 
 /// Two firewalls of an HA pair are two boxes, each collected on its own

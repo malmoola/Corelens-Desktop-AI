@@ -319,10 +319,24 @@ pub fn sections(text: &str) -> Vec<Section> {
         .collect()
 }
 
+/// How a capture's first line begins, before the device and its address.
+const TITLE: &str = "# Show commands — ";
+
+/// The address a capture written by `render` says it was taken from: what
+/// stands in the last brackets of its title line. `None` for a file with no
+/// such line, or one whose brackets are empty.
+pub fn heading_address(text: &str) -> Option<String> {
+    // The title is the first line, or the second where the capture says
+    // first that it ran in user mode.
+    let title = text.lines().take(3).find(|l| l.starts_with(TITLE))?;
+    let inside = title.strip_suffix(')')?.rsplit_once('(')?.1.trim();
+    (!inside.is_empty()).then(|| inside.to_string())
+}
+
 /// The whole capture file: who and when, then every command under its heading.
 pub fn render(device: &str, address: &str, stamp: &str, sections: &[Section]) -> String {
     let mut out = String::new();
-    out.push_str(&format!("# Show commands — {device} ({address})\n"));
+    out.push_str(&format!("{TITLE}{device} ({address})\n"));
     out.push_str(&format!(
         "# Captured {stamp}, {} command(s)\n",
         sections.len()
@@ -664,6 +678,50 @@ mod tests {
             render("SW-A", "192.0.2.10", "20260101-120000", &written)
         );
         assert_eq!(sections(&text), written);
+    }
+
+    /// The address a capture names is the one it was written with, with or
+    /// without the user-mode note above its title, and whatever brackets
+    /// the device's own name holds.
+    #[test]
+    fn a_rendered_file_says_which_address_it_was_taken_from() {
+        let one = Section {
+            command: "show clock".into(),
+            output: "12:00:00".into(),
+            rejected: false,
+        };
+        let text = render(
+            "SW-A",
+            "192.0.2.10",
+            "20260101-120000",
+            std::slice::from_ref(&one),
+        );
+        assert_eq!(heading_address(&text).as_deref(), Some("192.0.2.10"));
+        let noted = format!("# Ran in user mode — a note that comes first\n{text}");
+        assert_eq!(heading_address(&noted).as_deref(), Some("192.0.2.10"));
+        let named = render(
+            "SW (lab)",
+            "sw-a.example.test",
+            "20260101-120000",
+            std::slice::from_ref(&one),
+        );
+        assert_eq!(
+            heading_address(&named).as_deref(),
+            Some("sw-a.example.test")
+        );
+        // A file that is no such capture names none, and a title lower
+        // down the file is somebody's output, not the capture's own.
+        assert_eq!(heading_address("hostname SW1\n!\nend\n"), None);
+        assert_eq!(heading_address(""), None);
+        assert_eq!(
+            heading_address(&render("SW-A", "", "20260101-120000", &[one])),
+            None
+        );
+        assert_eq!(
+            heading_address(&format!("a\nb\nc\n{text}")),
+            None,
+            "only the capture's own first lines are its title"
+        );
     }
 
     #[test]

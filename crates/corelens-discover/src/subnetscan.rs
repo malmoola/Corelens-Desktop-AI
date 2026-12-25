@@ -3,7 +3,7 @@
 //! Neighbours (CDP, LLDP, next hops) are the crawl's first way of finding the
 //! next device, and they lead to the devices that are cabled to something
 //! already reached. A ticked subnet adds the second way: every address in it
-//! that accepts a connection on the login port is something to log in to,
+//! that accepts a connection on a login port is something to log in to,
 //! whether or not a neighbour named it. What it is — switch, router, firewall,
 //! controller — is learned the way any device's is, by logging in and asking.
 //!
@@ -60,11 +60,23 @@ pub struct SubnetScan {
     pub answered: Vec<String>,
 }
 
-/// Sweep each subnet for the login port. Cancelling stops new connections at
-/// once; what answered by then is returned.
+/// [`sweep_login_ports`] for one port.
 pub async fn sweep_login_port(
     subnets: &[Cidr],
     port: u16,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Vec<SubnetScan> {
+    sweep_login_ports(subnets, &[port], timeout, cancel).await
+}
+
+/// Sweep each subnet for the login ports: an address that accepts on any of
+/// them is one to log in to, and the next port is tried only where the one
+/// before did not accept. Cancelling stops new connections at once; what
+/// answered by then is returned.
+pub async fn sweep_login_ports(
+    subnets: &[Cidr],
+    ports: &[u16],
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Vec<SubnetScan> {
@@ -82,11 +94,12 @@ pub async fn sweep_login_port(
             };
             tried += 1;
             let cancel = cancel.clone();
+            let ports = ports.to_vec();
             tasks.spawn(async move {
                 let _permit = permit;
                 tokio::select! {
                     _ = cancel.cancelled() => None,
-                    r = accepts(ip, port, timeout) => r.then_some(ip),
+                    r = accepts_on_any(ip, &ports, timeout) => r.then_some(ip),
                 }
             });
         }
@@ -109,6 +122,15 @@ pub async fn sweep_login_port(
     out
 }
 
+async fn accepts_on_any(ip: Ipv4Addr, ports: &[u16], timeout: Duration) -> bool {
+    for port in ports {
+        if accepts(ip, *port, timeout).await {
+            return true;
+        }
+    }
+    false
+}
+
 async fn accepts(ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
     matches!(
         tokio::time::timeout(
@@ -121,7 +143,12 @@ async fn accepts(ip: Ipv4Addr, port: u16, timeout: Duration) -> bool {
 }
 
 /// The run log's line for one subnet's sweep.
-pub fn describe(scan: &SubnetScan, port: u16) -> String {
+pub fn describe(scan: &SubnetScan, ports: &[u16]) -> String {
+    let port = ports
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(" or ");
     match scan.answered.len() {
         0 => format!("scan of {}: none of {} addresses accepted a connection on port {port} from this computer — devices there are reached only through their neighbours", scan.subnet, scan.tried),
         1 => format!("scan of {}: 1 of {} addresses accepted a connection on port {port}", scan.subnet, scan.tried),
@@ -194,6 +221,6 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].answered, ["127.0.0.2", "127.0.0.5"]);
         assert_eq!(got[0].tried, 6);
-        assert!(describe(&got[0], port).contains("2 of 6"));
+        assert!(describe(&got[0], &[port]).contains("2 of 6"));
     }
 }

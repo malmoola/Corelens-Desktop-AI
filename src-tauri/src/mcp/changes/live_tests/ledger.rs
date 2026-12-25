@@ -6,7 +6,7 @@ use super::*;
 use crate::mcp::ledger as chain;
 
 /// Every record of the project's chain: its kind and body, oldest first.
-fn records(lab: &Lab) -> Vec<(String, Value)> {
+pub(super) fn records(lab: &Lab) -> Vec<(String, Value)> {
     chain::records(&lab.state.db.lock().unwrap(), &chain::project_chain("p1"))
         .unwrap()
         .into_iter()

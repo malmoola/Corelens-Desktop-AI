@@ -1384,8 +1384,13 @@ WTP: LAB-AP-OFFICE  0-192.0.2.23:15246
 /// SD-WAN rules among them. Each `id=…` line opens a rule (its input
 /// interface, protocol, ports, and the interfaces it sends out of), and its
 /// `source(n):`, `destination(n):` and `hit_count=` lines follow. A full
-/// range is `any`; an SD-WAN rule keeps its service's name. Layout from
-/// Fortinet's documentation of the command; the simulated branch prints it so.
+/// range is `any`; an SD-WAN rule keeps its service's number and name.
+/// A policy route's gateway is on the same line (`gwy=`). An address may be
+/// a wildcard (`source wildcard(1): 10.0.0.0/255.0.0.0`), and a route to an
+/// internet-service entry (`static_route=3`, `internet service(1): …`)
+/// matches what FortiGuard lists under that name, never every address.
+/// Layout from Fortinet's documentation of the command; the simulated
+/// branch prints it so.
 pub fn proute_list(raw: &str) -> Vec<Value> {
     fn named(v: &str) -> String {
         // `5(wan1)` → `wan1`; `0` → `any`.
@@ -1395,13 +1400,20 @@ pub fn proute_list(raw: &str) -> Vec<Value> {
             None => v.to_string(),
         }
     }
+    /// The names in `Example-Cloud Portal(1245324,0,0,0) Other(7,0)`.
+    fn entries(v: &str) -> impl Iterator<Item = &str> {
+        v.split(')')
+            .filter_map(|e| e.split_once('(').map(|(n, _)| n.trim()))
+            .filter(|n| !n.is_empty())
+    }
     fn ranges(v: &str) -> String {
         let items: Vec<String> = v
             .split_whitespace()
             .map(|r| match r {
-                "0.0.0.0-255.255.255.255" | "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" => {
-                    "any".to_string()
-                }
+                "0.0.0.0-255.255.255.255"
+                | "0.0.0.0/0.0.0.0"
+                | "::/::"
+                | "::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" => "any".to_string(),
                 r => match r.split_once('-') {
                     Some((a, b)) if a == b => a.to_string(),
                     _ => r.to_string(),
@@ -1431,6 +1443,7 @@ pub fn proute_list(raw: &str) -> Vec<Value> {
                     }
                     "vwl_service" => {
                         m.insert("name".into(), json!(named(v)));
+                        m.insert("service_id".into(), json!(v.split('(').next().unwrap_or(v)));
                         m.insert("kind".into(), json!("sdwan"));
                     }
                     "iif" => {
@@ -1449,6 +1462,13 @@ pub fn proute_list(raw: &str) -> Vec<Value> {
                             }),
                         );
                     }
+                    "static_route" => {
+                        m.insert("kind".into(), json!("isdb"));
+                        m.insert("static_route".into(), json!(v));
+                    }
+                    "gwy" if v != "0.0.0.0" && v != "::" => {
+                        m.insert("gateway".into(), json!(v));
+                    }
                     "oif" => oifs.push(named(v)),
                     _ => {}
                 }
@@ -1461,10 +1481,28 @@ pub fn proute_list(raw: &str) -> Vec<Value> {
         }
         let Some(m) = rows.last_mut() else { continue };
         if let Some((head, v)) = t.split_once("): ") {
-            if head.starts_with("source(") {
+            if head.starts_with("source(") || head.starts_with("source wildcard(") {
                 m.insert("src".into(), json!(ranges(v)));
-            } else if head.starts_with("destination(") {
-                m.insert("dst".into(), json!(ranges(v)));
+            } else if head.starts_with("destination(") || head.starts_with("destination wildcard(")
+            {
+                // An internet-service entry says more than the wildcard beside it.
+                m.entry("dst").or_insert_with(|| json!(ranges(v)));
+            } else if head.starts_with("internet service(") {
+                // `Fortinet-FortiGuard(1245324,0,0,0)`, names may hold spaces.
+                let names: Vec<String> = entries(v).map(|n| format!("isdb:{n}")).collect();
+                m.insert("dst".into(), json!(names.join(", ")));
+            } else if head.starts_with("application control")
+                || head.starts_with("internet service ctrl")
+                || head.starts_with("internet service app ctrl")
+            {
+                // One rule may list applications in several of these lines.
+                let mut names: Vec<&str> = entries(v).collect();
+                if names.is_empty() {
+                    names.push(v.trim());
+                }
+                let had = m.get("application").and_then(Value::as_str);
+                let all: Vec<&str> = had.into_iter().chain(names).collect();
+                m.insert("application".into(), json!(all.join(", ")));
             }
         } else if let Some(rest) = t.strip_prefix("hit_count=") {
             m.insert(
@@ -1573,6 +1611,51 @@ mod proute_tests {
             ),
             ("1", "VL10-USERS", "HQ-VPN")
         );
+    }
+
+    /// An SD-WAN rule for applications names them and no address: kept by
+    /// name, so that it is not taken for a rule for every flow. Lines in the
+    /// layout of Fortinet's documentation, invented values.
+    #[test]
+    fn an_sdwan_rule_for_applications_names_them() {
+        let raw = "list route policy info(vf=root):\n\nid=2131361794(0x7f0a0002) vwl_service=2(Meetings) vwl_mbr_seq=2 dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=0 sport=0-65535 iif=0 dport=1-65535 path(1) oif=6(wan2)\nsource(1): 0.0.0.0-255.255.255.255\napplication control(2): Example.Meeting(41475,0) Example.Call(41470,0)\ninternet service app ctrl category(1): Example-VoIP(0,3,0,0,0)\nhit_count=0 last_used=2026-12-01 10:00:00\n";
+        let rows = proute_list(raw);
+        assert_eq!(
+            rows[0]["application"].as_str(),
+            Some("Example.Meeting, Example.Call, Example-VoIP")
+        );
+        let n = crate::tables::normalise("policy_route", &rows[0]);
+        assert_eq!(
+            n.extra["application"].as_str(),
+            Some("Example.Meeting, Example.Call, Example-VoIP")
+        );
+    }
+
+    /// A policy route whose addresses are wildcards, and a static route to an
+    /// internet-service entry: neither matches every address. Lines in the
+    /// layout of Fortinet's documentation, invented values.
+    #[test]
+    fn wildcard_addresses_and_internet_service_routes_match_no_more_than_they_say() {
+        let raw = "list route policy info(vf=root):\n\nid=2(0x02) dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=0 sport=0-0 iif=36(VL10-USERS) dport=0-65535 oif=6(wan2) gwy=203.0.113.1\nsource wildcard(1): 10.40.10.0/255.255.255.0\ndestination wildcard(1): 0.0.0.0/0.0.0.0\nhit_count=0 last_used=2026-12-01 10:00:00\n\nid=2113929219(0x7e000003) static_route=3 dscp_tag=0xff 0xff flags=0x0 tos=0x00 tos_mask=0x00 protocol=0 sport=0-0 iif=0 dport=1-65535 oif=5(wan1) gwy=198.51.100.1\nsource wildcard(1): 0.0.0.0/0.0.0.0\ndestination wildcard(1): 0.0.0.0/0.0.0.0\ninternet service(1): Example-Cloud Portal(1245324,0,0,0)\nhit_count=0 last_used=2026-12-01 10:00:00\n";
+        let rows = proute_list(raw);
+        let n: Vec<_> = rows
+            .iter()
+            .map(|r| crate::tables::normalise("policy_route", r).columns)
+            .collect();
+        assert_eq!(
+            (
+                n[0]["src"].as_str(),
+                n[0]["dst"].as_str(),
+                n[0]["action_nh"].as_str(),
+                n[0]["action_if"].as_str()
+            ),
+            ("10.40.10.0/255.255.255.0", "any", "203.0.113.1", "wan2")
+        );
+        assert_eq!(
+            (n[1]["src"].as_str(), n[1]["dst"].as_str()),
+            ("any", "isdb:Example-Cloud Portal")
+        );
+        assert_eq!(rows[1]["kind"], "isdb");
     }
 
     #[test]

@@ -366,6 +366,23 @@ fn update_check_off_refuses_the_check_and_its_setting() {
     assert!(permit_setting("updateCheckOnStart", None).is_ok());
 }
 
+/// The same switch forbids going back to the version before: it asks the
+/// same address and fetches an installer as an update does.
+#[test]
+fn update_check_off_refuses_going_back_too() {
+    none();
+    assert!(permit_going_back().is_ok());
+    with(json!({ "updateCheck": "off" }));
+    let why = permit_going_back().unwrap_err();
+    assert!(
+        why.starts_with("Going back to the previous version is turned off on this computer"),
+        "{why}"
+    );
+    assert!(why.contains("updateCheck"), "names the key: {why}");
+    none();
+    assert!(permit_going_back().is_ok());
+}
+
 #[test]
 fn telnet_off_refuses_a_session_and_a_crawl_over_it() {
     none();
@@ -513,7 +530,14 @@ fn shared_projects_off_refuses_keeping_a_project_in_the_folder() {
     none();
     assert!(permit_setting("sharedProjectsFolder", Some("/srv/projects")).is_ok());
     with(json!({ "sharedProjects": "off" }));
-    let why = crate::shared::keep_in(&state, "p1", "{}".into(), "", None).unwrap_err();
+    let why = crate::shared::keep_in(
+        &state,
+        "p1",
+        "{}".into(),
+        "",
+        crate::shared::Over::default(),
+    )
+    .unwrap_err();
     assert!(why.contains("shared folder is turned off"), "{why}");
     assert!(permit_setting("sharedProjectsFolder", Some("/srv/projects")).is_err());
     assert!(permit_setting("sharedProjectsFolder", None).is_ok());
@@ -570,6 +594,13 @@ fn each_door_asks_the_policy_before_it_acts() {
             "discovery.rs",
             include_str!("../discovery.rs"),
             "pub async fn start_backup(",
+            "crate::policy::permit_transport(input.transport.as_deref())?",
+            "limiter.allow(",
+        ),
+        (
+            "live_compare.rs",
+            include_str!("../live_compare.rs"),
+            "pub(crate) async fn compare_in(",
             "crate::policy::permit_transport(input.transport.as_deref())?",
             "limiter.allow(",
         ),
@@ -698,12 +729,20 @@ fn each_door_asks_the_policy_before_it_acts() {
     assert!(
         include_str!("../mcp/changes/record.rs").contains("with_second_approver(&mut a, &d.body)")
     );
-    // The forwarding worker applies the policy's server on every pass.
-    assert!(body(
-        include_str!("../mcp/forward.rs"),
-        "pub fn start(app: AppHandle)"
-    )
-    .contains("crate::policy::follow_audit_syslog(&state)"));
+    // The forwarding worker applies the policy's server on every pass, runs
+    // its passes from the worker's loop, keeps looking while a policy sets a
+    // server (for projects made later), and is woken when the policy is
+    // read again.
+    let forward = include_str!("../mcp/forward.rs");
+    let pass = body(forward, "fn pass(state: &AppState");
+    assert!(pass.contains("crate::policy::follow_audit_syslog(state)"));
+    assert!(pass.contains("crate::policy::audit_destination().is_some()"));
+    assert!(body(forward, "fn run(state: &AppState, w: &Worker)")
+        .contains("pass(state, &mut links, &mut retry)"));
+    assert!(body(forward, "pub fn start(app: AppHandle)")
+        .contains("run(&app.state::<AppState>(), &WORKER)"));
+    assert!(body(include_str!("mod.rs"), "fn install(p: Policy)")
+        .contains("crate::mcp::forward::switched()"));
 }
 
 // ------------------------------------------------ found by the safety review

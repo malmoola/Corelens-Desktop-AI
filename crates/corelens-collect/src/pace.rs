@@ -1,9 +1,8 @@
 //! The pace a run keeps with the devices it logs in to: a least gap
 //! between two logins to one device, a least gap between two sessions
 //! begun through one jump host, and a pause between the commands sent to a
-//! device. All of it is kept here, above the session engines, so the
-//! Python sidecar and the Rust session engine keep the same pace: neither
-//! is told about it, each is simply called later.
+//! device. All of it is kept here, above the session engine, which is not
+//! told about it: it is simply called later.
 //!
 //! Gaps are kept start to start. A login's start is reserved under a lock
 //! before it waits, so two devices that reach the same jump host together

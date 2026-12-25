@@ -43,7 +43,7 @@ fn labelled<'a>(out: &'a str, label: &str) -> Option<&'a str> {
 pub fn model_of(version: &str) -> Option<String> {
     labelled(version, "HwSKU")
         .or_else(|| labelled(version, "Platform"))
-        .map(|m| m.to_ascii_uppercase())
+        .map(str::to_string)
 }
 
 pub fn serials_of(version: &str) -> Vec<String> {
@@ -224,7 +224,7 @@ mod tests {
         );
         assert_eq!(
             model_of(VERSION).as_deref(),
-            Some("DELLEMC-S5248F-P-25G-DPB")
+            Some("DellEMC-S5248f-P-25G-DPB")
         );
         assert_eq!(serials_of(VERSION), ["XX00EXAMPLE"]);
         assert!(!verified_against_hardware());

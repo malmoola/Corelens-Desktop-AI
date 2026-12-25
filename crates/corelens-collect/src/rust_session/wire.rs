@@ -14,10 +14,10 @@ use regex::Regex;
 
 use crate::session::Allowed;
 
-/// The only shapes a session step may take: the sidecar's vocabulary
-/// (`sidecar/corelens_sidecar/session.py`), word for word. A catalog is
-/// data, but a step outside this is refused and never sent. Python's `$`
-/// also matches before a final line end, which `\n?\z` says here.
+/// The only shapes a session step may take. A catalog is data, but a
+/// step outside this is refused and never sent. The vocabulary was first
+/// written for Python's `re`, whose `$` also matches before a final line
+/// end, which `\n?\z` says here.
 static VOCABULARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:terminal |term |set cli |no page\n?\z|no paging\n?\z|config paging (?:disable|enable)\n?\z|screen-length|screen-width|skip-page-display\n?\z|stty cols ",

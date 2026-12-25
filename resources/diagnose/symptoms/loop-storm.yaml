@@ -3,10 +3,13 @@
 # The order also sets what an automatic run asks first: a hypothesis weighs less the further down it is.
 format: 1
 id: loop-storm
-version: 1
+version: 2
 title: "A loop or a broadcast storm"
 words: ["loop", "storm", "broadcast storm", "mac flapping", "spanning tree", "network meltdown", "lights blinking", "switch lights going crazy", "plugged into two ports", "cable between two wall ports", "network loop", "switch cpu high"]
 hypotheses:
+  - { cause: bridging_loop, why: "A ring of switches where no port is blocked, because BPDUs are filtered or not heard." }
+  - { cause: storm, why: "A port's storm control acted: the loop is behind that port." }
+  - { cause: mac_flapping, why: "The switches learn the same addresses on two ports in turn, as a loop makes them." }
   - { cause: stp_split, why: "Spanning tree disagrees on the root, so a loop is not blocked." }
   - { cause: recent_tcn, why: "Topology changes repeat, as a loop does." }
   - { cause: stp_root_moved, why: "The root moved, maybe to a switch someone plugged in." }

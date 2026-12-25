@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type { CrawledDevice, Neighbor, TopologyBuilt } from './ipc';
 import { kindOf, strokeFor } from './linkStyle';
+import { linkStyleDefaults } from './linkDefaults';
+import type { TopoEdge } from '../state/store';
 import { runDiagram } from './reportData';
 import { resultRows } from './crawlRun';
 import { readText } from './sourceText.fixture';
@@ -132,6 +134,9 @@ describe('a collection handed to the review draws what a crawl of the same netwo
   it('draws an as-built diagram of the run the same way', () => {
     const diagram = runDiagram(collected, 'p');
     expect(nodeLook(diagram)).toEqual(nodeLook(fromCrawl));
-    expect(linkLook(diagram as Pick<Built, 'nodes' | 'edges'>)).toEqual(linkLook(fromCrawl));
+    // Its links in the look of a new page, which the review gives them when
+    // it puts them there.
+    const drawn = { ...fromCrawl, edges: fromCrawl.edges.map((e) => ({ ...e, data: { ...linkStyleDefaults(undefined), ...e.data } }) as TopoEdge) };
+    expect(linkLook(diagram as Pick<Built, 'nodes' | 'edges'>)).toEqual(linkLook(drawn));
   });
 });

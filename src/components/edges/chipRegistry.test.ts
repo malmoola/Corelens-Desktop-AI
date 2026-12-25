@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as portLabels from '../../lib/portLabels';
-import { chipPush, chipVersion, registerChip, resetChips, setChipObstacles } from './chipRegistry';
+import { chipPush, chipVersion, crowdedLinks, registerChip, resetChips, setChipObstacles } from './chipRegistry';
+import { registerPath, resetPaths } from './pathRegistry';
 
 vi.mock('../../lib/portLabels', async (importOriginal) => {
   const real = await importOriginal<typeof import('../../lib/portLabels')>();
@@ -16,6 +17,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   resetChips();
+  resetPaths();
   vi.useRealTimers();
 });
 
@@ -57,5 +59,35 @@ describe('the devices port chips keep off', () => {
     vi.runAllTimers();
     expect(chipPush(chip.key)).not.toEqual({ dx: 0, dy: 0 });
     expect(pushChips).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the lines port chips keep off', () => {
+  // A chip beside its own upright line, which may go further down it.
+  const own = { ...chip, key: 'e1:s', link: 'e1', track: [{ x: 100, y: 160 }] };
+
+  it('a link without port labels, moved to where a chip is, pushes it along its own', () => {
+    registerPath('e1', 'M 80 0 L 80 300');
+    registerPath('e2', 'M 400 0 L 400 300');
+    registerChip(own);
+    vi.runAllTimers();
+    expect(chipPush(own.key)).toEqual({ dx: 0, dy: 0 });
+    registerPath('e2', 'M 60 100 L 300 100');
+    vi.runAllTimers();
+    expect(chipPush(own.key)).toEqual({ dx: 0, dy: 60 });
+    expect(crowdedLinks()).toBe(0);
+    // And one that takes the whole of its track leaves it undrawn.
+    registerPath('e2', 'M 110 0 L 110 300');
+    vi.runAllTimers();
+    expect(chipPush(own.key).hidden).toBe(true);
+    expect(crowdedLinks()).toBe(1);
+  });
+
+  it('settling along with the chips, are one pass', () => {
+    registerPath('e1', 'M 80 0 L 80 300');
+    registerChip(own);
+    vi.runAllTimers();
+    chipPush(own.key);
+    expect(pushChips).toHaveBeenCalledTimes(1);
   });
 });

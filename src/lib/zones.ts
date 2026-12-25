@@ -122,17 +122,6 @@ export function laidOut(nodes: TopoNode[]): TopoNode[] {
   });
 }
 
-/**
- * What Tidy evens out: everything that stands free on the page, notes and
- * text among them, so that what was left of or above another thing still
- * is. Not a section or a frame: those are round other things, and moved as
- * one of a row they came away from what they held.
- */
-export function standingFree(nodes: TopoNode[]): TopoNode[] {
-  const placed = new Set(laidOut(nodes).map((n) => n.id));
-  return nodes.filter((n) => n.type !== 'device' || placed.has(n.id) || (ABOUT_THE_DIAGRAM.has(kindOf(n)) && !isZone(n)));
-}
-
 /** Whether a node lies wholly inside a box. */
 function wholeInside(node: TopoNode, box: Box): boolean {
   const b = boxOf(node);

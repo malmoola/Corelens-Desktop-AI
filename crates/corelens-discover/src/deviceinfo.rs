@@ -228,13 +228,20 @@ pub fn from_answers(
     let said = crate::dialect::describes(version);
     let model = match &forti {
         Some(s) if s.model.is_some() => s.model.clone(),
-        _ if aruba_switch => table.as_ref().and_then(crate::arubasw::model_of),
+        _ if aruba_switch => table
+            .as_ref()
+            .and_then(crate::arubasw::model_of)
+            .or_else(|| identity.model.clone()),
         _ if crate::dell::detect(version).is_some() => {
-            crate::dell::model_of(version).or_else(|| crate::crawl::platform_from_version(version))
+            crate::dell::model_of(version).or_else(|| crate::crawl::model_in_version(version))
         }
         _ if identity.model.is_some() => identity.model.clone(),
-        _ => crate::crawl::platform_from_version(said),
-    };
+        // The model the reply names, or none: never its first line.
+        _ => crate::crawl::model_in_version(said),
+    }
+    // Written as a run of either engine writes it.
+    .as_deref()
+    .and_then(crate::model::written);
     let serials = if aruba_switch {
         aruba.serials.clone()
     } else if let Some(serial) = forti.as_ref().and_then(|s| s.serial.clone()) {
@@ -244,13 +251,16 @@ pub fn from_answers(
     } else {
         crate::crawl::serials_in_version(said)
     };
-    let software = match &forti {
-        Some(s) if s.version.is_some() => s.version.clone(),
-        _ if nvue.is_some() => nvue,
-        _ if aruba.software_revision.is_some() => aruba.software_revision.clone(),
-        _ if identity.software.is_some() => identity.software.clone(),
-        _ => crate::crawl::first_line(said).map(str::to_string),
-    };
+    // The release alone, in the form a crawl writes it, and never a line
+    // of the reply as the device wrote it.
+    let software = forti
+        .as_ref()
+        .and_then(|s| s.version.as_deref())
+        .or(nvue.as_deref())
+        .or(aruba.software_revision.as_deref())
+        .or(identity.software.as_deref())
+        .and_then(crate::release::release_named)
+        .or_else(|| crate::release::release_in(said));
     let uptime_seconds = match &forti {
         Some(_) => crate::uptime::parse_uptime(answer(FORTI_PERFORMANCE)),
         None => crate::uptime::parse_uptime(version),
@@ -263,7 +273,20 @@ pub fn from_answers(
             // The device's own name where it states one apart from its
             // prompt.
             .or_else(|| identity.hostname.clone())
-            .unwrap_or_else(|| hostname.to_string()),
+            // An FTD's prompt names nothing; its version does.
+            .or_else(|| {
+                hostname
+                    .trim()
+                    .is_empty()
+                    .then(|| crate::cli::name_in_version(version))?
+            })
+            .unwrap_or_else(|| {
+                if crate::cli::counts_commands_in_its_prompt(version) {
+                    crate::cli::without_command_count(hostname).to_string()
+                } else {
+                    hostname.to_string()
+                }
+            }),
         family: dialect.name().to_string(),
         model,
         serials,

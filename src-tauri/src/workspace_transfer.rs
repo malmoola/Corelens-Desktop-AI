@@ -68,9 +68,9 @@ pub fn stamp_of_project(
     }))
 }
 
-/// A project's JSON with the stamp put beside its `meta`, replacing any
-/// stamp the text already carried; with none, without one.
-pub fn stamped(json: &str, stamp: Option<&WorkspaceStamp>) -> Result<String, String> {
+/// A project's JSON, parsed, with the stamp put beside its `meta`,
+/// replacing any stamp the text already carried; with none, without one.
+pub fn with_stamp(json: &str, stamp: Option<&WorkspaceStamp>) -> Result<serde_json::Value, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("That is not a Corelens project: {e}"))?;
     let object = value
@@ -83,7 +83,7 @@ pub fn stamped(json: &str, stamp: Option<&WorkspaceStamp>) -> Result<String, Str
         ),
         None => object.remove(STAMP_KEY),
     };
-    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+    Ok(value)
 }
 
 /// The stamp a project's JSON carries; none when it carries none, as an
@@ -356,8 +356,8 @@ mod tests {
                 assistants: false
             }
         );
-        let text = stamped(&project("p1", 5), Some(&stamp)).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let value = with_stamp(&project("p1", 5), Some(&stamp)).unwrap();
+        let text = value.to_string();
         let keys: Vec<&String> = value[STAMP_KEY].as_object().unwrap().keys().collect();
         assert_eq!(
             keys,

@@ -4,7 +4,7 @@
  * A device can be drawn on several pages. Its drawings are one device: the
  * same name on different pages, with a hostname and a primary address that
  * agree wherever both drawings carry one. Two things of one name on one
- * page, or with addresses that differ, are two.
+ * page, or with addresses or SSH ports that differ, are two.
  *
  * A device is named the way a person would name it: its label, hostname,
  * DNS name, the hostname its prompt showed, any of its addresses or its id;
@@ -14,6 +14,7 @@
  *
  * Pure: a document in, nothing changed.
  */
+import { ownPort } from './devicePort';
 import type { ProjectDocument, TopoNode } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
 
@@ -38,18 +39,40 @@ function addressesOf(n: TopoNode): string[] {
   return [...all.filter((a) => a.isPrimary), ...all.filter((a) => !a.isPrimary)].map((a) => a.address.trim());
 }
 
-function identityOf(n: TopoNode): [string, string, string] {
-  return [lower(dataOf(n).label), lower(dataOf(n).hostname), (addressesOf(n)[0] ?? '').toLowerCase()];
+/** The name, the hostname, the address, and the SSH port a drawing keeps:
+ *  two boxes can answer on one address, each on its own port. */
+type Identity = [string, string, string, string];
+
+function identityOf(n: TopoNode): Identity {
+  return [lower(dataOf(n).label), lower(dataOf(n).hostname), (addressesOf(n)[0] ?? '').toLowerCase(), String(ownPort(dataOf(n)) ?? '')];
 }
 
-function agree(a: [string, string, string], b: [string, string, string]): boolean {
+function agree(a: Identity, b: Identity): boolean {
   const fits = (x: string, y: string) => !x || !y || x === y;
-  return a[0] !== '' && a[0] === b[0] && fits(a[1], b[1]) && fits(a[2], b[2]);
+  return a[0] !== '' && a[0] === b[0] && fits(a[1], b[1]) && fits(a[2], b[2]) && fits(a[3], b[3]);
 }
 
-/** Every device of the document, each with all of its drawings. */
+/**
+ * Every device of the document, each with all of its drawings.
+ *
+ * Of two boxes of one name behind one address, a drawing that keeps no port
+ * is the one on the usual port: where its page shows the box that keeps a
+ * port as well, it is not taken for another drawing of that one.
+ */
 export function knownDevices(doc: ProjectDocument): KnownDevice[] {
-  const groups: { device: KnownDevice; identities: [string, string, string][] }[] = [];
+  const ported = new Map<string, Identity[]>();
+  for (const page of doc.pages) {
+    for (const node of page.nodes) {
+      if (node.type !== 'device') continue;
+      const id = identityOf(node);
+      if (id[3]) ported.set(`${page.id}|${id[0]}`, [...(ported.get(`${page.id}|${id[0]}`) ?? []), id]);
+    }
+  }
+  const beside = (pageId: string, id: Identity, port: string) =>
+    (ported.get(`${pageId}|${id[0]}`) ?? []).some((x) => x[3] === port && agree(x, [id[0], id[1], id[2], port]));
+  const one = (aPage: string, a: Identity, bPage: string, b: Identity) =>
+    agree(a, b) && (a[3] === b[3] || ((a[3] !== '' || !beside(aPage, a, b[3])) && (b[3] !== '' || !beside(bPage, b, a[3]))));
+  const groups: { device: KnownDevice; identities: Identity[] }[] = [];
   const byName = new Map<string, number[]>();
   for (const page of doc.pages) {
     for (const node of page.nodes) {
@@ -57,7 +80,7 @@ export function knownDevices(doc: ProjectDocument): KnownDevice[] {
       const id = identityOf(node);
       const drawing: Drawing = { node, pageId: page.id, pageName: page.name };
       const joined = (byName.get(id[0]) ?? []).find((g) =>
-        groups[g]!.device.drawings.every((d, i) => d.pageId !== page.id && agree(groups[g]!.identities[i]!, id)),
+        groups[g]!.device.drawings.every((d, i) => d.pageId !== page.id && one(d.pageId, groups[g]!.identities[i]!, page.id, id)),
       );
       if (joined !== undefined) {
         groups[joined]!.device.drawings.push(drawing);

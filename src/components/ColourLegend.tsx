@@ -11,20 +11,29 @@
  * (`diagramLegend`), so it never explains a line the drawing does not
  * draw. The page can hide it (`legendHidden`), and an export follows.
  */
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useSyncExternalStore } from 'react';
 
 import { useStore, type TopoEdge, type TopoNode } from '../state/store';
+import { useCrumbRoom } from '../state/crumbRoom';
 import { pageEdgesAsDrawn, pageNodesAsDrawn } from '../state/chromeSelectors';
 import { legendFor, type ColourBy } from '../lib/tinting';
 import { activePage } from '../lib/pages';
 import { diagramLegend, legendLabel, type LegendEntry } from '../lib/diagramLegend';
 import { linkMarkColours } from '../theme';
+import type { DeviceType } from '../types/domain';
+import { DEVICE_LABEL } from './icons';
+import { crowdedLinks, subscribeChips } from './edges/chipRegistry';
 import { t, type MessageKey } from '../i18n';
-import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
+import { BLUEPRINT_THEME, colouringFor, groundFor } from '../themes/blueprint-classic';
 import { BlueprintSwatch } from '../themes/blueprint-classic/BlueprintPanels';
+
+/** A kind of device by the name the shapes panel gives it. */
+const kindName = (key: string) => DEVICE_LABEL[key as DeviceType] ?? key;
 
 /** What the legend is headed with, per way of colouring. */
 const WHAT = (by: ColourBy) => t(`colourBy.${by}` as MessageKey);
+
+const none = () => 0;
 
 export const ColourLegend = memo(function ColourLegend() {
   // What each device and link is, not where it stands or whether it is
@@ -34,7 +43,7 @@ export const ColourLegend = memo(function ColourLegend() {
   const edges = useStore(pageEdgesAsDrawn) as TopoEdge[];
   const hideManagement = useStore((s) => activePage(s.doc).canvas.hideManagement);
   const hidden = useStore((s) => activePage(s.doc).canvas.legendHidden === true);
-  const colourBy = useStore((s) => activePage(s.doc).canvas.colourBy ?? 'health');
+  const colourBy = useStore((s) => colouringFor(s.settings.canvasTheme, activePage(s.doc).canvas.colourBy));
   const theme = useStore((s) => s.settings.canvasTheme);
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const setCanvas = useStore((s) => s.setCanvas);
@@ -45,7 +54,7 @@ export const ColourLegend = memo(function ColourLegend() {
   const session = useStore((s) => (blueprint ? s.session : null));
 
   const items = useMemo(
-    () => legendFor(nodes, colourBy, ground),
+    () => legendFor(nodes, colourBy, ground, colourBy === 'role' ? kindName : undefined),
     [nodes, colourBy, ground],
   );
 
@@ -57,7 +66,16 @@ export const ColourLegend = memo(function ColourLegend() {
     }),
     [nodes, edges, theme, hideManagement, health, session],
   );
-  if (hidden) return null;
+  // The breadcrumb stands in the same corner: the legend starts under it.
+  const crumbs = useCrumbRoom((s) => s.height);
+  const room = crumbs > 0 ? ({ '--crumbs-room': `${crumbs}px` } as React.CSSProperties) : undefined;
+  // On paper a link cannot be pointed at: how many have no room for their
+  // port labels is said with the key, or in its place.
+  const onPaper = useStore((s) => s.printing && (s.doc.portLabels ?? 'always') === 'always');
+  const left = useSyncExternalStore(subscribeChips, onPaper ? crowdedLinks : none);
+  const note = left > 0 && <p className="cv-help" data-region="ports-left-out">{t('export.portsLeftOut', { count: left })}</p>;
+  const alone = note ? <div className="cv-legend" data-region="legend">{note}</div> : null;
+  if (hidden) return alone;
 
   const linkColours = linkMarkColours(ground);
   const swatch = (i: LegendEntry) =>
@@ -84,10 +102,10 @@ export const ColourLegend = memo(function ColourLegend() {
     </div>
   );
 
-  if (colourBy === 'health') return links ? <div className="cv-legend" data-region="legend">{links}</div> : null;
+  if (colourBy === 'health') return links ? <div className="cv-legend" data-region="legend" style={room}>{links}{note}</div> : alone;
 
   return (
-    <div className="cv-legend" data-region="legend" aria-label={t('colourLegend.label', { what: WHAT(colourBy) })} data-colour-by={colourBy}>
+    <div className="cv-legend" data-region="legend" style={room} aria-label={t('colourLegend.label', { what: WHAT(colourBy) })} data-colour-by={colourBy}>
       <div className="cv-legend-head">
         <span>{WHAT(colourBy)}</span>
         <button
@@ -106,7 +124,7 @@ export const ColourLegend = memo(function ColourLegend() {
           {items.slice(0, 24).map((i) => (
             <span key={i.key} className="cv-legend-item">
               <i style={{ background: i.colour }} />
-              <span className="cv-legend-key">{i.key}</span>
+              <span className="cv-legend-key">{i.name}</span>
               <span className="cv-legend-count">{i.count}</span>
             </span>
           ))}
@@ -116,6 +134,7 @@ export const ColourLegend = memo(function ColourLegend() {
         </div>
       )}
       {links}
+      {note}
     </div>
   );
 });

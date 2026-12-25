@@ -3,7 +3,7 @@
 # reads the output. A committed change is saved, so there is no unsaved
 # check. Not yet met on a device.
 format: 1
-version: 2
+version: 3
 platform: paloalto_panos
 name: Palo Alto (PAN-OS)
 verified: docs
@@ -88,6 +88,11 @@ commands:
     parser: ntc
     depth: quick
     path: true
+  # A static route whose next hop is Discard drops the packet, but what this
+  # lookup prints for one is in no Palo Alto document found (the CLI quick
+  # start and the knowledge base show a route that forwards, and none), so
+  # no check here speaks of a null route; `show routing route` prints
+  # `discard` for one, over the whole table and not for a destination.
   - id: route_to_dst
     command: test routing fib-lookup virtual-router default ip {dst}
     depth: quick
@@ -179,6 +184,7 @@ checks:
     severity: warning
     says: "{interface} on {device} is up at half duplex ({speed})."
     key: [interface]
+    names: { port: "{interface}" }
     evidence: [speed, duplex]
     passed: Every interface that is up runs full duplex.
   - id: fw.vpn_down

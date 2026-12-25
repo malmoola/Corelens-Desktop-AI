@@ -222,7 +222,7 @@ for (const [what, secret] of Object.entries(SECRETS)) {
 // Every key written must be one the backend's allow-list accepts. A key it
 // rejects is a silent no-op, which would look like "it did not save".
 const ALLOWED = new Set([
-  "backupFolder", "exportFolder", "iconLibraryDir", "addressPreference",
+  "backupFolder", "exportFolder", "iconLibraryDir",
   "scanSeed", "scanSubnets", "scanPort", "scanMaxHops", "scanCredentialId",
   // The SNMP credentials' shape as one JSON string. Never their
   // secrets — the check above asserts that.
@@ -239,6 +239,14 @@ const ALLOWED = new Set([
   // How hard a run pushes: at once, each device's time, the retries, the
   // gaps and the pause, as numbers in one JSON string.
   "scanPace",
+  // The most devices one run may visit, a number.
+  "scanMaxDevices",
+  // How the estate is reached: the older-SSH addresses, the jump server
+  // (address, port, saved login by id, reach) and the API login by id.
+  "scanLegacySsh", "scanJumpServer", "scanApiCredentialId",
+  // The collector's options under Advanced: the platform and role given,
+  // light commands only, and the FMC's address.
+  "scanOsHint", "scanRole", "scanLightOnly", "scanFmcHost",
 ]);
 const rejected = writes.map((w) => w.key).filter((k) => !ALLOWED.has(k));
 check("every key written is one the backend actually stores",
@@ -387,6 +395,30 @@ check("the tick that forbids the older SSH algorithms is off by default", (await
 await forbidOlder.check();
 await settle(page);
 
+// The most devices one run may visit, the older-SSH addresses and the jump
+// server: kept with the project, by address and id only.
+const mostDevices = page.locator('[data-field="discover-max-devices"]');
+check("the most devices a run visits starts at 500", (await mostDevices.count()) === 1 && (await mostDevices.inputValue()) === "500");
+check("and offers 100 to 5,000",
+  JSON.stringify(await mostDevices.locator("option").evaluateAll((os) => os.map((o) => o.value))) === JSON.stringify(["100", "250", "500", "1000", "2000", "5000"]));
+await mostDevices.selectOption("2000");
+await page.locator('[data-region="legacy-ssh"] input').fill("192.0.2.31");
+await page.locator('[data-region="jump-server"] input[type="checkbox"]').check();
+await settle(page);
+const jumpHostField = () => page.locator('[data-region="jump-server"] .cv-field', { has: page.locator('span:text-is("Jump server")') }).locator("input").first();
+await jumpHostField().fill("192.0.2.10");
+await settle(page);
+const reached = (await page.evaluate(() => window.__cvSettings));
+check("the most devices chosen is kept as a number", reached.scanMaxDevices === "2000", JSON.stringify(reached.scanMaxDevices));
+check("the older-SSH addresses are kept", reached.scanLegacySsh === "192.0.2.31", JSON.stringify(reached.scanLegacySsh));
+const jumpKept = (() => { try { return JSON.parse(reached.scanJumpServer ?? "null"); } catch { return null; } })();
+check("the jump server is kept, ticked, with its address", jumpKept?.on === true && jumpKept?.host === "192.0.2.10", String(reached.scanJumpServer));
+check("as its five fields and nothing else",
+  !!jumpKept && Object.keys(jumpKept).every((k) => ["on", "host", "port", "credentialId", "reach"].includes(k)), String(reached.scanJumpServer));
+for (const [what, secret] of Object.entries(SECRETS)) {
+  check(`the jump server's setting holds no ${what}`, !String(reached.scanJumpServer).includes(secret));
+}
+
 // ------------------------------------------------- and it survives a restart
 
 await page.reload({ waitUntil: "networkidle" });
@@ -401,6 +433,13 @@ check("the subnet comes back after a restart", subnetBack === "192.168.77.0/24",
 check("and so does the tick that forbids the older SSH algorithms",
   await page.locator('[data-region="forbid-older-ssh"] input').isChecked().catch(() => false),
   JSON.stringify((await page.evaluate(() => window.__cvSettings)).scanForbidOlderSsh));
+check("and the most devices a run visits",
+  (await page.locator('[data-field="discover-max-devices"]').inputValue().catch(() => "")) === "2000");
+check("and the older-SSH addresses",
+  (await page.locator('[data-region="legacy-ssh"] input').inputValue().catch(() => "")) === "192.0.2.31");
+check("and the jump server, still ticked, with its address",
+  (await page.locator('[data-region="jump-server"] input[type="checkbox"]').isChecked().catch(() => false))
+    && (await jumpHostField().inputValue().catch(() => "")) === "192.0.2.10");
 
 // Read from the settings table rather than the field: with a credential kept
 // for the project the row shows the chooser, and the typed user is not on

@@ -2,8 +2,8 @@
 // marker and nothing else, so a fresh profile sees it even when the shared
 // folder already lists projects, and a database that has the marker never
 // does. Skip, Escape and Finish all remember it. Its update question starts
-// unticked, and nothing is sent before it is answered yes. The App Store
-// edition is not asked. Help and the start screen show it again.
+// unticked, and nothing is sent before it is answered yes. Help and the
+// start screen show it again.
 //
 // Every "restart" is a fresh browser page; what the stubbed backend keeps
 // (its settings table) lives here, in the harness, and is handed to each.
@@ -29,7 +29,7 @@ const project = { meta: meta("w-local", "Welcome lab"), documentVersion: 1, docu
 const shared = { [`${ROOT}/branch-3`]: { meta: meta("w-shared", "Branch 3 refresh") } };
 
 /** The stubbed backend's memory between restarts. */
-const backend = { stored: {}, edition: undefined, projects: [] };
+const backend = { stored: {}, projects: [] };
 
 const browser = await chromium.launch();
 let page = null;
@@ -43,7 +43,7 @@ const start = async (fresh) => {
   }
   if (fresh) backend.stored = fresh;
   page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
-  await page.addInitScript(({ stored, edition, projects, shared, DATA_DIR }) => {
+  await page.addInitScript(({ stored, projects, shared, DATA_DIR }) => {
     window.__stored = { ...stored };
     window.__calls = [];
     let next = 1;
@@ -70,13 +70,13 @@ const start = async (fresh) => {
           return window.__holdLocalOnly ? new Promise((r) => { window.__releaseLocalOnly = r; }).then(answer) : answer();
         }
         if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: null })));
-        if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1, ...(edition ? { edition } : {}) });
+        if (cmd === "app_info") return Promise.resolve({ version: "2.30.0", data_dir: DATA_DIR, document_version: 1 });
         if (cmd === "check_for_update") return Promise.resolve({ current: "2.30.0", available: null });
         if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
         return Promise.resolve([]);
       },
     };
-  }, { stored: backend.stored, edition: backend.edition, projects: backend.projects, shared, DATA_DIR });
+  }, { stored: backend.stored, projects: backend.projects, shared, DATA_DIR });
   page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await page.goto(URL, { waitUntil: "networkidle" });
   await settle(page);
@@ -294,25 +294,8 @@ await welcome().locator('[data-action="welcome-finish"]').click();
 await settle(page);
 check("Finish without the tick changes no setting it was not asked to", (await stored()).updateCheckOnStart === undefined);
 
-// ---------------------------------- the App Store edition
-backend.projects = [];
-backend.edition = "store";
-await start({});
-check("the store edition shows the welcome", (await welcome().count()) === 1);
-check("in four steps: it is not asked about updates", /Step 1 of 4/i.test(await welcome().innerText()));
-await next();
-const storeSends = await welcome().locator('[data-region="welcome-sends"] li').evaluateAll((els) => els.map((e) => e.getAttribute("data-sends")));
-check("its list leaves the update check out", JSON.stringify(storeSends) === JSON.stringify(["ai", "meraki", "devices"]), JSON.stringify(storeSends));
-await welcome().locator('[data-action="welcome-back"]').click();
-await settle(page);
-const storeText = (await walkText()).replace(/Your first workspace[\s\S]*$/, "");
-check("and no step names the update check", !/update/i.test(storeText), storeText.slice(0, 200));
-await welcome().locator('[data-action="welcome-finish"]').click();
-await settle(page);
-check("Finish remembers it there too", (await stored()).welcomeSeen === "1" && (await stored()).updateCheckOnStart === undefined);
-
 // ---------------------------------- no word of a sale
-backend.edition = undefined;
+backend.projects = [];
 await start({});
 const directText = await walkText();
 check("nothing in it suggests a purchase or a licence", !/\b(buy|bought|purchase|price|paid|pay|trial|subscri\w*|licen[cs]e|activat\w*|register)\b/i.test(directText), directText.match(/\b(buy|bought|purchase|price|paid|pay|trial|subscri\w*|licen[cs]e|activat\w*|register)\b/i)?.[0] ?? "");

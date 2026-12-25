@@ -13,6 +13,7 @@
 //! it on, that interface's VLAN, the access lists the VTY lines are
 //! guarded by.
 
+use corelens_diagnose::report::counted;
 use serde::{Deserialize, Serialize};
 
 use super::diff;
@@ -690,7 +691,10 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         class = Class::High;
     }
     let summary = match (class, hard_blocks.len()) {
-        (_, n) if n > 0 => format!("{n} line(s) can cut the device off or restart it; type the device's name to approve."),
+        (_, n) if n > 0 => format!(
+            "{} can cut the device off or restart it; type the device's name to approve.",
+            counted(n, "line", "lines")
+        ),
         (Class::Low, _) => "Labels and descriptions only; traffic is not affected.".into(),
         (Class::Medium, _) => "Changes how ports or features behave; traffic through them may be affected.".into(),
         (Class::High, _) => "Can stop traffic: interfaces, routing, access lists or spanning tree; type the device's name to approve.".into(),

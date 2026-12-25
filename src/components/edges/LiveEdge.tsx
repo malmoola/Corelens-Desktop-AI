@@ -10,14 +10,15 @@ import {
 } from '@xyflow/react';
 
 import { followPointer } from '../../lib/pointerDrag';
-import { EdgeLabelRenderer } from '../flowLayers';
+import { EdgeLabelRenderer, ViewportPortal } from '../flowLayers';
 import type { DeviceNodeData, HealthStatus, LinkData } from '../../types/domain';
 import type { TopoNode } from '../../state/store';
 import { useStore } from '../../state/store';
 import { linkViewOf, manyLinksSelected, useSameFields } from '../../state/canvasSelectors';
 import { shouldAnimate } from '../../health/evaluate';
 import { STATUS_COLOR_DARK, canvasPalette, statusColors } from '../../theme';
-import { capPath, capsFor, doubleMaskBox, doubleWidths, strokeFor } from '../../lib/linkStyle';
+import { capPath, capsFor, doubleStroke, strokeFor } from '../../lib/linkStyle';
+import { doublePath } from '../../lib/doublePath';
 import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintCaps, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
 import { ManyLinksSelected } from './manyLinks';
@@ -27,7 +28,7 @@ import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
 import { type LinkLayout, canvasShapeOf, orthoPoints } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
-import { fractionWhereYReaches, measurePath, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
+import { fractionWhereYReaches, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
 import { linkLayoutOf, useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
 import { sameLinkProps } from '../../lib/flowMemo';
@@ -41,7 +42,8 @@ import { SIDE_TO_POSITION } from '../../lib/floatingAnchor';
 import { centreLabelFraction, portChipBox, portLabelAnchors, shortPortLabel } from '../../lib/portLabels';
 import { portScale, subscribePortScale } from './portScale';
 import { chipPush, chipPushKey, forgetChip, registerChip, subscribeChips } from './chipRegistry';
-import { portCountOf, portedOf, portsAlong, sideToward } from '../../lib/portPoints';
+import { portCountOf, portedOf, portsAlong } from '../../lib/portPoints';
+import { portSideFor } from '../../lib/ringHit';
 import { dragSegment, pathVertices, segmentGrips } from '../../lib/elbowRoute';
 import {
   MAX_EDGES_FOR_JUMPS,
@@ -59,7 +61,7 @@ import { setDots } from './dotStreams';
 import { t } from '../../i18n';
 import { useEdgeHitHost, type EdgeLayerHosts } from './edgeHitLayer';
 import { useFoldView } from '../../state/foldView';
-import { dropEnd, endDragAt, registerEndDrag, useLinkGesture, type PressLike } from './endDrag';
+import { drawnUnder, dropEnd, endDragAt, leftOwnDevice, nameUnder, registerEndDrag, releaseEnd, useLinkGesture, type EndDragOptions, type PressLike } from './endDrag';
 
 /** Kept as a named export because the diagram exporter and several panels
  *  import it. The canvas uses the ground-aware set instead. */
@@ -192,7 +194,7 @@ function linkTooltip(p: { source: string; target: string; data: LinkData }): str
   const nameOf = (node: TopoNode | undefined, nodeId: string) => (node?.data as DeviceNodeData | undefined)?.label ?? nodeId;
   const sp = data.sourcePortLabel?.trim();
   const tp = data.targetPortLabel?.trim();
-  const bundleMembers = /(\d+) bundled ports: ([^\n]+)/.exec(data.notes ?? '');
+  const bundleMembers = /(\d+) bundled ports?: ([^\n]+)/.exec(data.notes ?? '');
   const ends = {
     a: nameOf(pageNodeById(page, source), source),
     aPort: sp || '?',
@@ -234,6 +236,10 @@ function LiveEdgeInner(props: EdgeProps) {
   // group opened by hand, the fold it can go back into.
   const fold = (props.data as { fold?: { count: number; members: string[] } } | undefined)?.fold;
   const foldOpen = (props.data as { foldOpen?: string } | undefined)?.foldOpen;
+  // Faded by a filter or a focus: the canvas fades the line, which is in
+  // React Flow's own group, and what is written on the link is in a layer of
+  // its own and fades by this.
+  const faded = (props.data as { dimmed?: boolean } | undefined)?.dimmed ? ' is-dimmed' : '';
   // The project's choice of when port labels show. Hidden, there are no
   // chips to draw, place or push apart; the names stay on the link and in
   // the inspector.
@@ -265,7 +271,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const manySelected = useStore((s) => selected && manyLinksSelected(s));
   const {
     reduceMotion, ground, theme, sourceKind, sourceType, targetKind, targetType, nodeStyle, jumpsEnabled, status, along,
-    sourceSelected, sourceNameBlock, sourceBoxBottom, targetSelected, targetNameBlock, targetBoxBottom,
+    sourceSelected, sourceNameBlock, sourceBoxBottom, sourceStatusRoom, targetSelected, targetNameBlock, targetBoxBottom, targetStatusRoom,
     picked, fills,
   } = useStore(useSameFields((s) => linkViewOf(s, {
     id, source, target, leader: isLeader, portChips: wantsPortChips, labelled: wantsPortChips || Boolean(data.label),
@@ -307,7 +313,10 @@ function LiveEdgeInner(props: EdgeProps) {
      *  outline's normal there when a curve leaves along it. */
     side?: Side;
     n?: { x: number; y: number };
-    /** The device and connection point the end has snapped to. */
+    /** Where the pointer is: the end may be drawn elsewhere on the device. */
+    pointer?: { x: number; y: number };
+    /** The device and connection point the end has snapped to; with no
+     *  point, the device alone, the end left for the layout to place. */
     snapTo?: string;
     anchor?: { x: number; y: number };
     /** The port snapped to, and the device whose ports are shown. */
@@ -439,11 +448,11 @@ function LiveEdgeInner(props: EdgeProps) {
         rank,
         centreW,
         k: portK,
-        source: { text: sourcePortText, nameBottom: sourceNameBottom },
-        target: { text: targetPortText, nameBottom: targetNameBottom },
+        source: { text: sourcePortText, nameBottom: sourceNameBottom, spare: sourceStatusRoom },
+        target: { text: targetPortText, nameBottom: targetNameBottom, spare: targetStatusRoom },
       })
       : null),
-    [wantsPortChips, id, edgePath, rank, sourceNameBottom, targetNameBottom, centreW, sourcePortText, targetPortText, portK],
+    [wantsPortChips, id, edgePath, rank, sourceNameBottom, targetNameBottom, sourceStatusRoom, targetStatusRoom, centreW, sourcePortText, targetPortText, portK],
   );
   // Each chip is registered where it would rest, and pushed clear of every
   // other link's chips in one pass. A chip dragged into place is registered
@@ -476,16 +485,19 @@ function LiveEdgeInner(props: EdgeProps) {
   }, [id]);
   // Shown on hover, a chip waits until its link or the device at its end
   // is selected or pointed at (`is-on-hover`; the pointed-at half is the
-  // traced link's stylesheet rule). Shown always, every chip is drawn at
+  // stylesheet rule for the traced link and for the device under the
+  // pointer, which finds the chip by `data-node`). Shown always, every chip is drawn at
   // every zoom the labels are drawn at, a crowded device's too: the chips
   // grow and are pushed apart along their links instead.
   // Selected (`picked`) means either way it can be: on the canvas, or
   // through the store from a table row or the inspector.
-  // A chip that found no free place along its own link is not drawn there
-  // (`is-crowded`) rather than drawn off it, unless the link is selected or
-  // pointed at, or the view is close enough for every chip.
+  // Where one of a link's two chips found no free place along it, neither is
+  // drawn (`is-crowded`), rather than one drawn where it reads as another
+  // link's port or as the port at the far end, unless the link is selected
+  // or pointed at. That is so at every zoom: the chips and the room between
+  // the links are enlarged alike.
   const chipClass = (end: 'source' | 'target', endSelected: boolean, crowded: boolean | undefined) =>
-    `cv-edge-label cv-edge-port nodrag nopan${portMode === 'hover' && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-on-hover' : ''}${crowded && !selected ? ' is-crowded' : ''}`;
+    `cv-edge-label cv-edge-port nodrag nopan${portMode === 'hover' && !selected && !endSelected && picked !== 'link' && picked !== end ? ' is-on-hover' : ''}${crowded && !selected && picked !== 'link' ? ' is-crowded' : ''}${faded}`;
   // Grown with the zoom, from the canvas's own size for the text; a size
   // set on the link's port labels by hand still has the last word.
   const chipSize = portK === 1 ? undefined : { fontSize: `calc(var(--canvas-text-xs) * ${portK})` };
@@ -583,11 +595,12 @@ function LiveEdgeInner(props: EdgeProps) {
   const anchorDragRef = useRef(anchorDrag);
   // eslint-disable-next-line react-hooks/refs -- latest-value ref, read only by listeners and callbacks after render
   anchorDragRef.current = anchorDrag;
-  const dragAnchorEnd = (which: 'source' | 'target') => (e: PressLike) => {
+  const dragAnchorEnd = (which: 'source' | 'target', opts?: EndDragOptions) => (e: PressLike) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     const ownId = which === 'source' ? source : target;
+    let giveUp = () => {};
     // The ported device under the pointer, whose ports are drawn.
     const portedUnder = (f: { x: number; y: number }) => {
       const nodes = activePage(useStore.getState().doc).nodes;
@@ -603,21 +616,34 @@ function LiveEdgeInner(props: EdgeProps) {
     // shows where it will land.
     const move = (ev: PointerEvent) => {
       const f = rf.screenToFlowPosition({ x: ev.clientX, y: ev.clientY });
-      setAnchorDrag({ ...endDragAt(which, ownId, f, rf.getZoom(), shapeOf), near: portedUnder(f) });
+      const drawn = new Set(rf.getNodes().map((node) => node.id));
+      const at = endDragAt({ which, ownId, otherId: which === 'source' ? target : source, f, zoom: rf.getZoom(), shapeOf, under: drawnUnder(ev.clientX, ev.clientY), named: nameUnder(ev.clientX, ev.clientY), drawn });
+      // Taken through its device's ring, the end goes round that device
+      // and no further: away from it, the drag is whatever its taker makes
+      // of it, and the end is back where it was.
+      if (opts?.leaves) {
+        const own = activePage(useStore.getState().doc).nodes.find((n) => n.id === ownId);
+        if (!own || leftOwnDevice(at, shapeOf(own), f, rf.getZoom(), ownId)) {
+          giveUp();
+          opts.leaves(ev);
+          return;
+        }
+      }
+      setAnchorDrag({ ...at, near: portedUnder(f) });
     };
     const finish = () => {
       setAnchorDrag(null);
       useLinkGesture.getState().set(false);
     };
     const up = () => {
-      // eslint-disable-next-line react-hooks/refs -- read inside a pointer listener, not during render
+      // Read inside a pointer listener, not during render.
       const final = anchorDragRef.current;
       finish();
       if (!final) return;
       dropEnd({ edgeId: id, which, source, target, final, drawn: new Set(rf.getNodes().map((node) => node.id)), shapeOf });
     };
     useLinkGesture.getState().set(true);
-    followPointer(window, move, up, finish);
+    giveUp = followPointer(window, move, up, finish);
   };
   // The ring band of a device takes hold of this link's ends through here.
   const startEndRef = useRef(dragAnchorEnd);
@@ -626,7 +652,7 @@ function LiveEdgeInner(props: EdgeProps) {
   // A fold of parallel links stands for several links and has no ends of
   // its own to move.
   const isFold = fold !== undefined;
-  useEffect(() => (isFold ? undefined : registerEndDrag(id, (which, e) => startEndRef.current(which)(e))), [id, isFold]);
+  useEffect(() => (isFold ? undefined : registerEndDrag(id, (which, e, opts) => startEndRef.current(which, opts)(e))), [id, isFold]);
 
   // A step link's segment grip. Dragging slides the run orthogonally
   // (dragSegment keeps every corner at 90°); a press-and-hold that never moves
@@ -783,14 +809,10 @@ function LiveEdgeInner(props: EdgeProps) {
     return withJumps(edgePath, hops as { x: number; y: number }[], hopRadius);
   }, [edgePath, livePath, wps.length, wpDrag, hops, hopRadius]);
 
-  // The mask a double line is cut with reaches as far as the line and no
-  // further: the box its path lies in, with room for the stroke and a hop.
-  // A mask over the whole plane was an area the engine painted and kept for
-  // each bundle, every time one moved.
-  const maskBox = useMemo(
-    () => (double ? doubleMaskBox(measurePath(livePath), width, hopRadius) : null),
-    [double, livePath, width, hopRadius],
-  );
+  // A bundle is two thin lines with whatever is under the link showing
+  // between them, each a path of its own: see doublePath.ts.
+  const pair = useMemo(() => (double ? doubleStroke(width, selected) : null), [double, width, selected]);
+  const pairPath = useMemo(() => (pair ? doublePath(drawnPath, pair.off) : ''), [pair, drawnPath]);
 
   const dash = isLeader ? (data.lineStyle === 'solid' ? undefined : '4 4') : stroke.dash;
   const caps = isLeader
@@ -912,24 +934,14 @@ function LiveEdgeInner(props: EdgeProps) {
           a canvas now; they already carry direction, so the crawl bought
           very little. */}
 
-      {/* A bundle is two thin lines with the ground between them: the line
-          drawn wide, and its middle cut out by a mask, so whatever is under
-          the link shows through — the page, the desk, a zone. */}
-      {double && maskBox && (
-        <mask id={`cv-double-${id}`} maskUnits="userSpaceOnUse" x={maskBox.x} y={maskBox.y} width={maskBox.w} height={maskBox.h}>
-          <path d={drawnPath} fill="none" stroke="white" strokeWidth={doubleWidths(width).outer + 4} />
-          <path d={drawnPath} fill="none" stroke="black" strokeWidth={doubleWidths(width).gap} />
-        </mask>
-      )}
       <BaseEdge
         id={id}
-        path={drawnPath}
-        mask={double && maskBox ? `url(#cv-double-${id})` : undefined}
+        path={pairPath || drawnPath}
         data-kind={double ? 'bundle' : undefined}
         data-dots={dotCount || undefined}
         style={{
           stroke: lineColor,
-          strokeWidth: isLeader ? 1 : double ? doubleWidths(selected ? width + 1 : width).outer : selected ? width + 1.5 : width,
+          strokeWidth: isLeader ? 1 : pair ? pair.width : selected ? width + 1.5 : width,
           strokeDasharray: dash,
           opacity: isLeader ? 0.85 : status === 'disabled' ? 0.55 : 1,
           filter: selected && !manySelected ? `drop-shadow(0 0 6px ${lineColor})` : undefined,
@@ -945,8 +957,8 @@ function LiveEdgeInner(props: EdgeProps) {
         // path here used to duplicate both.
         interactionWidth={18}
       />
-      {/* The arrowheads of a double line go on a path of their own, outside
-          the mask that would cut them in half and at the line's own scale. */}
+      {/* The arrowheads of a double line go on a path of their own, down its
+          middle and at the link's own scale: one for the two lines. */}
       {double && (markerEnd || markerStart) && (
         <path d={drawnPath} fill="none" stroke="none" strokeWidth={width} markerEnd={markerEnd} markerStart={markerStart} />
       )}
@@ -976,7 +988,7 @@ function LiveEdgeInner(props: EdgeProps) {
         {bp?.wan && (
           // A carrier circuit: a bolt at the middle of the line.
           <svg
-            className="cv-bp-bolt"
+            className={`cv-bp-bolt${faded}`}
             data-edge={id}
             width="14"
             height="14"
@@ -990,7 +1002,7 @@ function LiveEdgeInner(props: EdgeProps) {
         {fold && (
           <button
             type="button"
-            className="cv-link-fold nodrag nopan"
+            className={`cv-link-fold nodrag nopan${faded}`}
             data-edge={id}
             data-status={status}
             title={t('link.fold.hint')}
@@ -1005,7 +1017,7 @@ function LiveEdgeInner(props: EdgeProps) {
         )}
         {sameMembers && (
           <span
-            className="cv-link-fold is-same nodrag nopan"
+            className={`cv-link-fold is-same nodrag nopan${faded}`}
             data-edge={id}
             data-status={status}
             title={t('link.same.hint', { count: sameMembers.length })}
@@ -1017,7 +1029,7 @@ function LiveEdgeInner(props: EdgeProps) {
         {foldOpen && (
           <button
             type="button"
-            className="cv-link-unfold nodrag nopan"
+            className={`cv-link-unfold nodrag nopan${faded}`}
             data-fold={foldOpen}
             title={t('link.foldBack.hint')}
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + 16}px)` }}
@@ -1034,6 +1046,7 @@ function LiveEdgeInner(props: EdgeProps) {
             className={chipClass('source', sourceSelected, sourcePush.hidden)}
             data-edge={id}
             data-end="source"
+            data-node={source}
             title={sourcePortFull}
             style={{
               ...chipSize,
@@ -1054,7 +1067,7 @@ function LiveEdgeInner(props: EdgeProps) {
 
         {data.label || cableTag(data) ? (
           <div
-            className={`cv-edge-label cv-edge-center${ownLines.length > 1 ? ' is-lines' : ''}`}
+            className={`cv-edge-label cv-edge-center${ownLines.length > 1 ? ' is-lines' : ''}${faded}`}
             data-edge={id}
             data-shift={labelShift || labelShiftX ? `${labelShiftX},${labelShift}` : undefined}
             style={{
@@ -1100,7 +1113,7 @@ function LiveEdgeInner(props: EdgeProps) {
           return (
             <div
               key={t.id}
-              className="cv-edge-flat nodrag nopan"
+              className={`cv-edge-flat nodrag nopan${faded}`}
               style={{ transform: `translate(-50%, -50%) translate(${pt.x}px, ${pt.y}px)` }}
               onPointerDown={editing ? undefined : beginLabelDrag(t.id, at)}
               onDoubleClick={(e) => {
@@ -1127,6 +1140,9 @@ function LiveEdgeInner(props: EdgeProps) {
           );
         })}
 
+        {/* What is taken hold of stands over the devices, not among the
+            labels under them. */}
+        {(alone || anchorDrag) && <ViewportPortal>
         {/* A step link edits by segment grips that slide orthogonally;
             A straight or curved link edits by free vertex/midpoint
             handles. One or the other, never both. */}
@@ -1140,7 +1156,7 @@ function LiveEdgeInner(props: EdgeProps) {
               onPointerDown={dragElbow(pathVertices(livePath), g.index)}
             />
           ))}
-        {alone && isBezier && (
+        {alone && isBezier && !lay?.past && (
           <div
             className="cv-edge-curve nodrag nopan"
             title={t('liveEdge.dragToChangeHow')}
@@ -1188,14 +1204,17 @@ function LiveEdgeInner(props: EdgeProps) {
             perimeter. Double-click puts that one end back on automatic —
             the other end's own anchor, if it has one, is untouched. */}
         {/* The ports of the device under the pointer, as ticks along
-            the side facing it, and the name of the one snapped to. One
+            the side they answer on (`portSideFor`), and the name of the one snapped to. One
             pixel, not none: an <svg> sized 0 is not rendered. */}
         {anchorDrag?.near && (() => {
-          const n = activePage(useStore.getState().doc).nodes.find((x) => x.id === anchorDrag.near);
+          const on = activePage(useStore.getState().doc).nodes;
+          const n = on.find((x) => x.id === anchorDrag.near);
           if (!n) return null;
+          const [ownId, otherId] = anchorDrag.which === 'source' ? [source, target] : [target, source];
+          const other = on.find((x) => x.id === otherId);
           const box = boxOf(n);
           const ported = portedOf(n.data as DeviceNodeData);
-          const side = sideToward(box, ported, { x: anchorDrag.x, y: anchorDrag.y });
+          const side = portSideFor(n, shapeOf(n), n.id === ownId || n.id === otherId, anchorDrag.pointer ?? { x: anchorDrag.x, y: anchorDrag.y }, other && shapeOf(other));
           return (
             <svg className="cv-port-ticks" data-node={n.id} data-side={side} width="1" height="1" overflow="visible" aria-hidden>
               {portsAlong(box, ported, side).map((p) => (
@@ -1224,12 +1243,7 @@ function LiveEdgeInner(props: EdgeProps) {
               onPointerDown={dragAnchorEnd('source')}
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                const store = useStore.getState();
-                store.commit();
-                store.updateEdgeData(id, {
-                  sourceAnchor: undefined,
-                  pinnedSides: data.targetAnchor ? true : undefined,
-                });
+                releaseEnd(id, 'source');
               }}
             />
             <div
@@ -1239,22 +1253,19 @@ function LiveEdgeInner(props: EdgeProps) {
               onPointerDown={dragAnchorEnd('target')}
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                const store = useStore.getState();
-                store.commit();
-                store.updateEdgeData(id, {
-                  targetAnchor: undefined,
-                  pinnedSides: data.sourceAnchor ? true : undefined,
-                });
+                releaseEnd(id, 'target');
               }}
             />
           </>
         )}
+        </ViewportPortal>}
 
         {targetPortText ? (
           <div
             className={chipClass('target', targetSelected, targetPush.hidden)}
             data-edge={id}
             data-end="target"
+            data-node={target}
             title={targetPortFull}
             style={{
               ...chipSize,
@@ -1334,10 +1345,12 @@ export const LiveEdge = memo(LiveEdgeOrSame, (a, b) => sameLinkProps(a, b, laidO
 // Said in the status line when a page first has more crossings than are
 // drawn with hops; the register says it once for a page. After what the
 // line already says: it comes a moment after a layout, whose own line says
-// how to undo it.
+// how to undo it. Alone it is about the page; after another line, it goes
+// when that one does.
 function sayAfter(said: string): void {
-  const { statusMessage, setStatusMessage } = useStore.getState();
-  setStatusMessage(statusMessage && !statusMessage.includes(said) ? `${statusMessage} ${said}` : said);
+  const { statusMessage, setStatusMessage, sayOfDiagram } = useStore.getState();
+  if (statusMessage && !statusMessage.includes(said)) setStatusMessage(`${statusMessage} ${said}`);
+  else sayOfDiagram(said);
 }
 subscribeHopLimit(() => sayAfter(t('canvas.hopsLimited')));
 // And when a page has more links drawn than hops are found for, so that

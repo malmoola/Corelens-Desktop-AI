@@ -36,6 +36,22 @@ export function credentialsUsedBy(doc: Pick<ProjectDocument, 'pages' | 'credenti
   return used;
 }
 
+/** Whether a package's sealed part holds any login. A project exported with
+ *  its logins that has none carries an empty one, which is no reason to say
+ *  it carries any, nor to ask for a passphrase. One of a shape this build
+ *  does not know is taken to hold some: its import says what is wrong. */
+export function carriesLogins(vault: unknown): boolean {
+  if (vault === null || vault === undefined) return false;
+  const held = (vault as { credentials?: unknown }).credentials;
+  return !Array.isArray(held) || held.length > 0;
+}
+
+/** How many logins it holds, where it says. */
+export function loginsHeld(vault: unknown): number {
+  const held = (vault as { credentials?: unknown } | null | undefined)?.credentials;
+  return Array.isArray(held) ? held.length : 0;
+}
+
 /** The saved logins a list of devices names, each once, in the order they
  *  are first met. */
 export function deviceCredentialIds(nodes: readonly { type?: string; data: unknown }[]): string[] {

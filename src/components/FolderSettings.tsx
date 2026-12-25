@@ -3,6 +3,8 @@ import { useState } from 'react';
 import { useStore } from '../state/store';
 import { isDesktop } from '../lib/ipc';
 import { t } from '../i18n';
+import { OpenAppSettings } from './OpenAppSettings';
+import { problemText } from '../lib/problem';
 
 /**
  * Where Corelens writes things, chosen once and remembered.
@@ -18,7 +20,7 @@ export function FolderSettings() {
   const [sharedProblem, setSharedProblem] = useState<string | null>(null);
   const sharedAct = (run: () => Promise<unknown>) => {
     setSharedProblem(null);
-    void run().catch((e: unknown) => setSharedProblem(e instanceof Error ? e.message : String(e)));
+    void run().catch((e: unknown) => setSharedProblem(problemText(e)));
   };
   // Both folders are a project's; with none open there is
   // nothing to keep them in, and the backend refuses the save.
@@ -26,7 +28,7 @@ export function FolderSettings() {
   const [problem, setProblem] = useState<{ which: 'backupFolder' | 'exportFolder'; text: string } | null>(null);
   const act = (which: 'backupFolder' | 'exportFolder', run: () => Promise<unknown>) => {
     setProblem(null);
-    void run().catch((e: unknown) => setProblem({ which, text: e instanceof Error ? e.message : String(e) }));
+    void run().catch((e: unknown) => setProblem({ which, text: problemText(e) }));
   };
 
   if (!isDesktop) {
@@ -121,6 +123,7 @@ export function FolderSettings() {
         <code className={projectFolder ? 'cv-folder-path' : 'cv-folder-path is-unset'}>
           {projectFolder ?? (sharedProjectsFolder ? t('folderSettings.notKeptShared') : t('folderSettings.needsSharedFolder'))}
         </code>
+        {!projectFolder && !sharedProjectsFolder && <p className="cv-open-settings"><OpenAppSettings section="shared" /></p>}
         <p className="cv-help">{t('folderSettings.sharedNote')}</p>
         {sharedProblem && <p className="cv-error cv-folder-problem">{t('folderSettings.notKeptWhy', { reason: sharedProblem })}</p>}
       </div>

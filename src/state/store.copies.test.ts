@@ -11,7 +11,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { ipc, type KeptStatus, type Placed, type ProjectPackage } from '../lib/ipc';
-import { useStore } from './store';
+import { abandonOpening, useStore } from './store';
 
 const meta = (updatedAt: number, name = 'Core upgrade') =>
   ({ id: 'p-kept', name, customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt, archived: false });
@@ -37,7 +37,7 @@ function backend(opts: { local: ProjectPackage; shared?: ProjectPackage; status?
   });
   vi.spyOn(ipc, 'keepProject').mockImplementation(async (_id, json, _yaml, known) => {
     kept.push({ json, known });
-    return { folder: '/shared/core-upgrade', overwrote: null, lock: null };
+    return { folder: '/shared/core-upgrade', lock: null };
   });
   vi.spyOn(ipc, 'noteKeptSeen').mockImplementation(async (_id, at) => void seen.push(at));
   vi.spyOn(ipc, 'keepProjectLock').mockResolvedValue(null);
@@ -159,6 +159,94 @@ describe('a kept project changed here and in the folder since the two last match
   });
 });
 
+describe('an opening given up after the question was answered, and the project opened again', () => {
+  const asides = (saved: { pkg: ProjectPackage }[]) => saved.filter((s) => s.pkg.meta.id !== 'p-kept');
+  /** Opens the project, answers the question, and gives the opening up
+   *  while the copy it keeps aside is still being written. */
+  async function givenUpAfter(answer: 'local' | 'shared', b: ReturnType<typeof backend>) {
+    let written: () => void = () => undefined;
+    vi.mocked(ipc.saveProject).mockImplementationOnce(async (p, known) => {
+      b.saved.push({ pkg: p, known });
+      await new Promise<void>((resolve) => {
+        written = resolve;
+      });
+      return null;
+    });
+    const opening = useStore.getState().openProject('p-kept');
+    await settle();
+    expect(useStore.getState().copyQuestion).not.toBeNull();
+    useStore.getState().answerCopyQuestion(answer);
+    await settle();
+    abandonOpening();
+    written();
+    await opening;
+    expect(useStore.getState().meta, 'given up, it opens nothing').toBeNull();
+    expect(asides(b.saved), 'the other copy had been kept aside by then').toHaveLength(1);
+  }
+
+  it('does not ask a second time or keep the shared copy aside twice, and writes the folder as was chosen', async () => {
+    const b = backend({ local: pkg(900, 'Drawn here') });
+    await givenUpAfter('local', b);
+    const again = useStore.getState().openProject('p-kept');
+    await settle();
+    expect(useStore.getState().copyQuestion, 'the same question was asked again').toBeNull();
+    await again;
+    await settle();
+    expect(page()).toBe('Drawn here');
+    expect(asides(b.saved), 'the shared copy was kept aside a second time').toHaveLength(1);
+    expect(b.kept.length, 'the folder still holds the other copy').toBe(1);
+    expect(JSON.parse(b.kept[0]!.json).document.pages[0].name).toBe('Drawn here');
+    expect(useStore.getState().statusMessage).toContain(asides(b.saved)[0]!.pkg.meta.name);
+  });
+
+  it("does not ask a second time or keep this computer's copy aside twice, and opens the shared copy as was chosen", async () => {
+    const b = backend({ local: pkg(900, 'Drawn here') });
+    await givenUpAfter('shared', b);
+    // The given-up opening went on to make the shared copy this machine's.
+    expect(b.saved.some((s) => s.pkg.meta.id === 'p-kept' && s.pkg.meta.updatedAt === 800)).toBe(true);
+    const again = useStore.getState().openProject('p-kept');
+    await settle();
+    expect(useStore.getState().copyQuestion, 'the same question was asked again').toBeNull();
+    await again;
+    expect(page()).toBe('From the folder');
+    expect(asides(b.saved), "this computer's copy was kept aside a second time").toHaveLength(1);
+    expect(b.kept, 'the folder was written to').toEqual([]);
+  });
+
+  it('asks again when the copy in the folder has changed since the answer', async () => {
+    const b = backend({ local: pkg(900, 'Drawn here') });
+    await givenUpAfter('local', b);
+    vi.spyOn(ipc, 'keptProjectStatus').mockResolvedValue(status({ updatedAt: 850, seenAt: 500 }));
+    vi.spyOn(ipc, 'readKeptProject').mockResolvedValue({
+      text: JSON.stringify(pkg(850, 'Changed in the folder since')),
+      placed: { workspaceId: 'ws-example', made: false, madeLocalOnly: false, keptAssistantsOut: false },
+    });
+    const again = useStore.getState().openProject('p-kept');
+    await settle();
+    expect(useStore.getState().copyQuestion, 'a different pair of copies is a new question').toMatchObject({ localAt: 900, sharedAt: 850 });
+    useStore.getState().answerCopyQuestion('local');
+    await again;
+    await settle();
+    expect(asides(b.saved)).toHaveLength(2);
+  });
+
+  it('asks as before once an opening has carried the choice out', async () => {
+    const b = backend({ local: pkg(900, 'Drawn here') });
+    await givenUpAfter('local', b);
+    const again = useStore.getState().openProject('p-kept');
+    await settle();
+    await again;
+    await settle();
+    await useStore.getState().closeProject();
+    // The stub's copies are as they were: the same two, a new question.
+    const third = useStore.getState().openProject('p-kept');
+    await settle();
+    expect(useStore.getState().copyQuestion).not.toBeNull();
+    useStore.getState().answerCopyQuestion('local');
+    await third;
+  });
+});
+
 describe('keeping a project in a folder that already holds a different copy of it', () => {
   it('asks, and does not write over that copy unasked', async () => {
     const b = backend({ local: pkg(900, 'Drawn here'), folder: null, status: null });
@@ -209,6 +297,22 @@ describe('keeping a project in a folder that already holds a different copy of i
     expect((aside!.pkg.document as { pages: { name: string }[] }).pages.map((x) => x.name)).toContain('And under the question');
   });
 
+  it('put off, is not kept there: nothing is written, and the folder is let go', async () => {
+    const b = backend({ local: pkg(900, 'Drawn here'), folder: null, status: null });
+    await useStore.getState().openProject('p-kept');
+    vi.spyOn(ipc, 'keptProjectStatus').mockResolvedValue(status({ updatedAt: 800, seenAt: null }));
+    const unlinked = vi.spyOn(ipc, 'unlinkProjectFolder').mockResolvedValue();
+    const keeping = useStore.getState().keepInSharedFolder();
+    await settle();
+    expect(useStore.getState().copyQuestion?.kind).toBe('keeping');
+    useStore.getState().answerCopyQuestion('later');
+    expect(await keeping).toBeNull();
+    expect(unlinked).toHaveBeenCalledWith('p-kept');
+    expect(useStore.getState().settings.projectFolder).toBeNull();
+    expect(b.kept).toEqual([]);
+    expect(b.saved).toEqual([]);
+  });
+
   it('just writes it when the folder holds nothing, or the same copy', async () => {
     const b = backend({ local: pkg(900, 'Drawn here'), folder: null, status: null });
     await useStore.getState().openProject('p-kept');
@@ -230,7 +334,7 @@ describe('two saves of a kept project, the second begun while the first is still
       now += 1;
       most = Math.max(most, now);
       log.push('folder write begun');
-      sent.push({ known, finish: () => { now -= 1; log.push('folder write done'); resolve({ folder: '/shared/core-upgrade', overwrote: null, lock: null }); } });
+      sent.push({ known, finish: () => { now -= 1; log.push('folder write done'); resolve({ folder: '/shared/core-upgrade', lock: null }); } });
     }));
     vi.spyOn(ipc, 'releaseProjectLock').mockImplementation(async () => void log.push('lock let go'));
     return { sent, log, most: () => most };
@@ -334,6 +438,29 @@ describe('unsaved work kept after a crash, where a colleague has saved to the fo
     expect(kept.has(slotKey)).toBe(true);
   });
 
+  it('is whole in the slot before the shared copy takes the place of the one it was drawn on', async () => {
+    backend({ local: pkg(500, 'Saved here'), status: status({ updatedAt: 800, seenAt: 500 }) });
+    kept.set(slotKey, JSON.stringify({ savedAt: 700, details: {}, since: 500, change: { pages: [{ id: doc('x').pages[0]!.id, set: { name: 'Unsaved before the crash' } }] } }));
+    let atReplacing: string | undefined;
+    vi.spyOn(ipc, 'saveProject').mockImplementation(async (p) => {
+      if (p.meta.id !== 'p-kept') throw new Error('database is locked');
+      atReplacing = kept.get(slotKey);
+      return null;
+    });
+    await useStore.getState().openProject('p-kept');
+    // An opening given up on from here leaves the only copy of that work.
+    expect(JSON.parse(atReplacing ?? '{}')).toMatchObject({ savedAt: 700, apart: true, document: { pages: [{ name: 'Unsaved before the crash' }] } });
+    expect(useStore.getState().recovery).toEqual({ savedAt: 700 });
+    // And the next opening, with the shared copy stored here, still has it.
+    useStore.setState({ dirty: false, recovery: null });
+    await useStore.getState().closeProject();
+    backend({ local: pkg(800, 'From the folder'), folder: null, status: null });
+    await useStore.getState().openProject('p-kept');
+    expect(useStore.getState().recovery).toEqual({ savedAt: 700 });
+    useStore.getState().restoreRecovery();
+    expect(page()).toBe('Unsaved before the crash');
+  });
+
   it('older than this computer\'s own last save is stale, and goes as before', async () => {
     const b = backend({ local: pkg(500, 'Saved here'), status: status({ updatedAt: 800, seenAt: 500 }) });
     crashed(400);
@@ -356,6 +483,8 @@ describe('unsaved work kept after a crash, where a colleague has saved to the fo
 
 describe('a save over a copy this window never read', () => {
   const open = async () => {
+    // Nothing on offer from the project the test before left unsaved.
+    kept.clear();
     const b = backend({ local: pkg(900, 'Drawn here'), folder: null, status: null });
     await useStore.getState().openProject('p-kept');
     return b;
@@ -406,6 +535,85 @@ describe('a save over a copy this window never read', () => {
     expect(useStore.getState().meta?.id, 'the project was closed with its work unsaved').toBe('p-kept');
   });
 
+  describe('and what was drawn is offered at the next opening', () => {
+    const slotKey = 'corelens.recovery.p-kept';
+    afterEach(() => {
+      kept.clear();
+      useStore.setState({ recovery: null });
+    });
+    /** The window goes without a save, and the application starts again
+     *  with the project as `stored`. */
+    const startAgain = async (stored: ProjectPackage) => {
+      const slot = kept.get(slotKey);
+      useStore.setState({ dirty: false, saveConflict: null, recovery: null });
+      await useStore.getState().closeProject();
+      if (slot) kept.set(slotKey, slot);
+      backend({ local: stored, folder: null, status: null });
+      await useStore.getState().openProject('p-kept');
+    };
+    const pages = () => useStore.getState().doc.pages.map((p) => p.name);
+
+    it('though the copy stored since is not the one it was drawn on', async () => {
+      await open();
+      vi.spyOn(ipc, 'saveProject').mockResolvedValue(1234);
+      useStore.getState().addPage('Before the refusal');
+      await useStore.getState().saveProject({ auto: true });
+      useStore.getState().addPage('After it');
+      const notSaved = await useStore.getState().settleWork();
+      expect(notSaved?.why).toBe('conflict');
+      // Saved again from the other window, later than anything here.
+      await startAgain(pkg(Date.now() + 60_000, 'Saved from the other window'));
+      expect(page()).toBe('Saved from the other window');
+      expect(useStore.getState().recovery, 'the work promised back was deleted').not.toBeNull();
+      useStore.getState().restoreRecovery();
+      expect(pages()).toEqual(expect.arrayContaining(['Drawn here', 'Before the refusal', 'After it']));
+      expect(kept.has(slotKey)).toBe(false);
+    });
+
+    it('is offered again until it is answered, whatever is saved meanwhile', async () => {
+      await open();
+      vi.spyOn(ipc, 'saveProject').mockRejectedValue('the disk is full');
+      useStore.getState().addPage('Not saved');
+      expect((await useStore.getState().settleWork())?.why).toBe('failed');
+      await startAgain(pkg(900, 'Drawn here'));
+      expect(useStore.getState().recovery).not.toBeNull();
+      // Drawn and saved with the offer standing, and closed.
+      useStore.getState().addPage('Something else');
+      await useStore.getState().saveProject({ auto: true });
+      expect(useStore.getState().dirty).toBe(false);
+      await startAgain(pkg(Date.now() + 60_000, 'Something else, saved'));
+      expect(useStore.getState().recovery, 'an offer nobody answered was deleted').not.toBeNull();
+      useStore.getState().restoreRecovery();
+      expect(pages()).toContain('Not saved');
+    });
+
+    it('or it is said that it cannot be, where only its changes were kept', async () => {
+      kept.set(slotKey, JSON.stringify({ savedAt: 1300, details: {}, since: 900, change: { pages: [] } }));
+      backend({ local: pkg(1234, 'Saved from the other window'), folder: null, status: null });
+      await useStore.getState().openProject('p-kept');
+      expect(useStore.getState().recovery).toBeNull();
+      expect(useStore.getState().statusMessage ?? '').toMatch(/could not be offered back/);
+    });
+  });
+
+  it('a save that comes back after the project was let go leaves what it did not take', async () => {
+    await open();
+    let finish: () => void = () => undefined;
+    vi.spyOn(ipc, 'saveProject').mockImplementation(() => new Promise<null>((r) => { finish = () => r(null); }));
+    useStore.getState().addPage('In the save');
+    const late = useStore.getState().saveProject({ auto: true });
+    await settle();
+    useStore.getState().addPage('Drawn during it');
+    void useStore.getState().settleWork();
+    await settle();
+    expect(kept.get('corelens.recovery.p-kept')).toContain('Drawn during it');
+    useStore.setState({ meta: null, dirty: false });
+    finish();
+    await late;
+    expect(kept.get('corelens.recovery.p-kept') ?? '', 'the only copy was deleted').toContain('Drawn during it');
+    kept.clear();
+  });
+
   it('"save mine" writes over what was shown, and no other', async () => {
     await open();
     const save = vi.spyOn(ipc, 'saveProject').mockResolvedValueOnce(1234).mockResolvedValue(null);
@@ -435,5 +643,16 @@ describe('a save over a copy this window never read', () => {
     expect((aside!.pkg.document as { pages: { name: string }[] }).pages[0]!.name).toBe('This window');
     expect(page()).toBe('Saved from the other window');
     expect(useStore.getState().saveConflict).toBeNull();
+  });
+
+  it('"open the other" keeps work from before a crash that is still on offer as well', async () => {
+    const b = await open();
+    kept.set('corelens.recovery.p-kept', JSON.stringify({ savedAt: 950, document: doc('Unsaved before the crash') }));
+    useStore.setState({ recovery: { savedAt: 950 }, saveConflict: { theirs: 1234 }, dirty: true });
+    vi.spyOn(ipc, 'loadProject').mockResolvedValue(pkg(1234, 'Saved from the other window'));
+    await useStore.getState().resolveSaveConflict('theirs');
+    const names = b.saved.filter((s) => s.pkg.meta.id !== 'p-kept').map((s) => s.pkg.meta.name);
+    expect(names).toEqual([expect.stringMatching(/unsaved work/), expect.stringMatching(/this window's copy/)]);
+    expect(kept.has('corelens.recovery.p-kept')).toBe(false);
   });
 });

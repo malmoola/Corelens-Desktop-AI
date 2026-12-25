@@ -1,6 +1,7 @@
 //! A firewall on the path: NAT and policy, in each vendor's order.
 //!
-//! - **FortiOS**: VIP (destination NAT) → route → policy → source NAT.
+//! - **FortiOS**: VIP (destination NAT) → route (policy routes, SD-WAN
+//!   rules, then the table: `walk`) → policy → source NAT.
 //! - **PAN-OS**: route on the pre-NAT destination (which decides the
 //!   destination zone NAT is matched in) → NAT → policy (pre-NAT addresses,
 //!   post-NAT zone) → route again on the translated destination.
@@ -650,6 +651,40 @@ fn first_named_zone(b: &Box_, zones: &[String]) -> Option<String> {
 /// The first enabled policy that matches decides; none that matches is the
 /// vendor's default.
 pub fn verdict(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
+    turned_round(b, flow, by_policy(b, k, flow))
+}
+
+/// A packet that leaves by the interface it came in by. A FortiGate with
+/// `allow-traffic-redirect` on sends it back with no policy asked, and
+/// whether that is on by default depends on the release (off from 7.4.10
+/// and 7.6.5, on before); an ASA drops it, whatever its access lists say,
+/// unless `same-security-traffic permit intra-interface` is set. Neither
+/// setting is collected, so the policy alone does not decide.
+fn turned_round(b: &Box_, flow: &Flow, mut out: FwVerdict) -> FwVerdict {
+    let (Some(i), Some(o)) = (flow.zones_in.last(), flow.zones_out.last()) else {
+        return out;
+    };
+    if key(i) != key(o) {
+        return out;
+    }
+    let (word, more) = match (b.os.as_deref(), out.verdict) {
+        (Some("fortios"), Verdict::Deny) => (
+            "FortiOS lets it back out with no policy asked where `allow-traffic-redirect` is on",
+            "applies only where it is off",
+        ),
+        (Some("cisco_asa"), Verdict::Allow) => (
+            "an ASA does that only with `same-security-traffic permit intra-interface`",
+            "counts only then",
+        ),
+        _ => return out,
+    };
+    let policy = out.policy.clone().unwrap_or_else(|| "the policy".into());
+    out.verdict = Verdict::Undetermined;
+    out.reason = format!("It leaves by {o}, the interface it came in by: {word}, and {policy} {more}. The setting was not collected.");
+    out
+}
+
+fn by_policy(b: &Box_, k: Kind, flow: &Flow) -> FwVerdict {
     let zone_in = first_named_zone(b, flow.zones_in);
     let zone_out = first_named_zone(b, flow.zones_out);
     let mut out = FwVerdict {
@@ -986,6 +1021,28 @@ fn list(s: &Option<String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// An ASA's or FTD's rule for one source towards one destination, both
+/// fixed (`source static A B destination static C D`): A is B and D is C to
+/// the far side, and the rule is read from either side. The same rule with
+/// each its own is how a flow is kept out of the rules after it.
+fn asa_twice_static(b: &Box_, r: &NatRule) -> bool {
+    matches!(b.os.as_deref(), Some("cisco_asa") | Some("cisco_ftd"))
+        && r.kind.contains("static")
+        && r.orig_src.is_some()
+        && r.orig_dst.is_some()
+}
+
+/// Whether a rule writes back what it matched: each address stays itself.
+fn unchanged(orig: &str, trans: &str) -> bool {
+    let set = |s: &str| {
+        list(&Some(s.to_string()))
+            .into_iter()
+            .map(|i| i.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    set(orig) == set(trans)
+}
+
 /// Destination NAT on arrival. `Err` is a rule that may apply and cannot be
 /// decided, for the hop's notes.
 pub fn dnat(
@@ -1002,6 +1059,37 @@ pub fn dnat(
         // is also the destination rule for traffic to the mapped address.
         let reverse_static =
             r.kind.contains("static") && r.orig_dst.is_none() && r.trans_dst.is_none();
+        let twice = asa_twice_static(b, r);
+        // From the far side: to the mapped source, from the real destination.
+        if twice {
+            let real_far = r.trans_dst.clone().or_else(|| r.orig_dst.clone());
+            let back = addr_match(&list(&r.trans_src), dst, &[])
+                .and(addr_match(&list(&real_far), src, &[]))
+                .and(zone_ok(&r.out_zone_if, zones_in));
+            if back != Tri::No {
+                let real = r.orig_src.clone().unwrap_or_default();
+                if unchanged(&real, r.trans_src.as_deref().unwrap_or(&real)) {
+                    match back {
+                        Tri::Yes => return Ok(None),
+                        _ => continue,
+                    }
+                }
+                return match (back, single(&real)) {
+                    (Tri::Yes, Some(now)) => Ok(Some(Rewrite {
+                        rule: rule_name(r),
+                        kind: r.kind.clone(),
+                        field: "destination".into(),
+                        was: dst.to_string(),
+                        now: now.to_string(),
+                    })),
+                    (Tri::Unknown(why), _) => Err(format!(
+                        "NAT rule {} may translate the destination: {why}.",
+                        rule_name(r)
+                    )),
+                    _ => Err(format!("NAT rule {} translates the destination to {real}, more than one address; which one this flow gets is the device's choice.", rule_name(r))),
+                };
+            }
+        }
         let (orig, trans) = if reverse_static {
             (r.trans_src.clone(), r.orig_src.clone())
         } else if nat_kind_is_dst(r) {
@@ -1012,7 +1100,7 @@ pub fn dnat(
         let (Some(orig), Some(trans)) = (orig, trans) else {
             continue;
         };
-        let mut m = addr_match(std::slice::from_ref(&orig), dst, &[]);
+        let mut m = addr_match(&list(&Some(orig.clone())), dst, &[]);
         if !reverse_static {
             m = m
                 .and(zone_ok(&r.in_zone_if, zones_in))
@@ -1035,6 +1123,9 @@ pub fn dnat(
                     rule_name(r)
                 ))
             }
+            // It is this rule's, which leaves the destination as it is, and
+            // no rule after it is asked.
+            Tri::Yes if twice && unchanged(&orig, &trans) => return Ok(None),
             Tri::Yes => {
                 let Some(now) = single(&trans) else {
                     return Err(format!("NAT rule {} translates the destination to {trans}, more than one address; which one this flow gets is the device's choice.", rule_name(r)));
@@ -1053,8 +1144,14 @@ pub fn dnat(
 }
 
 /// Source NAT on the way out. `egress_ip` is the address of the interface
-/// it leaves by, which "interface" translation uses.
-pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<Rewrite>, String> {
+/// it leaves by, which "interface" translation uses. A rule that keeps the
+/// flow out of the ones after it is said in `notes`.
+pub fn snat(
+    b: &Box_,
+    flow: &Flow,
+    egress_ip: Option<IpAddr>,
+    notes: &mut Vec<String>,
+) -> Result<Option<Rewrite>, String> {
     let Flow {
         zones_in,
         zones_out,
@@ -1065,16 +1162,22 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
         ..
     } = *flow;
     for r in &b.nat {
-        if !nat_kind_is_src(r) || (r.kind.contains("static") && r.orig_dst.is_some()) {
+        let twice = asa_twice_static(b, r);
+        if !twice && (!nat_kind_is_src(r) || (r.kind.contains("static") && r.orig_dst.is_some())) {
             continue;
         }
         let Some(orig) = r.orig_src.clone() else {
             continue;
         };
-        let m = addr_match(&[orig], src, &[])
+        // The destination here is the translated one, the rule's real one.
+        let far = match (&r.trans_dst, twice) {
+            (Some(real), true) => list(&Some(real.clone())),
+            _ => list(&r.orig_dst),
+        };
+        let m = addr_match(&list(&Some(orig.clone())), src, &[])
             .and(zone_ok(&r.in_zone_if, zones_in))
             .and(zone_ok(&r.out_zone_if, zones_out))
-            .and(addr_match(&list(&r.orig_dst), dst, &[]))
+            .and(addr_match(&far, dst, &[]))
             .and(svc_match_on(
                 kind(b).unwrap_or(Kind::Other),
                 &list(&r.service),
@@ -1089,6 +1192,13 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
                     rule_name(r)
                 ))
             }
+            Tri::Yes if twice && unchanged(&orig, r.trans_src.as_deref().unwrap_or(&orig)) => {
+                notes.push(format!(
+                    "NAT rule {} is for this flow and leaves its source as it is; no rule after it is asked.",
+                    rule_name(r)
+                ));
+                return Ok(None);
+            }
             Tri::Yes => {
                 let t = r.trans_src.clone().unwrap_or_default();
                 let tl = t.trim().to_ascii_lowercase();
@@ -1102,7 +1212,9 @@ pub fn snat(b: &Box_, flow: &Flow, egress_ip: Option<IpAddr>) -> Result<Option<R
                         None => return Err(format!("NAT rule {} translates the source to the outgoing interface's address, which was not collected.", rule_name(r))),
                     }
                 } else {
-                    match single(&t) {
+                    // A pool may be named by the interface whose address
+                    // it is (PAN-OS `src: ethernet1/1 203.0.113.10`).
+                    match single(&t).or(r.trans_src_ip).or_else(|| b.address_on(&t)) {
                         Some(a) => a,
                         None => return Err(format!("NAT rule {} translates the source to {t}, which the tables do not resolve to one address.", rule_name(r))),
                     }

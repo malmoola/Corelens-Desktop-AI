@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useTimes } from './useTimes';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { activityInvestigation, activityOutcomeKey } from '../lib/aiActivity';
 import { ipc, isDesktop, type AiContextCheck, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
-import { saveExport, slug } from '../lib/exports';
+import { fileStamp, saveExport, slug } from '../lib/exports';
+import { SavedTo } from './ShowInFolder';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
 import { canPlanRollback } from '../lib/changes';
 import { isOllamaCloudModel, modelChoices } from '../lib/aiModels';
 import { onPrivacyChanged, UNASSIGNED, workspaceOf, workspacePrivacy, type Workspace, type WorkspaceKey, type WorkspaceSettings } from '../lib/workspaces';
 import { useStore } from '../state/store';
+import { confirmInApp } from '../lib/ask';
 import { LiveSessionSetup } from './Investigations';
 import { useSettingsSection } from './settingsSection';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
 import { bridgeOff, providerAllowed } from '../lib/adminPolicy';
+import { problemText } from '../lib/problem';
 
 /**
  * AI's settings, in two places. The application's (`app`, on the start
@@ -24,8 +28,8 @@ import { bridgeOff, providerAllowed } from '../lib/adminPolicy';
 export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
   const section = useSettingsSection();
   // One copy of the settings and of the models each provider listed, so the
-  // chat's model and the provider's model are the same choice wherever it
-  // is made.
+  // list a provider's card fetched is the one the chat's Model offers. The
+  // model is chosen in one place, beside the chat's provider.
   const shared = useAiSettings();
   const [listed, setListed] = useState<Partial<Record<AiProviderId, AiModel[]>>>({});
   if (scope === 'project') {
@@ -47,7 +51,7 @@ export function AiSettings({ scope }: { scope: 'app' | 'project' }) {
       <ChatSection ai={shared} listed={listed} />
       <ProvidersSection ai={shared} listed={listed} setListed={setListed} />
       <DocumentsNote />
-      <McpSection localOnly={!!shared.settings?.localOnly} />
+      <McpSection localOnly={!!shared.settings?.localOnly} ai={shared} />
       <EveryWorkspacePrivacy appOn={!!(shared.settings?.localOnlyApp ?? shared.settings?.localOnly)} />
       <RetentionSection />
     </section>
@@ -119,25 +123,102 @@ function ModelPicker({ provider, chosen, listed, onChoose, field }: { provider: 
   );
 }
 
-function useAiSettings() {
+function useAiSettings(first = 'chat') {
   const [settings, setSettings] = useState<AiSettingsDto | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  // What went wrong and in which part of the page it was asked for: the
+  // parts share these settings, and each shows only its own, so a refusal
+  // is on the page once, beside what was pressed.
+  // A typed field keeps its own refusal: see `TypedSetting`.
+  const [wrong, setWrong] = useState<{ at: string; text: string } | null>(null);
+  // The settings on their way to being kept, each with the value asked for.
+  const [saving, setSaving] = useState<Record<string, string | null>>({});
   useEffect(() => {
-    void ipc.aiSettings().then(setSettings).catch((e: unknown) => setProblem(String(e)));
+    // Settings that could not be read are said in the page's first part.
+    void ipc.aiSettings().then(setSettings).catch((e: unknown) => setWrong({ at: first, text: problemText(e) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read once, when the page opens
   }, []);
-  /** Resolves whether the setting was kept, so a step that depends on it
-   *  is not taken after one that failed. */
-  const set = async (key: string, value: string | null): Promise<boolean> => {
-    setProblem(null);
+  /** Asks for a setting to be kept, and resolves to why it was not, or
+   *  null. What it says is shown by whoever asked. */
+  const keep = async (key: string, value: string | null): Promise<string | null> => {
+    setSaving((now) => ({ ...now, [key]: value }));
     try {
       setSettings(await ipc.aiSettingSet(key, value));
-      return true;
+      return null;
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
-      return false;
+      return problemText(e);
+    } finally {
+      setSaving((now) => Object.fromEntries(Object.entries(now).filter(([k]) => k !== key)));
     }
   };
-  return { settings, setSettings, set, problem, setProblem };
+  /** Resolves whether the setting was kept, so a step that depends on it
+   *  is not taken after one that failed. */
+  const setFrom = async (at: string, key: string, value: string | null): Promise<boolean> => {
+    setWrong(null);
+    const why = await keep(key, value);
+    if (why !== null) setWrong({ at, text: why });
+    return why === null;
+  };
+  /** One part of the page's view of the shared settings. */
+  const part = (at: string) => ({
+    problem: wrong?.at === at ? wrong.text : null,
+    setProblem: (text: string | null) => setWrong(text === null ? null : { at, text }),
+    set: (key: string, value: string | null) => setFrom(at, key, value),
+  });
+  /** A tick kept as a setting: shown as asked for from the moment it is
+   *  pressed, marked busy until it is kept, and deaf to a second press
+   *  meanwhile. Not kept, it goes back to what the settings say. */
+  const tick = (at: string, key: string, kept: boolean, on = '1', off: string | null = null) => ({
+    checked: key in saving ? saving[key] === on : kept,
+    'aria-busy': key in saving ? (true as const) : undefined,
+    onChange: (e: { target: { checked: boolean } }) => {
+      if (!(key in saving)) void setFrom(at, key, e.target.checked ? on : off);
+    },
+  });
+  return { settings, setSettings, part, tick, saving, keep };
+}
+
+/**
+ * A setting that is typed. It shows the value kept, whenever and by whatever
+ * that changes, until something else is typed over it. Leaving the field
+ * saves only what differs from the value kept, so passing through it never
+ * writes a value shown back as one chosen. A refusal is said right under the
+ * field and stays, with what was typed, until this field is put right:
+ * saving another setting does not take it away.
+ */
+function TypedSetting({ ai, setting, kept, label, className = 'cv-input', ...input }: { ai: Ai; setting: string; kept: string; label: string } & Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange' | 'onBlur'> & { 'data-field': string }) {
+  // What was typed over the value that was kept then, and why it was
+  // refused. It lapses when the value kept becomes another.
+  const [draft, setDraft] = useState<{ over: string; text: string; refused?: string } | null>(null);
+  const own = draft?.over === kept ? draft : null;
+  const refused = own?.refused;
+  const leave = async () => {
+    if (!own) return;
+    const text = own.text.trim();
+    if (text === kept) {
+      setDraft(null);
+      return;
+    }
+    const why = await ai.keep(setting, text || null);
+    setDraft((now) => (now?.text !== own.text ? now : why === null ? null : { ...now, refused: why }));
+  };
+  return (
+    <label className="cv-field">
+      <span>{label}</span>
+      <input
+        {...input}
+        className={className}
+        value={own?.text ?? kept}
+        aria-invalid={refused ? true : undefined}
+        aria-describedby={refused ? `ai-refused-${setting}` : undefined}
+        onChange={(e) => {
+          const text = e.target.value;
+          setDraft((now) => ({ over: kept, text, refused: now?.over === kept ? now.refused : undefined }));
+        }}
+        onBlur={() => void leave()}
+      />
+      {refused && <span id={`ai-refused-${setting}`} className="cv-help cv-update-problem" role="alert" data-hint="ai-providers-problem">{refused}</span>}
+    </label>
+  );
 }
 
 /**
@@ -166,7 +247,7 @@ function WorkspacePrivacySection() {
   useEffect(() => {
     let live = true;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- starts a read from the backend when its inputs change; clearing or marking busy first is intended
-    void load().catch((e: unknown) => live && setProblem(String(e)));
+    void load().catch((e: unknown) => live && setProblem(problemText(e)));
     return () => { live = false; };
   }, [load]);
 
@@ -178,7 +259,7 @@ function WorkspacePrivacySection() {
     try {
       setValues(await ipc.setWorkspaceSetting(ws.id, key, on ? '1' : null));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(false);
     }
@@ -225,7 +306,7 @@ function EveryWorkspacePrivacy({ appOn }: { appOn: boolean }) {
   }, []);
   useEffect(() => {
     let live = true;
-    const reload = () => void load().catch((e: unknown) => live && setProblem(String(e)));
+    const reload = () => void load().catch((e: unknown) => live && setProblem(problemText(e)));
     reload();
     const off = onPrivacyChanged(reload);
     return () => { live = false; off(); };
@@ -238,7 +319,7 @@ function EveryWorkspacePrivacy({ appOn }: { appOn: boolean }) {
       const now = await ipc.setWorkspaceSetting(workspaceId, key, on ? '1' : null);
       setValues((v) => ({ ...v, [workspaceId]: now }));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(null);
     }
@@ -306,7 +387,7 @@ function DocumentsSection() {
       setStatus(await ipc.libraryStatus());
       setProblem(null);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(false);
     }
@@ -324,7 +405,7 @@ function DocumentsSection() {
       setStatus(await ipc.libraryFolderSet(scope, picked));
       setProblem(null);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(false);
     }
@@ -333,7 +414,7 @@ function DocumentsSection() {
     try {
       setStatus(await ipc.libraryFolderSet(scope, null));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   const row = (scope: 'library' | 'project', label: string, hint: string, path: string | null | undefined, disabled: boolean) => (
@@ -396,16 +477,27 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
   const policy = useAdminPolicy();
   const aiOff = policy?.aiMode === 'off';
   const heldLocal = policy?.aiMode === 'local-only';
-  const { settings, set, problem, setProblem } = ai;
+  const { settings } = ai;
+  const { set, problem, setProblem } = ai.part('chat');
   const [result, setResult] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  // The chat being turned on or off: what was asked for, from the answer
+  // to the question until both settings are kept. The box shows it at once
+  // and takes no second press meanwhile.
+  const [turning, setTurning] = useState<boolean | null>(null);
   if (!settings) return <div data-region="ai-chat-settings">{!isDesktop && <p className="cv-help">{t('ai.desktopOnly')}</p>}</div>;
   const p = settings.provider;
   // Nothing is turned on, and no other provider is chosen while it is on,
   // before the person has been told where questions go and has agreed.
   const turn = async (on: boolean) => {
+    if (turning !== null) return;
     if (!on) {
-      await set('aiChatEnabled', null);
+      setTurning(false);
+      try {
+        await set('aiChatEnabled', null);
+      } finally {
+        setTurning(null);
+      }
       return;
     }
     // What the question names, written down before it is asked: Rust keeps
@@ -413,8 +505,13 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
     // comes, and the chat is turned on only if it was kept.
     const named = agreementFor(settings, p);
     if (!(await agreeToSend(settings, p, t('aiAgree.yesOn')))) return;
-    if (!(await set('aiChatAgreed', named))) return;
-    await set('aiChatEnabled', '1');
+    setTurning(true);
+    try {
+      if (!(await set('aiChatAgreed', named))) return;
+      await set('aiChatEnabled', '1');
+    } finally {
+      setTurning(null);
+    }
   };
   const choose = async (id: AiProviderId) => {
     if (!settings.chatEnabled) {
@@ -435,7 +532,7 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
     try {
       setResult(await ipc.aiTestConnection(p));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     } finally {
       setTesting(false);
     }
@@ -445,8 +542,9 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       <h3>{t('aiSettings.chatTitle')}</h3>
       <p className="cv-help">{t('aiSettings.chatIntro')}</p>
       <label className="cv-check">
-        <input type="checkbox" data-field="ai-chat-enabled" checked={settings.chatEnabled && !aiOff} disabled={aiOff} onChange={(e) => void turn(e.target.checked)} />
+        <input type="checkbox" data-field="ai-chat-enabled" checked={(turning ?? settings.chatEnabled) && !aiOff} disabled={aiOff} aria-busy={turning !== null ? true : undefined} onChange={(e) => void turn(e.target.checked)} />
         {t('aiSettings.chatEnable')}
+        {turning !== null && <span className="cv-help" role="status" data-hint="ai-chat-saving">{t('aiSettings.saving')}</span>}
       </label>
       <div className="cv-ai-rule" data-region="ai-chat-rule">
         <strong>{t('aiSettings.chatRuleTitle')}</strong>
@@ -459,28 +557,23 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
       </div>
       <ManagedNote policyKey="aiMode" />
       <label className="cv-check" title={t('aiSettings.localOnlyHint')}>
-        <input type="checkbox" data-field="ai-local-only" checked={heldLocal || (settings.localOnlyApp ?? !!settings.localOnly)} disabled={heldLocal || aiOff} onChange={(e) => void set('aiLocalOnly', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-local-only" {...ai.tick('chat', 'aiLocalOnly', heldLocal || (settings.localOnlyApp ?? !!settings.localOnly))} disabled={heldLocal || aiOff} />
         {t('aiSettings.localOnly')}
       </label>
       <p className="cv-help" data-hint="ai-local-only-every">{t('aiSettings.localOnlyEvery')}</p>
       {policy?.auditSyslog && <p className="cv-help" data-hint="ai-local-only-policy-syslog">{t('aiSettings.localOnlyPolicySyslog', { host: policy.auditSyslog.host })}</p>}
       <label className="cv-check" title={t('aiSettings.holdPersonalHint')}>
-        <input type="checkbox" data-field="ai-hold-personal" checked={!!settings.holdPersonal} onChange={(e) => void set('aiHoldPersonal', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-hold-personal" {...ai.tick('chat', 'aiHoldPersonal', !!settings.holdPersonal)} />
         {t('aiSettings.holdPersonal')}
       </label>
       <label className="cv-check" title={t('aiSettings.connectedToolsHint')}>
-        <input type="checkbox" data-field="ai-connected-tools" checked={!!settings.connectedTools} onChange={(e) => void set('aiConnectedTools', e.target.checked ? '1' : null)} />
+        <input type="checkbox" data-field="ai-connected-tools" {...ai.tick('chat', 'aiConnectedTools', !!settings.connectedTools)} />
         {t('aiSettings.connectedTools')}
       </label>
-      <label className="cv-check" title={t('aiSettings.discoveryToolsHint')}>
-        <input type="checkbox" data-field="ai-discovery-tools" checked={!!settings.discoveryTools} onChange={(e) => void set('aiDiscoveryTools', e.target.checked ? '1' : null)} />
-        {t('aiSettings.discoveryTools')}
-      </label>
-      <label className="cv-check" title={t('aiSettings.diagramToolsHint')}>
-        <input type="checkbox" data-field="ai-diagram-tools" checked={!!settings.diagramTools} onChange={(e) => void set('aiDiagramTools', e.target.checked ? '1' : null)} />
-        {t('aiSettings.diagramTools')}
-      </label>
       {settings.localOnly && <p className="cv-help" data-hint="ai-local-only-note">{t('aiSettings.localOnlyNote')}</p>}
+      {settings.localOnly && settings.providerAfter && (
+        <p className="cv-help" data-hint="ai-provider-after">{t('aiSettings.providerAfter', { name: PROVIDER_NAMES[settings.providerAfter] })}</p>
+      )}
       <div className="cv-row">
         <label className="cv-field">
           <span>{t('aiSettings.provider')}</span>
@@ -510,7 +603,8 @@ function ChatSection({ ai, listed }: { ai: Ai; listed: Partial<Record<AiProvider
 /** 2. Each provider: its key (kept in the system keychain), its address,
  *  its models. */
 function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai; listed: Partial<Record<AiProviderId, AiModel[]>>; setListed: (m: Partial<Record<AiProviderId, AiModel[]>>) => void }) {
-  const { settings, setSettings, set, problem, setProblem } = ai;
+  const { settings, setSettings } = ai;
+  const { set, problem, setProblem } = ai.part('providers');
   const [lastRequest, setLastRequest] = useState<{ provider: AiProviderId; body: string } | null>(null);
   // One provider at a time; until one is chosen here, the chat's.
   const [picked, setPicked] = useState<AiProviderId | null>(null);
@@ -519,6 +613,14 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   // said its model is loaded with, read only when Refresh models is pressed.
   const [contextCheck, setContextCheck] = useState<Partial<Record<AiProviderId, AiContextCheck>>>({});
   const [contextRead, setContextRead] = useState<AiContextCheck | null>(null);
+  // Sent here for this part alone (the chat, which has no key to ask with):
+  // it is further down than the section's top.
+  const part = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!settings || useStore.getState().appSettingsPart !== 'ai-providers') return;
+    useStore.setState({ appSettingsPart: null });
+    part.current?.scrollIntoView({ block: 'start' });
+  }, [settings]);
   const shownNow = picked ?? settings?.provider;
   const contextKey = shownNow && settings ? `${shownNow}|${settings.models[shownNow] ?? ''}|${settings.contextTokens?.[shownNow] ?? ''}|${settings.mayChange?.[shownNow] ?? ''}` : '';
   useEffect(() => {
@@ -535,16 +637,18 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   }, [contextKey]);
   if (!settings) return null;
   const shown = picked ?? settings.provider;
+  // A provider the settings do not name is one the keychain could not be
+  // read for: whether it has a key is not known, and is said so.
   const optionLabel = (p: AiProviderId) =>
     p === 'ollama' || p === 'local'
       ? t(isThisComputer((p === 'ollama' ? settings.ollamaBaseUrl : settings.localBaseUrl) ?? '') ? 'aiSettings.optLocal' : 'aiSettings.optAway', { name: PROVIDER_NAMES[p] })
-      : t(settings.keys[p] ? 'aiSettings.optKeyKept' : 'aiSettings.optNoKey', { name: PROVIDER_NAMES[p] });
+      : t(settings.keys[p] === undefined ? 'aiSettings.optKeyUnread' : settings.keys[p] ? 'aiSettings.optKeyKept' : 'aiSettings.optNoKey', { name: PROVIDER_NAMES[p] });
   const run = async (f: () => Promise<void>) => {
     setProblem(null);
     try {
       await f();
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   const refresh = (p: AiProviderId) => run(async () => {
@@ -558,22 +662,18 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
     const fix = read ? read.fix : check?.fix ?? '';
     return (
       <>
-        <label className="cv-field">
-          <span>{t('aiSettings.contextLength')}</span>
-          <input
-            key={`${p}-${value}`}
-            className="cv-input"
-            data-field={`ai-context-${p}`}
-            type="number"
-            inputMode="numeric"
-            min={2048}
-            step={1024}
-            defaultValue={value}
-            onBlur={(e) => {
-              if (e.target.value.trim() !== String(value)) void set(`aiContext.${p}`, e.target.value.trim() || null);
-            }}
-          />
-        </label>
+        <TypedSetting
+          key={p}
+          ai={ai}
+          setting={`aiContext.${p}`}
+          kept={String(value)}
+          label={t('aiSettings.contextLength')}
+          data-field={`ai-context-${p}`}
+          type="number"
+          inputMode="numeric"
+          min={2048}
+          step={1024}
+        />
         <p className="cv-help">{t(p === 'ollama' ? 'aiSettings.contextHintOllama' : 'aiSettings.contextHintLocal')}</p>
         {read && (
           <p className="cv-help" data-hint={`ai-context-loaded-${p}`}>
@@ -596,7 +696,7 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
         {mayChange !== undefined && (
           <div className="cv-row">
             <label className="cv-check" title={t('aiSettings.mayChangeHint')}>
-              <input type="checkbox" data-field={`ai-may-change-${p}`} checked={mayChange} onChange={(e) => void set(`aiMayChange.${p}`, e.target.checked ? '1' : '0')} />
+              <input type="checkbox" data-field={`ai-may-change-${p}`} {...ai.tick('providers', `aiMayChange.${p}`, mayChange, '1', '0')} />
               {t('aiSettings.mayChange')}
             </label>
             {!mayChange && <span className="cv-chip" data-hint={`ai-diagnose-only-${p}`}>{t('aiSettings.diagnoseOnly')}</span>}
@@ -605,12 +705,15 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
         {mayChange !== undefined && <p className="cv-help">{t('aiSettings.mayChangeHint')}</p>}
         {p !== 'ollama' && (
           <div className="cv-row">
-            <span className="cv-help" data-hint={`ai-key-${p}`}>{settings.keys[p] ? t('aiSettings.keyKept') : t('aiSettings.keyNone')}</span>
+            <span className="cv-help" data-hint={`ai-key-${p}`}>{t(settings.keys[p] === undefined ? 'keychain.unread' : settings.keys[p] ? 'aiSettings.keyKept' : 'aiSettings.keyNone')}</span>
             <button type="button" className="cv-btn cv-btn-small" data-action={`ai-key-import-${p}`} onClick={() => void run(async () => setSettings(await ipc.aiKeyImport(p)))}>
               {t('aiSettings.pasteKey')}
             </button>
             {settings.keys[p] && (
-              <button type="button" className="cv-btn cv-btn-small is-danger" data-action={`ai-key-forget-${p}`} onClick={() => void run(async () => setSettings(await ipc.aiKeyForget(p)))}>
+              <button type="button" className="cv-btn cv-btn-small is-danger" data-action={`ai-key-forget-${p}`} onClick={() => void run(async () => {
+                if (!(await confirmInApp(t('aiSettings.forgetKeyAsk', { name: PROVIDER_NAMES[p] }), { yes: t('aiSettings.forgetKeyYes'), no: t('ask.keep'), danger: true }))) return;
+                setSettings(await ipc.aiKeyForget(p));
+              })}>
                 {t('aiSettings.forgetKey')}
               </button>
             )}
@@ -618,32 +721,16 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
         )}
         {p !== 'ollama' && <p className="cv-help">{t(p === 'snowflake' ? 'aiSettings.snowflakeKeyHint' : p === 'local' ? 'aiSettings.localKeyHint' : 'aiSettings.keyHint')}</p>}
         {p === 'anthropic' && (
-          <label className="cv-field">
-            <span>{t('aiSettings.anthropicWorkspace')}</span>
-            <input className="cv-input" data-field="ai-anthropic-workspace" placeholder="wrkspc_…" spellCheck={false} defaultValue={settings.anthropicWorkspace ?? ''} onBlur={(e) => void set('aiAnthropicWorkspace', e.target.value)} />
-          </label>
+          <TypedSetting ai={ai} setting="aiAnthropicWorkspace" kept={settings.anthropicWorkspace ?? ''} label={t('aiSettings.anthropicWorkspace')} data-field="ai-anthropic-workspace" placeholder="wrkspc_…" spellCheck={false} />
         )}
         {p === 'anthropic' && <p className="cv-help">{t('aiSettings.anthropicWorkspaceHint')}</p>}
         {p === 'snowflake' && (
-          <label className="cv-field">
-            <span>{t('aiSettings.snowflakeAccount')}</span>
-            <input className="cv-input" data-field="ai-snowflake-account" placeholder="orgname-accountname" defaultValue={settings.snowflakeAccount ?? ''} onBlur={(e) => void set('aiSnowflakeAccount', e.target.value)} />
-          </label>
+          <TypedSetting ai={ai} setting="aiSnowflakeAccount" kept={settings.snowflakeAccount ?? ''} label={t('aiSettings.snowflakeAccount')} data-field="ai-snowflake-account" placeholder="orgname-accountname" />
         )}
         {p === 'snowflake' && <p className="cv-help">{t('aiSettings.snowflakeHint')}</p>}
-        {p === 'snowflake' && (
-          <label className="cv-field">
-            <span>{t('aiSettings.snowflakeLibrary')}</span>
-            <input className="cv-input" data-field="ai-snowflake-library" placeholder="DATABASE.SCHEMA.SERVICE" defaultValue={settings.snowflakeLibrary ?? ''} onBlur={(e) => void set('aiSnowflakeLibrary', e.target.value)} />
-          </label>
-        )}
-        {p === 'snowflake' && <p className="cv-help">{t('aiSettings.snowflakeLibraryHint')}</p>}
         {p === 'openai' && (
           <div className="cv-row">
-            <label className="cv-field">
-              <span>{t('aiSettings.baseUrl')}</span>
-              <input className="cv-input" data-field="ai-openai-base" defaultValue={settings.openaiBaseUrl} onBlur={(e) => void set('aiOpenAiBaseUrl', e.target.value)} />
-            </label>
+            <TypedSetting ai={ai} setting="aiOpenAiBaseUrl" kept={settings.openaiBaseUrl} label={t('aiSettings.baseUrl')} data-field="ai-openai-base" className="cv-input cv-input-url" />
             <label className="cv-field">
               <span>{t('aiSettings.apiStyle')}</span>
               <select className="cv-input" data-field="ai-openai-style" value={settings.openaiStyle} onChange={(e) => void set('aiOpenAiStyle', e.target.value === 'chat' ? 'chat' : null)}>
@@ -654,23 +741,18 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
           </div>
         )}
         {p === 'ollama' && (
-          <label className="cv-field">
-            <span>{t('aiSettings.baseUrl')}</span>
-            <input className="cv-input" data-field="ai-ollama-base" defaultValue={settings.ollamaBaseUrl} onBlur={(e) => void set('aiOllamaBaseUrl', e.target.value)} />
-          </label>
+          <TypedSetting ai={ai} setting="aiOllamaBaseUrl" kept={settings.ollamaBaseUrl} label={t('aiSettings.baseUrl')} data-field="ai-ollama-base" className="cv-input cv-input-url" />
         )}
         {p === 'local' && (
-          <label className="cv-field">
-            <span>{t('aiSettings.baseUrl')}</span>
-            <input className="cv-input" data-field="ai-local-base" placeholder="http://localhost:1234/v1" defaultValue={settings.localBaseUrl ?? ''} onBlur={(e) => void set('aiLocalBaseUrl', e.target.value)} />
-          </label>
+          <TypedSetting ai={ai} setting="aiLocalBaseUrl" kept={settings.localBaseUrl ?? ''} label={t('aiSettings.baseUrl')} data-field="ai-local-base" placeholder="http://localhost:1234/v1" className="cv-input cv-input-url" />
         )}
         {p === 'local' && <p className="cv-help" data-hint="ai-local-server">{t('aiSettings.localServerHint')}</p>}
+        {/* The model is chosen once, beside the chat's provider: the card
+            says which this provider has, and lists what it offers. */}
+        <p className="cv-help" data-hint={`ai-model-${p}`}>
+          {t(p === settings.provider ? 'aiSettings.cardModel' : 'aiSettings.cardModelOther', { model: chosen.trim() || t('aiSettings.cardModelUnset') })}
+        </p>
         <div className="cv-row">
-          <label className="cv-field">
-            <span>{t('aiSettings.model')}</span>
-            <ModelPicker provider={p} chosen={chosen} listed={list} field={`ai-model-${p}`} onChoose={(id) => void set(`aiModel.${p}`, id)} />
-          </label>
           <button type="button" className="cv-btn cv-btn-small" data-action={`ai-models-${p}`} disabled={!settings.chatEnabled} onClick={() => void refresh(p)}>
             {t('aiSettings.refreshModels')}
           </button>
@@ -685,7 +767,7 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
             : <p className="cv-help" data-hint="ai-cloud-model">{t('aiSettings.cloudModel', { model: chosen })}</p>
         )}
         {(p === 'ollama' || p === 'local') && contextPart(p, chosen)}
-        {list.length > 0 && <p className="cv-help">{t('aiSettings.modelsListed', { n: list.length })}</p>}
+        {list.length > 0 && <p className="cv-help">{t('aiSettings.modelsListed', { count: list.length })}</p>}
         {lastRequest?.provider === p && (
           <details open className="cv-ai-last-request">
             <summary>{t('aiSettings.lastRequestTitle')}</summary>
@@ -697,7 +779,7 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
     );
   };
   return (
-    <div className="cv-ai-part" data-region="ai-providers">
+    <div className="cv-ai-part" data-region="ai-providers" ref={part}>
       <h3>{t('aiSettings.providersTitle')}</h3>
       {!settings.chatEnabled && <p className="cv-help">{t('aiSettings.providersOff')}</p>}
       <label className="cv-field">
@@ -716,7 +798,10 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
 
 /** 4. How long the record, the chat and proposals are kept, and the log. */
 function RetentionSection() {
-  const { settings, set, problem, setProblem } = useAiSettings();
+  const times = useTimes();
+  const own = useAiSettings('retention');
+  const { settings } = own;
+  const { set, problem, setProblem } = own.part('retention');
   const [log, setLog] = useState<AppLogInfo | null>(null);
   const [verbose, setVerbose] = useState(false);
   const [cleared, setCleared] = useState<number | null>(null);
@@ -743,15 +828,16 @@ function RetentionSection() {
       setVerbose(l.verboseUntilMs > Date.now());
     }).catch((err: unknown) => {
       setVerbose(!on);
-      setProblem(String(err));
+      setProblem(problemText(err));
     });
   };
   const clear = async () => {
     setProblem(null);
+    if (!(await confirmInApp(t('aiSettings.clearAllChatsAsk'), { yes: t('aiSettings.clearAllChatsYes'), no: t('ask.keep'), danger: true }))) return;
     try {
       setCleared(await ipc.aiChatClear(true));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   return (
@@ -778,14 +864,14 @@ function RetentionSection() {
       <p className="cv-help">{t('aiSettings.retentionHint')}</p>
       <div className="cv-row">
         <button type="button" className="cv-btn cv-btn-small is-danger" data-action="ai-chat-clear-all" onClick={() => void clear()}>{t('aiSettings.clearAllChats')}</button>
-        {cleared !== null && <span className="cv-help" role="status">{t('aiSettings.cleared', { n: cleared })}</span>}
+        {cleared !== null && <span className="cv-help" role="status">{t('aiSettings.cleared', { count: cleared })}</span>}
       </div>
       <h4>{t('aiSettings.logTitle')}</h4>
       <label className="cv-check">
         <input type="checkbox" data-field="ai-verbose-logging" checked={verboseOn} onChange={(e) => toggleVerbose(e.target.checked)} />
         {t('aiSettings.verbose')}
       </label>
-      <p className="cv-help">{verboseOn && log && log.verboseUntilMs > 0 ? t('aiSettings.verboseUntil', { when: new Date(log.verboseUntilMs).toLocaleString() }) : t('aiSettings.verboseHint')}</p>
+      <p className="cv-help">{verboseOn && log && log.verboseUntilMs > 0 ? t('aiSettings.verboseUntil', { when: times.when(log.verboseUntilMs, false) }) : t('aiSettings.verboseHint')}</p>
       {log && (
         <p className="cv-help" data-hint="ai-log-size">
           {t('aiSettings.logSize', { size: (log.totalBytes / 1024 / 1024).toFixed(1), limit: Math.round(log.limitBytes / 1024 / 1024), folder: log.folder })}
@@ -798,20 +884,25 @@ function RetentionSection() {
 
 /** The change record: every proposal, what was decided and what happened. */
 function ChangeHistory() {
+  const times = useTimes();
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const live = useStore((s) => s.aiChanges);
   const openApproval = useStore((s) => s.openApproval);
   const [list, setList] = useState<Change[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
-    void ipc.changeList(200).then(setList).catch((e: unknown) => setProblem(String(e)));
+    void ipc.changeList(200).then(setList).catch((e: unknown) => setProblem(problemText(e)));
   }, [live]);
+  const [written, setWritten] = useState<string | null>(null);
+  const exportFolder = useStore((s) => s.settings.exportFolder);
   const exportAs = async (format: 'md' | 'csv') => {
+    setProblem(null);
+    setWritten(null);
     try {
       const text = await ipc.changeExport(format);
-      await saveExport(`${slug(projectName)}-config-changes.${format}`, text, format === 'md' ? 'text/markdown' : 'text/csv');
+      setWritten(await saveExport(`${slug(projectName)}-config-changes-${fileStamp()}.${format}`, text, format === 'md' ? 'text/markdown' : 'text/csv', exportFolder));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   return (
@@ -822,6 +913,7 @@ function ChangeHistory() {
         <button type="button" className="cv-btn cv-btn-small" data-action="changes-export-md" disabled={list.length === 0} onClick={() => void exportAs('md')}>{t('changes.exportMd')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="changes-export-csv" disabled={list.length === 0} onClick={() => void exportAs('csv')}>{t('changes.exportCsv')}</button>
       </div>
+      <SavedTo path={written} />
       {list.length === 0 ? (
         <p className="cv-help" data-hint="changes-none">{t('changes.none')}</p>
       ) : (
@@ -829,7 +921,7 @@ function ChangeHistory() {
           {list.map((c) => (
             <li key={c.id} data-change={c.id} data-status={c.status}>
               <button type="button" className="cv-link-btn" onClick={() => openApproval(c.id)}>
-                <span className="cv-mono">{new Date(c.createdMs).toLocaleString()}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
+                <span className="cv-mono">{times.when(c.createdMs)}</span> · {c.targets.map((x) => x.device).join(', ')} · {t(`changes.status.${c.status}`)}
                 {c.targets.some((x) => canPlanRollback(x.status, c.kind)) ? ` · ${t('changes.rollbackAvailable')}` : ''}
               </button>
               <span className="cv-help"> {c.reason}</span>
@@ -853,7 +945,7 @@ function ChangeHistory() {
  * is listed here with exactly what it was given, already redacted.
  */
 const CLIENT_KEY = 'corelens.ai.mcpClient';
-function McpSection({ localOnly }: { localOnly: boolean }) {
+function McpSection({ localOnly, ai }: { localOnly: boolean; ai: Ai }) {
   const managedOff = bridgeOff(useAdminPolicy());
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -877,7 +969,7 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
 
   // Read again when local only changes above: it turns the bridge off.
   useEffect(() => {
-    void ipc.mcpStatus().then(setStatus).catch((e: unknown) => setProblem(String(e)));
+    void ipc.mcpStatus().then(setStatus).catch((e: unknown) => setProblem(problemText(e)));
   }, [localOnly]);
 
   const toggle = async (on: boolean) => {
@@ -893,7 +985,7 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
       setStatus(await ipc.mcpSetEnabled(on));
     } catch (e) {
       setStatus(before);
-      setProblem(String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(false);
     }
@@ -909,7 +1001,7 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
     try {
       setStatus(await step());
     } catch (e) {
-      setProblem(String(e));
+      setProblem(problemText(e));
     } finally {
       setBusy(false);
     }
@@ -974,6 +1066,22 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
           </button>
         </div>
       )}
+      {/* What an assistant connected through the bridge may do beyond
+          reading: only the bridge is held by these two, so they are here
+          with its switch. Ask AI in the window needs neither. */}
+      {ai.settings && (
+        <>
+          <label className="cv-check" title={t('aiSettings.discoveryToolsHint')}>
+            <input type="checkbox" data-field="ai-discovery-tools" {...ai.tick('assistants', 'aiDiscoveryTools', !!ai.settings.discoveryTools)} />
+            {t('aiSettings.discoveryTools')}
+          </label>
+          <label className="cv-check" title={t('aiSettings.diagramToolsHint')}>
+            <input type="checkbox" data-field="ai-diagram-tools" {...ai.tick('assistants', 'aiDiagramTools', !!ai.settings.diagramTools)} />
+            {t('aiSettings.diagramTools')}
+          </label>
+          {ai.part('assistants').problem && <p className="cv-help cv-update-problem" role="alert" data-hint="ai-assistant-tools-problem">{ai.part('assistants').problem}</p>}
+        </>
+      )}
       <p className="cv-help">{t('ai.data')}</p>
       {status?.enabled && setup && (
         <div className="cv-ai-setup" data-region="ai-setup" data-client={setup.client}>
@@ -999,6 +1107,7 @@ function McpSection({ localOnly }: { localOnly: boolean }) {
 
 /** What Claude asked in the open project, with what Corelens returned. */
 function McpActivitySection() {
+  const times = useTimes();
   const projectName = useStore((s) => s.meta?.name ?? 'project');
   const [problem, setProblem] = useState<string | null>(null);
   const [activity, setActivity] = useState<McpActivity[]>([]);
@@ -1007,7 +1116,7 @@ function McpActivitySection() {
     try {
       setActivity(await ipc.mcpActivity(false, 50));
     } catch (e) {
-      setProblem(String(e));
+      setProblem(problemText(e));
     }
   }, []);
 
@@ -1023,34 +1132,39 @@ function McpActivitySection() {
     return () => stop?.();
   }, [refresh]);
 
+  const [written, setWritten] = useState<string | null>(null);
+  const exportFolder = useStore((s) => s.settings.exportFolder);
   const exportRecord = async () => {
+    setProblem(null);
+    setWritten(null);
     try {
       const md = await ipc.mcpChangeRecord();
-      await saveExport(`${slug(projectName)}-ai-change-record.md`, md, 'text/markdown');
+      setWritten(await saveExport(`${slug(projectName)}-ai-change-record-${fileStamp()}.md`, md, 'text/markdown', exportFolder));
     } catch (e) {
-      setProblem(String(e));
+      setProblem(problemText(e));
     }
   };
 
   const exportAs = async (format: 'jsonl' | 'csv') => {
+    setProblem(null);
+    setWritten(null);
     try {
       const text = await ipc.mcpActivityExport(format);
-      await saveExport(`${slug(projectName)}-ai-activity.${format}`, text, format === 'csv' ? 'text/csv' : 'application/x-ndjson');
+      setWritten(await saveExport(`${slug(projectName)}-ai-activity-${fileStamp()}.${format}`, text, format === 'csv' ? 'text/csv' : 'application/x-ndjson', exportFolder));
     } catch (e) {
-      setProblem(String(e));
+      setProblem(problemText(e));
     }
   };
 
   // Clear is asked about first: it deletes the project's whole record of
   // what the AI asked for and ran, and it did so on one click.
-  const [asking, setAsking] = useState(false);
   const clear = async () => {
-    setAsking(false);
+    if (!(await confirmInApp(t('ai.clearAsk', { count: activity.length }), { yes: t('ai.clearYes'), no: t('ai.clearKeep'), danger: true }))) return;
     try {
       await ipc.mcpClearActivity(false);
       setActivity([]);
     } catch (e) {
-      setProblem(String(e));
+      setProblem(problemText(e));
     }
   };
 
@@ -1063,16 +1177,9 @@ function McpActivitySection() {
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export" disabled={activity.length === 0} onClick={() => void exportRecord()}>{t('ai.export')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-jsonl" disabled={activity.length === 0} onClick={() => void exportAs('jsonl')}>{t('ai.exportJsonl')}</button>
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-export-csv" disabled={activity.length === 0} onClick={() => void exportAs('csv')}>{t('ai.exportCsv')}</button>
-        {asking ? (
-          <span data-region="ai-clear-ask">
-            <span className="cv-help">{t('ai.clearAsk', { count: activity.length })} </span>
-            <button type="button" className="cv-btn cv-btn-small" data-action="ai-clear-keep" onClick={() => setAsking(false)}>{t('ai.clearKeep')}</button>{' '}
-            <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="ai-clear-yes" onClick={() => void clear()}>{t('ai.clearYes')}</button>
-          </span>
-        ) : (
-          <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="ai-clear" disabled={activity.length === 0} onClick={() => setAsking(true)}>{t('ai.clear')}</button>
-        )}
+        <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="ai-clear" disabled={activity.length === 0} onClick={() => void clear()}>{t('ai.clear')}</button>
       </div>
+      <SavedTo path={written} />
       {activity.length === 0 ? (
         <p className="cv-help" data-hint="ai-no-activity">{t('ai.noActivity')}</p>
       ) : (
@@ -1081,7 +1188,7 @@ function McpActivitySection() {
             <li key={a.id} data-outcome={a.outcome} data-tool={a.tool}>
               <details>
                 <summary>
-                  <span className="cv-mono">{new Date(a.atMs).toLocaleString()}</span>{' '}
+                  <span className="cv-mono">{times.when(a.atMs)}</span>{' '}
                   <strong>{a.tool}</strong>
                   {a.device && <> {t('ai.on', { device: a.device })}</>}
                   {a.command && <> · <code>{a.command}</code></>} · {t(activityOutcomeKey(a.outcome))}
@@ -1104,10 +1211,11 @@ function ProjectChatClear() {
   const [problem, setProblem] = useState<string | null>(null);
   const clear = async () => {
     setProblem(null);
+    if (!(await confirmInApp(t('aiSettings.clearChatAsk'), { yes: t('aiSettings.clearChatYes'), no: t('ask.keep'), danger: true }))) return;
     try {
       setCleared(await ipc.aiChatClear(false));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e));
     }
   };
   return (
@@ -1115,7 +1223,7 @@ function ProjectChatClear() {
       <h3>{t('aiSettings.projectChatTitle')}</h3>
       <div className="cv-row">
         <button type="button" className="cv-btn cv-btn-small" data-action="ai-chat-clear" onClick={() => void clear()}>{t('aiSettings.clearChat')}</button>
-        {cleared !== null && <span className="cv-help" role="status">{t('aiSettings.cleared', { n: cleared })}</span>}
+        {cleared !== null && <span className="cv-help" role="status">{t('aiSettings.cleared', { count: cleared })}</span>}
       </div>
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
     </div>

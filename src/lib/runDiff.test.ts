@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { CollectionDiff, CrawledDevice } from './ipc';
+import type { CollectionDiff, CrawledDevice, SourcedDiff } from './ipc';
 import { asDiffRows, diffCrawls, wholeCrawls, diffCsv, diffMarkdown, diffSessions, groupedFacts, type ProbeSummary } from './runDiff';
 
 const sum = (probeId: string, over: Partial<ProbeSummary>): ProbeSummary => ({ probeId, samples: 100, healthy: 100, warning: 0, down: 0, avgRttMs: 2, p95RttMs: 4, ...over });
@@ -104,6 +104,24 @@ describe('a device one of the two crawls read in part', () => {
   });
 });
 
+describe('a device whose tables one of the two crawls did not read, or wrote otherwise', () => {
+  const nb = (n: string, port: string) => ({ deviceId: n, shortName: n, addresses: [], localInterface: port, remoteInterface: null, platform: null, serial: null, capabilities: [], version: null, class: 'switch' as const, discoveredBy: 'lldp' as const, chassisId: null, vendor: null });
+  const route = (over: Partial<NonNullable<CrawledDevice['routes']>[number]>) => ({ family: 4 as const, prefix: '192.0.2.0/24', code: '', protocol: 'connected', nextHops: [], interface: null, distance: 0, metric: 0, ...over });
+  const full = dev('CORE', { neighbors: [nb('ACC1', 'Ten-GigabitEthernet1/0/1')], routes: [route({ interface: 'Vlan99', nextHops: ['192.0.2.1'], protocol: 'local, direct' })] });
+
+  it('has lost and gained nothing by a crawl that read no neighbour table of it, nor its routes', () => {
+    const unread = dev('CORE', { neighborTables: [] });
+    expect(diffCrawls([full], [unread])).toEqual([]);
+    expect(diffCrawls([unread], [full])).toEqual([]);
+    // One that was read and lists nobody has lost it.
+    expect(diffCrawls([full], [dev('CORE', { neighborTables: ['lldp'] })]).map((r) => r.change)).toEqual(['Neighbour lost']);
+  });
+
+  it('is the same where a port is abbreviated and a connected network has no next hop', () => {
+    expect(diffCrawls([full], [dev('CORE', { neighbors: [nb('ACC1', 'XGE1/0/1')], routes: [route({ interface: 'Vlan-interface99' })] })])).toEqual([]);
+  });
+});
+
 describe('a default route that changed', () => {
   it('is a route that changed, not a neighbour lost and another gained', () => {
     const wayOut = (address: string) => ({ deviceId: address, shortName: address, addresses: [{ ip: address, interface: null, isManagement: false }], localInterface: 'wan1', remoteInterface: null, platform: null, serial: null, capabilities: [], version: null, class: 'router' as const, discoveredBy: 'defaultRoute' as const, chassisId: null, vendor: null });
@@ -163,8 +181,8 @@ describe('two collection runs, fact by fact', () => {
     const rows = asDiffRows(diff);
     expect(rows.map((r) => [r.subject, r.change, r.before, r.after, r.tone])).toEqual([
       ['SW-A Gi1/0/1 — SW-B Gi1/0/2', 'link gone', 'cdp, confidence 1.0', '', 'worse'],
-      ['SW-A arp 192.0.2.50', 'arp fact gone', 'mac: 0000.5e00.5301', '', 'worse'],
-      ['SW-A arp 192.0.2.51', 'new arp fact', '', 'mac: 0000.5e00.5302', 'neutral'],
+      ['SW-A arp 192.0.2.50', 'ARP fact gone', 'mac: 0000.5e00.5301', '', 'worse'],
+      ['SW-A arp 192.0.2.51', 'new ARP fact', '', 'mac: 0000.5e00.5302', 'neutral'],
       ['SW-A trunk Po13', 'trunk fact changed', 'allowed_vlans: 10,20,30,99; native_vlan: 1', 'allowed_vlans: 10,20,99; native_vlan: 99', 'neutral'],
       ['SW-B interface Gi1/0/2', 'interface fact changed', 'oper: up', 'oper: down', 'neutral'],
     ]);
@@ -197,5 +215,73 @@ describe('two collection runs, fact by fact', () => {
     expect(csv).toContain('SW-A trunk Po13,trunk fact changed,"10,20,30,99","10,20,99",SW-A,trunk,Po13,allowed_vlans');
     expect(csv).toContain('SW-A trunk Po13,trunk fact changed,1,99,SW-A,trunk,Po13,native_vlan');
     expect(csv).toHaveLength(1 + 1 + 5);
+  });
+});
+
+describe('two collection runs with the command behind each side', () => {
+  const cite = (run: string, at: number | null) => ({ run, deviceId: 'SW-A', command: 'show interfaces trunk', seq: 3, at });
+  const sourced: SourcedDiff = {
+    before: { id: 'col-0', source: 'live', atKind: 'reply' },
+    after: { id: 'col-1', source: 'import', atKind: 'import' },
+    citedTo: 'command',
+    changes: [
+      { kind: 'device', change: 'notVisited', subject: 'SW-C', before: '192.0.2.12', after: '' },
+      { kind: 'link', change: 'lost', subject: 'SW-A Po13 — SW-B Po13', before: 'cdp, confidence 1.0', after: '' },
+    ],
+    counts: [{ kind: 'link', new: 0, lost: 1, changed: 0 }],
+    facts: [
+      { device: 'SW-A', table: 'trunk', key: 'Po13', change: 'changed', columns: [{ column: 'allowed_vlans', before: '10,20,30,99', after: '10,20,99' }], beforeCite: [cite('col-0', 1756000000000)], afterCite: [cite('col-1', 1756086400000)] },
+      { device: 'SW-A', table: 'arp', key: '192.0.2.50', change: 'noneFound', columns: [{ column: 'mac', before: '0000.5e00.5301', after: '' }], beforeCite: [cite('col-0', null)], afterCite: [] },
+      { device: 'SW-A', table: 'vlan', key: '30', change: 'notCollected', columns: [{ column: 'name', before: 'cameras', after: '' }], beforeCite: [], afterCite: [] },
+    ],
+    notVisited: [{ device: 'SW-C', run: 'col-1', side: 'after', address: '192.0.2.12', reason: 'not reached' }],
+    coverage: [],
+    withheld: [],
+  };
+
+  it('says not visited, none found and not collected in their own words, and marks only what went as worse', () => {
+    const rows = asDiffRows(sourced);
+    expect(rows.map((r) => [r.subject, r.change, r.tone])).toEqual([
+      ['SW-C', 'device not read by one of the runs', 'neutral'],
+      ['SW-A Po13 — SW-B Po13', 'link gone', 'worse'],
+      ['SW-A arp 192.0.2.50', 'ARP fact gone: the command found none', 'worse'],
+      ['SW-A trunk Po13', 'trunk fact changed', 'neutral'],
+      ['SW-A vlan 30', 'VLAN fact in one run only: the other did not collect the table', 'neutral'],
+    ]);
+  });
+
+  it('carries the command and its time on each side, as a reply or an import', () => {
+    const trunk = asDiffRows(sourced).find((r) => r.fact?.table === 'trunk')!;
+    expect(trunk.fact!.cites).toEqual({
+      before: 'SW-A: show interfaces trunk · reply 2025-08-24 01:46:40 UTC',
+      after: 'SW-A: show interfaces trunk · imported 2025-08-25 01:46:40 UTC',
+    });
+    const arp = asDiffRows(sourced).find((r) => r.fact?.table === 'arp')!;
+    expect(arp.fact!.cites).toEqual({ before: 'SW-A: show interfaces trunk', after: '' });
+  });
+
+  it('exports the commands in two columns more, as Markdown and CSV', () => {
+    const rows = asDiffRows(sourced);
+    const md = diffMarkdown('Collection runs compared', 'col-0', 'col-1', rows);
+    expect(md).toContain('| Table | Key | Change | Column | First | Second | First read from | Second read from |\n| --- | --- | --- | --- | --- | --- | --- | --- |');
+    expect(md).toContain('| trunk | Po13 | trunk fact changed | allowed_vlans | 10,20,30,99 | 10,20,99 | SW-A: show interfaces trunk · reply 2025-08-24 01:46:40 UTC | SW-A: show interfaces trunk · imported 2025-08-25 01:46:40 UTC |');
+    expect(md).toContain('| SW-C | device not read by one of the runs | 192.0.2.12 |  |');
+    const csv = diffCsv(rows).split('\r\n');
+    expect(csv[0]).toBe('What,Change,First,Second,Device,Table,Key,Column,First read from,Second read from');
+    expect(csv[1]).toBe('SW-C,device not read by one of the runs,192.0.2.12,,,,,,,');
+    expect(csv).toContain('SW-A trunk Po13,trunk fact changed,"10,20,30,99","10,20,99",SW-A,trunk,Po13,allowed_vlans,SW-A: show interfaces trunk · reply 2025-08-24 01:46:40 UTC,SW-A: show interfaces trunk · imported 2025-08-25 01:46:40 UTC');
+    expect(csv).toHaveLength(1 + 2 + 3);
+  });
+
+  it('a comparison that names no command exports the columns it always did', () => {
+    const plain = { changes: sourced.changes, facts: sourced.facts.map((f) => ({ device: f.device, table: f.table, key: f.key, change: f.change, columns: f.columns })) };
+    const rows = asDiffRows(plain);
+    expect(rows.every((r) => !r.fact?.cites)).toBe(true);
+    expect(diffCsv(rows).split('\r\n')[0]).toBe('What,Change,First,Second,Device,Table,Key,Column');
+    expect(diffMarkdown('T', 'a', 'b', rows)).toContain('| Table | Key | Change | Column | First | Second |\n| --- | --- | --- | --- | --- | --- |\n');
+  });
+
+  it('orders a device\'s facts by table and key whatever became of them', () => {
+    expect(groupedFacts(sourced).map((f) => `${f.table} ${f.change}`)).toEqual(['arp noneFound', 'trunk changed', 'vlan notCollected']);
   });
 });

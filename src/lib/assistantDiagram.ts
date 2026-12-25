@@ -20,13 +20,13 @@
  * other tools use; what a person reads on the status line is in the
  * catalogue.
  */
-import { hangsOffLinks } from './hangsOff';
-import { hierarchicalLayout } from './hierarchyLayout';
+import type { NodeStyle } from './layoutFootprint';
+import { arrangePage } from './layoutScope';
 import { linkStyleDefaults } from './linkDefaults';
 import { pageForContent } from './pageRect';
 import { withNewPage } from './pages';
-import { distinctLinks } from './sameLinks';
-import { laidOut, refitZones } from './zones';
+import { tierLayout } from './tierLayout';
+import { laidOut } from './zones';
 import {
   deviceOfNode,
   drawingOn,
@@ -37,8 +37,9 @@ import {
   resolveDevice,
   type KnownDevice,
 } from './deviceNames';
+import { isDevice } from './deviceKind';
 import type { ProjectDocument, ProjectPage, TopoEdge, TopoNode } from '../state/store';
-import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type DeviceType, type LinkData } from '../types/domain';
+import type { DeviceNodeData, DeviceType, LinkData } from '../types/domain';
 
 /** One thing to add that the project does not hold. */
 export interface AddedThing {
@@ -103,11 +104,6 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 /** Names in an answer: the first twenty, and how many more. */
 const listed = (names: string[]) => (names.length > 20 ? `${quoted(names.slice(0, 20))} and ${names.length - 20} more` : quoted(names));
 
-/** A thing on the page that is a device, not a shape drawn about the diagram. */
-function isThing(n: TopoNode): boolean {
-  return n.type === 'device' && !SHAPE_DEVICE_TYPES.has(String(dataOf(n).deviceType));
-}
-
 /** Up to three device names like the one asked for, to put a wrong name right. */
 function closest(devices: readonly KnownDevice[], wanted: string): string[] {
   const w = wanted.trim().toLowerCase();
@@ -129,7 +125,7 @@ const sizeOf = (n: TopoNode) => ({ width: n.width ?? SIZE.width, height: n.heigh
 /** Where new things go on a page that keeps its arrangement: under the
  *  thing each is linked to, in a row, clear of what is already there; the
  *  rest in a block under everything. */
-export function placeFresh(nodes: TopoNode[], edges: TopoEdge[], fresh: ReadonlySet<string>): Map<string, { x: number; y: number }> {
+export function placeFresh(nodes: TopoNode[], edges: TopoEdge[], fresh: ReadonlySet<string>, nodeStyle?: NodeStyle): Map<string, { x: number; y: number }> {
   const at = new Map<string, { x: number; y: number }>();
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const taken: { x: number; y: number; w: number; h: number }[] = nodes
@@ -170,51 +166,41 @@ export function placeFresh(nodes: TopoNode[], edges: TopoEdge[], fresh: Readonly
     });
   }
   if (loose.length) {
+    // The rest by layer, among themselves, in a block under everything.
     const bottom = taken.reduce((m, t) => Math.max(m, t.y + t.h), 0);
-    const { moved } = hierarchicalLayout(
-      loose.map((n) => ({ id: n.id, deviceType: dataOf(n).deviceType, ...sizeOf(n) })),
-      [
-        ...edges.filter((e) => fresh.has(e.source) && fresh.has(e.target)).map((e) => ({ source: e.source, target: e.target })),
-        ...hangsOffLinks(loose),
-      ],
-      { originX: 80, originY: bottom + 80 },
-    );
-    for (const [id, p] of moved) at.set(id, p);
+    const ids = new Set(loose.map((n) => n.id));
+    const page = nodes.map((n) => {
+      const to = at.get(n.id);
+      return to ? ({ ...n, position: to } as TopoNode) : n;
+    });
+    const done = arrangePage(page, edges, tierLayout, { nodeStyle, only: ids, othersStay: true, unplaced: fresh, origin: { x: 80, y: bottom + 80 } });
+    for (const [id, p] of done.placed) at.set(id, p);
   }
   return at;
 }
 
 /** The whole page laid out top to bottom by what connects to what, as
  *  Arrange by layer does: locked and hand-placed devices stay. */
-export function arrangeLayers(nodes: TopoNode[], edges: TopoEdge[], fresh: ReadonlySet<string>): { nodes: TopoNode[]; tiers: number } {
-  const devices = laidOut(nodes);
-  const { moved, tiers } = hierarchicalLayout(
-    devices.map((n) => ({
-      id: n.id,
-      deviceType: dataOf(n).deviceType,
-      ...sizeOf(n),
-      // A lock is on one drawing. What was just drawn has not been placed, so
-      // nothing holds it where it is, whatever its original says.
-      locked: !fresh.has(n.id) && Boolean(dataOf(n).locked),
-      // Something just drawn has no place yet, whoever placed its original.
-      pinned: !fresh.has(n.id) && dataOf(n).placedBy === 'hand',
-      x: n.position.x,
-      y: n.position.y,
-    })),
-    [
-      ...distinctLinks(edges).map((e) => ({ source: e.source, target: e.target, direction: (e.data as LinkData | undefined)?.direction })),
-      ...hangsOffLinks(devices),
-    ],
-    { originX: 80, originY: 80 },
-  );
-  if (moved.size === 0) return { nodes, tiers };
-  const frames = refitZones(nodes, moved);
+export function arrangeLayers(nodes: TopoNode[], edges: TopoEdge[], fresh: ReadonlySet<string>, nodeStyle?: NodeStyle): { nodes: TopoNode[]; tiers: number } {
+  const all = new Set(laidOut(nodes).map((n) => n.id));
+  const page = nodes.map((n) => {
+    // The page whole, whatever is selected on it.
+    const plain = n.selected ? ({ ...n, selected: false } as TopoNode) : n;
+    if (!fresh.has(n.id)) return plain;
+    // A lock is on one drawing. What was just drawn has not been placed, so
+    // nothing holds it where it is, whatever its original says, whoever
+    // placed that.
+    return { ...plain, data: { ...plain.data, locked: false, placedBy: undefined } } as TopoNode;
+  });
+  const done = arrangePage(page, edges, tierLayout, { nodeStyle, only: all, unplaced: fresh });
+  const tiers = done.tiers;
+  if (done.moved.size === 0) return { nodes, tiers };
   return {
     tiers,
     nodes: nodes.map((n) => {
-      const to = moved.get(n.id);
+      const to = done.moved.get(n.id);
       if (to) return { ...n, position: to, data: { ...n.data, placedBy: 'layout' } } as TopoNode;
-      const frame = frames.get(n.id);
+      const frame = done.frames.get(n.id);
       return frame ? ({ ...n, position: { x: frame.x, y: frame.y }, width: frame.width, height: frame.height } as TopoNode) : n;
     }),
   };
@@ -403,7 +389,7 @@ export function planEdit(doc: ProjectDocument, args: EditArgs, known: Readonly<R
       if (r.id) keep.add(r.id);
       else if (r.why === 'elsewhere') notHere.push(name);
     }
-    for (const n of nodes) if (isThing(n) && !keep.has(n.id)) going.add(n.id);
+    for (const n of nodes) if (isDevice(n) && !keep.has(n.id)) going.add(n.id);
   }
   if (notHere.length) problems.push(`Not on page "${pageName}": ${quoted(notHere)}. get_diagram with diagram_page lists what is.`);
   let removed = 0;

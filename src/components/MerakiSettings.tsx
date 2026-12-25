@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { useSectionShown } from './settingsSection';
+
 import { t } from '../i18n';
 import { activePage } from '../lib/pages';
 import { reconcile } from '../lib/reconcile';
@@ -18,6 +20,8 @@ import {
 } from '../lib/ipc';
 import { scopedIds, scopeOrganization, scopeOrNone, toggled, withNetworks, withoutOrganization } from '../lib/merakiScope';
 import { useStore } from '../state/store';
+import { OpenAppSettings } from './OpenAppSettings';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
 import { MerakiReportView } from './MerakiReport';
 import { sayMerakiKeyMoved } from './MerakiKeySettings';
 
@@ -48,6 +52,8 @@ export function MerakiSettings() {
   const [busy, setBusy] = useState<'' | 'organizations' | 'networks' | 'backup' | 'health' | 'discover'>('');
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
+  // The folder a backup was written to, while its line is the one shown.
+  const [written, keepWritten] = useWrittenPath(note);
   const [report, setReport] = useState<MerakiReport | null>(null);
   // The organisations (and networks) this project may reach: all the
   // assistant and Diagnose are allowed, enforced in Rust. Picking a
@@ -78,8 +84,11 @@ export function MerakiSettings() {
   }, [scope, organizationId]);
 
   // The application's key, if one is set; a key saved in this project
-  // before is adopted as it the first time the vault is open.
+  // before is adopted as it the first time the vault is open, which may be
+  // done in the section beside this one.
+  const shown = useSectionShown('meraki');
   useEffect(() => {
+    if (!shown) return;
     ipc
       .merakiAppKey()
       .then((status) => {
@@ -88,7 +97,7 @@ export function MerakiSettings() {
       })
       .catch(() => setKeyLabel(null))
       .finally(() => setKeyChecked(true));
-  }, []);
+  }, [shown]);
 
   useEffect(() => {
     void ipc.merakiProfiles().then(setProfiles).catch(() => setProfiles([]));
@@ -159,23 +168,23 @@ export function MerakiSettings() {
     setNote('');
     try {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const written = await ipc.merakiBackup(credentialId, organizationId, chosen, stamp);
+      const backup = await ipc.merakiBackup(credentialId, organizationId, chosen, stamp);
       const done = t('meraki.backupDone', {
-        networks: t('meraki.networks', { count: written.networks }),
-        path: written.path,
+        networks: t('meraki.networks', { count: backup.networks }),
+        path: backup.path,
       });
-      setNote(
-        written.read === written.asked
-          ? done
-          : `${done} — ${t('meraki.backupPartial', { read: written.read, asked: written.asked })}`,
-      );
+      const line = backup.read === backup.asked
+        ? done
+        : `${done} — ${t('meraki.backupPartial', { read: backup.read, asked: backup.asked })}`;
+      keepWritten(line, backup.path);
+      setNote(line);
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy('');
       reloadScope();
     }
-  }, [credentialId, organizationId, networkId, networks, reloadScope]);
+  }, [credentialId, organizationId, networkId, networks, reloadScope, keepWritten]);
 
   const runHealth = useCallback(async () => {
     if (!credentialId || !organizationId || !networkId) return;
@@ -219,6 +228,8 @@ export function MerakiSettings() {
       const bottom = page.nodes.reduce((m, n) => Math.max(m, n.position.y + 120), 0);
       const topo = buildTopology({ devices: found.devices, notVisited: [] }, store.meta.id, {
         origin: { x: 80, y: bottom + 80 },
+        nodeStyle: page.canvas.nodeStyle,
+        linkPath: page.canvas.linkStyle?.pathType,
         // A second read updates the diagram rather than drawing the estate
         // again beside it.
         existingNodes: page.nodes,
@@ -290,7 +301,12 @@ export function MerakiSettings() {
       <p className="cv-help">{t('meraki.hint')}</p>
 
       {keyLabel === null ? (
-        keyChecked && <p className="cv-notice" data-hint="meraki-no-key">{t('meraki.noKey')}</p>
+        keyChecked && (
+          <>
+            <p className="cv-notice" data-hint="meraki-no-key">{t('meraki.noKey')}</p>
+            <p className="cv-open-settings"><OpenAppSettings section="merakikey" /></p>
+          </>
+        )
       ) : (
         <>
           <div className="cv-meraki-row">
@@ -457,7 +473,7 @@ export function MerakiSettings() {
       )}
 
       {error && <p className="cv-error" role="alert">{error}</p>}
-      {note && <p className="cv-saved-note">{note}</p>}
+      {note && <p className="cv-saved-note">{note}<ShowInFolder path={written} /></p>}
       {report && <MerakiReportView report={report} />}
       <p className="cv-help">{t('meraki.unverified')}</p>
     </section>

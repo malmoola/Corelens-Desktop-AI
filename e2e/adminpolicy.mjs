@@ -68,6 +68,10 @@ const start = async (policy, { settings = true } = {}) => {
         if (cmd === "app_info") return Promise.resolve({ version: "2.9.0", dataDir: "/nowhere", documentVersion: 1 });
         if (cmd === "admin_policy") return Promise.resolve(policy ?? []);
         if (cmd === "ai_settings") return Promise.resolve({ localOnly: false, localOnlyApp: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: {}, mayChange: {} });
+        if (cmd === "forward_status") {
+          const to = policy?.auditSyslog;
+          return Promise.resolve({ configured: !!to, enabled: !!to, host: to?.host ?? "", port: to?.port ?? 6514, transport: to?.transport ?? "tls", caPem: null, optedInMs: null, sentSeq: 4, headSeq: 4, pending: 0, lastSentMs: null, lastError: null, lastErrorMs: null, offReason: null });
+        }
         if (cmd === "mcp_status") return Promise.resolve({ enabled: false, localOnly: false, listening: false });
         return Promise.resolve([]);
       },
@@ -108,10 +112,16 @@ check("Settings reads the policy when it opens", (await page.evaluate(() => wind
 
 await openSettingsSection(page, "updates");
 let region = page.locator('[data-region="updates"]');
-check("Updates: the check is managed", (await managed(region, "updateCheck").innerText()) === "Managed by your organisation");
+check("Updates: the check is managed", (await managed(region, "updateCheck").first().innerText()) === "Managed by your organisation");
 check("and its button is disabled", await region.locator('[data-action="check-updates"]').isDisabled());
 check("and so is the at-start tick", await region.locator('[data-field="update-on-start"]').isDisabled());
-check("the label says where the policy was read", (await managed(region, "updateCheck").getAttribute("title"))?.includes(ORIGIN));
+check("the label says where the policy was read", (await managed(region, "updateCheck").first().getAttribute("title"))?.includes(ORIGIN));
+// Going back to the previous version asks the same address: off with it.
+{
+  const goBack = region.locator('[data-region="go-back"]');
+  check("going back to the previous version is managed by the same key", (await managed(goBack, "updateCheck").count()) === 1 && (await managed(region, "updateCheck").count()) === 2);
+  check("and its button is disabled", await goBack.locator('[data-action="ask-previous"]').isDisabled());
+}
 
 await openSettingsSection(page, "shared");
 region = page.locator('[data-region="shared-settings"]');
@@ -178,6 +188,21 @@ check("and it cannot be turned on", await region.locator('[data-field="mcp-enabl
   const hint = page.locator('[data-hint="ai-local-only-policy-syslog"]');
   check("Local only says the policy's syslog server still gets the ledger", (await hint.count()) === 1 && (await hint.innerText()).includes("192.0.2.50"));
 }
+// In a project the forwarding page does not say it waits to be turned on.
+await page.locator('[data-action="app-settings"]').click();
+await settle(page);
+await page.locator(".cv-project-open").first().click();
+await settle(page);
+await page.locator(".cv-nav-item", { hasText: /^Settings$/ }).click();
+await settle(page);
+await openSettingsSection(page, "audit");
+{
+  region = page.locator('[data-region="audit-forward"]');
+  const words = await region.innerText();
+  check("forwarding turned on by the policy says so, and where the records go", /organisation.s policy/.test(words) && /192\.0\.2\.50/.test(words), words);
+  check("and never that it is off until turned on", !/until you turn it on|before you turn it on|Local only keeps/.test(words), words);
+  check("and it is managed", (await managed(region, "auditSyslog").count()) === 1);
+}
 await page.close();
 
 // ------------------------------------------------- without one
@@ -186,6 +211,7 @@ await openSettingsSection(page, "updates");
 region = page.locator('[data-region="updates"]');
 check("without a policy nothing is managed", (await page.locator("[data-managed]").count()) === 0);
 check("and the update button can be pressed", await region.locator('[data-action="check-updates"]').isEnabled());
+check("and the previous version can be asked for", await region.locator('[data-action="ask-previous"]').isEnabled());
 await openSettingsSection(page, "ai");
 check("and the chat can be turned on", await page.locator('[data-field="ai-chat-enabled"]').isEnabled());
 check("and Local only says nothing of a policy's syslog server", (await page.locator('[data-hint="ai-local-only-policy-syslog"]').count()) === 0);

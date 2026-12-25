@@ -65,6 +65,9 @@ describe('whether the diagram is what is in use', () => {
 
   it('is not under a menu the keyboard is in, nor under a dialog', () => {
     expect(diagramCover(inside('.cv-menu'), diagram, page())).toEqual({ elsewhere: false, over: true });
+    // The assistant's chat lies over the diagram, or stands beside it: a key
+    // pressed in it is not the diagram's.
+    expect(diagramCover(inside('.cv-ai-chat'), diagram, page())).toEqual({ elsewhere: false, over: true });
     expect(diagramCover(inside('[role="listbox"]'), diagram, page()).over).toBe(true);
     expect(diagramCover(inside(), diagram, page('.cv-modal')).over).toBe(true);
     expect(diagramCover(null, diagram, page('[aria-modal="true"]')).over).toBe(true);

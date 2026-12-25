@@ -472,6 +472,9 @@ fn install(p: Policy) -> Arc<Policy> {
     {
         *CURRENT.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&p));
     }
+    // The forwarding worker follows the policy's server, and sleeps while
+    // nothing is forwarded: it looks again now.
+    crate::mcp::forward::switched();
     p
 }
 
@@ -561,14 +564,26 @@ pub fn ai_local_only() -> bool {
     current().ai_local_only()
 }
 
-/// The store edition has no update check to refuse.
-#[cfg_attr(not(feature = "updater"), allow(dead_code))]
+/// The update check, refused where the policy turns it off.
 pub fn permit_update_check() -> Result<(), String> {
     let p = current();
     if p.update_check_off {
         return Err(p.refusal(
             "updateCheck",
             "Checking for updates is turned off on this computer.",
+        ));
+    }
+    Ok(())
+}
+
+/// Going back to the version before asks the same address and fetches an
+/// installer as an update does: where the update check is off, so is it.
+pub fn permit_going_back() -> Result<(), String> {
+    let p = current();
+    if p.update_check_off {
+        return Err(p.refusal(
+            "updateCheck",
+            "Going back to the previous version is turned off on this computer, as checking for updates is.",
         ));
     }
     Ok(())

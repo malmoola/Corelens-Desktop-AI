@@ -15,6 +15,7 @@
  * scrolled into view, and it is a pure function that can be tested without a
  * browser.
  */
+import { textWidth, widthOnScreen } from './textWidth';
 import { noteBlocks, plainLine } from './noteMarkdown';
 import { inkMarkup, type InkStroke } from './ink';
 import { backdropFills, fillAt, labelInkOn } from './backdrop';
@@ -38,15 +39,17 @@ import {
 import { type Point, jumpPass, overPageLimit, withJumps } from './lineJumps';
 import { MAX_EDGES_FOR_JUMPS } from '../components/edges/pathRegistry';
 import { drawsStacked } from './stacked';
-import { LABEL_LINE, centreLines, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
+import { LABEL_LINE, centreLines, labelObstacles, labelSize, placeLabels, sceneOf, spotOf, type LabelShift, type LabelSpot } from './linkLabels';
 import { pointAtFraction } from './pathMeasure';
 import { printFriendly } from './printTheme';
 import { obstaclesFor } from './avoidRoute';
 import { linkPath } from './linkPath';
 import { CLOUD_PATH, type LinkLayout, layoutLinks, outlineOf } from './linkLayout';
 import { alignedX, fontStack, safeColour, sizeOf as textSizeOf, svgTextAttrs } from './textStyle';
-import { BOUNDARIES, boundaryChip, isBoundaryKind } from './boundaries';
-import { capPath, capsFor, doubleWidths, strokeFor } from './linkStyle';
+import { BOUNDARIES, boundaryChip, boundaryTitle, isBoundaryKind } from './boundaries';
+import { CAPTION_SIZE, captionPlace, type CaptionPlace } from './areaCaption';
+import { capPath, capsFor, doubleStroke, strokeFor } from './linkStyle';
+import { doublePath } from './doublePath';
 import { lineColourOf } from './drawnLinks';
 import { diagramLegend, legendLabel, type LegendEntry } from './diagramLegend';
 import { layoutSheet } from './paper';
@@ -63,6 +66,7 @@ import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../types/domain'
 import { stackLevels } from './drawOrder';
 import { foldsOf, worstStatus } from './bundles';
 import { t } from '../i18n';
+import { formatDay, formatTime, type SheetTime } from './timeFormat';
 import { foldOpening, overlayColours, overlaySvg } from './diagnosisOverlay';
 import type { DiagnoseReport } from './ipc';
 
@@ -144,6 +148,9 @@ export interface DiagramInput {
   ink?: InkStroke[];
   /** Injected so the output is deterministic in tests. */
   now?: Date;
+  /** How the sheet's own dates are written: the Times setting. A sheet
+   *  drawn with none uses the 24-hour clock in the machine's zone. */
+  timeFormat?: SheetTime;
   /** Which page this is, for Blueprint Classic's title block. */
   pageInfo?: { name: string; index: number; count: number };
   /** Wrap each object in `<g data-node="id">`, for a page that lets
@@ -175,49 +182,23 @@ export function fit(text: string, width: number, fontSize: number): string {
   return text.length <= max ? text : `${text.slice(0, Math.max(1, max - 1))}…`;
 }
 
-/**
- * How far each character advances, in ems, in the interface's sans face.
- *
- * Wrapping needs more than `fit`'s one average: a line of capitals and a
- * line of `i`s the same number of characters long differ by a factor of
- * three, and a name is wrapped where the canvas wraps it only if its
- * capitals and digits are counted as wide as they are. Measured from the
- * face the window is drawn in; the others the export may be opened with are
- * close to it.
- */
-const ADVANCE: Record<string, number> = {
-  ' ': 0.27, '.': 0.22, ',': 0.22, ':': 0.22, ';': 0.22, '!': 0.28, '|': 0.24, "'": 0.23, '"': 0.39, '`': 0.27,
-  '(': 0.3, ')': 0.3, '[': 0.3, ']': 0.3, '{': 0.3, '}': 0.3, '/': 0.39, '\\': 0.38, '-': 0.4, '_': 0.42, '*': 0.42,
-  '+': 0.68, '=': 0.68, '<': 0.68, '>': 0.68, '~': 0.68, '#': 0.59, '$': 0.54, '%': 0.82, '&': 0.8, '@': 0.95, '?': 0.45,
-  a: 0.51, b: 0.59, c: 0.46, d: 0.59, e: 0.52, f: 0.31, g: 0.59, h: 0.57, i: 0.24, j: 0.24, k: 0.5, l: 0.24, m: 0.86,
-  n: 0.57, o: 0.59, p: 0.59, q: 0.59, r: 0.35, s: 0.42, t: 0.34, u: 0.57, v: 0.48, w: 0.72, x: 0.46, y: 0.48, z: 0.45,
-  A: 0.65, B: 0.57, C: 0.62, D: 0.7, E: 0.51, F: 0.49, G: 0.69, H: 0.71, I: 0.27, J: 0.36, K: 0.58, L: 0.47, M: 0.9,
-  N: 0.75, O: 0.75, P: 0.56, Q: 0.75, R: 0.6, S: 0.53, T: 0.52, U: 0.69, V: 0.62, W: 0.93, X: 0.58, Y: 0.55, Z: 0.57,
-};
-
-/** The width `text` takes at `fontSize`, to within what wrapping needs. */
-export function textWidth(text: string, fontSize: number, bold = false): number {
-  let em = 0;
-  for (const ch of text) {
-    const known = ADVANCE[ch];
-    if (known !== undefined) em += known;
-    else if (ch >= '0' && ch <= '9') em += 0.54;
-    // Ideographs and the like are a full square; arrows, bullets and other
-    // marks sit between a letter and that.
-    else em += (ch.codePointAt(0) ?? 0) >= 0x2e80 ? 1 : 0.62;
-  }
-  return em * fontSize * (bold ? 1.05 : 1);
-}
+export { textWidth };
 
 /**
  * `text` on as many lines as it takes to stay within `width`, broken at its
  * spaces as the canvas breaks it; a single word wider than the line is
  * broken where the line ends.
  */
-export function wrapText(text: string, width: number, fontSize: number, bold = false): string[] {
+export function wrapText(
+  text: string,
+  width: number,
+  fontSize: number,
+  bold = false,
+  widthOf: (t: string) => number = (t) => textWidth(t, fontSize, bold),
+): string[] {
   const lines: string[] = [];
   let line = '';
-  const fits = (t: string) => textWidth(t, fontSize, bold) <= width;
+  const fits = (t: string) => widthOf(t) <= width;
   for (const word of text.split(/\s+/).filter(Boolean)) {
     const joined = line ? `${line} ${word}` : word;
     if (fits(joined)) {
@@ -340,6 +321,8 @@ function nodeMarkup(
   under?: string,
   /** Drawn in Blueprint Classic. */
   bp = false,
+  /** Where an area says its name in it. */
+  caption: CaptionPlace = 'bottom-left',
 ): string {
   const { w, h } = sizeOf(n);
   const { x, y } = n.position;
@@ -417,8 +400,10 @@ function nodeMarkup(
   const inked = nodeStyle === 'glyph' || isShape ? labelInk : null;
   const nameInk = inked?.ink ?? sheet.ink;
   const addressInk = inked?.muted ?? sheet.inkDim;
-  const primary =
-    d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
+  // Not written again under a name that is the address itself, as the
+  // canvas leaves it out there.
+  const address = d.addresses?.find((a) => a.isPrimary)?.address ?? d.addresses?.[0]?.address ?? '';
+  const primary = address === d.label ? '' : address;
 
   // The glyph presentation: symbol on top, name beneath, no box. Mirrors
   // DeviceNode so the exported diagram is the one on screen.
@@ -516,11 +501,13 @@ function nodeMarkup(
   // has no health of its own, and everything else stands inside it.
   if (d.deviceType === 'zone' && bp) {
     // An area in the theme: a dashed boundary, no fill, its title large and
-    // bold at the bottom left.
-    const title = [boundaryChip(d), d.label].filter(Boolean).join('  ');
+    // bold in the corner the canvas has it in.
+    const title = boundaryTitle(d);
+    const atRight = caption.endsWith('right');
+    const ty = caption === 'above' ? y - 7 : caption.startsWith('top') ? y + 18 : y + h - 9;
     return (
       `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${BLUEPRINT.boundary}" stroke-width="2.5" stroke-dasharray="8 6"/>` +
-      (title ? `<text x="${x + 10}" y="${y + h - 9}" fill="${BLUEPRINT.text}" font-size="14" font-weight="700">${esc(fit(title, w - 20, 14))}</text>` : '') +
+      (title ? `<text x="${atRight ? x + w - 10 : x + 10}" y="${ty}"${atRight ? ' text-anchor="end"' : ''} fill="${BLUEPRINT.text}" font-size="${CAPTION_SIZE}" font-weight="700">${esc(fit(title, w - 20, CAPTION_SIZE).toUpperCase())}</text>` : '') +
       `</g>`
     );
   }
@@ -585,10 +572,17 @@ function nodeMarkup(
 
   // Vertical centring of the whole text block, so a node without details is
   // not top-heavy the way a fixed baseline would make it.
-  // A text box or callout keeps its line breaks.
+  // A text box or a callout keeps its line breaks and is broken where the
+  // canvas breaks it, and all of it is written: it was cut to one line of
+  // its box, and the drawing that was sent said "Cutover on Saturd…".
   const multiline = d.deviceType === 'text' || d.deviceType === 'callout';
-  const nameLines = multiline ? d.label.split('\n') : [d.label];
-  const nameStep = Math.round(textSizeOf(d.labelStyle, 12) * 1.3);
+  const nameSize = textSizeOf(d.labelStyle, 12);
+  const label = bp && multiline ? d.label.toUpperCase() : d.label;
+  const weight = d.labelStyle?.bold || bp ? 700 : d.deviceType === 'callout' ? 500 : 600;
+  const boxW = w - (d.deviceType === 'callout' ? 20 : 23) - (safeColour(d.labelStyle?.background) ? 8 : 0);
+  const widthOf = (s: string) => widthOnScreen(s, nameSize, weight, d.labelStyle?.italic, bp ? BLUEPRINT.font : fontStack(d.labelStyle?.font));
+  const nameLines = multiline ? label.split('\n').flatMap((line) => wrapText(line, boxW, nameSize, true, widthOf)) : [label];
+  const nameStep = Math.round(nameSize * 1.3);
   const rows = 1 + (detail ? (primaryAddress ? 1 : 0) + 1 + (d.maintenance ? 1 : 0) : 0);
   const blockH = 12 + (nameLines.length - 1) * nameStep + (rows - 1) * 14;
   let ty = y + h / 2 - blockH / 2 + 11;
@@ -605,14 +599,18 @@ function nodeMarkup(
   }
   // The name as it is styled. A plain shape's text is centred in it, so
   // alignment moves it; beside an icon it keeps its place.
-  const nameSize = textSizeOf(d.labelStyle, 12);
-  const nameAt = showIcon ? { x: textX, anchor: 'start' as const } : alignedX(d.labelStyle?.align, textX, textW);
+  // A text box's stands at its left, as on the canvas, unless it was moved.
+  const nameAt = showIcon
+    ? { x: textX, anchor: 'start' as const }
+    : multiline
+      ? alignedX(d.labelStyle?.align ?? 'left', textX, boxW)
+      : alignedX(d.labelStyle?.align, textX, textW);
   nameLines.forEach((line, i) => {
     if (i > 0) ty += nameStep;
-    const nameLine = fit(line, textW, nameSize);
+    const nameLine = multiline ? line : fit(line, textW, nameSize);
     parts.push(
       labelBackground(d.labelStyle, nameAt, ty, nameLine, nameSize) +
-        `<text x="${nameAt.x}" y="${ty}"${showIcon ? anchorAttr : ` text-anchor="${nameAt.anchor}"`}${svgTextAttrs(d.labelStyle, { size: nameSize, fill: nameInk, weight: 600 })}>${esc(nameLine)}</text>`,
+        `<text x="${nameAt.x}" y="${ty}"${showIcon ? anchorAttr : ` text-anchor="${nameAt.anchor}"`}${svgTextAttrs(d.labelStyle, { size: nameSize, fill: nameInk, weight: multiline ? weight : 600 })}>${esc(nameLine)}</text>`,
     );
   });
   if (detail) {
@@ -727,7 +725,8 @@ function centreSpot(e: TopoEdge, nodes: Map<string, TopoNode>, nodeStyle: 'glyph
  * Where every port label on the page is written: the canvas's own
  * placement, at the labels' own size (a file is read at 100 %), on the
  * paths the export draws, kept off the shapes it draws: a glyph's icon
- * with its ring and the name under it, a card's or a shape's box.
+ * with its ring and the name under it, a card's or a shape's box; off the
+ * labels on the middle of the links; and off every line but their own.
  */
 function exportPortLabels(
   drawnEdges: readonly TopoEdge[],
@@ -735,6 +734,8 @@ function exportPortLabels(
   byId: Map<string, TopoNode>,
   nodeStyle: 'glyph' | 'card',
   siblings: readonly TopoEdge[],
+  /** The labels on the middle of the links, where they are written. */
+  labels: readonly { x: number; y: number; w: number; h: number }[],
 ): Map<string, PlacedPortLabel> {
   const paths = drawnEdges.flatMap((e) => {
     const g = linkGeometry(e, byId, nodeStyle, siblings);
@@ -771,7 +772,7 @@ function exportPortLabels(
       };
     }),
   );
-  return layoutPortLabels(links, obstacles);
+  return layoutPortLabels(links, [...obstacles, ...labels]);
 }
 
 function edgeMarkup(
@@ -850,24 +851,19 @@ function edgeMarkup(
       shape.filled ? lineColor : 'none'
     }" stroke="${lineColor}" stroke-width="${shape.filled ? 0 : 1.4}"/></marker>`;
 
-  // A bundle is two thin lines: the line drawn wide with its middle masked
-  // out, and its arrowheads on a path of their own the mask cannot cut.
-  const maskId = `cv-double-${cssId(e.id)}`;
-  const doubled = stroke.double
-    ? `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="-1000000" y="-1000000" width="2000000" height="2000000">` +
-      `<path d="${drawn}" fill="none" stroke="white" stroke-width="${doubleWidths(width).outer + 4}"/>` +
-      `<path d="${drawn}" fill="none" stroke="black" stroke-width="${doubleWidths(width).gap}"/></mask>`
-    : '';
+  // A bundle is two thin lines, drawn as the canvas draws them, and its
+  // arrowheads are on a path of their own down the middle.
+  const pair = stroke.double ? doubleStroke(width) : null;
   const opacity = status === 'disabled' ? ' opacity="0.55"' : '';
   const dashAttr = dash ? ` stroke-dasharray="${dash}"` : '';
   const parts = [
-    startShape || endShape || doubled
+    startShape || endShape
       ? `<defs>${startShape ? marker('start', startShape) : ''}${
           endShape ? marker('end', endShape) : ''
-        }${doubled}</defs>`
+        }</defs>`
       : '',
-    stroke.double
-      ? `<path d="${drawn}" fill="none" stroke="${lineColor}" stroke-width="${doubleWidths(width).outer}"${dashAttr}${opacity} mask="url(#${maskId})"/>` +
+    pair
+      ? `<path data-kind="bundle" d="${doublePath(drawn, pair.off)}" fill="none" stroke="${lineColor}" stroke-width="${round2(pair.width)}"${dashAttr}${opacity}/>` +
         (arrowEnd || arrowStart ? `<path d="${drawn}" fill="none" stroke="none" stroke-width="${width}"${arrowEnd}${arrowStart}/>` : '')
       : `<path d="${drawn}" fill="none" stroke="${lineColor}" stroke-width="${width}"${dashAttr}${opacity}${arrowEnd}${arrowStart}/>`,
   ];
@@ -1008,14 +1004,20 @@ function healthKey(width: number, sheet: Sheet): string {
 }
 
 /** The standard title block, `width` wide, its top-left at 0,0. */
-function standardHeader(meta: ProjectMeta, width: number, sheet: Sheet, now: Date): string {
+function standardHeader(meta: ProjectMeta, width: number, sheet: Sheet, now: Date, timeFormat: SheetTime, page?: { name: string; index: number; count: number }): string {
   const wide = width >= WIDE_HEADER;
   const subtitle = [meta.customer, meta.site, meta.ticket, meta.engineer].filter(Boolean).join('  ·  ');
+  // The project, and of a project of several pages the page: a file of all
+  // of them had one heading on every sheet. A long project name gives way to
+  // the page's, which is what tells the sheets apart.
+  const room = Math.max(12, width - 36);
+  const onPage = page && page.count > 1 ? ` · ${fit(page.name, room * 0.6, 18)}` : '';
+  const heading = `${fit(meta.name, Math.max(12, room - textWidth(onPage, 18, true)), 18)}${onPage}`;
   return `<g font-family="ui-sans-serif, Segoe UI, sans-serif">
     <rect x="0" y="0" width="${width}" height="${headerHeight(width)}" fill="${sheet.header}"/>
-    <text x="18" y="30" fill="${sheet.ink}" font-size="18" font-weight="600">${esc(fit(meta.name, Math.max(12, width - 36), 18))}</text>
+    <text x="18" y="30" fill="${sheet.ink}" font-size="18" font-weight="600">${esc(heading)}</text>
     <text x="18" y="52" fill="${sheet.inkDim}" font-size="12">${esc(fit(subtitle, Math.max(12, wide ? width - KEY_W - 30 : width - 36), 12))}</text>
-    <text x="18" y="72" fill="${sheet.inkDim}" font-size="11">${esc(fit(`Exported ${now.toLocaleString()} · Status reflects checks run from the exporting machine`, Math.max(12, width - 36), 11))}</text>
+    <text x="18" y="72" fill="${sheet.inkDim}" font-size="11">${esc(fit(`Exported ${formatTime(now.getTime(), timeFormat)} · Status reflects checks run from the exporting machine`, Math.max(12, width - 36), 11))}</text>
     ${healthKey(width, sheet)}
   </g>`;
 }
@@ -1028,12 +1030,25 @@ const LEGEND_HEAD = 16;
 /** Where the legend stands off the drawing's edge in a file sized to it. */
 const LEGEND_INSET = 12;
 
+/** A line of the legend's note: what the drawing leaves out, under the
+ *  entries, or alone where there are none. */
+const LEGEND_NOTE_SIZE = 10;
+const LEGEND_NOTE_LINE = 13;
+
 /** The legend's size, `cols` across, when it may be at most `maxWidth`
- *  wide (0: one column). */
-function legendSize(count: number, maxWidth: number): { cols: number; w: number; h: number } {
+ *  wide (0: one column), and its note's lines at that width, with room for
+ *  the wider of the faces a file may be opened with. */
+function legendSize(count: number, maxWidth: number, note = ''): { cols: number; w: number; h: number; lines: string[] } {
   const cols = maxWidth > 0 ? Math.max(1, Math.min(count, Math.floor((maxWidth - LEGEND_PAD * 2) / LEGEND_ITEM_W))) : 1;
   const rows = Math.ceil(count / cols);
-  return { cols, w: cols * LEGEND_ITEM_W + LEGEND_PAD * 2, h: LEGEND_PAD + LEGEND_HEAD + rows * LEGEND_ROW + LEGEND_PAD - 4 };
+  const lines = note ? wrapText(note, cols * LEGEND_ITEM_W * 0.85, LEGEND_NOTE_SIZE) : [];
+  const entries = count > 0 ? LEGEND_HEAD + rows * LEGEND_ROW : 0;
+  return { cols, w: cols * LEGEND_ITEM_W + LEGEND_PAD * 2, h: LEGEND_PAD + entries + lines.length * LEGEND_NOTE_LINE + LEGEND_PAD - (lines.length > 0 ? 0 : 4), lines };
+}
+
+/** How many links a drawing says it has no room to name the ports of. */
+export function portsLeftOut(svg: string): number {
+  return Number(/ data-ports-left-out="(\d+)"/.exec(svg)?.[1] ?? 0);
 }
 
 /** The line an entry stands for, as the drawing strokes it, 28 wide from x. */
@@ -1052,13 +1067,16 @@ function legendSwatch(e: LegendEntry, x: number, y: number, sheet: Sheet): strin
 
 /** The diagram's legend, its top-left at 0,0: what the links on the page
  *  are drawn as, and only what is there (`diagramLegend`), as the canvas
- *  shows it. */
-function legendMarkup(entries: readonly LegendEntry[], cols: number, sheet: Sheet, font: string): string {
-  const { w, h } = legendSize(entries.length, cols * LEGEND_ITEM_W + LEGEND_PAD * 2);
+ *  shows it; and how many links have no room for their port labels, which
+ *  a picture cannot be pointed at to see. */
+function legendMarkup(entries: readonly LegendEntry[], cols: number, sheet: Sheet, font: string, note = '', left = 0): string {
+  const { w, h, lines } = legendSize(entries.length, cols * LEGEND_ITEM_W + LEGEND_PAD * 2, note);
   const parts = [
     `<rect x="0.5" y="0.5" width="${w - 1}" height="${h - 1}" fill="${sheet.paper}" stroke="${sheet.line}" stroke-width="1"/>`,
-    `<text x="${LEGEND_PAD}" y="${LEGEND_PAD + 9}" fill="${sheet.inkDim}" font-size="9" font-weight="700" letter-spacing="0.6">${esc(t('drawn.legend').toUpperCase())}</text>`,
   ];
+  if (entries.length > 0) parts.push(
+    `<text x="${LEGEND_PAD}" y="${LEGEND_PAD + 9}" fill="${sheet.inkDim}" font-size="9" font-weight="700" letter-spacing="0.6">${esc(t('drawn.legend').toUpperCase())}</text>`,
+  );
   entries.forEach((e, i) => {
     const x = LEGEND_PAD + (i % cols) * LEGEND_ITEM_W;
     const y = LEGEND_PAD + LEGEND_HEAD + Math.floor(i / cols) * LEGEND_ROW + LEGEND_ROW / 2;
@@ -1068,7 +1086,11 @@ function legendMarkup(entries: readonly LegendEntry[], cols: number, sheet: Shee
         `<text x="${x + LEGEND_ITEM_W - 10}" y="${y + 4}" text-anchor="end" fill="${sheet.inkDim}" font-size="10">${e.count}</text>`,
     );
   });
-  return `<g font-family="${font}">${parts.join('')}</g>`;
+  lines.forEach((line, i) => {
+    const y = h - LEGEND_PAD - (lines.length - 1 - i) * LEGEND_NOTE_LINE - 2;
+    parts.push(`<text x="${LEGEND_PAD}" y="${y}" fill="${sheet.inkDim}" font-size="${LEGEND_NOTE_SIZE}">${esc(line)}</text>`);
+  });
+  return `<g font-family="${font}"${left > 0 ? ` data-ports-left-out="${left}"` : ''}>${parts.join('')}</g>`;
 }
 
 /** The whole diagram as a standalone SVG document. */
@@ -1094,8 +1116,8 @@ const BP_TITLE_H = 40;
 
 /** Blueprint Classic's title block: one row of cells in a one-pixel grid,
  *  labels in black, values in the theme's blue. */
-function blueprintTitleBlock(meta: ProjectMeta, y: number, width: number, page?: { name: string; index: number; count: number }): string {
-  const date = (ms: number) => (ms ? new Date(ms).toLocaleDateString() : '');
+function blueprintTitleBlock(meta: ProjectMeta, y: number, width: number, timeFormat: SheetTime, page?: { name: string; index: number; count: number }): string {
+  const date = (ms: number) => (ms ? formatDay(ms, timeFormat) : '');
   const cells: { label: string; value: string; w: number; centred?: boolean }[] = [
     { label: t('blueprint.createdOn'), value: date(meta.createdAt), w: 0.12 },
     { label: t('blueprint.createdBy'), value: meta.engineer, w: 0.14 },
@@ -1125,6 +1147,10 @@ function renderInColour(input: DiagramInput): string {
   const bp = input.theme === BLUEPRINT_THEME;
   const sheet = bp ? BLUEPRINT_SHEET : sheetFor(input.ground ?? 'dark');
   const byId = new Map(nodes.map((n) => [n.id, n]));
+  const style = input.nodeStyle ?? 'glyph';
+  // Labels keep off the devices, the names under them, each other and the
+  // other links' lines, by the rule the canvas uses.
+  const laid = exportLayout(byId, edges, style);
 
   // Bounds: the on-screen sheet when the caller passes it — what you see on
   // the page is what the file holds — otherwise shrink-wrapped to the model,
@@ -1141,8 +1167,18 @@ function renderInColour(input: DiagramInput): string {
     contentW = input.sheetRect.w;
     contentH = input.sheetRect.h;
   } else {
+    // Everything drawn, not the objects' boxes alone: a name under a glyph
+    // is wider and lower than the glyph, a link routed round a device runs
+    // outside both of its own, and ink is drawn wherever it was drawn. The
+    // margin is then a margin, with nothing of the drawing cut by the edge.
     minX = Infinity; minY = Infinity;
     let maxX = -Infinity, maxY = -Infinity;
+    const take = (x: number, y: number) => {
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
+    };
     for (const n of nodes) {
       const { w, h } = sizeOf(n);
       // A diamond is its box turned about its centre, and its tips reach
@@ -1150,12 +1186,24 @@ function renderInColour(input: DiagramInput): string {
       const reach = n.type === 'device' && (n.data as DeviceNodeData).deviceType === 'diamond' ? ((w + h) / 2) * Math.SQRT1_2 : 0;
       const cx = n.position.x + w / 2;
       const cy = n.position.y + h / 2;
-      minX = Math.min(minX, n.position.x, cx - reach);
-      minY = Math.min(minY, n.position.y, cy - reach);
-      maxX = Math.max(maxX, n.position.x + w, cx + reach);
-      maxY = Math.max(maxY, n.position.y + h, cy + reach);
+      take(Math.min(n.position.x, cx - reach), Math.min(n.position.y, cy - reach));
+      take(Math.max(n.position.x + w, cx + reach), Math.max(n.position.y + h, cy + reach));
+      const nameBottom = nameBottomOf(n, style);
+      if (nameBottom !== null) {
+        const d = n.data as DeviceNodeData;
+        const fs = textSizeOf(d.labelStyle, 12);
+        const half = Math.max(0, ...glyphNameLines(d).map((line) => textWidth(line, fs, true))) / 2;
+        take(cx - half, nameBottom);
+        take(cx + half, nameBottom);
+      }
     }
-    if (!nodes.length) { minX = 0; minY = 0; maxX = 800; maxY = 600; }
+    for (const lay of laid.values()) {
+      for (const p of lay.points ?? [lay.s, lay.t]) take(p.x, p.y);
+    }
+    for (const stroke of input.ink ?? []) {
+      for (let i = 0; i + 1 < stroke.points.length; i += 2) take(stroke.points[i]!, stroke.points[i + 1]!);
+    }
+    if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 800; maxY = 600; }
     // Wide enough for the title block's legend (520px) and a
     // subtitle beside it, when there is a title block.
     contentW = Math.max(includeTitleBlock ? 900 : 560, Math.round(maxX - minX) + PAD * 2);
@@ -1166,6 +1214,7 @@ function renderInColour(input: DiagramInput): string {
   const hasHeader = includeTitleBlock && !bp;
   const hasFooter = includeTitleBlock && bp;
   const now = input.now ?? new Date();
+  const timeFormat = input.timeFormat ?? 'local-24';
   const font = bp ? BLUEPRINT.font : 'ui-sans-serif, Segoe UI, Roboto, sans-serif';
   // The legend the canvas shows, unless the page hides it.
   const legendEntries = input.legend === false ? [] : diagramLegend(nodes, edges, { theme: input.theme, linkStatus: input.linkStatus });
@@ -1174,7 +1223,6 @@ function renderInColour(input: DiagramInput): string {
   // Sections first, then links, then devices. A section drawn over its
   // contents makes a sheet of empty boxes, and a line drawn over a device
   // makes it look connected to the middle of the box.
-  const style = input.nodeStyle ?? 'glyph';
   // Folded, each group of parallel links is drawn as its middle link, laid
   // out among all of them as on the canvas, with their count for a label
   // and the worst of their colours.
@@ -1183,9 +1231,6 @@ function renderInColour(input: DiagramInput): string {
   const folds = input.foldParallel ? foldsOf(edges, byId, input.openFolds, foldOpening({ nodes, edges }, input.diagnosis)) : [];
   const foldOf = new Map(folds.map((f) => [f.middle, f]));
   const folded = new Set(folds.flatMap((f) => f.members.filter((m) => m !== f.middle)));
-  // Labels keep off the devices, the names under them, each other and the
-  // other links' lines, by the rule the canvas uses.
-  const laid = exportLayout(byId, edges, style);
   // A cable written into the page several times is one line, as on the
   // canvas: the first of its links is drawn, with their count and the worst
   // of their colours, and the others are not drawn under it. A fold's middle
@@ -1248,10 +1293,21 @@ function renderInColour(input: DiagramInput): string {
   // As on the canvas: a name on a filled shape is written in ink chosen
   // for that fill, not for the sheet.
   const fills = backdropFills(input.nodes);
+  // What an area of Blueprint Classic keeps its caption off.
+  const taken = bp
+    ? chipObstacles(nodes.map((n) => {
+        const d = n.data as DeviceNodeData;
+        const round = style === 'glyph' && n.type === 'device' && !SHAPE_DEVICE_TYPES.has(d.deviceType);
+        const { w, h } = sizeOf(n);
+        return { x: n.position.x, y: n.position.y, w, h, round, zone: n.type === 'device' && d.deviceType === 'zone', ...(round ? { nameH: nameBlockHeight(d), label: d.label } : {}) };
+      }))
+    : [];
+  const captionOf = (n: TopoNode) =>
+    bp && (n.data as DeviceNodeData).deviceType === 'zone' ? captionPlace({ ...n.position, ...sizeOf(n) }, boundaryTitle(n.data as DeviceNodeData), taken) : undefined;
   const draw = (n: TopoNode) => {
     const fill = fills.get(n.id);
     const on = fill ? labelInkOn(fill) : null;
-    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined, bp));
+    const markup = tag(n, nodeMarkup(n, input.nodeStatus(n.id), input.nodeStyle ?? 'glyph', sheet, input.glyphVariant, on, on ? fill : undefined, bp, captionOf(n)));
     return drawn && n.type === 'device' && !litNodes.has(n.id) ? faded(markup) : markup;
   };
   const under = nodes
@@ -1282,7 +1338,11 @@ function renderInColour(input: DiagramInput): string {
     ? sceneOf(nodes, drawnEdges, laid, shapeOfExport as never, (n) => nameBlockHeight(n.data as DeviceNodeData))
     : undefined;
   const shifts = placeLabels(spots, scene);
-  const portPlaces = (input.portLabels ?? 'always') === 'always' ? exportPortLabels(drawnEdges, nodes, byId, style, edges) : new Map<string, PlacedPortLabel>();
+  const portPlaces = (input.portLabels ?? 'always') === 'always' ? exportPortLabels(drawnEdges, nodes, byId, style, edges, labelObstacles(spots, shifts)) : new Map<string, PlacedPortLabel>();
+  // The links whose port labels found no room, which the drawing says.
+  const left = new Set([...portPlaces].filter(([, p]) => p.hidden).map(([k]) => k.slice(0, k.lastIndexOf(':')))).size;
+  const note = left > 0 ? t('export.portsLeftOut', { count: left }) : '';
+  const hasLegend = legendEntries.length > 0 || note !== '';
   for (const e of drawnEdges) {
     if (!foldOf.has(e.id)) continue;
     const g = linkGeometry(e, byId, style, edges);
@@ -1365,7 +1425,7 @@ function renderInColour(input: DiagramInput): string {
       {
         header: hasHeader ? headerHeight(input.page.width - margin * 2) : undefined,
         footer: hasFooter ? BP_TITLE_H : undefined,
-        legend: legendEntries.length ? (maxWidth) => legendSize(legendEntries.length, maxWidth) : undefined,
+        legend: hasLegend ? (maxWidth) => legendSize(legendEntries.length, maxWidth, note) : undefined,
       },
     );
     if (lay) {
@@ -1377,9 +1437,9 @@ function renderInColour(input: DiagramInput): string {
         svgOpen(lay.width, lay.height) +
         d.defs +
         `  <g transform="translate(${round2(lay.x)}, ${round2(lay.y)}) scale(${round4(lay.scale)})">${d.body}</g>\n` +
-        (lay.header ? at(lay.header, standardHeader(meta, lay.header.w / k, sheet, now)) : '') +
-        (lay.footer ? at(lay.footer, blueprintTitleBlock(meta, 0, lay.footer.w / k, input.pageInfo)) : '') +
-        (lay.legend ? at(lay.legend, legendMarkup(legendEntries, legendSize(legendEntries.length, lay.legend.w / k + 0.5).cols, sheet, font)) : '') +
+        (lay.header ? at(lay.header, standardHeader(meta, lay.header.w / k, sheet, now, timeFormat, input.pageInfo)) : '') +
+        (lay.footer ? at(lay.footer, blueprintTitleBlock(meta, 0, lay.footer.w / k, timeFormat, input.pageInfo)) : '') +
+        (lay.legend ? at(lay.legend, legendMarkup(legendEntries, legendSize(legendEntries.length, lay.legend.w / k + 0.5).cols, sheet, font, note, left)) : '') +
         '</svg>'
       );
     }
@@ -1388,7 +1448,7 @@ function renderInColour(input: DiagramInput): string {
   // Sized to the drawing: the title block across it, the legend under it
   // at its right, on the drawing's own scale.
   const headerH = hasHeader ? headerHeight(contentW) : 0;
-  const legendBox = legendEntries.length ? legendSize(legendEntries.length, contentW - LEGEND_INSET * 2) : null;
+  const legendBox = hasLegend ? legendSize(legendEntries.length, contentW - LEGEND_INSET * 2, note) : null;
   const legendH = legendBox ? legendBox.h + LEGEND_INSET : 0;
   const footerH = hasFooter ? BP_TITLE_H : 0;
   const totalH = headerH + contentH + legendH + footerH;
@@ -1396,12 +1456,12 @@ function renderInColour(input: DiagramInput): string {
   return (
     svgOpen(contentW, totalH) +
     d.defs +
-    (hasHeader ? `  ${standardHeader(meta, contentW, sheet, now)}\n` : '') +
+    (hasHeader ? `  ${standardHeader(meta, contentW, sheet, now, timeFormat, input.pageInfo)}\n` : '') +
     `  ${d.body}\n` +
     (legendBox
-      ? `  <g transform="translate(${Math.max(0, contentW - LEGEND_INSET - legendBox.w)},${headerH + contentH})">${legendMarkup(legendEntries, legendBox.cols, sheet, font)}</g>\n`
+      ? `  <g transform="translate(${Math.max(0, contentW - LEGEND_INSET - legendBox.w)},${headerH + contentH})">${legendMarkup(legendEntries, legendBox.cols, sheet, font, note, left)}</g>\n`
       : '') +
-    (hasFooter ? `  ${blueprintTitleBlock(meta, headerH + contentH + legendH, contentW, input.pageInfo)}\n` : '') +
+    (hasFooter ? `  ${blueprintTitleBlock(meta, headerH + contentH + legendH, contentW, timeFormat, input.pageInfo)}\n` : '') +
     '</svg>'
   );
 }

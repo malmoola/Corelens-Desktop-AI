@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import type { LicenceView } from './ipc';
-import { licenceLoadFailure, licenceNotice, licenceReason, licenceSentence } from './licence';
+import { licenceLoadFailure, licenceNotice, licenceNotLoaded, licenceReason, licenceSentence } from './licence';
 
 const base: LicenceView = {
   state: 'trial', readOnly: false, daysLeft: 14, trialEnds: '2026-12-17', customer: null, licenceId: null,
-  expiry: null, seats: null, features: [], problem: null, clockBack: false, edition: 'direct',
+  expiry: null, seats: null, features: [], problem: null, clockBack: false,
 };
 const licensed = { ...base, customer: 'Example Co', licenceId: 'LIC-1', expiry: '2027-12-31', seats: 5, trialEnds: null };
 
@@ -14,6 +14,9 @@ describe('the licence state in words', () => {
     expect(licenceSentence(base)).toBe('Trial: 14 days left, to 2026-12-17.');
     expect(licenceSentence({ ...base, daysLeft: 1 })).toBe('Trial: 1 day left, to 2026-12-17.');
     expect(licenceNotice(base)).toEqual({ tone: 'trial', text: 'Trial: 14 days left', short: 'Trial: 14 days' });
+    // Its last days are said as a warning, which the top bar never leaves out.
+    expect(licenceNotice({ ...base, daysLeft: 4 })?.tone).toBe('trial');
+    for (const daysLeft of [3, 1, 0]) expect(licenceNotice({ ...base, daysLeft })?.tone).toBe('expiring');
   });
 
   it('says nothing in the chrome while licensed, and who it is licensed to in Settings', () => {
@@ -37,12 +40,6 @@ describe('the licence state in words', () => {
     expect(licenceSentence(expired)).toContain('the licence for Example Co expired on 2027-12-31');
   });
 
-  it('asks nothing of the App Store copy', () => {
-    const store = { ...base, state: 'notRequired' as const, daysLeft: null, edition: 'store' as const };
-    expect(licenceNotice(store)).toBeNull();
-    expect(licenceSentence(store)).toContain('App Store');
-  });
-
   it('says why a licence is not used in its own words, for each reason it knows', () => {
     expect(licenceReason('otherComputer', 'backend')).toMatch(/issued for another computer/);
     expect(licenceReason('otherComputer', 'backend')).toMatch(/request code/);
@@ -51,12 +48,20 @@ describe('the licence state in words', () => {
     expect(licenceReason('expired', 'backend', '2026-11-30')).toBe('This licence expired on 2026-11-30.');
     expect(licenceReason('noMachine', 'backend')).toMatch(/could not read this computer’s identifier/);
     // A reason it has no words for is said in the backend's sentence.
-    expect(licenceReason('malformed', 'This is not a readable Corelens licence file: x.')).toBe('This is not a readable Corelens licence file: x.');
+    expect(licenceReason('newer', 'This licence is in format version 9.')).toBe('This licence is in format version 9.');
     expect(licenceReason(null, 'as sent')).toBe('as sent');
   });
 
   it('reads a refused load whether it came as a reason or as a sentence', () => {
     expect(licenceLoadFailure({ kind: 'otherComputer', message: 'x', expiry: null })).toMatch(/another computer/);
     expect(licenceLoadFailure('a sentence')).toBe('a sentence');
+  });
+
+  // Any file can be chosen. One that is no licence is said to be that, in
+  // words, once, and never as a parser's message.
+  it('says a file that is no licence is not one, and what to choose', () => {
+    const said = licenceNotLoaded({ kind: 'malformed', message: 'This is not a readable Corelens licence file: it is not the expected JSON (expected value at line 1 column 1).', expiry: null });
+    expect(said).toBe('This is not a Corelens licence file. Choose the file your supplier sent you.');
+    expect(licenceNotLoaded({ kind: 'signature', message: 'backend', expiry: null })).toMatch(/^That licence was not loaded: /);
   });
 });

@@ -6,11 +6,14 @@
  * elsewhere — a fresh array or object anywhere in it re-renders every link
  * on the page for any write at all.
  */
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { shallow } from 'zustand/shallow';
 
 import { GLOW_LINKS, deviceViewOf, linkViewOf, manyLinksSelected, sameFields, type LinkAsk } from './canvasSelectors';
 import { useStore } from './store';
+import { LiveCard } from '../components/nodes/DeviceNode';
 
 const dev = (id: string, x: number, data: Record<string, unknown> = {}, over: Record<string, unknown> = {}) =>
   ({ id, type: 'device', position: { x, y: 0 }, data: { label: id, deviceType: 'router', tags: [], addresses: [], ...data }, ...over }) as never;
@@ -247,5 +250,20 @@ describe('how selected links are lit', () => {
     expect(first).toBeLessThanOrEqual(GLOW_LINKS + 1);
     for (let i = 0; i < 500; i++) manyLinksSelected(st);
     expect(reads).toBe(first);
+  });
+});
+
+describe('the result a device shows', () => {
+  const checks = (web: string) => {
+    page([dev('a', 0)], [], [probe('p1', 'a'), { ...(probe('p2', 'a') as object), kind: 'tcp', name: 'Web', isPrimary: false }]);
+    const ran = (status: string, lastSummary: string) => ({ status, lastSummary, lastRttMs: 2, lastSuccessMs: 1, lastFailureMs: null, consecutiveFailures: 0, failureThreshold: 3, history: [] });
+    useStore.setState({ runtime: new Map([['p1', ran('healthy', 'Reply')], ['p2', ran(web, 'Connection refused on port 443')]]) as never });
+    const seen = deviceNow();
+    return renderToStaticMarkup(createElement(LiveCard, { label: 'EDGE-1', status: seen.status, ink: '#fff', live: seen.live!, result: seen.result }));
+  };
+
+  it('names the check it is of, on the card too, where that is not the primary one', () => {
+    expect(checks('down')).toContain('<dd>Web: Connection refused on port 443</dd>');
+    expect(checks('healthy')).toContain('<dd>Reply</dd>');
   });
 });

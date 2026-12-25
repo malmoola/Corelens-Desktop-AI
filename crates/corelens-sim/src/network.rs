@@ -114,6 +114,11 @@ pub struct DeviceSpec {
     /// `both` (told apart by what the client sends first).
     #[serde(default)]
     pub transport: Reach,
+    /// The one port its SSH answers on to the network's other devices,
+    /// where a hop that names another is refused: 22 for a device behind a
+    /// forward that only the first one has. Any port when not given.
+    #[serde(default)]
+    pub hop_port: Option<u16>,
 }
 
 /// How a simulated device is reached.
@@ -166,11 +171,15 @@ pub struct Device {
 impl Device {
     /// The recorded reply to a command as the device would answer it: a
     /// command that only asks for its reply unpaged (RouterOS's
-    /// `without-paging`) answers with the command's own reply, as the
-    /// console does.
+    /// `without-paging`) answers with the reply recorded for the whole
+    /// line, or else with the command's own reply, as the console does.
     pub fn reply_to(&self, command: &str) -> Option<&String> {
-        let command = self.spec.platform.unpaged(command).unwrap_or(command);
-        self.replies.get(&slug(command))
+        self.replies.get(&slug(command)).or_else(|| {
+            self.spec
+                .platform
+                .unpaged(command)
+                .and_then(|c| self.replies.get(&slug(c)))
+        })
     }
 }
 

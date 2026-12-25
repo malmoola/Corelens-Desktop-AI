@@ -1,24 +1,33 @@
-//! Session conformance: every fixture in the repository that a session
-//! engine can be run against, run through both engines — the Python
-//! sidecar as the app ships it, and the Rust session engine that
-//! `CORELENS_SESSION_ENGINE=rust` chooses — and compared exactly.
+//! Session conformance: every fixture in the repository that the session
+//! engine can be run against, run through it and held to what the fixture
+//! says.
 //!
-//! What is compared, per fixture: the commands each device was sent, in
-//! order, from the session's first step to its close (and that every one
-//! of them passed the read-only allowlist or the session-step
-//! vocabulary); each command's reply text after the pager, the echo and
-//! the prompt were handled; its rows after the collector settled them as a
-//! collection does; its status (a refusal is `unsupported`) and its error;
-//! and how the session opened and closed. A difference fails with the
-//! fixture, the device, the command and the first line that differs. One
-//! difference is the engines' by design and is not one: lines inside a
-//! reply shaped like the session's prompt, which the sidecar takes out (as
-//! scrapli does) and the Rust engine keeps.
+//! What is held, per fixture: a reply served by a simulated device of its
+//! platform, pager on, is read back whole through a session (the text
+//! after the pager, the echo and the prompt were handled is the
+//! fixture's, line for line); every command a device was sent, from the
+//! session's first step to its close, passes the read-only allowlist or
+//! the session-step vocabulary, on every simulated network and every fault
+//! scenario; and a reply read with no session gives the status, the rows
+//! and the error the Python reader gave for it.
+//!
+//! The Python session engine shipped until version 2.31.0 and is gone.
+//! While it still ran, the suite compared the two engines on every
+//! fixture, and what its reader answered was written down for the replies
+//! whose expected reading was nothing but its answer
+//! (`tests/frozen/replies.jsonl` for the lab and Diagnose replies,
+//! `tests/frozen/json-whole-and-broken.txt` for JSON whole and broken).
+//! Those answers are what the Rust readers are held to now. A reply added
+//! since has no answer there: it is read, and the test says how many such
+//! there were. Every answer written down must still be met by a reply, so
+//! neither file can go stale in silence. The vendored template captures
+//! need no such file: their expected rows are the `.yml` beside each
+//! (`corelens-catalog/tests/ntc_conformance.rs`).
 //!
 //! The fixtures, and which are real:
 //! - `captured`: replies taken from devices. ntc-templates' test captures
 //!   (`resources/templates/tests`, contributed from real devices, vendored)
-//!   and the operator's reduced lab captures (`crates/corelens-discover/fixtures`:
+//!   and the reduced lab captures (`crates/corelens-discover/fixtures`:
 //!   FortiOS 7.6 layouts, Cumulus 5.18, an AOS-CX login). Each reply is
 //!   served by a simulated device of its platform, paging on, so the
 //!   session around it is simulated; the text inside is captured.
@@ -26,32 +35,28 @@
 //!   (`resources/diagnose/fixtures`, the simulated networks under
 //!   `crates/corelens-sim/networks`).
 //!
-//! The suite needs the development sidecar (`sidecar/.venv`, or
-//! `CORELENS_SIDECAR_PYTHON`): without it a comparison cannot be made, and
-//! the tests that compare fail rather than pass on one engine. They are
-//! `#[ignore]`d for that reason and run by `scripts/session-conformance.sh`
-//! (and the nightly run). `every_fixture_is_accounted_for` needs nothing
-//! and always runs: it lists every fixture file, and fails on one that no
-//! part of the suite runs and that is not listed with the reason it
-//! cannot be run.
+//! `every_fixture_is_accounted_for` lists every fixture file, and fails on
+//! one that no part of the suite runs and that is not listed with the
+//! reason it cannot be run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use corelens_catalog::textfsm::{also_from_index, Engine as Templates};
+use corelens_catalog::textfsm::Engine as Templates;
 use corelens_catalog::{load_dir, verdict, Catalog, Command, Step};
 use corelens_collect::reply::step_of;
 use corelens_collect::run::{
-    collect_device, settle, sidecar_parser, CommandOutcome, DeviceRun, Quiet, RunOptions, Target,
+    collect_device, session_parser, settle, CommandOutcome, Quiet, RunOptions, Target,
 };
 use corelens_collect::rust_session::wire::SessionStep;
-use corelens_collect::rust_session::{prompt_pattern, text, Patterns, RustStart};
-use corelens_collect::session::{guarded_run, CollectorSession, StartSession};
-use corelens_collect::sidecar::{Auth, Reply, Sidecar, SidecarLocation};
+use corelens_collect::rust_session::RustStart;
+use corelens_collect::session::{guarded_run, Auth, CollectorSession, Reply, StartSession};
 use corelens_sim::network::{slug, Device, DeviceSpec, Login, NetworkSpec};
 use corelens_sim::{Network, Platform, Scenario, Simulator};
+use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -59,28 +64,6 @@ fn repo() -> PathBuf {
 
 fn templates_dir() -> PathBuf {
     repo().join("resources/templates/ntc")
-}
-
-/// The development sidecar. A comparison without it is no comparison, so
-/// its absence fails the test that needed it.
-fn sidecar() -> SidecarLocation {
-    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| repo().join("sidecar"));
-        return SidecarLocation {
-            python: PathBuf::from(python),
-            cwd,
-            templates_dir: templates_dir(),
-        };
-    }
-    let venv = repo().join("sidecar/.venv/bin/python");
-    assert!(venv.exists(), "session conformance compares against the Python sidecar: create sidecar/.venv (sidecar/README.md) or set CORELENS_SIDECAR_PYTHON");
-    SidecarLocation {
-        python: venv,
-        cwd: repo().join("sidecar"),
-        templates_dir: templates_dir(),
-    }
 }
 
 fn catalogs() -> Vec<Catalog> {
@@ -127,9 +110,7 @@ fn platform_of(os: &str) -> Option<Platform> {
         "sonic" => Platform::Sonic,
         "onyx" => Platform::Onyx,
         "dell_os10" => Platform::DellOs10,
-        "esxi" => Platform::Esxi,
         "hosts" => Platform::Linux,
-        "windows" => Platform::Windows,
         _ => return None,
     })
 }
@@ -164,9 +145,7 @@ fn platform_name(p: Platform) -> &'static str {
         Platform::Sonic => "sonic",
         Platform::Onyx => "onyx",
         Platform::DellOs10 => "dell_os10",
-        Platform::Esxi => "esxi",
         Platform::Linux => "linux",
-        Platform::Windows => "windows",
     }
 }
 
@@ -478,16 +457,17 @@ fn all_reply_cases(catalogs: &[Catalog]) -> (Vec<ReplyCase>, Vec<(PathBuf, Strin
     (cases, not_run)
 }
 
-// --------------------------------------------------------- comparison
+// ------------------------------------------------------- what is held
 
-/// The first line at which two texts differ, for the failure message.
-fn first_line(rust: &str, sidecar: &str) -> String {
+/// The first line at which what was read differs from the fixture, for the
+/// failure message.
+fn first_line(read: &str, fixture: &str) -> String {
     let (a, b): (Vec<&str>, Vec<&str>) =
-        (rust.split('\n').collect(), sidecar.split('\n').collect());
+        (read.split('\n').collect(), fixture.split('\n').collect());
     for i in 0..a.len().max(b.len()) {
         if a.get(i) != b.get(i) {
             return format!(
-                "line {}: rust {:?} | sidecar {:?}",
+                "line {}: read {:?} | fixture {:?}",
                 i + 1,
                 a.get(i),
                 b.get(i)
@@ -497,67 +477,9 @@ fn first_line(rust: &str, sidecar: &str) -> String {
     "the same lines, other bytes".into()
 }
 
-fn rows_text(rows: &[Value]) -> String {
-    rows.iter()
-        .map(|r| r.to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// Every difference between two outcomes of one command, each naming the
-/// first line that differs.
-fn outcome_differences(rust: &CommandOutcome, sidecar: &CommandOutcome) -> Vec<String> {
-    let mut out = Vec::new();
-    if rust.status != sidecar.status {
-        out.push(format!(
-            "status: rust {:?} | sidecar {:?}",
-            rust.status, sidecar.status
-        ));
-    }
-    if rust.error != sidecar.error {
-        out.push(format!(
-            "error: rust {:?} | sidecar {:?}",
-            rust.error, sidecar.error
-        ));
-    }
-    if rust.raw != sidecar.raw {
-        out.push(format!(
-            "reply text, {}",
-            first_line(&rust.raw, &sidecar.raw)
-        ));
-    }
-    if rust.rows != sidecar.rows {
-        out.push(format!(
-            "rows ({} vs {}), {}",
-            rust.rows.len(),
-            sidecar.rows.len(),
-            first_line(&rows_text(&rust.rows), &rows_text(&sidecar.rows))
-        ));
-    }
-    out
-}
-
-/// What the Rust engine adds to an open's reply and the sidecar cannot
-/// say: the SSH algorithms it negotiated, which the run's log names (the
-/// older-SSH profile is shown and logged). Nothing is read from them.
-const RUST_ONLY: [&str; 2] = ["ssh_algorithms", "ssh_older_algorithms"];
-
-/// A reply as the comparison sees it: what is not timing, nor one of
-/// `RUST_ONLY`.
+/// How a session opened, for a failure message: its status and its error.
 fn reply_shape(r: &Reply) -> String {
-    let extra: BTreeMap<&String, &Value> = r
-        .extra
-        .iter()
-        .filter(|(k, _)| k.as_str() != "duration_ms" && !RUST_ONLY.contains(&k.as_str()))
-        .collect();
-    format!(
-        "status={} error={:?} rows={} raw={:?} extra={}",
-        r.status,
-        r.error,
-        rows_text(&r.rows),
-        r.raw,
-        serde_json::to_string(&extra).unwrap()
-    )
+    format!("status={} error={:?}", r.status, r.error)
 }
 
 /// A command the device was sent that neither the read-only allowlist nor
@@ -566,46 +488,13 @@ fn outside_the_allowlist(command: &str) -> bool {
     !verdict(command).is_ok() && SessionStep::new(command).is_err()
 }
 
-/// What one engine did with one device: how it opened, each command's
-/// outcome, how it closed, every command the device was sent.
+/// What the session engine did with one device: how it opened, each
+/// command's outcome, every command the device was sent.
 #[derive(Default)]
 struct Session {
     opened: String,
     outcomes: Vec<(String, CommandOutcome)>,
-    closed: String,
     sent: Vec<String>,
-}
-
-/// One table row of the agreement table.
-#[derive(Default)]
-struct Tally {
-    fixtures: BTreeSet<String>,
-    differing: BTreeSet<String>,
-    commands: usize,
-}
-
-fn report(table: &BTreeMap<String, Tally>, differences: &[String]) {
-    let mut lines = vec![format!(
-        "{:<44} {:>8} {:>9} {:>8} {:>8}",
-        "fixture set", "fixtures", "commands", "agree", "differ"
-    )];
-    for (set, t) in table {
-        lines.push(format!(
-            "{:<44} {:>8} {:>9} {:>8} {:>8}",
-            set,
-            t.fixtures.len(),
-            t.commands,
-            t.fixtures.len() - t.differing.len(),
-            t.differing.len()
-        ));
-    }
-    eprintln!("{}", lines.join("\n"));
-    assert!(
-        differences.is_empty(),
-        "{} differences between the Rust session engine and the sidecar:\n{}",
-        differences.len(),
-        differences.join("\n")
-    );
 }
 
 // ------------------------------------------------- session-level: replies
@@ -725,7 +614,7 @@ async fn serve<S: CollectorSession>(
         };
         if opened.as_ref().is_ok_and(|r| r.status == "ok") {
             for case in cases {
-                let parser = sidecar_parser(&case.step, catalog, &options);
+                let parser = session_parser(&case.step, &options);
                 let outcome = match guarded_run(
                     &mut engine,
                     "c",
@@ -738,7 +627,7 @@ async fn serve<S: CollectorSession>(
                 {
                     Ok(reply) => {
                         let mut o: CommandOutcome = reply.into();
-                        settle(&mut o, &case.step, catalog, &case.also, &options);
+                        settle(&mut o, &case.step, &case.also, &options);
                         o
                     }
                     Err(e) => CommandOutcome {
@@ -749,10 +638,7 @@ async fn serve<S: CollectorSession>(
                 };
                 s.outcomes.push((case.step.cmd.clone(), outcome));
             }
-            s.closed = match engine.close("c").await {
-                Ok(r) => reply_shape(&r),
-                Err(e) => format!("engine error: {e}"),
-            };
+            let _ = engine.close("c").await;
         }
         s.sent = sim
             .asked()
@@ -766,74 +652,12 @@ async fn serve<S: CollectorSession>(
     out
 }
 
-/// Compares one device's two sessions; every difference is pushed.
-fn compare_sessions(
-    set: &str,
-    fixture_of: impl Fn(usize) -> String,
-    device: &str,
-    rust: &Session,
-    sidecar: &Session,
-    differences: &mut Vec<String>,
-    tally: &mut Tally,
-) {
-    let whole = usize::MAX;
-    let mut found: Vec<(usize, String)> = Vec::new();
-    if rust.opened != sidecar.opened {
-        found.push((
-            whole,
-            format!("open: rust {} | sidecar {}", rust.opened, sidecar.opened),
-        ));
-    }
-    if rust.outcomes.len() != sidecar.outcomes.len() {
-        found.push((
-            whole,
-            format!(
-                "rust answered {} commands, the sidecar {}",
-                rust.outcomes.len(),
-                sidecar.outcomes.len()
-            ),
-        ));
-    }
-    for (i, ((cmd, r), (_, s))) in rust.outcomes.iter().zip(&sidecar.outcomes).enumerate() {
-        tally.commands += 1;
-        for d in outcome_differences(r, s) {
-            found.push((i, format!("`{cmd}`: {d}")));
-        }
-    }
-    if rust.closed != sidecar.closed {
-        found.push((
-            whole,
-            format!("close: rust {} | sidecar {}", rust.closed, sidecar.closed),
-        ));
-    }
-    if rust.sent != sidecar.sent {
-        found.push((
-            whole,
-            format!(
-                "commands sent, {}",
-                first_line(&rust.sent.join("\n"), &sidecar.sent.join("\n"))
-            ),
-        ));
-    }
-    for (engine, sent) in [("rust", &rust.sent), ("sidecar", &sidecar.sent)] {
-        for c in sent.iter().filter(|c| outside_the_allowlist(c)) {
-            found.push((whole, format!("{engine} sent {c:?}, which neither the allowlist nor the session-step vocabulary passes")));
-        }
-    }
-    for (i, what) in found {
-        let fixture = fixture_of(i);
-        tally.differing.insert(fixture.clone());
-        differences.push(format!("[{set}] {fixture} on {device}: {what}"));
-    }
-}
-
 /// Every captured and written reply whose catalog the simulator can serve,
-/// served by a simulated device of its platform with the pager on, read
-/// through both engines.
+/// served by a simulated device of its platform with the pager on, and
+/// read back whole through a session; every command the devices were sent
+/// passes the allowlist or the session vocabulary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn every_served_reply_reads_alike_through_both_engines() {
-    let location = sidecar();
+async fn every_served_reply_is_read_back_whole_through_a_session() {
     let catalogs = catalogs();
     let rust = RustStart::new(templates_dir());
     let (cases, _) = all_reply_cases(&catalogs);
@@ -844,47 +668,20 @@ async fn every_served_reply_reads_alike_through_both_engines() {
             .or_default()
             .push(c.clone());
     }
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut differences = Vec::new();
     let (mut served_whole, mut not_whole, mut cases_in) = (0usize, Vec::new(), 0usize);
+    let mut outside = Vec::new();
+    let mut table = vec![format!("{:<44} {:>8}", "fixture set", "fixtures")];
     for (subnet, ((set, os), cases)) in by_set_and_os.iter().enumerate() {
         let catalog = catalogs.iter().find(|c| &c.os == os).unwrap();
         let platform = platform_of(os).unwrap();
         let (net, per_device) = rig(os, platform, cases, 10 + subnet as u8);
-        let by_rust = serve(rust.start().await.unwrap(), catalog, &net, &per_device).await;
-        let by_sidecar = serve(
-            Sidecar::spawn(&location).await.expect("the sidecar starts"),
-            catalog,
-            &net,
-            &per_device,
-        )
-        .await;
+        let sessions = serve(rust.start().await.unwrap(), catalog, &net, &per_device).await;
         let label = format!("{set} / {os} (simulated {})", platform_name(platform));
-        let tally = table.entry(label.clone()).or_default();
+        table.push(format!("{label:<44} {:>8}", cases.len()));
         for (i, d) in net.devices.iter().enumerate() {
-            tally
-                .fixtures
-                .extend(per_device[i].iter().map(|c| rel(&c.file)));
-            let fixture_of = |k: usize| {
-                per_device[i]
-                    .get(k)
-                    .map(|c| rel(&c.file))
-                    .unwrap_or_else(|| {
-                        format!("{} fixtures of {}", per_device[i].len(), d.spec.name)
-                    })
-            };
-            compare_sessions(
-                &label,
-                fixture_of,
-                &d.spec.name,
-                &by_rust[i],
-                &by_sidecar[i],
-                &mut differences,
-                tally,
-            );
-            // The comparison means something only if the device served the
-            // fixture: the text read is the fixture's, line for line.
-            for (case, (_, outcome)) in per_device[i].iter().zip(&by_rust[i].outcomes) {
+            // A fixture counts only if the device served it: the text read
+            // is the fixture's, line for line.
+            for (case, (_, outcome)) in per_device[i].iter().zip(&sessions[i].outcomes) {
                 if same_lines(&outcome.raw, &case.raw) {
                     served_whole += 1;
                 } else {
@@ -897,43 +694,54 @@ async fn every_served_reply_reads_alike_through_both_engines() {
                     ));
                 }
             }
-            // A fixture no engine was asked for (a session neither opened,
-            // or one that ended early) is not served either, however alike
-            // the two engines failed.
-            not_whole.extend(unserved(&per_device[i], &by_rust[i], &by_sidecar[i]));
+            // A fixture the session was never asked for (a session that
+            // did not open, or one that ended early) is not served either.
+            not_whole.extend(unserved(&per_device[i], &sessions[i]));
+            for c in sessions[i].sent.iter().filter(|c| outside_the_allowlist(c)) {
+                outside.push(format!("[{label}] {} was sent {c:?}", d.spec.name));
+            }
             cases_in += per_device[i].len();
         }
     }
-    eprintln!("{served_whole} fixtures read back whole through the Rust session");
-    assert!(not_whole.is_empty(), "fixtures the simulated device did not serve whole, so the comparison says nothing of them:\n{}", not_whole.join("\n"));
+    eprintln!("{}", table.join("\n"));
+    eprintln!("{served_whole} fixtures read back whole through the session");
+    assert!(
+        outside.is_empty(),
+        "commands sent that neither the allowlist nor the session-step vocabulary passes:\n{}",
+        outside.join("\n")
+    );
+    assert!(
+        not_whole.is_empty(),
+        "fixtures the simulated device did not serve whole:\n{}",
+        not_whole.join("\n")
+    );
     assert_eq!(
         served_whole, cases_in,
         "fixtures served whole, of those laid over the simulated devices"
     );
-    report(&table, &differences);
 }
 
-/// The fixtures laid over one device that an engine never read back:
+/// The fixtures laid over one device that the session never read back:
 /// each one past the outcomes it answered, with how its session opened.
-fn unserved(cases: &[ReplyCase], rust: &Session, sidecar: &Session) -> Vec<String> {
-    let mut out = Vec::new();
-    for (engine, s) in [("rust", rust), ("sidecar", sidecar)] {
-        for case in cases.iter().skip(s.outcomes.len()) {
-            out.push(format!(
-                "{} `{}`: never read through the {engine} engine (opened: {})",
+fn unserved(cases: &[ReplyCase], session: &Session) -> Vec<String> {
+    cases
+        .iter()
+        .skip(session.outcomes.len())
+        .map(|case| {
+            format!(
+                "{} `{}`: never read through a session (opened: {})",
                 rel(&case.file),
                 case.step.cmd,
-                s.opened
-            ));
-        }
-    }
-    out
+                session.opened
+            )
+        })
+        .collect()
 }
 
-/// Two engines that fail to open a device alike still leave its fixtures
-/// unserved: the comparison says nothing of them, and the run fails.
+/// A device whose session did not open leaves its fixtures unserved, and
+/// the run fails on them; one that was read leaves none.
 #[test]
-fn a_device_neither_engine_opened_leaves_its_fixtures_unserved() {
+fn a_device_the_session_did_not_open_leaves_its_fixtures_unserved() {
     let catalogs = catalogs();
     let ios = catalogs.iter().find(|c| c.os == "cisco_ios").unwrap();
     let c = ios
@@ -953,25 +761,10 @@ fn a_device_neither_engine_opened_leaves_its_fixtures_unserved() {
         opened: "status=auth".into(),
         ..Default::default()
     };
-    let mut differences = Vec::new();
-    compare_sessions(
-        "test",
-        |_| "f".into(),
-        "D",
-        &failed,
-        &failed,
-        &mut differences,
-        &mut Tally::default(),
-    );
+    let left = unserved(std::slice::from_ref(&case), &failed);
+    assert_eq!(left.len(), 1, "{left:?}");
     assert!(
-        differences.is_empty(),
-        "alike failures are no difference between the engines"
-    );
-    let left = unserved(std::slice::from_ref(&case), &failed, &failed);
-    assert_eq!(left.len(), 2, "{left:?}");
-    assert!(
-        left.iter()
-            .all(|l| l.contains("never read") && l.contains("status=auth")),
+        left[0].contains("never read") && left[0].contains("status=auth"),
         "{left:?}"
     );
     let read = Session {
@@ -979,7 +772,7 @@ fn a_device_neither_engine_opened_leaves_its_fixtures_unserved() {
         outcomes: vec![("show version".into(), CommandOutcome::default())],
         ..Default::default()
     };
-    assert!(unserved(std::slice::from_ref(&case), &read, &read).is_empty());
+    assert!(unserved(std::slice::from_ref(&case), &read).is_empty());
 }
 
 /// A reply's lines with their ends as a session hands them over: no
@@ -1002,12 +795,11 @@ fn same_lines(a: &str, b: &str) -> bool {
 /// The AOS-CX login a lab switch printed (its pre-login notice, then the
 /// last-login lines after the password), served by a simulated AOS-CX
 /// switch as its SSH banner and its banner after login, and the AOS-CX
-/// session opened past it by both engines alike. The switch around the
-/// banner is simulated from documentation; the banner text is captured.
+/// session opened past it: the first command's reply is its own, whole,
+/// with nothing of the banner in it. The switch around the banner is
+/// simulated from documentation; the banner text is captured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn the_aoscx_login_banner_is_read_past_alike_by_both_engines() {
-    let location = sidecar();
+async fn the_aoscx_login_banner_is_read_past() {
     let catalogs = catalogs();
     let catalog = catalogs.iter().find(|c| c.os == "aoscx").unwrap();
     let file = repo().join("crates/corelens-discover/fixtures/aoscx/ssh_login.txt");
@@ -1030,7 +822,9 @@ async fn the_aoscx_login_banner_is_read_past_alike_by_both_engines() {
     let device = Device {
         spec: spec.clone(),
         login: login(),
-        replies: [(slug("show system"), system)].into_iter().collect(),
+        replies: [(slug("show system"), system.clone())]
+            .into_iter()
+            .collect(),
     };
     let net = Network {
         root: PathBuf::new(),
@@ -1055,44 +849,41 @@ async fn the_aoscx_login_banner_is_read_past_alike_by_both_engines() {
         os: "aoscx".into(),
         step: step_for(c),
         also: c.also.clone(),
-        raw: String::new(),
+        raw: system,
     };
     let per_device = vec![vec![case]];
-    let by_rust = serve(
+    let sessions = serve(
         RustStart::new(templates_dir()).start().await.unwrap(),
         catalog,
         &net,
         &per_device,
     )
     .await;
-    let by_sidecar = serve(
-        Sidecar::spawn(&location).await.expect("the sidecar starts"),
-        catalog,
-        &net,
-        &per_device,
-    )
-    .await;
+    let session = &sessions[0];
     assert!(
-        by_rust[0].opened.starts_with("status=ok"),
-        "the Rust engine did not open past the banner: {}",
-        by_rust[0].opened
+        session.opened.starts_with("status=ok"),
+        "the session did not open past the banner: {}",
+        session.opened
     );
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut differences = Vec::new();
-    let tally = table
-        .entry("lab captures / aoscx login banner (simulated aoscx)".into())
-        .or_default();
-    tally.fixtures.insert(rel(&file));
-    compare_sessions(
-        "aoscx login",
-        |_| rel(&file),
-        "AOSCX-LOGIN",
-        &by_rust[0],
-        &by_sidecar[0],
-        &mut differences,
-        tally,
+    assert_eq!(session.outcomes.len(), 1, "`show system` was asked");
+    let (_, outcome) = &session.outcomes[0];
+    assert!(
+        same_lines(&outcome.raw, &per_device[0][0].raw),
+        "`show system` after the banner, {}",
+        first_line(
+            &normalised(&outcome.raw),
+            &normalised(&per_device[0][0].raw)
+        )
     );
-    report(&table, &differences);
+    let outside: Vec<&String> = session
+        .sent
+        .iter()
+        .filter(|c| outside_the_allowlist(c))
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "sent {outside:?}, which neither the allowlist nor the session-step vocabulary passes"
+    );
 }
 
 // ------------------------------------------- session-level: the networks
@@ -1110,16 +901,16 @@ fn networks() -> Vec<PathBuf> {
 
 /// One network's devices (those in `only`, or all) collected whole through
 /// `engine`, as a collection collects them: recognition, plan, contexts,
-/// every step. With the commands each device was sent.
+/// every step. What is given back: the commands each device was sent, and
+/// the reply files (repository paths) its devices answered from.
 async fn collect_network<S: CollectorSession>(
     mut engine: S,
     catalogs: &[Catalog],
     net: &Network,
     scenario: Option<&Scenario>,
     only: Option<&BTreeSet<String>>,
-) -> (BTreeMap<String, DeviceRun>, BTreeMap<String, Vec<String>>) {
+) -> (BTreeMap<String, Vec<String>>, BTreeSet<String>) {
     let sim = Simulator::start(net, scenario, 0).await.unwrap();
-    let mut runs = BTreeMap::new();
     for d in net
         .devices
         .iter()
@@ -1140,224 +931,83 @@ async fn collect_network<S: CollectorSession>(
             enable: d.login.enable.clone(),
             private_key: None,
         };
-        runs.insert(
-            d.spec.name.clone(),
-            collect_device(&mut engine, catalogs, &target, &auth, &options(), &Quiet).await,
-        );
+        collect_device(&mut engine, catalogs, &target, &auth, &options(), &Quiet).await;
     }
     engine.quit().await;
     let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut read = BTreeSet::new();
+    let mut files: BTreeMap<String, BTreeMap<String, PathBuf>> = BTreeMap::new();
     for a in sim.asked() {
+        if let Some(key) = &a.reply {
+            let of_device = files
+                .entry(a.device.clone())
+                .or_insert_with(|| net.reply_files(&a.device));
+            if let Some(f) = of_device.get(key) {
+                read.insert(rel(f));
+            }
+        }
         sent.entry(a.device).or_default().push(a.command);
     }
-    (runs, sent)
+    (sent, read)
 }
 
-/// Every difference between one device's two collections.
-/// The Rust engine's outcome as the comparison sees it: where its text
-/// differs from the sidecar's only in lines shaped like the session's
-/// prompt (which scrapli takes out of a reply wherever they are, and the
-/// Rust engine, knowing the prompt it saw, only at the end), the sidecar's
-/// text. Any other difference stands.
-fn as_compared(
-    catalogs: &[Catalog],
-    run: &DeviceRun,
-    rust: &CommandOutcome,
-    sidecar: &CommandOutcome,
-) -> CommandOutcome {
-    let prompt = run.os.as_deref().and_then(|os| {
-        let catalog = catalogs
-            .iter()
-            .find(|c| c.os == os || c.session.variants.iter().any(|v| v.os == os))?;
-        let (_, spec) = catalog.session_spec_as(os);
-        Patterns::default().get("mi", &prompt_pattern(&spec)).ok()
-    });
-    let mut out = rust.clone();
-    if prompt.is_some_and(|p| text::same_but_for_prompt_lines(&rust.raw, &sidecar.raw, &p)) {
-        out.raw = sidecar.raw.clone();
-    }
-    out
-}
-
-fn run_differences(
-    catalogs: &[Catalog],
-    r: &DeviceRun,
-    s: &DeviceRun,
-    rust_sent: &[String],
-    sidecar_sent: &[String],
-    tally: &mut Tally,
-) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    if (&r.failure, &r.os, &r.identified_by, &r.prompt)
-        != (&s.failure, &s.os, &s.identified_by, &s.prompt)
-    {
-        found.push(format!(
-            "recognised or failed differently: rust {:?} | sidecar {:?}",
-            (&r.failure, &r.os, &r.identified_by, &r.prompt),
-            (&s.failure, &s.os, &s.identified_by, &s.prompt)
-        ));
-    }
-    if (&r.contexts, &r.context_kind) != (&s.contexts, &s.context_kind) {
-        found.push(format!(
-            "contexts: rust {:?} | sidecar {:?}",
-            (&r.contexts, &r.context_kind),
-            (&s.contexts, &s.context_kind)
-        ));
-    }
-    let steps = |run: &DeviceRun| {
-        run.results
-            .iter()
-            .map(|x| {
-                format!(
-                    "{} [{}]",
-                    x.step.cmd,
-                    x.step
-                        .context
-                        .as_ref()
-                        .map(|(k, n)| format!("{k} {n}"))
-                        .unwrap_or_default()
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    if steps(r) != steps(s) {
-        found.push(format!(
-            "steps, {}",
-            first_line(&steps(r).join("\n"), &steps(s).join("\n"))
-        ));
-    }
-    for (x, y) in r.results.iter().zip(&s.results) {
-        tally.commands += 1;
-        let rust = as_compared(catalogs, r, &x.outcome, &y.outcome);
-        for d in outcome_differences(&rust, &y.outcome) {
-            found.push(format!("`{}`: {d}", y.step.cmd));
-        }
-    }
-    if rust_sent != sidecar_sent {
-        found.push(format!(
-            "commands sent, {}",
-            first_line(&rust_sent.join("\n"), &sidecar_sent.join("\n"))
-        ));
-    }
-    for (engine, sent) in [("rust", rust_sent), ("sidecar", sidecar_sent)] {
-        for c in sent.iter().filter(|c| outside_the_allowlist(c)) {
-            found.push(format!("{engine} sent {c:?}, which neither the allowlist nor the session-step vocabulary passes"));
-        }
-    }
-    found
-}
-
-/// Collects `net` (or its devices in `only`) through both engines and
-/// compares each device.
-#[allow(clippy::too_many_arguments)] // the network, what to lay over it, and where the findings go
-async fn compare_network(
-    location: &SidecarLocation,
-    catalogs: &[Catalog],
-    net: &Network,
-    scenario: Option<&Scenario>,
-    only: Option<&BTreeSet<String>>,
-    set: &str,
-    fixture_of: impl Fn(&Device) -> String,
-    table: &mut BTreeMap<String, Tally>,
-    differences: &mut Vec<String>,
-) {
-    let rust = RustStart::new(templates_dir());
-    let (by_rust, rust_sent) =
-        collect_network(rust.start().await.unwrap(), catalogs, net, scenario, only).await;
-    let (by_sidecar, sidecar_sent) = collect_network(
-        Sidecar::spawn(location).await.expect("the sidecar starts"),
-        catalogs,
-        net,
-        scenario,
-        only,
-    )
-    .await;
-    let tally = table.entry(set.to_string()).or_default();
-    let none = Vec::new();
-    for d in net
-        .devices
-        .iter()
-        .filter(|d| only.is_none_or(|o| o.contains(&d.spec.name)))
-    {
-        let name = &d.spec.name;
-        let fixture = fixture_of(d);
-        tally.fixtures.insert(fixture.clone());
-        let found = run_differences(
-            catalogs,
-            &by_rust[name],
-            &by_sidecar[name],
-            rust_sent.get(name).unwrap_or(&none),
-            sidecar_sent.get(name).unwrap_or(&none),
-            tally,
-        );
-        if !found.is_empty() {
-            tally.differing.insert(fixture.clone());
-        }
-        differences.extend(
-            found
-                .into_iter()
-                .map(|what| format!("[{set}] {fixture} on {name}: {what}")),
-        );
-    }
-}
-
-fn device_dir(net: &Network, d: &Device) -> String {
-    format!(
-        "crates/corelens-sim/networks/{}/{}",
-        net.root.file_name().unwrap().to_string_lossy(),
-        d.spec
-            .dir
-            .clone()
-            .unwrap_or_else(|| d.spec.name.to_lowercase())
-    )
+/// The commands in `sent` that neither the allowlist nor the session-step
+/// vocabulary passes, each with the device it was sent to.
+fn sent_outside_the_allowlist(what: &str, sent: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    sent.iter()
+        .flat_map(|(device, commands)| {
+            commands
+                .iter()
+                .filter(|c| outside_the_allowlist(c))
+                .map(move |c| format!("[{what}] {device} was sent {c:?}"))
+        })
+        .collect()
 }
 
 /// Every simulated network, every device paging as its platform does,
-/// collected whole through both engines: the same recognition, the same
-/// steps in the same contexts, the same commands sent (all of them passing
-/// the allowlist or the session vocabulary), the same text, outcomes and
-/// rows.
+/// collected whole through the session engine: every command a device was
+/// sent passes the allowlist or the session vocabulary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn every_simulated_network_collects_alike_through_both_engines() {
-    let location = sidecar();
+async fn every_simulated_network_is_collected_with_nothing_outside_the_allowlist() {
     let catalogs = catalogs();
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut differences = Vec::new();
+    let rust = RustStart::new(templates_dir());
+    let mut outside = Vec::new();
+    let (mut devices, mut commands) = (0usize, 0usize);
     for path in networks() {
         let net = Network::load(&path).unwrap().paging_on();
-        let set = format!("simulated network {}", net.spec.name);
-        compare_network(
-            &location,
-            &catalogs,
-            &net,
-            None,
-            None,
-            &set,
-            |d| device_dir(&net, d),
-            &mut table,
-            &mut differences,
-        )
-        .await;
+        let (sent, _) =
+            collect_network(rust.start().await.unwrap(), &catalogs, &net, None, None).await;
+        devices += sent.len();
+        commands += sent.values().map(Vec::len).sum::<usize>();
+        outside.extend(sent_outside_the_allowlist(
+            &format!("simulated network {}", net.spec.name),
+            &sent,
+        ));
     }
-    report(&table, &differences);
+    eprintln!("{commands} commands sent to {devices} simulated devices");
+    assert!(
+        devices >= 30 && commands > devices,
+        "only {commands} commands to {devices} devices"
+    );
+    assert!(
+        outside.is_empty(),
+        "commands sent that neither the allowlist nor the session-step vocabulary passes:\n{}",
+        outside.join("\n")
+    );
 }
 
 /// Every fault scenario of every simulated network, laid over it with the
 /// pager on: each device a scenario changes (a reply edited or removed, the
-/// device down, its login refused) collected through both engines and
-/// compared as the healthy networks are, failures and their words included.
+/// device down, its login refused) is collected through the session engine,
+/// and whatever it was sent passes the allowlist or the session vocabulary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn every_fault_scenario_collects_alike_through_both_engines() {
-    let location = sidecar();
+async fn every_fault_scenario_is_collected_with_nothing_outside_the_allowlist() {
     let catalogs = catalogs();
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut differences = Vec::new();
+    let rust = RustStart::new(templates_dir());
+    let mut outside = Vec::new();
     let mut scenarios = 0;
     for path in networks() {
         let healthy = Network::load(&path).unwrap();
-        let set = format!("fault scenarios of {}", healthy.spec.name);
         for scenario in healthy.scenarios().unwrap() {
             scenarios += 1;
             // The simulator lays the scenario over the healthy network itself.
@@ -1367,171 +1017,227 @@ async fn every_fault_scenario_collects_alike_through_both_engines() {
                 .iter()
                 .map(|o| o.device.clone())
                 .collect();
-            let label = format!("{}/scenarios/{}", healthy.spec.name, scenario.name);
-            compare_network(
-                &location,
+            let (sent, _) = collect_network(
+                rust.start().await.unwrap(),
                 &catalogs,
                 &net,
                 Some(&scenario),
                 Some(&only),
-                &set,
-                |d| format!("{label} ({})", d.spec.name),
-                &mut table,
-                &mut differences,
             )
             .await;
-        }
-    }
-    assert!(scenarios >= 30, "only {scenarios} scenarios");
-    report(&table, &differences);
-}
-
-// ------------------------------------------------ reply-level: templates
-
-/// Every reply fixture of every platform read by both engines' readers
-/// with no session: the sidecar's `parse` and the Rust engine's, each
-/// template capture under its own template (and the templates ntc's index
-/// joins to it), each lab and Diagnose reply under its catalog step's
-/// parser. This covers the platforms the simulator does not serve, whose
-/// replies cannot be put through a session here.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn every_reply_fixture_parses_alike_in_both_engines() {
-    let location = sidecar();
-    let catalogs = catalogs();
-    let templates = Templates::new(templates_dir());
-    let index_also = also_from_index(&templates_dir()).unwrap();
-    let mut python = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
-    let mut differences = Vec::new();
-
-    // Every ntc capture, under its own template, whether or not a catalog reads it.
-    let tests = repo().join("resources/templates/tests");
-    let mut raws = Vec::new();
-    files_under(&tests, &mut raws);
-    for raw in raws
-        .into_iter()
-        .filter(|f| f.extension().is_some_and(|x| x == "raw"))
-    {
-        let command = raw.parent().unwrap();
-        let name = format!(
-            "{}_{}",
-            command
-                .parent()
-                .unwrap()
-                .file_name()
-                .unwrap()
-                .to_string_lossy(),
-            command.file_name().unwrap().to_string_lossy()
-        );
-        let also: Vec<String> = index_also
-            .get(&name)
-            .cloned()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| format!("textfsm:{t}"))
-            .collect();
-        let text = read_text(&raw);
-        let label = "ntc-templates captures, every template".to_string();
-        let tally = table.entry(label.clone()).or_default();
-        tally.fixtures.insert(rel(&raw));
-        tally.commands += 1;
-        let r = templates
-            .parse(&name, &also, &text)
-            .map(|rows| rows.into_iter().map(Value::Object).collect::<Vec<_>>());
-        let s = python
-            .parse("", "", &format!("textfsm:{name}"), &also, &text)
-            .await
-            .expect("the sidecar answers");
-        let rust = match r {
-            Ok(rows) => CommandOutcome {
-                status: "ok".into(),
-                rows,
-                ..Default::default()
-            },
-            Err(e) => CommandOutcome {
-                status: "parse_error".into(),
-                error: Some(e),
-                ..Default::default()
-            },
-        };
-        let side = CommandOutcome {
-            status: s.status.clone(),
-            rows: s.rows.clone(),
-            error: s.error.clone(),
-            ..Default::default()
-        };
-        for d in outcome_differences(&rust, &side) {
-            tally.differing.insert(rel(&raw));
-            differences.push(format!("[{label}] {} under {name}: {d}", rel(&raw)));
-        }
-    }
-
-    // Lab and Diagnose replies under their catalog steps, every platform.
-    let (cases, _) = all_reply_cases(&catalogs);
-    for case in cases.iter().filter(|c| c.set != "ntc-templates captures") {
-        let catalog = catalogs.iter().find(|c| c.os == case.os).unwrap();
-        let label = format!("{} / {}", case.set, case.os);
-        let tally = table.entry(label.clone()).or_default();
-        tally.fixtures.insert(rel(&case.file));
-        tally.commands += 1;
-        let parser = &case.step.parser;
-        if !(parser.starts_with("textfsm:") || parser == "json" || parser == "xml") {
-            // Text, or a Corelens reader: the same Rust code reads it in
-            // both engines, and the session-level suite holds the text alike.
-            continue;
-        }
-        let s = python
-            .parse(&case.os, &case.step.cmd, parser, &case.also, &case.raw)
-            .await
-            .expect("the sidecar answers");
-        let side = CommandOutcome {
-            status: s.status.clone(),
-            rows: s.rows.clone(),
-            error: s.error.clone(),
-            ..Default::default()
-        };
-        let rust = match parser.strip_prefix("textfsm:") {
-            Some(t) => match templates.parse(t, &case.also, &case.raw) {
-                Ok(rows) => CommandOutcome {
-                    status: "ok".into(),
-                    rows: rows.into_iter().map(Value::Object).collect(),
-                    ..Default::default()
-                },
-                Err(e) => CommandOutcome {
-                    status: "parse_error".into(),
-                    error: Some(e),
-                    ..Default::default()
-                },
-            },
-            None => {
-                let mut step = case.step.clone();
-                step.feeds.clear();
-                let o = corelens_collect::reply::outcome_from_reply(
-                    &step,
-                    &case.raw,
-                    catalog,
-                    &options(),
-                );
-                CommandOutcome {
-                    status: o.status,
-                    rows: o.rows,
-                    error: o.error,
-                    ..Default::default()
-                }
-            }
-        };
-        for d in outcome_differences(&rust, &side) {
-            tally.differing.insert(rel(&case.file));
-            differences.push(format!(
-                "[{label}] {} `{}`: {d}",
-                rel(&case.file),
-                case.step.cmd
+            outside.extend(sent_outside_the_allowlist(
+                &format!("{}/scenarios/{}", healthy.spec.name, scenario.name),
+                &sent,
             ));
         }
     }
-    python.quit().await;
-    report(&table, &differences);
+    assert!(scenarios >= 30, "only {scenarios} scenarios");
+    assert!(
+        outside.is_empty(),
+        "commands sent that neither the allowlist nor the session-step vocabulary passes:\n{}",
+        outside.join("\n")
+    );
+}
+
+// ------------------------------------------ reply-level: frozen answers
+
+/// The first eight bytes of a text's SHA-256, in hex: enough to tell one
+/// reply, or one set of rows, from another.
+fn digest(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// A value as one text, the same for any two values that compare equal:
+/// an object's keys in order, and a zero written one way whatever its sign.
+fn canonical(value: &Value, out: &mut String) {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, key) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                canonical(&map[key], out);
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                canonical(item, out);
+            }
+            out.push(']');
+        }
+        Value::Number(n) if n.is_f64() && n.as_f64() == Some(0.0) => out.push_str("0.0"),
+        other => out.push_str(&other.to_string()),
+    }
+}
+
+/// What a reader made of one reply, as it is written down: the status, the
+/// error, how many rows, and a digest of them (none for no rows).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Answer {
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    rows: usize,
+    #[serde(default)]
+    digest: String,
+}
+
+impl Answer {
+    fn of(status: &str, error: &Option<String>, rows: &[Value]) -> Answer {
+        let mut text = String::new();
+        for row in rows {
+            canonical(row, &mut text);
+            text.push('\n');
+        }
+        Answer {
+            status: status.to_string(),
+            error: error.clone(),
+            rows: rows.len(),
+            digest: if rows.is_empty() {
+                String::new()
+            } else {
+                digest(&text)
+            },
+        }
+    }
+}
+
+fn frozen_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/frozen")
+}
+
+/// A fixture file as the frozen answers name it: its path in the
+/// repository, with forward slashes.
+fn named(path: &Path) -> String {
+    rel(path).replace('\\', "/")
+}
+
+/// One line of `tests/frozen/replies.jsonl`: the Python reader's answer to
+/// one lab or Diagnose reply under its catalog step's parser.
+#[derive(Debug, Clone, Deserialize)]
+struct FrozenReply {
+    /// The reply's file.
+    reply: String,
+    parser: String,
+    /// The digest of the reply's text when its answer was written down.
+    raw: String,
+    #[serde(flatten)]
+    answer: Answer,
+}
+
+fn frozen_replies() -> BTreeMap<String, FrozenReply> {
+    let text = std::fs::read_to_string(frozen_dir().join("replies.jsonl"))
+        .expect("tests/frozen/replies.jsonl");
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let f: FrozenReply = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+            (f.reply.clone(), f)
+        })
+        .collect()
+}
+
+/// Whether a parser makes rows a reader other than Corelens's own wrote:
+/// a template, or the platform's JSON or XML. Text, and a Corelens reader,
+/// were always read by the same Rust code whichever engine carried them.
+fn read_by_the_python_reader(parser: &str) -> bool {
+    parser.starts_with("textfsm:") || parser == "json" || parser == "xml"
+}
+
+/// A lab or Diagnose reply read with no session, as a collection's reader
+/// reads it under its catalog step's parser.
+fn read_with_no_session(case: &ReplyCase, catalog: &Catalog, templates: &Templates) -> Answer {
+    match case.step.parser.strip_prefix("textfsm:") {
+        Some(t) => match templates.parse(t, &case.also, &case.raw) {
+            Ok(rows) => Answer::of(
+                "ok",
+                &None,
+                &rows.into_iter().map(Value::Object).collect::<Vec<_>>(),
+            ),
+            Err(e) => Answer::of("parse_error", &Some(e), &[]),
+        },
+        None => {
+            let mut step = case.step.clone();
+            step.feeds.clear();
+            let o =
+                corelens_collect::reply::outcome_from_reply(&step, &case.raw, catalog, &options());
+            Answer::of(&o.status, &o.error, &o.rows)
+        }
+    }
+}
+
+/// Every lab and Diagnose reply of every platform, read with no session
+/// under its catalog step's parser: the status, the rows and the error are
+/// the ones the Python reader gave for it. This covers the platforms the
+/// simulator does not serve, whose replies cannot be put through a session
+/// here. (The template captures are held to the `.yml` beside each by
+/// `ntc_conformance.rs`.)
+#[test]
+fn every_lab_and_diagnose_reply_reads_as_the_python_reader_read_it() {
+    let catalogs = catalogs();
+    let templates = Templates::new(templates_dir());
+    let frozen = frozen_replies();
+    assert!(
+        frozen.len() >= 100,
+        "only {} answers written down",
+        frozen.len()
+    );
+    let (cases, _) = all_reply_cases(&catalogs);
+    let mut met = BTreeSet::new();
+    let mut differences = Vec::new();
+    let (mut compared, mut no_answer) = (0usize, 0usize);
+    for case in cases.iter().filter(|c| c.set != "ntc-templates captures") {
+        if !read_by_the_python_reader(&case.step.parser) {
+            continue;
+        }
+        let catalog = catalogs.iter().find(|c| c.os == case.os).unwrap();
+        let name = named(&case.file);
+        let Some(f) = frozen.get(&name) else {
+            no_answer += 1;
+            continue;
+        };
+        if f.raw != digest(&case.raw) || f.parser != case.step.parser {
+            // Not the reply, or not the reading, the answer was written
+            // down for: it is left unmet and named below.
+            continue;
+        }
+        met.insert(name.clone());
+        compared += 1;
+        let ours = read_with_no_session(case, catalog, &templates);
+        if ours != f.answer {
+            differences.push(format!(
+                "[{} / {}] {name} `{}`: now {ours:?} / written down {:?}",
+                case.set, case.os, case.step.cmd, f.answer
+            ));
+        }
+    }
+    eprintln!("{compared} lab and Diagnose replies held to the answer written down, {no_answer} with none");
+    assert!(
+        differences.is_empty(),
+        "{} replies read differently:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    let unmet: Vec<&String> = frozen.keys().filter(|k| !met.contains(*k)).collect();
+    assert!(
+        unmet.is_empty(),
+        "answers written down for replies that are gone, changed, or read by another parser now (such a reply loses its line in tests/frozen/replies.jsonl): {unmet:?}"
+    );
 }
 
 // ------------------------------------------------- reply-level: JSON
@@ -1577,18 +1283,85 @@ fn broken(seed: &str, rng: &mut Lcg) -> String {
     chars.into_iter().collect()
 }
 
-/// JSON replies read by both engines' readers: every JSON reply the
-/// simulated networks hold, each broken a few dozen ways, and nesting
-/// at and around the depth where Python's scanner runs out of recursion,
-/// for arrays, objects and the two mixed. The value, or the error to the
-/// word and the line, is the sidecar's.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "session conformance: needs the development sidecar; run scripts/session-conformance.sh"]
-async fn json_replies_whole_and_broken_read_alike_in_both_engines() {
-    let location = sidecar();
-    let catalogs = catalogs();
-    let nxos = catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
-    let step = Step {
+/// How many ways each JSON reply is broken.
+const BROKEN_EACH: usize = 40;
+
+/// A JSON reply whole, then broken `BROKEN_EACH` ways. The ways depend on
+/// the reply's own text and nothing else, so a reply added or changed
+/// leaves every other reply's broken forms as they were.
+fn whole_and_broken(seed: &str) -> Vec<String> {
+    let mut rng = Lcg(u64::from_str_radix(&digest(seed), 16).unwrap());
+    let mut out = vec![seed.to_string()];
+    for _ in 0..BROKEN_EACH {
+        out.push(broken(seed, &mut rng));
+    }
+    out
+}
+
+/// The depths around which nesting is read: the reader's own limit, and
+/// where Python's scanner ran out of recursion.
+const DEPTHS: [usize; 10] = [100, 101, 9990, 9991, 9992, 9993, 9994, 9995, 9996, 10000];
+
+/// Replies nested `depth` deep: arrays, objects, the two mixed, each with
+/// something wrong at the bottom.
+fn nested_replies(depth: usize) -> Vec<String> {
+    let a = format!("{}1,]{}", "[".repeat(depth), "]".repeat(depth - 1));
+    let o = format!("{}1,}}{}", "{\"a\":".repeat(depth), "}".repeat(depth - 1));
+    let m = format!(
+        "{}1,]{}",
+        "{\"a\":[".repeat(depth / 2),
+        "]}".repeat(depth / 2 - 1) + "}"
+    );
+    let n = format!(
+        "[{}1,}}{}]",
+        "{\"a\":".repeat(depth - 1),
+        "}".repeat(depth - 2)
+    );
+    let close = "]".repeat(depth);
+    let open = "[".repeat(depth);
+    vec![
+        a,
+        o,
+        m,
+        n,
+        format!("{open}NaN{close}"),
+        format!("{open}1.5{close}"),
+        format!("{open}\"\\x\"{close}"),
+        format!("{open}1 2{close}"),
+        format!("{open}\"\\ud800\"{close}"),
+        format!("{open},{close}"),
+        format!("{open}\"s\" 1{close}"),
+    ]
+}
+
+/// Every JSON reply the simulated networks hold, by its file.
+fn json_seeds() -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    files_under(&repo().join("crates/corelens-sim/networks"), &mut files);
+    let mut seeds = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|x| x == "txt"))
+    {
+        let text = read_text(f);
+        let t = text.trim_start();
+        if (t.starts_with('{') || t.starts_with('['))
+            && serde_json::from_str::<Value>(&text).is_ok()
+        {
+            seeds.push((named(f), text));
+        }
+    }
+    assert!(
+        seeds.len() > 20,
+        "only {} JSON replies in the simulated networks",
+        seeds.len()
+    );
+    seeds
+}
+
+/// The step a JSON reply is read under.
+fn json_step() -> Step {
+    Step {
         id: "json".into(),
         cmd: "show json".into(),
         gate: "always".into(),
@@ -1600,101 +1373,121 @@ async fn json_replies_whole_and_broken_read_alike_in_both_engines() {
         verified: corelens_catalog::Verified::Docs,
         context: None,
         scope: None,
-    };
-    let mut seeds: Vec<String> = Vec::new();
-    let mut files = Vec::new();
-    files_under(&repo().join("crates/corelens-sim/networks"), &mut files);
-    for f in files
-        .iter()
-        .filter(|f| f.extension().is_some_and(|x| x == "txt"))
-    {
-        let text = read_text(f);
-        let t = text.trim_start();
-        if (t.starts_with('{') || t.starts_with('['))
-            && serde_json::from_str::<Value>(&text).is_ok()
-        {
-            seeds.push(text);
+    }
+}
+
+/// `tests/frozen/json-whole-and-broken.txt`: the Python reader's answers,
+/// in groups. A group opens with `seed <file> <digest of its text>` or
+/// `depth <n>`; each line after it is the answer to the group's next reply.
+fn frozen_json() -> BTreeMap<String, (String, Vec<Answer>)> {
+    let text = std::fs::read_to_string(frozen_dir().join("json-whole-and-broken.txt"))
+        .expect("tests/frozen/json-whole-and-broken.txt");
+    let mut out: BTreeMap<String, (String, Vec<Answer>)> = BTreeMap::new();
+    let mut group: Option<String> = None;
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        if l.starts_with("seed ") || l.starts_with("depth ") {
+            let mut words = l.split(' ');
+            let key = format!("{} {}", words.next().unwrap(), words.next().unwrap());
+            out.insert(
+                key.clone(),
+                (words.next().unwrap_or("").to_string(), Vec::new()),
+            );
+            group = Some(key);
+        } else {
+            let answer: Answer = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+            out.get_mut(group.as_ref().expect("an answer inside a group"))
+                .unwrap()
+                .1
+                .push(answer);
         }
     }
-    assert!(
-        seeds.len() > 20,
-        "only {} JSON replies in the simulated networks",
-        seeds.len()
+    out
+}
+
+/// JSON replies read as the Python reader read them: every JSON reply the
+/// simulated networks hold, each broken a few dozen ways, and nesting at
+/// and around the depth where Python's scanner ran out of recursion, for
+/// arrays, objects and the two mixed. The value, or the error to the word
+/// and the line, is the one written down.
+#[test]
+fn json_replies_whole_and_broken_read_as_the_python_reader_read_them() {
+    let catalogs = catalogs();
+    let nxos = catalogs.iter().find(|c| c.os == "cisco_nxos").unwrap();
+    let step = json_step();
+    let frozen = frozen_json();
+    let mut groups: Vec<(String, Option<String>, Vec<String>)> = json_seeds()
+        .into_iter()
+        .map(|(name, text)| {
+            (
+                format!("seed {name}"),
+                Some(digest(&text)),
+                whole_and_broken(&text),
+            )
+        })
+        .collect();
+    groups.extend(
+        DEPTHS
+            .iter()
+            .map(|d| (format!("depth {d}"), None, nested_replies(*d))),
     );
-    let mut rng = Lcg(0x5eed);
-    let mut replies: Vec<String> = Vec::new();
-    for seed in &seeds {
-        replies.push(seed.clone());
-        for _ in 0..40 {
-            replies.push(broken(seed, &mut rng));
-        }
-    }
-    for depth in [100, 101, 9990, 9991, 9992, 9993, 9994, 9995, 9996, 10000] {
-        let a = format!("{}1,]{}", "[".repeat(depth), "]".repeat(depth - 1));
-        let o = format!("{}1,}}{}", "{\"a\":".repeat(depth), "}".repeat(depth - 1));
-        let m = format!(
-            "{}1,]{}",
-            "{\"a\":[".repeat(depth / 2),
-            "]}".repeat(depth / 2 - 1) + "}"
-        );
-        let n = format!(
-            "[{}1,}}{}]",
-            "{\"a\":".repeat(depth - 1),
-            "}".repeat(depth - 2)
-        );
-        let close = "]".repeat(depth);
-        let open = "[".repeat(depth);
-        replies.extend([
-            a,
-            o,
-            m,
-            n,
-            format!("{open}NaN{close}"),
-            format!("{open}1.5{close}"),
-            format!("{open}\"\\x\"{close}"),
-            format!("{open}1 2{close}"),
-            format!("{open}\"\\ud800\"{close}"),
-            format!("{open},{close}"),
-            format!("{open}\"s\" 1{close}"),
-        ]);
-    }
-    let mut python = Sidecar::spawn(&location).await.expect("the sidecar starts");
-    let mut table: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut met = BTreeSet::new();
     let mut differences = Vec::new();
-    let tally = table
-        .entry("JSON replies, whole and broken".into())
-        .or_default();
-    for (i, raw) in replies.iter().enumerate() {
-        if corelens_collect::reply::refused(nxos, raw) {
+    let (mut compared, mut no_answer) = (0usize, 0usize);
+    for (key, text_digest, replies) in &groups {
+        let answers = match frozen.get(key) {
+            // The reply itself, as it was when its answers were written down.
+            Some((d, answers)) if text_digest.as_ref().is_none_or(|t| t == d) => answers,
+            // A reply changed since: its group is left unmet and named below.
+            Some(_) => continue,
+            None if key.starts_with("depth ") => {
+                differences.push(format!("[JSON] {key}: no answers are written down for it"));
+                continue;
+            }
+            None => {
+                no_answer += 1;
+                continue;
+            }
+        };
+        met.insert(key.clone());
+        if answers.len() != replies.len() {
+            differences.push(format!(
+                "[JSON] {key}: {} answers written down for {} replies",
+                answers.len(),
+                replies.len()
+            ));
             continue;
         }
-        tally.fixtures.insert(format!("reply {i}"));
-        tally.commands += 1;
-        let r = corelens_collect::reply::outcome_from_reply(&step, raw, nxos, &options());
-        let s = python
-            .parse("cisco_nxos", "show json", "json", &[], raw)
-            .await
-            .expect("the sidecar answers");
-        let rust = CommandOutcome {
-            status: r.status,
-            rows: r.rows,
-            error: r.error,
-            ..Default::default()
-        };
-        let side = CommandOutcome {
-            status: s.status.clone(),
-            rows: s.rows.clone(),
-            error: s.error.clone(),
-            ..Default::default()
-        };
-        for d in outcome_differences(&rust, &side) {
-            tally.differing.insert(format!("reply {i}"));
-            let shown: String = raw.chars().take(160).collect();
-            differences.push(format!("[JSON] reply {i} {shown:?}: {d}"));
+        for (i, (raw, written)) in replies.iter().zip(answers).enumerate() {
+            if corelens_collect::reply::refused(nxos, raw) {
+                continue;
+            }
+            compared += 1;
+            let r = corelens_collect::reply::outcome_from_reply(&step, raw, nxos, &options());
+            let ours = Answer::of(&r.status, &r.error, &r.rows);
+            if ours != *written {
+                let shown: String = raw.chars().take(160).collect();
+                differences.push(format!(
+                    "[JSON] {key}, reply {i} {shown:?}: now {ours:?} / written down {written:?}"
+                ));
+            }
         }
     }
-    python.quit().await;
-    report(&table, &differences);
+    eprintln!("{compared} JSON replies held to the answer written down; {no_answer} simulated replies with none");
+    assert!(
+        compared > 20 * BROKEN_EACH,
+        "only {compared} replies compared"
+    );
+    assert!(
+        differences.is_empty(),
+        "{} JSON replies read differently:\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+    let unmet: Vec<&String> = frozen.keys().filter(|k| !met.contains(*k)).collect();
+    assert!(
+        unmet.is_empty(),
+        "answers written down for JSON replies that are gone or changed (such a reply loses its group in tests/frozen/json-whole-and-broken.txt): {unmet:?}"
+    );
 }
 
 // ------------------------------------------------------------ inventory
@@ -1702,55 +1495,26 @@ async fn json_replies_whole_and_broken_read_alike_in_both_engines() {
 /// How the suite treats a fixture file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Treated {
-    /// Served by a simulated device and run through both engines' sessions.
+    /// Served by a simulated device and run through a session.
     Session(String),
-    /// Read by both engines' readers with no session (no simulated platform).
+    /// Read with no session (no simulated platform), or held to its own
+    /// expected rows.
     Reply(String),
-    /// Cannot be run by a session engine, and why.
+    /// Cannot be run by the session engine, and why.
     NotRun(String),
 }
 
 /// Every simulated network's reply files (repository paths) a collection
 /// asks for: each healthy network collected whole, pager on, through the
-/// Rust session engine, and every reply its devices answered from. The
-/// conformance run collects the same networks through both engines and
-/// holds them to the same commands, so these are the replies both read.
+/// session engine, and every reply its devices answered from.
 async fn replies_a_collection_reads(catalogs: &[Catalog]) -> BTreeSet<String> {
     let rust = RustStart::new(templates_dir());
     let mut out = BTreeSet::new();
     for path in networks() {
         let net = Network::load(&path).unwrap().paging_on();
-        let sim = Simulator::start(&net, None, 0).await.unwrap();
-        let mut engine = rust.start().await.unwrap();
-        for d in &net.devices {
-            let target = Target {
-                host: d.spec.address.clone(),
-                port: sim.port(),
-                os_hint: d.spec.os_hint.clone(),
-                role_override: None,
-                known_host_key: None,
-                transport: Default::default(),
-                via: Vec::new(),
-            };
-            let auth = Auth {
-                username: d.login.username.clone(),
-                password: d.login.password.clone(),
-                enable: d.login.enable.clone(),
-                private_key: None,
-            };
-            collect_device(&mut engine, catalogs, &target, &auth, &options(), &Quiet).await;
-        }
-        engine.quit().await;
-        let mut files: BTreeMap<String, BTreeMap<String, PathBuf>> = BTreeMap::new();
-        for a in sim.asked() {
-            let Some(key) = a.reply else { continue };
-            let of_device = files
-                .entry(a.device.clone())
-                .or_insert_with(|| net.reply_files(&a.device));
-            if let Some(f) = of_device.get(&key) {
-                out.insert(rel(f));
-            }
-        }
+        let (_, read) =
+            collect_network(rust.start().await.unwrap(), catalogs, &net, None, None).await;
+        out.extend(read);
     }
     out
 }
@@ -1761,13 +1525,13 @@ async fn replies_a_collection_reads(catalogs: &[Catalog]) -> BTreeSet<String> {
 fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, Treated> {
     let mut out: BTreeMap<String, Treated> = BTreeMap::new();
     let (cases, not_run) = all_reply_cases(catalogs);
-    // Every ntc capture is parsed by both engines; those a served catalog reads are also run in a session.
+    // Every ntc capture is held to its expected rows; those a served catalog reads are also run in a session.
     let mut raws = Vec::new();
     files_under(&repo().join("resources/templates/tests"), &mut raws);
     for f in raws {
         let what = match f.extension().and_then(|x| x.to_str()) {
-            Some("raw") => Treated::Reply("ntc-templates capture, parsed by both engines under its template".into()),
-            Some("yml") => Treated::NotRun("ntc-templates' expected rows for a capture, not a reply (held by ntc_conformance.rs and test_parse_fixtures.py)".into()),
+            Some("raw") => Treated::Reply("ntc-templates capture, held to the rows in the .yml beside it (ntc_conformance.rs)".into()),
+            Some("yml") => Treated::NotRun("ntc-templates' expected rows for a capture, not a reply (held by ntc_conformance.rs)".into()),
             _ => Treated::NotRun("not a reply".into()),
         };
         out.insert(rel(&f), what);
@@ -1811,36 +1575,33 @@ fn inventory(catalogs: &[Catalog], read: &BTreeSet<String>) -> BTreeMap<String, 
     for f in nets {
         let r = rel(&f);
         let what = if r.contains("/scenarios/") {
-            Treated::Session(
-                "fault scenario, each device it changes collected by both engines".into(),
-            )
+            Treated::Session("fault scenario, each device it changes collected".into())
         } else if r.contains("/effects/") {
             Treated::NotRun(
-                "what a configuration change does to the network; the engines never configure"
+                "what a configuration change does to the network; a collection never configures"
                     .into(),
             )
         } else if r.ends_with(".md") {
             Treated::NotRun("a README".into())
         } else if r.ends_with("/network.yaml") {
             Treated::Session(
-                "a simulated network's description, each of its devices collected by both engines"
-                    .into(),
+                "a simulated network's description, each of its devices collected".into(),
             )
         } else if r.ends_with("/truth.yaml") {
             Treated::NotRun(
                 "the network's true cabling, which discovery is scored against; not a reply".into(),
             )
         } else if read.contains(&r) {
-            Treated::Session("simulated network reply, read by both engines' collections".into())
+            Treated::Session("simulated network reply, read by a collection".into())
         } else {
-            Treated::NotRun("simulated network reply no collection asks for: read by Diagnose's playbooks (through corelens_discover::ssh, not a session engine), or by a command its catalog's gates leave out on that device".into())
+            Treated::NotRun("simulated network reply no collection asks for: read by Diagnose's playbooks (through corelens_discover::ssh, not the session engine), or by a command its catalog's gates leave out on that device".into())
         };
         out.insert(r, what);
     }
     let mut others = Vec::new();
     for (dir, why) in [
-        ("src-tauri/src/mcp/fixtures", "OpenWrt replies written from documentation for the AI's tools; no catalog has an OpenWrt session, so no session engine ever opens one"),
-        ("crates/corelens-sim/tests/fixtures", "FortiOS REST API replies; the REST collector carries them, never a session engine"),
+        ("src-tauri/src/mcp/fixtures", "OpenWrt replies written from documentation for the AI's tools; no catalog has an OpenWrt session, so the session engine never opens one"),
+        ("crates/corelens-sim/tests/fixtures", "FortiOS REST API replies; the REST collector carries them, never the session engine"),
         ("crates/corelens-probe/fixtures", "network probe packets and certificates; no session"),
         ("crates/corelens-path/fixtures", "path outcomes, not device replies"),
         ("crates/corelens-diagnose/fixtures", "Diagnose complaints, not device replies"),
@@ -1874,8 +1635,8 @@ async fn every_fixture_is_accounted_for() {
     let mut counts: BTreeMap<(u8, String), usize> = BTreeMap::new();
     for t in inv.values() {
         let key = match t {
-            Treated::Session(w) => (0, format!("session, both engines: {w}")),
-            Treated::Reply(w) => (1, format!("reply, both readers: {w}")),
+            Treated::Session(w) => (0, format!("session: {w}")),
+            Treated::Reply(w) => (1, format!("reply: {w}")),
             Treated::NotRun(w) => (2, format!("not run: {w}")),
         };
         *counts.entry(key).or_default() += 1;
@@ -1963,7 +1724,7 @@ async fn every_fixture_is_accounted_for() {
         .count();
     assert!(
         session > 300,
-        "only {session} fixtures run through both engines' sessions"
+        "only {session} fixtures run through a session"
     );
 }
 
@@ -1997,3 +1758,5 @@ fn fixture_dirs(dir: &Path, out: &mut Vec<PathBuf>) {
         fixture_dirs(&p, out);
     }
 }
+
+// ------------------------------------------------------------ freezing

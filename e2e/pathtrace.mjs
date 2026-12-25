@@ -55,6 +55,8 @@ const crawl = {
         { family: 4, prefix: "10.255.2.1/32", code: "O", protocol: "ospf", nextHops: ["192.168.12.2"], interface: null, distance: 110, metric: 3 },
         { family: 4, prefix: "192.168.12.0/30", code: "C", protocol: "connected", nextHops: [], interface: "Gi0/0", distance: 0, metric: 0 },
         { family: 4, prefix: "192.168.13.0/30", code: "C", protocol: "connected", nextHops: [], interface: "Gi0/1", distance: 0, metric: 0 },
+        // Two equal-cost ways to one prefix: which one a flow takes is the device's own answer.
+        { family: 4, prefix: "203.0.113.0/24", code: "O", protocol: "ospf", nextHops: ["192.168.12.2", "192.168.13.2"], interface: null, distance: 110, metric: 20 },
       ],
     },
     {
@@ -115,18 +117,28 @@ await page.addInitScript(({ p, c }) => {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; cbs[id] = cb; return id; },
-    invoke(cmd) {
+    invoke(cmd, args) {
+      (window.__calls ??= []).push({ cmd, args });
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "",
         engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
       if (cmd === "load_project") return Promise.resolve({ meta, document_version: p.documentVersion, document: p.document });
-      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", welcomeSeen: "1" });
+      // The project's Discover form has SSH on 2222: the run below is a
+      // classic crawl, which keeps no port of its own.
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1", scanPort: "2222" });
       if (cmd === "list_crawl_runs") return Promise.resolve([{ id: "run-1", takenAt: 1756000000000, seed: "192.168.12.1", devices: 4 }]);
+      if (cmd === "ecmp_leg_from_device") return Promise.resolve({ nextHop: "192.168.13.2", interface: "Gi0/1", command: "show ip cef exact-route 192.168.12.1 203.0.113.9" });
       if (cmd === "crawl_run_result") return Promise.resolve(c);
       // One saved SSH login, and what the source device's traceroute said.
       if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: false });
       if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-ssh", label: "reader", kind: "ssh", username: "reader", detail: "", hasSecondSecret: false }]);
       if (cmd === "traceroute_from_device") window.__traceroutes = (window.__traceroutes ?? 0) + 1;
+      // Held until the harness lets it end, as a slow device's would be.
+      if (cmd === "traceroute_from_device" && window.__holdTrace) {
+        return new Promise((resolve) => { window.__releaseTrace = () => resolve({ platform: "Cisco IOS / IOS-XE", command: "traceroute 10.40.50.9", hops: [
+          { ttl: 1, address: "192.168.12.2", rttsMs: [1.2] },
+        ] }); });
+      }
       if (cmd === "traceroute_from_device") return Promise.resolve({ platform: "Cisco IOS / IOS-XE", command: "traceroute 10.40.50.9", hops: [
         { ttl: 1, address: "192.168.12.2", rttsMs: [1.2, 1.1, 0.9] },
         { ttl: 2, address: null, rttsMs: [] },
@@ -207,7 +219,8 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
   const asked = await page.evaluate(() => window.__calls?.filter?.((c) => c.cmd === "traceroute_from_device").at(-1)?.args ?? null);
   const mrows = () => panel.locator('[data-region="measured"] tbody tr');
   check("the source device's own traceroute is asked for, to the destination, with the chosen login",
-    (await mrows().count()) === 4, String(await mrows().count()) + " " + JSON.stringify(asked));
+    (await mrows().count()) === 4 && asked?.device === "192.168.12.1" && asked?.target === "10.40.50.9" && asked?.credentialId === "cred-ssh", String(await mrows().count()) + " " + JSON.stringify(asked));
+  check("on the SSH port the run's devices are reached on, not on 22 whatever the run used", asked?.port === 2222, JSON.stringify(asked));
   const verdicts = await mrows().evaluateAll((trs) => trs.map((tr) => tr.getAttribute("data-verdict")));
   check("each answering hop is matched to a crawled device and to the calculated path",
     JSON.stringify(verdicts) === JSON.stringify(["on", "silent", "unknown", "unknown"]), JSON.stringify(verdicts));
@@ -216,11 +229,59 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
   check("and the summary counts it", /1 of 3 answering hops are on the calculated path/.test(await panel.textContent()));
   check("the calculated table is untouched by the measured one", (await rows().count()) === 2);
 
+  // The measured path is kept outside the panel, as Tracert's run is: a
+  // look at another tab does not lose it, and the same question traced
+  // again shows it without asking the device again.
+  {
+    const kept = await page.evaluate(() => window.__cvStore.getState().pathMeasure);
+    check("the measured path is kept in the store with the question it answered",
+      kept?.measured?.hops?.length === 4 && kept.from === "EDGE" && kept.to === "10.40.50.9" && kept.busy === false, JSON.stringify(kept)?.slice(0, 200));
+    const asksBefore = await page.evaluate(() => window.__traceroutes ?? 0);
+    await page.locator(".cv-panel .cv-tabs button", { hasText: "Tracert" }).click();
+    await settle(page);
+    await page.locator(".cv-panel .cv-tabs button", { hasText: "Path-Trace" }).click();
+    await settle(page);
+    await field("Source").selectOption({ label: "EDGE" });
+    await field("Destination").fill("10.40.50.9");
+    await go.click();
+    await settle(page);
+    check("back on the tab, the same question shows the measured path again, the device not asked again",
+      (await mrows().count()) === 4 && (await page.evaluate(() => window.__traceroutes ?? 0)) === asksBefore,
+      `${await mrows().count()} row(s), ${(await page.evaluate(() => window.__traceroutes ?? 0)) - asksBefore} new call(s)`);
+    await measure.locator("select").first().selectOption("cred-ssh");
+  }
+
+  // A traceroute that ends after another project was opened leaves that
+  // project's store as it found it.
+  {
+    await page.evaluate(() => { window.__holdTrace = true; });
+    await measure.locator("button", { hasText: "Measure from EDGE" }).click();
+    await settle(page);
+    await page.evaluate(() => {
+      const s = window.__cvStore.getState();
+      window.__keptMeta = s.meta;
+      window.__cvStore.setState({ meta: { ...s.meta, id: "elsewhere" }, pathMeasure: { busy: false, from: "", to: "", measured: null } });
+    });
+    await page.evaluate(() => { window.__holdTrace = false; window.__releaseTrace(); });
+    await settle(page);
+    const late = await page.evaluate(() => window.__cvStore.getState().pathMeasure);
+    check("a measured path that ends after the project changed is not kept in the next one",
+      late.measured === null && late.from === "" && late.busy === false, JSON.stringify(late)?.slice(0, 200));
+    await page.evaluate(() => window.__cvStore.setState({ meta: window.__keptMeta }));
+    await settle(page);
+    await measure.locator("select").first().selectOption("cred-ssh");
+  }
+
   // A device's own traceroute is run in its global table: the command is
   // given no VRF. Held against a path worked out in a VRF its hops are
   // another path's, and every row read "not on the calculated path".
   const ranBefore = await page.evaluate(() => window.__traceroutes ?? 0);
   await field("VRF").fill("CORP");
+  await settle(page);
+  // The path worked out in the global table is not shown under a VRF: that
+  // is another question, and is asked first.
+  check("the path of the global table is not left under a VRF typed after it", (await rows().count()) === 0, String(await rows().count()));
+  await go.click();
   await settle(page);
   await measure.locator("button", { hasText: "Measure from EDGE" }).click();
   await settle(page);
@@ -232,6 +293,26 @@ check("and every calculated path carries the caveat", /Not evaluated: ACLs, fire
 }
 
 if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+
+// ------------------------------- which equal-cost leg, asked of the device
+{
+  await field("Destination").fill("203.0.113.9");
+  await go.click();
+  await settle(page);
+  const ask = panel.locator(".cv-trace-leg button", { hasText: /^Ask EDGE$/ }).first();
+  check("a hop with two equal-cost next hops offers to ask the device which it uses", (await ask.count()) === 1, (await panel.textContent()).slice(0, 300));
+  await panel.locator('[data-region="measure"] select').first().selectOption("cred-ssh");
+  await ask.click();
+  await settle(page);
+  const leg = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "ecmp_leg_from_device").at(-1)?.args ?? null);
+  check("the device is asked by its address, with the chosen login, for this flow",
+    leg?.device === "192.168.12.1" && leg?.credentialId === "cred-ssh" && leg?.source === "192.168.12.1" && leg?.destination === "203.0.113.9", JSON.stringify(leg));
+  check("and on the SSH port its run reached it on, as its traceroute is", leg?.port === 2222, JSON.stringify(leg));
+  check("its answer is shown beside the hop", /192\.168\.13\.2/.test(await panel.locator(".cv-trace-leg-answer").first().innerText().catch(() => "")));
+  await field("Destination").fill("10.40.50.9");
+  await go.click();
+  await settle(page);
+}
 
 // --------------------------------------------------- simulating a failure
 

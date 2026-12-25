@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { t } from '../i18n';
-import { approvable, decision, extrasMissing, heldProposals, initiallyTicked, isHeld, missing, nextPending, nextToOpen, secondsLeft, standsInFor } from '../lib/changes';
+import { approvable, decision, extrasMissing, heldProposals, initiallyTicked, isHeld, missing, nextInReview, nextToOpen, secondsLeft, standsInFor } from '../lib/changes';
 import { ipc, type Change } from '../lib/ipc';
 import { saveExport, slug } from '../lib/exports';
 import { ChangeRequestFields, ChangeRequestShown, requestTouched, startingRequest } from './ChangeRequest';
 import { useStore } from '../state/store';
 import { TargetCard } from './ChangeTarget';
 import { ApproverField } from './AdminPolicy';
+import { ShowInFolder } from './ShowInFolder';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 /**
@@ -19,7 +20,9 @@ import { keepKeyboardIn } from '../lib/keptKeyboard';
  * platform offers. A high-risk device needs its name typed. Approve per
  * device or all at once with the whole list in view; Deny, or let the
  * clock run out, and nothing is sent. Once decided, the dialog follows the
- * change through its push and verification.
+ * change through its push and verification, its heading saying what was
+ * decided, until it is closed; closing a fix plan's step goes on to the
+ * plan's next step still waiting.
  *
  * A rollback and a keep are proposals of their own, shown here like any
  * other: a rollback names its one mechanism and what else it would undo,
@@ -54,6 +57,7 @@ export function ChangeApproval() {
   const changes = useStore((s) => s.aiChanges);
   const apply = useStore((s) => s.applyAiChange);
   const asked = useStore((s) => s.approvalOpen);
+  const order = useStore((s) => s.planOrder);
   const openApproval = useStore((s) => s.openApproval);
   const [shown, setShown] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
@@ -93,8 +97,9 @@ export function ChangeApproval() {
     // by the clock: the proposals it shows do not take the dialog again.
     const later = standsInFor(changes, change);
     if (later.length > 0) setDismissed(new Set([...dismissed, ...later]));
-    // Reviewing a fix plan goes on to its next step still waiting.
-    const next = change.source === 'diagnose' && change.status !== 'pending' ? nextPending(changes, true) : null;
+    // Reviewing a fix plan goes on to its first step still waiting, in the
+    // plan's order.
+    const next = change.source === 'diagnose' && change.status !== 'pending' ? nextInReview(changes, order, change.id) : null;
     setShown(next?.id ?? null);
     openApproval(next?.id ?? null);
   };
@@ -121,6 +126,10 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
   const [values, setValues] = useState<Record<string, string>>({});
   const [accepted, setAccepted] = useState<Set<number>>(() => new Set());
   const [problem, setProblem] = useState<string | null>(null);
+  // Where the last file saved from here went: the window's own line about
+  // it is behind this dialog.
+  const [written, setWritten] = useState<string | null>(null);
+  const exportFolder = useStore((s) => s.settings.exportFolder);
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(() => startingRequest(change));
   const [approver, setApprover] = useState('');
@@ -134,6 +143,10 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
   const allOk = approvable(change, allTicked, typed, extras);
   const held = change.targets.map((target) => (isHeld(target.status) ? heldProposals(changes, change.id, target.seq) : { rollback: null, keep: null }));
   const stillHeld = held.some((h) => h.rollback || h.keep);
+  // The question while it waits for the engineer (or a held device of it
+  // does); once decided, what it is and what became of it.
+  const question = change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title');
+  const title = stillHeld ? t('changes.titleHeld') : pending ? question : t('changes.titleDecided', { what: t(`changes.kind.${change.kind}`), status: t(`changes.status.${change.status}`) });
 
   const decide = async (approve: number[]) => {
     setBusy(true);
@@ -172,7 +185,7 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
     setProblem(null);
     try {
       const bytes = await ipc.changeRecordExport(change.id, format);
-      await saveExport(`${slug(projectName)}-change-record-${change.id}.${format}`, bytes, format === 'json' ? 'application/json' : 'application/pdf');
+      setWritten(await saveExport(`${slug(projectName)}-change-record-${change.id}.${format}`, bytes, format === 'json' ? 'application/json' : 'application/pdf', exportFolder));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -187,7 +200,7 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
     setProblem(null);
     try {
       const bytes = await ipc.proposalDownload(change.id, 'md');
-      await saveExport(`${slug(projectName)}-proposal-${change.id}.md`, bytes, 'text/markdown');
+      setWritten(await saveExport(`${slug(projectName)}-proposal-${change.id}.md`, bytes, 'text/markdown', exportFolder));
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -204,9 +217,9 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
 
   return (
     <div className="cv-modal-backdrop" role="presentation">
-      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={t('changes.title')} data-region="change-approval" data-change={change.id} data-status={change.status} data-held={stillHeld ? 'true' : undefined}>
+      <div ref={keepKeyboardIn} className="cv-modal cv-change-dialog" role="dialog" aria-modal="true" aria-label={title} data-region="change-approval" data-change={change.id} data-status={change.status} data-held={stillHeld ? 'true' : undefined}>
         <div className="cv-change-head">
-          <h2>{stillHeld ? t('changes.titleHeld') : change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title')}</h2>
+          <h2 data-hint="change-title">{title}</h2>
           {pending && (
             <span className="cv-change-clock" data-hint="change-deadline">
               {t('changes.deadline', { seconds: secondsLeft(change, now) })}
@@ -255,6 +268,7 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
           ))}
         </div>
         {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
+        {written && !problem && <p className="cv-help" role="status" data-hint="change-saved">{t('changes.saved', { path: written })} <ShowInFolder path={written} /></p>}
         {pending && stillToType.length > 0 && <p className="cv-help cv-change-type-hint">{t('changes.typeToApprove', { devices: stillToType.join(', ') })}</p>}
         {pending && stillOwed.length > 0 && (
           <p className="cv-help cv-change-type-hint" data-hint="change-extras-owed">
@@ -293,7 +307,7 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
                   </button>
                 </>
               )}
-              <button type="button" className="cv-btn" data-action="change-close" ref={focusWithoutScrolling} onClick={onClose}>
+              <button type="button" className="cv-btn" data-action="change-close" data-escape ref={focusWithoutScrolling} onClick={onClose}>
                 {stillHeld ? t('changes.held.decideLater') : t('changes.close')}
               </button>
             </>

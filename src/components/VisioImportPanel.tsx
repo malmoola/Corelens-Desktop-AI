@@ -27,6 +27,7 @@ import { useStore } from '../state/store';
 import { uid } from '../lib/id';
 import { newProbe } from '../lib/probes';
 import { makeDeviceNode } from './Canvas';
+import { DEVICE_LABEL, PALETTE_GROUPS } from './icons';
 import type { DeviceNodeData, DeviceType } from '../types/domain';
 import type { TopoEdge } from '../state/store';
 import { linkStyleDefaults } from '../lib/linkDefaults';
@@ -73,32 +74,8 @@ interface DraftPage {
   links: DraftLink[];
 }
 
-/** The device types offered in the preview, in the order the palette uses. */
-const TYPES: DeviceType[] = [
-  'router',
-  'core-switch',
-  'distribution-switch',
-  'access-switch',
-  'l3-switch',
-  'l2-switch',
-  'firewall',
-  'waf',
-  'load-balancer',
-  'wireless-controller',
-  'access-point',
-  'server',
-  'vm-host',
-  'blade-chassis',
-  'storage',
-  'patch-panel',
-  'internet',
-  'mpls-cloud',
-  'endpoint',
-  'ip-phone',
-  'printer',
-  'camera',
-  'generic',
-];
+/** The kinds offered in the preview, those the palette has in its order. */
+const TYPES: DeviceType[] = PALETTE_GROUPS.flatMap((g) => g.items).filter((k) => k !== 'custom-image');
 
 function toDraft(pages: ImportedPage[]): DraftPage[] {
   return pages.map((p) => ({
@@ -224,7 +201,8 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
     let devices = 0;
     let links = 0;
 
-    draft.forEach((page, pageIndex) => {
+    // The whole drawing, every page of it, is one step to undo.
+    useStore.getState().asOneStep(() => draft.forEach((page, pageIndex) => {
       // The first page goes onto whatever is open; the rest get their own, so
       // an 18-page drawing does not land on top of itself.
       if (pageIndex > 0) useStore.getState().addPage(page.name || `Page ${pageIndex + 1}`);
@@ -310,7 +288,7 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
         useStore.getState().addEdge({ id: uid(), source: a, target: b, data } as TopoEdge);
         links += 1;
       }
-    });
+    }));
 
     useStore.getState().setStatusMessage(
       `Imported ${t('plural.device', { count: devices })} and ${t('plural.link', { count: links })} from ${file}`,
@@ -427,9 +405,9 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
                             editDevice(pageIndex, d.id, { deviceType: e.target.value })
                           }
                         >
-                          {TYPES.map((t) => (
-                            <option key={t} value={t}>
-                              {t}
+                          {TYPES.map((k) => (
+                            <option key={k} value={k}>
+                              {DEVICE_LABEL[k]}
                             </option>
                           ))}
                         </select>
@@ -548,8 +526,7 @@ export function VisioImportPanel({ onImported }: { onImported?: () => void } = {
                         </td>
                         <td>
                           {/* What the drawing wrote on the connector, which
-                              becomes the link's label; with nothing here the
-                              two ports are written along the line. */}
+                              becomes the link's label. */}
                           <input
                             className="cv-input"
                             value={l.label}

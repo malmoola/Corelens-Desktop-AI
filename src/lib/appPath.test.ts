@@ -10,10 +10,12 @@ import {
   unresolvedOf,
   type Application,
 } from './appPath';
-import { tracePath, type PathDevice, type PathRoute } from './pathTrace';
+import { tracePath, type PathDevice, type PathRoute, type TraceResult } from './pathTrace';
+import { drawnTypes } from './stepTypes';
+import { healthRuleName } from './healthRuleName';
 import { withNewPage } from './pages';
-import type { ProjectDocument } from '../state/store';
-import type { DeviceNodeData } from '../types/domain';
+import type { ProjectDocument, TopoNode } from '../state/store';
+import type { DeviceNodeData, LinkData } from '../types/domain';
 
 const route = (over: Partial<PathRoute> & { prefix: string }): PathRoute => ({
   family: 4, protocol: 'static', nextHops: [], ...over,
@@ -151,6 +153,17 @@ describe('the generated diagram is drawn, not listed', () => {
     expect(p.steps).toHaveLength(2);
     const xs = new Set(p.nodes.map((n) => n.position.x));
     expect(xs.size).toBeGreaterThan(1);
+  });
+
+  it('calls several paths equal-cost only where a hop has next hops of one cost', () => {
+    const one = traced();
+    if (one.kind !== 'delivered') throw new Error('the trace arrives');
+    const path = one.paths[0]!;
+    const said = (ecmp?: number) =>
+      applicationNarrative({ kind: 'delivered', paths: [path, path].map((p) => p.map((h) => ({ ...h, ...(ecmp ? { ecmp } : {}) }))) }, portal).join(' ');
+    expect(said(2)).toContain('2 equal-cost paths were found; each is drawn.');
+    expect(said()).toContain('The traffic may take any of 2 paths; each is drawn.');
+    expect(said()).not.toContain('equal-cost');
   });
 });
 
@@ -319,5 +332,36 @@ describe('failure simulation reaches the generated page', () => {
     const stop = page.nodes.find((n) => (n.data as DeviceNodeData).label === 'Unresolved');
     expect(stop, 'an unresolved marker should be drawn').toBeTruthy();
     expect((stop!.data as DeviceNodeData).tags).toContain('unresolved');
+  });
+});
+
+describe('a page made from a path traced from a typed address', () => {
+  const step = (device: string, nextHop: string | null) => ({ device, prefix: '10.100.0.0/24', protocol: 'ospf', nextHop, outInterface: 'Twe1/1/1', distance: 110, metric: 2, why: '', via: [] });
+  const result: TraceResult = { kind: 'delivered', paths: [[step('DIST-1', '192.0.2.2'), step('FW-1', null)]] };
+  const app = { source: '192.0.2.101', destination: '198.51.100.20', protocol: 'tcp', port: 443 };
+
+  it('gives its links a rule there is, so that a table that names it can be drawn', () => {
+    const rules = new Set(buildApplicationPage(result, app).edges.map((e) => (e.data as LinkData).healthRule.type));
+    expect([...rules]).toEqual(['manual']);
+    // A page an earlier version made is still named.
+    expect(healthRuleName('always-ok')).toBe('Set by hand');
+    expect(healthRuleName('both-endpoints')).toBe('Both ends up');
+  });
+
+  it('names the address, on the page and on its first box', () => {
+    expect(applicationPageName(app)).toBe('APP - 192.0.2.101 → 198.51.100.20 - TCP 443');
+    const first = buildApplicationPage(result, app).nodes[0]!.data as DeviceNodeData;
+    expect(first.label).toBe('192.0.2.101');
+    expect(first.deviceType).toBe('endpoint');
+    expect(first.addresses?.map((a) => a.address)).toEqual(['192.0.2.101']);
+  });
+
+  it('draws each device as what it is, on the diagram or in the run', () => {
+    const drawn = { id: 'd', type: 'device', position: { x: 0, y: 0 }, data: { label: 'DIST-1', deviceType: 'distribution-switch', addresses: [] } } as unknown as TopoNode;
+    const types = drawnTypes([drawn], [{ hostname: 'DIST-1', class: 'router' }, { hostname: 'FW-1', class: 'firewall' }]);
+    const page = buildApplicationPage(result, app, undefined, types);
+    expect(page.nodes.map((n) => (n.data as DeviceNodeData).deviceType)).toEqual(['endpoint', 'distribution-switch', 'firewall', 'server']);
+    // A device nothing is known of routes, which is all the path says of it.
+    expect((buildApplicationPage(result, app).nodes[1]!.data as DeviceNodeData).deviceType).toBe('router');
   });
 });

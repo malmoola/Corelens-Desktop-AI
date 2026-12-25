@@ -138,6 +138,8 @@ pub struct Addr {
     pub len: Option<u8>,
     pub iface: Option<String>,
     pub vrf: String,
+    /// The step whose reply first gave the address.
+    pub command: String,
 }
 
 impl Addr {
@@ -179,6 +181,15 @@ impl RouteEntry {
 pub fn proto_word(raw: &str) -> String {
     let t = raw.trim().trim_end_matches('*').trim();
     let first = t.split([' ', ',']).next().unwrap_or("");
+    // NX-OS names the process with the protocol: `ospf-UNDERLAY`, `bgp-65001`.
+    let first = match first.split_once('-') {
+        Some((p, tag))
+            if !tag.is_empty() && matches!(p, "ospf" | "bgp" | "eigrp" | "isis" | "rip") =>
+        {
+            p
+        }
+        _ => first,
+    };
     match first {
         "C" | "connected" | "Connected" | "direct" | "Direct" | "DIRECT" | "connect" => "connected",
         "L" | "local" | "Local" | "LOCAL" => "local",
@@ -263,7 +274,51 @@ pub struct PolicyRoute {
     /// The table the policy sends the packet to be looked up in
     /// (Junos `then routing-instance`, IOS `set vrf`).
     pub action_vrf: Option<String>,
+    /// An SD-WAN rule among a FortiGate's policy routes: its number and
+    /// name as the kernel's list gives them (`vwl_service=1(Internet)`).
+    pub sdwan: Option<(String, String)>,
+    /// The applications an SD-WAN rule is for, by name. It is for no other
+    /// flow, and no address or port says that a flow is one.
+    pub application: Option<String>,
+    /// A route-map entry, by the route-map's name. `show route-map` lists
+    /// every route-map the device has, and most of them filter or mark
+    /// routes; one steers packets only where `ip policy route-map` applies
+    /// it to an interface.
+    pub route_map: Option<String>,
+    /// Whether a route-map entry sets a next hop, an interface or a VRF.
+    pub steers: bool,
     pub command: String,
+}
+
+/// A FortiGate's SD-WAN as its configuration gives it.
+#[derive(Debug, Clone, Default)]
+pub struct Sdwan {
+    /// Member interface (port key) → the gateway set on it, where one is.
+    pub members: BTreeMap<String, Option<IpAddr>>,
+    /// Rule number → what its route check is set to. Empty where the
+    /// configuration holds no rule or was not read.
+    pub rules: BTreeMap<String, SdwanRule>,
+}
+
+/// The two settings that change when an SD-WAN rule applies, both off
+/// unless set (FortiOS CLI reference, `config system sdwan`, `config
+/// service`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SdwanRule {
+    /// `set default enable`: the rule is asked whichever way the best
+    /// route goes.
+    pub any_route: bool,
+    /// `set gateway enable`: a member is used by its own gateway, with no
+    /// route to the destination asked for.
+    pub by_gateway: bool,
+}
+
+/// A VXLAN segment as the device lists it: a VLAN's, or a VRF's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vni {
+    pub vni: String,
+    pub vlan: Option<String>,
+    pub vrf: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -280,6 +335,9 @@ pub struct NatRule {
     /// The section an ASA reads the rule in (1 manual, 2 object, 3 after
     /// the object rules); each numbers its rules from 1.
     pub section: Option<String>,
+    /// The address the device printed beside the interface a source is
+    /// translated to (PAN-OS `src: ethernet1/1 203.0.113.10 (…)`).
+    pub trans_src_ip: Option<IpAddr>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -352,6 +410,8 @@ pub struct Box_ {
     /// zone name → port keys
     pub zones: BTreeMap<String, BTreeSet<String>>,
     pub pbr: Vec<PolicyRoute>,
+    /// Route-maps and where the device applies them to packets.
+    pub route_maps: crate::route_map::RouteMaps,
     pub nat: Vec<NatRule>,
     pub fw: Vec<FwPolicy>,
     pub tunnels: Vec<Tunnel>,
@@ -390,6 +450,32 @@ pub struct Box_ {
     pub objects: BTreeMap<(ObjectClass, String), Vec<String>>,
     /// Object → the step whose reply defined it.
     pub object_from: BTreeMap<(ObjectClass, String), String>,
+    /// A FortiGate's SD-WAN zones' members and rules.
+    pub sdwan: Sdwan,
+    /// The VXLAN segments the device has, VLANs' and VRFs'.
+    pub vnis: Vec<Vni>,
+    /// The device's VXLAN interface, as it writes it (`nve1`).
+    pub vtep_iface: Option<String>,
+    /// The device's own word for its part in an HA pair of firewalls when
+    /// it is the one not forwarding: `secondary`, `standby ready`,
+    /// `passive`.
+    pub standby: Option<String>,
+    /// The members its HA status lists, itself among them: serials, names
+    /// (as `name_key` writes them) and management addresses.
+    pub ha_members: BTreeSet<String>,
+    pub serials: BTreeSet<String>,
+    /// The commands for its routes that it answered and nothing was read
+    /// from: its table is missing for that, not because it was not reached.
+    pub unread_routes: Vec<String>,
+    /// The default gateway a switch that does not route is set with, and
+    /// the command whose reply says so.
+    pub gateway: Option<(IpAddr, String)>,
+    /// (step, VRF) → the command as it was sent, where the run kept it: a
+    /// step's id is no command, and one asked once in each VRF was sent once
+    /// in each.
+    pub sent: BTreeMap<(String, String), String>,
+    /// The box's ports by every name its tables write them by.
+    pub port_names: Vec<corelens_topology::links::PortNames>,
 }
 
 /// What a firewall object stands for. Vendors keep addresses and
@@ -480,13 +566,43 @@ impl Box_ {
             .max_by_key(|a| a.len)
     }
 
-    /// An address of this box on an interface, for a source address.
+    /// An address of this box on an interface, for a source address, under
+    /// whichever of its names the interface is asked for by.
     pub fn address_on(&self, iface: &str) -> Option<IpAddr> {
-        let k = key(iface);
+        let names = self.port_keys(iface);
         self.addrs
             .iter()
-            .find(|a| a.iface.as_deref().map(key).as_deref() == Some(k.as_str()))
+            .find(|a| a.iface.as_deref().is_some_and(|i| names.contains(&key(i))))
             .map(|a| a.ip)
+    }
+
+    /// The command behind rows of `step` (as a route or an address holds it)
+    /// in a VRF, as it was typed; its id's words where the run kept no more.
+    pub fn command_sent(&self, step: &str, vrf: &str) -> String {
+        let step = step.strip_prefix("fib:").unwrap_or(step);
+        self.sent
+            .get(&(step.to_string(), vrf.to_string()))
+            .or_else(|| {
+                self.sent
+                    .iter()
+                    .find(|((s, _), _)| s == step)
+                    .map(|(_, c)| c)
+            })
+            .cloned()
+            .unwrap_or_else(|| step.replace('_', " "))
+    }
+
+    /// Whether two names are one port of this box: the same name, or an
+    /// ASA's interface and its `nameif`.
+    pub fn same_port(&self, a: &str, b: &str) -> bool {
+        key(a) == key(b) || self.port_keys(a).contains(&key(b))
+    }
+
+    /// Whether the device reports a port down, under any of its names.
+    pub fn port_is_down(&self, port: &str) -> bool {
+        self.port_keys(port)
+            .iter()
+            .any(|k| self.down_ifaces.contains(k))
     }
 
     pub fn arp_for(&self, ip: IpAddr) -> Option<&ArpEntry> {
@@ -517,13 +633,41 @@ impl Box_ {
         found.next().is_none().then_some(first)
     }
 
-    /// Whether the VLAN table says a port is not in a VLAN it
-    /// claims to be in (a known VLAN, a port outside it).
+    /// Whether the device's own tables say a port does not carry a VLAN:
+    /// a trunk whose allowed list leaves it out, or an access port in
+    /// another. A trunk is not in the VLAN table's port lists on the
+    /// systems that list access ports there, so its absence from one says
+    /// nothing.
     pub fn port_outside_vlan(&self, port: &str, vlan: &str) -> bool {
-        self.vlan_ports
-            .get(vlan)
-            .map(|ports| !ports.contains(&key(port)))
-            .unwrap_or(false)
+        self.vlan_ports.contains_key(vlan) && self.carries(port, vlan) == Some(false)
+    }
+
+    /// The VRF a routed VXLAN segment carries, by its VNI.
+    pub fn vrf_of_vni(&self, vni: &str) -> Option<&str> {
+        self.vnis
+            .iter()
+            .find(|v| v.vni == vni)
+            .and_then(|v| v.vrf.as_deref())
+    }
+
+    /// The VNI that carries a VRF between VTEPs.
+    pub fn vni_of_vrf(&self, vrf: &str) -> Option<&str> {
+        self.vnis
+            .iter()
+            .find(|v| v.vrf.as_deref() == Some(vrf))
+            .map(|v| v.vni.as_str())
+    }
+
+    /// The VLAN a frame of `vlan` here is in on another VTEP: the one its
+    /// VNI is mapped to there. The same number where either end's mapping
+    /// was not collected.
+    pub fn vlan_across(&self, vlan: &str, far: &Box_) -> String {
+        self.vnis
+            .iter()
+            .find(|v| v.vlan.as_deref() == Some(vlan))
+            .and_then(|v| far.vnis.iter().find(|f| f.vni == v.vni))
+            .and_then(|f| f.vlan.clone())
+            .unwrap_or_else(|| vlan.to_string())
     }
 
     /// Whether a port carries a VLAN: a trunk by its allowed list, any port
@@ -552,12 +696,20 @@ impl Box_ {
         })
     }
 
-    /// Every key one port goes by on this box: its own, and on an ASA both
+    /// Every key one port goes by on this box: its own, the one of the name
+    /// its interface table and its cables have for it (a Comware MAC table
+    /// writes `XGE1/0/1` for `Ten-GigabitEthernet1/0/1`), and on an ASA both
     /// the interface and its `nameif`, since the routes and ARP entries
     /// name the port by its `nameif` and the interface table by its name.
     pub fn port_keys(&self, port: &str) -> BTreeSet<String> {
         let k = key(port);
         let mut out = BTreeSet::from([k.clone()]);
+        out.extend(
+            self.port_names
+                .iter()
+                .filter_map(|n| n.named(port))
+                .map(|n| key(&n)),
+        );
         for (zone, ports) in self
             .zones
             .iter()
@@ -602,9 +754,33 @@ impl Box_ {
         }
     }
 
+    /// The tunnel an interface is. An IPsec tunnel set up by a crypto map is
+    /// listed under the port its packets leave by, which stays the port it
+    /// is: only what the map picks goes into the tunnel, and the rest goes
+    /// to the route's next hop.
     pub fn is_tunnel_iface(&self, iface: &str) -> Option<&Tunnel> {
         let k = key(iface);
-        self.tunnels.iter().find(|t| key(&t.name) == k)
+        self.tunnels
+            .iter()
+            .find(|t| key(&t.name) == k && !self.is_own_outer_port(t))
+    }
+
+    /// Whether a tunnel is listed under the port that carries it: the one
+    /// port whose own address is the tunnel's near end. A tunnel interface
+    /// has an address of its own, or shares that of the port it borrows it
+    /// from.
+    fn is_own_outer_port(&self, t: &Tunnel) -> bool {
+        let Some(local) = t.local_ip else {
+            return false;
+        };
+        let names = self.port_keys(&t.name);
+        let mut on = self
+            .addrs
+            .iter()
+            .filter(|a| a.ip == local)
+            .filter_map(|a| a.iface.as_deref())
+            .peekable();
+        on.peek().is_some() && on.all(|i| names.contains(&key(i)))
     }
 }
 
@@ -704,6 +880,24 @@ fn enabled(v: Option<&str>) -> bool {
         ))
 }
 
+/// A port range as its ports: NX-OS writes a VLAN's ports as
+/// `Ethernet1/5-48`. Anything else is one port, as it is written.
+fn port_range(p: &str) -> Vec<String> {
+    let one = || vec![p.to_string()];
+    let Some((from, last)) = p.rsplit_once('-') else {
+        return one();
+    };
+    let head = from.trim_end_matches(|c: char| c.is_ascii_digit());
+    let (Ok(a), Ok(z)) = (from[head.len()..].parse::<u16>(), last.parse::<u16>()) else {
+        return one();
+    };
+    // A range of ports ends in a slot and a number, and runs upward.
+    if !head.ends_with('/') || z < a {
+        return one();
+    }
+    (a..=z).map(|n| format!("{head}{n}")).collect()
+}
+
 /// A VLAN as its number: `VLAN0040`, `vlan 40` and `40` are all `40`.
 fn vlan_word(v: &str) -> String {
     let digits = v.trim().trim_start_matches(|c: char| !c.is_ascii_digit());
@@ -782,12 +976,26 @@ impl Net {
             for d in &mine {
                 read_device(d, &mut b);
             }
+            b.serials = node.serials.clone();
+            b.standby = mine
+                .iter()
+                .find_map(|d| standby_role(d, &node.name, &node.serials));
             let idx = net.boxes.len();
             // A link-local address is on every router's every link; it names
             // no device and is resolved on the link it is on.
             for a in b.addrs.iter().filter(|a| !link_local(a.ip)) {
-                net.by_ip.entry(a.ip).or_insert(idx);
-                net.by_ip_vrf.entry((a.vrf.clone(), a.ip)).or_insert(idx);
+                // The members of an HA pair hold the same addresses, and
+                // the one that forwards answers for them.
+                let holds = |i: usize| {
+                    b.standby.is_none() && net.boxes.get(i).is_some_and(|x| x.standby.is_some())
+                };
+                if net.by_ip.get(&a.ip).is_none_or(|i| holds(*i)) {
+                    net.by_ip.insert(a.ip, idx);
+                }
+                let k = (a.vrf.clone(), a.ip);
+                if net.by_ip_vrf.get(&k).is_none_or(|i| holds(*i)) {
+                    net.by_ip_vrf.insert(k, idx);
+                }
             }
             if let Some(h) = ip(&b.host) {
                 net.by_ip.entry(h).or_insert(idx);
@@ -835,6 +1043,72 @@ impl Net {
         net
     }
 
+    /// The other member of a box's HA pair in this collection, for one that
+    /// is on standby: the box that forwards for the pair.
+    pub fn active_of(&self, b: usize) -> Option<usize> {
+        let me = &self.boxes[b];
+        me.standby.as_ref()?;
+        self.boxes
+            .iter()
+            .enumerate()
+            .position(|(i, x)| i != b && x.standby.is_none() && self.pair(b, i))
+    }
+
+    /// The standby member of a box's HA pair in this collection.
+    pub fn standby_of(&self, b: usize) -> Option<usize> {
+        if self.boxes[b].standby.is_some() {
+            return None;
+        }
+        (0..self.boxes.len()).find(|&i| self.boxes[i].standby.is_some() && self.pair(b, i))
+    }
+
+    /// Whether two boxes are the two members of one HA pair: one names the
+    /// other in its HA status, and both have an interface of one name on
+    /// one subnet (two contexts of a pair's units name each other's units,
+    /// and only the same context's are on the same subnets).
+    fn pair(&self, a: usize, b: usize) -> bool {
+        let (x, y) = (&self.boxes[a], &self.boxes[b]);
+        let names = |x: &Box_, y: &Box_| {
+            x.ha_members.contains(&name_key(&y.name))
+                || y.serials.iter().any(|s| x.ha_members.contains(s))
+                || y.addrs
+                    .iter()
+                    .any(|a| x.ha_members.contains(&a.ip.to_string()))
+        };
+        let beside = x.addrs.iter().filter(|p| !link_local(p.ip)).any(|p| {
+            p.iface.is_some()
+                && y.addrs.iter().any(|q| {
+                    q.iface.as_deref().map(key) == p.iface.as_deref().map(key)
+                        && (q.ip == p.ip || p.subnet().is_some_and(|s| s.contains(q.ip)))
+                })
+        });
+        x.os == y.os && beside && (names(x, y) || names(y, x))
+    }
+
+    /// Where a MAC is plugged in, when a layer-2 path from a gateway found
+    /// it no further than the gateway's own port. A firewall's VLAN
+    /// interface is on no cable and a router keeps no MAC table: the one
+    /// switch that learned the MAC on a port with no collected device
+    /// behind it has it. Where none or several did, the port found.
+    pub fn plugged(&self, found: (usize, String), m: &str) -> (usize, String) {
+        if !self.boxes[found.0].macs.is_empty() {
+            return found;
+        }
+        let mut at = self.boxes.iter().enumerate().filter_map(|(i, b)| {
+            let e = b
+                .macs
+                .iter()
+                .find(|e| e.mac == m && e.vtep.is_none() && !is_vtep_iface(&e.iface))?;
+            self.across(i, &e.iface)
+                .is_none_or(|(n, _)| !self.by_node.contains_key(&n))
+                .then(|| (i, e.iface.clone()))
+        });
+        match (at.next(), at.next()) {
+            (Some(one), None) => one,
+            _ => found,
+        }
+    }
+
     /// The box holding `ip` in `vrf` — in that table first, then the
     /// global one (a next hop may leave the VRF), then anywhere.
     pub fn box_at(&self, vrf: &str, ip: IpAddr) -> Option<usize> {
@@ -857,10 +1131,10 @@ impl Net {
     /// What is on the far side of a box's port: (node id, its port key).
     pub fn across(&self, b: usize, port: &str) -> Option<(String, Option<String>)> {
         let me = &self.boxes[b].node_id;
-        let k = key(port);
+        let names = self.boxes[b].port_keys(port);
         for c in &self.cables {
             if &c.a == me {
-                if let Some(i) = c.a_ports.iter().position(|(p, _)| p == &k) {
+                if let Some(i) = c.a_ports.iter().position(|(p, _)| names.contains(p)) {
                     return Some((
                         c.b.clone(),
                         c.b_ports
@@ -871,7 +1145,7 @@ impl Net {
                 }
             }
             if &c.b == me {
-                if let Some(i) = c.b_ports.iter().position(|(p, _)| p == &k) {
+                if let Some(i) = c.b_ports.iter().position(|(p, _)| names.contains(p)) {
                     return Some((
                         c.a.clone(),
                         c.a_ports
@@ -905,9 +1179,18 @@ impl Box_ {
 }
 
 fn read_device(d: &DeviceIn, b: &mut Box_) {
+    b.port_names
+        .push(corelens_topology::links::PortNames::of(d));
     for (t, rows) in &d.tables {
         if !rows.is_empty() {
             b.has.insert(t.clone());
+        }
+    }
+    for r in d.tables.values().flatten() {
+        if let Some(cmd) = opt(r, "_cmd") {
+            b.sent
+                .entry((r.command.clone(), vrf_name(r.get("vrf"))))
+                .or_insert(cmd);
         }
     }
     // Interface → VRF, from the vrf table's interface lists.
@@ -924,7 +1207,7 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     for r in d.rows("vlan") {
         if let (Some(v), ports) = (r.get("vlan_id"), r.list("ports")) {
             let set = b.vlan_ports.entry(v.trim().to_string()).or_default();
-            set.extend(ports.iter().map(|p| key(p)));
+            set.extend(ports.iter().flat_map(|p| port_range(p)).map(|p| key(&p)));
         }
     }
     for r in d.rows("trunk") {
@@ -975,13 +1258,23 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
                 .and_then(|i| iface_vrf.get(&key(i)).cloned())
                 .unwrap_or_else(|| "default".into()),
         };
-        if !b.addrs.iter().any(|x| x.ip == a && x.vrf == vrf) {
-            b.addrs.push(Addr {
+        match b.addrs.iter_mut().find(|x| x.ip == a && x.vrf == vrf) {
+            // Seen before: a later reply may say what the first left out,
+            // as `show interfaces` gives the prefix length that the brief
+            // table has no column for.
+            Some(seen) => {
+                seen.len = seen.len.or(len);
+                if seen.iface.is_none() {
+                    seen.iface = iface;
+                }
+            }
+            None => b.addrs.push(Addr {
                 ip: a,
                 len,
                 iface,
                 vrf,
-            });
+                command: r.command.clone(),
+            }),
         }
     }
     read_routes(d, b);
@@ -1010,10 +1303,13 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
                 len,
                 iface,
                 vrf: r.vrf.clone(),
+                command: r.command.clone(),
             })
         })
         .collect();
     b.addrs.extend(owned);
+    b.gateway = corelens_topology::identity::stated_gateway(d)
+        .map(|(ip, step)| (ip, b.command_sent(step, "default")));
     for r in d.rows("arp") {
         let (Some(a), Some(m)) = (r.get("ip").and_then(ip), r.get("mac").and_then(mac)) else {
             continue;
@@ -1115,10 +1411,27 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         {
             b.security.insert(z.clone(), level);
         }
+        read_sdwan(r, &mut b.sdwan);
         let ports = b.zones.entry(z).or_default();
         for i in r.list("interfaces") {
             ports.insert(key(&i));
         }
+    }
+    for r in firewall_ha(d) {
+        b.ha_members.extend(
+            r.get("serial")
+                .map(|s| s.trim().to_ascii_uppercase())
+                .into_iter()
+                .chain(r.get("member").map(name_key))
+                .chain(["mgmt_ip", "addresses"].iter().flat_map(|k| {
+                    r.extra
+                        .get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(split_list)
+                        .unwrap_or_default()
+                }))
+                .filter(|v| !v.is_empty() && !matches!(v.as_str(), "local" | "peer")),
+        );
     }
     for r in d.rows("fw_binding") {
         let (Some(policy), Some(direction)) = (opt(r, "policy"), opt(r, "direction")) else {
@@ -1131,15 +1444,57 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
         });
     }
     read_objects(d, b);
+    let maps = crate::route_map::RouteMaps::read(d);
+    if maps.applied.is_some() {
+        b.route_maps = maps;
+    }
     for r in d.rows("policy_route") {
+        let said = |k: &str| {
+            r.extra
+                .get(k)
+                .and_then(|v| v.as_str())
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        // Where a route-map is applied, or that none is: no route of its own.
+        if said("applies").is_some() || said("applied").is_some() {
+            continue;
+        }
+        // A policy route switched off in a FortiGate's configuration.
+        if !enabled(said("status").as_deref()) {
+            continue;
+        }
+        let route_map = r
+            .command
+            .contains("route_map")
+            .then(|| said("name").or_else(|| opt(r, "seq")))
+            .flatten()
+            .filter(|_| opt(r, "in_if").is_none());
         b.pbr.push(PolicyRoute {
+            sdwan: (said("kind").as_deref() == Some("sdwan")).then(|| {
+                (
+                    said("service_id").unwrap_or_default(),
+                    said("name").unwrap_or_default(),
+                )
+            }),
+            steers: r
+                .extra
+                .iter()
+                .filter(|(k, _)| k.contains("set"))
+                .any(|(_, v)| sets_a_way(v)),
+            route_map,
+            application: said("application"),
             seq: opt(r, "seq").unwrap_or_default(),
             in_if: opt(r, "in_if"),
             src: opt(r, "src"),
             dst: opt(r, "dst"),
             proto: opt(r, "proto"),
             port: opt(r, "port"),
-            next_hop: r.get("action_nh").and_then(ip),
+            // `0.0.0.0` is FortiOS's word for no gateway set.
+            next_hop: r
+                .get("action_nh")
+                .and_then(ip)
+                .filter(|a| !a.is_unspecified()),
             out_if: opt(r, "action_if"),
             vrf: opt(r, "vrf"),
             action_vrf: opt(r, "action_vrf"),
@@ -1172,6 +1527,13 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
                 .and_then(|v| v.as_str())
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
+            trans_src_ip: r
+                .extra
+                .get("translate_to")
+                .and_then(|v| v.as_str())
+                .and_then(|v| v.trim().strip_prefix("src:"))
+                .and_then(|v| v.split_whitespace().nth(1))
+                .and_then(|v| v.parse().ok()),
         });
     }
     for r in d.rows("fw_policy") {
@@ -1229,7 +1591,30 @@ fn read_device(d: &DeviceIn, b: &mut Box_) {
     expand_policies(b);
     for r in d.rows("tunnel") {
         let Some(name) = opt(r, "name") else { continue };
+        if let Some(v) = vni_of(r, &name) {
+            if b.vtep_iface.is_none() {
+                b.vtep_iface = r
+                    .extra
+                    .get("if_name")
+                    .and_then(|v| v.as_str())
+                    .filter(|i| is_vtep_iface(i))
+                    .map(str::to_string);
+            }
+            if !b.vnis.contains(&v) {
+                b.vnis.push(v);
+            }
+        }
         let down = r.get("state").map(is_down).unwrap_or(false);
+        // PAN-OS names an IPsec tunnel apart from the interface routes
+        // leave by (`tunnel.1`), which its `show vpn flow` gives beside it.
+        let name = r
+            .extra
+            .get("tunnel_interface")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|i| !i.is_empty())
+            .map(str::to_string)
+            .unwrap_or(name);
         b.tunnels.push(Tunnel {
             name,
             kind: opt(r, "kind"),
@@ -1293,14 +1678,149 @@ fn read_routes(d: &DeviceIn, b: &mut Box_) {
             }
         }
     }
+    // A forwarding table calls a prefix attached that a route sends out of
+    // an interface with no next hop: a static route into a tunnel. The
+    // routing table says which it is, and only its connected prefixes are
+    // the device's own subnets.
+    for f in fib.iter_mut().filter(|f| f.is_connected()) {
+        let mut same = routes
+            .iter()
+            .filter(|r| r.vrf == f.vrf && r.net == f.net && !r.proto.trim().is_empty())
+            .peekable();
+        if same.peek().is_some() && !same.any(|r| r.is_connected()) {
+            let by = routes
+                .iter()
+                .filter(|r| r.vrf == f.vrf && r.net == f.net && !r.proto.trim().is_empty())
+                .min_by_key(|r| r.ad.unwrap_or(u32::MAX));
+            if let Some(by) = by {
+                f.proto = by.proto.clone();
+                f.ad = f.ad.or(by.ad);
+                f.metric = f.metric.or(by.metric);
+            }
+        }
+    }
     b.routes = routes;
     b.fib = fib;
+}
+
+/// A FortiGate's SD-WAN members, their gateways and its rules' route
+/// checks, from the zone rows its SD-WAN configuration is read into.
+fn read_sdwan(r: &Row, s: &mut Sdwan) {
+    let Some(gateways) = r.extra.get("sdwan_members").and_then(|v| v.as_object()) else {
+        return;
+    };
+    for (i, g) in gateways {
+        let g = g.as_str().and_then(ip).filter(|a| !a.is_unspecified());
+        s.members.insert(key(i), g);
+    }
+    for rule in r
+        .extra
+        .get("sdwan_rules")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let on = |k: &str| {
+            rule.get(k)
+                .and_then(|v| v.as_str())
+                .is_some_and(|v| v.eq_ignore_ascii_case("enable"))
+        };
+        let Some(id) = rule.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        s.rules.insert(
+            id.to_string(),
+            SdwanRule {
+                any_route: on("default"),
+                by_gateway: on("gateway"),
+            },
+        );
+    }
+}
+
+/// Whether a route-map's set clauses choose where a packet goes: a next
+/// hop, an interface or a VRF, in the words the vendors print them.
+fn sets_a_way(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::String(s) => {
+            let s = s.to_ascii_lowercase();
+            s.contains("next-hop")
+                || s.contains("next hop")
+                || s.trim_start().starts_with("interface")
+                || s.contains("default interface")
+                || s.trim_start().starts_with("vrf")
+                || s.trim_start().starts_with("global")
+        }
+        serde_json::Value::Array(a) => a.iter().any(sets_a_way),
+        serde_json::Value::Object(o) => o.values().any(sets_a_way),
+        _ => false,
+    }
+}
+
+/// A tunnel row that is a VXLAN segment: NX-OS's `L2 [100]`, a VLAN's, and
+/// `L3 [ERP]`, a VRF's.
+fn vni_of(r: &Row, name: &str) -> Option<Vni> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let kind = r.get("kind")?.trim();
+    let within = |k: &str| {
+        kind.strip_prefix(k)
+            .and_then(|x| x.trim().strip_prefix('['))
+            .and_then(|x| x.strip_suffix(']'))
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+    };
+    let (vlan, vrf) = (within("L2"), within("L3"));
+    (vlan.is_some() || vrf.is_some()).then(|| Vni {
+        vni: name.to_string(),
+        vlan,
+        vrf: vrf.map(|v| vrf_name(Some(&v))),
+    })
+}
+
+/// The rows of a firewall's own HA status: a FortiGate's, an ASA's or an
+/// FTD's failover, a Palo Alto's. A vPC, MLAG or VSX member, whose two sides
+/// both forward, and a stack's standby supervisor are none of these.
+fn firewall_ha(d: &DeviceIn) -> impl Iterator<Item = &Row> {
+    d.rows("ha_pair").iter().filter(|r| {
+        ["ha_status", "failover", "high_availability_state"]
+            .iter()
+            .any(|c| r.command.contains(c))
+            && r.get("kind") != Some("heartbeat")
+    })
+}
+
+/// The word a firewall uses for itself when it is the member of its HA pair
+/// that does not forward: a FortiGate's `Secondary` (in an active-active
+/// cluster too, where the primary answers for the cluster's addresses), an
+/// ASA's or FTD's `Standby Ready`, a Palo Alto's `passive`.
+fn standby_role(d: &DeviceIn, name: &str, serials: &BTreeSet<String>) -> Option<String> {
+    let rows: Vec<&Row> = firewall_ha(d).collect();
+    let named = |r: &&&Row| {
+        r.get("member") == Some("local")
+            || r.get("serial")
+                .is_some_and(|s| serials.contains(&s.trim().to_ascii_uppercase()))
+            || r.get("member")
+                .is_some_and(|m| name_key(m) == name_key(name))
+    };
+    // An ASA's reply gives the unit it came from first.
+    let own = rows
+        .iter()
+        .find(named)
+        .or_else(|| rows.first().filter(|r| r.command.contains("failover")))?;
+    let role = own.get("role")?.trim().to_ascii_lowercase();
+    ["secondary", "slave", "standby", "passive"]
+        .iter()
+        .any(|w| role.starts_with(w))
+        .then_some(role)
 }
 
 fn read_route_table(d: &DeviceIn, table: &str, into: &mut Vec<RouteEntry>) {
     for r in d.rows(table) {
         let Some(p) = r.get("prefix") else { continue };
-        // Iproute2 and esxcli write the default route as `default`.
+        // Iproute2 writes the default route as `default`, as did the esxcli
+        // reads of earlier versions, whose rows a stored run keeps.
         let v6 = r.get("next_hop").map(|h| h.contains(':')).unwrap_or(false);
         let p = if p.eq_ignore_ascii_case("default") {
             if v6 {
@@ -1621,10 +2141,11 @@ fn expand_policies(b: &mut Box_) {
             &mut n.trans_src,
             &mut n.trans_dst,
         ] {
+            // A group is the list of what its members stand for.
             if let Some(v) = f.clone() {
                 let e = expand(std::slice::from_ref(&v), ObjectClass::Address, &objects);
-                if e.len() == 1 {
-                    *f = Some(e[0].clone());
+                if !e.is_empty() {
+                    *f = Some(e.join(", "));
                 }
             }
         }
@@ -1765,7 +2286,9 @@ mod tests {
         assert_eq!(proto_word("O IA"), "ospf");
         assert_eq!(proto_word("B"), "bgp");
         assert_eq!(proto_word("S*"), "static");
-        assert_eq!(proto_word("ospf-2"), "ospf-2");
+        // The process tag NX-OS prints beside it is not the protocol's name.
+        assert_eq!(proto_word("ospf-2"), "ospf");
+        assert_eq!(proto_word("bgp-65001"), "bgp");
         // NX-OS `am` is a host learned by ARP, not the device's own address.
         assert_eq!(proto_word("am"), "am");
         assert_eq!(proto_word("L"), "local");

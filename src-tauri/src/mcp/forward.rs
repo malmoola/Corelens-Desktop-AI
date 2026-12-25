@@ -84,7 +84,8 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -119,7 +120,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest a read waits, and the longest one whole message may take to
 /// write.
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often the worker looks for records written without waking it.
+/// How often the worker looks for records written without waking it, while
+/// anything is forwarded.
 const POLL: Duration = Duration::from_secs(2);
 /// The longest wait between attempts while the server cannot be reached.
 const MAX_BACKOFF_MS: i64 = 60_000;
@@ -1237,26 +1239,139 @@ pub fn pump(state: &AppState, project_id: &str, links: &mut Links) -> Result<usi
 
 // -------------------------------------------------------------------- worker
 
-fn bell() -> &'static (Mutex<bool>, Condvar) {
-    static BELL: std::sync::OnceLock<(Mutex<bool>, Condvar)> = std::sync::OnceLock::new();
-    BELL.get_or_init(|| (Mutex::new(false), Condvar::new()))
+/// The worker's bell, and whether its last pass found anything to send to:
+/// while nothing is forwarded it sleeps on the bell, untimed, and only
+/// turning forwarding on (or a policy that sets it) wakes it.
+#[derive(Default)]
+pub(crate) struct Worker {
+    bell: super::bell::Bell,
+    awake: AtomicBool,
+    /// Passes finished, and whether the last found anything to forward,
+    /// read together by the tests that count them.
+    #[cfg(test)]
+    last: Mutex<(u64, bool)>,
 }
 
-/// Tells the worker a record was written, or forwarding was turned on or
-/// off, so it does not wait for its next look.
-pub fn wake() {
-    let (rung, cv) = bell();
-    if let Ok(mut r) = rung.lock() {
-        *r = true;
-        cv.notify_one();
+impl Worker {
+    const fn new() -> Worker {
+        Worker {
+            bell: super::bell::Bell::new(),
+            awake: AtomicBool::new(false),
+            #[cfg(test)]
+            last: Mutex::new((0, false)),
+        }
     }
 }
 
-fn wait() {
-    let (rung, cv) = bell();
-    if let Ok(r) = rung.lock() {
-        if let Ok((mut r, _)) = cv.wait_timeout_while(r, POLL, |r| !*r) {
-            *r = false;
+static WORKER: Worker = Worker::new();
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own worker, rung from the test's thread in place of the
+    /// application's: tests run side by side and never ring one another's.
+    static TEST_WORKER: std::cell::RefCell<Option<Arc<Worker>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn with_worker(f: impl FnOnce(&Worker)) {
+    #[cfg(test)]
+    if let Some(w) = TEST_WORKER.with(|t| t.borrow().clone()) {
+        return f(&w);
+    }
+    f(&WORKER)
+}
+
+/// Tells the worker a record was written, so it does not wait for its
+/// next look. Asleep, with nothing forwarded, it is left asleep: a record
+/// written then is never sent.
+pub fn wake() {
+    with_worker(|w| {
+        if w.awake.load(Ordering::SeqCst) {
+            w.bell.ring();
+        }
+    });
+}
+
+/// Tells the worker forwarding was turned on or off, or the policy that
+/// may set it was read again: it wakes whether or not it was asleep.
+pub fn switched() {
+    with_worker(|w| w.bell.ring());
+}
+
+/// Ends the worker at its next wait, its connections closed.
+pub fn stop() {
+    with_worker(|w| w.bell.stop());
+}
+
+/// Per project: the generation, when to try next, how long to wait after that.
+type Retry = HashMap<String, (i64, i64, i64)>;
+
+/// One look: local only and the policy followed, then each project whose
+/// forwarding is on sent to, unless it waits to try again. Returns whether
+/// there is anything to forward, which is whether to look again. A pass
+/// that could not read which projects forward knows nothing, so it changes
+/// nothing and looks again.
+fn pass(state: &AppState, links: &mut Links, retry: &mut Retry) -> bool {
+    // Local only that came on since the last pass, written to or not, and
+    // whatever the wait before the next attempt.
+    follow_local_only(state);
+    crate::policy::follow_audit_syslog(state);
+    let read = match state.db.lock() {
+        Ok(c) => enabled_projects(&c).map_err(|e| e.to_string()),
+        Err(_) => Err("the database lock is poisoned".to_string()),
+    };
+    let on = match read {
+        Ok(on) => on,
+        Err(e) => {
+            crate::applog::warn(
+                "forward",
+                &format!("which projects forward could not be read: {e}"),
+            );
+            return true;
+        }
+    };
+    links.drop_all_but(&on);
+    retry.retain(|p, (g, _, _)| on.iter().any(|(k, kg)| k == p && kg == g));
+    for (project, generation) in &on {
+        let now = super::now_ms();
+        if retry.get(project).is_some_and(|(_, at, _)| now < *at) {
+            continue;
+        }
+        match pump(state, project, links) {
+            Ok(_) => {
+                retry.remove(project);
+            }
+            Err(e) => {
+                let wait = retry
+                    .get(project)
+                    .map(|(_, _, w)| (w * 2).min(MAX_BACKOFF_MS))
+                    .unwrap_or(2_000);
+                retry.insert(project.clone(), (*generation, now + wait, wait));
+                crate::applog::warn("forward", &e);
+            }
+        }
+    }
+    // A policy that forwards turns on projects made from now on too.
+    !on.is_empty() || crate::policy::audit_destination().is_some()
+}
+
+/// The worker's loop until its bell is stopped: a pass at once, then one
+/// every [`POLL`] or when rung while anything is forwarded, and none at all
+/// while nothing is until it is rung.
+fn run(state: &AppState, w: &Worker) {
+    let mut links = Links::default();
+    let mut retry = Retry::new();
+    loop {
+        let busy = pass(state, &mut links, &mut retry);
+        // Set before the wait: a record written or forwarding turned on
+        // after the pass looked rings the bell, and the wait returns.
+        w.awake.store(busy, Ordering::SeqCst);
+        #[cfg(test)]
+        {
+            let mut last = w.last.lock().unwrap_or_else(|e| e.into_inner());
+            *last = (last.0 + 1, busy);
+        }
+        if !w.bell.wait(busy.then_some(POLL)) {
+            return;
         }
     }
 }
@@ -1264,50 +1379,11 @@ fn wait() {
 /// The worker: sends each project's records while its forwarding is on,
 /// waits longer between attempts while its server cannot be reached, and
 /// closes a connection on its first pass after its forwarding is turned
-/// off.
+/// off. With nothing forwarded it sleeps until forwarding is turned on.
 pub fn start(app: AppHandle) {
     let spawned = std::thread::Builder::new()
         .name("ledger-forward".into())
-        .spawn(move || {
-            let mut links = Links::default();
-            // Per project: the generation, when to try next, how long to wait after that.
-            let mut retry: HashMap<String, (i64, i64, i64)> = HashMap::new();
-            loop {
-                let state = app.state::<AppState>();
-                // Local only that came on since the last pass, written to or
-                // not, and whatever the wait before the next attempt.
-                follow_local_only(&state);
-                crate::policy::follow_audit_syslog(&state);
-                let on = state
-                    .db
-                    .lock()
-                    .ok()
-                    .and_then(|c| enabled_projects(&c).ok())
-                    .unwrap_or_default();
-                links.drop_all_but(&on);
-                retry.retain(|p, (g, _, _)| on.iter().any(|(k, kg)| k == p && kg == g));
-                for (project, generation) in &on {
-                    let now = super::now_ms();
-                    if retry.get(project).is_some_and(|(_, at, _)| now < *at) {
-                        continue;
-                    }
-                    match pump(&state, project, &mut links) {
-                        Ok(_) => {
-                            retry.remove(project);
-                        }
-                        Err(e) => {
-                            let wait = retry
-                                .get(project)
-                                .map(|(_, _, w)| (w * 2).min(MAX_BACKOFF_MS))
-                                .unwrap_or(2_000);
-                            retry.insert(project.clone(), (*generation, now + wait, wait));
-                            crate::applog::warn("forward", &e);
-                        }
-                    }
-                }
-                wait();
-            }
-        });
+        .spawn(move || run(&app.state::<AppState>(), &WORKER));
     if let Err(e) = spawned {
         crate::applog::warn(
             "forward",
@@ -1439,7 +1515,7 @@ pub fn set(
             );
         }
     }
-    wake();
+    switched();
     let conn = state.db.lock().map_err(db_err)?;
     status(&conn, project_id).map_err(db_err)
 }

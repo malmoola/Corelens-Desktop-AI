@@ -10,7 +10,7 @@
 //
 //     npm run dev            # in another terminal
 //     node e2e/aplinks.mjs
-import { chromium, settle } from "./harness.mjs";
+import { chromium, settle, until } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
@@ -124,6 +124,23 @@ await settle(page);
 const apply = page.locator(".cv-reconcile button", { hasText: /^Apply \d+ changes?$/ });
 if (await apply.count()) { await apply.click(); await settle(page); }
 
+// The page was empty: everything Apply added is selected, and the page is
+// fitted so that all of it is seen.
+{
+  const shown = await until(() => page.evaluate(() => {
+    const pg = window.__cvStore.getState().doc.pages[0];
+    const pane = document.querySelector(".react-flow").getBoundingClientRect();
+    const boxes = pg.nodes.map((n) => document.querySelector(`.react-flow__node[data-id="${n.id}"]`)?.getBoundingClientRect() ?? null);
+    return {
+      nodes: pg.nodes.length,
+      selected: pg.nodes.filter((n) => n.selected).length,
+      inside: boxes.filter((b) => b && b.left >= pane.left && b.right <= pane.right && b.top >= pane.top && b.bottom <= pane.bottom).length,
+    };
+  }), (s) => s.nodes > 0 && s.selected === s.nodes && s.inside === s.nodes, { timeout: 10_000 });
+  check("on a page that was empty, everything Apply added is selected", shown.nodes > 1 && shown.selected === shown.nodes, JSON.stringify(shown));
+  check("and the page is fitted, so that all of it is in view", shown.inside === shown.nodes, JSON.stringify(shown));
+}
+
 const drawn = await page.evaluate(() => {
   const d = window.__cvStore.getState().doc;
   const pages = d.pages ? Object.values(d.pages) : [{ nodes: d.nodes, edges: d.edges }];
@@ -167,7 +184,8 @@ check("and its address says it came from ARP", exNode?.evidence?.addresses?.sour
 
 // The device's drawer says so in words, on its addresses.
 if (exNode) {
-  await page.evaluate((id) => window.__cvStore.getState().select(id, null), exNode.id);
+  // As a click does: this device and no other. Apply left everything it added selected.
+  await page.evaluate((id) => window.__cvStore.getState().selectOnly(id, null), exNode.id);
   await settle(page);
   await page.locator(".cv-inspector button", { hasText: "Open as drawer" }).first().click();
   await settle(page);

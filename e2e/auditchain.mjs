@@ -8,12 +8,14 @@
 // offers that project's chain to save first. The stub answers as Rust does
 // and records every message the page sends. Invented names and obviously
 // fake fingerprints only.
-import { chromium, settle, openSettingsSection } from "./harness.mjs";
+import { chromium, settle, openSettingsSection, answerAsk } from "./harness.mjs";
 
 const URL = process.env.CV_URL ?? "http://localhost:5173/";
 const NOW = 1756000000000;
 const KEY = "ab".repeat(32);
 const OTHER = "cd".repeat(32);
+/** The key the computer signed with before a vault was discarded and made again. */
+const EARLIER = "ef".repeat(32);
 
 let failures = 0;
 const check = (name, ok, detail = "") => {
@@ -29,12 +31,13 @@ const project = {
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-await page.addInitScript(({ p, key, now }) => {
+await page.addInitScript(({ p, key, now, earlier }) => {
   window.__calls = [];
   window.__open = null;
   window.__tampered = false;
   window.__pruned = false;
   window.__gap = false;
+  window.__declared = false;
   let next = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   // One chain as Rust reports it.
@@ -64,6 +67,16 @@ await page.addInitScript(({ p, key, now }) => {
       if (cmd === "ai_settings" || cmd === "ai_setting_set") return Promise.resolve({ localOnly: false, chatEnabled: false, provider: "anthropic", models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3" }, openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434", maxToolCalls: 15, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10, keys: { anthropic: false, openai: false } });
       if (cmd === "app_log_info") return Promise.resolve({ folder: "/nowhere/logs", files: [], totalBytes: 0, limitBytes: 52428800, verboseUntilMs: 0 });
       if (cmd === "audit_verify") {
+        if (window.__declared) {
+          // The application's chain declares a change from `earlier` to `key`:
+          // intact only when both are checked against.
+          const keys = (args.key ?? "").split(",").map((k) => k.replace(/[\s:]/g, "").toLowerCase()).filter(Boolean);
+          const pinnedKeys = keys.length ? keys : [key];
+          const app = pinnedKeys.includes(key) && pinnedKeys.includes(earlier)
+            ? chain("app", 2, key)
+            : { ...chain("app", 2, key), ok: false, problem: { kind: "unpinnedKey", fingerprint: earlier, declared: true }, lastSigned: null };
+          return Promise.resolve({ pinned: pinnedKeys, pinnedIsCurrent: !args.key, currentKey: key, chains: [app] });
+        }
         const typed = (args.key ?? "").replace(/[\s:]/g, "").toLowerCase();
         if (args.key && !/^[0-9a-f]{64}$/.test(typed)) return Promise.reject("A key's fingerprint is 64 hexadecimal digits.");
         const pinned = args.key ? typed : key;
@@ -79,12 +92,13 @@ await page.addInitScript(({ p, key, now }) => {
       ] : []);
       if (cmd === "mcp_clear_activity") return Promise.resolve(2);
       if (cmd === "delete_project") return Promise.resolve();
+      if (cmd === "pick_export_target" && window.__cancelSave) return Promise.resolve(null);
       if (cmd === "pick_export_target") return Promise.resolve({ token: "t1", path: "/nowhere/example-project-ledger.jsonl" });
       if (cmd === "save_export") return Promise.resolve();
       return Promise.resolve([]);
     },
   };
-}, { p: project, key: KEY, now: NOW });
+}, { p: project, key: KEY, now: NOW, earlier: EARLIER });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
 await settle(page);
@@ -132,6 +146,13 @@ const dialogWords = await dialog.innerText();
 check("the dialog says the ledger keeps the project's records with their content erased, and the deletion is recorded",
   /Its records in the ledger stay, numbered and hash-chained, with their content erased/.test(dialogWords) && /application’s chain records the deletion/.test(dialogWords), dialogWords);
 check("nothing is exported or deleted until asked", (await sent("audit_export")).length === 0 && (await sent("delete_project")).length === 0);
+// A save dialog that is cancelled wrote nothing, and what is deleted next
+// could not be saved again: it is not said to be saved.
+await page.evaluate(() => { window.__cancelSave = true; });
+await dialog.locator('[data-action="project-delete-export-ledger"]').click();
+await settle(page);
+check("a cancelled save dialog is not said to have saved the ledger", (await sent("pick_export_target")).length === 1 && (await sent("save_export")).length === 0 && (await dialog.locator('[role="status"]').count()) === 0);
+await page.evaluate(() => { window.__cancelSave = false; window.__calls.length = 0; });
 await dialog.locator('[data-action="project-delete-export-ledger"]').click();
 await settle(page);
 let exports = await sent("audit_export");
@@ -183,12 +204,9 @@ const activity = page.locator('[data-region="ai-project"] [data-region="ai-mcp-a
 await activity.locator('[data-action="ai-refresh"]').click();
 await settle(page);
 await activity.locator('[data-action="ai-clear"]').click();
-await settle(page);
-const ask = await activity.locator('[data-region="ai-clear-ask"]').innerText().catch(() => "");
+const ask = await answerAsk(page, true) ?? "";
 check("Clear asks first and says only the list is emptied, the ledger keeping its record of each call",
   /Delete all 2 entries of this list\?/.test(ask) && /Only the list is emptied: the ledger keeps its record of each call/.test(ask), ask);
-await activity.locator('[data-action="ai-clear-yes"]').click();
-await settle(page);
 const cleared = await sent("mcp_clear_activity");
 check("and clears the open project's list", cleared.length === 1 && cleared[0].args.allProjects === false, JSON.stringify(cleared));
 
@@ -217,6 +235,27 @@ check("a changed record is named: broken at record 3, and why",
   await rows.first().innerText());
 check("the application's chain still reads intact beside it", (await rows.nth(1).getAttribute("data-ok")) === "true");
 
+// A key change the application's chain declares (a vault discarded and
+// made again) is told apart from tampering in its first words, and the
+// earlier key is offered to be checked against as well.
+{
+  await page.evaluate(() => { window.__declared = true; window.__tampered = false; });
+  await ledger.locator('[data-field="ledger-key"]').fill("");
+  await ledger.locator('[data-action="ledger-verify"]').click();
+  await settle(page);
+  const said = await rows.first().innerText();
+  check("a declared key change says so first, not as tampering", /^The application:\s*Key change declared, not intact until both keys are checked/.test(said) && !/Not intact/.test(said), said);
+  check("and names the earlier key", said.includes(EARLIER), said);
+  const offer = ledger.locator('[data-action="ledger-add-declared-key"]');
+  check("the earlier key is offered to check against as well", (await offer.count()) === 1);
+  await offer.click();
+  await settle(page);
+  check("pressing it verifies against both keys, which holds", (await sent("audit_verify")).at(-1)?.args.key === `${KEY}, ${EARLIER}`
+    && (await ledger.locator('[data-region="ledger-result"]').getAttribute("data-ok")) === "true"
+    && (await ledger.locator('[data-field="ledger-key"]').inputValue()) === `${KEY}, ${EARLIER}`, JSON.stringify((await sent("audit_verify")).at(-1)?.args));
+  await page.evaluate(() => { window.__declared = false; });
+}
+
 // What Rust refuses is shown, and no stale verdict stays.
 await ledger.locator('[data-field="ledger-key"]').fill("not a key");
 await ledger.locator('[data-action="ledger-verify"]').click();
@@ -231,7 +270,7 @@ await settle(page);
 exports = await sent("audit_export");
 check("Export asks Rust for the open project's ledger and saves it through the save dialog",
   exports.length === 2 && exports[1].args.projectId === null && (await sent("save_export")).length === 2, JSON.stringify(exports));
-check("under the project's name, as JSON lines", (await sent("pick_export_target"))[1]?.args.filename === "example-project-ledger.jsonl", JSON.stringify(await sent("pick_export_target")));
+check("under the project's name, as JSON lines", /^example-project-ledger-[\d-]{17}\.jsonl$/.test((await sent("pick_export_target"))[1]?.args.filename ?? ""), JSON.stringify(await sent("pick_export_target")));
 
 await browser.close();
 console.log(failures === 0 ? "\nall ok" : `\n${failures} failure(s)`);

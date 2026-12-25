@@ -5,8 +5,23 @@
 # finding explained and for a symptom about its layer, and falls by
 # `lowers` for each finding against it. Causes are tried in this order; a
 # finding explained by a stronger cause is not also a cause of its own.
+# `pair: true` is for what the two members of an HA pair hold together: the
+# same finding on the other member is the same cause, said once.
+# `once: [fields]` is for a check that can say one thing several times (a
+# finding for each kind of log line): its findings alike in those fields
+# are one cause. `same_tree: true` is the same for switches that name the
+# same spanning-tree root for the finding's VLAN.
+# `both_ends` is for a fault each end of a link, or of a session, reports:
+# the same check at the other end is the same cause, said once, both ends
+# named. `port: field` is the field naming this end's port, `address:
+# field` the one naming the far end's address; `alike` fields must agree.
+# Only ends known to be the two ends are taken for them. An explained
+# finding with `across_link: true` is on the port at the other end of the
+# link on the anchor's `port`.
+# `{field|words}` in a sentence is those words where the device did not
+# give the field.
 format: 1
-version: 1
+version: 2
 causes:
   - id: trunk_vlan_pruned
     anchor: x.trunk_vlan_mismatch
@@ -33,19 +48,22 @@ causes:
       - { check: l3.ospf_not_full, join: { device: device } }
       - { check: x.link_not_seen, join: { device: device, port: port } }
       - { check: x.link_not_seen, join: { peer: device, peer_port: port } }
-      - { check: x.expected_up_down, join: { peer: device } }
+      - { check: x.expected_up_down, across_link: true }
   - id: err_disabled
     anchor: l2.err_disabled
     title: "{device} {port} is err-disabled ({reason})"
     confidence: 0.9
+    both_ends: { port: port, alike: [reason] }
     why: "The switch shut the port itself because of {reason}. Bringing it back without removing the reason (a loop, a BPDU from an edge port, a security violation) makes it trip again."
     explains:
       - { check: x.link_not_seen, join: { device: device, port: port } }
       - { check: x.ospf_neighbor_lost, join: { device: device } }
+      - { check: x.expected_up_down, across_link: true }
   - id: port_down
     anchor: x.expected_up_down
     title: "{device} {port} is down"
     confidence: 0.7
+    both_ends: { port: port }
     why: "The port is not shut but has no link ({why}): the cable, the optic, or the device at the far end (its power, its port)."
     explains:
       - { check: x.ospf_neighbor_lost, join: { device: device } }
@@ -65,16 +83,19 @@ causes:
     anchor: l1.half_duplex
     title: "{device} {port} is running half duplex"
     confidence: 0.6
-    why: "Modern links run full duplex; half duplex means one end is set by hand or negotiation failed. The far end is not in this run, so whether it disagrees is not known."
+    both_ends: { port: port }
+    why: "Modern links run full duplex; half duplex means one end is set by hand or negotiation failed. A far end that was read and disagrees is listed as a mismatch instead; one this run did not read may disagree too."
     explains:
       - { check: l1.crc_errors, join: { device: device, port: port } }
   - id: physical_errors
     anchor: l1.crc_errors
     title: "Errors on {device} {port}"
     confidence: 0.6
+    both_ends: { port: port }
     why: "Frames arrive damaged: a bad cable or patch, a dirty or failing optic, a faulty port, or interference. Counters count since they were last cleared, so old errors look the same as new ones; clear and watch to tell."
     explains:
       - { check: l1.optic_rx_low, join: { device: device, port: port } }
+      - { check: l1.optic_rx_low, across_link: true }
     rules_out:
       - { passed: x.duplex_mismatch, says: "Both ends agree on duplex, so it is not a duplex mismatch." }
     fix: none
@@ -82,6 +103,7 @@ causes:
     anchor: l1.optic_rx_low
     title: "Weak light on {device} {port}"
     confidence: 0.7
+    both_ends: { port: port }
     why: "The optic receives too little light: a dirty connector, a bend, a long run, or a failing optic at either end."
     fix: none
   - id: poe_fault
@@ -89,6 +111,37 @@ causes:
     title: "PoE fault on {device} {port}"
     confidence: 0.7
     why: "The switch stopped powering the port: the device draws more than the port allows, the cable is faulty, or the budget is spent."
+    fix: none
+  - id: bridging_loop
+    anchor: x.bridging_loop
+    title: "A bridging loop: nothing is blocked on the ring {ring}"
+    confidence: 0.9
+    why: "Spanning tree keeps one port of every ring blocked. Here every port of the ring forwards in {vlans}, so broadcasts and unknown frames go round without end, the switches learn each address on one port and then the other, and everyone in those VLANs loses the network or has it slow. Look for BPDU filter (spanning-tree bpdufilter) on {device} {port} and on {peer} {peer_port}, and for a cable or converter that carries frames one way only. Shutting one port of the ring stops the loop at once; spanning tree has to hear BPDUs on every port before it is opened again."
+    # Only where the ring's own frames come in: a storm or an address moving
+    # behind another port is a fault of its own.
+    explains:
+      - { check: l2.mac_flapping, round_ring: [port, other] }
+      - { check: l2.storm, round_ring: [port] }
+      - { check: l2.stp_recent_change, round_ring: [from] }
+    fix: none
+  - id: storm
+    anchor: l2.storm
+    title: "A {kind} storm on {port} of {device}"
+    confidence: 0.7
+    why: "More such frames arrive on {port} than its storm-control level allows, so the switch drops them or shuts the port. A loop behind the port is the usual reason, such as a small switch or a phone cabled to two ports; a host whose network card repeats itself is the other."
+    explains:
+      - { check: l2.mac_flapping, join: { device: device } }
+    fix: none
+  # That it asks for the ring's own check is what lets an investigation that
+  # found this go on to it.
+  - id: mac_flapping
+    anchor: l2.mac_flapping
+    title: "Addresses move between {port} and {other} on {device}"
+    confidence: 0.55
+    once: [device]
+    why: "The switch learns the same hosts on two ports in turn. Many hosts between the same two ports is a loop. One host is a server with two network cards sharing an address, a pair of firewalls or virtual machines that moved, or a wireless client going from one access point to another; the messages in the log name them."
+    explains:
+      - { check: x.bridging_loop, round_ring: [port, other] }
     fix: none
   - id: stp_root_moved
     anchor: x.stp_root_moved
@@ -106,8 +159,9 @@ causes:
     fix: none
   - id: recent_tcn
     anchor: l2.stp_recent_change
-    title: "Spanning tree re-converged recently in VLAN {vlan}"
+    title: "Spanning tree re-converged recently in VLAN {vlan} on {device}"
     confidence: 0.5
+    same_tree: true
     why: "A topology change floods MAC tables and briefly disrupts traffic. Frequent ones mean a flapping link or an edge port without portfast; the port named is where the last one came from."
     fix: none
   - id: fhrp_split
@@ -126,6 +180,7 @@ causes:
     anchor: l3.ospf_not_full
     title: "OSPF neighbour {neighbor_id} on {device} is stuck in {state}"
     confidence: 0.6
+    both_ends: { address: ip_address }
     why: "An adjacency stuck short of FULL is usually an MTU mismatch (EXSTART/EXCHANGE), mismatched hello/dead timers, area or authentication (INIT), or a one-way link."
     rules_out:
       - { passed: l1.crc_errors, says: "No interface errors on {device}, so the link itself is clean." }
@@ -134,12 +189,14 @@ causes:
     anchor: x.ospf_neighbor_lost
     title: "OSPF neighbour {neighbor} of {device} is gone"
     confidence: 0.6
+    both_ends: { address: address }
     why: "The neighbour was FULL in the previous run and is not there now: the link, the neighbour itself, or a change to OSPF on either side."
     fix: none
   - id: evpn_bgp_down
     anchor: l3.evpn_bgp_down
     title: "{device}'s EVPN BGP session to {bgp_neigh} is {state_pfxrcd}"
     confidence: 0.8
+    both_ends: { address: bgp_neigh }
     why: "Without its EVPN sessions a VTEP learns no routes or MACs from the fabric and the fabric none of its: hosts behind it cannot reach hosts behind the others. A device whose every session is down is the one that changed (a password, an AS or an address), not its peers."
     explains:
       - { check: l3.evpn_bgp_down, join: { device: device } }
@@ -149,6 +206,7 @@ causes:
     anchor: l3.bgp_down
     title: "BGP session to {bgp_neighbor} on {device} is not established ({state_or_prefixes_received})"
     confidence: 0.6
+    both_ends: { address: bgp_neighbor }
     why: "Idle or Active means the TCP session does not come up: reachability to the peer, its address or AS, an ACL on port 179, or the peer shut it."
     fix: none
   - id: no_default
@@ -177,6 +235,7 @@ causes:
     anchor: l3.duplicate_address_logged
     title: "{ip} is used by another host ({mac})"
     confidence: 0.85
+    once: [ip, mac]
     why: "{device} owns or gateways {ip}, and a host with MAC {mac} answers for it too, so the address's traffic goes to one and then the other. The MAC table says where {mac} is plugged in."
     explains:
       - { check: x.duplicate_ip, join: { ip: ip } }
@@ -222,6 +281,7 @@ causes:
     anchor: l2.bundle_member_out
     title: "{member} is out of {bundle} on {device}"
     confidence: 0.8
+    both_ends: { port: member }
     why: "The port-channel runs on fewer members than it has, so it carries a fraction of its bandwidth and has no spare link. A member is suspended when the far end no longer bundles it (its channel-group removed, or a different LACP key or mode)."
     explains:
       - { check: drift.unsaved, join: { device: device } }
@@ -240,6 +300,7 @@ causes:
     title: "{device} has unsaved changes"
     # A risk, and often the trace of the change behind a fault, rather than a
     # fault: ranked below anything a finding shows is broken.
+    risk: true
     confidence: 0.45
     why: "What runs now is not what the device would start with: a power cut or reload would undo {lines} line(s). Saving is its own approval."
   - id: aaa_down
@@ -264,7 +325,7 @@ causes:
     anchor: health.recent_reload
     title: "{device} restarted {uptime} ago"
     confidence: 0.5
-    why: "The reload reason is {reload_reason}. Power-on means it lost power (check the UPS or circuit); a crash leaves a crashinfo file."
+    why: "The reload reason is {reload_reason|not given}. Power-on means it lost power (check the UPS or circuit); a crash leaves a crashinfo file."
     fix: none
   - id: cpu_high
     anchor: health.cpu_high
@@ -282,6 +343,7 @@ causes:
     anchor: health.flash_full
     title: "{device}'s flash is nearly full"
     confidence: 0.6
+    once: [device]
     why: "Without free space no backup, snapshot or image can be copied to it — including the snapshot Corelens takes before a change."
     fix: none
   - id: fw_ha_member_missing
@@ -298,12 +360,15 @@ causes:
     title: "HA on {device} is not healthy"
     confidence: 0.75
     why: "A firewall pair out of sync or with a member missing will not fail over cleanly; sessions may drop on failover."
+    pair: true
     fix: none
   - id: fw_ha_unsynced
     anchor: fw.ha_config_unsynced
     title: "The HA peers of {device} are out of sync"
     confidence: 0.75
+    once: [device]
     why: "A configuration change reached one member and not the other; on failover the other runs its older configuration."
+    pair: true
     fix: none
   - id: fan_fault
     anchor: health.fan_fault
@@ -315,6 +380,7 @@ causes:
     anchor: fw.tcp_no_reply
     title: "{device} sees no replies from {dst}: they come back another way"
     confidence: 0.8
+    once: [device, dst]
     why: "{device} forwards the SYN to {dst} but never sees the SYN-ACK, so its sessions stay half-open and expire while pings, which need no session state, pass. Either a router returns the replies on another path (a more specific route announced elsewhere, a second exit), or something between drops them. A stateful firewall drops what it sees only one direction of."
     fix: none
   - id: acl_deny_above_permit
@@ -350,7 +416,9 @@ causes:
     anchor: fw.vpn_down
     title: "VPN tunnel {tunnel} on {device} is down"
     confidence: 0.7
+    both_ends: { address: peer }
     why: "Phase 1 or phase 2 is not up: the peer's reachability, a key or proposal mismatch, or the peer itself."
+    pair: true
     fix: none
   - id: path_no_route
     anchor: path.no_route
@@ -358,26 +426,43 @@ causes:
     confidence: 0.8
     why: "The packet reaches {device} and stops: there is no route to the destination there, and no default route to fall back on."
     fix: none
+  - id: path_null_route
+    anchor: path.null_route
+    title: "{device} drops traffic to the destination in a null route"
+    confidence: 0.85
+    why: "The packet reaches {device} and is dropped: its best route to the destination points to {interface}. A null route is put there on purpose (a summary, a blackhole) and takes whatever no longer has a more specific route."
+    fix: none
+  - id: path_ends
+    anchor: path.ends
+    title: "The path to {dst} ends at {device}"
+    confidence: 0.7
+    why: "As the network was collected, {why}. What is past {device} on the way to {dst} was not checked."
+    fix: none
   - id: path_denied
     anchor: path.policy_deny
     title: "{device}'s policy denies the flow"
     confidence: 0.85
+    once: [device]
     why: "The firewall's own policy lookup says this flow matches a rule that does not allow it."
     fix: none
   - id: severe_logs
     anchor: health.severe_logs
     title: "{device} logged errors in the last 24 hours"
     confidence: 0.4
+    once: [device]
     why: "Messages at severity 3 (errors) and worse; the lines themselves say what."
     fix: none
   - id: flapping
     anchor: l1.flapping
     title: "{port} on {device} is flapping"
     confidence: 0.65
+    both_ends: { port: port }
     why: "The link went down {count} times in the last day: a loose cable, a failing optic, a device rebooting at the far end, or a negotiation problem."
     explains:
-      - { check: l1.crc_errors, join: { device: device, interface: port } }
-      - { check: l1.optic_rx_low, join: { device: device, interface: port } }
+      - { check: l1.crc_errors, join: { device: device, port: port } }
+      - { check: l1.crc_errors, across_link: true }
+      - { check: l1.optic_rx_low, join: { device: device, port: port } }
+      - { check: l1.optic_rx_low, across_link: true }
     fix: none
   - id: interface_down
     anchor: x.addressed_port_down
@@ -389,6 +474,7 @@ causes:
     anchor: x.vpn_peer_no_sa
     title: "The site-to-site VPN from {device} to {peer} is down"
     confidence: 0.7
+    both_ends: { address: peer }
     why: "{device} has a site-to-site tunnel group for {peer} but no IKE security association with it, so nothing reaches the networks behind that peer. The log says why phase 1 fails: no answer from the peer (its address or its side of the tunnel), an authentication failure (a changed pre-shared key or certificate), or proposals that do not match."
     fix: none
   - id: conserve_mode
@@ -446,8 +532,8 @@ causes:
     confidence: 0.8
     why: "Both ends of the link count CRC errors, so frames are damaged in both directions: the fault is in what the two ports share, the cable, its patch leads or the patch panel, rather than in one port or one device. Replace the patch leads first, then test the run."
     explains:
-      - { check: l1.crc_errors, join: { device: device, interface: port } }
-      - { check: l1.crc_errors, join: { device: peer, interface: peer_port } }
+      - { check: l1.crc_errors, join: { device: device, port: port } }
+      - { check: l1.crc_errors, join: { device: peer, port: peer_port } }
     fix: none
   # Meraki networks, read through the Dashboard API (meraki.yaml). Each
   # anchors on a Meraki check; the failure-step findings are what they
@@ -477,6 +563,7 @@ causes:
     anchor: meraki.radius_unreachable
     title: "The RADIUS servers of {device} do not answer"
     confidence: 0.85
+    once: [device]
     why: "The access points send 802.1X requests and get no answer, so clients fail at authentication. The server is down, unreachable from the access points' VLAN, or does not know the access points as clients."
     explains:
       - { check: meraki.wireless_auth_failures, join: { device: device } }
@@ -485,6 +572,7 @@ causes:
     anchor: meraki.radius_rejects
     title: "The RADIUS server rejects clients of {device}"
     confidence: 0.7
+    once: [device]
     why: "The server answers and refuses: wrong credentials, expired certificates, or a policy that does not match this network."
     explains:
       - { check: meraki.wireless_auth_failures, join: { device: device } }
@@ -529,6 +617,7 @@ causes:
     anchor: meraki.wireless_latency_high
     title: "High latency on SSID {ssid_name} of {device}"
     confidence: 0.55
+    once: [device, ssid]
     why: "{class} traffic averages {avg_ms} ms. Without fast roaming each move between access points re-authenticates in full, which calls and video feel as a gap."
   - id: meraki_port_errors
     anchor: meraki.port_errors
@@ -564,7 +653,7 @@ causes:
     fix: fmc_allow_above
   - id: fmc_nat_disabled
     anchor: fw.fmc_nat_disabled
-    title: "The NAT rule for {orig_src} {orig_dst} on {ftd} is disabled"
+    title: "The NAT rule for {orig_src|any source} to {orig_dst|any destination} on {ftd} is disabled"
     confidence: 0.75
     why: "A NAT rule that covers the flow exists but is disabled, so the traffic is not translated and the far side cannot answer it."
     fix: fmc_nat_enable
@@ -598,9 +687,9 @@ causes:
     fix: fmc_interface_enable
   - id: fmc_interface_down
     anchor: l1.fmc_interface_alert
-    title: "An interface of {ftd} is down"
+    title: "An interface of {ftd} is down: {description}"
     confidence: 0.7
-    why: "The FMC's health monitor reports {description}: the interface is configured but its link is down, so the cable, the optic or the far end."
+    why: "The FMC's health monitor reports it: the interface is configured but its link is down, so the cable, the optic or the far end."
     fix: fmc_interface_link
   - id: fmc_ha_split
     anchor: fw.fmc_ha_split

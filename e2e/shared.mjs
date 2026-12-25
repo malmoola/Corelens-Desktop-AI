@@ -72,7 +72,7 @@ await page.addInitScript(({ local, shared, lock, ROOT }) => {
       }
       if (cmd === "check_folder_writable") return Promise.resolve();
       if (cmd === "plugin:dialog|open") return Promise.resolve(ROOT);
-      if (cmd === "list_shared_projects") return Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: lockFor(folder), workspace: p.workspace ?? null })));
+      if (cmd === "list_shared_projects") return window.__folderAway ? Promise.reject(window.__folderAway) : Promise.resolve(Object.entries(shared).map(([folder, p]) => ({ folder, ...p.meta, updated_at: p.meta.updatedAt, lock: lockFor(folder), workspace: p.workspace ?? null })));
       if (cmd === "adopt_shared_project") {
         const p = shared[args.folder];
         if (!p) return Promise.reject(`${args.folder} is not a project folder inside ${ROOT}.`);
@@ -116,6 +116,17 @@ check("one already here says so and opens", /on this machine/.test(await here.in
 check("a colleague's lock is named on the row", /alex on desk-7 has this project open since/.test(await away.locator('[data-region="shared-held"]').textContent()));
 check("the folder itself is this computer's setting, offered on the start screen", (await section.locator("button", { hasText: "Change" }).count()) === 1);
 
+// A folder that cannot be read is not an empty one.
+await st(() => { window.__folderAway = "Could not read /home/example/Company: permission denied"; });
+await section.locator("button", { hasText: "Refresh" }).click();
+await settle(page);
+check("a shared folder that cannot be read says so, with the reason, and not that nothing is kept there",
+  /could not be read: Could not read .*permission denied/.test(await section.locator('[data-region="shared-unread"]').textContent().catch(() => "")) && !/Nothing is kept here yet/.test(await section.innerText()), await section.innerText());
+await st(() => { window.__folderAway = null; });
+await section.locator("button", { hasText: "Refresh" }).click();
+await settle(page);
+check("and lists it again once it can be", (await rows.count()) === 2 && (await section.locator('[data-region="shared-unread"]').count()) === 0);
+
 // ------------------------------------------------------------ bringing one over
 const question = page.locator('[data-region="import-workspace"]');
 await away.locator("button").click();
@@ -138,7 +149,7 @@ check("and opens it", (await st(() => window.__cvStore.getState().meta?.id)) ===
 check("with the shared copy's diagram", (await st(() => window.__cvStore.getState().doc.pages?.[0]?.nodes?.[0]?.data?.label ?? window.__cvStore.getState().doc.nodes?.[0]?.data?.label)) === "SHARED-SW");
 check("the project's folder was remembered, so the lock was taken", (await calls("keep_project_lock")).some((a) => a.projectId === "p-shared"));
 const banner = page.locator('[data-region="shared-notice"]');
-check("and the colleague's lock is a banner, saying the later save wins", (await banner.count()) === 1 && /alex on desk-7 has this project open since .* If you both save, the later save wins\./.test(await banner.textContent()), await banner.textContent().catch(() => "none"));
+check("and the colleague's lock is a banner, saying what comes of both saving", (await banner.count()) === 1 && /alex on desk-7 has this project open since .* If you both save, the second to save is asked which copy to use, and the other copy is kept\./.test(await banner.textContent()), await banner.textContent().catch(() => "none"));
 
 // ------------------------------------------------------------ a save writes the shared copy
 const keptBefore = (await calls("keep_project")).length;
@@ -186,6 +197,20 @@ await copy.locator("button", { hasText: "Keep in the shared folder" }).click();
 await settle(page);
 check("Keep in the shared folder makes a folder named after the project and writes it", (await lastCall("link_project_folder"))?.name === "kept-project" && (await calls("keep_project")).length === before + 1 && (await lastCall("keep_project"))?.projectId === "p-kept", JSON.stringify(await lastCall("link_project_folder")));
 check("and shows where", (await copy.locator("code").textContent()) === `${ROOT}/kept-project`);
+check("with the shared projects folder chosen there is no way to Settings to offer", (await copy.locator('[data-action="open-app-settings"]').count()) === 0);
+{
+  // With none chosen, the message saying to choose it leads there, as
+  // "AI chat is off" does.
+  const had = await st(() => { const s = window.__cvStore.getState().settings; return { projectFolder: s.projectFolder, sharedProjectsFolder: s.sharedProjectsFolder }; });
+  await st(() => window.__cvStore.setState((s) => ({ settings: { ...s.settings, projectFolder: undefined, sharedProjectsFolder: undefined } })));
+  await settle(page);
+  const open = copy.locator('[data-action="open-app-settings"]');
+  check("with no shared projects folder, a button under the message leads to Settings → Shared projects",
+    /Choose the shared projects folder first/.test(await copy.locator("code").textContent()) && (await open.count()) === 1 && (await open.innerText()).trim() === "Open Settings → Shared projects" && (await open.getAttribute("data-section")) === "shared",
+    await open.innerText().catch(() => "absent"));
+  await st((h) => window.__cvStore.setState((s) => ({ settings: { ...s.settings, ...h } })), had);
+  await settle(page);
+}
 
 // ------------------------------------------------------------ the application's Settings, on the start screen
 await st(() => window.__cvStore.getState().closeProject());

@@ -295,7 +295,9 @@ fn on_path(t: &Touched, trace: &Trace) -> bool {
     let mut hops = trace.paths.iter().flat_map(|p| &p.hops);
     leg.any(l2_in)
         || hops.any(|h| {
-            let routed_in = name_key(&h.device) == dev
+            // The gateway two hosts of one subnet pass by is not on the way.
+            let routed_in = !h.bridged
+                && name_key(&h.device) == dev
                 && match &vlan {
                     None => true,
                     Some(v) => [&h.in_interface, &h.out_interface]
@@ -366,10 +368,13 @@ fn l2_signature(l: &L2Step) -> String {
 fn path_signature(p: &Path) -> String {
     let mut s = String::new();
     for h in &p.hops {
-        s.push_str(&format!(
-            "{}|{:?}|{:?}|{:?}|{:?};",
-            h.device, h.in_interface, h.out_interface, h.next_hop, h.next_device
-        ));
+        // Which gateway two hosts of one subnet pass by changes nothing.
+        if !h.bridged {
+            s.push_str(&format!(
+                "{}|{:?}|{:?}|{:?}|{:?};",
+                h.device, h.in_interface, h.out_interface, h.next_hop, h.next_device
+            ));
+        }
         // What a firewall does with it, not which of its rules says so: a
         // rule added ahead renumbers the ones after it.
         if let Some(f) = &h.firewall {

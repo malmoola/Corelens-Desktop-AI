@@ -10,8 +10,10 @@
  * to the canvas, so expanding restores exactly what was there and a collapsed
  * diagram saved and reopened has lost nothing.
  */
+import { t } from '../i18n';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+import { isDevice } from './deviceKind';
 
 export const COLLAPSED_PREFIX = 'collapsed:';
 /** A fold key for a site rather than a group: `site:<name>`. A group's
@@ -67,7 +69,7 @@ export function nameForGroup(members: TopoNode[]): string {
   // diagram actually knows. Falling back to a device name would put one
   // machine's name on a box holding fourteen.
   const tagSets = members
-    .filter((n) => n.type === 'device')
+    .filter(isDevice)
     .map((n) => new Set((n.data as DeviceNodeData).tags ?? []));
   if (tagSets.length > 0) {
     const shared = [...(tagSets[0] ?? [])]
@@ -78,7 +80,7 @@ export function nameForGroup(members: TopoNode[]): string {
       .sort();
     if (shared[0]) return shared[0];
   }
-  return `${members.length} objects`;
+  return t('plural.object', { count: members.length });
 }
 
 export interface CollapsedView {
@@ -126,13 +128,15 @@ export function collapseView(
     // rather than jumping to a corner.
     const x = Math.min(...inside.map((n) => n.position.x));
     const y = Math.min(...inside.map((n) => n.position.y));
-    const devices = inside.filter((n) => n.type === 'device').length;
+    const devices = inside.filter(isDevice).length;
     outNodes.push({
       id,
       type: 'device',
       position: { x, y },
       width: 200,
       height: 96,
+      // The box stands for what is in it, and is selected with it.
+      ...(inside.some((n) => n.selected) ? { selected: true } : {}),
       data: {
         label: foldLabel(group, inside),
         deviceType: 'site',

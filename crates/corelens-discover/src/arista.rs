@@ -24,7 +24,7 @@ pub fn model_of(version: &str) -> Option<String> {
     let first = version.lines().map(str::trim).find(|l| !l.is_empty())?;
     let rest = first.strip_prefix("Arista ")?;
     let model = rest.split_whitespace().next()?;
-    (!model.is_empty()).then(|| model.to_ascii_uppercase())
+    (!model.is_empty()).then(|| model.to_string())
 }
 
 /// `show lldp neighbors detail`, EOS's layout.
@@ -102,6 +102,9 @@ pub fn parse_lldp_detail(out: &str) -> Vec<Neighbor> {
             }
         } else if let Some(v) = value(t, "Port ID") {
             n.remote_interface = Some(v);
+        // After the port ID in every block, as EOS prints them.
+        } else if let Some(v) = value(t.trim_start_matches("- "), "Port Description") {
+            n.remote_interface = crate::lldp::far_port(n.remote_interface.take(), Some(v));
         } else if let Some(v) = value(t, "System Name") {
             n.device_id = v;
         } else if let Some(v) = value(t, "System Description") {

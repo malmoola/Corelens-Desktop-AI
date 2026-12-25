@@ -11,8 +11,9 @@
  *
  * Pure, and tested without a browser: these are the rules, not the screen.
  */
+import { t } from '../i18n';
 import {
-  parseCidr,
+  covers,
   toAddress,
   toValue,
   type IpamAddress,
@@ -77,7 +78,7 @@ export function planSplit(block: IpamBlock, into: number): SplitPlan {
       prefix: into,
       firstUsable: toAddress(first),
       lastUsable: toAddress(last),
-      addresses: block.addresses.filter((a) => a.value >= network && a.value < network + size),
+      addresses: block.addresses.filter((a) => (a.toValue ?? a.value) >= network && a.value < network + size),
       ranges: block.ranges.filter((r) => r.fromValue >= network && r.toValue < network + size),
     });
   }
@@ -151,32 +152,6 @@ export interface FreeBlock {
 }
 
 /**
- * The lowest free block of a given size inside a container.
- *
- * Free means overlapping nothing already there — no child container, no
- * subnet. Walked by stepping a whole block at a time from the container's
- * start, which is what makes this affordable on a /8: the candidates are
- * aligned, so there are `capacity / size` of them, not `capacity`.
- */
-export function nextFreeBlock(container: IpamContainerNode, prefix: number, limit = 4096): FreeBlock | null {
-  if (!Number.isInteger(prefix) || prefix <= container.prefix || prefix > 32) return null;
-  const size = 2 ** (32 - prefix);
-  const taken: { network: number; size: number }[] = [
-    ...container.children.map((c) => ({ network: c.network, size: c.capacity })),
-    ...container.subnets.map((b) => ({ network: b.network, size: 2 ** (32 - b.prefix) })),
-  ];
-  const end = container.network + container.capacity;
-  let tried = 0;
-  for (let at = container.network; at < end; at += size) {
-    if (tried >= limit) return null;
-    tried += 1;
-    const clash = taken.some((t) => at < t.network + t.size && t.network < at + size);
-    if (!clash) return { cidr: `${toAddress(at)}/${prefix}`, network: at, prefix };
-  }
-  return null;
-}
-
-/**
  * Every block of a size that is free in a container, up to a handful.
  *
  * The allocation screen offers a choice rather than one answer: the lowest
@@ -193,7 +168,7 @@ export function freeBlocks(container: IpamContainerNode, prefix: number, most = 
   ];
   const end = container.network + container.capacity;
   for (let at = container.network; at < end && out.length < most; at += size) {
-    const clash = taken.some((t) => at < t.network + t.size && t.network < at + size);
+    const clash = taken.some((x) => at < x.network + x.size && x.network < at + size);
     if (!clash) out.push({ cidr: `${toAddress(at)}/${prefix}`, network: at, prefix });
   }
   return out;
@@ -230,12 +205,16 @@ export function allocationProblems(
   // this routing table that holds it. Asked of the chosen subnet alone, an
   // address a router was on in a subnet inside it came back "ready".
   const table = blocks.filter((b) => b.vrfId === block.vrfId);
-  const held = table.flatMap((b) => b.addresses).find((a) => a.value === value);
+  const on = table.flatMap((b) => b.addresses).filter((a) => covers(a, value));
+  const held = on.find((a) => a.virtual) ?? on[0];
   const inner = table
     .filter((b) => b !== block && b.prefix > block.prefix && value >= b.network && value < b.network + 2 ** (32 - b.prefix))
     .sort((a, b) => b.prefix - a.prefix)[0];
   if (inner) out.push(`${address} is in ${inner.cidr}${inner.name ? ` (${inner.name})` : ''}, a subnet inside ${block.cidr}; allocate it there.`);
-  if (held) {
+  if (held?.virtual) {
+    const by = held.virtual.on.length ? ` (${held.virtual.on.join(', ')})` : '';
+    out.push(t('lab.alreadyInUse', { address, what: `${held.virtual.name}${by}` }));
+  } else if (held) {
     // The kind as a person says it: the stored value is `in-use`, and a
     // sentence reading "is already in-use" is a sentence written by a schema.
     const asWord = held.kind === 'in-use' ? 'in use' : held.kind;
@@ -263,10 +242,4 @@ export function allocationProblems(
     }
   }
   return out;
-}
-
-/** `10.20.30.0/24` split in two is `/25`; the next size down from a block. */
-export function halfOf(cidr: string): number | null {
-  const at = parseCidr(cidr);
-  return at && at.prefix < 32 ? at.prefix + 1 : null;
 }

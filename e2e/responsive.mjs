@@ -26,7 +26,7 @@ let failures = 0;
 for (const size of SIZES) {
   const page = await browser.newPage({ viewport: { width: size.width, height: size.height } });
   await page.addInitScript((p) => {
-    localStorage.setItem("livetopo.projects.v1", JSON.stringify({ [p.meta.id]: p }));
+    localStorage.setItem("corelens.projects.v1", JSON.stringify({ [p.meta.id]: p }));
   }, pkg);
   await page.goto(process.env.CV_URL ?? "http://localhost:5173/", { waitUntil: "networkidle" });
   await settle(page);

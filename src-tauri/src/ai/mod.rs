@@ -71,7 +71,6 @@ pub(crate) const KEYS: &[&str] = &[
     "aiModel.local",
     "aiSnowflakeAccount",
     "aiAnthropicWorkspace",
-    "aiSnowflakeLibrary",
     "aiOpenAiBaseUrl",
     "aiOpenAiStyle",
     "aiOllamaBaseUrl",
@@ -96,6 +95,10 @@ pub(crate) const KEYS: &[&str] = &[
 /// `aiContext.local` is what a local server was loaded with, used where
 /// the server does not say.
 pub const CONTEXT_PREFIX: &str = "aiContext.";
+
+/// After a local provider's address setting: the address it had elsewhere
+/// before local only was turned on.
+const SET_ASIDE: &str = ".beforeLocalOnly";
 
 /// The context length kept for `provider`, or the default.
 pub(crate) fn context_in(s: &HashMap<String, String>, provider: &str) -> u32 {
@@ -360,7 +363,7 @@ impl AiState {
     }
 
     /// The projects with a turn still being answered.
-    fn answering(&self) -> Vec<String> {
+    pub(crate) fn answering(&self) -> Vec<String> {
         let Ok(running) = self.running.lock() else {
             return Vec::new();
         };
@@ -507,16 +510,13 @@ pub struct AiSettings {
     /// The Anthropic workspace a key scoped to the organization names;
     /// empty for a key scoped to one workspace.
     pub anthropic_workspace: String,
-    /// The Cortex Search service the chat searches for the engineer's
-    /// plans, `DB.SCHEMA.SERVICE`; empty when there is none.
-    pub snowflake_library: String,
     pub max_tool_calls: usize,
     pub tool_output_chars: usize,
     pub chat_retention_days: i64,
     pub audit_retention_days: i64,
     pub proposal_timeout_minutes: i64,
-    /// Whether a key is kept for each provider that takes one. Never the
-    /// key.
+    /// Whether a key is kept for each provider that takes one; a provider
+    /// the keychain could not be read for is absent. Never the key.
     pub keys: HashMap<String, bool>,
     /// Whether the person has agreed to questions going to the provider and
     /// the address chosen now. Asked when the chat is turned on, and again
@@ -528,6 +528,9 @@ pub struct AiSettings {
     /// The context length, in tokens, for each local provider (`ollama`,
     /// `local`).
     pub context_tokens: HashMap<String, u32>,
+    /// While local only is on: the provider chosen, where the chat runs on
+    /// another for now. It is used again once local only is off.
+    pub provider_after: Option<String>,
     /// Whether personal identifiers are held back from a provider off this
     /// computer ([`HOLD_PERSONAL`]).
     pub hold_personal: bool,
@@ -763,7 +766,6 @@ fn settings_with(
             .unwrap_or_else(|| LOCAL_DEFAULT_BASE.into()),
         snowflake_account: s.get("aiSnowflakeAccount").cloned().unwrap_or_default(),
         anthropic_workspace: s.get("aiAnthropicWorkspace").cloned().unwrap_or_default(),
-        snowflake_library: s.get("aiSnowflakeLibrary").cloned().unwrap_or_default(),
         // Fixed: no setting changes them, and one stored is not read.
         max_tool_calls: chat::DEFAULT_MAX_TOOL_CALLS,
         tool_output_chars: chat::DEFAULT_TOOL_OUTPUT_CHARS,
@@ -791,18 +793,34 @@ fn settings_with(
             .map(|p| (p.to_string(), context_in(s, p)))
             .collect(),
         hold_personal: s.get(HOLD_PERSONAL).map(String::as_str) == Some("1"),
+        provider_after: None,
     };
+    if out.local_only {
+        let chosen = s
+            .get("aiProvider")
+            .map(String::as_str)
+            .filter(|p| PROVIDERS.contains(p))
+            .unwrap_or("anthropic");
+        out.provider_after = (chosen != out.provider).then(|| chosen.to_string());
+    }
     out.agreed = s
         .get(agreed_key(&out))
         .is_some_and(|kept| *kept == agreement(&out));
     out
 }
 
-pub(crate) fn current(state: &AppState) -> AiSettings {
-    let present = KEYED
+/// Whether a key is kept, for each provider the keychain could be asked
+/// about. One it could not be read for is left out: "not known" is not "no
+/// key kept", and the page holds a question back only for the second.
+pub(crate) fn kept_keys(kept: impl Fn(&str) -> Result<bool, String>) -> HashMap<String, bool> {
+    KEYED
         .iter()
-        .map(|p| (p.to_string(), keys::present(p)))
-        .collect();
+        .filter_map(|p| kept(p).ok().map(|k| (p.to_string(), k)))
+        .collect()
+}
+
+pub(crate) fn current(state: &AppState) -> AiSettings {
+    let present = kept_keys(keys::kept);
     let local_only = local_only_now(state);
     settings_with(&settings_map(state), present, local_only)
 }
@@ -811,10 +829,7 @@ pub(crate) fn current(state: &AppState) -> AiSettings {
 /// open: what a question carrying that project's facts is held to. A
 /// database that cannot be read counts as local only.
 pub(crate) fn current_for(state: &AppState, project: &str) -> AiSettings {
-    let present = KEYED
-        .iter()
-        .map(|p| (p.to_string(), keys::present(p)))
-        .collect();
+    let present = kept_keys(keys::kept);
     let local_only = match state.db.lock() {
         Ok(conn) => {
             let workspace = crate::workspaces::workspace_of(&conn, project)
@@ -925,7 +940,7 @@ pub fn not_local(settings: &AiSettings, which: &str) -> Option<String> {
 
 /// Why an Ollama cloud model is refused while local only is on.
 fn cloud_model_refused(place: &str, model: &str) -> String {
-    format!("Local only is on {place}, and {model} runs in Ollama's cloud, not on this computer, though Ollama here passes it on. Choose a model that runs on this computer in Settings → AI. {} Nothing was sent.", ollama::CLOUD_OFF)
+    format!("Local only is on {place}, and {model} runs in Ollama's cloud, not on this computer, though Ollama here passes it on. Choose a model that runs on this computer under Model in Settings → AI → AI chat in Corelens. {} Nothing was sent.", ollama::CLOUD_OFF)
 }
 
 /// Whether a turn that has begun may send its next request: the project it
@@ -994,13 +1009,13 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
     let model = settings.models.get(which).cloned().unwrap_or_default();
     match which {
         "anthropic" => {
-            let key = keys::read("anthropic")?.ok_or("No Anthropic API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
+            let key = keys::read("anthropic")?.ok_or("No Anthropic API key is kept yet: copy one and press Paste key from the clipboard under Settings → AI → AI providers.")?;
             Ok(Box::new(
                 anthropic::Anthropic::new(key, model).in_workspace(&settings.anthropic_workspace),
             ))
         }
         "openai" => {
-            let key = keys::read("openai")?.ok_or("No OpenAI API key is kept yet: copy one and press Paste key in Settings → AI → AI providers.")?;
+            let key = keys::read("openai")?.ok_or("No OpenAI API key is kept yet: copy one and press Paste key from the clipboard under Settings → AI → AI providers.")?;
             let style = if settings.openai_style == "chat" {
                 openai::Style::Chat
             } else {
@@ -1035,27 +1050,11 @@ pub fn build(settings: &AiSettings, which: &str) -> Result<Box<dyn Provider>, St
                 return Err("No Snowflake account is set yet: type it in Settings → AI → AI providers → Snowflake Cortex.".into());
             }
             let host = snowflake::host_for(&settings.snowflake_account)?;
-            let token = keys::read("snowflake")?.ok_or("No Snowflake access token is kept yet: copy a programmatic access token and press Paste key in Settings → AI → AI providers.")?;
+            let token = keys::read("snowflake")?.ok_or("No Snowflake access token is kept yet: copy a programmatic access token and press Paste key from the clipboard under Settings → AI → AI providers.")?;
             Ok(Box::new(snowflake::Snowflake::new(token, model, &host)))
         }
         _ => Err(format!("{which} is not a provider Corelens knows.")),
     }
-}
-
-/// The plan library a Snowflake turn may search, when one is set.
-fn library(settings: &AiSettings, which: &str) -> Result<Option<snowflake::Library>, String> {
-    if which != "snowflake" || settings.snowflake_library.trim().is_empty() {
-        return Ok(None);
-    }
-    let host = snowflake::host_for(&settings.snowflake_account)?;
-    let Some(token) = keys::read("snowflake")? else {
-        return Ok(None);
-    };
-    Ok(Some(snowflake::Library {
-        host,
-        service: settings.snowflake_library.clone(),
-        token,
-    }))
 }
 
 #[tauri::command(async)]
@@ -1132,8 +1131,6 @@ pub(crate) fn set_setting(
         }
         ("aiAnthropicWorkspace", Some(v)) if v.trim().is_empty() => None,
         ("aiAnthropicWorkspace", Some(v)) => Some(check_workspace(&v)?),
-        ("aiSnowflakeLibrary", Some(v)) if v.trim().is_empty() => None,
-        ("aiSnowflakeLibrary", Some(v)) => Some(snowflake::check_service(&v)?),
         ("aiLocalOnly" | HOLD_PERSONAL, Some(v)) => (v == "1").then(|| "1".to_string()),
         ("aiProvider", Some(v)) if PROVIDERS.contains(&v.as_str()) => Some(v),
         ("aiProvider", Some(v)) => return Err(format!("{v} is not a provider Corelens knows.")),
@@ -1162,18 +1159,25 @@ pub(crate) fn set_setting(
             db::set_setting(&conn, "aiChatAgreed", None).map_err(db_err)?;
             db::set_setting(&conn, AGREED_LOCAL_ONLY, None).map_err(db_err)?;
         }
-        // Local only turned on: a local AI server on this computer stays
-        // chosen; anything else moves to Ollama. Each local address that was
-        // elsewhere goes back to this computer.
-        if key == "aiLocalOnly" && value.is_some() {
+        // Local only turned on: the provider chosen is left as chosen, and
+        // `settings_with` runs the chat on this computer while it is on. A
+        // local provider's address elsewhere is set aside, so the address
+        // on this computer is used, and comes back when local only goes
+        // off, unless another was typed meanwhile.
+        if key == "aiLocalOnly" {
             let kept = db::all_settings(&conn).map_err(db_err)?;
-            let elsewhere = |k: &str| kept.get(k).is_some_and(|u| !on_this_computer(u));
-            if kept.get("aiProvider").map(String::as_str) != Some("local") {
-                db::set_setting(&conn, "aiProvider", Some("ollama")).map_err(db_err)?;
-            }
             for k in ["aiOllamaBaseUrl", "aiLocalBaseUrl"] {
-                if elsewhere(k) {
-                    db::set_setting(&conn, k, None).map_err(db_err)?;
+                let aside = format!("{k}{SET_ASIDE}");
+                if value.is_some() {
+                    if let Some(u) = kept.get(k).filter(|u| !on_this_computer(u)) {
+                        db::set_setting(&conn, &aside, Some(u)).map_err(db_err)?;
+                        db::set_setting(&conn, k, None).map_err(db_err)?;
+                    }
+                } else {
+                    if let (Some(u), None) = (kept.get(&aside), kept.get(k)) {
+                        db::set_setting(&conn, k, Some(u)).map_err(db_err)?;
+                    }
+                    db::set_setting(&conn, &aside, None).map_err(db_err)?;
                 }
             }
         }
@@ -1559,17 +1563,7 @@ pub(crate) async fn test_connection_in(state: &AppState, provider: String) -> Cm
             }
         }
     }
-    Ok(match library(&settings, &provider)? {
-        None => said,
-        Some(lib) => match lib.search("rollback", 1).await {
-            Ok(t) if t.starts_with("The plan library has nothing") => format!(
-                "{said}\nPlan library {}: reachable, but it returned nothing for a test search.",
-                lib.service
-            ),
-            Ok(_) => format!("{said}\nPlan library {}: reachable.", lib.service),
-            Err(e) => format!("{said}\nPlan library {}: {e}", lib.service),
-        },
-    })
+    Ok(said)
 }
 
 fn connected(
@@ -1585,7 +1579,7 @@ fn connected(
         (_, Some(_)) => format!("Connected: {} models available, {model} among them.", models.len()),
         ("snowflake", None) => format!("Connected: {} models listed; {model} is not among them. Cross-region inference may still serve it, and the first question will say if not.", models.len()),
         ("local", None) if model.trim().is_empty() => format!("Connected: {} models listed. Choose one of them as the model.", models.len()),
-        ("local", None) => format!("Connected: {} models listed; {model} is not among them. Press Refresh models and choose one the server has.", models.len()),
+        ("local", None) => format!("Connected: {} models listed; {model} is not among them. Press Refresh models on the local AI server's card under AI providers, then choose one the server has under Model in AI chat in Corelens.", models.len()),
         ("openai", None) if settings.openai_base_url != openai::API => format!("Connected: {} models listed; {model} is not among them, which an OpenAI-compatible server may still accept.", models.len()),
         (_, None) => format!("Connected, but {model} is not among the {} models this account can use. Choose one of them.", models.len()),
     }
@@ -1707,14 +1701,13 @@ pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResul
     transcript::clear(&conn, project.as_deref()).map_err(db_err)
 }
 
-/// A turn that may begin: the settings it runs on, its provider and plan
-/// library, and the terminal lines a copilot question carries.
+/// A turn that may begin: the settings it runs on, its provider, and the
+/// terminal lines a copilot question carries.
 pub(crate) struct Ready {
     pub project: String,
     pub settings: AiSettings,
     pub which: String,
     pub provider: Box<dyn Provider>,
-    pub library: Option<snowflake::Library>,
     pub copilot: Option<copilot::Copilot>,
 }
 
@@ -1741,14 +1734,8 @@ pub(crate) fn ready(
             .get("local")
             .is_none_or(|m| m.trim().is_empty())
     {
-        return Err("No model is chosen for the local AI server yet: press Refresh models in Settings → AI → AI providers and choose one.".into());
+        return Err("No model is chosen for the local AI server yet: press Refresh models on its card in Settings → AI → AI providers, then choose one under Model in AI chat in Corelens.".into());
     }
-    // A copilot turn searches nothing outside Corelens.
-    let library = if attachment.is_some() {
-        None
-    } else {
-        library(&settings, &which)?
-    };
     if text.trim().is_empty() {
         return Err("Type a question first.".into());
     }
@@ -1760,7 +1747,6 @@ pub(crate) fn ready(
         settings,
         which,
         provider,
-        library,
         copilot,
     })
 }
@@ -1853,7 +1839,6 @@ async fn begin(
         settings,
         which,
         provider,
-        library,
         copilot,
     } = ready;
     // What the model can hold: a local AI server is asked what it was loaded
@@ -1918,7 +1903,6 @@ async fn begin(
                 provider: provider.as_ref(),
                 max_tool_calls: settings.max_tool_calls,
                 tool_output_chars: settings.tool_output_chars,
-                library,
                 copilot,
                 context: limit,
                 resume,

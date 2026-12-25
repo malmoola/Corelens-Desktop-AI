@@ -21,21 +21,11 @@ pub struct Catalog {
     pub note: Option<String>,
     #[serde(default)]
     pub structured_output: Option<String>,
-    /// `rust` once this OS's TextFSM parsing has been flipped to the
-    /// Rust engine (zero shadow mismatches); absent means the sidecar parses.
-    #[serde(default)]
-    pub parser_engine: Option<String>,
-    /// Which session engine carries this OS's sessions: `sidecar` (the
-    /// Python sidecar) or `rust` (the Rust session engine). Absent, or any
-    /// other word, is the sidecar. A person may choose the other per OS in
-    /// Settings; this is the default the app ships.
-    #[serde(default)]
-    pub session_engine: Option<String>,
-    /// Whether the Rust session engine's session for this OS has met
-    /// hardware: `unverified` until a support capture from a real device
-    /// has been collected through it, then `lab`. Kept apart from the
-    /// commands' `verified:`, which says whether a reply's parser has met a
-    /// capture, not whether this engine has logged in to such a device.
+    /// Whether the session engine's session for this OS has met hardware:
+    /// `unverified` until a support capture from a real device has been
+    /// collected through it, then `lab`. Kept apart from the commands'
+    /// `verified:`, which says whether a reply's parser has met a capture,
+    /// not whether the engine has logged in to such a device.
     #[serde(default)]
     pub session_verified: Option<String>,
     #[serde(default)]
@@ -70,7 +60,7 @@ pub struct RoleHint {
 
 /// Prompt, privilege and paging behaviour. Only the fields the plan needs
 /// are typed; the rest (`paging`, `contexts`, `banner`, …) is kept as YAML
-/// for the sidecar, which reads it whole.
+/// for the session engine, which reads it whole.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Session {
     #[serde(default)]
@@ -110,17 +100,7 @@ pub struct SessionVariant {
 }
 
 impl Catalog {
-    /// The engine this OS's sessions go through by default: `rust` only
-    /// when the catalog says exactly that, `sidecar` otherwise.
-    pub fn session_engine(&self) -> &'static str {
-        if self.session_engine.as_deref() == Some("rust") {
-            "rust"
-        } else {
-            "sidecar"
-        }
-    }
-
-    /// Whether the Rust session engine has met a real device of this OS:
+    /// Whether the session engine has met a real device of this OS:
     /// only `session_verified: lab` says so.
     pub fn rust_session_met_hardware(&self) -> bool {
         self.session_verified.as_deref() == Some("lab")
@@ -145,7 +125,7 @@ impl Catalog {
         self.os == os || self.session.variants.iter().any(|v| v.os == os)
     }
 
-    /// [`Catalog::session_for`] as the session engines are given it: the
+    /// [`Catalog::session_for`] as the session engine is given it: the
     /// OS, and the session block as JSON without its variants.
     pub fn session_spec_for(&self, version_text: &str) -> (String, serde_json::Value) {
         let (os, session) = self.session_for(version_text);
@@ -153,7 +133,7 @@ impl Catalog {
     }
 
     /// The session named `os` (the catalog's own or a variant's) as the
-    /// engines are given it; the catalog's own for an OS it does not hold.
+    /// session engine is given it; the catalog's own for an OS it does not hold.
     pub fn session_spec_as(&self, os: &str) -> (String, serde_json::Value) {
         match self.session.variants.iter().find(|v| v.os == os) {
             Some(v) => Self::spec_of(&v.os, &v.session),
@@ -354,7 +334,7 @@ pub enum Parser {
     /// A pyATS/genie parser, if one is ever needed (only for a named gap).
     Genie(String),
     /// One of Corelens's own readers in Rust (`corelens-collect/src/readers`),
-    /// for output no template reads. The sidecar is sent `none`.
+    /// for output no template reads. The session is asked for the text alone.
     Reader(String),
 }
 

@@ -19,40 +19,21 @@
 //! isolation frame, whose table knows these two argument-less commands and
 //! refuses `plugin:updater|…` like every other plugin call.
 
-//!
-//! The Mac App Store's build has no updater (no `updater` feature): the two
-//! commands are still there for the page's one table of commands, and say
-//! that the store keeps the app up to date.
-
-#[cfg(feature = "updater")]
 use std::sync::Mutex;
-#[cfg(feature = "updater")]
 use std::time::Duration;
 
 use serde::Serialize;
-#[cfg(feature = "updater")]
 use tauri::Emitter;
 use tauri::{AppHandle, State};
-#[cfg(feature = "updater")]
 use tauri_plugin_updater::{Update, UpdaterExt};
-
-/// What the store's build answers either command with.
-#[cfg(not(feature = "updater"))]
-pub const STORE_UPDATES_IT: &str = "This copy of Corelens is kept up to date by the Mac App Store.";
 
 type CmdResult<T> = Result<T, String>;
 
 /// The release a check found, kept for the install that may follow so the
 /// manifest is not fetched twice and what the page showed is what is
 /// installed.
-#[cfg(feature = "updater")]
 #[derive(Default)]
 pub struct Pending(Mutex<Option<Update>>);
-
-/// Nothing is ever waiting in the store's build.
-#[cfg(not(feature = "updater"))]
-#[derive(Default)]
-pub struct Pending {}
 
 /// What a check found.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -75,7 +56,6 @@ pub struct Available {
 }
 
 /// Progress of a download, for the page's bar.
-#[cfg(feature = "updater")]
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
@@ -86,14 +66,12 @@ pub struct Progress {
 /// How long a check or a download may wait on the network before it is
 /// called off. A machine on a customer's network often has no route out,
 /// and the button should say so rather than hang.
-#[cfg(feature = "updater")]
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a download may go without anything arriving before it is
 /// called off. Not a limit on the whole download: an installer is large
 /// and a slow line is a working one, so only silence is timed.
-#[cfg(feature = "updater")]
-const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 
 /// The waits no request of the updater's may exceed: `connect` to reach
 /// the host, and `stall` with nothing arriving once it is reached, counted
@@ -103,8 +81,7 @@ const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 /// have one, and without these a connection that goes silent part way (the
 /// network changed, a firewall dropped the flow without a word) is waited
 /// on for ever: no error, and a progress bar that never moves again.
-#[cfg(feature = "updater")]
-fn never_left_waiting(
+pub(crate) fn never_left_waiting(
     client: reqwest::ClientBuilder,
     connect: Duration,
     stall: Duration,
@@ -115,13 +92,11 @@ fn never_left_waiting(
 /// The host a check asks, as the messages name it. The address itself is
 /// `plugins.updater.endpoints` in tauri.conf.json, and a test holds the two
 /// together.
-#[cfg(feature = "updater")]
-const HOST: &str = "updates.ritajit.com";
+pub(crate) const HOST: &str = "updates.ritajit.com";
 
 /// Where a release's installers are kept: the assets of a repository that
 /// only the publisher, and a copy of the application showing its pass, can
 /// read.
-#[cfg(feature = "updater")]
 const INSTALLERS: &str =
     "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/";
 
@@ -129,7 +104,6 @@ const INSTALLERS: &str =
 /// for that one repository, put in when the release was built. A build
 /// made without one has none, and its copies are updated by hand. Never
 /// logged, never shown, never sent anywhere but there.
-#[cfg(feature = "updater")]
 fn pass() -> Option<&'static str> {
     option_env!("CORELENS_UPDATE_TOKEN")
         .map(str::trim)
@@ -140,7 +114,6 @@ fn pass() -> Option<&'static str> {
 /// installers and for no other address. The manifest says where an
 /// installer is, and a manifest that named another host, another
 /// repository or anything but an asset is not handed the pass.
-#[cfg(feature = "updater")]
 fn pass_for(download: &tauri::Url, pass: Option<&str>) -> Option<reqwest::header::HeaderValue> {
     // The address as parsed: the host in lower case, no way up out of the
     // path left in it.
@@ -153,8 +126,16 @@ fn pass_for(download: &tauri::Url, pass: Option<&str>) -> Option<reqwest::header
     Some(shown)
 }
 
+/// Shows the pass for the download of `update`, when that download is one
+/// of the installers. What asks the update address carries no pass: it is
+/// put on the release found there, for its download alone.
+pub(crate) fn show_pass(update: &mut Update) {
+    if let Some(shown) = pass_for(&update.download_url, pass()) {
+        update.headers.insert(reqwest::header::AUTHORIZATION, shown);
+    }
+}
+
 /// Asks the update address whether a newer release exists. Sends exactly one request.
-#[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn check_for_update(
     app: AppHandle,
@@ -165,9 +146,17 @@ pub async fn check_for_update(
     // The release a check finds is downloaded with the client configured
     // here: the plugin hands this on to the download, which the limit on
     // the whole request is not.
+    //
+    // Nothing is done to the window before the installer has started. The
+    // plugin's own step there hides every window first, and on Windows the
+    // installer starts only once an administrator has approved it: a
+    // refusal would then be said in a window nobody can see, with the
+    // application still running out of sight. The process ends the moment
+    // the installer has started, and the window with it.
     let updater = app
         .updater_builder()
         .timeout(NETWORK_TIMEOUT)
+        .on_before_exit(|| {})
         .configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))
         .build()
         .map_err(explain)?;
@@ -185,10 +174,13 @@ pub async fn check_for_update(
     Ok(UpdateCheck { current, available })
 }
 
+/// Why an update that had arrived was not installed.
+const KEPT_OPEN: &str =
+    "The project's changes could not be saved and Corelens was kept open. Save or export the project, then install the update again.";
+
 /// Downloads the release the last check found, verifies its signature,
 /// runs the installer and restarts. On Windows the installer itself closes
 /// the app; elsewhere the app relaunches once the bundle is replaced.
-#[cfg(feature = "updater")]
 #[tauri::command(async)]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<()> {
     crate::policy::permit_update_check()?;
@@ -199,13 +191,11 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
         .clone()
         .ok_or("Check for updates first; there is nothing waiting to be installed.")?;
     // The check itself carried no pass: it is shown for the download only.
-    if let Some(shown) = pass_for(&update.download_url, pass()) {
-        update.headers.insert(reqwest::header::AUTHORIZATION, shown);
-    }
+    show_pass(&mut update);
     let window = app.clone();
     let mut downloaded = 0u64;
-    update
-        .download_and_install(
+    let installer = update
+        .download(
             move |chunk, total| {
                 downloaded += chunk as u64;
                 let _ = window.emit("corelens://update", Progress { downloaded, total });
@@ -214,33 +204,22 @@ pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdR
         )
         .await
         .map_err(explain_install)?;
+    // Work goes on while the release arrives. What is not saved by now is
+    // saved before the installer ends the process, or the person says.
+    if !crate::leaving::may_leave(&app, crate::leaving::Why::Update).await {
+        return Err(KEPT_OPEN.into());
+    }
+    update.install(installer).map_err(explain_install)?;
     // Windows never gets here: the installer took over and exited the
     // process. macOS and Linux have the new files in place and need the
     // new process.
     app.restart();
 }
 
-/// The store's build: nothing is asked of anyone.
-#[cfg(not(feature = "updater"))]
-#[tauri::command(async)]
-pub async fn check_for_update(
-    _app: AppHandle,
-    _pending: State<'_, Pending>,
-) -> CmdResult<UpdateCheck> {
-    Err(STORE_UPDATES_IT.into())
-}
-
-#[cfg(not(feature = "updater"))]
-#[tauri::command(async)]
-pub async fn install_update(_app: AppHandle, _pending: State<'_, Pending>) -> CmdResult<()> {
-    Err(STORE_UPDATES_IT.into())
-}
-
 /// What went wrong installing a release the check had found. The update
 /// address was reached by then: a download that does not arrive is the
 /// installers' host not being reached, and is said so, not as the update
 /// address being out of reach.
-#[cfg(feature = "updater")]
 pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
@@ -251,25 +230,53 @@ pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
         }
         E::Reqwest(err) => format!(
             "The update could not be downloaded: {}. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com. If this network does not let both through, ask the publisher for the installer.",
-            err.without_url()
+            why_not(&err)
         ),
         other => explain(other),
     }
 }
 
+/// Why a request got no answer that can be used, as the end of a sentence.
+/// The library's own words, which name the whole address and say nothing a
+/// person can act on, go to the app's log.
+pub(crate) fn why_not(e: &reqwest::Error) -> &'static str {
+    crate::ai::provider::log_failed("updates", e);
+    if e.is_timeout() {
+        "it did not answer in time"
+    } else if crate::ai::provider::certificate_refused(e) {
+        "it answered, but its certificate was not accepted by this computer"
+    } else if e.is_body() || e.is_decode() {
+        "its answer broke off or could not be read"
+    } else {
+        "nothing answered"
+    }
+}
+
+/// The update address asked and no answer had of it, in one sentence and
+/// what to do about it.
+pub(crate) fn not_reached(host: &str, e: &reqwest::Error) -> String {
+    match why_not(e) {
+        "nothing answered" => {
+            format!("{host} could not be reached. Check this computer's connection and try again.")
+        }
+        why => format!(
+            "{host} could not be read: {why}. Check this computer's connection and try again."
+        ),
+    }
+}
+
 /// The plugin's errors, in words a person at the button can act on.
-#[cfg(feature = "updater")]
 pub fn explain(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
-        E::Reqwest(err) => format!("Could not reach {HOST}: {err}"),
+        E::Reqwest(err) => not_reached(HOST, &err),
         // The manifest was read and the installer was not given: this copy
         // has no pass, or its pass has ended.
         E::Network(why) if why.starts_with("Download request failed") => format!(
             "The update could not be downloaded ({}). This copy may not be let in to fetch updates any more: ask the publisher for the installer.",
             why.trim_start_matches("Download request failed with status: ")
         ),
-        E::Network(why) => format!("Could not reach {HOST}: {why}"),
+        E::Network(why) => format!("{HOST} could not be reached: {why}"),
         E::ReleaseNotFound => format!("{HOST} has no release manifest to read yet, so there is nothing to compare against."),
         E::TargetNotFound(target) => format!("The newest release has no build for this platform ({target})."),
         E::TargetsNotFound(targets) => format!("The newest release has no build for this platform ({}).", targets.join(", ")),
@@ -282,7 +289,7 @@ pub fn explain(e: tauri_plugin_updater::Error) -> String {
     }
 }
 
-#[cfg(all(test, feature = "updater"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use tauri_plugin_updater::Error as E;
@@ -291,8 +298,40 @@ mod tests {
     fn a_network_failure_names_the_host_it_could_not_reach() {
         assert_eq!(
             explain(E::Network("connection refused".into())),
-            "Could not reach updates.ritajit.com: connection refused"
+            "updates.ritajit.com could not be reached: connection refused"
         );
+    }
+
+    /// With no network, the button's answer is one sentence in plain words:
+    /// not the library's, which named the manifest's whole address.
+    #[tokio::test]
+    async fn an_address_that_cannot_be_reached_is_said_in_plain_words() {
+        // Nobody listens on this port any more.
+        let gone = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}/latest.json", listener.local_addr().unwrap())
+        };
+        let ask = || async {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(&gone)
+                .send()
+                .await
+                .unwrap_err()
+        };
+        let said = explain(E::Reqwest(ask().await));
+        assert_eq!(
+            said,
+            "updates.ritajit.com could not be reached. Check this computer's connection and try again."
+        );
+        let install = explain_install(E::Reqwest(ask().await));
+        assert!(
+            install.starts_with("The update could not be downloaded: nothing answered."),
+            "{install}"
+        );
+        assert!(!install.contains("error sending request"), "{install}");
     }
 
     #[test]
@@ -309,7 +348,7 @@ mod tests {
             refused.starts_with("The update could not be downloaded (403 Forbidden)."),
             "{refused}"
         );
-        assert!(!refused.contains("Could not reach"), "{refused}");
+        assert!(!refused.contains("could not be reached"), "{refused}");
     }
 
     #[test]
@@ -326,7 +365,7 @@ mod tests {
             "{said}"
         );
         assert!(
-            !said.contains("Could not reach"),
+            !said.contains("could not be reached"),
             "the address was reached; it is the installer that was not given: {said}"
         );
     }
@@ -417,7 +456,7 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("try again"), "{said}");
-        assert!(!said.contains("Could not reach"), "{said}");
+        assert!(!said.contains("could not be reached"), "{said}");
     }
 
     /// Only silence is timed. A download that takes longer than the
@@ -461,6 +500,28 @@ mod tests {
         assert!(!install.contains("timeout"), "{install}");
         // Long enough for a line that only hesitates.
         assert!(DOWNLOAD_STALL >= Duration::from_secs(30));
+    }
+
+    /// The window is not hidden before the installer is known to have
+    /// started: the release a check finds is installed with the updater
+    /// built here, and its step before the installer does nothing. A
+    /// refused approval is then said in a window that can be seen.
+    #[test]
+    fn nothing_is_hidden_before_the_installer_has_started() {
+        let source = include_str!("updater.rs");
+        let rest = &source[source
+            .find("pub async fn check_for_update(\n    app: AppHandle")
+            .expect("the check")..];
+        let check = &rest[..rest.find("\n}\n").expect("the end of the command")];
+        assert!(check.contains(".on_before_exit(|| {})"), "{check}");
+        // The install uses what the check kept, and builds no updater of
+        // its own that would hide the window again.
+        let rest = &source[source
+            .find("pub async fn install_update(app: AppHandle")
+            .expect("the install")..];
+        let install = &rest[..rest.find("\n}\n").expect("the end of the command")];
+        assert!(!install.contains("updater_builder"), "{install}");
+        assert!(!install.contains("cleanup_before_exit"), "{install}");
     }
 
     #[test]

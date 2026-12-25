@@ -7,6 +7,7 @@ import { DEVICE_LABEL, ICONS, PALETTE_GROUPS } from './icons';
 import { BOUNDARIES, BOUNDARY_KINDS } from '../lib/boundaries';
 import { STENCIL_CLASSES } from '../lib/shapeCatalog';
 import { activePage } from '../lib/pages';
+import { matchesSearch, PALETTE_NOTES, searchOf } from '../lib/paletteSearch';
 import type { DeviceNodeData, DeviceType } from '../types/domain';
 import type { IconLibEntry } from '../lib/ipc';
 import { t } from '../i18n';
@@ -15,10 +16,31 @@ import { Layers } from './Layers';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
 
 export function Palette() {
-  const ground = useStore((s) => s.settings.ground);
   const iconLibraryDir = useStore((s) => s.iconLibraryDir);
   const [query, setQuery] = useState('');
-  const q = query.trim().toLowerCase();
+  const q = searchOf(query);
+  // What each group lists under the search. Worked out here as well as in
+  // the groups that draw themselves, so that a search nothing matches can
+  // say so in one place.
+  const ownShapes = useStore((s) => s.doc.customShapes);
+  const bundled = useStore((s) => s.bundledIcons);
+  const library = useStore((s) => s.iconLibrary);
+  const packs = useStore((s) => s.stencilPacks);
+  const classGroups = PALETTE_GROUPS.map((group) => ({
+    title: group.title,
+    items: group.items.filter((type) => matchesSearch(q, DEVICE_LABEL[type], type)),
+  })).filter((group) => group.items.length > 0);
+  const boundaryKinds = BOUNDARY_KINDS.filter((k) => matchesSearch(q, BOUNDARIES[k].label, k));
+  const notes = PALETTE_NOTES.filter((n) => matchesSearch(q, t(n.label), n.payload));
+  const nothing =
+    Boolean(q) &&
+    classGroups.length === 0 &&
+    boundaryKinds.length === 0 &&
+    notes.length === 0 &&
+    !(ownShapes ?? []).some((shape) => matchesSearch(q, shape.name)) &&
+    !bundled.some((i) => matchesSearch(q, i.name, i.id, i.category)) &&
+    !packs.some((p) => matchesSearch(q, p.name)) &&
+    !library.some((i) => matchesSearch(q, i.name, i.id, i.category));
 
   const drag = (e: React.DragEvent, payload: string) => {
     e.dataTransfer.setData('application/corelens', payload);
@@ -41,14 +63,17 @@ export function Palette() {
           summary only reports it. */}
       <Layers />
 
-      {PALETTE_GROUPS.map((group) => {
-        const items = group.items.filter(
-          (t) => !q || DEVICE_LABEL[t].toLowerCase().includes(q) || t.includes(q),
-        );
-        if (items.length === 0) return null;
+      {/* A search nothing matches says so, where the first group would be. */}
+      {nothing && (
+        <p className="cv-muted cv-palette-note" role="status" data-region="palette-none">
+          {t('palette.nothingMatches', { query: query.trim() })}
+        </p>
+      )}
+
+      {classGroups.map(({ title, items }) => {
         return (
-          <div className="cv-palette-group" key={group.title}>
-            <h3>{group.title}</h3>
+          <div className="cv-palette-group" key={title}>
+            <h3>{title}</h3>
             <div className="cv-palette-grid">
               {items.map((type) => {
                 const Icon = ICONS[type as DeviceType];
@@ -63,10 +88,11 @@ export function Palette() {
                   >
                     <Icon
                       className="cv-palette-icon"
-                      /* The same colour it will be on the canvas, so the
-                         palette is a preview rather than a list of grey
-                         outlines that turn out different when dropped. */
-                      style={{ color: deviceColor(type, ground) }}
+                      /* The colour it has on the dark page, so the palette
+                         is a preview rather than a list of grey outlines.
+                         Whatever the page's ground: the panel is dark, and
+                         the colours made for white are lost on it. */
+                      style={{ color: deviceColor(type, 'dark') }}
                     />
                     {DEVICE_LABEL[type]}
                   </button>
@@ -78,9 +104,7 @@ export function Palette() {
       })}
       {/* Sections that say what kind of area they are. */}
       {(() => {
-        const kinds = BOUNDARY_KINDS.filter(
-          (k) => !q || BOUNDARIES[k].label.toLowerCase().includes(q) || k.includes(q),
-        );
+        const kinds = boundaryKinds;
         if (kinds.length === 0) return null;
         const Icon = ICONS.zone;
         return (
@@ -98,7 +122,7 @@ export function Palette() {
                 >
                   <Icon
                     className="cv-palette-icon"
-                    style={{ color: deviceColor('zone', ground), strokeDasharray: BOUNDARIES[k].dash }}
+                    style={{ color: deviceColor('zone', 'dark'), strokeDasharray: BOUNDARIES[k].dash }}
                   />
                   {BOUNDARIES[k].label}
                 </button>
@@ -111,40 +135,29 @@ export function Palette() {
 
       <BundledShapesSection query={q} onDrag={drag} />
 
-      <StencilPacksSection />
+      <StencilPacksSection query={q} />
 
-      <div className="cv-palette-group">
-        <h3>{t('palette.annotation')}</h3>
-        <div className="cv-palette-grid">
-          <button type="button" className="cv-palette-item" draggable onDragStart={(e) => drag(e, 'note')}>
-            <span className="cv-palette-glyph"><ChromeIcon name="note" size={20} /></span>
-            Note
-          </button>
-          <button
-            type="button"
-            className="cv-palette-item"
-            draggable
-            onDragStart={(e) => drag(e, 'change-note')}
-          >
-            <span className="cv-palette-glyph"><ChromeIcon name="pen" size={20} /></span>
-            {t('palette.changeNote')}
-          </button>
-          <button
-            type="button"
-            className="cv-palette-item"
-            draggable
-            onDragStart={(e) => drag(e, 'sticky-note')}
-          >
-            <span className="cv-palette-glyph"><ChromeIcon name="sticky" size={20} /></span>
-            {t('palette.stickyNote')}
-          </button>
+      {/* The notes, searched like every other group. */}
+      {notes.length > 0 && (
+        <div className="cv-palette-group">
+          <h3>{t('palette.annotation')}</h3>
+          <div className="cv-palette-grid">
+            {notes.map((n) => (
+              <button key={n.payload} type="button" className="cv-palette-item" draggable onDragStart={(e) => drag(e, n.payload)}>
+                <span className="cv-palette-glyph"><ChromeIcon name={n.glyph} size={20} /></span>
+                {t(n.label)}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
       {/* Your own icons, one folded row at the foot, open once a folder is
-          loaded or while searching. In a browser the folder cannot be read
-          and the button says so, but the row stays, so clearing a library
-          leaves the way to choose another. */}
-      <details className="cv-palette-fold" data-region="icon-library" open={Boolean(iconLibraryDir) || Boolean(q) || undefined}>
+          loaded: a search then lists what it finds there. With no folder
+          there is nothing of it to search, and a search does not unfold the
+          row to say how one is loaded. In a browser the folder cannot be
+          read and the button says so, but the row stays, so clearing a
+          library leaves the way to choose another. */}
+      <details className="cv-palette-fold" data-region="icon-library" open={Boolean(iconLibraryDir) || undefined}>
         <summary className="cv-palette-sub">{t('palette.yourIcons')}</summary>
         <IconLibrarySection query={q} onDrag={drag} />
       </details>
@@ -174,8 +187,9 @@ function CustomShapesSection({
   const rawShapes = useStore((s) => s.doc.customShapes);
   const removeShape = useStore((s) => s.removeCustomShape);
   const shapes = rawShapes ?? [];
-  const shown = shapes.filter((s) => !query || s.name.toLowerCase().includes(query));
-  if (shapes.length === 0) return null;
+  const shown = shapes.filter((s) => matchesSearch(query, s.name));
+  // A group the search finds nothing in is not listed, like every other.
+  if (shown.length === 0) return null;
   return (
     <div className="cv-palette-group">
       <h3>{t('palette.yourShapes')}</h3>
@@ -208,7 +222,6 @@ function CustomShapesSection({
           </div>
         ))}
       </div>
-      {shown.length === 0 && <p className="cv-muted cv-palette-note">{t('palette.noShapeMatchesThat')}</p>}
     </div>
   );
 }
@@ -225,13 +238,7 @@ function BundledShapesSection({
   onDrag: (e: React.DragEvent, payload: string) => void;
 }) {
   const icons = useStore((s) => s.bundledIcons);
-  const shown = icons.filter(
-    (i) =>
-      !query ||
-      i.name.toLowerCase().includes(query) ||
-      i.id.includes(query) ||
-      i.category.toLowerCase().includes(query),
-  );
+  const shown = icons.filter((i) => matchesSearch(query, i.name, i.id, i.category));
   const grouped = useMemo(() => {
     const by = new Map<string, typeof shown>();
     for (const icon of shown) {
@@ -241,7 +248,8 @@ function BundledShapesSection({
     }
     return [...by.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [shown]);
-  if (icons.length === 0) return null;
+  // None ship, and a search that finds none of them lists no library.
+  if (shown.length === 0) return null;
   return (
     <div className="cv-palette-group">
       {/* The whole built-in library behind one collapsed header —
@@ -282,14 +290,18 @@ function BundledShapesSection({
  *  it takes on disk. Permanent: reinstalling the app is what brings it back,
  *  the same trade as the by-hand removal of the Tripp Lite pack, now a
  *  button instead of something only done in the repo. */
-function StencilPacksSection() {
-  const packs = useStore((s) => s.stencilPacks);
+function StencilPacksSection({ query }: { query: string }) {
+  const installed = useStore((s) => s.stencilPacks);
   const removePack = useStore((s) => s.removeStencilPack);
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
-  if (packs.length === 0) return null;
+  // Searched like every other group, by the packs' names: under a search
+  // none of them matches, the row is not listed beside the line that says
+  // nothing was found. A pack being removed stays until that is settled.
+  const packs = installed.filter((p) => matchesSearch(query, p.name));
+  if (packs.length === 0 && !confirming) return null;
 
   return (
     <div className="cv-palette-group">
@@ -324,7 +336,7 @@ function StencilPacksSection() {
             </p>
             {problem && <p className="cv-warn">{problem}</p>}
             <div className="cv-modal-actions">
-              <button type="button" className="cv-btn" onClick={() => setConfirming(null)} disabled={busy}>
+              <button type="button" className="cv-btn" data-escape onClick={() => setConfirming(null)} disabled={busy}>
                 {t('palette.keepIt')}
               </button>
               <button
@@ -466,13 +478,7 @@ function IconLibrarySection({
 
   const shown = useMemo(
     () =>
-      icons.filter(
-        (i) =>
-          !query ||
-          i.name.toLowerCase().includes(query) ||
-          i.id.includes(query) ||
-          i.category.toLowerCase().includes(query),
-      ),
+      icons.filter((i) => matchesSearch(query, i.name, i.id, i.category)),
     [icons, query],
   );
 

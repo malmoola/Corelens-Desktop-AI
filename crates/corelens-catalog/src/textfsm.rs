@@ -306,8 +306,8 @@ mod tests {
     }
 
     /// A template's `Error` action is reported in Python TextFSM's own
-    /// words (what the sidecar says for the same reply): the rule's line in
-    /// the template and the line of input it stopped at.
+    /// words: the rule's line in the template and the line of input it
+    /// stopped at.
     #[test]
     fn an_error_action_is_worded_as_python_textfsm_words_it() {
         let dir =

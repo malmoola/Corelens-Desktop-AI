@@ -21,7 +21,7 @@ import type { HealthStatus, ProjectMeta } from '../types/domain';
 import { STATUS_LABEL } from '../types/domain';
 import { t } from '../i18n';
 import type { BaselineReportRow } from './baselines';
-import { captureResult, hunkText, kindLabel, partStatusText, runLine, type BackupChecksView, type BeforeAfterModel } from './beforeAfterDoc';
+import { beforeAfterSummary, captureResult, hunkText, kindLabel, nothingShared, partStatusText, runLine, type BackupChecksView, type BeforeAfterModel } from './beforeAfterDoc';
 import { hunkPath, hunkRange, limitHunks } from './configDiff';
 
 export type ReportSection = 'summary' | 'diagrams' | 'devices' | 'ports' | 'cables' | 'probes' | 'results' | 'diffs' | 'backupCompare' | 'backupChecks' | 'baselines' | 'addressing' | 'configSummary' | 'citations' | 'appendix';
@@ -107,7 +107,8 @@ export interface AsBuiltSectionView {
 
 /** A collection run's as-built, as the report and the workbook print it. */
 export interface AsBuiltView {
-  runId: string;
+  /** The run's name in a record read elsewhere: when it began, in UTC. */
+  run: string;
   runLine: string;
   totals: string;
   /** Whose clock the times are. */
@@ -419,11 +420,13 @@ export function reportPages(r: ReportInput): string[] {
   const numbered = on('citations') && !!run && !run.citationsWithheld;
   const title = `${r.template.name} — ${r.meta.name}`;
   const doc = new Pages(title);
+  // Fixed on purpose, whatever the Times setting: the report is a record
+  // sent on and read in other zones, so it says UTC and means it.
   const when = r.generatedAt.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
   // Title page.
   const details = [
-    ['Customer', r.meta.customer], ['Site', r.meta.site], ['Change', r.meta.ticket], ['Engineer', r.meta.engineer], [t('report.run'), r.asBuilt?.runId], ['Generated', when],
+    ['Customer', r.meta.customer], ['Site', r.meta.site], ['Change', r.meta.ticket], ['Engineer', r.meta.engineer], [t('report.run'), r.asBuilt?.run], ['Generated', when],
   ].filter(([, v]) => v);
   const purpose = wrap(r.template.purpose, INNER - 20, 11);
   const contents = r.sections.map((s) => SECTION_LABEL[s]);
@@ -602,11 +605,12 @@ export function reportPages(r: ReportInput): string[] {
     doc.heading(SECTION_LABEL.backupCompare);
     const m = r.beforeAfter;
     if (!m) doc.text(t('beforeAfter.reportNone'), { colour: DIM });
+    else if (nothingShared(m)) doc.text(beforeAfterSummary(m));
     else {
       doc.text(`${t('beforeAfter.before')}: ${runLine(m.before)}. ${t('beforeAfter.after')}: ${runLine(m.after)}.`, { colour: DIM });
       doc.table(
-        [{ title: t('beforeAfter.tile.compared'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.changed'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.unchanged'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.onlyBefore'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.onlyAfter'), width: 0.2, align: 'right' }],
-        [[m.devices, m.changed.length, m.unchanged.length, m.onlyBefore.length, m.onlyAfter.length].map(String)],
+        [{ title: t('beforeAfter.tile.compared'), width: 0.16, align: 'right' }, { title: t('beforeAfter.tile.changed'), width: 0.16, align: 'right' }, { title: t('beforeAfter.tile.unchanged'), width: 0.16, align: 'right' }, { title: t('beforeAfter.tile.partly'), width: 0.2, align: 'right' }, { title: t('beforeAfter.tile.onlyBefore'), width: 0.16, align: 'right' }, { title: t('beforeAfter.tile.onlyAfter'), width: 0.16, align: 'right' }],
+        [[m.devices, m.changed.length, m.unchanged.length, m.partly.length, m.onlyBefore.length, m.onlyAfter.length].map(String)],
         '',
       );
       doc.text(t('beforeAfter.secretsNote'), { colour: DIM });

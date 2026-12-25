@@ -67,7 +67,8 @@ await settle(page);
 
 const named = (label) => page.locator(".react-flow__node", { hasText: label }).first();
 const guides = () => page.locator(".cv-guide").count();
-const cdp = await context.newCDPSession(page);
+// A finger is Chromium's to send; WebKit on a desktop has none to be sent.
+const cdp = process.env.BROWSER === "webkit" ? null : await context.newCDPSession(page);
 const touch = (type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 /** Drags MOVER by touch until it sits level with the anchors. */
@@ -97,7 +98,7 @@ async function touchIntoLine() {
 }
 
 // --- a touch drag abandoned by a second finger --------------------------
-{
+if (cdp) {
   const at = await touchIntoLine();
   check("a guide shows while the device is level with others", (await guides()) >= 1, `${await guides()} guides`);
   // A second finger: React Flow abandons the drag.
@@ -106,6 +107,15 @@ async function touchIntoLine() {
   await touch("touchEnd", []);
   await settle(page);
   check("no guide is left when a second finger ends the drag", (await guides()) === 0, `${await guides()} left`);
+} else {
+  // Put where the finger puts it, by the mouse: what follows starts there.
+  const anchor = await named("ANCHOR-A").boundingBox();
+  const m = await named("MOVER").boundingBox();
+  await page.mouse.move(m.x + 38, m.y + 38);
+  await page.mouse.down();
+  await page.mouse.move(m.x + 38 - 60, anchor.y + 38 + 2, { steps: 15 });
+  await page.mouse.up();
+  await settle(page);
 }
 
 // --- a mouse drag let go -------------------------------------------------
@@ -116,8 +126,9 @@ async function touchIntoLine() {
   await page.mouse.down();
   await page.mouse.move(m.x + 38 + 40, anchor.y + 38 + 140, { steps: 10 });
   await page.mouse.move(m.x + 38 + 60, anchor.y + 38 + 2, { steps: 12 });
-  await settle(page);
-  check("a guide shows on a mouse drag", (await guides()) >= 1);
+  // Not until the page is at rest: near the canvas's edge a held device
+  // scrolls the diagram for as long as it is held.
+  check("a guide shows on a mouse drag", (await until(guides, (g) => g >= 1)) >= 1);
   await page.mouse.up();
   await settle(page);
   check("and goes when the mouse is let go", (await guides()) === 0, `${await guides()} left`);

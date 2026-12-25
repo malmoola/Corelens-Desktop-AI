@@ -61,7 +61,9 @@ function Menu({ x, y, items, onClose }: MenuProps) {
   // to have the item being looked for.
   const [at, setAt] = useState({ x, y });
 
-  useEffect(() => {
+  // Before it is painted: it stood where it was opened for a frame, its
+  // last entries past the window's edge, and then jumped.
+  useLayoutEffect(() => {
     const box = ref.current?.getBoundingClientRect();
     if (!box) return;
     const margin = 8;

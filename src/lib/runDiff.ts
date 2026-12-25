@@ -12,16 +12,21 @@
  *
  * - **Two collection runs**: devices, links, neighbours, routes and overlays
  *   as the Rust comparison words them, then every fact of every table a
- *   device returned in both, grouped by device and then table, with each
- *   column's value on either side.
+ *   device returned in either, grouped by device and then table, with each
+ *   column's value on either side and, where the comparison names it, the
+ *   command each side was read from.
  *
  * All come out as rows, and rows go to Markdown or CSV.
  */
 import { t } from '../i18n';
+import { tableName } from './discoveryNames';
 import { csvCell } from './csv';
-import type { CollectionDiff, CrawledDevice, FactChange } from './ipc';
+import type { CiteAtKind, CommandCite, CrawledDevice, FactChange, SourcedDiff, SourcedFact } from './ipc';
 import { incompleteNote, readInPart } from './incomplete';
-import { cabledNeighbours } from './neighbourKinds';
+import { cabledNeighbours, hearsNeighbours } from './neighbourKinds';
+import { waysOf } from './routeWords';
+import { portKey } from './shortInterface';
+import { citeLabel } from './runTimeline';
 
 export interface ProbeSummary {
   probeId: string;
@@ -40,9 +45,23 @@ export interface DiffRow {
   after: string;
   /** Worse, better or neither — for sorting and for the eye. */
   tone: 'worse' | 'better' | 'neutral';
-  /** A row about one fact of one device's table: which, and each column. */
-  fact?: { device: string; table: string; key: string; columns: FactChange['columns'] };
+  /** A row about one fact of one device's table: which, each column, and
+   *  where the comparison names them the commands each side was read from. */
+  fact?: { device: string; table: string; key: string; columns: FactChange['columns']; cites?: { before: string; after: string } };
 }
+
+/** A fact of a comparison, with or without the commands it was read from. */
+type ComparedFact = Omit<SourcedFact, 'beforeCite' | 'afterCite'> & { beforeCite?: CommandCite[]; afterCite?: CommandCite[] };
+/**
+ * As much of two collection runs compared as the rows need: the changes
+ * and the facts, and for the commands' times what each run's times are.
+ */
+export type ComparedRuns = {
+  changes: SourcedDiff['changes'];
+  facts: ComparedFact[];
+  before?: { atKind: CiteAtKind };
+  after?: { atKind: CiteAtKind };
+};
 
 const up = (s: ProbeSummary) => {
   const judged = s.healthy + s.warning + s.down;
@@ -152,16 +171,16 @@ export function diffCrawls(before: readonly CrawledDevice[], after: readonly Cra
     if ((was.version ?? '') !== (d.version ?? '') && was.version && d.version) {
       rows.push({ subject: d.hostname, change: 'Firmware changed', before: was.version, after: d.version, tone: 'neutral' });
     }
-    const ports = new Map((was.ports ?? []).map((p) => [p.port, p.status]));
+    const ports = new Map((was.ports ?? []).map((p) => [portKey(p.port), p.status]));
     for (const p of d.ports ?? []) {
-      const old = ports.get(p.port);
+      const old = ports.get(portKey(p.port));
       if (old && old !== p.status) {
         rows.push({ subject: `${d.hostname} ${p.port}`, change: p.status === 'connected' ? 'Port came up' : old === 'connected' ? 'Port went down' : 'Port changed', before: old, after: p.status, tone: old === 'connected' ? 'worse' : 'neutral' });
       }
     }
     // What it is cabled to. The next hop of its default route is a route,
     // compared with the routes below.
-    const nb = (x: CrawledDevice) => new Map(cabledNeighbours(x).map((n) => [`${key(n.shortName || n.deviceId)}@${n.localInterface ?? ''}`, n]));
+    const nb = (x: CrawledDevice) => new Map(cabledNeighbours(x).map((n) => [`${key(n.shortName || n.deviceId)}@${portKey(n.localInterface)}`, n]));
     // A reading that was cut short may only not have got to its neighbours
     // or its routes: nothing is lost that the later crawl did not read,
     // and nothing gained that the earlier one did not. The row says which
@@ -177,16 +196,25 @@ export function diffCrawls(before: readonly CrawledDevice[], after: readonly Cra
       });
     }
     const [na, nbb] = [nb(was), nb(d)];
+    // Nor is anything where no neighbour table was read of the device, as by
+    // an engine that has no reader for its platform.
+    const [heardBefore, heardNow] = [!cutBefore && hearsNeighbours(was), !cutNow && hearsNeighbours(d)];
     for (const [k2, n] of nbb) {
-      if (!na.has(k2) && !cutBefore) rows.push({ subject: d.hostname, change: 'Neighbour gained', before: '—', after: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, tone: 'neutral' });
+      if (!na.has(k2) && heardBefore) rows.push({ subject: d.hostname, change: 'Neighbour gained', before: '—', after: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, tone: 'neutral' });
     }
     for (const [k2, n] of na) {
-      if (!nbb.has(k2) && !cutNow) rows.push({ subject: d.hostname, change: 'Neighbour lost', before: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, after: '—', tone: 'worse' });
+      if (!nbb.has(k2) && heardNow) rows.push({ subject: d.hostname, change: 'Neighbour lost', before: `${n.shortName || n.deviceId} on ${n.localInterface ?? '?'}`, after: '—', tone: 'worse' });
     }
-    const route = (x: CrawledDevice) => new Map((x.routes ?? []).map((r) => [`${r.prefix} via ${r.nextHops.join(',') || r.interface || 'connected'}`, r]));
+    const route = (x: CrawledDevice) =>
+      new Map((x.routes ?? []).map((r) => {
+        const ways = waysOf(r);
+        const said = (part: 'key' | 'shown') => `${r.prefix} via ${ways.map((w) => w[part]).join(',') || 'connected'}`;
+        return [said('key'), said('shown')];
+      }));
     const [ra, rb] = [route(was), route(d)];
-    for (const k2 of rb.keys()) if (!ra.has(k2) && !cutBefore) rows.push({ subject: d.hostname, change: 'Route added', before: '—', after: k2, tone: 'neutral' });
-    for (const k2 of ra.keys()) if (!rb.has(k2) && !cutNow) rows.push({ subject: d.hostname, change: 'Route withdrawn', before: k2, after: '—', tone: 'worse' });
+    // A table with no route in it was not read, on a device that had some.
+    for (const [k2, said] of rb) if (!ra.has(k2) && !cutBefore && ra.size) rows.push({ subject: d.hostname, change: 'Route added', before: '—', after: said, tone: 'neutral' });
+    for (const [k2, said] of ra) if (!rb.has(k2) && !cutNow && rb.size) rows.push({ subject: d.hostname, change: 'Route withdrawn', before: said, after: '—', tone: 'worse' });
   }
   return sortRows(rows);
 }
@@ -214,8 +242,8 @@ export function wholeCrawls<T extends { takenAt: number; status: string }>(runs:
  * fact once whatever its side, numbers within them in number order. A
  * backend that sends no facts gives none.
  */
-export function groupedFacts(d: Pick<CollectionDiff, 'facts'>): FactChange[] {
-  const order = { changed: 0, new: 1, lost: 2 } as const;
+export function groupedFacts<F extends Pick<SourcedFact, 'device' | 'table' | 'key' | 'change'>>(d: { facts?: F[] }): F[] {
+  const order = { changed: 0, new: 1, lost: 2, noneFound: 3, notCollected: 4 } as const;
   // Numbers in names, ports and addresses in number order: Gi1/0/2 before Gi1/0/10.
   const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
   return (d.facts ?? [])
@@ -227,26 +255,41 @@ export function groupedFacts(d: Pick<CollectionDiff, 'facts'>): FactChange[] {
 const side = (columns: FactChange['columns'], which: 'before' | 'after') =>
   columns.filter((c) => c[which] !== '').map((c) => `${c.column}: ${c[which]}`).join('; ');
 
+/** The commands one side of a fact was read from, each with its time. */
+const readFrom = (cites: CommandCite[], atKind: CiteAtKind, device: string) => cites.map((c) => citeLabel(c, atKind, device).title).join('; ');
+
+/** A change or a fact that took something away. */
+const took = (change: string) => change === 'lost' || change === 'noneFound';
+
 /**
  * A comparison of two collection runs as rows: the changes to devices,
  * links, neighbours, routes and overlays, then the facts by device and
- * table. A fact that went is marked worse.
+ * table. What went is marked worse; what a run did not visit or did not
+ * collect is not.
  */
-export function asDiffRows(d: CollectionDiff): DiffRow[] {
+export function asDiffRows(d: ComparedRuns): DiffRow[] {
   const changes: DiffRow[] = d.changes.map((c) => ({
     subject: c.subject,
     change: t(`collect.diff.${c.change}`, { kind: t(`collect.diff.kind.${c.kind}`) }),
     before: c.before,
     after: c.after,
-    tone: c.change === 'lost' ? 'worse' : 'neutral',
+    tone: took(c.change) ? 'worse' : 'neutral',
   }));
   const facts: DiffRow[] = groupedFacts(d).map((f) => ({
     subject: [f.device, f.table, f.key].filter(Boolean).join(' '),
-    change: t(`collect.diff.fact.${f.change}`, { table: f.table }),
+    change: t(`collect.diff.fact.${f.change}`, { table: tableName(f.table) }),
     before: side(f.columns, 'before'),
     after: side(f.columns, 'after'),
-    tone: f.change === 'lost' ? 'worse' : 'neutral',
-    fact: { device: f.device, table: f.table, key: f.key, columns: f.columns },
+    tone: took(f.change) ? 'worse' : 'neutral',
+    fact: {
+      device: f.device,
+      table: f.table,
+      key: f.key,
+      columns: f.columns,
+      ...(f.beforeCite || f.afterCite
+        ? { cites: { before: readFrom(f.beforeCite ?? [], d.before?.atKind ?? 'reply', f.device), after: readFrom(f.afterCite ?? [], d.after?.atKind ?? 'reply', f.device) } }
+        : {}),
+    },
   }));
   return [...changes, ...facts];
 }
@@ -274,10 +317,15 @@ export function diffMarkdown(title: string, firstLabel: string, secondLabel: str
   }
   if (facts.length) {
     const devices = [...new Set(facts.map((r) => r.fact!.device))];
+    // Where the comparison names the commands, two columns more say them.
+    const cited = facts.some((r) => r.fact!.cites);
+    const head6 = `| Table | Key | Change | Column | First | Second |${cited ? ` ${cell(t('collect.diff.export.firstFrom'))} | ${cell(t('collect.diff.export.secondFrom'))} |` : ''}`;
+    const rule = `| --- | --- | --- | --- | --- | --- |${cited ? ' --- | --- |' : ''}`;
+    const from = (r: DiffRow) => (cited ? ` ${cell(r.fact!.cites?.before ?? '')} | ${cell(r.fact!.cites?.after ?? '')} |` : '');
     parts.push(`## Facts by device and table\n\n${devices
-      .map((device) => `### ${cell(device)}\n\n| Table | Key | Change | Column | First | Second |\n| --- | --- | --- | --- | --- | --- |\n${facts
+      .map((device) => `### ${cell(device)}\n\n${head6}\n${rule}\n${facts
         .filter((r) => r.fact!.device === device)
-        .flatMap((r) => factLines(r).map((l) => `| ${cell(l.table)} | ${cell(l.key)} | ${cell(r.change)} | ${cell(l.column)} | ${cell(l.before)} | ${cell(l.after)} |`))
+        .flatMap((r) => factLines(r).map((l) => `| ${cell(l.table)} | ${cell(l.key)} | ${cell(r.change)} | ${cell(l.column)} | ${cell(l.before)} | ${cell(l.after)} |${from(r)}`))
         .join('\n')}\n`)
       .join('\n')}`);
   }
@@ -294,14 +342,20 @@ function factLines(r: DiffRow): { table: string; key: string; column: string; be
 /**
  * The rows as CSV, spreadsheet-safe. Where any row is about a fact, four
  * columns more say its device, table, key and column, one line per column
- * that differs.
+ * that differs; and where a fact names the commands it was read from, two
+ * more say them.
  */
 export function diffCsv(rows: readonly DiffRow[]): string {
   const withFacts = rows.some((r) => r.fact);
-  const head = withFacts ? ['What', 'Change', 'First', 'Second', 'Device', 'Table', 'Key', 'Column'] : ['What', 'Change', 'First', 'Second'];
+  const cited = rows.some((r) => r.fact?.cites);
+  const head = [
+    'What', 'Change', 'First', 'Second',
+    ...(withFacts ? ['Device', 'Table', 'Key', 'Column'] : []),
+    ...(cited ? [t('collect.diff.export.firstFrom'), t('collect.diff.export.secondFrom')] : []),
+  ];
   const lines = rows.flatMap((r) => {
-    if (!r.fact) return [withFacts ? [r.subject, r.change, r.before, r.after, '', '', '', ''] : [r.subject, r.change, r.before, r.after]];
-    return factLines(r).map((l) => [r.subject, r.change, l.before, l.after, r.fact!.device, l.table, l.key, l.column]);
+    if (!r.fact) return [[r.subject, r.change, r.before, r.after, ...(withFacts ? ['', '', '', ''] : []), ...(cited ? ['', ''] : [])]];
+    return factLines(r).map((l) => [r.subject, r.change, l.before, l.after, r.fact!.device, l.table, l.key, l.column, ...(cited ? [r.fact!.cites?.before ?? '', r.fact!.cites?.after ?? ''] : [])]);
   });
   return [head, ...lines].map((r) => r.map(csvCell).join(',')).join('\r\n');
 }

@@ -150,6 +150,12 @@ check("the columns are the port, the neighbour, its port, address, platform, pro
     ["TenGigabitEthernet1/1/1", "edge-fw.example.test", "port1", "192.0.2.254", "FW-60", "CDP", "On the page Edge as EDGE-FW"],
   ];
   check("one row a cable, each with where the project has its far end", JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+  // Where the far end is drawn, the place is the way to it; a neighbour
+  // nobody drew has nowhere to go and stays plain text.
+  check("a drawn neighbour's place is a link, on this page or another, and one not drawn has none",
+    (await row("edge-fw.example.test").locator('[data-field="neighbour-place"] [data-action="show-on-diagram"]').count()) === 1
+      && (await row("already linked").locator('[data-field="neighbour-place"] [data-action="show-on-diagram"]').count()) === 1
+      && (await row("ACC-2").locator('[data-action="show-on-diagram"]').count()) === 0);
 }
 check("a cable already drawn cannot be ticked", await row("already linked").locator('input[type="checkbox"]').isDisabled());
 check("nothing is ticked to begin with", (await dialog.locator('tbody input[type="checkbox"]:checked').count()) === 0 && (await dialog.locator('[data-field="neighbours-ticked"]').innerText()) === "0 ticked");
@@ -270,6 +276,27 @@ await settle(page);
   await page.keyboard.press("Escape");
   await settle(page);
   check("Escape closes it", (await dialog.count()) === 0);
+}
+
+// ------------------------------------------------------------- from a row to the device
+
+await page.locator(".react-flow__node", { hasText: "CORE-A" }).first().click({ button: "right" });
+await settle(page);
+await page.locator(".cv-menu > button.has-submenu", { hasText: "Connect" }).hover();
+await settle(page);
+await page.locator(".cv-submenu button", { hasText: "Neighbours…" }).click();
+await settle(page);
+{
+  const link = row("ACC-2").locator('[data-field="neighbour-place"] [data-action="show-on-diagram"]');
+  check("a neighbour added to the page has its place as a link", (await link.count()) === 1, String(await link.count()));
+  await link.click();
+  await settle(page);
+  const went = await st(() => {
+    const s = window.__cvStore.getState();
+    const node = s.doc.pages.find((p) => p.id === s.doc.activePageId)?.nodes.find((n) => n.id === s.selectedNodeId);
+    return { label: node?.data.label ?? null, page: s.doc.activePageId };
+  });
+  check("following it closes the list and selects that device on its page", (await dialog.count()) === 0 && went.label === "ACC-2" && went.page === "p1", JSON.stringify(went));
 }
 
 // ------------------------------------------------------------- no login, a refused login, a busy backend

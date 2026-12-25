@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use corelens_query::cite::row_handle;
+use corelens_query::cite::{row_handle, when};
 pub use corelens_query::cite::{AtKind, Cite, Coverage};
 use corelens_topology::{DeviceIn, Row};
 use serde::{Deserialize, Serialize};
@@ -396,6 +396,12 @@ pub struct Run {
 }
 
 impl Run {
+    /// The run as a verdict names it: by when it began. Its id is what
+    /// looks it up, in the verdict's cites, and not a name.
+    pub fn named(&self) -> String {
+        format!("run of {}", when(self.started_ms))
+    }
+
     pub fn at_kind(&self) -> AtKind {
         match self.source {
             RunSource::Live => AtKind::Reply,

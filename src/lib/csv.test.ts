@@ -5,10 +5,22 @@ import {
   linksToCsv,
   nodesToCsv,
   parseCsv,
-  parseLinkCsv,
-  parseNodeCsv,
 } from './csv';
+import { guessMapping, headerRowOf, mapRows, type MappedDevices, type MappedLinks } from './columnMap';
 import type { EventRow } from '../types/domain';
+
+/** A file read the way the import reads it: the header found, its columns
+ *  guessed, the rows mapped. */
+function importDevices(text: string): MappedDevices {
+  const grid = parseCsv(text);
+  const at = headerRowOf(grid);
+  return mapRows(grid, guessMapping(grid[at] ?? [], 'devices'), 'devices', at) as MappedDevices;
+}
+function importLinks(text: string): MappedLinks {
+  const grid = parseCsv(text);
+  const at = headerRowOf(grid);
+  return mapRows(grid, guessMapping(grid[at] ?? [], 'links'), 'links', at) as MappedLinks;
+}
 
 describe('csv writing', () => {
   it('quotes separators, quotes and newlines', () => {
@@ -59,7 +71,7 @@ describe('csv reading', () => {
   });
 
   it('imports nodes and reports unusable rows instead of silently dropping them', () => {
-    const { rows, errors } = parseNodeCsv(
+    const { rows, errors } = importDevices(
       'name,type,ip,probe type,port,tags\nFW-01,firewall,10.0.0.1,icmp,,edge;hq\n,router,10.0.0.2,icmp,,\n',
     );
     expect(rows).toHaveLength(1);
@@ -68,7 +80,7 @@ describe('csv reading', () => {
   });
 
   it('defaults an unrecognised health rule instead of failing the import', () => {
-    const { rows } = parseLinkCsv('source name,target name,health rule\nA,B,nonsense\n');
+    const { rows } = importLinks('source name,target name,health rule\nA,B,nonsense\n');
     expect(rows[0]?.healthRule).toBe('both-endpoints');
   });
 });
@@ -86,7 +98,7 @@ describe('writing the diagram back out', () => {
   ];
 
   it('writes a header the importer understands', () => {
-    const { rows, errors } = parseNodeCsv(nodesToCsv(nodes));
+    const { rows, errors } = importDevices(nodesToCsv(nodes));
     expect(errors).toEqual([]);
     expect(rows).toHaveLength(2);
   });
@@ -94,7 +106,7 @@ describe('writing the diagram back out', () => {
   it('survives a round trip unchanged', () => {
     // The whole point. If this drifts, a diagram exported to a spreadsheet
     // comes back as a different diagram.
-    const { rows } = parseNodeCsv(nodesToCsv(nodes));
+    const { rows } = importDevices(nodesToCsv(nodes));
     expect(rows[0]).toEqual({
       name: 'CORE-SW', type: 'core-switch', address: '10.0.0.1',
       probeType: 'icmp', port: undefined, notes: 'Rack 4',
@@ -106,7 +118,7 @@ describe('writing the diagram back out', () => {
   it('keeps a name containing a comma in one cell', () => {
     // "Web, staging" split across two columns would shift every field after
     // it and silently corrupt the type of that row.
-    const { rows } = parseNodeCsv(nodesToCsv(nodes));
+    const { rows } = importDevices(nodesToCsv(nodes));
     expect(rows[1]!.name).toBe('Web, staging');
     expect(rows[1]!.type).toBe('server');
   });
@@ -118,7 +130,7 @@ describe('writing the diagram back out', () => {
         targetPort: 'Gi0/1', label: 'Uplink', healthRule: 'both-endpoints',
       },
     ];
-    const { rows, errors } = parseLinkCsv(linksToCsv(links));
+    const { rows, errors } = importLinks(linksToCsv(links));
     expect(errors).toEqual([]);
     expect(rows[0]).toEqual(links[0]);
   });
@@ -163,8 +175,15 @@ describe('writing the diagram back out', () => {
     expect(rows[1]).toContain('Unknown box');
   });
 
+  it('carries a device’s own ports there and back, and adds no column where no device has one', () => {
+    const sw = { label: 'EDGE-B', type: 'access-switch', address: '192.0.2.1', probeType: 'icmp', tags: [] };
+    expect(nodesToCsv([sw])).not.toContain('SSH port');
+    const { rows } = importDevices(nodesToCsv([{ ...sw, sshPort: 2202, telnetPort: 2323 }, sw]));
+    expect(rows.map((r) => [r.sshPort, r.telnetPort])).toEqual([[2202, 2323], [undefined, undefined]]);
+  });
+
   it('writes an empty diagram as a header and nothing else', () => {
-    const { rows, errors } = parseNodeCsv(nodesToCsv([]));
+    const { rows, errors } = importDevices(nodesToCsv([]));
     expect(rows).toEqual([]);
     expect(errors).toEqual([]);
   });
@@ -179,7 +198,7 @@ describe("a stack's serials through the CSV", () => {
       probeType: 'icmp', tags: [], serial: 'FOC1932X0AA, FOC1932X0BB, FOC1932X0CC',
     }]);
     expect(csv).toContain('"FOC1932X0AA, FOC1932X0BB, FOC1932X0CC"');
-    const { rows, errors } = parseNodeCsv(csv);
+    const { rows, errors } = importDevices(csv);
     expect(errors).toEqual([]);
     expect(rows[0]?.serial).toBe('FOC1932X0AA, FOC1932X0BB, FOC1932X0CC');
     expect(rows[0]?.name).toBe('ACC-STACK-01');
@@ -191,7 +210,7 @@ describe("a stack's serials through the CSV", () => {
       probeType: 'icmp', tags: [], vendor: 'Example', model: 'Model 9000',
       serial: 'EXA9000A001', assetTag: 'ASSET-4471',
     }]);
-    const { rows } = parseNodeCsv(csv);
+    const { rows } = importDevices(csv);
     expect(rows[0]).toMatchObject({
       vendor: 'Example', model: 'Model 9000',
       serial: 'EXA9000A001', assetTag: 'ASSET-4471',
@@ -199,7 +218,7 @@ describe("a stack's serials through the CSV", () => {
   });
 
   it('still reads a sheet written before those columns existed', () => {
-    const { rows, errors } = parseNodeCsv('Name,Type,IP\r\nSW-01,access-switch,192.0.2.31');
+    const { rows, errors } = importDevices('Name,Type,IP\r\nSW-01,access-switch,192.0.2.31');
     expect(errors).toEqual([]);
     expect(rows[0]?.name).toBe('SW-01');
     expect(rows[0]?.serial).toBeUndefined();

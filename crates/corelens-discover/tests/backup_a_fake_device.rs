@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use corelens_discover::backup::BackupKind;
-use corelens_discover::capture::{run_backups, BackupOptions, BackupTarget};
+use corelens_discover::capture::{run_backups, BackupEvent, BackupOptions, BackupTarget};
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{Credentials, Secret, SshOptions};
 
@@ -464,12 +464,69 @@ fn options(root: std::path::PathBuf, port: u16, kinds: Vec<BackupKind>) -> Backu
         show: None,
         file_pattern: None,
         fallback_credentials: Vec::new(),
+        login_labels: Vec::new(),
+        words: Default::default(),
         remembered_logins: Default::default(),
         tables: false,
         snmp_copy: None,
         transport: Default::default(),
         telnet_port: 23,
+        filed_port: None,
     }
+}
+
+/// Two boxes behind one address, told apart by their SSH ports: each is
+/// backed up on its own port, a device with none on the run's, and a device
+/// listed twice at one port once. Of two that call themselves the same,
+/// under a file name that carries the address, neither capture is written
+/// over the other.
+#[tokio::test]
+async fn each_device_is_backed_up_on_its_own_port() {
+    let first = start("EDGE-A", false).await;
+    let second = start("EDGE-B", false).await;
+    let third = start("EDGE-B", false).await;
+    let root = temp_root("own-port");
+    let target = |name: &str, ssh_port: Option<u16>| BackupTarget {
+        address: "127.0.0.1".into(),
+        name: name.into(),
+        ssh_port,
+        ..Default::default()
+    };
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(256);
+    let run = run_backups(
+        vec![
+            target("a", None),
+            target("b", Some(second)),
+            target("b again", Some(second)),
+            target("c", Some(third)),
+        ],
+        creds("correct-horse"),
+        options(root.clone(), first, vec![BackupKind::Running]),
+        Arc::clone(&store),
+        "20260828-120000".into(),
+        tx,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    let names: Vec<&str> = run.saved.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["EDGE-A", "EDGE-B", "EDGE-B"]);
+    let ports: Vec<Option<u16>> = run.saved.iter().map(|s| s.port).collect();
+    assert_eq!(ports, [Some(first), Some(second), Some(third)]);
+    let files: std::collections::BTreeSet<&str> =
+        run.saved.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(
+        files.len(),
+        3,
+        "one capture was written over another: {files:?}"
+    );
+    for f in files {
+        assert!(std::path::Path::new(f).is_file(), "{f}");
+    }
+    // And each port's key is remembered as its own.
+    assert_eq!(store.lock().unwrap().len(), 3);
+    std::fs::remove_dir_all(&root).ok();
 }
 
 #[tokio::test]
@@ -481,6 +538,8 @@ async fn a_configuration_read_off_a_terminal_reaches_the_file_intact() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "seed-name".into(),
             commands: Vec::new(),
@@ -545,6 +604,8 @@ async fn an_ftd_at_its_bare_prompt_is_backed_up_from_show_running_config() {
         Duration::from_secs(60),
         run_backups(
             vec![BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.1".into(),
                 name: "FTD-1".into(),
                 commands: Vec::new(),
@@ -616,6 +677,8 @@ async fn a_device_stuck_in_user_mode_fails_instead_of_filing_an_error() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "EDGE-RTR".into(),
             commands: Vec::new(),
@@ -655,6 +718,8 @@ async fn both_configurations_are_captured_separately() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW1".into(),
             commands: Vec::new(),
@@ -690,12 +755,16 @@ async fn one_bad_device_does_not_stop_the_rest_of_a_bulk_run() {
     let run = run_backups(
         vec![
             BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.9".into(),
                 name: "SW-DEAD".into(),
                 commands: Vec::new(),
                 site: String::new(),
             },
             BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.1".into(),
                 name: "SW-GOOD".into(),
                 commands: Vec::new(),
@@ -729,6 +798,8 @@ async fn with_no_backup_folder_chosen_nothing_is_attempted() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW1".into(),
             commands: Vec::new(),
@@ -778,6 +849,8 @@ async fn show_commands_are_filed_as_one_capture_in_the_backup_folder() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-SHOW".into(),
             // Per-device, on top of the global list.
@@ -834,6 +907,8 @@ async fn show_commands_are_filed_as_one_capture_in_the_backup_folder() {
     assert!(text.contains("*12:00:00.000 UTC"));
     // A command the device refused is kept and marked, not silently dropped.
     assert!(text.contains("[not accepted by this device]"), "{text}");
+    // And named with what was saved, so the run's result can count it.
+    assert_eq!(saved.refused, ["show bogus"], "{text}");
     // The terminal's own noise stays out.
     assert!(
         !text.contains("SW-SHOW#"),
@@ -869,6 +944,8 @@ async fn a_command_that_could_change_the_device_is_never_sent() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-GUARD".into(),
             commands: vec![
@@ -922,6 +999,8 @@ async fn show_commands_still_run_on_a_device_stuck_in_user_mode() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-USER".into(),
             commands: Vec::new(),
@@ -978,6 +1057,8 @@ async fn a_configuration_that_was_not_read_is_a_failure_beside_what_was_filed() 
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-USER".into(),
             commands: Vec::new(),
@@ -1042,6 +1123,8 @@ async fn the_enable_secret_is_never_typed_at_a_command_prompt() {
     let (tx, _rx) = mpsc::channel(128);
     let _ = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-USER".into(),
             commands: Vec::new(),
@@ -1101,6 +1184,8 @@ async fn stop_pressed_during_the_last_device_ends_the_run_as_stopped() {
     });
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW1".into(),
             commands: Vec::new(),
@@ -1138,6 +1223,8 @@ async fn a_paging_fortigate_is_read_whole_without_touching_its_console() {
     let (tx, _rx) = mpsc::channel(128);
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: name.into(),
             commands: Vec::new(),
@@ -1186,6 +1273,8 @@ async fn a_fortios_configuration_is_read_whole_whichever_prompt_it_draws() {
         let (tx, _rx) = mpsc::channel(128);
         let run = run_backups(
             vec![BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.1".into(),
                 name: name.into(),
                 commands: Vec::new(),
@@ -1251,6 +1340,8 @@ async fn a_refused_login_falls_back_to_the_next_saved_one() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "seed-name".into(),
             commands: Vec::new(),
@@ -1277,6 +1368,135 @@ async fn a_refused_login_falls_back_to_the_next_saved_one() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+/// The run's own login refused and another taken is said, by the names the
+/// two are saved under, with no password; a device that takes the run's own
+/// says nothing of the kind.
+#[tokio::test]
+async fn a_refused_login_is_said_with_the_one_used_instead() {
+    use corelens_discover::capture::{LoginName, LoginRefused};
+    let port = start("ACCESS-SW-07", false).await;
+    let root = temp_root("fallback-said");
+    let run = |own: &'static str, stamp: &'static str| {
+        let mut opts = options(root.clone(), port, vec![BackupKind::Running]);
+        opts.fallback_credentials = vec![creds("also-not-it"), creds("correct-horse")];
+        opts.fallback_credentials[1].username = "netops".into();
+        opts.login_labels = vec![None, Some("Old login".into()), Some("Core login".into())];
+        async move {
+            let (tx, mut rx) = mpsc::channel(128);
+            let run = run_backups(
+                vec![BackupTarget {
+                    ssh_port: None,
+                    telnet_port: None,
+                    address: "127.0.0.1".into(),
+                    name: "seed-name".into(),
+                    commands: Vec::new(),
+                    site: String::new(),
+                }],
+                creds(own),
+                opts,
+                Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                stamp.into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await;
+            assert_eq!(run.saved.len(), 1, "{:?}", run.failed);
+            let mut said = Vec::new();
+            while let Ok(e) = rx.try_recv() {
+                if let BackupEvent::LoginRefused(which) = e {
+                    said.push(which);
+                }
+            }
+            said
+        }
+    };
+    let said = run("not-this-one", "20260828-120000").await;
+    assert_eq!(
+        said,
+        [LoginRefused {
+            address: "127.0.0.1".into(),
+            name: "ACCESS-SW-07".into(),
+            refused: LoginName {
+                label: None,
+                user: creds("x").username,
+            },
+            used: LoginName {
+                label: Some("Core login".into()),
+                user: "netops".into(),
+            },
+        }]
+    );
+    let sent = serde_json::to_string(&BackupEvent::LoginRefused(said[0].clone())).unwrap();
+    assert!(
+        sent.contains("loginRefused")
+            && !sent.contains("correct-horse")
+            && !sent.contains("not-this-one"),
+        "{sent}"
+    );
+    assert!(run("correct-horse", "20260828-130000").await.is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A device that cannot be reached, or lets nobody in, fails in the words
+/// the run is given, told the port dialled; and no reason carries the
+/// operating system's number for an error.
+#[tokio::test]
+async fn a_device_that_is_not_reached_fails_in_the_runs_own_words() {
+    let closed = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let root = temp_root("words");
+    let failed = |port: u16, words: bool| {
+        let mut opts = options(root.clone(), port, vec![BackupKind::Running]);
+        if words {
+            opts.words = corelens_discover::capture::FailureWords {
+                unreached: |address, port, telnet, _| {
+                    format!("WORDS {address} {port} telnet={telnet}.")
+                },
+                ..Default::default()
+            };
+            opts.fallback_credentials = vec![creds("also-not-it")];
+        }
+        async move {
+            let (tx, _rx) = mpsc::channel(128);
+            let run = run_backups(
+                vec![BackupTarget {
+                    ssh_port: None,
+                    telnet_port: None,
+                    address: "127.0.0.1".into(),
+                    name: "seed-name".into(),
+                    commands: Vec::new(),
+                    site: String::new(),
+                }],
+                creds("not-this-one"),
+                opts,
+                Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                "20260828-120000".into(),
+                tx,
+                CancellationToken::new(),
+            )
+            .await;
+            assert_eq!(run.failed.len(), 1);
+            run.failed[0].reason.clone()
+        }
+    };
+    assert_eq!(
+        failed(closed, true).await,
+        format!("WORDS 127.0.0.1 {closed} telnet=false.")
+    );
+    let bare = failed(closed, false).await;
+    assert!(!bare.contains("os error"), "{bare}");
+    let port = start("ACCESS-SW-07", false).await;
+    let refused = failed(port, true).await;
+    assert!(
+        refused.starts_with(&format!("WORDS 127.0.0.1 {port} telnet=false."))
+            && refused.ends_with("offered too, and refused."),
+        "{refused}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// The device's own tables are filed with its backup when asked for, each
 /// asked once; what the device refuses is left out, not filed as an error.
 #[tokio::test]
@@ -1296,6 +1516,8 @@ async fn a_backup_files_the_devices_tables_beside_its_configuration() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-TABLES".into(),
             commands: Vec::new(),
@@ -1375,6 +1597,8 @@ async fn a_nexus_backup_files_every_vrfs_tables_not_the_default_alone() {
 
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "NX-LEAF-EXAMPLE".into(),
             commands: Vec::new(),
@@ -1453,6 +1677,8 @@ async fn a_configuration_missing_its_closing_line_is_filed_and_marked() {
         let (tx, _rx) = mpsc::channel(128);
         let run = run_backups(
             vec![BackupTarget {
+                ssh_port: None,
+                telnet_port: None,
                 address: "127.0.0.1".into(),
                 name: name.into(),
                 commands: Vec::new(),
@@ -1486,6 +1712,8 @@ async fn a_backup_without_the_tables_asks_for_none() {
     let (tx, _rx) = mpsc::channel(128);
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "SW-PLAIN".into(),
             commands: Vec::new(),
@@ -1523,6 +1751,8 @@ async fn a_device_listed_twice_is_backed_up_once() {
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let (tx, _rx) = mpsc::channel(128);
     let target = || BackupTarget {
+        ssh_port: None,
+        telnet_port: None,
         address: "127.0.0.1".into(),
         name: "SW-TWICE".into(),
         commands: Vec::new(),
@@ -1605,6 +1835,8 @@ async fn ssh_then_telnet_sends_nothing_over_telnet_after_a_login_was_refused() {
     let (tx, _rx) = mpsc::channel(128);
     let run = run_backups(
         vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: "127.0.0.1".into(),
             name: "x".into(),
             commands: Vec::new(),
@@ -1693,6 +1925,8 @@ fn listed(devices: &[(&str, &str)]) -> Vec<BackupTarget> {
     devices
         .iter()
         .map(|(ip, name)| BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
             address: ip.to_string(),
             name: name.to_string(),
             commands: Vec::new(),
@@ -1872,5 +2106,565 @@ async fn two_devices_of_one_name_read_together_are_both_kept() {
     for s in &run.saved {
         assert!(std::path::Path::new(&s.path).exists(), "{}", s.path);
     }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// ------------------------------------------------- asked again, not filed
+
+use corelens_discover::capture::{
+    file_reading, history, read_again, reread_of, Reread, RereadError, RereadStep,
+};
+use corelens_discover::showcmd::Paging;
+
+fn one(name: &str) -> BackupTarget {
+    BackupTarget {
+        ssh_port: None,
+        telnet_port: None,
+        address: "127.0.0.1".into(),
+        name: name.into(),
+        commands: Vec::new(),
+        site: String::new(),
+    }
+}
+
+/// Every file under `root`, by its path from there.
+fn files_under(root: &std::path::Path) -> Vec<String> {
+    fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, root, out);
+            } else {
+                out.push(p.strip_prefix(root).unwrap().to_string_lossy().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+/// A fake switch that counts the sessions that have ended, and holds its
+/// configuration at `gate` when given one.
+async fn start_counted(
+    hostname: &str,
+    gate: Option<Arc<Gate>>,
+) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    let ended = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let key =
+        russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519).unwrap();
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(600)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let switch = FakeSwitch {
+        hostname: hostname.to_string(),
+        stuck_in_user_mode: false,
+        enabled: Arc::new(std::sync::Mutex::new(false)),
+        pages: Arc::new(std::sync::Mutex::new(Vec::new())),
+        received: Arc::new(std::sync::Mutex::new(Vec::new())),
+        fortios: None,
+        ftd: false,
+        gate,
+    };
+    let count = Arc::clone(&ended);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let config = Arc::clone(&config);
+            let count = Arc::clone(&count);
+            let switch = FakeSwitch {
+                enabled: Arc::new(std::sync::Mutex::new(false)),
+                pages: Arc::new(std::sync::Mutex::new(Vec::new())),
+                ..switch.clone()
+            };
+            tokio::spawn(async move {
+                if let Ok(running) = server::run_stream(config, stream, switch).await {
+                    let _ = running.await;
+                }
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            });
+        }
+    });
+    (port, ended)
+}
+
+/// Waits until `count` reaches `n`, for as long as a slow machine may take.
+async fn until_ended(count: &std::sync::atomic::AtomicUsize, n: usize) -> bool {
+    for _ in 0..600 {
+        if count.load(std::sync::atomic::Ordering::SeqCst) >= n {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// A configuration asked of the device again is, to the byte, what a backup
+/// of it files; nothing is written by the asking; and kept, it is one more
+/// capture of that device, named and judged as a backup's own.
+#[tokio::test]
+async fn a_configuration_asked_again_is_a_backups_own_text_and_is_written_only_when_kept() {
+    let (port, ended) = start_counted("LIVE-SW", None).await;
+    let root = temp_root("asked-again");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(128);
+    let opts = options(root.clone(), port, vec![BackupKind::Running]);
+
+    let run = run_backups(
+        vec![one("drawn-name")],
+        creds("correct-horse"),
+        opts.clone(),
+        Arc::clone(&store),
+        "20260828-120000".into(),
+        tx.clone(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    let filed = std::fs::read_to_string(&run.saved[0].path).unwrap();
+    let before = files_under(&root);
+    assert_eq!(before.len(), 1, "{before:?}");
+    let name = std::path::Path::new(&run.saved[0].path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let what = reread_of(&name, &filed).expect("a configuration can be asked for again");
+    assert_eq!(what, Reread::Configuration(BackupKind::Running));
+
+    let steps = std::sync::Mutex::new(Vec::new());
+    let reading = read_again(
+        &one("LIVE-SW"),
+        &creds("correct-horse"),
+        &opts,
+        &what,
+        Paging::Auto,
+        "20260828-130000",
+        Arc::clone(&store),
+        &tx,
+        &|s| {
+            steps.lock().unwrap().push(match s {
+                RereadStep::Connecting => "connecting".to_string(),
+                RereadStep::Asking {
+                    command,
+                    done,
+                    total,
+                } => format!("{command} {done}/{total}"),
+            })
+        },
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("the device was asked again: {e}"));
+    assert_eq!(reading.text, filed, "what a backup files, to the byte");
+    assert_eq!(reading.name, "LIVE-SW");
+    assert_eq!(reading.commands, ["show running-config"]);
+    assert!(!reading.ends_early);
+    assert!(!reading.telnet, "reached over SSH");
+    assert_eq!(
+        *steps.lock().unwrap(),
+        ["connecting", "show running-config 0/1"]
+    );
+    assert_eq!(files_under(&root), before, "asking wrote a file");
+    assert!(
+        until_ended(&ended, 2).await,
+        "the session was left open after the device answered"
+    );
+
+    // Kept: one more capture, where and as a backup files it.
+    let saved = file_reading(&root, None, "20260828-130000", &reading).unwrap();
+    assert!(saved.unchanged, "the same configuration, read twice");
+    assert_eq!(saved.kind, BackupKind::Running);
+    assert!(
+        saved
+            .path
+            .ends_with("LIVE-SW/20260828-130000-running-config-LIVE-SW-127.0.0.1-2026-08-28.txt"),
+        "{}",
+        saved.path
+    );
+    assert_eq!(std::fs::read_to_string(&saved.path).unwrap(), filed);
+    let rows = history(&root, "LIVE-SW");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].stamp.as_deref(), Some("20260828-130000"));
+    assert_eq!(rows[0].previous.as_deref(), Some(name.as_str()));
+    assert_eq!(rows[0].changed, Some(false));
+    assert_eq!(
+        (rows[0].not_again, rows[0].address.as_deref()),
+        (None, Some("127.0.0.1"))
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Show commands are asked again from the capture's own list, in its order,
+/// and what comes back is the file a backup of the same moment would write.
+#[tokio::test]
+async fn show_commands_are_asked_again_from_the_captures_own_list() {
+    let (port, received) = start_with_log("SW-AGAIN", false).await;
+    let root = temp_root("show-again");
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(128);
+    let opts = show_options(
+        root.clone(),
+        port,
+        Vec::new(),
+        &["show version", "show clock"],
+        Paging::CiscoAsa,
+    );
+    let run = run_backups(
+        vec![BackupTarget {
+            ssh_port: None,
+            telnet_port: None,
+            commands: vec!["show bogus".into()],
+            ..one("SW-AGAIN")
+        }],
+        creds("correct-horse"),
+        opts.clone(),
+        Arc::clone(&store),
+        "20260101-120000".into(),
+        tx.clone(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(run.failed.is_empty(), "{:?}", run.failed);
+    let filed = std::fs::read_to_string(&run.saved[0].path).unwrap();
+    let name = std::path::Path::new(&run.saved[0].path)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+    let what = reread_of(&name, &filed).unwrap();
+    assert_eq!(
+        what,
+        Reread::Show(vec![
+            "show version".into(),
+            "show clock".into(),
+            "show bogus".into()
+        ])
+    );
+    let sent_by_the_backup = received.lock().unwrap().len();
+    let before = files_under(&root);
+
+    let reading = read_again(
+        &one("SW-AGAIN"),
+        &creds("correct-horse"),
+        &opts,
+        &what,
+        Paging::CiscoAsa,
+        "20260101-120000",
+        Arc::clone(&store),
+        &tx,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("the device was asked again: {e}"));
+    assert_eq!(reading.kind, BackupKind::ShowCommands);
+    assert_eq!(reading.text, filed, "the file a backup writes, to the byte");
+    let sent: Vec<String> = received.lock().unwrap()[sent_by_the_backup..]
+        .iter()
+        .filter(|c| c.starts_with("show "))
+        .cloned()
+        .collect();
+    assert_eq!(sent, ["show version", "show clock", "show bogus"]);
+    assert_eq!(files_under(&root), before, "asking wrote a file");
+
+    // Kept under another moment, it is a second show-commands capture.
+    let saved = file_reading(&root, None, "20260101-130000", &reading).unwrap();
+    assert_eq!(saved.kind, BackupKind::ShowCommands);
+    let captures: Vec<String> = files_under(&root)
+        .into_iter()
+        .filter(|f| f.ends_with(".txt"))
+        .collect();
+    assert_eq!(captures.len(), 2, "{captures:?}");
+    // Noted in its folder as kept from a comparison, and no run of its own.
+    let kept = corelens_discover::capture::kept_from_comparison(
+        std::path::Path::new(&saved.path).parent().unwrap(),
+    );
+    assert!(
+        kept.len() == 1 && saved.path.ends_with(kept.iter().next().unwrap().as_str()),
+        "{kept:?}"
+    );
+    let runs: Vec<String> = corelens_discover::compare::list_runs(&root)
+        .into_iter()
+        .map(|r| r.stamp)
+        .collect();
+    assert_eq!(runs, ["20260101-120000"]);
+    assert!(saved
+        .path
+        .contains("20260101-130000-show-commands-SW-AGAIN"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A list with a command that is not a read is refused whole, before any
+/// connection: nothing listens where this one points, and the answer is the
+/// refusal, not that nothing answered.
+#[tokio::test]
+async fn a_capture_naming_a_command_that_is_not_a_read_is_refused_before_any_connection() {
+    let port = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let root = temp_root("not-a-read");
+    let (tx, _rx) = mpsc::channel(128);
+    let refused = read_again(
+        &one("SW-X"),
+        &creds("correct-horse"),
+        &options(root.clone(), port, Vec::new()),
+        &Reread::Show(vec!["show version".into(), "reload".into()]),
+        Paging::Auto,
+        "20260101-120000",
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        &tx,
+        &|_| panic!("no step is taken"),
+        &CancellationToken::new(),
+    )
+    .await;
+    match refused {
+        Err(RereadError::NotAllowed(list)) => {
+            assert_eq!(list.len(), 1, "{list:?}");
+            assert_eq!(list[0].0, "reload");
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("a list with `reload` in it was run"),
+    }
+    assert!(files_under(&root).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A list longer than one device is asked again at once is refused whole,
+/// before any connection, and not in the words of a device's answer: no
+/// device was asked anything.
+#[tokio::test]
+async fn a_list_longer_than_a_device_is_asked_again_at_once_is_refused_before_any_connection() {
+    use corelens_discover::capture::MAX_REREAD_COMMANDS;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dialled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&dialled);
+    tokio::spawn(async move {
+        while let Ok((_s, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let root = temp_root("too-many");
+    let (tx, _rx) = mpsc::channel(128);
+    let listed: Vec<String> = (0..=MAX_REREAD_COMMANDS)
+        .map(|i| format!("show vlan id {}", i + 1))
+        .collect();
+    let refused = read_again(
+        &one("SW-X"),
+        &creds("correct-horse"),
+        &options(root.clone(), port, Vec::new()),
+        &Reread::Show(listed),
+        Paging::Auto,
+        "20260101-120000",
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        &tx,
+        &|_| panic!("no step is taken"),
+        &CancellationToken::new(),
+    )
+    .await;
+    match refused {
+        Err(e @ RereadError::TooMany(_)) => {
+            let said = e.to_string();
+            assert!(
+                said.starts_with("Nothing was run.")
+                    && said.contains(&format!("{} commands", MAX_REREAD_COMMANDS + 1))
+                    && said.contains(&format!("the {MAX_REREAD_COMMANDS} a device is asked")),
+                "{said}"
+            );
+        }
+        Err(other) => panic!("refused for another reason: {other}"),
+        Ok(_) => panic!("a list longer than the limit was run"),
+    }
+    assert_eq!(
+        dialled.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the device was dialled"
+    );
+    assert!(files_under(&root).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Stopped while the device is still answering: the answer is given up, the
+/// session is closed, and there is nothing to keep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_while_the_device_answers_closes_the_session_and_keeps_nothing() {
+    let gate = Gate::closed();
+    let (port, ended) = start_counted("HELD-SW", Some(Arc::clone(&gate))).await;
+    let root = temp_root("stopped-again");
+    let (tx, _rx) = mpsc::channel(128);
+    let cancel = CancellationToken::new();
+    let opts = patient(root.clone(), port);
+    let asking = {
+        let cancel = cancel.clone();
+        tokio::spawn(async move {
+            read_again(
+                &one("HELD-SW"),
+                &creds("correct-horse"),
+                &opts,
+                &Reread::Configuration(BackupKind::Running),
+                Paging::Auto,
+                "20260101-120000",
+                Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                &tx,
+                &|_| {},
+                &cancel,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(120), gate.until_arrived(1))
+        .await
+        .expect("the device was asked for its configuration");
+    cancel.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(60), asking)
+        .await
+        .expect("Stop ended the asking without waiting for the device")
+        .unwrap();
+    assert!(
+        matches!(outcome, Err(RereadError::Cancelled)),
+        "it was stopped"
+    );
+    // The device finishes its sentence to nobody, and sees the session end.
+    gate.release();
+    assert!(
+        until_ended(&ended, 1).await,
+        "the session was left open after Stop"
+    );
+    assert!(files_under(&root).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// What cannot be read is said in words, each for its own reason, and
+/// nothing is returned to keep.
+#[tokio::test]
+async fn a_device_that_cannot_answer_says_why() {
+    let root = temp_root("cannot-answer");
+    let (tx, _rx) = mpsc::channel(128);
+    let ask = |port: u16, password: &'static str, what: Reread, root: std::path::PathBuf| {
+        let tx = tx.clone();
+        async move {
+            read_again(
+                &one("SW-Y"),
+                &creds(password),
+                &options(root, port, Vec::new()),
+                &what,
+                Paging::Auto,
+                "20260101-120000",
+                Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+                &tx,
+                &|_| {},
+                &CancellationToken::new(),
+            )
+            .await
+            .err()
+            .map(|e| {
+                let said = e.to_string();
+                (e, said)
+            })
+        }
+    };
+    let running = || Reread::Configuration(BackupKind::Running);
+
+    // The login is refused.
+    let port = start("SW-Y", false).await;
+    let (why, said) = ask(port, "not-the-password", running(), root.clone())
+        .await
+        .expect("a refused login is an error");
+    assert!(matches!(why, RereadError::Connect { .. }), "{said}");
+    assert!(said.contains("rejected the credentials"), "{said}");
+
+    // Nothing listens there.
+    let closed = {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (why, said) = ask(closed, "correct-horse", running(), root.clone())
+        .await
+        .expect("an address nothing answers on is an error");
+    assert!(matches!(why, RereadError::Connect { .. }), "{said}");
+    assert!(said.contains("could not reach"), "{said}");
+
+    // The device stays in user mode, where a configuration is not read.
+    let stuck = start("SW-Y", true).await;
+    let (why, said) = ask(stuck, "correct-horse", running(), root.clone())
+        .await
+        .expect("user mode is an error");
+    assert!(matches!(why, RereadError::Device(_)), "{said}");
+    assert!(said.contains("stayed in user mode"), "{said}");
+
+    // An FTD keeps no startup configuration to ask for, and is not asked.
+    let (ftd, received) = start_any("", false, None, true).await;
+    let (why, said) = ask(
+        ftd,
+        "correct-horse",
+        Reread::Configuration(BackupKind::Startup),
+        root.clone(),
+    )
+    .await
+    .expect("a configuration the platform does not keep is an error");
+    assert!(matches!(why, RereadError::Device(_)), "{said}");
+    assert!(said.contains("no startup configuration"), "{said}");
+    assert!(
+        !received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("startup")),
+        "it was asked all the same"
+    );
+
+    // The device refuses every command of the list.
+    let (why, said) = ask(
+        port,
+        "correct-horse",
+        Reread::Show(vec!["show bogus".into()]),
+        root.clone(),
+    )
+    .await
+    .expect("a list the device refuses whole is an error");
+    assert!(matches!(why, RereadError::Device(_)), "{said}");
+    assert!(said.contains("accepted none"), "{said}");
+
+    assert!(files_under(&root).is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A FortiGate's running configuration is asked again with the command a
+/// backup reads it with, which is not `show running-config`.
+#[tokio::test]
+async fn a_fortigate_is_asked_again_the_way_a_backup_reads_it() {
+    let (port, received) = start_device("FGT-AGAIN", false, Some('#')).await;
+    let root = temp_root("fortios-again");
+    let (tx, _rx) = mpsc::channel(128);
+    let reading = read_again(
+        &one("FGT-AGAIN"),
+        &creds("correct-horse"),
+        &options(root.clone(), port, Vec::new()),
+        &Reread::Configuration(BackupKind::Running),
+        Paging::Auto,
+        "20260101-120000",
+        Arc::new(std::sync::Mutex::new(HostKeyStore::new())),
+        &tx,
+        &|_| {},
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("the FortiGate was asked again: {e}"));
+    assert_eq!(reading.commands, ["show full-configuration"]);
+    assert!(
+        reading.text.contains("set hostname \"FGT-AGAIN\""),
+        "{}",
+        reading.text
+    );
+    let sent = received.lock().unwrap().clone();
+    assert!(!sent.iter().any(|c| c == "show running-config"), "{sent:?}");
+    assert!(files_under(&root).is_empty());
     std::fs::remove_dir_all(&root).ok();
 }

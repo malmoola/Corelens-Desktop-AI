@@ -11,21 +11,11 @@ use corelens_discover::vault::{self, VaultHeader, VaultKey};
 
 pub const SERVICE: &str = "Corelens Desktop AI";
 pub const ACCOUNT: &str = "vault-key";
-/// The service names the key was kept under before the app was renamed.
-pub const PREVIOUS_SERVICES: &[&str] = &["Coreview"];
 
 /// The one entry Corelens keeps.
 pub fn entry() -> Result<keyring::Entry, String> {
     keyring::Entry::new(SERVICE, ACCOUNT)
         .map_err(|e| format!("The system keychain is not available: {e}"))
-}
-
-/// The entries an earlier name of the app may have left a key in.
-pub fn previous_entries() -> Vec<keyring::Entry> {
-    PREVIOUS_SERVICES
-        .iter()
-        .filter_map(|service| keyring::Entry::new(service, ACCOUNT).ok())
-        .collect()
 }
 
 pub fn remember(entry: &keyring::Entry, key: &VaultKey) -> Result<(), String> {
@@ -58,31 +48,6 @@ pub fn recall(entry: &keyring::Entry, header: &VaultHeader) -> Result<Recalled, 
     }
 }
 
-/// `recall`, and when nothing is kept under the current name, a key an
-/// earlier name kept is read, moved across and used — so the vault still
-/// opens by itself after the rename, and no key is left behind under a name
-/// nothing reads any more. One the keychain cannot read is passed over: the
-/// passphrase still opens the vault.
-pub fn recall_or_adopt(
-    entry: &keyring::Entry,
-    previous: &[keyring::Entry],
-    header: &VaultHeader,
-) -> Result<Recalled, String> {
-    match recall(entry, header)? {
-        Recalled::NothingKept => {}
-        found => return Ok(found),
-    }
-    for old in previous {
-        let Ok(Recalled::Opened(key)) = recall(old, header) else {
-            continue;
-        };
-        remember(entry, &key)?;
-        let _ = forget(old);
-        return Ok(Recalled::Opened(key));
-    }
-    Ok(Recalled::NothingKept)
-}
-
 /// Removes the kept key. Nothing kept is not an error.
 pub fn forget(entry: &keyring::Entry) -> Result<(), String> {
     match entry.delete_credential() {
@@ -113,60 +78,12 @@ mod tests {
         )
     }
 
-    /// A key Coreview kept still opens the vault after the rename, and is
-    /// moved under the new name rather than left behind.
-    #[test]
-    fn a_key_kept_under_the_earlier_name_is_moved_across() {
-        let entry = mock();
-        let old = mock_under(PREVIOUS_SERVICES[0]);
-        let (header, key) = vault::create("correct horse battery staple").unwrap(); // not a credential
-        remember(&old, &key).unwrap();
-
-        let Recalled::Opened(opened) =
-            recall_or_adopt(&entry, std::slice::from_ref(&old), &header).unwrap()
-        else {
-            panic!("the earlier name's key should open the vault")
-        };
-        let sealed = vault::seal(&key, "a secret").unwrap();
-        assert_eq!(vault::open(&opened, &sealed).unwrap(), "a secret");
-        assert!(
-            matches!(recall(&entry, &header).unwrap(), Recalled::Opened(_)),
-            "kept under the new name"
-        );
-        assert!(
-            matches!(recall(&old, &header).unwrap(), Recalled::NothingKept),
-            "and gone from the old one"
-        );
-    }
-
-    #[test]
-    fn the_current_name_comes_first_and_nothing_anywhere_is_nothing() {
-        let entry = mock();
-        let old = mock_under(PREVIOUS_SERVICES[0]);
-        let (header, key) = vault::create("correct horse battery staple").unwrap(); // not a credential
-        assert!(matches!(
-            recall_or_adopt(&entry, std::slice::from_ref(&old), &header).unwrap(),
-            Recalled::NothingKept
-        ));
-
-        remember(&entry, &key).unwrap();
-        remember(&old, &key).unwrap();
-        assert!(matches!(
-            recall_or_adopt(&entry, std::slice::from_ref(&old), &header).unwrap(),
-            Recalled::Opened(_)
-        ));
-        assert!(
-            matches!(recall(&old, &header).unwrap(), Recalled::Opened(_)),
-            "the old entry is not touched when the new one answers"
-        );
-    }
-
-    /// Corelens Desktop's key is neither shared nor moved: adopting it would
-    /// stop that program's vault opening by itself.
+    /// Corelens Desktop's key is neither shared nor read: reading it would
+    /// open this vault with another program's key, and forgetting it as
+    /// stale would stop that program's vault opening by itself.
     #[test]
     fn corelens_desktop_s_key_is_left_where_it_is() {
-        assert_ne!(SERVICE, "Corelens Desktop");
-        assert!(!PREVIOUS_SERVICES.contains(&"Corelens Desktop"));
+        assert_eq!(SERVICE, "Corelens Desktop AI");
     }
 
     /// The machine's real keychain, under a test account: `cargo test -p

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 
 import { ipc, isDesktop, type HostKeyRow } from '../lib/ipc';
 import { t } from '../i18n';
+import { confirmInApp } from '../lib/ask';
+import { useSectionShown } from './settingsSection';
 
 /**
  * The SSH host keys the open project has remembered, and the ways to forget
@@ -17,7 +19,6 @@ import { t } from '../i18n';
  */
 export function HostKeySettings() {
   const [keys, setKeys] = useState<HostKeyRow[]>([]);
-  const [confirming, setConfirming] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   const refresh = () => {
@@ -27,21 +28,24 @@ export function HostKeySettings() {
       .catch(() => setKeys([]));
   };
 
-  useEffect(refresh, []);
+  // Again each time it is shown: a login tried in the section beside it
+  // records a key.
+  const shown = useSectionShown('hostkeys');
+  useEffect(() => {
+    if (shown) refresh();
+  }, [shown]);
 
-  const clearAll = () => {
+  const clearAll = async () => {
+    setMessage(null);
+    if (!(await confirmInApp(t('hostKeySettings.forgetAllAsk', { count: keys.length }), { yes: t('hostKeySettings.forgetAll'), no: t('hostKeySettings.keepThem'), danger: true }))) return;
     void ipc.clearHostKeys().then((n) => {
-      setConfirming(false);
-      setMessage(
-        n === 0
-          ? 'There were none to forget.'
-          : `Forgot ${t('plural.hostKey', { count: n })}. The next connection to each device is treated as first contact.`,
-      );
+      setMessage(n === 0 ? t('hostKeySettings.noneToForget') : t('hostKeySettings.forgotAll', { count: n }));
       refresh();
     });
   };
 
-  const forget = (host: string) => {
+  const forget = async (host: string) => {
+    if (!(await confirmInApp(t('hostKeySettings.forgetAsk', { host }), { yes: t('hostKeySettings.forgetYes'), no: t('ask.keep'), danger: true }))) return;
     // The row's own id, whole, which the command removes as it is given.
     // It was cut at its first colon to make an address and a port: a pinned
     // certificate's (`tls:192.0.2.10:443`) became the host "tls", an IPv6
@@ -82,8 +86,8 @@ export function HostKeySettings() {
                   <td className="cv-mono">{k.host}</td>
                   <td className="cv-mono cv-fingerprint">{k.fingerprint}</td>
                   <td>
-                    <button type="button" className="cv-btn cv-btn-small" onClick={() => forget(k.host)}>
-                      Forget
+                    <button type="button" className="cv-btn cv-btn-small" onClick={() => void forget(k.host)}>
+                      {t('hostKeySettings.forget')}
                     </button>
                   </td>
                 </tr>
@@ -94,25 +98,9 @@ export function HostKeySettings() {
       )}
 
       <div className="cv-hostkey-actions">
-        {confirming ? (
-          <>
-            <span className="cv-help">
-              Forget all {t('plural.rememberedKey', { count: keys.length })}? Every device
-              becomes first contact again, and a key that has changed will be accepted silently.
-            </span>
-            <button type="button" className="cv-btn cv-btn-small" onClick={() => setConfirming(false)}>
-              {t('hostKeySettings.keepThem')}
-            </button>
-            <button type="button" className="cv-btn cv-btn-small cv-btn-danger" onClick={clearAll}>
-              {t('hostKeySettings.forgetAll')}
-            </button>
-          </>
-        ) : (
-          <button type="button" className="cv-btn cv-btn-small" disabled={keys.length === 0}
-            onClick={() => { setMessage(null); setConfirming(true); }}>
-            {t('hostKeySettings.clearSavedHostKeys')}
-          </button>
-        )}
+        <button type="button" className="cv-btn cv-btn-small" disabled={keys.length === 0} onClick={() => void clearAll()}>
+          {t('hostKeySettings.clearSavedHostKeys')}
+        </button>
       </div>
 
       {message && <p className="cv-help cv-hostkey-message">{message}</p>}

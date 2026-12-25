@@ -45,12 +45,6 @@ stricter of the two holds.
   Clients*, "Values for the pfm_targets Key"). The short user name is the
   one the system gives for the account the application runs as, never one
   taken from the environment.
-- **Mac App Store edition** (not offered at present): whether the App Store
-  sandbox lets the application read `/Library/Managed Preferences` has not
-  been verified. Where it refuses, that place counts as a policy that
-  cannot be read (every key at its strictest, and the refusal listed in
-  Settings → Support). Use the edition the publisher gives out where a
-  policy must hold.
 - **Linux**: only `/etc/corelens-desktop-ai/policy.json` is authoritative.
   Because a person can write their own file under `~/.config`, that file can
   only tighten what `/etc` sets.
@@ -61,8 +55,8 @@ stricter of the two holds.
 |---|---|---|
 | `aiMode` | `off`, `local-only`, `allowed` | `off`: no AI at all. The chat, the terminal assistant, every question to a model, the assistants' tools, investigations, live sessions and the AI bridge are refused. `local-only`: Local only is held on, so questions go only to Ollama or a local AI server whose address is this computer. `allowed`: the person decides. |
 | `aiProviders` | a list of `anthropic`, `openai`, `ollama`, `snowflake`, `local` | Only these providers may be chosen, listed, tested or sent a question. A list of only `ollama` and `local` (or an empty one) also keeps the AI bridge off: an assistant using the bridge may send what it reads to a model elsewhere. On Windows, one `REG_SZ` with the ids separated by commas, or a `REG_MULTI_SZ` with one id per line. |
-| `updateCheck` | `off` | No check for updates and no update installed from within the application; the at-start check cannot be turned on. |
-| `telnet` | `off` | No telnet session in the terminal, and no crawl, backup or collection run that logs in over telnet (telnet only, or SSH then telnet, however the run's setting spells it). |
+| `updateCheck` | `off` | No check for updates and no update installed from within the application; the at-start check cannot be turned on. Going back to the previous version from within the application is refused as well: it asks the same address and fetches an installer the same way. |
+| `telnet` | `off` | No telnet session in the terminal, and no crawl, backup, comparison of a backup with its device, or collection run that logs in over telnet (telnet only, or SSH then telnet, however the run's setting spells it). |
 | `changes` | `off` | No change is proposed, saved or applied: configuration changes and saves on devices, Meraki and FMC API changes, and a Diagnose fix plan's proposals. Putting back a change that was already applied stays possible. |
 | `requireApprover` | `true` | Every approval of a change names a second approver, typed in the approval dialog, who must be someone other than the account signed in to the computer. See below. |
 | `auditSyslog` | `host:port`, `udp://host:port` or `tcp://host:port` | Every project's ledger is forwarded to this syslog server, as RFC 5424 messages over UDP (the default) or TCP. See below. |

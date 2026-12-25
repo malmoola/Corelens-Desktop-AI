@@ -96,6 +96,8 @@ await page.addInitScript(({ p, walkDevice, drawing, netbox }) => {
       if (cmd === "pick_export_target") return Promise.resolve({ token: `t-${next++}`, path: args.folder ? `${args.folder}/${args.filename}` : `/tmp/${args.filename}` });
       if (cmd === "pick_export_folder") return Promise.resolve({ token: `f-${next++}`, path: args.folder ?? "/tmp/picked" });
       if (cmd === "save_export") {
+        // A disk that fills after so many files.
+        if (window.__failSaveAfter !== undefined && window.__exports.length >= window.__failSaveAfter) return Promise.reject("No space left on the disk");
         const bytes = Uint8Array.from(atob(args.contentsB64), (c) => c.charCodeAt(0));
         window.__exports.push({ path: args.path, text: new TextDecoder().decode(bytes) });
         return Promise.resolve(null);
@@ -118,11 +120,30 @@ await page.addInitScript(({ p, walkDevice, drawing, netbox }) => {
           ["BS-ACC-2", "192.0.2.73", "R07", "12", "", "BS-CORE-1"],
         ] },
       ]);
+      // A file of links: one between devices that are drawn, and six rows
+      // naming five devices that are not.
+      if (cmd === "read_spreadsheet" && /links/.test(args.path)) return Promise.resolve([
+        { name: "Links", rows: [
+          ["Source", "Target", "Source port", "Target port"],
+          ["BS-ACC-2", "BS-ACC-1", "Gi0/1", "Gi0/2"],
+          ["BS-ACC-2", "GONE-1", "", ""],
+          ["BS-ACC-1", "GONE-1", "", ""],
+          ["GONE-2", "GONE-1", "", ""],
+          ["GONE-3", "BS-CORE-1", "", ""],
+          ["gone-3", "BS-CORE-1", "", ""],
+          ["GONE-4", "GONE-5", "", ""],
+        ] },
+      ]);
+      // A long inventory with no site in it: sixty devices.
+      if (cmd === "read_spreadsheet" && /long/.test(args.path)) return Promise.resolve([
+        { name: "Devices", rows: [["Hostname", "Type"], ...Array.from({ length: 60 }, (_, i) => [`LONG-SW-${String(i + 1).padStart(2, "0")}`, "access-switch"])] },
+      ]);
       if (cmd === "read_spreadsheet") return Promise.resolve([
         { name: "Title", rows: [["Inventory"]] },
         { name: "Devices", rows: [["Lab inventory, level 2"], ["Hostname", "Mgmt IP", "Backup IP", "Location", "Cabinet"], ["XL-SW1", "192.0.2.61", "198.51.100.61", "Lab", "R02"], ["XL-SW2", "192.0.2.62", "198.51.100.62", "Lab", "R02"]] },
       ]);
-      if (cmd === "read_import") return Promise.resolve(netbox);
+      // A file this run wrote and reads back, or the NetBox export.
+      if (cmd === "read_import") return Promise.resolve(window.__files?.[args.path] ?? netbox);
       if (cmd === "import_drawio") return Promise.resolve(drawing);
       if (cmd === "diagram_pdf_pages" || cmd === "diagram_pdf" || cmd === "diagram_vsdx") return Promise.resolve([37, 80, 68, 70]);
       if (cmd === "save_project_folder") return Promise.resolve(`${args.folder}/${args.name}`);
@@ -216,10 +237,34 @@ await settle(page);
 await panel.getByLabel("Open an Nmap XML report").setInputFiles([{ name: "scan.xml", mimeType: "text/xml", buffer: Buffer.from("<nmaprun/>") }]);
 await settle(page);
 check("an Nmap report fills the sweep's rows", (await panel.locator("tr", { hasText: "192.0.2.9" }).count()) === 1 && /2 hosts up in scan\.xml \(of 10 scanned\)/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
-await panel.locator("button", { hasText: /^Add 2 to diagram/ }).click();
-await settle(page);
+{
+  const steps = () => st(() => window.__cvStore.getState().past.length);
+  const before = await steps();
+  await panel.locator("button", { hasText: /^Add 2 to diagram/ }).click();
+  await settle(page);
+  check("the hosts of a sweep, or of an Nmap report, are added in one step to undo", (await steps()) === before + 1, `${(await steps()) - before} step(s)`);
+}
 const nas = (await allNodes()).find((n) => n.data.addresses?.[0]?.address === "192.0.2.5");
 check("and its hosts are added as a sweep's would be", nas && /nas1/.test(nas.data.label + (nas.data.hostname ?? "")), JSON.stringify(nas?.data));
+
+// ------------------------------------------------ one import, one step
+// Every import is one step to undo, whatever it brings: `imported` presses
+// the button that adds it and holds the page to that, there and back.
+const allPages = () => st(() => { const { doc } = window.__cvStore.getState(); return JSON.stringify([doc.probes.length, ...doc.pages.map((p) => [p.name, p.nodes.length, p.edges.length])]); });
+const imported = async (what, button) => {
+  const was = await allPages();
+  const before = await st(() => window.__cvStore.getState().past.length);
+  await button.click();
+  await settle(page);
+  const now = await allPages();
+  check(`${what} is one step to undo`, now !== was && (await st(() => window.__cvStore.getState().past.length)) === before + 1, `${was} then ${now}, ${await st(() => window.__cvStore.getState().past.length) - before} step(s)`);
+  await st(() => window.__cvStore.getState().undo());
+  await settle(page);
+  check("…and one Undo takes all of it back", (await allPages()) === was, `${was} then ${await allPages()}`);
+  await st(() => window.__cvStore.getState().redo());
+  await settle(page);
+  check("…and one Redo brings all of it again", (await allPages()) === now, `${now} then ${await allPages()}`);
+};
 
 // ------------------------------------------------ spreadsheet mapping
 await tab("From a file");
@@ -252,8 +297,7 @@ check("the heading rows and the links to come are said before anything is added"
   /2 heading rows \("North hall", …\)/.test(await panel.textContent()) && /2 rows name a device they connect to/.test(await panel.textContent()), (await panel.textContent()).slice(0, 400));
 {
   const edgesBefore = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).length);
-  await panel.locator("button", { hasText: /^Add 3 to diagram/ }).click();
-  await settle(page);
+  await imported("a sheet of devices, their links and their sites' frames", panel.locator("button", { hasText: /^Add 3 to diagram/ }));
   const core = await nodeByLabel("BS-CORE-1");
   const acc1 = await nodeByLabel("BS-ACC-1");
   const acc2 = await nodeByLabel("BS-ACC-2");
@@ -276,13 +320,50 @@ check("the heading rows and the links to come are said before anything is added"
   check("the result says so", /Added 3 devices in 2 sites.*Added 2 links/.test(await panel.textContent()), (await panel.textContent()).slice(0, 300));
 }
 
+// ------------------------------------------- a file of links
+await st(() => { window.__picked = "/home/user/links.xlsx"; });
+await panel.locator("button", { hasText: "Choose a file" }).click();
+await settle(page);
+check("a sheet of two device names a row is read as links", (await mapper.getByLabel("Column for Source device").inputValue()) === "0" && (await mapper.getByLabel("Column for Target device").inputValue()) === "1");
+{
+  const preview = await panel.locator("table tbody tr").evaluateAll((trs) => trs.map((tr) => ({
+    lines: Math.max(...[...tr.querySelectorAll("td")].slice(0, 2).map((td) => { const r = document.createRange(); r.selectNodeContents(td); return r.getClientRects().length; })),
+    rule: tr.lastElementChild.textContent,
+  })));
+  check("each name in the preview stands on one line", preview.length === 7 && preview.every((r) => r.lines === 1), JSON.stringify(preview));
+  check("and the rule is in words", preview.every((r) => r.rule === "Both ends up"), JSON.stringify(preview));
+  const edgesBefore = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).length);
+  await panel.locator("button", { hasText: /^Add 7 to diagram/ }).click();
+  await settle(page);
+  const edgesAfter = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).length);
+  const said = (await panel.locator('p[role="status"]').innerText()).trim();
+  check("the link between two drawn devices is added", edgesAfter === edgesBefore + 1, `${edgesBefore} then ${edgesAfter}`);
+  check("what it says adds up to the rows read: one added, six left out",
+    said === 'Added 1 link. 6 rows left out: no device on the diagram is called "GONE-1", "GONE-2", "GONE-3" or one of 2 other names.', said);
+}
+
+// ------------------------------------------- a long inventory
+await st(() => { window.__picked = "/home/user/long.xlsx"; });
+await panel.locator("button", { hasText: "Choose a file" }).click();
+await settle(page);
+await imported("a sheet of sixty devices", panel.locator("button", { hasText: /^Add 60 to diagram/ }));
+{
+  const placed = (await allNodes()).filter((n) => /^LONG-SW-/.test(n.data.label));
+  const xs = placed.map((n) => n.position.x);
+  const ys = placed.map((n) => n.position.y);
+  const wide = Math.max(...xs) - Math.min(...xs) + 76;
+  const tall = Math.max(...ys) - Math.min(...ys) + 76;
+  check("sixty devices from a sheet are all put down, each in a place of its own", placed.length === 60 && new Set(placed.map((n) => `${n.position.x},${n.position.y}`)).size === 60, `${placed.length}`);
+  check("in a block about as wide as a page is, not a strip six across", new Set(xs).size > 6 && wide > tall && wide < tall * 2.5, `${new Set(xs).size} columns, ${wide} by ${tall}`);
+  check("under what was already on the page", Math.min(...ys) > Math.max(...(await allNodes()).filter((n) => !/^LONG-SW-/.test(n.data.label) && n.data.deviceType !== "zone").map((n) => n.position.y)));
+}
+
 // ------------------------------------------------------------ NetBox
 await st(() => { window.__picked = "/home/user/netbox.json"; });
 await panel.locator("button", { hasText: "Choose a file" }).click();
 await settle(page);
 check("a NetBox export is previewed as devices and cables", /2 devices and 1 cable from NetBox/.test(await panel.textContent()));
-await panel.locator("button", { hasText: /^Add 3 to diagram/ }).click();
-await settle(page);
+await imported("a NetBox export's devices and cables", panel.locator("button", { hasText: /^Add 3 to diagram/ }));
 const nb = await nodeByLabel("NB-CORE1");
 check("with role, site, rack and position", nb?.data.deviceType === "core-switch" && nb.data.rack === "R01" && nb.data.rackU === 40 && nb.data.serial === "NB0001", JSON.stringify(nb?.data));
 const nbEdge = await st(() => window.__cvStore.getState().doc.pages[0].edges.find((e) => e.data?.sourcePortLabel === "Te1/0/1"));
@@ -296,12 +377,17 @@ await panel.locator("button", { hasText: "Choose a drawing" }).click();
 await settle(page);
 check("a draw.io drawing is read by its own reader", (await calls("import_drawio")).length === 1 && (await calls("import_visio")).length === 0);
 check("and previewed with what it left out", /not joined to two shapes/.test(await panel.textContent()));
-await panel.locator("button", { hasText: "Add to diagram" }).click();
-await settle(page);
+{
+  const kinds = await panel.locator(".cv-import-table select").first().locator("option").allTextContents();
+  check("the kinds are offered in the palette's words", ["Core switch", "Load balancer", "VM host", "IP phone"].every((k) => kinds.includes(k)) && !kinds.some((k) => /^[a-z0-9]+(-[a-z0-9]+)+$/.test(k)), kinds.join(" | "));
+}
+await imported("a drawing, every page of it", panel.locator("button", { hasText: "Add to diagram" }));
 const drawn = await nodeByLabel("DRAWN-RTR");
 check("a drawn label keeps its formatting", drawn?.data.labelStyle?.bold === true && drawn.data.labelStyle.color === "#ff0000" && drawn.data.labelStyle.size === 16, JSON.stringify(drawn?.data.labelStyle));
 const drawnEdge = await st(() => window.__cvStore.getState().doc.pages.flatMap((pg) => pg.edges).find((e) => e.data?.sourcePortLabel === "Gi0/0" && e.data?.targetPortLabel === "Gi1/0/1"));
 check("and a routed line keeps its bend", drawnEdge?.data.waypoints?.length === 1 && drawnEdge.data.pathType === "step", JSON.stringify(drawnEdge?.data));
+
+check("and its two ports once, at its ends, not again at its middle", drawnEdge?.data.label === "", JSON.stringify(drawnEdge?.data.label));
 
 // ------------------------------------------------------------- exports
 await st(() => window.__cvStore.getState().setActivePage?.("p1"));
@@ -401,6 +487,85 @@ await exportButton("Diagram as PDF");
 const pdf = (await calls("diagram_pdf_pages")).at(-1)?.args.svgs;
 check("a PDF of every page is one document of pages", pdf?.length === pagesCount && pdf.every((s) => s.includes("<svg")));
 
+// SVG and PNG of every page: one folder asked for once, every page's file
+// written into it with no dialog of its own, and one line at the end. Each
+// page used to bring a save dialog, and each file's line replaced the last.
+{
+  const everyPage = async (button) => {
+    await clearExports();
+    const folders = (await calls("pick_export_folder")).length;
+    const targets = (await calls("pick_export_target")).length;
+    await exportButton(button);
+    await page.waitForFunction((want) => window.__exports.length >= want, pagesCount, { timeout: 15000 }).catch(() => {});
+    await settle(page);
+    return {
+      folders: (await calls("pick_export_folder")).length - folders,
+      targets: (await calls("pick_export_target")).slice(targets).map((c) => c.args),
+      files: await exported(),
+      said: await statusLine(),
+    };
+  };
+  const svgs = await everyPage("Diagram as SVG");
+  check("an SVG of every page asks for a folder once and writes a file a page into it",
+    svgs.folders === 1 && svgs.targets.length === pagesCount && svgs.targets.every((a) => a.folder === "/tmp/picked" && /\.svg$/.test(a.filename))
+      && new Set(svgs.targets.map((a) => a.filename)).size === pagesCount && svgs.files.length === pagesCount && svgs.files.every((f) => f.text.includes("<svg")),
+    JSON.stringify({ folders: svgs.folders, targets: svgs.targets }));
+  check("and says how many files went where, in one line", new RegExp(`^Saved ${pagesCount} files in /tmp/picked`).test(svgs.said), svgs.said);
+  check("the folder is chosen without a token left behind for it", (await calls("pick_export_folder")).at(-1)?.args.onlyPath === true, JSON.stringify((await calls("pick_export_folder")).at(-1)?.args));
+
+  const pngs = await everyPage("Diagram as PNG");
+  check("a PNG of every page does the same, and each file is a picture",
+    pngs.folders === 1 && pngs.targets.length === pagesCount && pngs.targets.every((a) => a.folder === "/tmp/picked" && /\.png$/.test(a.filename))
+      && pngs.files.length === pagesCount && pngs.files.every((f) => f.text.slice(1, 4) === "PNG"),
+    JSON.stringify({ folders: pngs.folders, targets: pngs.targets, heads: pngs.files.map((f) => f.text.slice(1, 4)) }));
+  check("with its one line", new RegExp(`^Saved ${pagesCount} files in /tmp/picked`).test(pngs.said) && !/usual scale|Not written/.test(pngs.said), pngs.said);
+
+  // A file that cannot be written stops the export, and the line still
+  // says what was written before it, what was not, and why, with the
+  // folder to show.
+  await st(() => { window.__failSaveAfter = 1; });
+  const full = await everyPage("Diagram as SVG");
+  await st(() => { window.__failSaveAfter = undefined; });
+  const shown = await st(() => window.__cvStore.getState().statusWritten?.path ?? null);
+  check("a write that fails part way says the files already written and the pages not written",
+    full.files.length === 1 && full.targets.length === 2
+      && /^Saved 1 file in \/tmp\/picked/.test(full.said) && /Not written: /.test(full.said) && /No space left on the disk/.test(full.said)
+      && full.said.split("Not written: ")[1].split(". ")[0].split(", ").length === pagesCount - 1,
+    full.said);
+  check("and offers the folder of the one written", shown === `/tmp/picked/${full.targets[0]?.filename}`, String(shown));
+
+  // A page far wider than a canvas can be at twice its size: the picture is
+  // drawn at the scale that fits and the line says which, and the file is
+  // still a picture. Long and thin, so the drawing itself stays small.
+  const docBefore = await st(() => {
+    const s = window.__cvStore.getState();
+    window.__docBeforeWide = s.doc;
+    const pages = s.doc.pages.map((pg) => (pg.id === "p1" ? { ...pg, nodes: pg.nodes.map((n) => (n.id === "b" ? { ...n, position: { x: 20000, y: n.position.y } } : n)) } : pg));
+    window.__cvStore.setState({ doc: { ...s.doc, pages } });
+    return true;
+  });
+  await settle(page);
+  const wide = await everyPage("Diagram as PNG");
+  check("a page too wide for twice its size is drawn at a lower scale, and the line says so",
+    docBefore && wide.files.length === pagesCount && wide.files.every((f) => f.text.slice(1, 4) === "PNG") && /^Saved \d+ files in \/tmp\/picked.*\. 1 page was drawn below its usual scale/.test(wide.said), wide.said);
+  await menu.locator("summary").click();
+  await settle(page);
+  await menu.getByLabel("Pages to export").selectOption("page");
+  await menu.locator("summary").click();
+  await clearExports();
+  await exportButton("Diagram as PNG");
+  await page.waitForFunction(() => window.__exports.length >= 1, null, { timeout: 15000 }).catch(() => {});
+  await settle(page);
+  check("one page alone says the scale its file was drawn at",
+    /^Drawn at 0\.\d+ times the page’s size, not 2, .* Saved .*\.png/.test(await statusLine()) && (await exported())[0]?.text.slice(1, 4) === "PNG", await statusLine());
+  await st(() => { window.__cvStore.setState({ doc: window.__docBeforeWide }); });
+  await menu.locator("summary").click();
+  await settle(page);
+  await menu.getByLabel("Pages to export").selectOption("all");
+  await menu.locator("summary").click();
+  await settle(page);
+}
+
 await clearExports();
 await exportButton("Ports as CSV");
 await exportButton("VLANs as CSV");
@@ -458,6 +623,54 @@ await exportButton("Project as a folder");
 const pickedFolder = (await calls("pick_export_folder")).at(-1)?.args;
 const folder = (await calls("save_project_folder")).at(-1)?.args;
 check("a project saves as a folder of JSON and YAML", pickedFolder?.folder === "/home/user/exports" && typeof folder?.token === "string" && folder.token.startsWith("f-") && !("folder" in folder) && folder.name === "import-lab" && folder.json.startsWith("{") && folder.yaml.startsWith("# A readable copy") && !folder.json.includes('"vault"'), JSON.stringify(folder && { ...folder, json: folder.json.slice(0, 40), yaml: folder.yaml.slice(0, 60) }));
+
+// ------------------------------------------- the page's own links, read back
+// What "Devices and links as CSV" writes, a spreadsheet import reads. A link
+// to a shape drawn about the diagram, a cloud here, is a link of the page:
+// it is in the file, and it comes back from it. A section of the cloud's
+// name round them both does not take its end.
+{
+  await st(() => {
+    const s = window.__cvStore.getState();
+    s.addPage("Uplink");
+    const at = (id, label, deviceType, x, y, w, h) => ({ id, type: "device", position: { x, y }, width: w, height: h, data: { label, deviceType, tags: [], addresses: [], locked: false, maintenance: false, showDetails: false } });
+    s.addNode(at("up-zone", "Internet", "zone", -80, -80, 700, 300));
+    s.addNode(at("up-rtr", "UP-RTR-1", "router", 0, 0, 76, 76));
+    s.addNode(at("up-cloud", "Internet", "cloud", 360, 0, 160, 100));
+    s.addEdge({ id: "up-link", source: "up-rtr", target: "up-cloud", type: "live", data: { sourcePortLabel: "Gi0/0/1", targetPortLabel: "", label: "Uplink", enabled: true, maintenance: false, healthRule: { type: "manual", manualStatus: "unknown" } } });
+  });
+  await settle(page);
+  await menu.locator("summary").click();
+  await settle(page);
+  await menu.getByLabel("Pages to export").selectOption("page");
+  await menu.locator("summary").click();
+  await clearExports();
+  await exportButton("Devices and links as CSV");
+  const written = (await exported()).find((e) => /^\uFEFF?Source name,Target name,/.test(e.text));
+  check("the links CSV of a page writes a link that ends on a shape", /^UP-RTR-1,Internet,Gi0\/0\/1,,Uplink,/m.test(written?.text ?? ""), written?.text);
+  await menu.locator("summary").click();
+  await settle(page);
+  await menu.getByLabel("Pages to export").selectOption("all");
+  await menu.locator("summary").click();
+  // The link gone from the page, the file is what has it.
+  await st((text) => {
+    window.__files = { "/home/user/uplink-links.csv": text };
+    window.__picked = "/home/user/uplink-links.csv";
+    window.__cvStore.getState().onEdgesChange([{ type: "remove", id: "up-link" }]);
+  }, written?.text ?? "");
+  await settle(page);
+  await tab("From a file");
+  await settle(page);
+  await panel.locator("button", { hasText: "Choose a file" }).click();
+  await settle(page);
+  check("the file the export wrote is read as links", (await mapper.getByLabel("Column for Source device").inputValue()) === "0" && (await mapper.getByLabel("Column for Target device").inputValue()) === "1");
+  await panel.locator("button", { hasText: /^Add 1 to diagram/ }).click();
+  await settle(page);
+  const said = (await panel.locator('p[role="status"]').innerText()).trim();
+  const back = await st(() => { const s = window.__cvStore.getState(); return s.doc.pages.find((pg) => pg.id === s.doc.activePageId).edges.map((e) => ({ source: e.source, target: e.target, port: e.data.sourcePortLabel, label: e.data.label })); });
+  check("read back, the link to the shape is added again", said === "Added 1 link.", said);
+  check("…between the router and the cloud, with its port and its label", JSON.stringify(back) === JSON.stringify([{ source: "up-rtr", target: "up-cloud", port: "Gi0/0/1", label: "Uplink" }]), JSON.stringify(back));
+}
 
 await browser.close();
 console.log(failures ? `\n${failures} check(s) failed` : "\nall checks passed");

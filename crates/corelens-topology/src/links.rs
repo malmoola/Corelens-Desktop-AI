@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 // whichever engine heard it.
 pub(crate) use corelens_discover::lldp::model_and_version;
 
+use corelens_discover::lldp::reads_like_a_port;
+
 use crate::filters::dialects;
 use crate::identity::{
     name_key, never_identifies, reached_on, serial_in_name, shown_name, stand_in_name, told_by,
@@ -27,6 +29,7 @@ use crate::model::*;
 /// (`by_dkey`, the physical port's key under its OS), and every spelling
 /// its OS is known to use is in `by_key`, so `XGE1/0/49` finds a Comware
 /// switch's `Ten-GigabitEthernet1/0/49`.
+#[derive(Debug, Clone)]
 struct Aliases {
     dialect: Dialect,
     by_dkey: BTreeMap<String, String>,
@@ -79,17 +82,11 @@ fn ifindex_of(r: &Row) -> Option<u32> {
         .and_then(|v| v.trim().parse().ok())
 }
 
-/// node id → its ports' aliases, from each collected device's interface table.
-fn aliases_of(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
-    let mut out: BTreeMap<String, Aliases> = BTreeMap::new();
-    for d in devices {
-        let Some(node) = ids.of_device.get(&d.device_id) else {
-            continue;
-        };
+impl Aliases {
+    /// Takes in one collected device's interface table.
+    fn read(&mut self, d: &DeviceIn) {
+        let a = self;
         let dialect = Dialect::of(d.os.as_deref());
-        let a = out
-            .entry(node.clone())
-            .or_insert_with(|| Aliases::new(dialect));
         // The device's own names first; then a logical interface's
         // physical port and every other spelling, where no name took it.
         let names: Vec<String> = d
@@ -149,7 +146,40 @@ fn aliases_of(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Alias
             }
         }
     }
+}
+
+/// node id → its ports' aliases, from each collected device's interface table.
+fn aliases_of(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Aliases> {
+    let mut out: BTreeMap<String, Aliases> = BTreeMap::new();
+    for d in devices {
+        let Some(node) = ids.of_device.get(&d.device_id) else {
+            continue;
+        };
+        out.entry(node.clone())
+            .or_insert_with(|| Aliases::new(Dialect::of(d.os.as_deref())))
+            .read(d);
+    }
     out
+}
+
+/// One collected device's ports by every name its own tables give them.
+#[derive(Debug, Clone)]
+pub struct PortNames(Aliases);
+
+impl PortNames {
+    pub fn of(d: &DeviceIn) -> PortNames {
+        let mut a = Aliases::new(Dialect::of(d.os.as_deref()));
+        a.read(d);
+        PortNames(a)
+    }
+
+    /// The port `name` spells, by the name the device's interface table has
+    /// for it, which is what the graph's cables are drawn on: a forwarding
+    /// table's `XGE1/0/49` is `Ten-GigabitEthernet1/0/49`. `None` for a name
+    /// that is none of its ports.
+    pub fn named(&self, name: &str) -> Option<String> {
+        self.0.named(name)
+    }
 }
 
 /// Each collected node's ports, so a name from elsewhere (a description,
@@ -222,12 +252,6 @@ fn lacp_owners(devices: &[&DeviceIn], ids: &Identities) -> BTreeMap<String, Stri
     out
 }
 
-/// A description that could be a port's name: one word with a number in it.
-fn looks_like_a_port(s: &str) -> bool {
-    let t = s.trim();
-    !t.is_empty() && !t.contains(char::is_whitespace) && t.chars().any(|c| c.is_ascii_digit())
-}
-
 /// The far port a neighbour row names, looked up in the far device's own
 /// interfaces when it was collected. An ifIndex (Junos's default) or a MAC
 /// (lldpd's) names a port only through that table; a description is a
@@ -243,7 +267,7 @@ fn far_port(
         descr.and_then(|d| {
             aliases
                 .and_then(|a| a.named(d).or_else(|| a.described(d)))
-                .or_else(|| looks_like_a_port(d).then(|| canonical_in(dialect, d)))
+                .or_else(|| reads_like_a_port(d).then(|| canonical_in(dialect, d)))
         })
     };
     match port_id(raw_id) {
@@ -1316,6 +1340,13 @@ fn name_of(graph: &Graph, id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_uplink_described_with_the_far_device_s_name_is_not_a_port_of_that_name() {
+        let far = |descr: &str| far_port(None, Dialect::Junos, "561", Some(descr));
+        assert_ne!(far("DIST-1").as_deref(), Some("DIST-1"));
+        assert_eq!(far("ge-0/1/0").as_deref(), Some("ge-0/1/0"));
+    }
 
     #[test]
     fn a_unifi_switch_s_port_is_its_lldp_description_not_its_id() {

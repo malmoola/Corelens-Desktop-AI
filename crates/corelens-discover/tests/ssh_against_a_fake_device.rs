@@ -24,8 +24,8 @@ use tokio::sync::mpsc;
 
 use corelens_discover::hostkeys::HostKeyStore;
 use corelens_discover::ssh::{
-    open_shell_first_accepted, Credentials, Device, Secret, Shell, SshError, SshOptions,
-    SshProgress,
+    open_shell_first_accepted, BannerAnswer, Credentials, Device, Handshake, Secret, Shell,
+    SshError, SshOptions, SshProgress,
 };
 
 /// How the fake device should behave when asked to authenticate.
@@ -42,7 +42,33 @@ enum AuthStyle {
     /// Refuses the password by asking for it again, for as long as it is
     /// answered: a device that retries inside the exchange.
     AsksAgain,
+    /// Takes no password method. Asks for the password in one hidden
+    /// prompt that does not say "password", once more after an answer
+    /// that is not the password, and then refuses.
+    OtherWords,
+    /// Takes no password method, and its first question is a second
+    /// factor's: a passcode or a choice.
+    PasscodeFirst,
+    /// Refuses the password method, then asks one hidden question in
+    /// other words.
+    OtherWordsAfterPassword,
+    /// Takes no password method. Asks for the password, then has a notice
+    /// accepted with `yes` before the login goes on.
+    NoticeAtLogin,
 }
+
+/// One round of keyboard-interactive that asks `prompt`, shown as it is
+/// typed or hidden.
+fn asks(prompt: &'static str, echo: bool) -> Auth {
+    Auth::Partial {
+        name: "".into(),
+        instructions: "".into(),
+        prompts: vec![(prompt.into(), echo)].into(),
+    }
+}
+
+/// The notice the device with one to accept asks about.
+const NOTICE: &str = "Do you accept and acknowledge the statement above ? (yes/no) : ";
 
 /// What one fake device saw, and what its test tells it: its own, so no
 /// test reads another's counts.
@@ -56,6 +82,11 @@ struct Seen {
     finish_slow: tokio::sync::Notify,
     /// The user name of every login the device was offered.
     users: std::sync::Mutex<Vec<String>>,
+    /// What each round of keyboard-interactive was answered with, in
+    /// order, by the devices that ask in other words or have a notice.
+    answers: std::sync::Mutex<Vec<Vec<String>>>,
+    /// How many times the password method was used.
+    password_method: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Clone)]
@@ -73,8 +104,27 @@ struct FakeDevice {
 impl server::Handler for FakeDevice {
     type Error = russh::Error;
 
+    async fn auth_none(&mut self, _user: &str) -> Result<Auth, Self::Error> {
+        match self.style {
+            // A device that takes no password method says so when asked
+            // what it takes.
+            AuthStyle::OtherWords | AuthStyle::PasscodeFirst | AuthStyle::NoticeAtLogin => {
+                Ok(Auth::Reject {
+                    proceed_with_methods: Some(MethodSet::from(
+                        &[MethodKind::KeyboardInteractive][..],
+                    )),
+                    partial_success: false,
+                })
+            }
+            _ => Ok(Auth::reject()),
+        }
+    }
+
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.seen.users.lock().unwrap().push(user.to_string());
+        self.seen
+            .password_method
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match self.style {
             AuthStyle::PasswordOnly if password == "correct-horse" => Ok(Auth::Accept),
             // Refusing password auth is what pushes a real device's client on
@@ -97,6 +147,49 @@ impl server::Handler for FakeDevice {
             return Ok(Auth::Reject {
                 proceed_with_methods: None,
                 partial_success: false,
+            });
+        }
+
+        if matches!(
+            self.style,
+            AuthStyle::OtherWords
+                | AuthStyle::PasscodeFirst
+                | AuthStyle::OtherWordsAfterPassword
+                | AuthStyle::NoticeAtLogin
+        ) {
+            let given: Option<Vec<String>> =
+                response.map(|r| r.map(|b| String::from_utf8_lossy(&b).to_string()).collect());
+            if let Some(given) = &given {
+                self.seen.answers.lock().unwrap().push(given.clone());
+            }
+            let right = given.as_deref() == Some(&["correct-horse".to_string()][..]);
+            let mut step = self.step.lock().unwrap();
+            return Ok(match (self.style, given.is_some()) {
+                (AuthStyle::OtherWords, _) if right => Auth::Accept,
+                // Asked once more after an answer it does not take, and
+                // refused after the next.
+                (AuthStyle::OtherWords, answered) if !answered || *step == 0 => {
+                    if answered {
+                        *step = 1;
+                    }
+                    asks("Response: ", false)
+                }
+                (AuthStyle::PasscodeFirst, false) => asks("Passcode or option (1-1): ", false),
+                (AuthStyle::OtherWordsAfterPassword, false) => asks("Response: ", false),
+                (AuthStyle::NoticeAtLogin, false) => asks("Password: ", false),
+                (AuthStyle::NoticeAtLogin, true) if *step == 0 && right => {
+                    *step = 1;
+                    asks(NOTICE, true)
+                }
+                (AuthStyle::NoticeAtLogin, true)
+                    if *step == 1 && given.as_deref() == Some(&["yes".to_string()][..]) =>
+                {
+                    Auth::Accept
+                }
+                _ => Auth::Reject {
+                    proceed_with_methods: None,
+                    partial_success: false,
+                },
             });
         }
 
@@ -166,15 +259,17 @@ impl server::Handler for FakeDevice {
 
     async fn pty_request(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _term: &str,
         _cw: u32,
         _rh: u32,
         _pw: u32,
         _ph: u32,
         _modes: &[(russh::Pty, u32)],
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // The request asks for a reply, and a device sends one.
+        session.channel_success(channel)?;
         Ok(())
     }
 
@@ -183,6 +278,7 @@ impl server::Handler for FakeDevice {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
         // A firewall that shows a notice after the login and holds the
         // session until it is accepted, by its name.
         if self.hostname.starts_with("FGT-BANNER") {
@@ -1000,15 +1096,17 @@ impl server::Handler for PaintingDevice {
 
     async fn pty_request(
         &mut self,
-        _channel: ChannelId,
+        channel: ChannelId,
         _term: &str,
         _cw: u32,
         _rh: u32,
         _pw: u32,
         _ph: u32,
         _modes: &[(russh::Pty, u32)],
-        _session: &mut Session,
+        session: &mut Session,
     ) -> Result<(), Self::Error> {
+        // The request asks for a reply, and a device sends one.
+        session.channel_success(channel)?;
         Ok(())
     }
 
@@ -1017,6 +1115,7 @@ impl server::Handler for PaintingDevice {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
         // The copyright notice and the restricted-rights legend, then a
         // keypress it will wait on indefinitely.
         session.data(
@@ -1188,6 +1287,18 @@ async fn a_device_that_never_prompts_leaves_what_it_sent() {
     assert!(
         matches!(error, SshError::CommandTimeout { .. }),
         "got: {error:?}"
+    );
+    // Said as what happened: the login was taken and no prompt came. No
+    // command was running, and none is named.
+    assert!(error.timed_out_logging_in(), "got: {error:?}");
+    let words = error.to_string();
+    assert!(
+        words.starts_with("127.0.0.1 took the login and showed no command prompt in time"),
+        "got: {words}"
+    );
+    assert!(
+        !words.contains("while running") && !words.contains("<login>"),
+        "got: {words}"
     );
 
     let said = kept.lock().unwrap().clone();
@@ -1428,13 +1539,10 @@ async fn a_device_is_asked_what_it_is_and_nothing_else() {
     device.close().await;
 
     assert_eq!(info.hostname, "CORE-SW-01");
-    assert!(
-        info.software
-            .as_deref()
-            .unwrap_or("")
-            .contains("Cisco IOS Software"),
-        "{info:?}"
-    );
+    // The release alone, as a crawl writes it, and no model where the
+    // version text names none: never the text's first line for either.
+    assert_eq!(info.software.as_deref(), Some("15.2(4)E7"), "{info:?}");
+    assert_eq!(info.model, None, "{info:?}");
     assert_eq!(
         info.commands.first().map(String::as_str),
         Some("show version")
@@ -1548,4 +1656,449 @@ async fn a_refused_typed_login_is_offered_once() {
         "the typed password is given to the first ask and to no other"
     );
     assert_eq!(users_offered(&seen), ["typed-user"]);
+}
+
+/// A device that takes only keyboard-interactive and asks for the password
+/// in other words ("Response:", a translated prompt, one an administrator
+/// wrote) is logged in to: its one hidden question in the first round is
+/// answered with the password, once.
+#[tokio::test]
+async fn a_hidden_question_in_other_words_is_answered_with_the_password_once() {
+    let (addr, seen) = start_device_seen(AuthStyle::OtherWords, "EDGE-FW-01").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let device = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await
+    .expect("the one hidden question is the password's");
+    assert_eq!(device.hostname(), "EDGE-FW-01");
+    device.close().await;
+    assert_eq!(
+        *seen.answers.lock().unwrap(),
+        vec![vec!["correct-horse".to_string()]]
+    );
+    assert_eq!(
+        seen.password_method
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the device takes no password method and was offered none"
+    );
+}
+
+/// The same device with a password it does not take asks again, and is
+/// not given the password a second time: the second question gets
+/// nothing, and the login is refused.
+#[tokio::test]
+async fn a_hidden_question_asked_again_is_not_given_the_password_again() {
+    let (addr, seen) = start_device_seen(AuthStyle::OtherWords, "EDGE-FW-02").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = Device::connect(
+        "127.0.0.1",
+        &creds("not-the-password"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(
+        *seen.answers.lock().unwrap(),
+        vec![vec!["not-the-password".to_string()], vec![String::new()]],
+        "the password goes to the first ask and to no other"
+    );
+}
+
+/// A first question that is a second factor's is not answered with the
+/// password, hidden and alone as it is.
+#[tokio::test]
+async fn a_passcode_question_is_never_answered_with_the_password() {
+    let (addr, seen) = start_device_seen(AuthStyle::PasscodeFirst, "EDGE-FW-03").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(*seen.answers.lock().unwrap(), vec![vec![String::new()]]);
+}
+
+/// A password the device refused by the password method is not given to
+/// it again at a question in other words: it went once.
+#[tokio::test]
+async fn a_refused_password_is_not_given_again_at_a_question_in_other_words() {
+    let (addr, seen) = start_device_seen(AuthStyle::OtherWordsAfterPassword, "EDGE-FW-04").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(
+        seen.password_method
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    assert_eq!(*seen.answers.lock().unwrap(), vec![vec![String::new()]]);
+}
+
+fn engine_handshake(banner: Option<BannerAnswer>) -> Handshake {
+    Handshake {
+        legacy: false,
+        patience: Duration::from_secs(10),
+        keepalive: None,
+        banners: banner.into_iter().collect(),
+    }
+}
+
+/// A device that has a notice accepted at the SSH login is opened by a
+/// session that carries the notice's question and its answer: the password
+/// goes to the password's question, the answer to the notice's.
+#[tokio::test]
+async fn a_notice_at_the_login_is_answered_with_what_the_handshake_carries() {
+    let (addr, seen) = start_device_seen(AuthStyle::NoticeAtLogin, "EDGE-FW-05").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let device = Device::open_for_engine(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        &engine_handshake(Some(BannerAnswer {
+            prompt: "Do you accept".into(),
+            answer: "yes".into(),
+        })),
+        None,
+    )
+    .await
+    .map_err(|refused| refused.error)
+    .expect("the notice is accepted and the session opens");
+    device.close().await;
+    assert_eq!(
+        *seen.answers.lock().unwrap(),
+        vec![vec!["correct-horse".to_string()], vec!["yes".to_string()]]
+    );
+}
+
+/// A session that carries several notices (it does not yet know what the
+/// device is) answers the device's own with that notice's answer, and
+/// gives the others' answers to nothing.
+#[tokio::test]
+async fn a_notice_at_the_login_is_answered_from_among_several_carried() {
+    let (addr, seen) = start_device_seen(AuthStyle::NoticeAtLogin, "EDGE-FW-09").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let handshake = Handshake {
+        banners: vec![
+            BannerAnswer {
+                prompt: "(Press 'a' to accept):".into(),
+                answer: "a".into(),
+            },
+            BannerAnswer {
+                prompt: "Do you accept".into(),
+                answer: "yes".into(),
+            },
+        ],
+        ..engine_handshake(None)
+    };
+    let device = Device::open_for_engine(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        &handshake,
+        None,
+    )
+    .await
+    .map_err(|refused| refused.error)
+    .expect("the notice is accepted and the session opens");
+    device.close().await;
+    assert_eq!(
+        *seen.answers.lock().unwrap(),
+        vec![vec!["correct-horse".to_string()], vec!["yes".to_string()]]
+    );
+}
+
+/// With nothing carried for it the notice is answered with nothing, and
+/// never with the password: by an engine's session and by any other.
+#[tokio::test]
+async fn a_notice_at_the_login_with_no_answer_carried_gets_nothing() {
+    let expected = vec![vec!["correct-horse".to_string()], vec![String::new()]];
+
+    let (addr, seen) = start_device_seen(AuthStyle::NoticeAtLogin, "EDGE-FW-06").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = Device::open_for_engine(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        &engine_handshake(None),
+        None,
+    )
+    .await
+    .map_err(|refused| refused.error);
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(*seen.answers.lock().unwrap(), expected);
+
+    let (addr, seen) = start_device_seen(AuthStyle::NoticeAtLogin, "EDGE-FW-07").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let refused = Device::connect(
+        "127.0.0.1",
+        &creds("correct-horse"),
+        options(port_of(&addr)),
+        store,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(*seen.answers.lock().unwrap(), expected);
+}
+
+// --- A login asked for again in the shell ----------------------------------
+//
+// Built from documentation, not from a device: a Cisco AireOS wireless
+// controller takes any SSH login and asks for the user name and the password
+// again in its shell before its first prompt (the Cisco Wireless Controller
+// Command Reference; netmiko's cisco_wlc_ssh.py answers it the same way).
+
+/// What a device with a login of its own in the shell does before its
+/// prompt.
+#[derive(Clone, Copy, PartialEq)]
+enum ShellAsks {
+    /// `User:`, then `Password:`, as a controller does.
+    Login,
+    /// Nothing: a notice that names a user, then its prompt.
+    NoticeOnly,
+    /// A line that holds the question among other words, and no prompt.
+    AmongOtherWords,
+}
+
+#[derive(Clone)]
+struct ShellLoginDevice {
+    asks: ShellAsks,
+    /// The password its shell takes.
+    password: &'static str,
+    /// The line being typed, and every line typed so far.
+    line: Arc<std::sync::Mutex<String>>,
+    typed: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+const CONTROLLER_PROMPT: &str = "(Cisco Controller) >";
+
+impl server::Handler for ShellLoginDevice {
+    type Error = russh::Error;
+
+    // Any SSH login is taken: the shell asks for the real one.
+    async fn auth_password(&mut self, _user: &str, _password: &str) -> Result<Auth, Self::Error> {
+        Ok(Auth::Accept)
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        channel: ChannelId,
+        _term: &str,
+        _cw: u32,
+        _rh: u32,
+        _pw: u32,
+        _ph: u32,
+        _modes: &[(russh::Pty, u32)],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        Ok(())
+    }
+
+    async fn shell_request(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        session.channel_success(channel)?;
+        let greeting = match self.asks {
+            ShellAsks::Login => "\r\n(Cisco Controller) \r\nUser: ".to_string(),
+            ShellAsks::NoticeOnly => {
+                format!("\r\nLast User: admin from 192.0.2.9\r\n{CONTROLLER_PROMPT}")
+            }
+            ShellAsks::AmongOtherWords => "\r\nAuthorised User: ".to_string(),
+        };
+        session.data(channel, greeting.into_bytes())?;
+        Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        for b in data {
+            if *b != b'\n' && *b != b'\r' {
+                self.line.lock().unwrap().push(*b as char);
+                continue;
+            }
+            let line = std::mem::take(&mut *self.line.lock().unwrap());
+            let before = {
+                let mut typed = self.typed.lock().unwrap();
+                typed.push(line.clone());
+                typed.len() - 1
+            };
+            let reply = match (self.asks, before) {
+                (ShellAsks::Login, 0) => format!("{line}\r\nPassword:"),
+                (ShellAsks::Login, 1) if line == self.password => {
+                    format!("\r\n{CONTROLLER_PROMPT}")
+                }
+                (ShellAsks::Login, 1) => "\r\nUser: ".to_string(),
+                (ShellAsks::AmongOtherWords, _) => String::new(),
+                _ => format!("{line}\r\n\r\nIncorrect usage.  Use the '?' or <TAB> key to list commands.\r\n\r\n{CONTROLLER_PROMPT}"),
+            };
+            session.data(channel, reply.into_bytes())?;
+        }
+        Ok(())
+    }
+}
+
+/// The device's address, and every line typed in its shell.
+async fn start_shell_login_device(
+    asks: ShellAsks,
+    password: &'static str,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+        .expect("generate host key");
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(30)),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![key],
+        ..Default::default()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let typed: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let seen = Arc::clone(&typed);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let config = Arc::clone(&config);
+            let handler = ShellLoginDevice {
+                asks,
+                password,
+                line: Arc::default(),
+                typed: Arc::clone(&typed),
+            };
+            tokio::spawn(async move {
+                let _ = server::run_stream(config, stream, handler).await;
+            });
+        }
+    });
+    (addr.to_string(), seen)
+}
+
+/// A controller that asks for the login again in its shell is answered
+/// with the login its SSH server has just taken: the user name at `User:`,
+/// the password at `Password:`, each once, and the session goes on to its
+/// prompt. Left at `User:`, the login read ran out of time and the
+/// controller was a device that stopped responding.
+#[tokio::test]
+async fn a_login_asked_for_again_in_the_shell_is_answered_and_the_prompt_reached() {
+    let (addr, typed) = start_shell_login_device(ShellAsks::Login, "correct-horse").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut opts = options(port_of(&addr));
+    opts.command_timeout = Duration::from_secs(3);
+    let device = Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None)
+        .await
+        .expect("the shell's login is answered");
+    assert_eq!(device.hostname(), "Cisco Controller");
+    let typed_at_login: Vec<String> = typed.lock().unwrap().iter().take(2).cloned().collect();
+    assert_eq!(typed_at_login, ["admin", "correct-horse"]);
+    device.close().await;
+}
+
+/// The user name asked for again after the password is a refused login,
+/// and nothing is typed a second time.
+#[tokio::test]
+async fn a_login_refused_in_the_shell_is_a_refused_login_and_is_not_typed_again() {
+    let (addr, typed) = start_shell_login_device(ShellAsks::Login, "another-fixture").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut opts = options(port_of(&addr));
+    opts.command_timeout = Duration::from_secs(3);
+    let refused = Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None).await;
+    assert!(
+        matches!(refused, Err(SshError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    assert_eq!(*typed.lock().unwrap(), ["admin", "correct-horse"]);
+}
+
+/// Nothing of a login is typed where the device did not ask for one: at a
+/// notice that names a user before the prompt, and at a line that holds
+/// the question among other words.
+#[tokio::test]
+async fn a_login_is_typed_in_a_shell_only_at_its_own_question() {
+    let (addr, typed) = start_shell_login_device(ShellAsks::NoticeOnly, "correct-horse").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut opts = options(port_of(&addr));
+    opts.command_timeout = Duration::from_secs(3);
+    let device = Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None)
+        .await
+        .expect("a device at its prompt");
+    let typed = typed.lock().unwrap().clone();
+    assert!(
+        !typed.iter().any(|l| l == "admin" || l == "correct-horse"),
+        "{typed:?}"
+    );
+    device.close().await;
+
+    let (addr, typed) = start_shell_login_device(ShellAsks::AmongOtherWords, "correct-horse").await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut opts = options(port_of(&addr));
+    opts.command_timeout = Duration::from_secs(2);
+    let quiet = Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None).await;
+    assert!(
+        matches!(&quiet, Err(e) if e.timed_out_logging_in()),
+        "{:?}",
+        quiet.err()
+    );
+    assert!(
+        typed.lock().unwrap().is_empty(),
+        "{:?}",
+        typed.lock().unwrap()
+    );
 }

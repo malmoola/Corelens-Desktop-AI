@@ -39,7 +39,7 @@ export const Page = memo(function Page() {
   const growPage = canvas.growPage ?? true;
   const showMargins = canvas.showMargins ?? false;
   const stored = canvas.sheetRect;
-  const setCanvas = useStore((s) => s.setCanvas);
+  const keepSheet = useStore((s) => s.keepSheet);
   const viewOnly = useStore((s) => s.viewOnly);
   // Only the zoom, so a pan does not redraw the grid, and only in steps:
   // the pattern is drawn again when its gap changes or a line or dot would
@@ -56,14 +56,17 @@ export const Page = memo(function Page() {
   const rect = useStore(drawnSheet);
 
   // Growth is remembered a moment after it happens, not on every frame of the
-  // drag — and never written when nothing grew, so dragging inside the sheet
-  // does not dirty the document.
+  // drag, and never written when nothing grew. Remembering it is not a
+  // change to the project: the sheet's size follows from where the devices
+  // stand, and what moved a device already said the project changed. A page
+  // stored without its sheet was marked unsaved, and saved again, for
+  // having been opened.
   useEffect(() => {
     if (!growPage || viewOnly) return;
     if (stored && sameRect(stored, rect)) return;
-    const t = setTimeout(() => setCanvas({ sheetRect: rect }), 400);
+    const t = setTimeout(() => keepSheet(rect), 400);
     return () => clearTimeout(t);
-  }, [rect, stored, setCanvas, growPage, viewOnly]);
+  }, [rect, stored, keepSheet, growPage, viewOnly]);
 
   if (!pageEnabled) return null;
 

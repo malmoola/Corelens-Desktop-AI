@@ -36,6 +36,7 @@
 //! timer is given in whole minutes, typed as seconds. A change held there
 //! cannot be kept anyway: its commit belongs to the session that made it.
 
+use corelens_diagnose::report::counted;
 use serde::{Deserialize, Serialize};
 
 use super::platform::{self, Platform};
@@ -353,7 +354,8 @@ pub fn size(
             .map(|(at, _)| at)
         else {
             return Err(format!(
-                "its {lines} line(s){} would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
+                "its {}{} would not be carried out and confirmed inside the device's timer even at the platform's longest, {} {}, with no check at all",
+                counted(lines, "line", "lines"),
                 if reached_ms > 0 { " and the reads of the devices it reaches" } else { "" },
                 range.max, range.unit
             ));
@@ -403,33 +405,39 @@ pub fn timer(range: &TimerRange, sized: &Sized, dropped: Vec<String>) -> Timer {
     }
 }
 
+/// A timer's length as the dialog says it.
+fn minutes_of(minutes: u32) -> String {
+    counted(minutes as usize, "minute", "minutes")
+}
+
 /// What the dialog says undoes a change on `platform`, before approval,
 /// with the timer this change is given where it has one.
 pub fn sentence(platform: Platform, timer: Option<&Timer>) -> String {
     let margin = MARGIN_MS / 1000;
     match (platform, timer) {
         (Platform::CiscoIos, Some(t)) => format!(
-            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The push runs under the device's revert timer of {} minute(s): unless Corelens confirms the change once its checks pass, the device puts the configuration from before the push back by itself when the timer runs out, and Corelens reads it back then. Before confirming, Corelens reads the timer, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, only the lines typed before it are taken out again, by their reverse; the copy is never restored for that. After the push nothing is rolled back unless you approve a rollback, which names one way: configure revert now while the timer runs, configure replace from the copy once the device's preview shows it undoes nothing else, or the reverse lines.",
-            t.minutes
+            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The push runs under the device's revert timer of {}: unless Corelens confirms the change once its checks pass, the device puts the configuration from before the push back by itself when the timer runs out, and Corelens reads it back then. Before confirming, Corelens reads the timer, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, only the lines typed before it are taken out again, by their reverse; the copy is never restored for that. After the push nothing is rolled back unless you approve a rollback, which names one way: configure revert now while the timer runs, configure replace from the copy once the device's preview shows it undoes nothing else, or the reverse lines.",
+            minutes_of(t.minutes)
         ),
         (Platform::CiscoIos, None) => "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. This device has no archive path configured, so it has no revert timer: a change its checks hold stays on it until you approve a rollback. If the device refuses a line, only the lines typed before it are taken out again, by their reverse; the copy is never restored for that. After the push nothing is rolled back unless you approve a rollback, which names one way: configure replace from the copy once the device's preview shows it undoes nothing else, or the reverse lines.".into(),
         (Platform::CiscoNxOs, _) | (Platform::ArubaOsCx, _) => "A checkpoint first, and nothing is pushed if it cannot be made. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines.".into(),
         (Platform::Junos, t) => format!(
-            "Commit confirmed with a timer of {} minute(s): unless Corelens confirms the change once its checks pass, the device rolls back by itself when the timer runs out, and Corelens reads it back then. Any commit on the device confirms it, another administrator's too, and the read-back says whose commit it was. Before confirming, Corelens reads the commit log, and it confirms nothing in the last {margin} seconds before the device's deadline. If a line is refused, this session's candidate is discarded (rollback 0) and nothing is committed. Rolling back sooner, or keeping a change whose checks failed, is a proposal you approve.",
-            t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
+            "Commit confirmed with a timer of {}: unless Corelens confirms the change once its checks pass, the device rolls back by itself when the timer runs out, and Corelens reads it back then. Any commit on the device confirms it, another administrator's too, and the read-back says whose commit it was. Before confirming, Corelens reads the commit log, and it confirms nothing in the last {margin} seconds before the device's deadline. If a line is refused, this session's candidate is discarded (rollback 0) and nothing is committed. Rolling back sooner, or keeping a change whose checks failed, is a proposal you approve.",
+            minutes_of(t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES))
         ),
         (Platform::FortiOs, _) => "A configuration transaction: the lines are typed into a workspace of this session's own and reach the running configuration only when the transaction is committed. If the device refuses a line, or the commit, the transaction is aborted and nothing is committed. Once committed, nothing is rolled back unless you approve a rollback, which is the change's counter-change: worked out from the blocks read before and after the push, typed in a transaction of its own. FortiOS's revision restore reboots the unit to a whole saved configuration, an outage, so it is never proposed.".into(),
         (Platform::PanOs, _) => "The configuration saved to a named file first, and nothing is pushed if it cannot be, or if this login already has pending changes of its own. A commit lock (a configuration lock before PAN-OS 10.0) keeps other administrators from committing while the lines are typed, and only this login's changes are committed: other administrators' pending changes are neither committed nor discarded. If the device refuses a line, only this login's candidate changes are reverted. After the push nothing is rolled back unless you approve a rollback, which loads the saved file, reads the device's own comparison, and commits it for this login only if that shows nothing beyond this change; it is not done while any administrator has pending changes, since loading replaces the whole candidate.".into(),
         (Platform::AristaEos, t) => format!(
-            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The lines are typed into a configuration session of the change's own, opened only while no other session is left open or waits on its timer; the device's diff of the session is read, and the session is aborted with nothing committed if it shows more than the lines. It is committed under the device's commit timer of {} minute(s): unless Corelens commits the session a second time once its checks pass, the device puts the configuration from before the commit back by itself when the timer runs out, and Corelens reads it back then. A second commit of the session by anyone confirms it. Before confirming, Corelens reads the sessions, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, the session is aborted and nothing reaches the running configuration. After the push nothing is rolled back unless you approve a rollback, which names one way: the abort of the change's session while the timer runs, or configure replace from the copy once it is settled, each only once the device's diff shows it undoes nothing else.",
-            t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES)
+            "A copy of the running configuration on flash first, and nothing is pushed if it cannot be made. The lines are typed into a configuration session of the change's own, opened only while no other session is left open or waits on its timer; the device's diff of the session is read, and the session is aborted with nothing committed if it shows more than the lines. It is committed under the device's commit timer of {}: unless Corelens commits the session a second time once its checks pass, the device puts the configuration from before the commit back by itself when the timer runs out, and Corelens reads it back then. A second commit of the session by anyone confirms it. Before confirming, Corelens reads the sessions, and it confirms nothing in the last {margin} seconds before the device's deadline. If the device refuses a line, the session is aborted and nothing reaches the running configuration. After the push nothing is rolled back unless you approve a rollback, which names one way: the abort of the change's session while the timer runs, or configure replace from the copy once it is settled, each only once the device's diff shows it undoes nothing else.",
+            minutes_of(t.map(|t| t.minutes).unwrap_or(LEGACY_MINUTES))
         ),
         (Platform::CiscoIosXr, t) => {
             let minutes = t.map(|t| t.minutes).unwrap_or(1);
             let decide = t.map(|t| t.decision_ms / 1000).unwrap_or(0);
             format!(
-                "The newest commit is recorded first, and nothing is pushed while a configuration inconsistency alarm is raised or another configuration session is open. The lines are typed under configure exclusive and committed with commit confirmed {} ({minutes} minute(s); IOS XR takes 30 to 300 seconds). Corelens stays in that session while it reads its checks and confirms with commit there once they pass, never in the last {margin} seconds before the device's deadline; this leaves {decide} seconds of the timer beyond the work. Unconfirmed, the device puts back the configuration from before the commit by itself when that session ends or, at the latest, when the timer runs out, and Corelens reads it back then; a change its checks hold cannot be kept, since its commit belongs to that session. If a line is refused, the session's target configuration is discarded (abort) and nothing is committed. Once confirmed, nothing is rolled back unless you approve a rollback, which loads the rollback changes to the change's own commit under configure exclusive and commits them, after the device's preview of it, and only where no other commit came after it. A commit persists: there is no save.",
-                minutes * 60
+                "The newest commit is recorded first, and nothing is pushed while a configuration inconsistency alarm is raised or another configuration session is open. The lines are typed under configure exclusive and committed with commit confirmed {} ({}; IOS XR takes 30 to 300 seconds). Corelens stays in that session while it reads its checks and confirms with commit there once they pass, never in the last {margin} seconds before the device's deadline; this leaves {decide} seconds of the timer beyond the work. Unconfirmed, the device puts back the configuration from before the commit by itself when that session ends or, at the latest, when the timer runs out, and Corelens reads it back then; a change its checks hold cannot be kept, since its commit belongs to that session. If a line is refused, the session's target configuration is discarded (abort) and nothing is committed. Once confirmed, nothing is rolled back unless you approve a rollback, which loads the rollback changes to the change's own commit under configure exclusive and commits them, after the device's preview of it, and only where no other commit came after it. A commit persists: there is no save.",
+                minutes * 60,
+                minutes_of(minutes)
             )
         }
         (Platform::CiscoAsa, _) => "A copy of the running configuration on disk0 first, and nothing is pushed if it cannot be made. The ASA has no confirm timer: a change its checks hold stays on it until you approve a rollback, and Corelens never uses reload in as one. If the device refuses a line, only the lines typed before it are taken out again, by their reverse. After the push nothing is rolled back unless you approve a rollback by the reverse lines, which put an access list's entries back in their order; a key or password the ASA shows only as ***** is never typed back, so a change to one is restored by hand.".into(),
@@ -552,12 +560,41 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_of_one_minute_is_said_in_the_singular_and_any_other_in_the_plural() {
+        for platform in [
+            Platform::CiscoIos,
+            Platform::Junos,
+            Platform::AristaEos,
+            Platform::CiscoIosXr,
+        ] {
+            let range = net(platform).timer.unwrap();
+            for (minutes, said) in [(1, " 1 minute"), (4, " 4 minutes")] {
+                let sized = Sized {
+                    minutes,
+                    estimate_ms: 0,
+                    decision_ms: 0,
+                    dropped: Vec::new(),
+                };
+                let text = sentence(platform, Some(&timer(&range, &sized, Vec::new())));
+                let at = [":", ";"].iter().any(|end| {
+                    text.contains(&format!("{said}{end}"))
+                        || text.contains(&format!("({}{end}", said.trim_start()))
+                });
+                assert!(at, "{platform:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
     fn the_junos_sentence_says_another_administrators_commit_confirms_the_change() {
         let sized = size(&net(Platform::Junos).timer.unwrap(), 1, &[LIGHT_MS], 0).unwrap();
         let t = timer(&net(Platform::Junos).timer.unwrap(), &sized, Vec::new());
         let said = sentence(Platform::Junos, Some(&t));
         assert!(said.contains("another administrator's too"), "{said}");
-        assert!(said.contains(&format!("{} minute(s)", t.minutes)), "{said}");
+        assert!(
+            said.contains(&format!("a timer of {} minutes:", t.minutes)),
+            "{said}"
+        );
         assert_eq!(
             t.command,
             format!(
@@ -587,7 +624,7 @@ mod tests {
         assert_eq!(long.command, "commit timer 01:15:00");
         let said = sentence(Platform::AristaEos, Some(&t));
         assert!(
-            said.contains(&format!("{} minute(s)", t.minutes)) && said.contains("aborted"),
+            said.contains(&format!("timer of {} minutes:", t.minutes)) && said.contains("aborted"),
             "{said}"
         );
         assert_eq!(

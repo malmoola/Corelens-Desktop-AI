@@ -1,5 +1,5 @@
 //! Diagnose's analyses over a collection run of the simulated campus, read
-//! from its replies with no sidecar and no device, against Diagnose's own
+//! from its replies with no session and no device, against Diagnose's own
 //! run over the same replies.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,6 +200,7 @@ fn diagnosed(net: &Network) -> Report {
         targeted: false,
         budget: None,
         online_advisories: None,
+        beside: None,
     };
     corelens_diagnose::diagnose(lib, &run)
 }
@@ -208,6 +209,8 @@ fn of<'a>(findings: &'a [Finding], check: &str) -> Vec<&'a Finding> {
     findings.iter().filter(|f| f.check == check).collect()
 }
 
+/// A finding by its check, device and port, the port as one name however
+/// the reply it was read from spells it (`Po13`, `Port-channel13`).
 fn describe(f: &Finding) -> String {
     format!(
         "{} {} {}",
@@ -215,10 +218,25 @@ fn describe(f: &Finding) -> String {
         f.device,
         f.fields
             .get("port")
-            .or_else(|| f.fields.get("vlan"))
-            .cloned()
+            .map(|p| canon_port(p))
+            .or_else(|| f.fields.get("vlan").cloned())
             .unwrap_or_default()
     )
+}
+
+/// A finding's fields with every port in them as one name.
+fn fields_by_port(f: &Finding) -> BTreeMap<String, String> {
+    f.fields
+        .iter()
+        .map(|(k, v)| {
+            let v = match k.as_str() {
+                "port" | "peer_port" => canon_port(v),
+                "bundle_members" => v.split(", ").map(canon_port).collect::<Vec<_>>().join(", "),
+                _ => v.clone(),
+            };
+            (k.clone(), v)
+        })
+        .collect()
 }
 
 #[test]
@@ -243,41 +261,41 @@ fn a_vlan_missing_on_one_end_of_a_trunk_is_the_finding_diagnose_gives() {
         "{}",
         po13.says
     );
+    // One fault, said once: on the port-channel, whose two member ports
+    // only carry what it carries and are named as evidence.
+    assert_eq!(
+        found.iter().map(|f| describe(f)).collect::<Vec<_>>(),
+        ["x.trunk_vlan_mismatch DIST-1 po13"]
+    );
+    assert_eq!(po13.fields["bundle_members"], "Twe1/0/5, Twe1/0/6");
     assert!(
-        found.iter().all(|f| f.device == "DIST-1"
-            && f.fields["vlan"] == "30"
-            && f.fields["peer"] == "ACC-3"),
-        "{found:?}"
+        po13.evidence.iter().any(
+            |e| e.starts_with("Member ports of DIST-1 ") && e.ends_with(": Twe1/0/5, Twe1/0/6")
+        ),
+        "{:?}",
+        po13.evidence
     );
     assert_eq!(
         over.outcome("x.trunk_vlan_mismatch").unwrap().state,
-        State::Found {
-            findings: found.len()
-        }
+        State::Found { findings: 1 }
     );
-    // Diagnose's own run names the same trunk, on the member cables its
-    // neighbour tables show. Each of its findings is one the run gives,
-    // word for word; the run adds the port-channel the members belong to.
+    // Diagnose's own run over the same replies finds the same one thing:
+    // the same trunk, VLAN, far end and members. The run's tables spell
+    // the port-channel in full where Diagnose's reply abbreviates it, so
+    // the ports are compared as ports and the sentences by what they say.
     let own = diagnosed(&net);
     let theirs = of(&own.findings, "x.trunk_vlan_mismatch");
-    assert!(!theirs.is_empty(), "Diagnose finds the trunk too");
-    for t in &theirs {
-        let ours = found
-            .iter()
-            .find(|f| f.id == t.id)
-            .unwrap_or_else(|| panic!("the run lacks {}", describe(t)));
-        assert_eq!(
-            (&ours.says, &ours.fields, &ours.evidence),
-            (&t.says, &t.fields, &t.evidence)
-        );
-    }
-    for f in &found {
-        assert!(
-            theirs.iter().any(|t| t.id == f.id) || f.fields["port"].starts_with("Po"),
-            "only the bundle is the run's own: {}",
-            describe(f)
-        );
-    }
+    assert_eq!(
+        theirs.iter().map(|f| describe(f)).collect::<Vec<_>>(),
+        ["x.trunk_vlan_mismatch DIST-1 po13"]
+    );
+    assert_eq!(fields_by_port(po13), fields_by_port(theirs[0]));
+    assert_eq!(po13.evidence.len(), theirs[0].evidence.len());
+    assert!(
+        theirs[0].says.contains("does not carry VLAN 30"),
+        "{}",
+        theirs[0].says
+    );
     // The bundle's finding rests on the rows of the run it was read from.
     let rows = &adapted.sources["DIST-1"]["switchport"];
     let i = adapted.now["DIST-1"]["switchport"]
@@ -382,7 +400,7 @@ fn what_a_collection_keeps_no_table_of_is_never_passed() {
 
 /// Every analysis the run can answer agrees with Diagnose's own run over
 /// the same replies, on the campus as built and with the fault laid over
-/// it; the run adds only what its port-channels show.
+/// it.
 #[test]
 fn the_run_and_diagnose_agree_on_every_analysis_both_can_answer() {
     let lib = Library::embedded();
@@ -407,12 +425,7 @@ fn the_run_and_diagnose_agree_on_every_analysis_both_can_answer() {
             .filter(|f| answerable.contains(f.check.as_str()))
             .map(describe)
             .collect();
-        let ours: BTreeSet<String> = over
-            .findings
-            .iter()
-            .filter(|f| !f.fields.get("port").is_some_and(|p| p.starts_with("Po")))
-            .map(describe)
-            .collect();
+        let ours: BTreeSet<String> = over.findings.iter().map(describe).collect();
         assert_eq!(ours, theirs, "the run and Diagnose differ");
         // What Diagnose passed, the run passed or found nothing to compare.
         for p in own.passed.iter().filter(|p| {

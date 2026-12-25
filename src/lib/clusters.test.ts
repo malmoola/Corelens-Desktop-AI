@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { TopoEdge, TopoNode } from '../state/store';
 import type { DeviceType, HealthStatus } from '../types/domain';
 import {
+  AUTO_FOLD_ZOOM,
+  SMALL_PAGE,
+  autoFoldZoom,
   chipSummary,
   foldableRoles,
   holdersBelow,
@@ -102,6 +105,20 @@ describe('chipSummary', () => {
     expect(chip.worst).toBe('unknown');
   });
 
+  it('counts the devices, and says a checked cloud among them is down', () => {
+    const held = [device('s1', 'access-switch'), device('s2', 'access-switch'), device('net', 'cloud'), device('zone', 'zone')];
+    const status = (id: string): HealthStatus => (id === 'net' ? 'down' : id === 'zone' ? 'maintenance' : 'unknown');
+    const chip = chipSummary(held, status, new Set(['net']));
+    expect([chip.text, chip.worst, chip.count]).toEqual(['2 access · 1 down', 'down', 2]);
+    // With no check on it, a shape has no health to give.
+    expect(chipSummary(held, status, new Set())).toMatchObject({ text: '2 access', worst: 'unknown' });
+  });
+
+  it('says what a fold of shapes alone holds', () => {
+    expect(chipSummary([device('net', 'cloud')], () => 'unknown').text).toBe('1 shape');
+    expect(chipSummary([device('net', 'cloud')], () => 'down', new Set(['net'])).text).toBe('1 shape · 1 down');
+  });
+
   it('uses the singular for one', () => {
     expect(chipSummary([device('a', 'access-point')], () => 'healthy').text).toBe('1 AP');
   });
@@ -168,5 +185,20 @@ describe('the chip list while a drag is under way', () => {
     expect(keepChips(was, fewer)).toBe(fewer);
     expect(keepChips(was, was.slice(0, 1))).not.toBe(was);
     expect(keepChips(null, was)).toBe(was);
+  });
+});
+
+describe('how far out a page folds its fans on its own', () => {
+  it('a page a window shows whole never folds at the view that shows it', () => {
+    for (const fitted of [0.9, 0.36, 0.31, 0.28]) expect(autoFoldZoom(31, fitted), String(fitted)).toBeLessThan(fitted);
+    // Zoomed out past it, and far enough that the names are gone, it does.
+    expect(autoFoldZoom(31, 0.36)).toBeGreaterThan(0.25);
+    expect(autoFoldZoom(31, null)).toBeGreaterThan(0.25);
+    // Nor does a page spread so wide that only dust would show it put that off.
+    expect(autoFoldZoom(31, 0.12)).toBeGreaterThan(0.25);
+  });
+
+  it('a larger one folds as the labels go, fitted or not', () => {
+    for (const fitted of [0.36, 0.1, null]) expect(autoFoldZoom(SMALL_PAGE + 1, fitted)).toBe(AUTO_FOLD_ZOOM);
   });
 });

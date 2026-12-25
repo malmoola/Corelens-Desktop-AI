@@ -5,8 +5,8 @@
 #
 # Uploads through the v3 API (a large-file upload URL above 32 MB), waits
 # for the analysis, and fails when any engine says malicious or suspicious.
-# The installer carries the sidecar's PEs inside it; VirusTotal unpacks
-# NSIS installers and scans what is inside. With no API key, it says so
+# The installer carries the Visio converter's PEs inside it; VirusTotal
+# unpacks NSIS installers and scans what is inside. With no API key, it says so
 # and does nothing, like the signing step.
 param([Parameter(Mandatory = $true)][string]$Path)
 $ErrorActionPreference = "Stop"

@@ -141,6 +141,11 @@ pub struct Facts {
     pub power: Option<Power>,
     pub auth: Option<Auth>,
     pub port_config: Option<PortConfig>,
+    /// It is plugged into the phone on its port: another device there is in
+    /// the port's voice VLAN and this one is not. What the port powers and
+    /// lets in as a phone is that one.
+    #[serde(default)]
+    pub behind_phone: bool,
     /// What the engineer said this is, kept across runs; it overrides the profile.
     pub confirmed_kind: Option<String>,
     /// The engineer's own fields, kept across runs by MAC.

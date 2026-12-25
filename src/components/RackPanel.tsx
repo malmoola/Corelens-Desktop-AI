@@ -18,11 +18,13 @@
  * is. Racks stand where they are — building, floor, room, row — and the page
  * groups them so. Zoom with Ctrl+wheel or the buttons.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { onProjectLeft } from '../lib/projectLeft';
 
 import { saveExport, slug } from '../lib/exports';
 import { allEdges, allNodes } from '../lib/pages';
+import { listedForRacks } from '../lib/deviceKind';
+import { builtRacksSaid } from '../lib/rackBuild';
 import { cableColour, isUnracked, linksOutOf, patchCablesFor, pduLoad, powerCordsFor, spreadStubs, type LinkLike, type PatchCable, type PowerCord } from '../lib/rackCables';
 import { GENERIC_TEMPLATES, planTemplateFill, templateFromNetboxYaml, type DeviceTemplate } from '../lib/deviceTemplates';
 import { ipc, isDesktop } from '../lib/ipc';
@@ -53,6 +55,7 @@ import {
   type RackFace,
   type RackItem,
   type Rackable,
+  pagesWhereRepeated, titleOf,
 } from '../lib/rack';
 import { FURNITURE, furnitureSpec, type FurnitureKind } from '../lib/rackFurniture';
 import { rackAdvice } from '../lib/rackAdvice';
@@ -68,6 +71,8 @@ import type { DeviceNodeData, DeviceType, LinkData } from '../types/domain';
 import { t } from '../i18n';
 import { confirmInApp } from '../lib/ask';
 import { DeviceGlyph, DEVICE_LABEL } from './icons';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
+import { useLineLifetime } from './useLineLifetime';
 
 export const UNIT_PX = 14;
 const DRAG_TYPE = 'application/x-corelens-device';
@@ -102,7 +107,6 @@ export function RackPanel() {
   const docTemplates = useStore((s) => s.doc.deviceTemplates);
   const meta = useStore((s) => s.meta);
   const exportFolder = useStore((s) => s.settings.exportFolder);
-  const ground = useStore((s) => s.settings.ground);
   const nodeStatus = useStore((s) => s.nodeStatus);
   // A light is the device's status as the checks find it. `nodeStatus` is
   // one function for the life of the store, so on its own it says nothing
@@ -134,7 +138,17 @@ export function RackPanel() {
   const [filter, setFilter] = useState('');
   const [placeFilter, setPlaceFilter] = useState('');
   const [hover, setHover] = useState<{ rackId: string; u: number; units: number; problem: string | null } | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
+  const [line, setLine] = useState<{ text: string } | null>(null);
+  const message = line?.text ?? null;
+  const setMessage = useCallback((text: string | null) => setLine(text === null ? null : { text }), []);
+  const [written, keepWritten] = useWrittenPath(message);
+  const lineRef = useRef<HTMLSpanElement>(null);
+  const steps = useStore((s) => s.past);
+  /** A message that names a file just written, with the way to its folder. */
+  const sayWritten = (line: string, path: string) => {
+    keepWritten(line, path);
+    setMessage(line);
+  };
   const [zoom, setZoom] = useState(1);
   // The rack new furniture goes to when it is clicked rather than dragged.
   const [targetRack, setTargetRack] = useState<string | null>(null);
@@ -149,7 +163,7 @@ export function RackPanel() {
   const template = templates.find((x) => x.id === templateId) ?? templates[0]!;
   // How many devices with no height an imported template names exactly.
   const templateFill = useMemo(
-    () => planTemplateFill(allNodes({ pages }).filter((n) => n.type === 'device').map((n) => ({ id: n.id, data: n.data as DeviceNodeData })), docTemplates ?? []),
+    () => planTemplateFill(allNodes({ pages }).filter(listedForRacks).map((n) => ({ id: n.id, data: n.data as DeviceNodeData })), docTemplates ?? []),
     [pages, docTemplates],
   );
   const fileRef = useRef<HTMLInputElement>(null);
@@ -159,10 +173,13 @@ export function RackPanel() {
       const preset = stackPreset(s.technology);
       s.members.forEach((m, i) => memberOf.set(m.nodeId, { id: s.id, name: s.name, member: m.number, role: roleOf(i, preset, m.role) }));
     });
+    const pageOf = pagesWhereRepeated(pages);
     return allNodes({ pages })
-      .filter((n) => n.type === 'device')
+      .filter(listedForRacks)
       .map((n) => {
         const r = rackableOf(n.id, n.data as DeviceNodeData);
+        const on = pageOf.get(n.id);
+        if (on) r.page = on;
         r.status = nodeStatus(n.id);
         const st = memberOf.get(n.id);
         if (st) r.stack = st;
@@ -235,6 +252,10 @@ export function RackPanel() {
   const groups = groupRacks(shownRacks, where);
   const target = racks.find((r) => r.id === targetRack) ?? chosenRack ?? racks[0];
 
+  // It says what was last done here; the next thing done, another side or
+  // the floor plan, or time enough to have read it, takes it away.
+  useLineLifetime(line, written !== null, [docRacks, steps, face, view], () => lineRef.current?.matches(':hover') ?? false, () => setMessage(null));
+
   const say = (problem: string | null, done: string) => setMessage(problem ?? done);
 
   /** Everything the placement rules must see for a rack: the diagram's devices and the rack's own furniture. */
@@ -257,19 +278,19 @@ export function RackPanel() {
       if (!group) return;
       const svg = floorSvg(group.heading, footprintsFor(group.racks), airOfRack);
       const path = await saveExport(`${slug(meta?.name ?? 'project')}-floor.svg`, svg, 'image/svg+xml', exportFolder);
-      if (path) setMessage(`Saved the floor of ${group.heading || 'the racks'} to ${path}.`);
+      if (path) sayWritten(`Saved the floor of ${group.heading || 'the racks'} to ${path}.`, path);
       return;
     }
     const svg = rackElevationSvg(racks, devices, face, { stacks, links: showCables ? links : [], statusOf: linkStatus, project: meta?.name, revision: racks.find((r) => r.revision)?.revision });
     const path = await saveExport(`${slug(meta?.name ?? 'project')}-racks-${face}.svg`, svg, 'image/svg+xml', exportFolder);
-    if (path) setMessage(`Saved the ${face} elevations to ${path}.`);
+    if (path) sayWritten(`Saved the ${face} elevations to ${path}.`, path);
   };
 
   // The drawing for anyone's CAD.
   const exportDxf = async () => {
     const dxf = rackElevationDxf(racks, devices, face, { project: meta?.name, revision: racks.find((r) => r.revision)?.revision, links: showCables ? links : [] });
     const path = await saveExport(`${slug(meta?.name ?? 'project')}-racks-${face}.dxf`, dxf, 'application/dxf', exportFolder);
-    if (path) setMessage(`Saved the ${face} elevations as DXF to ${path}.`);
+    if (path) sayWritten(`Saved the ${face} elevations as DXF to ${path}.`, path);
   };
 
   const exportPng = async () => {
@@ -280,7 +301,7 @@ export function RackPanel() {
       return;
     }
     const path = await saveExport(`${slug(meta?.name ?? 'project')}-racks-${face}.png`, new Uint8Array(await blob.arrayBuffer()), 'image/png', exportFolder);
-    if (path) setMessage(`Saved the ${face} elevations to ${path}.`);
+    if (path) sayWritten(`Saved the ${face} elevations to ${path}.`, path);
   };
 
   const fit = () => {
@@ -374,24 +395,26 @@ export function RackPanel() {
       setMessage(`No room in ${rack.name} for ${tpl.name}.`);
       return;
     }
-    const problem = store().addFurniture(rack.id, kind, tpl.name, tpl.units, u ?? undefined, face);
+    // The item and what its template says of it are one step to undo.
+    const { problem, added } = store().asOneStep(() => {
+      const problem = store().addFurniture(rack.id, kind, tpl.name, tpl.units, u ?? undefined, face);
+      const added = problem ? undefined : (store().doc.racks ?? []).find((r) => r.id === rack.id)?.items?.at(-1);
+      if (added) store().updateFurniture(rack.id, added.id, { depth: tpl.depth, depthMm: tpl.depthMm, outlets: tpl.outlets, powerW: tpl.powerW, weightKg: tpl.weightKg, airflow: tpl.airflow, ports: tpl.ports, note: tpl.note });
+      return { problem, added };
+    });
     if (problem) {
       setMessage(problem);
       return;
     }
-    const added = (store().doc.racks ?? []).find((r) => r.id === rack.id)?.items?.at(-1);
-    if (added) {
-      store().updateFurniture(rack.id, added.id, { depth: tpl.depth, depthMm: tpl.depthMm, outlets: tpl.outlets, powerW: tpl.powerW, weightKg: tpl.weightKg, airflow: tpl.airflow, ports: tpl.ports, note: tpl.note });
-      setSelected(added.id);
-    }
+    if (added) setSelected(added.id);
     setMessage(`${tpl.name} added to ${rack.name}${u ? ` at U${u}` : ''}.`);
   };
   const applyTemplate = (tpl: DeviceTemplate) => {
     if (!chosen || chosen.kind === 'furniture') return;
-    say(store().applyTemplate(chosen.id, tpl), `${chosen.label} is now a ${tpl.name}: ${tpl.units}U, ${tpl.ports ?? 0} ports.`);
+    say(store().applyTemplate(chosen.id, tpl), `${chosen.label} is now a ${tpl.name}: ${tpl.units}U, ${t('plural.port', { count: tpl.ports ?? 0 })}.`);
   };
   const importTemplate = async (text: string, name: string) => {
-    const r = templateFromNetboxYaml(text, `nb-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`);
+    const r = await templateFromNetboxYaml(text, `nb-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`);
     if ('problem' in r) {
       setMessage(r.problem);
       return;
@@ -429,7 +452,7 @@ export function RackPanel() {
           e.preventDefault();
           e.stopPropagation();
           // eslint-disable-next-line react-hooks/globals -- the layout clipboard is module state on purpose, written from a key handler
-          if (e.key === 'c') { layoutClip = layoutOf(target); setMessage(`${target.name}: layout copied — ${layoutClip.items.length} items. Choose another rack and press Ctrl+V.`); }
+          if (e.key === 'c') { layoutClip = layoutOf(target); setMessage(`${target.name}: layout copied — ${t('plural.item', { count: layoutClip.items.length })}. Choose another rack and press Ctrl+V.`); }
           else if (!layoutClip) setMessage('Nothing copied yet — Ctrl+C on a rack first.');
           else setMessage(store().pasteLayout(target.id, layoutClip));
           return;
@@ -489,17 +512,7 @@ export function RackPanel() {
           type="button"
           className="cv-btn cv-btn-small"
           title={t('rackPanel.aRackForEvery')}
-          onClick={() => {
-            const got = store().buildRacksFromDevices();
-            setMessage(
-              got.racks === 0 && got.placed === 0
-                ? got.full.length
-                  ? `No room for ${got.full.join(', ')}.`
-                  : 'Nothing to add: every device that names a rack is already in it.'
-                : `Added ${t('plural.rack', { count: got.racks })} and placed ${t('plural.device', { count: got.placed })}.` +
-                    (got.full.length ? ` No room for ${got.full.join(', ')}.` : ''),
-            );
-          }}
+          onClick={() => setMessage(builtRacksSaid(store().buildRacksFromDevices()))}
         >
           {t('rackPanel.buildRacksFromDevices')}
         </button>
@@ -554,8 +567,8 @@ export function RackPanel() {
           <input className="cv-input cv-racks-place-filter" aria-label={t('rackPanel.placeFilter')} placeholder={t('rackPanel.placeFilter')} value={placeFilter} onChange={(e) => setPlaceFilter(e.target.value)} />
         )}
         {message && (
-          <span className="cv-racks-message" role="status">
-            {message}
+          <span ref={lineRef} className="cv-racks-message" role="status">
+            {message}<ShowInFolder path={written} />
           </span>
         )}
       </div>
@@ -623,8 +636,9 @@ export function RackPanel() {
                 onClick={() => setSelected(d.id)}
               >
                 <span className="cv-racks-device-name">
-                  <DeviceGlyph type={(d.deviceType ?? 'generic') as DeviceType} className="cv-racks-device-glyph" style={{ color: d.colour ?? deviceColor(d.deviceType ?? 'generic', ground) }} />
-                  {d.label}
+                  <DeviceGlyph type={(d.deviceType ?? 'generic') as DeviceType} className="cv-racks-device-glyph" style={{ color: d.colour ?? deviceColor(d.deviceType ?? 'generic', 'dark') }} />
+                  <span className="cv-racks-device-label" title={titleOf(d)}>{d.label}</span>
+                  {d.page && <span className="cv-racks-device-page">{d.page}</span>}
                 </span>
                 <span className="cv-racks-units">
                   {d.rackUnits}U{d.rack ? ` · ${d.rack}` : ''}
@@ -637,7 +651,7 @@ export function RackPanel() {
           {/* What a rack holds that is not on the diagram. */}
           <h4 className="cv-racks-side-head">{t('rackPanel.furniture')}</h4>
           <p className="cv-help">
-            {t('rackPanel.furnitureHint', { rack: target?.name ?? '—' })}
+            {target ? t('rackPanel.furnitureHint', { rack: target.name }) : t('rackPanel.furnitureNoRack')}
           </p>
           <div className="cv-racks-furniture" data-region="rack-furniture">
             {FURNITURE.map((f) => (
@@ -677,7 +691,7 @@ export function RackPanel() {
               )}
             </select>
             <p className="cv-help cv-racks-template-line" data-region="template-line">
-              {t('rackPanel.templateLine', { units: template.units, depth: template.depthMm ? `${template.depthMm} mm` : template.depth, ports: template.ports ?? template.outlets ?? 0, watts: template.powerW ?? 0, kg: template.weightKg ?? 0 })}
+              {t('rackPanel.templateLine', { units: template.units, depth: template.depthMm ? `${template.depthMm} mm` : template.depth, ports: t('plural.port', { count: template.ports ?? template.outlets ?? 0 }), watts: template.powerW ?? 0, kg: template.weightKg ?? 0 })}
               {template.note ? ` · ${template.note}` : ''}
             </p>
             <div className="cv-row cv-row-tight">
@@ -766,7 +780,6 @@ export function RackPanel() {
                       links={showCables ? links : []}
                       linkStatus={linkStatus}
                       zoom={zoom}
-                      ground={ground}
                       selected={selected}
                       hover={hover?.rackId === rack.id ? hover : null}
                       isTarget={target?.id === rack.id}
@@ -852,7 +865,7 @@ export function RackPanel() {
 /* ----------------------------------------------------------------- a rack */
 
 function RackView({
-  rack, view, items, stacks, links, linkStatus, zoom, ground, selected, chosenIds, hover, isTarget, where, onWhere, onSelect, say, onDragOver, onDragLeave, onDrop, onItemDragStart, onItemDragEnd, onResize,
+  rack, view, items, stacks, links, linkStatus, zoom, selected, chosenIds, hover, isTarget, where, onWhere, onSelect, say, onDragOver, onDragLeave, onDrop, onItemDragStart, onItemDragEnd, onResize,
 }: {
   rack: Rack;
   /** Whether this rack's Where box is open; `onWhere` opens or closes it. */
@@ -864,7 +877,6 @@ function RackView({
   links: LinkLike[];
   linkStatus: (edgeId: string) => string;
   zoom: number;
-  ground: 'light' | 'dark';
   selected: string | null;
   chosenIds: string[];
   hover: { u: number; units: number; problem: string | null } | null;
@@ -1032,7 +1044,7 @@ function RackView({
           // Asked by the window itself: the engine's own question box is
           // replaced, in the installed application, by one that answers
           // with a promise, and the rack went with nothing asked.
-          void confirmInApp(t('rackPanel.confirmRemove', { name: rack.name, boxes, items: (rack.items ?? []).length }), { yes: t('ask.remove'), no: t('ask.keep'), danger: true })
+          void confirmInApp(t('rackPanel.confirmRemove', { name: rack.name, boxes: t('plural.box', { count: boxes }), items: t('plural.item', { count: (rack.items ?? []).length }) }), { yes: t('ask.remove'), no: t('ask.keep'), danger: true })
             .then((yes) => {
               if (yes) store().removeRack(rack.id);
             });
@@ -1088,7 +1100,7 @@ function RackView({
           {/* The layout, carried to another rack. */}
           <span className="cv-racks-layoutbtns">
             <button type="button" className="cv-btn cv-btn-small" title={t('rackPanel.copyLayoutHint')}
-              onClick={(e) => { e.stopPropagation(); layoutClip = layoutOf(rack); say(null, t('rackPanel.copiedLayout', { name: rack.name, count: layoutClip.items.length })); }}>
+              onClick={(e) => { e.stopPropagation(); layoutClip = layoutOf(rack); say(null, t('rackPanel.copiedLayout', { name: rack.name, items: t('plural.item', { count: layoutClip.items.length }) })); }}>
               {t('rackPanel.copyLayout')}
             </button>
             <button type="button" className="cv-btn cv-btn-small" disabled={!layoutClip} title={t('rackPanel.pasteLayoutHint')}
@@ -1127,7 +1139,6 @@ function RackView({
               item={item}
               top={(rack.units - item.top) * UNIT_PX}
               face={face}
-              ground={ground}
               selected={selected === item.device.id}
               out={linksOut.get(item.device.id)}
               onPort={(n) => onPort(item.device.id, n)}
@@ -1150,7 +1161,7 @@ function RackView({
               {sideItems.map(({ device: d, span }) => {
                 const fraction = depthFraction(d, rack);
                 const rear = d.rackFace === 'rear';
-                const colour = d.colour ?? (d.kind === 'furniture' ? undefined : deviceColor(d.deviceType ?? 'generic', ground));
+                const colour = d.colour ?? (d.kind === 'furniture' ? undefined : deviceColor(d.deviceType ?? 'generic', 'dark'));
                 return (
                   <button
                     key={d.id}
@@ -1159,7 +1170,7 @@ function RackView({
                     data-depth={Math.round(fraction * 100)}
                     className={`cv-rack-side-item${rear ? ' is-rear' : ' is-front'}${selected === d.id ? ' is-selected' : ''}${d.furniture === 'reserved' ? ' is-reserved' : ''}`}
                     style={{ top: (rack.units - span.top) * UNIT_PX, height: (span.top - span.bottom + 1) * UNIT_PX, width: `${fraction * 100}%`, ...(colour ? { ['--rack-item-colour' as string]: colour } : {}) }}
-                    title={`${d.label} — U${span.bottom}${span.top > span.bottom ? `–${span.top}` : ''} · ${d.depthMm ? `${d.depthMm} mm` : d.rackDepth === 'half' ? 'half depth' : 'full depth'} · mounted ${rear ? 'rear' : 'front'}`}
+                    title={`${titleOf(d)} — U${span.bottom}${span.top > span.bottom ? `–${span.top}` : ''} · ${d.depthMm ? `${d.depthMm} mm` : d.rackDepth === 'half' ? 'half depth' : 'full depth'} · mounted ${rear ? 'rear' : 'front'}`}
                     onClick={(e) => { e.stopPropagation(); onSelect(d.id); }}
                   >
                     <span className="cv-rack-item-label">{d.label}</span>
@@ -1284,11 +1295,10 @@ function ZeroUStrip({ device: d, selected, onSelect }: { device: Rackable; selec
   );
 }
 
-function Faceplate({ item, top, face, ground, selected, also, out, onPort, onSelect, onDragStart, onDragEnd, rackUnits, zoom, onResize }: {
+function Faceplate({ item, top, face, selected, also, out, onPort, onSelect, onDragStart, onDragEnd, rackUnits, zoom, onResize }: {
   item: RackItem;
   top: number;
   face: RackFace;
-  ground: 'light' | 'dark';
   selected: boolean;
   /** Links from this box to devices in no rack. */
   out?: { label: string; lines: string[] };
@@ -1343,10 +1353,10 @@ function Faceplate({ item, top, face, ground, selected, also, out, onPort, onSel
   };
   const isFurniture = d.kind === 'furniture';
   const reserved = d.furniture === 'reserved';
-  const colour = d.colour ?? (isFurniture ? undefined : deviceColor(d.deviceType ?? 'generic', ground));
+  const colour = d.colour ?? (isFurniture ? undefined : deviceColor(d.deviceType ?? 'generic', 'dark'));
   const air = airOn(d.airflow, face);
   const title = [
-    `${d.label} — U${item.bottom}${item.top > item.bottom ? `–${item.top}` : ''}`,
+    `${titleOf(d)} — U${item.bottom}${item.top > item.bottom ? `–${item.top}` : ''}`,
     isFurniture ? furnitureSpec(d.furniture!).label : DEVICE_LABEL[(d.deviceType ?? 'generic') as DeviceType],
     d.airflow ? `airflow ${d.airflow}` : '',
     d.stack ? `${d.stack.name} member ${d.stack.member} (${d.stack.role})` : '',
@@ -1624,7 +1634,7 @@ function ChosenBar({ chosen, rack, pdus, stack, say, onEditStack, onRemoved, cho
   }
   return (
     <div className="cv-racks-chosen" data-region="rack-chosen">
-      <strong>{chosen.label}</strong>
+      <strong>{titleOf(chosen)}</strong>
       <span>
         {chosen.rackU !== undefined
           ? (rack?.numbering === 'top'

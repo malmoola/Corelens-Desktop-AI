@@ -3,8 +3,8 @@
  * page is told of it.
  *
  * Drawing one is the heaviest thing the window does. A window that does not
- * survive it has nothing saved of it yet, and the slot's own timer may not
- * have run for a minute: what the person is offered back when the project
+ * survive it has nothing saved of it yet, and the slot's own watch writes
+ * only seconds after a change: what the person is offered back when the project
  * opens again must be the arrangement they had just asked for.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -40,7 +40,7 @@ const nodes = () => [
   dev('d1', 897, 64, 'distribution-switch'), dev('d2', 61, 58, 'distribution-switch'),
   dev('s1', 422, 377, 'access-switch'), dev('s2', 644, 203, 'access-switch'), dev('s3', 301, 41, 'access-switch'),
 ];
-const edges = () => [link('l1', 'fw', 'core'), link('l2', 'core', 'd1'), link('l3', 'core', 'd2'), link('l4', 'd1', 's1'), link('l5', 'd1', 's2'), link('l6', 'd2', 's3')];
+const edges = () => [link('l1', 'fw', 'core'), link('l2', 'core', 'd1'), link('l3', 'core', 'd2'), link('l4', 'd1', 's1'), link('l5', 'd1', 's2'), { ...link('l6', 'd2', 's3'), data: { ...link('l6', 'd2', 's3').data, sourceAnchor: { x: 0.5, y: 1 }, pinnedSides: true } } as TopoEdge];
 
 // The tests run without a browser; the slot is kept in the browser's
 // storage, so one is stood in for it here.
@@ -69,7 +69,7 @@ beforeEach(() => {
 afterEach(() => useStore.setState({ meta: null, dirty: false, recovery: null, doc: blank, past: [], future: [] }));
 
 const places = (doc: { pages: { nodes: TopoNode[] }[] }) => Object.fromEntries(doc.pages[0]!.nodes.map((n) => [n.id, n.position]));
-const routes = (doc: { pages: { edges: TopoEdge[] }[] }) => doc.pages[0]!.edges.map((e) => [e.id, e.sourceHandle ?? null, e.targetHandle ?? null, (e.data as { pathType?: string }).pathType, (e.data as { waypoints?: unknown[] }).waypoints?.length ?? 0]);
+const routes = (doc: { pages: { edges: TopoEdge[] }[] }) => doc.pages[0]!.edges.map((e) => [e.id, e.sourceHandle ?? null, e.targetHandle ?? null, (e.data as { pathType?: string }).pathType, (e.data as { waypoints?: unknown[] }).waypoints?.length ?? 0, (e.data as { sourceAnchor?: unknown }).sourceAnchor ?? null]);
 const slot = () => {
   const raw = localStorage.getItem(slotKey);
   return raw ? (JSON.parse(raw) as { savedAt: number; document: { pages: { nodes: TopoNode[]; edges: TopoEdge[] }[] } }) : null;
@@ -95,9 +95,8 @@ describe('the recovery slot after a rearrangement', () => {
   const arrangements: [string, () => unknown][] = [
     ['Arrange by layer', () => useStore.getState().flowLayout()],
     ['Tidy the layout', () => useStore.getState().tidyLayout()],
-    ['a radial layout', () => useStore.getState().autoLayout('radial')],
+    ['Hub and spoke', () => useStore.getState().autoLayout('radial')],
     ['a force-directed layout', () => useStore.getState().autoLayout('force')],
-    ['a grid layout', () => useStore.getState().autoLayout('orthogonal')],
   ];
   for (const [name, arrange] of arrangements) {
     it(`holds the devices where ${name} put them before the page draws them`, () => {
@@ -113,6 +112,7 @@ describe('the recovery slot after a rearrangement', () => {
   const reroutes: [string, () => unknown][] = [
     ['Re-route links', () => useStore.getState().routeLinks()],
     ['Re-route all links', () => useStore.getState().rerouteAll()],
+    ['Let every link follow its devices', () => useStore.getState().unpinLinks()],
   ];
   for (const [name, reroute] of reroutes) {
     it(`holds the links as ${name} left them before the page draws them`, () => {
@@ -196,7 +196,7 @@ describe('the recovery slot after a rearrangement', () => {
       expect(localStorage.getItem(slotKey)).not.toBeNull();
       // Something drawn since is another document, and is written.
       useStore.setState({ viewOnly: false });
-      useStore.getState().tidyLayout();
+      useStore.getState().autoLayout('radial');
       expect(writes).toBe(2);
     } finally {
       standIn.setItem = plain;

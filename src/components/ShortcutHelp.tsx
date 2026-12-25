@@ -16,7 +16,7 @@ const GROUPS: [string, [string, string][]][] = [
   ]],
   ['Selecting', [
     ['Drag on empty canvas', 'Select what the box covers'],
-    ['Ctrl+click (Cmd+click on a Mac)', 'Add or remove one device'],
+    ['Shift+click, or Ctrl+click (Cmd+click on a Mac)', 'Add one device or link to the selection, or take it out'],
     ['Alt + drag', 'Lasso: select what the outline goes round (with Shift, add to the selection)'],
     ['Ctrl+A', 'Select everything'],
     ['Esc', 'Select nothing'],
@@ -26,7 +26,7 @@ const GROUPS: [string, [string, string][]][] = [
     ['Shift+arrows', 'Nudge a grid step'],
     ['Alt while dragging', 'Refuse the guides, and do the opposite of grid snap'],
     ['Ctrl+Shift+G', 'Grid snap on or off for this project'],
-    ['Ctrl+D', 'Duplicate, one grid step over'],
+    ['Ctrl+D', 'Duplicate the selection and the links within it, one grid step over'],
     ['Ctrl+K', 'Search everything, or > for commands'],
     ['Alt+Arrow keys', 'Select the nearest device in that direction'],
     ['F6 / Shift+F6', 'Move between toolbar, shapes, diagram, inspector and panel'],

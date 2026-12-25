@@ -227,7 +227,7 @@ fn lldp_block(block: &str) -> Option<Neighbor> {
     let remote_interface = if port_type.eq_ignore_ascii_case("MAC address") {
         port_descr.or(port)
     } else {
-        port.or(port_descr)
+        crate::lldp::far_port(port, port_descr)
     };
     let platform = crate::lldp::platform_from_description(description.as_deref());
     let mac = chassis.as_deref().and_then(normalise_mac);

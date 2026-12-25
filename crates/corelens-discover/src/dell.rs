@@ -122,7 +122,7 @@ pub fn model_of(version: &str) -> Option<String> {
 /// which takes its columns from the gaps in the ruler — has nothing to work
 /// with. The header is what carries the layout here: each column starts where
 /// its name starts.
-fn columns_from_header(header: &str, names: &[&str]) -> Option<Vec<(usize, usize)>> {
+pub(crate) fn columns_from_header(header: &str, names: &[&str]) -> Option<Vec<(usize, usize)>> {
     let mut starts = Vec::new();
     for name in names {
         starts.push(header.find(name)?);
@@ -140,7 +140,7 @@ fn columns_from_header(header: &str, names: &[&str]) -> Option<Vec<(usize, usize
     )
 }
 
-fn cell(line: &str, (start, end): (usize, usize)) -> String {
+pub(crate) fn cell(line: &str, (start, end): (usize, usize)) -> String {
     let chars: Vec<char> = line.chars().collect();
     if start >= chars.len() {
         return String::new();

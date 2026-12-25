@@ -13,6 +13,8 @@ import {
 import { ipc, isDesktop, type CredentialSummary, type CredentialTestResult } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { useVaultState, VaultPassphraseForm } from './VaultGate';
+import { problemText } from '../lib/problem';
+import { confirmInApp } from '../lib/ask';
 
 /**
  * A username and password typed against one device, saved and cleared from the
@@ -34,6 +36,7 @@ export function CredentialOverride({
   kind,
   device,
   testAddress,
+  testPort,
   credentialId,
   onChange,
   disabled = false,
@@ -47,6 +50,8 @@ export function CredentialOverride({
   /** Where to try the login. A device knows its own; the project's
    *  settings do not, so it is typed there. */
   testAddress?: string;
+  /** The device's own SSH port, for a try at its own address. */
+  testPort?: number;
   credentialId: string | undefined;
   onChange: (id: string | undefined) => void;
   disabled?: boolean;
@@ -56,11 +61,11 @@ export function CredentialOverride({
   scope?: 'device' | 'project';
 }) {
   const { vault, refresh: refreshVault } = useVaultState();
-  const [saved, setSaved] = useState<CredentialSummary[]>([]);
+  // Null until the list has been read, and when it could not be.
+  const [saved, setSaved] = useState<CredentialSummary[] | null>(null);
   const [editing, setEditing] = useState(false);
   const [gate, setGate] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   // Does this login actually work? The address to try it against —
@@ -76,14 +81,14 @@ export function CredentialOverride({
 
   const vaultRevision = useStore((s) => s.vaultRevision);
   const refresh = useCallback(
-    () => ipc.listCredentials().then(setSaved).catch(() => setSaved([])),
+    () => ipc.listCredentials().then(setSaved).catch(() => setSaved(null)),
     [],
   );
   useEffect(() => {
     void refresh();
   }, [refresh, vaultRevision]);
 
-  const held = credentialId ? saved.find((c) => c.id === credentialId) : undefined;
+  const held = credentialId ? saved?.find((c) => c.id === credentialId) : undefined;
   const problemNow = kind === 'snmp' ? snmpOverrideProblem(snmp) : sshOverrideProblem(ssh);
 
   /** Put the secret in the vault under this device's name and keep its id. */
@@ -110,7 +115,7 @@ export function CredentialOverride({
         setSnmp((s) => ({ ...s, community: '', authPassword: '', privacyPassword: '' }));
         setNote(t('cred.kept'));
       })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setProblem(problemText(e)))
       .finally(() => setBusy(false));
   };
 
@@ -140,26 +145,29 @@ export function CredentialOverride({
     setProblem(null);
     setTested(null);
     void ipc
-      .sshTestCredential(at, credentialId!)
+      .sshTestCredential(at, credentialId!, at === testAddress?.trim() ? testPort : undefined)
       .then(setTested)
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setProblem(problemText(e)))
       .finally(() => setTesting(false));
   };
 
-  const clear = () => {
-    setBusy(true);
+  // The password goes with it and cannot be had back, so it asks first,
+  // in the window's own question as every other delete of a login does.
+  const clear = async (label: string) => {
+    setNote(null);
     setProblem(null);
+    if (!(await confirmInApp(t('cred.clearConfirm', { label }), { yes: t('cred.clearYes'), no: t('cred.keep'), danger: true }))) return;
+    setBusy(true);
     const id = credentialId!;
-    void ipc
+    await ipc
       .deleteCredential(id)
       .then(() => refresh())
       .then(() => {
         useStore.getState().bumpVault();
         onChange(undefined);
-        setConfirmClear(false);
         setNote(t('cred.cleared'));
       })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)))
+      .catch((e: unknown) => setProblem(problemText(e)))
       .finally(() => setBusy(false));
   };
 
@@ -256,31 +264,19 @@ export function CredentialOverride({
               ? (kind === 'ssh' ? 'cred.sshProject' : 'cred.snmpProject')
               : (kind === 'ssh' ? 'cred.ssh' : 'cred.snmp'))}
         </strong>
-        <span className="cv-help">{t(scope === 'project' ? 'cred.projectHint' : 'cred.override')}</span>
+        <span className="cv-help">{t(kind === 'sftp' ? 'cred.sftpHint' : scope === 'project' ? 'cred.projectHint' : 'cred.override')}</span>
       </div>
 
       {held && !editing ? (
         <div className="cv-keep-cred-held">
           <span className="cv-help">{t('cred.savedAs', { label: held.label })}</span>
-          {confirmClear ? (
-            <>
-              <span className="cv-help">{t('cred.clearConfirm', { label: held.label })}</span>
-              <button type="button" className="cv-btn cv-btn-small cv-btn-danger" disabled={disabled || busy}
-                onClick={clear}>
-                {t('cred.clearYes')}
-              </button>
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => setConfirmClear(false)}>
-                {t('cred.cancel')}
-              </button>
-            </>
-          ) : (
-            <>
+          <>
               <button type="button" className="cv-btn cv-btn-small" disabled={disabled || busy}
                 onClick={() => { setEditing(true); setNote(null); setProblem(null); }}>
                 {t('cred.replace')}
               </button>
               <button type="button" className="cv-btn cv-btn-small" disabled={disabled || busy}
-                onClick={() => { setConfirmClear(true); setNote(null); setProblem(null); }}>
+                onClick={() => void clear(held.label)}>
                 {t('cred.clear')}
               </button>
               {/* Only for SSH — an SNMP credential is not something a
@@ -291,7 +287,7 @@ export function CredentialOverride({
                   <label className="cv-field cv-field-narrow cv-cred-test-at">
                     <span>{t('cred.testAgainst')}</span>
                     <input className="cv-input cv-mono" value={testAt} spellCheck={false}
-                      disabled={disabled || testing} placeholder="192.0.2.10"
+                      disabled={disabled || testing} placeholder={t('cred.testAtPlaceholder')}
                       onChange={(e) => { setTestAt(e.target.value); setTested(null); }} />
                   </label>
                   <button type="button" className="cv-btn cv-btn-small" title={t('cred.testHint')}
@@ -300,16 +296,13 @@ export function CredentialOverride({
                   </button>
                 </>
               )}
-            </>
-          )}
+          </>
         </div>
       ) : (
         <>
-          {!held && credentialId && (
-            <p className="cv-help">
-              {vault.unlocked ? 'A credential no longer saved.' : 'Saved — unlocking the vault…'}
-            </p>
-          )}
+          {/* The logins are listed by name with the vault locked too, so one
+              that is not in the list is gone and nothing is waited for. */}
+          {!held && credentialId && saved && <p className="cv-help">{t('cred.gone')}</p>}
           <div className="cv-row">{fields}</div>
           {gate ? (
             <VaultPassphraseForm vault={vault} disabled={busy} onProblem={setProblem}

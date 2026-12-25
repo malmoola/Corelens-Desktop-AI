@@ -914,7 +914,7 @@ fn addressing(c: &Ctx, totals: &mut Totals) -> Result<Vec<Part>, String> {
     Ok(parts)
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -1490,13 +1490,12 @@ pub fn markdown(
         "No device was asked and no model wrote any of it."
     };
     let mut out = format!(
-        "# As-built: {}\n\nCollection run {} ({how}), started {}{finished}, status {}.\n\n\
+        "# As-built: {}\n\nCollection run of {} ({how}){finished}, status {}.\n\n\
          Corelens wrote this from what the run collected. {model} \
          Each row names the facts it rests on by their evidence handles (ev:...); the Citations section gives each handle's device, \
          the command as sent, its command log line and its time, and Corelens opens a handle to show the row and the reply. {times} \
          Passwords, keys and community strings are removed; a section that still looked as if it held one is withheld.\n\n",
         cell_text(project_name),
-        a.run.id,
         crate::mcp::audit::when(a.run.started_ms),
         a.run.status,
     );
@@ -1601,15 +1600,14 @@ pub(crate) fn write_bytes(
 
 pub(crate) fn catalogs(
     app: Option<&tauri::AppHandle>,
-) -> Result<Vec<corelens_catalog::Catalog>, String> {
+) -> Result<std::sync::Arc<Vec<corelens_catalog::Catalog>>, String> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app)?,
         None => crate::collection::repo_root()
             .map(|r| r.join("resources/catalog"))
             .ok_or("The discovery catalogs are not installed.")?,
     };
-    corelens_catalog::load_dir(&dir)
-        .map_err(|e| format!("The discovery catalogs could not be read: {e}"))
+    crate::collection::catalogs_in(&dir)
 }
 
 /// `write_report`: writes the open project's as-built of a run (the newest
@@ -1671,14 +1669,14 @@ pub(crate) fn report_tool(
     };
     Ok(format!(
         "Wrote the as-built of collection run {run_id} ({how}) to {}.\n\
-         Devices: {} ({} reached). Addresses: {} in {} subnets; conflicts: {}.\n\
+         Devices: {} ({} reached). Addresses: {} in {}; conflicts: {}.\n\
          Tables a device holds nothing in, each with the reason: {}. Sections withheld because they still looked as if they held a secret: {}.\n\
          Every row names its evidence handle; the report's Citations section gives each one's command and time. No model wrote any of it.",
         path.display(),
         t.devices,
         t.reached,
         t.addresses,
-        t.subnets,
+        plural(t.subnets, "subnet", "subnets"),
         t.conflicts,
         t.gaps,
         t.withheld
@@ -2156,7 +2154,7 @@ pub(crate) mod tests {
         cdb::finish_run(c, run, "done").unwrap();
     }
 
-    fn catalogs() -> Vec<corelens_catalog::Catalog> {
+    fn catalogs() -> std::sync::Arc<Vec<corelens_catalog::Catalog>> {
         super::catalogs(None).unwrap()
     }
 
@@ -2975,6 +2973,8 @@ pub(crate) mod tests {
         // The chat is off and no provider is set: the report is whole anyway.
         let out = crate::mcp::execute(&host, "write_report", json!({ "kind": "asbuilt" })).await;
         assert!(!out.is_error, "{}", out.text);
+        let (began, _) =
+            crate::collection_db::run_began_and_ended(&state.db.lock().unwrap(), "col-1").unwrap();
         let dir = scratch_projects().join("p1").join("reports");
         let path = out
             .text
@@ -2994,6 +2994,11 @@ pub(crate) mod tests {
         let md = std::fs::read_to_string(&path).unwrap();
         assert!(
             md.contains("# As-built: Example project")
+                && md.contains(&format!(
+                    "\n\nCollection run of {} (",
+                    crate::mcp::audit::when(began)
+                ))
+                && !md.contains("Collection run col-1")
                 && md.contains("## Citations")
                 && !md.contains(crate::mcp::fake_device::PASSWORD),
             "{md}"

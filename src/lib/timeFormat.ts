@@ -1,4 +1,4 @@
-import { dtg } from './dtg';
+import { dtg, dtgClock, dtgDay } from './dtg';
 
 /**
  * How a timestamp is written.
@@ -11,6 +11,10 @@ import { dtg } from './dtg';
  * clocks, and neither is wrong.
  */
 export type TimeFormat = 'dtg-zulu' | 'dtg-local' | 'local-24' | 'local-12';
+
+/** How a sheet writes its own times: the Times setting, or UTC as the text
+ *  of a report writes them, for a sheet that is one of that report's pages. */
+export type SheetTime = TimeFormat | 'utc';
 
 export const TIME_FORMATS: { value: TimeFormat; label: string }[] = [
   { value: 'dtg-zulu', label: 'DTG (Zulu)' },
@@ -45,10 +49,12 @@ export function zoneLabel(at: number = Date.now()): string {
  * One instant, written the chosen way. `seconds` matters wherever a device
  * can drop and recover inside a minute.
  */
-export function formatTime(ms: number, format: TimeFormat, seconds = true): string {
+export function formatTime(ms: number, format: SheetTime, seconds = true): string {
   if (!Number.isFinite(ms)) return '—';
   const d = new Date(ms);
   switch (format) {
+    case 'utc':
+      return `${d.toISOString().slice(0, seconds ? 19 : 16).replace('T', ' ')} UTC`;
     case 'dtg-zulu':
       return dtg(ms, { seconds });
     case 'dtg-local':
@@ -70,6 +76,62 @@ export function formatTime(ms: number, format: TimeFormat, seconds = true): stri
         ` ${suffix}`
       );
     }
+  }
+}
+
+/** A time as the backend writes one into a sentence: `2026-12-25 11:36:47 UTC`. */
+const IN_A_SENTENCE = /\b(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d) UTC\b/g;
+
+/**
+ * A sentence from the backend with its times written the chosen way, as
+ * every other time beside it is. The backend writes for a file and an
+ * assistant as well, which have no setting: always one form, in UTC.
+ */
+export function withTimes(text: string, format: TimeFormat): string {
+  return text.replace(IN_A_SENTENCE, (_whole, y: string, mo: string, d: string, h: string, mi: string, s: string) =>
+    formatTime(Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s)), format, true));
+}
+
+/**
+ * The time of day alone, written the chosen way: for a line that needs no
+ * day, such as when this window last saved or when a countdown ends.
+ */
+export function formatClock(ms: number, format: TimeFormat, seconds = true): string {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const sec = seconds ? `:${pad(d.getSeconds())}` : '';
+  switch (format) {
+    case 'dtg-zulu':
+      return dtgClock(ms, { seconds });
+    case 'dtg-local':
+      return dtgClock(ms, { seconds, local: true });
+    case 'local-24':
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}${sec}`;
+    case 'local-12': {
+      const h24 = d.getHours();
+      const h = h24 % 12 === 0 ? 12 : h24 % 12;
+      return `${h}:${pad(d.getMinutes())}${sec} ${h24 < 12 ? 'AM' : 'PM'}`;
+    }
+  }
+}
+
+/**
+ * The day alone, written the chosen way: for a line that needs no time of
+ * day, such as the date in a drawing's title block.
+ */
+export function formatDay(ms: number, format: SheetTime): string {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  switch (format) {
+    case 'utc':
+      return d.toISOString().slice(0, 10);
+    case 'dtg-zulu':
+      return dtgDay(ms);
+    case 'dtg-local':
+      return dtgDay(ms, { local: true });
+    case 'local-24':
+    case 'local-12':
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   }
 }
 

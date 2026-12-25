@@ -127,13 +127,35 @@ const chip = () => tab.locator(".cv-link-fold");
 }
 
 // ------------------------------------------------------------- the switch off
+// The page's one switch for it is on the canvas's right-click menu.
 {
-  await st(() => window.__cvStore.getState().setCanvas({ foldParallel: false }));
-  await settle(tab);
+  const choose = async (label) => {
+    const bare = await tab.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane").getBoundingClientRect();
+      for (let y = r.top + 40; y < r.bottom - 40; y += 30)
+        for (let x = r.left + 40; x < r.right - 40; x += 30)
+          if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      return null;
+    });
+    await tab.mouse.click(bare.x, bare.y, { button: "right" });
+    await settle(tab);
+    const item = tab.locator(".cv-menu button", { hasText: label });
+    const found = (await item.count()) === 1;
+    if (found) await item.click();
+    else await tab.keyboard.press("Escape");
+    await settle(tab);
+    return found;
+  };
+  const said = () => st(() => window.__cvStore.getState().statusMessage ?? "");
+  check("the canvas menu of a folded page offers to draw every parallel link", await choose("Draw every parallel link"));
   const ids = await drawn();
   check("with the page's switch off, all three are drawn", ids.length === 4 && (await chip().count()) === 0, JSON.stringify(ids));
-  await st(() => window.__cvStore.getState().setCanvas({ foldParallel: true }));
-  await settle(tab);
+  check("…and the page's setting and the status line say so",
+    (await st(() => window.__cvStore.getState().doc.pages[0].canvas.foldParallel)) === false && /Every parallel link on this page is drawn/.test(await said()), await said());
+  check("the menu then offers to fold them", await choose("Fold parallel links"));
+  check("folded again from the menu, they are one line", (await drawn()).includes("fold:p1a|p1b") && (await chip().count()) === 1, JSON.stringify(await drawn()));
+  check("…and the status line says what stays drawn and what an export carries",
+    /one line labelled with how many there are/.test(await said()) && /port-channel/.test(await said()) && /Visio and draw\.io files carry every link/.test(await said()), await said());
 }
 
 // ------------------------------------------------------------- a page saved before

@@ -48,10 +48,6 @@
 //! serde_json escapes them, arrays in their order. A body is stored in the
 //! same encoding, so the text kept is the text hashed.
 
-// Verifying a chain and erasing or removing records are not reached from
-// the window yet.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -417,6 +413,9 @@ fn now_ms() -> i64 {
 }
 
 /// Every record of a chain, oldest first: its kind and its body as kept.
+/// What the tests read a chain back with; the window reads it through
+/// verification and the exports.
+#[cfg(test)]
 pub fn records(
     conn: &Connection,
     chain: &str,
@@ -493,7 +492,9 @@ pub fn erase(
 /// statement under a permit that lasts only this call: a permit is granted,
 /// used by that statement and removed again in one transaction, whether the
 /// statement matched every record of the range, some or none. Returns how
-/// many records were removed.
+/// many records were removed. Nothing in the app removes records but a
+/// pruning; the tests use this to make the gaps verification must find.
+#[cfg(test)]
 pub fn remove(
     conn: &Connection,
     chain: &str,

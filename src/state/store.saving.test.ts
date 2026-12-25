@@ -10,6 +10,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ipc } from '../lib/ipc';
+import { createErrorReporter, setErrorReporter } from '../lib/unhandled';
 import { autosaveFailureSaid, useStore } from './store';
 
 const meta = { id: 'p-save', name: 'Site A', customer: '', site: '', ticket: '', engineer: '', description: '', createdAt: 1, updatedAt: 1, archived: false };
@@ -186,6 +187,7 @@ describe('an autosave that could not be written', () => {
     expect((save.mock.calls[1]![0].document as { pages: { name: string }[] }).pages.map((p) => p.name)).toContain('Drawn after the failure');
     expect(useStore.getState().dirty).toBe(false);
     expect(autosaveFailureSaid(failed)).toBe(false);
+    expect(useStore.getState().statusMessage, 'the line said it was not saved after it was').toBeNull();
     // And once saved, it is not tried any more.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(save).toHaveBeenCalledTimes(2);
@@ -205,6 +207,30 @@ describe('an autosave that could not be written', () => {
     expect(useStore.getState().dirty).toBe(false);
     process.off('unhandledRejection', hear);
     expect(unheard).toEqual([]);
+  });
+
+  it('puts the reason in the app\u2019s log once, not at every try', async () => {
+    const logged: string[] = [];
+    setErrorReporter(createErrorReporter((r) => logged.push(`${r.where}: ${r.message}`)));
+    vi.spyOn(ipc, 'saveProject').mockRejectedValue('Local database error: database is locked');
+    await expect(useStore.getState().saveProject({ auto: true })).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(31_000);
+    setErrorReporter(null);
+    expect(logged).toEqual(['autosave: Local database error: database is locked']);
+  });
+
+  it('and why the shared folder could not be written, once while it cannot, without the folder', async () => {
+    const logged: string[] = [];
+    setErrorReporter(createErrorReporter((r) => logged.push(`${r.where}: ${r.message}`)));
+    vi.spyOn(ipc, 'saveProject').mockResolvedValue(null);
+    vi.spyOn(ipc, 'keepProject').mockRejectedValue('Could not write /shared/example-site/project.corelens: Permission denied');
+    useStore.setState((s) => ({ settings: { ...s.settings, projectFolder: '/shared/example-site' } }));
+    await useStore.getState().saveProject();
+    useStore.getState().addPage('Drawn since');
+    await useStore.getState().saveProject();
+    setErrorReporter(null);
+    useStore.setState((s) => ({ settings: { ...s.settings, projectFolder: null } }));
+    expect(logged).toEqual(['shared folder: Could not write <folder>: Permission denied']);
   });
 
   it('is not tried again once a save asked for by hand has gone through', async () => {
@@ -229,5 +255,41 @@ describe('an autosave that could not be written', () => {
     await expect(useStore.getState().saveProject()).rejects.toThrow('disk I/O error');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(save).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the project list after a save', () => {
+  const other = { ...meta, id: 'p-other', name: 'Site B', updatedAt: 5 };
+  const lists = () => {
+    vi.spyOn(ipc, 'saveProject').mockResolvedValue(null);
+    vi.spyOn(ipc, 'listProjectFolders').mockResolvedValue({ folders: [], placement: {} });
+    return vi.spyOn(ipc, 'listProjects').mockResolvedValue([other, meta]);
+  };
+
+  it('an autosave changes only the saved project\'s entry, at the top with its new time', async () => {
+    const listed = lists();
+    useStore.setState({ meta: { ...meta, site: 'Building 2' }, dirty: true, projects: [other, meta] });
+    await useStore.getState().saveProject({ auto: true });
+    const after = useStore.getState();
+    expect(listed, 'every project was listed again for one autosave').not.toHaveBeenCalled();
+    expect(after.projects.map((p) => p.id)).toEqual(['p-save', 'p-other']);
+    expect(after.projects[0]?.updatedAt).toBe(after.meta?.updatedAt);
+    expect(after.projects[0]?.site, 'the card shows what was written').toBe('Building 2');
+    expect(after.projects[1]).toBe(other);
+  });
+
+  it('a save by hand, a renamed project and one not listed yet still list everything', async () => {
+    const listed = lists();
+    useStore.setState({ meta, dirty: true, projects: [other, meta] });
+    await useStore.getState().saveProject();
+    expect(listed).toHaveBeenCalledTimes(1);
+
+    useStore.setState({ meta: { ...meta, name: 'Site A, renamed' }, dirty: true, projects: [other, meta] });
+    await useStore.getState().saveProject({ auto: true });
+    expect(listed).toHaveBeenCalledTimes(2);
+
+    useStore.setState({ meta, dirty: true, projects: [other] });
+    await useStore.getState().saveProject({ auto: true });
+    expect(listed).toHaveBeenCalledTimes(3);
   });
 });

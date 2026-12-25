@@ -10,6 +10,9 @@ import { useEffect, useState } from 'react';
 import { t, type MessageKey } from '../i18n';
 import { ipc, isDesktop, type AdvisoryKey, type AdvisorySettings as Settings, type AdvisoryToggle } from '../lib/ipc';
 import { ChromeIcon } from './chromeIcons';
+import { confirmInApp } from '../lib/ask';
+import { problemText } from '../lib/problem';
+import { useSectionShown } from './settingsSection';
 
 const TOGGLES: AdvisoryToggle[] = ['cisco', 'nvd', 'kev', 'paloAlto'];
 const CISCO_STEPS = ['1', '2', '3', '4', '5', '6'] as const;
@@ -32,26 +35,34 @@ export function AdvisorySources() {
   const [s, setS] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
+  // Again each time it is shown: local only, turned on or off under AI, is
+  // said here too.
+  const shown = useSectionShown('advisories');
   useEffect(() => {
-    if (!isDesktop) return;
-    ipc.advisoriesSettings().then(setS).catch((e: unknown) => setProblem(String(e)));
-  }, []);
+    if (!isDesktop || !shown) return;
+    ipc.advisoriesSettings().then(setS).catch((e: unknown) => setProblem(problemText(e)));
+  }, [shown]);
 
-  const act = (f: () => Promise<Settings>) => {
+  /** `f` answers null when nothing was done (a question answered no). */
+  const act = (f: () => Promise<Settings | null>) => {
     setProblem(null);
-    f().then(setS).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+    f().then((next) => { if (next) setS(next); }).catch((e: unknown) => setProblem(problemText(e)));
   };
 
-  const key = (which: AdvisoryKey, present: boolean) => (
+  const key = (which: AdvisoryKey, present: boolean | null) => (
     <div className="cv-field" data-field={`advisories-${which}`} title={t(`advisories.key.${which}Hint` as MessageKey)}>
       <span>{t(`advisories.key.${which}` as MessageKey)}</span>
       <span className="cv-row">
-        <span className="cv-help">{t(present ? 'advisories.keySaved' : 'advisories.keyNone')}</span>
+        <span className="cv-help">{t(present === null ? 'keychain.unread' : present ? 'advisories.keySaved' : 'advisories.keyNone')}</span>
         <button type="button" className="cv-btn cv-btn-small" data-action={`advisories-paste-${which}`} disabled={!isDesktop}
           onClick={() => act(() => ipc.advisoriesKeyImport(which))}>{t('advisories.paste')}</button>
         {present && (
           <button type="button" className="cv-btn cv-btn-small" data-action={`advisories-forget-${which}`}
-            onClick={() => act(() => ipc.advisoriesKeyForget(which))}>{t('advisories.forget')}</button>
+            onClick={() => act(async () => {
+              const name = t(`advisories.keyName.${which}` as MessageKey);
+              if (!(await confirmInApp(t('advisories.forgetAsk', { name }), { yes: t('advisories.forgetYes'), no: t('ask.keep'), danger: true }))) return null;
+              return ipc.advisoriesKeyForget(which);
+            })}>{t('advisories.forget')}</button>
         )}
       </span>
     </div>

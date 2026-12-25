@@ -56,8 +56,10 @@ fn typed_form(value: &str) -> bool {
 fn rules() -> &'static (Vec<Rule>, RegexSet) {
     static RULES: OnceLock<(Vec<Rule>, RegexSet)> = OnceLock::new();
     RULES.get_or_init(|| {
+        // A value of one word may be written in quotes, and then hold spaces.
         let plain = |p: &str| Rule {
-            re: Regex::new(p).expect("a fixed regex"),
+            re: Regex::new(&p.replace(r"(?P<v>\S+)", r#"(?P<v>"[^"]*"|\S+)"#))
+                .expect("a fixed regex"),
             xml: false,
             short_number_ok: false,
             clear_only: false,
@@ -87,6 +89,10 @@ fn rules() -> &'static (Vec<Rule>, RegexSet) {
             // keyword and its digit are kept. The keyword is a word of its
             // own (`message-digest-key 1 md5` is not `key 1 md5`), and a
             // key's number in its chain (`key 1`) has nothing after it.
+            //
+            // A line's or a PPP login's own password first: IOS takes the
+            // rest of the line for it, spaces and all.
+            plain(r"^(\s*(?:password \d|ppp chap password(?: \d)?)) (?P<v>.*)$"),
             plain(r"^(.*?(?:^|\s)(?:password|secret|key|server-key|set-key(?: ascii| hex)?) \d) (?P<v>\S+)(.*)$"),
             plain(r"^(\s*isis password) (?P<v>\S+)(.*)$"),
             // IS-IS: the area's and the domain's passwords, and IOS XR's
@@ -1125,5 +1131,35 @@ end
     fn a_configuration_with_no_secrets_is_left_alone() {
         let text = "hostname SW-1\ninterface GigabitEthernet1/0/1\n description uplink\n switchport mode trunk\nip route 0.0.0.0 0.0.0.0 192.0.2.1\n";
         assert_eq!(scrub(text), text);
+    }
+
+    /// A value with spaces goes whole: in quotes where one word is expected,
+    /// and to the end of the line where the device takes the rest of it.
+    #[test]
+    fn a_value_with_spaces_leaves_none_of_its_words() {
+        for (line, kept) in [
+            (
+                " ppp chap password 0 fake two words",
+                " ppp chap password 0 <removed-by-corelens>",
+            ),
+            (
+                " password 0 fake two words",
+                " password 0 <removed-by-corelens>",
+            ),
+            (
+                "wpa-passphrase \"fake pass phrase\"",
+                "wpa-passphrase <removed-by-corelens>",
+            ),
+            (
+                "set snmp community \"fake comm string\" authorization read-only",
+                "set snmp community <removed-by-corelens> authorization read-only",
+            ),
+            (
+                "snmp-server community \"fake comm\" operator",
+                "snmp-server community <removed-by-corelens> operator",
+            ),
+        ] {
+            assert_eq!(scrub(line).trim_end(), kept);
+        }
     }
 }

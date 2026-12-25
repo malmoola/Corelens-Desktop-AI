@@ -91,14 +91,13 @@ describe('every dialog drawn over the window', () => {
     expect(text).toMatch(/e\.key === 'Tab'\) \{[\s\S]*?e\.preventDefault\(\);/);
   });
 
-  it('leaves the keyboard to the diagram under the two cards that lie over it', () => {
-    // The shortcut list and the traceroute card are read while the diagram
-    // is used: find and the command palette still open over them, and must
-    // be able to hold the focus.
-    for (const f of ['ShortcutHelp.tsx', 'TraceroutePanel.tsx']) {
-      const text = readText(join(dir, f));
-      expect(text, f).toContain('className="cv-help-scrim"');
-      expect(text, f).not.toContain('keepKeyboardIn');
-    }
+  it('leaves the keyboard to the diagram under the card that lies over it', () => {
+    // The shortcut list is read while the diagram is used: find and the
+    // command palette still open over it, and must be able to hold the
+    // focus. It is the one card left on that layer: a trace is shown in
+    // the dock's Tracert tab, not over the diagram.
+    const over = files.filter((f) => readText(join(dir, f)).includes('className="cv-help-scrim"'));
+    expect(over).toEqual(['ShortcutHelp.tsx']);
+    expect(readText(join(dir, 'ShortcutHelp.tsx'))).not.toContain('keepKeyboardIn');
   });
 });

@@ -27,7 +27,9 @@
 import { t } from '../i18n';
 import type { CrawlResult } from './ipc';
 import type { IpamEntry } from './ipam';
-import { toValue } from './ipam';
+import { spanOf, toAddress, toValue, type AssignmentType } from './ipam';
+import { virtualRouterOf } from './attached';
+import { virtualAssignment, virtualName } from './virtualAddress';
 
 /** What heard an address: a crawl (a collection run's topology is kept as
  *  one) or a ping sweep. */
@@ -47,7 +49,15 @@ export interface IngestCandidate {
   isDeviceItself: boolean;
   /** What heard it. Absent means a crawl. */
   by?: ObservedBy;
+  /** What it is used as, where the run says: a gateway, a virtual IP. */
+  assignment?: AssignmentType;
+  /** Set where it is a pool too large to be a record for each address: how
+   *  many addresses it is. */
+  pool?: number;
 }
+
+/** The largest pool that is offered address by address. */
+const MOST_RECORDS = 256;
 
 /** One address that answered a sweep, as a kept sweep gives it back. */
 export interface SweptHost {
@@ -66,18 +76,11 @@ export interface IngestPlan {
   skipped: { value: string; why: string }[];
 }
 
-/** Everything a crawl observed that the register does not already hold. */
-export function planIngest(
-  result: CrawlResult | null | undefined,
-  existing: readonly IpamEntry[] = [],
-): IngestPlan {
-  return planIngestOf(result ? crawlSightings(result) : [], existing);
-}
-
 /**
  * Every sighting in a crawl, in the order a plan should prefer them: each
- * device's own addresses first, the surest thing a crawl knows, then
- * everything those devices learned (ARP, MAC tables and DHCP leases,
+ * device's own addresses first, the surest thing a crawl knows, then the
+ * addresses devices answer for and none owns (a gateway group's, a
+ * translation's), then everything those devices learned (ARP, MAC tables and DHCP leases,
  * already merged onto the port or SSID each was seen on). One address may
  * appear more than once, which is how two MACs on one address show.
  */
@@ -94,12 +97,38 @@ export function crawlSightings(result: CrawlResult): IngestCandidate[] {
       });
     }
   }
+  for (const own of [true, false]) {
+    for (const d of result.devices ?? []) {
+      for (const v of d.virtualAddresses ?? []) {
+        if (v.own !== own) continue;
+        const span = spanOf(v);
+        // A large pool is one thing and not a record for each address: the
+        // plan names it with the rest it does not take.
+        if (span && span.to - span.from >= MOST_RECORDS) {
+          out.push({ address: `${v.address}-${v.to}`, label: virtualName(v), seenOn: d.hostname, isDeviceItself: false, pool: span.to - span.from + 1 });
+          continue;
+        }
+        for (let value = span?.from ?? 0; span && value <= span.to; value += 1) {
+          out.push({
+            address: toAddress(value),
+            label: virtualName(v),
+            seenOn: v.interface ? `${d.hostname} ${v.interface}` : d.hostname,
+            isDeviceItself: false,
+            assignment: virtualAssignment(v.kind),
+          });
+        }
+      }
+    }
+  }
   for (const d of result.devices ?? []) {
     for (const at of d.attached ?? []) {
       if (!at.address) continue;
+      const group = virtualRouterOf(at.mac);
+      const virtual = group ? { kind: group.protocol.toLowerCase(), group: String(group.group) } : null;
       out.push({
         address: at.address,
-        label: at.hostname ?? at.vendor ?? `seen on ${d.hostname} ${at.port}`,
+        label: at.hostname ?? (virtual ? virtualName(virtual) : at.vendor) ?? `seen on ${d.hostname} ${at.port}`,
+        ...(virtual ? { assignment: virtualAssignment(virtual.kind) } : {}),
         ...(at.hostname ? { hostname: at.hostname } : {}),
         ...(at.mac ? { mac: at.mac } : {}),
         seenOn: `${d.hostname} ${at.port}`,
@@ -144,7 +173,7 @@ export function planIngestOf(
         skippedOnce.add(address);
         plan.skipped.push({
           value: address,
-          why: address.includes(':') ? 'IPv6 — the register holds IPv4' : 'not an IPv4 address',
+          why: c.pool ? t('ipam.ingestPool', { name: c.label, count: c.pool }) : address.includes(':') ? 'IPv6 — the register holds IPv4' : 'not an IPv4 address',
         });
       }
       continue;
@@ -173,6 +202,7 @@ export function asEntry(c: IngestCandidate): Omit<IpamEntry, 'id'> {
     kind: 'in-use',
     ...(c.hostname ? { hostname: c.hostname } : {}),
     ...(c.mac ? { mac: c.mac } : {}),
+    ...(c.assignment ? { assignment: c.assignment } : {}),
     note: c.by === 'sweep'
       ? t('ipam.sweepNote')
       : `Seen by a crawl on ${c.seenOn}${c.vlan ? `, VLAN ${c.vlan}` : ''}`,

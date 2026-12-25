@@ -23,7 +23,7 @@ release's assets:
 | `Corelens-Desktop-AI_<version>_x64-setup.exe.sig` | Its updater signature, which the app checks before installing an update. |
 | `Corelens-Desktop-AI-CA.crt`, `Corelens-Desktop-AI-code-signing.crt` | The public halves of the signing chain: the root to trust, and the certificate the installer is signed with. Never a private key. |
 | `SHA256SUMS.txt` | The installer's SHA-256, recorded after the VirusTotal scan passed. A release's copy lists every file it offers to download: this installer, the macOS disk image and the macOS update archive. |
-| `sbom/*.cdx.json` | CycloneDX software bills of materials: the Rust executable, the collector sidecar's Python, the page's npm packages. |
+| `sbom/*.cdx.json` | CycloneDX software bills of materials: the Rust executable and the page's npm packages. |
 
 No private key is ever in any of these.
 
@@ -98,13 +98,13 @@ BUILD_NOTES_WINDOWS.md, with
 is `target\release\bundle\nsis\*-offline-setup.exe`, with its checksum in
 `SHA256SUMS.txt` beside it. A build replaces the installer already in that
 folder, so copy the other one away first. The offline installer installs the
-same application and the same collector sidecar. It carries no updater
-signature: **Check for updates** on such a copy downloads the standard
-installer, and an offline machine is better updated by being given each new
-offline installer by hand.
-The installer also installs the collector sidecar — a private copy of Python with its own libraries — in
-its own folder inside the installation directory. It is used only by
-Corelens, is not put on `PATH`, and is removed with Corelens.
+same application. It carries no updater signature: **Check for updates** on
+such a copy downloads the standard installer, and an offline machine is
+better updated by being given each new offline installer by hand.
+
+Versions up to 2.31.0 also installed a private copy of Python, in a folder
+named `sidecar` inside the installation directory. Later versions do not
+use it: installing one over an older version removes that folder.
 
 **Updating from inside the app** (Settings on the start screen → **Check for updates**)
 downloads the next version's installer — the same signed `-setup.exe` you

@@ -13,6 +13,7 @@ import { byRun, changeWords, fieldWords, sinceLastLine, timelineCsv, timelineMar
 import { sourceWords } from '../lib/evidence';
 import { t } from '../i18n';
 import { EmptyState } from './EmptyState';
+import { crawlRunNamed } from '../lib/runName';
 import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
@@ -64,10 +65,13 @@ export function ComparePanel() {
     const load =
       kind === 'sessions'
         ? ipc.listSessions(projectId).then((list) =>
-            list.map((s) => ({ id: s.id, label: `${formatTime(s.startedAt, timeFormat)} — ${s.samples} results, ${s.transitions} changes` })),
+            list.map((s) => ({ id: s.id, label: `${formatTime(s.startedAt, timeFormat)} — ${t('plural.result', { count: s.samples })}, ${t('plural.change', { count: s.transitions })}` })),
           )
-        : ipc.listCrawlRuns(projectId).then((list) =>
-            list.map((r) => ({ id: r.id, label: `${formatTime(r.takenAt, timeFormat)} — ${r.devices} devices from ${r.seed || 'a seed'}` })),
+        : Promise.all([ipc.listCrawlRuns(projectId), ipc.listCollectionRuns(projectId).catch(() => [])]).then(([list, collections]) =>
+            list.map((r) => {
+              const { name, from } = crawlRunNamed(r, collections);
+              return { id: r.id, label: t('trace.runOption', { when: name, count: r.devices, seed: from || t('compare.aSeed') }) };
+            }),
           );
     void load.then((list) => { if (live) setOptions(list); }).catch(() => { if (live) setOptions([]); });
     return () => {
@@ -112,7 +116,7 @@ export function ComparePanel() {
     if (!timeline || !meta) return;
     const body = format === 'md' ? timelineMarkdown(t('timeline.title'), timeline.entries, when) : timelineCsv(timeline.entries, when);
     const path = await saveExport(`${slug(meta.name)}-timeline.${format}`, body, format === 'md' ? 'text/markdown' : 'text/csv', exportFolder);
-    if (path) useStore.getState().setStatusMessage(`Saved the timeline to ${path}.`);
+    if (path) useStore.getState().setStatusMessage(`Saved the timeline to ${path}.`, path);
   };
 
   const labelOf = (id: string) => options.find((o) => o.id === id)?.label ?? id;
@@ -122,7 +126,7 @@ export function ComparePanel() {
     if (!rows || !meta) return;
     const body = format === 'md' ? diffMarkdown(title, labelOf(first), labelOf(second), rows) : diffCsv(rows);
     const path = await saveExport(`${slug(meta.name)}-${kind}-compared.${format}`, body, format === 'md' ? 'text/markdown' : 'text/csv', exportFolder);
-    if (path) useStore.getState().setStatusMessage(`Saved the comparison to ${path}.`);
+    if (path) useStore.getState().setStatusMessage(`Saved the comparison to ${path}.`, path);
   };
 
   return (

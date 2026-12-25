@@ -1,8 +1,8 @@
 //! The lab run: Corelens's own collection over real devices,
-//! headless, through the same code the app runs — the real sidecar, each
-//! device fingerprinted and its full plan sent read-only, both parsers in
-//! shadow mode, rows stored through `tables::rows_for_step` — then the P2
-//! topology and, when asked, P3 paths. A lab harness: kept.
+//! headless, through the same code the app runs — the session engine, each
+//! device fingerprinted and its full plan sent read-only, rows stored
+//! through `tables::rows_for_step` — then the P2 topology and, when asked,
+//! P3 paths. A lab harness: kept.
 //!
 //!     CORELENS_LAB_PASSWORD=… cargo run -p corelens-path --example lab_run -- \
 //!         --user reader --out /somewhere/outside/the/repo 192.0.2.1 192.0.2.2 … \
@@ -34,8 +34,9 @@ use corelens_catalog::textfsm::Engine;
 use corelens_catalog::{load_dir, Catalog};
 use corelens_collect::reply::{rows_from_reply, step_of};
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
+use corelens_collect::rust_session::RustStart;
 use corelens_collect::scrub::scrub;
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::session::{Auth, CollectorSession, StartSession};
 use corelens_collect::tables::{across_commands, rows_for_step, rows_of, Normalised};
 use corelens_topology::{DeviceIn, Row};
 use serde_json::json;
@@ -184,17 +185,9 @@ async fn collected(
     });
     let user = user.to_string();
     let templates = templates.to_path_buf();
-    let venv = std::env::var("CORELENS_SIDECAR_PYTHON")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| repo().join("sidecar/.venv/bin/python"));
-    let location = SidecarLocation {
-        python: venv,
-        cwd: repo().join("sidecar"),
-        templates_dir: templates.clone(),
-    };
+    let location = RustStart::new(templates.clone());
     let options = RunOptions {
         engine: Some(Arc::new(Engine::new(&templates))),
-        shadow: true,
         connect_ms: 10_000,
         auth_ms: 30_000,
         ..RunOptions::default()
@@ -233,10 +226,9 @@ async fn collected(
     let mut frontier = corelens_collect::follow::Frontier::new(hosts, limits);
 
     let mut devices: Vec<DeviceIn> = Vec::new();
-    let mut shadow: BTreeMap<String, (usize, usize, Vec<String>)> = BTreeMap::new();
     while let Some((host, hop)) = frontier.next_device() {
         let host = &host;
-        let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+        let mut session = location.start().await.expect("the session engine starts");
         let started = std::time::Instant::now();
         let target = Target {
             host: host.clone(),
@@ -248,8 +240,8 @@ async fn collected(
             via: Vec::new(),
         };
         let mut run =
-            collect_device(&mut sidecar, catalogs, &target, &auth, &options, &Quiet).await;
-        sidecar.quit().await;
+            collect_device(&mut session, catalogs, &target, &auth, &options, &Quiet).await;
+        session.quit().await;
         if let Some(login) = &api {
             corelens_collect::api::collect_for(
                 &mut run,
@@ -287,20 +279,7 @@ async fn collected(
                     .into_iter()
                     .map(|n| (r.step.id.clone(), n)),
             );
-            if let (Some(os), Some(s)) = (&run.os, &r.outcome.shadow) {
-                let e = shadow.entry(format!("{os}\t{}", r.step.cmd)).or_default();
-                if s.verdict == "match" {
-                    e.0 += 1;
-                } else {
-                    e.1 += 1;
-                    e.2.push(format!(
-                        "{host}: {} {}",
-                        s.verdict,
-                        s.detail.clone().unwrap_or_default()
-                    ));
-                }
-            }
-            steps.push(json!({"cmd": r.step.cmd, "parser": r.step.parser, "verified": format!("{:?}", r.step.verified).to_lowercase(), "status": r.outcome.status, "rows": rows.len(), "engine": r.outcome.engine, "shadow": r.outcome.shadow, "error": r.outcome.error.as_deref().map(mask)}));
+            steps.push(json!({"cmd": r.step.cmd, "parser": r.step.parser, "verified": format!("{:?}", r.step.verified).to_lowercase(), "status": r.outcome.status, "rows": rows.len(), "engine": r.outcome.engine, "error": r.outcome.error.as_deref().map(mask)}));
         }
         let summary = json!({
             "host": host, "os": run.os, "identified_by": run.identified_by, "role": run.role, "caps": run.caps,
@@ -344,15 +323,6 @@ async fn collected(
     for (host, why) in &frontier.not_followed {
         println!("  not followed: {host} — {why}");
     }
-    let shadow_rows: Vec<_> = shadow
-        .iter()
-        .map(|(k, (m, x, d))| json!({"os_command": k, "match": m, "mismatch": x, "details": d}))
-        .collect();
-    std::fs::write(
-        out.join("shadow.json"),
-        serde_json::to_string_pretty(&shadow_rows).unwrap(),
-    )
-    .unwrap();
     devices
 }
 

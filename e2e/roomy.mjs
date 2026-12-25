@@ -32,7 +32,10 @@ await page.addInitScript(({ p }) => {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
-    invoke(cmd) {
+    invoke(cmd, args = {}) {
+      // The window's own full screen, which a presentation is shown on.
+      if (cmd === "window_full_screen") return Promise.resolve(window.__full === true);
+      if (cmd === "plugin:window|set_fullscreen") { window.__full = args.value; return Promise.resolve(null); }
       if (cmd === "plugin:event|listen") return Promise.resolve(next++);
       const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
       if (cmd === "list_projects") return Promise.resolve([meta]);
@@ -131,14 +134,14 @@ for (const w of [1000, 1900]) {
   await settle();
   await page.locator(".react-flow__pane").click({ position: { x: 150, y: 300 } });
   await page.keyboard.press("F5");
-  // Full screen is entered asynchronously, outside what the page schedules;
+  // The window is asked for full screen, which answers in its own time;
   // Escape before it has been entered would leave the window full screen.
-  await page.waitForFunction(() => document.fullscreenElement !== null);
+  await page.waitForFunction(() => window.__full === true);
   await settle();
   const shown = await width(".react-flow");
   check(`presenting at ${w} px fills the window, terminal open or not`, shown >= w - 4, `${shown}px of ${w}`);
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.fullscreenElement === null);
+  await page.waitForFunction(() => window.__full !== true);
   await settle();
 }
 
@@ -146,12 +149,16 @@ for (const w of [1000, 1900]) {
 await resize({ width: 1500, height: 900 });
 await settle();
 await page.locator(".react-flow__pane").click({ position: { x: 200, y: 300 } });
-const zoom = () => st(() => document.querySelector(".react-flow__viewport")?.style.transform ?? "");
+// At a view somebody has set: one that is still the fit's own is fitted
+// again as the bigger interface leaves the canvas less room.
+await page.keyboard.press("Control+Equal");
+await settle();
+const zoom = () => st(() => new DOMMatrix(document.querySelector(".react-flow__viewport")?.style.transform ?? "").a);
 const z0 = await zoom();
 await page.keyboard.press("Control+Shift+Equal");
 await settle();
 check("Ctrl+Shift+= makes the whole interface bigger", Math.abs((await scale()) - 1.1) < 0.001, String(await scale()));
-check("and leaves the diagram's zoom alone", (await zoom()) === z0);
+check("and leaves the diagram's zoom alone", (await zoom()) === z0, `${z0} then ${await zoom()}`);
 check("it says the new size", /110/.test(await st(() => window.__cvStore.getState().statusMessage ?? "")));
 await page.keyboard.press("Control+Shift+Minus");
 await page.keyboard.press("Control+Shift+Minus");

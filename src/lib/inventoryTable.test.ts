@@ -204,7 +204,7 @@ describe('exporting the inventory', () => {
 describe('golden configurations in the inventory', () => {
   const verdict = (device: string, address: string, missingCount: number, taken = '20260829-090000') => ({
     baselineId: 'b1', baselineName: 'Access', device, address, source: 'backup' as const, folder: device, file: 'f', taken,
-    missing: [], extra: [], missingCount, extraCount: 0, ignored: 0, truncated: false,
+    missing: [], extra: [], missingCount, extraCount: 0, ignored: 0, truncated: false, secrets: 0, cut: 0,
   });
   // SW-1 by its name, SW-2 by its address under the name it calls itself;
   // SW-2's older backup differed, its newest matches.

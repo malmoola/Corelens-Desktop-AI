@@ -7,8 +7,8 @@ import { t } from '../i18n';
 
 export function sweptLine(e: { subnet: string; tried: number; answered: number }): string {
   return e.answered === 0
-    ? t('scan.sweptNone', { subnet: e.subnet, tried: e.tried })
-    : t('scan.swept', { subnet: e.subnet, tried: e.tried, count: e.answered });
+    ? t('scan.sweptNone', { subnet: e.subnet, count: e.tried })
+    : t('scan.swept', { subnet: e.subnet, addresses: t('plural.address', { count: e.tried }), count: e.answered });
 }
 
 /** The ticked subnets that are still listed, each once. */

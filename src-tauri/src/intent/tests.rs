@@ -466,4 +466,15 @@ fn a_finished_run_is_judged_against_the_run_before() {
         "a run still going is not judged"
     );
     assert_eq!(previous_of(&runs, "col-nothere"), None);
+    // A run that was stopped is passed over: what it had not read is no
+    // verdict to compare with.
+    conn.execute(
+        "UPDATE collection_runs SET status = CASE id WHEN ?1 THEN 'finished' ELSE 'cancelled' END",
+        params![after],
+    )
+    .unwrap();
+    assert_eq!(
+        previous_of(&cdb::list_runs(&conn, "p1").unwrap(), &after),
+        Some(None)
+    );
 }

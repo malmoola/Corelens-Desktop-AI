@@ -14,6 +14,8 @@ import { ipc, type CollectionEvent } from './ipc';
 import { onProjectLeft } from './projectLeft';
 import { useStore } from '../state/store';
 import { t } from '../i18n';
+import { capabilityName, commandStatus, platformName } from './discoveryNames';
+import { reasonFor } from './discoverRun';
 
 const hosts = new Map<string, string>();
 
@@ -22,17 +24,17 @@ export function describeCollectionEvent(e: CollectionEvent): string | null {
   const host = 'deviceId' in e ? (hosts.get(e.deviceId) ?? e.deviceId) : '';
   switch (e.kind) {
     case 'identified':
-      return t('collect.identified', { host, os: e.os, probe: e.probe });
+      return t('collect.identified', { host, os: platformName(e.os), probe: e.probe });
     case 'probe':
-      return e.flags.length ? t('collect.probed', { host, cmd: e.cmd, flags: e.flags.join(', ') }) : t('collect.probedNothing', { host, cmd: e.cmd });
+      return e.flags.length ? t('collect.probed', { host, cmd: e.cmd, flags: e.flags.map(capabilityName).join(', ') }) : t('collect.probedNothing', { host, cmd: e.cmd });
     case 'planned':
-      return t('collect.planned', { host, steps: e.steps, skipped: e.skipped });
+      return t('collect.planned', { host, steps: t('plural.command', { count: e.steps }), skipped: e.skipped });
     case 'step':
-      return t('collect.stepDone', { host, cmd: e.context ? `${e.cmd} [${e.context}]` : e.cmd, status: e.status, rows: e.rows, ms: e.durationMs });
+      return t('collect.stepDone', { host, cmd: e.context ? `${e.cmd} [${e.context}]` : e.cmd, status: commandStatus(e.status), rows: t('plural.row', { count: e.rows }), ms: e.durationMs });
     case 'deviceDone':
-      return e.failure ? t('collect.deviceFailed', { host: e.host, failure: e.failure }) : t('collect.deviceDone', { host: e.host, commands: e.commands });
+      return e.failure ? t('collect.deviceFailed', { host: e.host, failure: reasonFor(e.failure) }) : t('collect.deviceDone', { host: e.host, commands: t('plural.command', { count: e.commands }) });
     case 'finished':
-      return e.cancelled ? t('collect.cancelled', { devices: e.devices }) : t('collect.finished', { devices: e.devices, failed: e.failed });
+      return e.cancelled ? t('collect.cancelled', { devices: t('plural.device', { count: e.devices }) }) : t('collect.finished', { devices: t('plural.device', { count: e.devices }), failed: e.failed });
     case 'failed':
       return t('collect.failed', { error: e.error });
     case 'scanned':

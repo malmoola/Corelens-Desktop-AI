@@ -16,15 +16,17 @@
  * a note typed on a device gives it a new node object, and that must not
  * re-render every link on it.
  */
+import { decidingProbe } from '../health/evaluate';
 import { filledShapes, type FilledShape } from '../lib/backdrop';
 import { linkCountsOf, CROWDED_LINKS } from '../lib/linkCounts';
 import { stepAlong } from '../lib/linkStyle';
 import { worstStatus } from '../lib/bundles';
 import { canvasShapeOf } from '../lib/linkLayout';
 import { activePage, pageNodeById } from '../lib/pages';
-import { nameBlockHeight } from '../lib/portLabels';
+import { nameBlockHeight, statusRoom } from '../lib/portLabels';
+import { resultOf } from '../lib/probeWords';
 import type { DeviceNodeData } from '../types/domain';
-import { BLUEPRINT_THEME, blueprintKind, groundFor, type LinkEnd } from '../themes/blueprint-classic';
+import { BLUEPRINT_THEME, blueprintKind, colouringFor, groundFor, type LinkEnd } from '../themes/blueprint-classic';
 import { useRef } from 'react';
 
 import { probesOf, useStore, type TopoNode } from './store';
@@ -112,6 +114,7 @@ function endOf(page: ReturnType<typeof activePage>, id: string, nodeStyle: 'glyp
   return {
     selected: Boolean(n?.selected),
     nameBlock: round ? nameBlockHeight(n!.data as DeviceNodeData) : null,
+    statusRoom: round ? statusRoom(n!.data as DeviceNodeData) : 0,
     boxBottom: round ? shape!.y + shape!.h : null,
   };
 }
@@ -149,11 +152,13 @@ export function linkViewOf(s: State, ask: LinkAsk) {
     sourceSelected: from.selected,
     sourceNameBlock: from.nameBlock,
     sourceBoxBottom: from.boxBottom,
+    sourceStatusRoom: from.statusRoom,
     targetSelected: to.selected,
     targetNameBlock: to.nameBlock,
     targetBoxBottom: to.boxBottom,
+    targetStatusRoom: to.statusRoom,
     status: ask.members ? worstStatus(ask.members.map((m) => s.linkStatus(m))) : s.linkStatus(ask.id),
-    along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.source, ask.target),
+    along: ask.leader ? 0 : stepAlong(s.canvasPath, ask.id, ask.members),
     sourceCrowded: counts ? (counts.get(ask.source) ?? 0) > CROWDED_LINKS : false,
     targetCrowded: counts ? (counts.get(ask.target) ?? 0) > CROWDED_LINKS : false,
     picked:
@@ -173,9 +178,10 @@ export type LinkView = ReturnType<typeof linkViewOf>;
 export function deviceViewOf(s: State, id: string) {
   const page = activePage(s.doc);
   const probes = probesOf(s.doc.probes, id);
-  // The probe whose result the hover card shows: the primary one, or the
-  // first that is on.
-  const primary = probes.find((p) => p.isPrimary && p.enabled) ?? probes.find((p) => p.enabled);
+  // The probe whose result the hover card shows: the one the device's
+  // state is read from.
+  const deciding = decidingProbe(probes, s.runtime);
+  const live = deciding ? s.runtime.get(deciding.id) : undefined;
   // A diagnosis's rings, badges and path are not printed, so neither is
   // the fading of what it does not mark: on paper it would only look as if
   // the drawing were broken.
@@ -190,9 +196,11 @@ export function deviceViewOf(s: State, id: string) {
     editingNow: s.editingNodeId === id,
     hit: lit ? lit.has(id) : false,
     dimmed: lit ? !lit.has(id) : false,
-    colourBy: page.canvas.colourBy ?? 'health',
+    colourBy: colouringFor(s.settings.canvasTheme, page.canvas.colourBy),
     links: linkCountsOf(page.edges).get(id) ?? 0,
-    live: primary ? s.runtime.get(primary.id) : undefined,
+    live,
+    // Its last result, with the check named where it is not the primary one.
+    result: resultOf(deciding, probes, live?.lastSummary ?? ''),
   };
 }
 export type DeviceView = ReturnType<typeof deviceViewOf>;

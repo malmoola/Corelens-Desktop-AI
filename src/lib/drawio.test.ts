@@ -70,6 +70,9 @@ describe('draw.io export', () => {
     expect(rtr.style).toContain('shape=mxgraph.networks.router;');
     expect(cells.find((c) => c.value === 'CORE-SW1')!.style).toContain('shape=mxgraph.networks.switch;');
     expect(cells.find((c) => c.value === 'Room &lt;1&gt;')!.style).toMatch(/^rounded=0;/);
+    // The kind itself too: draw.io has one switch for all of them.
+    expect(rtr.style).toContain('corelensType=router;');
+    expect(cells.find((c) => c.value === 'Room &lt;1&gt;')!.style).toContain('corelensType=');
   });
 
   it('glues links to both ends, keeps bends and colour, and names the ports as a pair', () => {
@@ -77,6 +80,7 @@ describe('draw.io export', () => {
     expect(edges).toHaveLength(1);
     expect(edges[0]).toMatchObject({ value: 'Gi0/1 &lt;&gt; Gi1/0/1' });
     expect(edges[0]!.style).toContain('strokeColor=#0070c0;');
+    expect(edges[0]!.style).toContain('corelensPorts=1;');
     expect(file).toContain('<Array as="points"><mxPoint x="40" y="20"/><mxPoint x="340" y="20"/></Array>');
   });
 });

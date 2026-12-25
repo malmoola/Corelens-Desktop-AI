@@ -14,7 +14,7 @@
  * from an export of a real instance — none was available. The roadmap says
  * so until one has been read.
  */
-import { parse as parseYaml } from 'yaml';
+import { loadYaml } from './onDemand';
 
 import type { LinkCsvRow, NodeCsvRow } from './csv';
 
@@ -110,7 +110,8 @@ function ends(r: Json, side: 'a' | 'b'): { device: string; port: string }[] {
     .filter((e) => e.device);
 }
 
-export function readNetbox(raw: string): NetboxImport {
+/** Reads the file; the YAML library is loaded only for a file that is not JSON. */
+export async function readNetbox(raw: string): Promise<NetboxImport> {
   const problems: string[] = [];
   let data: unknown;
   // Without the byte-order mark a file may begin with: it is space to
@@ -118,7 +119,7 @@ export function readNetbox(raw: string): NetboxImport {
   const text = raw.replace(/^\uFEFF/, '');
   const trimmed = text.trimStart();
   try {
-    data = trimmed.startsWith('{') || trimmed.startsWith('[') ? JSON.parse(text) : parseYaml(text, { maxAliasCount: 100 });
+    data = trimmed.startsWith('{') || trimmed.startsWith('[') ? JSON.parse(text) : (await loadYaml()).parse(text, { maxAliasCount: 100 });
   } catch (e) {
     return { devices: [], links: [], problems: [`This is neither JSON nor YAML that could be read: ${e instanceof Error ? e.message : String(e)}`] };
   }

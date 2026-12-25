@@ -2,10 +2,18 @@ import { useStore } from '../state/store';
 import { useEffect, useState } from 'react';
 
 import { ipc, isDesktop, type CredentialSummary, type CredentialUse, type VaultStatus } from '../lib/ipc';
-import { dtg } from '../lib/dtg';
-import { saveExport, slug } from '../lib/exports';
+import { useTimes } from './useTimes';
+import { fileStamp, saveExport, slug } from '../lib/exports';
+import { SavedTo } from './ShowInFolder';
 import { t } from '../i18n';
+import { confirmInApp } from '../lib/ask';
 import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
+import { problemText } from '../lib/problem';
+import { vaultWaitingFor } from '../lib/vaultPassphrase';
+import { useSectionShown } from './settingsSection';
+
+/** The parts of the page something can go wrong in. */
+type Part = 'page' | 'add' | 'file' | 'log';
 
 /**
  * Saved credentials, and the passphrase that protects them.
@@ -24,16 +32,24 @@ import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
  * project (`project`) it is that project's logins and no other's.
  */
 export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
+  const times = useTimes();
   const inProject = scope === 'project';
   const [status, setStatus] = useState<VaultStatus | null>(null);
   const [credentials, setCredentials] = useState<CredentialSummary[]>([]);
   const [passphrase, setPassphrase] = useState('');
   const [confirmPassphrase, setConfirmPassphrase] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
+  // What went wrong and where it was asked for: said there, inside the form
+  // or under the field it is about. Under the list of logins it was below
+  // the window's edge in a project with a few of them, and the form looked
+  // as if nothing had happened.
+  const [problem, setWrong] = useState<{ at: Part; field?: string; text: string } | null>(null);
+  const setProblem = (text: string | null, at: Part = 'page', field?: string) => setWrong(text === null ? null : { at, field, text });
+  const said = (at: Part, field?: string) =>
+    problem?.at === at && problem.field === field ? <p className="cv-problem cv-vault-said" role="alert">{problem.text}</p> : null;
+  /** Typing in a field takes away what was said of it. */
+  const typing = () => { if (problem) setWrong(null); };
   const [message, setMessage] = useState<string | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   // The saved login whose Delete was pressed and not yet answered.
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   // The use log, for one credential or all of them: the open project's,
   // or its workspace's (every use of the workspace's logins, from any of
   // its projects or from none).
@@ -43,20 +59,24 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const loadUsage = (id: string, of: 'project' | 'workspace' = usageOf) => {
     setUsageFor(id);
     setUsageOf(of);
-    void ipc.listCredentialUse(id || undefined, 500, of === 'workspace').then(setUsage).catch((e: unknown) => setProblem(String(e)));
+    void ipc.listCredentialUse(id || undefined, 500, of === 'workspace').then(setUsage).catch((e: unknown) => setProblem(problemText(e), 'log'));
   };
   // The whole log of the open project, or of its workspace, for a program
   // or a spreadsheet.
   const projectName = useStore((st) => st.meta?.name ?? 'project');
+  const exportFolder = useStore((st) => st.settings.exportFolder);
+  const [written, setWritten] = useState<string | null>(null);
   const exportUsage = async (format: 'csv' | 'json') => {
     setProblem(null);
+    setWritten(null);
     try {
       const ofWorkspace = usageOf === 'workspace' && !!workspace;
       const text = await ipc.exportCredentialUse(format, ofWorkspace);
       const name = ofWorkspace ? `${slug(workspace.name)}-workspace` : slug(projectName);
-      await saveExport(`${name}-credential-use.${format}`, text, format === 'csv' ? 'text/csv' : 'application/json');
+      // The workspace's log is of more projects than this one: asked for.
+      setWritten(await saveExport(`${name}-credential-use-${fileStamp()}.${format}`, text, format === 'csv' ? 'text/csv' : 'application/json', ofWorkspace ? null : exportFolder));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e), 'log');
     }
   };
 
@@ -105,6 +125,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   const [importing, setImporting] = useState<{ name: string; contents: string } | null>(null);
   const [fileBusy, setFileBusy] = useState(false);
   const closeWorkspaceFile = () => {
+    setProblem(null);
     setWorkspaceFile(null);
     setFilePassphrase('');
     setFilePassphraseAgain('');
@@ -115,11 +136,19 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
     setProblem(null);
     setMessage(null);
     if (filePassphrase !== filePassphraseAgain) {
-      setProblem(t('vaultSettings.passphrasesDiffer'));
+      setProblem(t('vaultSettings.passphrasesDiffer'), 'file', 'again');
       return;
     }
     setFileBusy(true);
     try {
+      // The passphrase before the place: a mistyped one is said under its
+      // field, and no file has been chosen for nothing.
+      try {
+        await ipc.checkVaultPassphrase(vaultPassphraseAgain);
+      } catch (e) {
+        setProblem(problemText(e), 'file', 'vault');
+        return;
+      }
       // Where first: a cancelled dialog seals and exports nothing. Rust
       // then seals the logins and writes the file itself.
       const target = await ipc.pickExportTarget(`${slug(workspace?.name ?? 'workspace')}-logins.json`);
@@ -129,7 +158,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
         closeWorkspaceFile();
       }
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e), 'file');
     } finally {
       setFileBusy(false);
     }
@@ -141,7 +170,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
       if (!path) return;
       setImporting({ name: path.split(/[\\/]/).pop() ?? path, contents: await ipc.readImport(path) });
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e), 'file');
     }
   };
   const importWorkspaceLogins = async () => {
@@ -152,10 +181,18 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
     try {
       const got = await ipc.importWorkspaceVault(importing.contents, filePassphrase);
       useStore.getState().bumpVault();
-      setMessage(t('vaultSettings.workspaceImported', { count: got.count, name: workspace?.name ?? '' }));
+      const name = workspace?.name ?? '';
+      const differ = got.differ ?? [];
+      const beside = got.beside ?? [];
+      setMessage([
+        got.count > 0 ? t('vaultSettings.workspaceImported', { count: got.count, name }) : t('vaultSettings.workspaceNothingNew'),
+        got.already ? t('vaultSettings.workspaceAlready', { count: got.already, name }) : '',
+        beside.length ? t('vaultSettings.workspaceBeside', { count: beside.length, names: beside.join(', '), name }) : '',
+        differ.length ? t('vaultSettings.workspaceDiffer', { count: differ.length, names: differ.join(', '), name }) : '',
+      ].filter(Boolean).join(' '));
       closeWorkspaceFile();
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(problemText(e), 'file');
     } finally {
       setFileBusy(false);
     }
@@ -166,31 +203,75 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
     if (inProject) void ipc.listCredentials().then(setCredentials).catch(() => setCredentials([]));
   };
 
-  // Again whenever a login is saved or deleted anywhere in the project.
+  // Again whenever a login is saved or deleted anywhere in the project, and
+  // each time the section is shown.
   const vaultRevision = useStore((st) => st.vaultRevision);
+  const shown = useSectionShown(inProject ? 'credentials' : 'vault');
   useEffect(() => {
+    if (!shown) return;
     void ipc.vaultStatus().then(setStatus).catch(() => setStatus(null));
     if (inProject) void ipc.listCredentials().then(setCredentials).catch(() => setCredentials([]));
-  }, [inProject, vaultRevision]);
+  }, [inProject, vaultRevision, shown]);
+  // The use log, once it has been opened: a login tried in the section
+  // beside this one is a use of it.
+  useEffect(() => {
+    if (!shown || !usage) return;
+    void ipc.listCredentialUse(usageFor || undefined, 500, usageOf === 'workspace').then(setUsage).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again when the section is shown, not when the log itself changes
+  }, [shown]);
 
-  const act = (p: Promise<unknown>, done: string) => {
+  const act = (p: Promise<unknown>, done: string, at: Part = 'page') => {
     setProblem(null);
     void p
       .then(() => {
         setMessage(done);
         setPassphrase('');
         setConfirmPassphrase('');
+        // Every view of the vault reads it again: it was made, opened,
+        // locked or discarded, or a login in it changed.
+        useStore.getState().bumpVault();
         refresh();
       })
-      .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => setProblem(problemText(e), at));
   };
 
+  // Each of these takes away what cannot be had back, so each asks first.
+  const deleteLogin = async (c: CredentialSummary) => {
+    setMessage(null);
+    if (!(await confirmInApp(t('vaultSettings.deleteAsk', { name: c.label }), { yes: t('vaultSettings.deleteIt'), no: t('vaultSettings.keepIt'), danger: true }))) return;
+    act(ipc.deleteCredential(c.id), 'Deleted.');
+  };
+  const clearUseLog = async (count: number, ofWorkspace: boolean) => {
+    if (!(await confirmInApp(t('vaultSettings.clearLogAsk', { count }), { yes: t('vaultSettings.clearLogYes'), no: t('ask.keep'), danger: true }))) return;
+    act(ipc.clearCredentialUse(ofWorkspace).then(() => setUsage([])), 'The use log is cleared.', 'log');
+  };
+  const deleteUnowned = async (count: number) => {
+    if (!(await confirmInApp(t('vaultSettings.unownedAsk', { count }), { yes: t('vaultSettings.deleteUnowned'), no: t('vaultSettings.keepThem'), danger: true }))) return;
+    act(ipc.deleteUnownedCredentials(), t('vaultSettings.unownedGone'));
+  };
+  const discard = async (now: VaultStatus) => {
+    setMessage(null);
+    // The Meraki key is kept as a login is, and is named apart from them.
+    const count = (now.allCredentials ?? now.credentials) - (now.merakiKey ? 1 : 0);
+    const connections = now.managerConnections ? t('vaultSettings.discardAlsoConnections', { count: now.managerConnections }) : '';
+    const meraki = now.merakiKey ? t('vaultSettings.discardAlsoMeraki') : '';
+    const what = connections && meraki ? t('vaultSettings.discardAlsoBoth', { one: connections, two: meraki }) : connections || meraki;
+    // With the vault open its logins can still be read and used: what is
+    // lost is them, not something already lost with the passphrase.
+    const asks = count === 0 ? t('vaultSettings.discardAskNone') : now.unlocked ? t('vaultSettings.discardAskOpen', { count }) : t('vaultSettings.discardAsk', { count });
+    if (!(await confirmInApp(what ? `${asks} ${t('vaultSettings.discardAlso', { what })}` : asks, { yes: t(count === 0 && !what ? 'vaultSettings.discardVault' : 'vaultSettings.discardEverything'), no: t('vaultSettings.keepVault'), danger: true }))) return;
+    act(ipc.discardVault(), 'Vault discarded.');
+  };
+
+  // What the last thing done was is old once a new passphrase is typed.
+  const typePassphrase = (value: string) => {
+    typing();
+    setMessage(null);
+    setPassphrase(value);
+  };
+  const waitingFor = vaultWaitingFor({ exists: status?.exists ?? false, minimum: status?.minimumPassphrase ?? 12, passphrase, again: confirmPassphrase });
   const create = () => {
-    if (passphrase !== confirmPassphrase) {
-      setProblem('The two passphrases do not match.');
-      return;
-    }
-    act(ipc.createVault(passphrase), 'Vault created and unlocked for this session.');
+    if (waitingFor === null) act(ipc.createVault(passphrase), 'Vault created and unlocked for this session.');
   };
 
   const save = () => {
@@ -212,7 +293,6 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           ...(workspace ? { forWorkspace: owner === 'workspace' } : {}),
         })
         .then(() => {
-          useStore.getState().bumpVault();
           setAdding(false);
           setEditing(null);
           setOwner('project');
@@ -223,6 +303,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
           setApiPort('');
         }),
       editing ? t('vaultSettings.replaced') : 'Saved.',
+      'add',
     );
   };
 
@@ -246,18 +327,20 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             <label className="cv-field">
               <span>Passphrase (at least {status.minimumPassphrase} characters)</span>
               <input className="cv-input" type="password" value={passphrase} autoComplete="new-password"
-                onChange={(e) => setPassphrase(e.target.value)} />
+                onChange={(e) => typePassphrase(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') create(); }} />
             </label>
             <label className="cv-field">
               <span>{t('vaultSettings.again')}</span>
               <input className="cv-input" type="password" value={confirmPassphrase}
-                autoComplete="new-password" onChange={(e) => setConfirmPassphrase(e.target.value)} />
+                autoComplete="new-password" onChange={(e) => { typing(); setConfirmPassphrase(e.target.value); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') create(); }} />
             </label>
             <button type="button" className="cv-btn cv-btn-start" onClick={create}
-              disabled={passphrase.length < status.minimumPassphrase}>
+              disabled={waitingFor !== null} title={waitingFor ?? undefined}>
               {t('vaultSettings.createVault')}
             </button>
           </div>
+          {waitingFor && <p className="cv-help cv-vault-waiting" data-hint="vault-waiting">{waitingFor}</p>}
         </>
       ) : !status.unlocked ? (
         <>
@@ -268,7 +351,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             <label className="cv-field">
               <span>{t('vaultSettings.passphrase')}</span>
               <input className="cv-input" type="password" value={passphrase} autoComplete="current-password"
-                onChange={(e) => setPassphrase(e.target.value)}
+                onChange={(e) => typePassphrase(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && act(ipc.unlockVault(passphrase), 'Unlocked.')} />
             </label>
             <button type="button" className="cv-btn cv-btn-start"
@@ -373,6 +456,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                     onChange={(e) => setSecondSecret(e.target.value)} />
                 </label>
               )}
+              {said('add')}
               <button type="button" className="cv-btn cv-btn-start" onClick={save}
                 disabled={!label.trim() || !secret || (isApi && apiPort !== '' && (Number(apiPort) < 1 || Number(apiPort) > 65535))}>
                 Save
@@ -403,8 +487,10 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.exportVaultPassphrase')}</span>
                 <input className="cv-input" type="password" value={vaultPassphraseAgain} autoComplete="current-password"
-                  data-field="export-vault-passphrase" onChange={(e) => setVaultPassphraseAgain(e.target.value)} />
+                  data-field="export-vault-passphrase" aria-invalid={problem?.field === 'vault' || undefined}
+                  onChange={(e) => { typing(); setVaultPassphraseAgain(e.target.value); }} />
               </label>
+              {said('file', 'vault')}
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.exportPassphrase', { count: status.minimumPassphrase })}</span>
                 <input className="cv-input" type="password" value={filePassphrase} autoComplete="new-password"
@@ -413,8 +499,14 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.again')}</span>
                 <input className="cv-input" type="password" value={filePassphraseAgain} autoComplete="new-password"
-                  data-field="export-passphrase-again" onChange={(e) => setFilePassphraseAgain(e.target.value)} />
+                  data-field="export-passphrase-again" aria-invalid={problem?.field === 'again' || undefined}
+                  onChange={(e) => { typing(); setFilePassphraseAgain(e.target.value); }} />
               </label>
+              {said('file', 'again')}
+              {said('file')}
+              {filePassphrase !== '' && filePassphrase.length < status.minimumPassphrase && (
+                <p className="cv-help cv-vault-waiting">{vaultWaitingFor({ exists: false, minimum: status.minimumPassphrase, passphrase: filePassphrase, again: '' })}</p>
+              )}
               <button type="button" className="cv-btn cv-btn-start" data-action="workspace-vault-export-save"
                 disabled={fileBusy || !vaultPassphraseAgain || filePassphrase.length < status.minimumPassphrase || !filePassphraseAgain}
                 onClick={() => void exportWorkspaceLogins()}>
@@ -437,9 +529,10 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.importPassphrase')}</span>
                 <input className="cv-input" type="password" value={filePassphrase} autoComplete="off"
-                  data-field="import-passphrase" onChange={(e) => setFilePassphrase(e.target.value)}
+                  data-field="import-passphrase" onChange={(e) => { typing(); setFilePassphrase(e.target.value); }}
                   onKeyDown={(e) => e.key === 'Enter' && importing && filePassphrase && !fileBusy && void importWorkspaceLogins()} />
               </label>
+              {said('file')}
               <button type="button" className="cv-btn cv-btn-start" data-action="workspace-vault-import-save"
                 disabled={fileBusy || !importing || !filePassphrase}
                 onClick={() => void importWorkspaceLogins()}>
@@ -451,6 +544,8 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
             </div>
           )}
 
+          {inProject && said('page')}
+          {inProject && message && !problem && <p className="cv-help cv-hostkey-message" role="status">{message}</p>}
           {inProject && credentials.length > 0 && (
             <table className="cv-table cv-vault-table">
               <thead>
@@ -474,43 +569,25 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                       </td>
                     )}
                     <td>
-                      {/* Asked first, as discarding the vault is: one click
-                          used to take the login out of the vault, and what
-                          is deleted there cannot be had back. */}
-                      {confirmDelete === c.id ? (
-                        <>
-                          <span className="cv-help">{t('vaultSettings.deleteAsk', { name: c.label })} </span>
-                          <button type="button" className="cv-btn cv-btn-small" onClick={() => setConfirmDelete(null)}>
-                            {t('vaultSettings.keepIt')}
-                          </button>{' '}
-                          <button type="button" className="cv-btn cv-btn-small cv-btn-danger"
-                            onClick={() => { setConfirmDelete(null); act(ipc.deleteCredential(c.id).then(() => useStore.getState().bumpVault()), 'Deleted.'); }}>
-                            {t('vaultSettings.deleteIt')}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
-                            onClick={() => {
-                              setMessage(null);
-                              setEditing(c);
-                              setLabel(c.label);
-                              setKind(c.kind as typeof kind);
-                              setUsername(c.username);
-                              setSecret('');
-                              setSecondSecret('');
-                              setApiPort(c.detail);
-                              setOwner(c.forWorkspace ? 'workspace' : 'project');
-                              setAdding(true);
-                            }}>
-                            {t('vaultSettings.replace')}
-                          </button>{' '}
-                          <button type="button" className="cv-btn cv-btn-small"
-                            onClick={() => { setMessage(null); setConfirmDelete(c.id); }}>
-                            Delete
-                          </button>
-                        </>
-                      )}
+                      <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
+                        onClick={() => {
+                          setMessage(null);
+                          setEditing(c);
+                          setLabel(c.label);
+                          setKind(c.kind as typeof kind);
+                          setUsername(c.username);
+                          setSecret('');
+                          setSecondSecret('');
+                          setApiPort(c.detail);
+                          setOwner(c.forWorkspace ? 'workspace' : 'project');
+                          setAdding(true);
+                        }}>
+                        {t('vaultSettings.replace')}
+                      </button>{' '}
+                      <button type="button" className="cv-btn cv-btn-small" data-action="delete-credential"
+                        onClick={() => void deleteLogin(c)}>
+                        {t('vaultSettings.delete')}
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -550,7 +627,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               </select>
             </label>
             <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-clear" disabled={!usage?.length}
-              onClick={() => act(ipc.clearCredentialUse(usageOf === 'workspace' && !!workspace).then(() => setUsage([])), 'The use log is cleared.')}>
+              onClick={() => void clearUseLog(usage?.length ?? 0, usageOf === 'workspace' && !!workspace)}>
               {t('vaultSettings.clearTheLog')}
             </button>
             <button type="button" className="cv-btn cv-btn-small" data-action="credential-use-export-csv" disabled={!usage?.length}
@@ -562,6 +639,8 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               {t('vaultSettings.exportJson')}
             </button>
           </div>
+          {said('log')}
+          <SavedTo path={written} />
           {usage && usage.length === 0 && <p className="cv-help">{t('vaultSettings.nothingYet')}</p>}
           {usage && usage.length > 0 && (
             <table className="cv-table cv-vault-table">
@@ -574,7 +653,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                     <td>{credentials.find((c) => c.id === u.credentialId)?.label ?? (u.label ? `${u.label} (deleted)` : 'Deleted credential')}</td>
                     <td>{u.purpose}</td>
                     <td className="cv-mono">{u.target}</td>
-                    <td className="cv-mono">{dtg(u.lastMs)}</td>
+                    <td className="cv-mono">{times.when(u.lastMs, false)}</td>
                     <td>{u.uses}</td>
                   </tr>
                 ))}
@@ -588,7 +667,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
         <div className="cv-hostkey-actions" data-region="unowned-logins">
           <span className="cv-help">{t('vaultSettings.unowned', { count: status.unownedCredentials ?? 0 })}</span>
           <button type="button" className="cv-btn cv-btn-small cv-btn-danger" data-action="delete-unowned"
-            onClick={() => act(ipc.deleteUnownedCredentials(), t('vaultSettings.unownedGone'))}>
+            onClick={() => void deleteUnowned(status.unownedCredentials ?? 0)}>
             {t('vaultSettings.deleteUnowned')}
           </button>
         </div>
@@ -596,31 +675,15 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
 
       {!inProject && status.exists && (
         <div className="cv-hostkey-actions">
-          {confirmDiscard ? (
-            <>
-              <span className="cv-help">
-                Discard the vault and all {t('plural.credential', { count: status.allCredentials ?? status.credentials })} — every project's? Without the passphrase they cannot be read,
-                so there is nothing to keep. This cannot be undone.
-              </span>
-              <button type="button" className="cv-btn cv-btn-small" onClick={() => setConfirmDiscard(false)}>
-                {t('vaultSettings.keepThem')}
-              </button>
-              <button type="button" className="cv-btn cv-btn-small cv-btn-danger"
-                onClick={() => { setConfirmDiscard(false); act(ipc.discardVault(), 'Vault discarded.'); }}>
-                {t('vaultSettings.discardEverything')}
-              </button>
-            </>
-          ) : (
-            <button type="button" className="cv-btn cv-btn-small"
-              onClick={() => { setMessage(null); setConfirmDiscard(true); }}>
-              {t('vaultSettings.forgotThePassphraseStart')}
-            </button>
-          )}
+          <button type="button" className="cv-btn cv-btn-small" data-action="vault-discard"
+            onClick={() => void discard(status)}>
+            {t('vaultSettings.forgotThePassphraseStart')}
+          </button>
         </div>
       )}
 
-      {problem && <p className="cv-discover-problem cv-hostkey-message">{problem}</p>}
-      {message && !problem && <p className="cv-help cv-hostkey-message">{message}</p>}
+      {!(inProject && status.unlocked) && said('page')}
+      {!(inProject && status.unlocked) && message && !problem && <p className="cv-help cv-hostkey-message" role="status">{message}</p>}
     </section>
   );
 }

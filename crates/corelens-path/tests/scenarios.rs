@@ -1272,6 +1272,155 @@ fn a_policy_route_wins_over_the_table_for_the_traffic_it_matches() {
     assert_eq!(h.next_hop.as_deref(), Some("198.51.100.98"));
 }
 
+/// A policy route that names an interface and no next hop, IOS's `set
+/// interface`: what is behind the interface is not known by it, and the
+/// packet is not said to have arrived. On the interface's own subnet it is.
+#[test]
+fn a_policy_route_by_interface_alone_is_no_arrival() {
+    let mut d = pbr_router();
+    let p = &mut d[0].tables.get_mut("policy_route").unwrap()[0];
+    p.columns.remove("action_nh");
+    p.columns.insert("action_if".into(), "Gi0/0".into());
+    let f = run(&d, &req("10.3.3.10", "203.0.113.9")).forward;
+    assert_eq!(f.paths[0].hops[0].decision, Decision::Pbr);
+    assert!(
+        matches!(&f.paths[0].ending, Ending::Insufficient { reason, .. } if reason.contains("Gi0/0")),
+        "{:?}",
+        f.paths[0].ending
+    );
+    let f = run(&d, &req("10.3.3.10", "198.51.100.99")).forward;
+    assert!(matches!(&f.paths[0].ending, Ending::Delivered { .. }));
+    // The interface down: the policy sends nothing, and the table decides.
+    d[0].tables.insert(
+        "interface".into(),
+        vec![row(
+            "show_interfaces",
+            &[("name", "Gi0/0"), ("oper", "down")],
+        )],
+    );
+    let f = run(&d, &req("10.3.3.10", "203.0.113.9")).forward;
+    assert_ne!(
+        f.paths[0].hops.first().map(|h| h.decision),
+        Some(Decision::Pbr)
+    );
+}
+
+/// The two units of an ASA failover pair have an address each on every
+/// interface, and a Palo Alto pair one address between them. Only the unit
+/// that is active is a host's gateway; a unit whose partner was not
+/// collected is all the run knows, and is followed.
+#[test]
+fn the_standby_of_a_firewall_pair_is_no_second_gateway() {
+    let unit = |name: &str, os: &str, serial: &str, inside: &str, outside: &str, ha: Vec<Row>| {
+        device(
+            name,
+            "",
+            os,
+            "firewall",
+            serial,
+            vec![
+                (
+                    "ip_address",
+                    vec![addr("inside", inside, "24"), addr("outside", outside, "24")],
+                ),
+                (
+                    "route",
+                    vec![
+                        route("192.0.2.0", "24", "C", "", "inside"),
+                        route("198.51.100.0", "24", "C", "", "outside"),
+                        route("0.0.0.0", "0", "S", "198.51.100.254", "outside"),
+                    ],
+                ),
+                ("ha_pair", ha),
+            ],
+        )
+    };
+    let asa = |this: &str, state: &str, serial: &str, mate: &str, mate_state: &str| {
+        vec![
+            row(
+                "show_failover",
+                &[
+                    ("kind", "failover"),
+                    ("member", this),
+                    ("role", state),
+                    ("serial", serial),
+                ],
+            ),
+            row(
+                "show_failover",
+                &[
+                    ("kind", "failover"),
+                    ("member", "mate"),
+                    ("role", mate_state),
+                    ("serial", mate),
+                ],
+            ),
+        ]
+    };
+    let (a, b) = ("FAKEASA0001", "FAKEASA0002");
+    // The standby first in the run, so the order decides nothing.
+    let asas = [
+        unit(
+            "FW-B",
+            "cisco_asa",
+            b,
+            "192.0.2.2",
+            "198.51.100.2",
+            asa("Secondary", "Standby Ready", b, a, "Active"),
+        ),
+        unit(
+            "FW-A",
+            "cisco_asa",
+            a,
+            "192.0.2.1",
+            "198.51.100.1",
+            asa("Primary", "Active", a, b, "Standby Ready"),
+        ),
+    ];
+    let pan = |me: &str, peer: &str| {
+        vec![
+            row(
+                "show_high_availability_state",
+                &[("kind", "ha"), ("member", "local"), ("role", me)],
+            ),
+            {
+                let mut r = row(
+                    "show_high_availability_state",
+                    &[("kind", "ha"), ("member", "peer"), ("role", peer)],
+                );
+                let other = if me == "active" { "PA-B" } else { "PA-A" };
+                r.columns.insert("serial".into(), format!("FAKE{other}001"));
+                r
+            },
+        ]
+    };
+    let pans = [
+        unit(
+            "PA-B",
+            "panos",
+            "FAKEPA-B001",
+            "192.0.2.1",
+            "198.51.100.1",
+            pan("passive", "active"),
+        ),
+        unit(
+            "PA-A",
+            "panos",
+            "FAKEPA-A001",
+            "192.0.2.1",
+            "198.51.100.1",
+            pan("active", "passive"),
+        ),
+    ];
+    for (pair, first) in [(&asas, "FW-A"), (&pans, "PA-A")] {
+        let f = run(pair, &req("192.0.2.50", "203.0.113.9")).forward;
+        assert_eq!(f.source.as_ref().unwrap().starts, vec![first], "{f:#?}");
+        assert_eq!(f.paths.len(), 1);
+        let alone = run(&pair[..1], &req("192.0.2.50", "203.0.113.9")).forward;
+        assert_eq!(alone.source.unwrap().starts.len(), 1);
+    }
+}
+
 // -------------------------------------------------------- an asymmetric return
 
 #[test]

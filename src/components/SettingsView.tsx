@@ -14,13 +14,13 @@ import { AuditSettings } from './AuditSettings';
 import { DiagnosticBundleButton } from './DiagnosticBundle';
 import { MerakiSettings } from './MerakiSettings';
 import { MerakiKeySettings } from './MerakiKeySettings';
-import { ManagerSettings, ManagerSettingsMoved } from './ManagerSettings';
+import { ManagerSettings } from './ManagerSettings';
 import { LicenceSettings } from './LicenceSettings';
-import { SessionEngineSettings } from './SessionEngineSettings';
+import { GoBackSettings } from './GoBackSettings';
 import { SettingsSectionContext, settingsTabId, useSettingsSection } from './settingsSection';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
-import { activePage } from '../lib/pages';
+import { ReleaseNotesButton } from './WhatsNew';
 import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/timeFormat';
 
 /**
@@ -31,13 +31,13 @@ import { TIME_FORMATS, isLocalFormat, zoneLabel, type TimeFormat } from '../lib/
  * server, Meraki, FMC and ISE, saved logins, host keys and its AI record —
  * are on the rail inside that project, and nowhere else.
  */
-type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'managers' | 'ai' | 'advisories' | 'audit' | 'engines' | 'support';
-type ProjectSection = 'logins' | 'page' | 'folders' | 'sftp' | 'meraki' | 'managers' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
+type AppSection = 'display' | 'terminal' | 'licence' | 'updates' | 'shared' | 'vault' | 'merakikey' | 'ai' | 'advisories' | 'audit' | 'support';
+type ProjectSection = 'logins' | 'folders' | 'sftp' | 'meraki' | 'managers' | 'credentials' | 'hostkeys' | 'aiproject' | 'audit';
 
 /** The application's sections, on the start screen. */
-const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'managers', 'ai', 'advisories', 'audit', 'engines', 'support'];
+const APP_SECTIONS: AppSection[] = ['display', 'terminal', 'licence', 'updates', 'shared', 'vault', 'merakikey', 'ai', 'advisories', 'audit', 'support'];
 /** A project's sections, inside the project. */
-const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'page', 'folders', 'sftp', 'meraki', 'managers', 'credentials', 'hostkeys', 'aiproject', 'audit'];
+const PROJECT_SECTIONS: ProjectSection[] = ['logins', 'folders', 'sftp', 'meraki', 'managers', 'credentials', 'hostkeys', 'aiproject', 'audit'];
 
 /** Where the section last chosen is kept, for this computer: one each for
  *  the application's settings and a project's. */
@@ -151,7 +151,6 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
   const terminal = useStore((s) => s.settings.terminal);
   const setTerminal = useStore((s) => s.setTerminalSettings);
   const update = useStore((s) => s.update);
-  const edition = useStore((s) => s.edition);
   const policy = useAdminPolicy();
 
   /** Where the check for a newer release has got to, in one line. */
@@ -229,22 +228,21 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <Section id="terminal" className="cv-settings-block">
         <h2>{t('settings.terminal')}</h2>
         <p className="cv-help">{t('settings.terminalHint')}</p>
-        <div className="cv-row">
-          <label className="cv-field cv-field-narrow">
-            <span>{t('settings.openWith')}</span>
-            <select className="cv-input" value={terminal.openWith}
-              onChange={(e) => setTerminal({ openWith: e.target.value === 'external' ? 'external' : 'panel' })}>
-              <option value="panel">{t('settings.openPanel')}</option>
-              <option value="external">{t('settings.openExternal')}</option>
-            </select>
-          </label>
-          <label className="cv-field">
-            <span>{t('settings.externalCommand')}</span>
-            <input className="cv-input cv-mono" value={terminal.externalCommand}
-              placeholder="putty -ssh {user}@{host} -P {port}" spellCheck={false}
-              onChange={(e) => setTerminal({ externalCommand: e.target.value })} />
-          </label>
-        </div>
+        <label className="cv-field cv-field-narrow">
+          <span>{t('settings.openWith')}</span>
+          <select className="cv-input" value={terminal.openWith}
+            onChange={(e) => setTerminal({ openWith: e.target.value === 'external' ? 'external' : 'panel' })}>
+            <option value="panel">{t('settings.openPanel')}</option>
+            <option value="external">{t('settings.openExternal')}</option>
+          </select>
+        </label>
+        {/* A command with its path and options is long: the page's width. */}
+        <label className="cv-field">
+          <span>{t('settings.externalCommand')}</span>
+          <input className="cv-input cv-mono cv-input-wide" value={terminal.externalCommand}
+            placeholder="putty -ssh {user}@{host} -P {port}" spellCheck={false}
+            onChange={(e) => setTerminal({ externalCommand: e.target.value })} />
+        </label>
         <p className="cv-help">{t('settings.externalHint')}</p>
         <label className="cv-check cv-check-inline">
           <input type="checkbox" checked={terminal.logByDefault}
@@ -253,15 +251,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         </label>
       </Section>
       <LicenceSettings />
-      {/* The App Store's copy has no update check: the store updates it. */}
-      {edition === 'store' ? (
-      <Section id="updates" className="cv-settings-block" data-region="updates-store">
-        <h2>{t('settings.updates')}</h2>
-        <p className="cv-help">{t('settings.updatesStore')}</p>
-      </Section>
-      ) : (
-      /* The one host nobody typed in. Nothing is sent until the button is
-         pressed or the tick, off until somebody ticks it, is on. */
+      {/* The one host nobody typed in. Nothing is sent until the button is
+          pressed or the tick, off until somebody ticks it, is on. */}
       <Section id="updates" className="cv-settings-block" data-region="updates">
         <h2>{t('settings.updates')}</h2>
         <p className="cv-help">{t('settings.updatesHint')}</p>
@@ -270,6 +261,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
             onClick={() => void useStore.getState().checkForUpdate()}>
             {t('settings.checkForUpdates')}
           </button>
+          <ReleaseNotesButton />
           <ManagedNote policyKey="updateCheck" />
           {updateStatus && <span className={update.state === 'problem' ? 'cv-help cv-update-problem' : 'cv-help'} data-hint="updates" role="status">{updateStatus}</span>}
         </div>
@@ -296,8 +288,8 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         </label>
         <p className="cv-help">{t('settings.updateOnStartHint')}</p>
         <p className="cv-help">{t('settings.updateReleases')}</p>
+        <GoBackSettings />
       </Section>
-      )}
       <SharedSettings />
       <Section id="vault" className="cv-settings-block" data-region="machine-vault">
         {/* The vault's own lock and passphrase. No login is listed: each
@@ -308,9 +300,6 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       <Section id="merakikey" className="cv-settings-block" data-region="meraki-app-key">
         <MerakiKeySettings id="meraki-app-key" />
       </Section>
-      {/* The FMCs, cloud-delivered FMCs and ISE nodes are each project's
-          now: this says where they are. */}
-      <ManagerSettingsMoved />
       <AiSettings scope="app" />
       {/* Known advisories: the online sources and this computer's keys
           for them. */}
@@ -319,11 +308,6 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       </Section>
       {/* The ledger: the application's chain, or a workspace's. */}
       <AuditSettings where="app" />
-      {/* The switch that lets the Rust session engine be used, which
-          engine carries each OS's sessions, and the runs that compared the
-          two. Always shown; off, the default, each OS's sessions go
-          through the engine its catalog names. */}
-      <SessionEngineSettings />
       {/* Logs and crash reports stay on this computer; this is how they
           are passed on, by hand, redacted. */}
       <Section id="support" className="cv-settings-block" data-region="support">
@@ -347,13 +331,14 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
  * says plainly that it is the whole machine.
  */
 export function SettingsView() {
-  const foldParallel = useStore((s) => activePage(s.doc).canvas.foldParallel === true);
+  const at = useStore((s) => s.settingsAt);
   const settings = useStore((s) => s.settings);
   const projectDefaults = useStore((s) => s.doc.credentialDefaults);
   const vaultRevision = useStore((s) => s.vaultRevision);
   const [saved, setSaved] = useState<CredentialSummary[]>([]);
   const [pruned, setPruned] = useState(0);
   const [elsewhere, setElsewhere] = useState(0);
+  const [sftpGone, setSftpGone] = useState(false);
 
   useEffect(() => {
     void ipc
@@ -369,6 +354,14 @@ export function SettingsView() {
         // In a project kept in a company folder they are not forgotten:
         // they are another engineer's, on another computer.
         setElsewhere(useStore.getState().loginsHeldElsewhere(all));
+        // The SFTP server's login is kept by this computer and not by the
+        // project's file, so one not here is gone, wherever the project is.
+        const sftp = useStore.getState().settings.sftpCredentialId;
+        if (sftp && !useStore.getState().viewOnly && !all.some((c) => c.id === sftp)) {
+          useStore.getState().setSettings({ sftpCredentialId: '' });
+          void ipc.setSetting('sftpCredentialId', null).catch(() => {});
+          setSftpGone(true);
+        }
       })
       .catch(() => setSaved([]));
   }, [vaultRevision]);
@@ -386,7 +379,7 @@ export function SettingsView() {
   };
 
   return (
-    <SettingsFrame group="project" sections={PROJECT_SECTIONS} region="settings-project"
+    <SettingsFrame group="project" at={at ?? undefined} sections={PROJECT_SECTIONS} region="settings-project"
       lead={<p className="cv-help" data-hint="settings-where">{t('settings.projectLead')}</p>}>
       <Section id="logins" className="cv-settings-block">
         <h2>{t('settings.globalLogins')}</h2>
@@ -456,17 +449,6 @@ export function SettingsView() {
         {elsewhere > 0 && <p className="cv-help cv-settings-pruned" data-hint="logins-elsewhere">{t('settings.loginsElsewhere', { count: elsewhere })}</p>}
       </Section>
 
-      {/* How the page being drawn is drawn: a page's own, saved with it. */}
-      <Section id="page" className="cv-settings-block" data-region="page-drawing">
-        <h2>{t('settings.page')}</h2>
-        <label className="cv-check cv-switch" title={t('settings.foldParallelHint')}>
-          <input type="checkbox" data-field="fold-parallel" checked={foldParallel}
-            onChange={(e) => useStore.getState().setCanvas({ foldParallel: e.target.checked })} />
-          <span>{t('settings.foldParallel')}</span>
-        </label>
-        <p className="cv-help">{t('settings.foldParallelHint')}</p>
-      </Section>
-
       {/* This project's folders, chosen where the project is open. */}
       <Section id="folders" className="cv-settings-block" data-region="project-folders">
         <FolderSettings />
@@ -501,8 +483,12 @@ export function SettingsView() {
           scope="project"
           device={t('settings.sftpDevice')}
           credentialId={settings.sftpCredentialId || undefined}
-          onChange={(id) => keepSftp('sftpCredentialId', id ?? '')}
+          onChange={(id) => {
+            setSftpGone(false);
+            keepSftp('sftpCredentialId', id ?? '');
+          }}
         />
+        {sftpGone && <p className="cv-help cv-settings-pruned" data-hint="sftp-pruned">{t('settings.sftpPruned')}</p>}
       </Section>
 
       {/* "make sure it goes to the settings at the top menu with

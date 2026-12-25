@@ -1,0 +1,4 @@
+Routing table for VRF=0
+Routing entry for 198.51.100.0/24
+  Known via "static", distance 254, metric 0, best
+  * directly connected, Null

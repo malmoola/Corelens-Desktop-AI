@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diagramTargets, matchesTarget, selectionTargets } from './backupTargets';
+import { diagramTargets, matchesTarget, selectionLacksAddress, selectionTargets } from './backupTargets';
 
 const at = (address: string, over = {}) => ({ label: 'EXAMPLE-SW', addresses: [{ address, isPrimary: true }], ...over });
 
@@ -49,6 +49,36 @@ describe('a selection on the diagram, handed to Backups', () => {
       { address: '192.0.2.10', name: 'EXAMPLE-SW-1' },
       { address: '192.0.2.20', name: 'EXAMPLE-RTR-1' },
     ]);
+  });
+});
+
+describe('whether a selection handed to Backups leaves a device out', () => {
+  const dev = (label: string, address?: string, deviceType = 'access-switch') => ({
+    type: 'device',
+    data: { label, deviceType, addresses: address === undefined ? [] : [{ address, isPrimary: true }] },
+  });
+
+  it('does where a device of it has no address', () => {
+    expect(selectionLacksAddress([dev('EXAMPLE-SW-1', '192.0.2.10'), dev('EXAMPLE-SW-2')])).toBe(true);
+    expect(selectionLacksAddress([dev('EXAMPLE-SW-1', '192.0.2.10'), dev('EXAMPLE-SW-2', '  ')])).toBe(true);
+  });
+
+  it('does not where every device has one, though two drawings share it', () => {
+    // One device drawn twice is one backup: fewer targets than drawings,
+    // and none of them without an address.
+    const twice = [dev('EXAMPLE-SW-1', '192.0.2.10'), dev('EXAMPLE-SW-1 again', '192.0.2.10'), dev('EXAMPLE-RTR-1', '192.0.2.20')];
+    expect(selectionTargets(twice)).toHaveLength(2);
+    expect(selectionLacksAddress(twice)).toBe(false);
+  });
+
+  it('does not for what is no device: a note, a zone, a box, a line of text', () => {
+    expect(selectionLacksAddress([
+      dev('EXAMPLE-SW-1', '192.0.2.10'),
+      { type: 'note', data: { title: 'a note' } },
+      dev('Server room', undefined, 'zone'),
+      dev('A box', undefined, 'rectangle'),
+      dev('A caption', undefined, 'text'),
+    ])).toBe(false);
   });
 });
 

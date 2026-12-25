@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { linkStatus, nodeStatus, shouldAnimate, worst } from './evaluate';
+import { decidingProbe, linkStatus, nodeStatus, shouldAnimate, worst } from './evaluate';
 import type { HealthStatus, Probe, ProbeRuntime } from '../types/domain';
 
 function probe(over: Partial<Probe> = {}): Probe {
@@ -63,7 +63,13 @@ describe('nodeStatus', () => {
     expect(nodeStatus([probe({ enabled: false })], new Map())).toBe('disabled');
   });
 
-  it('follows the primary probe', () => {
+  it('is down when the primary probe is down, whatever the others say', () => {
+    const probes = [probe({ id: 'a', isPrimary: false }), probe({ id: 'b', isPrimary: true })];
+    expect(nodeStatus(probes, runtime([['a', 'healthy'], ['b', 'down']]))).toBe('down');
+    expect(decidingProbe(probes, runtime([['a', 'healthy'], ['b', 'down']]))?.id).toBe('b');
+  });
+
+  it('is a warning when the primary answers and another check does not', () => {
     const probes = [
       probe({ id: 'a', isPrimary: false }),
       probe({ id: 'b', isPrimary: true }),
@@ -72,7 +78,22 @@ describe('nodeStatus', () => {
       ['a', 'down'],
       ['b', 'healthy'],
     ]);
-    expect(nodeStatus(probes, rt)).toBe('healthy');
+    expect(nodeStatus(probes, rt)).toBe('warning');
+    // And the failing check is the one whose result is shown.
+    expect(decidingProbe(probes, rt)?.id).toBe('a');
+  });
+
+  it('counts a slow second check, and prefers the failing one to show', () => {
+    const probes = [probe({ id: 'a' }), probe({ id: 'b', isPrimary: false }), probe({ id: 'c', isPrimary: false })];
+    expect(nodeStatus(probes, runtime([['a', 'healthy'], ['b', 'warning'], ['c', 'healthy']]))).toBe('warning');
+    expect(decidingProbe(probes, runtime([['a', 'healthy'], ['b', 'warning'], ['c', 'down']]))?.id).toBe('c');
+  });
+
+  it('is not changed by a second check that is off, in maintenance, or has not run', () => {
+    const rt = runtime([['a', 'healthy'], ['b', 'down']]);
+    expect(nodeStatus([probe({ id: 'a' }), probe({ id: 'b', isPrimary: false, enabled: false })], rt)).toBe('healthy');
+    expect(nodeStatus([probe({ id: 'a' }), probe({ id: 'b', isPrimary: false, maintenance: true })], rt)).toBe('healthy');
+    expect(nodeStatus([probe({ id: 'a' }), probe({ id: 'c', isPrimary: false })], rt)).toBe('healthy');
   });
 
   it('falls back to the first enabled probe when none is primary', () => {

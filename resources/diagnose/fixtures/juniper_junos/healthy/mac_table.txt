@@ -1,0 +1,10 @@
+
+MAC flags (S - static MAC, D - dynamic MAC, L - locally learned, P - Persistent static
+           SE - statistics enabled, NM - non configured MAC, R - remote PE MAC, O - ovsdb MAC)
+
+
+Ethernet switching table : 1 entries, 1 learned
+Routing instance : default-switch
+    Vlan                MAC                 MAC         Age    Logical
+    name                address             flags              interface
+    users               00:00:5e:00:53:01   D             -   ge-0/0/12.0

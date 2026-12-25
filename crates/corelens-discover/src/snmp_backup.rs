@@ -155,16 +155,6 @@ pub enum CopyError {
     Snmp(#[from] SnmpError),
 }
 
-impl CopyError {
-    /// Whether the device can still be backed up another way — nothing
-    /// about it has been changed, and the reason is about SNMP, not about
-    /// the device. Every variant qualifies; the type exists so a caller
-    /// says which reason it carried on past.
-    pub fn is_fallback_worthy(&self) -> bool {
-        true
-    }
-}
-
 /// RFC 3416's error-status names, for a message that says what the device
 /// said rather than a number.
 fn status_name(status: u32) -> &'static str {

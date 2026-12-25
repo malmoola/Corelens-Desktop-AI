@@ -4,8 +4,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CollectionEvent } from './ipc';
+import type { CrawlRowState } from './crawlTable';
 import {
-  discoverDeviceCounts, discoverDeviceRows, nameDiscoverDevices, newDiscoverDevices, reduceDiscoverDevices, rowProgress,
+  discoverDeviceCounts, discoverDeviceRows, discoverStateChips, nameDiscoverDevices, newDiscoverDevices, reduceDiscoverDevices, rowProgress, rowsInStates,
 } from './discoverDevices';
 
 const RUN = 'col-1';
@@ -23,7 +24,22 @@ describe('the live list of a collection run', () => {
     ]);
     const row = list.rows.get('dev-1');
     expect(row).toMatchObject({ address: '192.0.2.1', system: 'example_os', state: 'collecting', cmd: 'show interfaces', planned: 4, done: 2, failed: 0 });
-    expect(rowProgress(row!)).toEqual({ total: 4, done: 2, failed: 0, remaining: 2 });
+    expect(rowProgress(row!)).toEqual({ total: 4, done: 2, refused: 0, failed: 0, remaining: 2 });
+  });
+
+  // A device that refuses a command answered it, and was counted as if it
+  // had been read: `39 of 39`, with its MAC, ARP and VLAN tables missing.
+  it('counts what a device refused apart from what it answered, and keeps what is missing for it', () => {
+    const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [
+      device(1), planned(1, 4), step(1, 'show version'), step(1, 'show ip arp', 'unsupported'), step(1, 'show vlan brief', 'unsupported'), step(1, 'show clock', 'timeout'),
+      { ...done(1), refused: ['ARP table', 'VLANs'] } as CollectionEvent,
+    ]);
+    const row = list.rows.get('dev-1')!;
+    expect(rowProgress(row)).toEqual({ total: 4, done: 1, refused: 2, failed: 1, remaining: 0 });
+    expect(row).toMatchObject({ state: 'collected', missing: ['ARP table', 'VLANs'] });
+    // Another login is another session, which has refused nothing yet.
+    const again = reduceDiscoverDevices(newDiscoverDevices(RUN), [device(1), step(1, 'show ip arp', 'unsupported'), device(1, 'second login'), step(1, 'show version')]);
+    expect(rowProgress(again.rows.get('dev-1')!)).toEqual({ total: 1, done: 1, refused: 0, failed: 0, remaining: 0 });
   });
 
   it('follows a device from the dial to its end, and keeps why one failed', () => {
@@ -41,12 +57,12 @@ describe('the live list of a collection run', () => {
     const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [
       device(1), planned(1, 5), step(1, 'show version'), step(1, 'show inventory', 'timeout'), step(1, 'show vlan', 'unsupported'), step(1, 'show lldp', 'error'),
     ]);
-    expect(rowProgress(list.rows.get('dev-1')!)).toEqual({ total: 5, done: 2, failed: 2, remaining: 1 });
+    expect(rowProgress(list.rows.get('dev-1')!)).toEqual({ total: 5, done: 1, refused: 1, failed: 2, remaining: 1 });
   });
 
   it('measures a device that answered more than its plan held against what it was asked', () => {
     const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [device(1), planned(1, 1), step(1, 'a'), step(1, 'b'), step(1, 'c', 'timeout')]);
-    expect(rowProgress(list.rows.get('dev-1')!)).toEqual({ total: 3, done: 2, failed: 1, remaining: 0 });
+    expect(rowProgress(list.rows.get('dev-1')!)).toEqual({ total: 3, done: 2, refused: 0, failed: 1, remaining: 0 });
   });
 
   it('has no bar for a device that has neither a plan nor an answer', () => {
@@ -91,9 +107,43 @@ describe('the live list of a collection run', () => {
     expect(after).toBe(before);
   });
 
-  it('lists devices being worked on first, each group in the order first seen', () => {
+  it('lists devices being worked on first, then the ones that failed, then the rest, each group in the order first seen', () => {
     const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [device(1), device(2), device(3), device(4), done(1), done(3, 'auth')]);
-    expect(discoverDeviceRows(list).map((r) => r.address)).toEqual(['192.0.2.2', '192.0.2.4', '192.0.2.1', '192.0.2.3']);
+    expect(discoverDeviceRows(list).map((r) => r.address)).toEqual(['192.0.2.2', '192.0.2.4', '192.0.2.3', '192.0.2.1']);
+  });
+
+  it('lists a device that failed above the devices that were read, however late it was dialled', () => {
+    // Seven read and an eighth that never answered: the list shows about
+    // seven rows, and the one that needs looking at is not below them.
+    const events: CollectionEvent[] = [];
+    for (let n = 1; n <= 7; n += 1) events.push(device(n), done(n));
+    events.push(device(8), done(8, 'timeout', null), finished());
+    const list = reduceDiscoverDevices(newDiscoverDevices(RUN), events);
+    expect(discoverDeviceRows(list).map((r) => r.id)).toEqual(['dev-8', 'dev-1', 'dev-2', 'dev-3', 'dev-4', 'dev-5', 'dev-6', 'dev-7']);
+  });
+
+  it('lists a device the run was stopped on as not finished, with what it had answered, and never as failed', () => {
+    const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [
+      device(1), identified(1), planned(1, 53), step(1, 'show version'), step(1, 'show vlan brief'), done(1, 'stopped'), finished(true),
+    ]);
+    expect(list.rows.get('dev-1')).toMatchObject({ state: 'skipped', failure: 'stopped', system: 'example_os', planned: 53, done: 2 });
+    expect(discoverDeviceCounts(list)).toEqual({ skipped: 1 });
+  });
+
+  it('keeps whether a device had answered anything, which its system does not say: that is known from its last run', () => {
+    const ended = { ...done(1, 'stopped'), answered: false } as CollectionEvent;
+    const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [device(1), identified(1), ended, finished(true)]);
+    expect(list.rows.get('dev-1')).toMatchObject({ system: 'example_os', answered: false });
+  });
+
+  it('says of a preview of the plan that each device was planned, not collected', () => {
+    const list = reduceDiscoverDevices(newDiscoverDevices(RUN, true), [device(1), identified(1), planned(1, 53), done(1), device(2), done(2, 'auth', null), finished()]);
+    expect(list.rows.get('dev-1')).toMatchObject({ state: 'planned', planned: 53, done: 0 });
+    expect(list.rows.get('dev-2')).toMatchObject({ state: 'failed', failure: 'auth' });
+    expect(discoverDeviceCounts(list)).toEqual({ planned: 1, failed: 1 });
+    // A run that reads its devices still says collected.
+    const read = reduceDiscoverDevices(newDiscoverDevices(RUN), [device(1), done(1)]);
+    expect(read.rows.get('dev-1')?.state).toBe('collected');
   });
 
   it('leaves no device at work when the run is over', () => {
@@ -142,5 +192,48 @@ describe('the live list of a collection run', () => {
     expect(list.rows.size).toBe(500);
     expect(list.rows.get('dev-499')?.done).toBe(40);
     expect(discoverDeviceRows(list)).toHaveLength(500);
+  });
+});
+
+describe('the counts of the list, as filters', () => {
+  // Three devices read, two that failed, one still being read.
+  const list = reduceDiscoverDevices(newDiscoverDevices(RUN), [
+    device(1), device(2), device(3), device(4), device(5), device(6),
+    done(1), done(2), done(3), done(4, 'auth'), done(5, 'timeout'), identified(6), planned(6, 2),
+  ]);
+  const rows = discoverDeviceRows(list);
+  const counts = discoverDeviceCounts(list);
+  const chosen = (...states: CrawlRowState[]) => new Set(states);
+
+  it('are a chip for each state a device is in, in the order they are counted', () => {
+    expect(discoverStateChips(counts, chosen())).toEqual([
+      { state: 'collecting', count: 1, on: false },
+      { state: 'collected', count: 3, on: false },
+      { state: 'failed', count: 2, on: false },
+    ]);
+  });
+
+  it('show only the devices in a state that is chosen, and those of several chosen together', () => {
+    expect(rowsInStates(rows, chosen('failed')).map((r) => r.address).sort()).toEqual(['192.0.2.4', '192.0.2.5']);
+    expect(rowsInStates(rows, chosen('failed', 'collecting')).map((r) => r.address).sort()).toEqual(['192.0.2.4', '192.0.2.5', '192.0.2.6']);
+    expect(discoverStateChips(counts, chosen('failed')).map((c) => [c.state, c.on])).toEqual([['collecting', false], ['collected', false], ['failed', true]]);
+  });
+
+  it('show every device where no state is chosen, as the same list', () => {
+    expect(rowsInStates(rows, chosen())).toBe(rows);
+  });
+
+  it('keep the chip of a chosen state its last device has left, so that the filter can be taken off', () => {
+    // The device still being read ends: nothing is collecting any more.
+    const ended = reduceDiscoverDevices(list, [done(6)]);
+    const chips = discoverStateChips(discoverDeviceCounts(ended), chosen('collecting'));
+    expect(chips).toEqual([
+      { state: 'collecting', count: 0, on: true },
+      { state: 'collected', count: 4, on: false },
+      { state: 'failed', count: 2, on: false },
+    ]);
+    expect(rowsInStates(discoverDeviceRows(ended), chosen('collecting'))).toEqual([]);
+    // Unchosen, a state with no device has no chip.
+    expect(discoverStateChips(discoverDeviceCounts(ended), chosen()).map((c) => c.state)).toEqual(['collected', 'failed']);
   });
 });

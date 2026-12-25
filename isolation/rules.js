@@ -22,10 +22,23 @@
     licence_load: [],
     licence_save_request: ["label"],
     close_dock_windows: [],
+    leaving_note: ["unsaved"],
+    leaving_answer: ["turn", "said"],
+    window_full_screen: [],
     log_client_error: ["error"],
+    log_page_note: ["note"],
     check_for_update: [],
     admin_policy: [],
     install_update: [],
+    previous_version_check: [],
+    go_back: ["version", "data"],
+    go_back_cancel: [],
+    kept_data: [],
+    kept_copy_delete: [],
+    set_aside_delete: ["file"],
+    set_aside_put_back: ["file"],
+    set_aside_put_back_cancel: [],
+    kept_note_read: [],
     mcp_status: [],
     mcp_set_enabled: ["enabled"],
     mcp_allowed_notice_dismiss: [],
@@ -34,6 +47,8 @@
     mcp_change_record: [],
     mcp_activity_export: ["format"],
     audit_verify: ["key", "scope", "id"],
+    audit_sign: ["scope", "id"],
+    audit_sign_from_here: ["scope", "id"],
     audit_export: ["projectId", "scope"],
     audit_export_workspace: ["workspaceId"],
     audit_records: ["scope", "id", "kind", "device", "fromMs", "toMs", "limit"],
@@ -90,7 +105,6 @@
     proposal_download: ["id", "format"],
     diagnose_start: ["scope", "site", "targets", "src", "dst", "port", "depth", "symptom", "budget", "specialists", "client", "advisoryApproval"],
     diagnose_meraki_start: ["credentialId", "networkIds", "depth", "symptom"],
-    diagnose_meraki_proposal: ["runId", "seq", "credentialId"],
     diagnose_preview: ["depth", "specialists"],
     diagnose_specialists: [],
     investigation_list: [],
@@ -131,6 +145,9 @@
     diagram_pdf_pages: ["svgs"],
     diagram_vsdx: ["drawing"],
     diff_captures: ["device", "before", "after", "projectId"],
+  compare_capture_live: ["input", "credentials", "stamp", "projectId"],
+  keep_live_capture: ["id", "projectId"],
+  discard_live_capture: ["id"],
     discard_vault: [],
     export_vault: ["ids"],
     forget_host_key: ["host", "port"],
@@ -138,6 +155,7 @@
     get_settings: ["projectId"],
     import_drawio: ["path"],
     import_vault: ["vault", "passphrase", "checkOnly"],
+    check_vault_passphrase: ["passphrase"],
     export_workspace_vault: ["vaultPassphrase", "passphrase", "token"],
     import_workspace_vault: ["contents", "passphrase"],
     import_visio: ["path"],
@@ -148,9 +166,9 @@
     list_crawl_runs: ["projectId"],
     list_credential_use: ["credentialId", "limit", "workspace"],
     list_credentials: [],
-    list_device_captures: ["device", "projectId"],
     device_capture_history: ["device", "projectId"],
     list_events: ["projectId", "limit"],
+    device_run_port: ["projectId", "address", "telnet", "nodeId"],
     list_host_keys: [],
     list_icon_library: ["dir"],
     list_projects: [],
@@ -184,7 +202,6 @@
     meraki_scope_set: ["projectId", "organizations"],
     meraki_scope_asked: ["projectId"],
     meraki_scope_allow: ["projectId", "organizationId"],
-    meraki_scope_clear: ["projectId"],
     meraki_scope_networks: ["projectId"],
     manager_connections: ["projectId"],
     manager_connections_before: ["projectId"],
@@ -200,15 +217,14 @@
     lock_vault: [],
     open_attachment: ["path", "reveal"],
     open_external_url: ["url"],
-    ping_from_device: ["device", "credentialId", "target", "count"],
+    ping_from_device: ["device", "credentialId", "target", "count", "port"],
     get_device_info: ["device", "credentialId", "port"],
     get_device_links: ["device", "credentialId", "port"],
     device_neighbours: ["projectId", "address", "name"],
     device_neighbours_live: ["input"],
-    traceroute_from_device: ["device", "credentialId", "target"],
-    ecmp_leg_from_device: ["device", "credentialId", "source", "destination", "protocol", "sourcePort", "destinationPort"],
+    traceroute_from_device: ["device", "credentialId", "target", "port"],
+    ecmp_leg_from_device: ["device", "credentialId", "source", "destination", "protocol", "sourcePort", "destinationPort", "port"],
     probe_history: ["probeId", "projectId", "sinceMs", "limit"],
-    probe_snapshot: [],
     read_capture: ["device", "filename", "projectId"],
     search_backups: ["pattern", "regex", "ignoreCase", "kind", "projectId"],
     list_baselines: ["projectId"],
@@ -229,7 +245,7 @@
     save_credential: ["credential"],
     save_export: ["token", "contentsB64"],
     pick_export_target: ["filename", "folder"],
-    pick_export_folder: ["folder"],
+    pick_export_folder: ["folder", "onlyPath"],
     save_project: ["package", "knownUpdatedAt", "workspaceId", "lean"],
     save_project_folder: ["token", "name", "json", "yaml"],
     save_projects: ["token", "projects"],
@@ -242,10 +258,9 @@
     kept_project_status: ["projectId"],
     note_kept_seen: ["projectId", "updatedAt"],
     read_kept_project: ["projectId"],
-    keep_project: ["projectId", "json", "yaml", "knownUpdatedAt"],
+    keep_project: ["projectId", "json", "yaml", "knownUpdatedAt", "chosen"],
     keep_project_lock: ["projectId"],
     release_project_lock: ["projectId"],
-  keep_folder_access: ["path"],
     session_status: [],
     session_summary: ["sessionId"],
     set_project_archived: ["id", "archived"],
@@ -257,13 +272,12 @@
     ssh_close_all: [],
     ssh_external: ["address", "username", "port", "command"],
     ssh_keepalive: ["id", "seconds", "keepAwake"],
-    ssh_log_start: ["id", "folder", "device", "address", "site", "pattern"],
+    ssh_log_start: ["id", "folder", "device", "address", "site", "pattern", "began"],
     ssh_log_stop: ["id"],
-    ssh_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "via", "keepAwake", "deviceId"],
+    ssh_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "via", "viaPort", "keepAwake", "deviceId"],
     ssh_resize: ["id", "cols", "rows"],
     ssh_send: ["id", "bytes"],
     terminal_clipboard_text: [],
-    ssh_sessions: [],
     terminal_excerpt: ["id", "fromLine", "toLine"],
     ssh_test_credential: ["address", "credentialId", "port"],
     telnet_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "keepAwake", "deviceId"],
@@ -274,23 +288,12 @@
     list_collection_runs: ["projectId"],
     collection_run: ["id"],
     collection_table: ["runId", "table", "deviceId"],
-    shadow_report: ["projectId"],
-    session_engines: [],
-    session_engine_set: ["os", "engine"],
-    session_engine_set_many: ["oses", "engine"],
-    session_engine_switch: [],
-    session_engine_switch_set: ["on"],
-    session_shadow_report: ["projectId"],
-    session_shadow_export: [],
-    session_shadow_clear: [],
     collection_topology: ["runId", "options"],
     collection_path: ["runId", "request"],
-    collection_diff: ["before", "after"],
     collection_live: ["input", "credentials"],
     collection_raw: ["runId", "rawRef"],
     import_captures: ["projectId", "folder"],
     cite_resolve: ["projectId", "handle"],
-    cite_coverage: ["runId", "deviceId", "table"],
     run_diff: ["before", "after"],
     run_mark_set: ["runId", "knownGood", "pinned", "note"],
     run_timeline: ["projectId"],
@@ -326,14 +329,24 @@
     unlock_vault: ["passphrase"],
     unlock_vault_from_keychain: [],
     update_validation: ["probes"],
-    validate_target: ["target"],
     vault_status: []
   };
 
-  /** The plugin calls the page makes: events, and the two file dialogs. */
+  /** The plugin calls the page makes: events, and the two file dialogs. The
+   *  window's full screen is beside them, with its own check. */
   // `plugin:webview|print` is what `window.print` is on a Mac, where the
   // page has no print of its own; it takes no argument.
   var PLUGINS = ['plugin:event|listen', 'plugin:event|unlisten', 'plugin:dialog|open', 'plugin:dialog|save', 'plugin:webview|print'];
+
+  /** The window in full screen, for a presentation: the main window
+   *  and yes or no, nothing else. */
+  function fullScreen(args) {
+    var keys = args && typeof args === 'object' && !Array.isArray(args) ? Object.keys(args).sort().join(',') : '';
+    if (keys !== 'label,value' || args.label !== 'main' || typeof args.value !== 'boolean') {
+      return 'full screen is for the main window, on or off';
+    }
+    return null;
+  }
 
   var MAX_DEPTH = 64;
   var MAX_NODES = 5000000;
@@ -377,6 +390,7 @@
     var cmd = message.cmd;
     var args = message.payload;
     if (PLUGINS.indexOf(cmd) >= 0) return measure(args);
+    if (cmd === 'plugin:window|set_fullscreen') return fullScreen(args);
     if (cmd.indexOf('plugin:') === 0) return 'the page has no use for ' + cmd;
     if (!has(COMMANDS, cmd)) return 'Corelens has no command called ' + cmd;
     if (args === undefined || args === null) return null;

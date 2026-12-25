@@ -4,6 +4,9 @@ import { t } from '../i18n';
 import { ipc, type MerakiAppKey } from '../lib/ipc';
 import { useStore } from '../state/store';
 import { ChromeIcon } from './chromeIcons';
+import { confirmInApp } from '../lib/ask';
+import { problemText } from '../lib/problem';
+import { useSectionShown } from './settingsSection';
 
 /** Says once, in the status line, that a project's Meraki key became the application's. */
 export function sayMerakiKeyMoved(status: MerakiAppKey) {
@@ -28,14 +31,16 @@ export function MerakiKeySettings({ id }: { id: string }) {
       sayMerakiKeyMoved(now);
       setStatus(now);
     } catch (e) {
-      setError(String(e));
+      setError(problemText(e));
     }
   }, []);
 
+  // The key goes with the vault, which is discarded in the section above.
+  const shown = useSectionShown('merakikey');
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the key's state from the backend once when the section is shown
-    void refresh();
-  }, [refresh]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the key's state from the backend each time the section is shown
+    if (shown) void refresh();
+  }, [refresh, shown]);
 
   const paste = async () => {
     setBusy(true);
@@ -45,20 +50,21 @@ export function MerakiKeySettings({ id }: { id: string }) {
       setLabel('');
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setError(problemText(e));
     } finally {
       setBusy(false);
     }
   };
 
   const forget = async () => {
+    if (!(await confirmInApp(t('merakiKey.forgetAsk'), { yes: t('merakiKey.forget'), no: t('ask.keep'), danger: true }))) return;
     setBusy(true);
     setError('');
     try {
       await ipc.merakiAppKeyForget();
       await refresh();
     } catch (e) {
-      setError(String(e));
+      setError(problemText(e));
     } finally {
       setBusy(false);
     }

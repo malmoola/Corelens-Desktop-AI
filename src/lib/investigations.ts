@@ -9,6 +9,7 @@
 import { t } from '../i18n';
 import { dollars, tokens } from './aiChat';
 import type { Investigation, InvestigationChatCost, InvestigationsChanged, InvestigationState, InvestigationsView } from './ipc';
+import { isDevice } from './deviceKind';
 
 /** How long a live session lasts unless the engineer says otherwise, and
  *  the bounds Rust holds it to. */
@@ -93,7 +94,7 @@ export function deviceNames(pages: readonly { nodes: readonly { type?: string; d
   const seen = new Set<string>();
   for (const page of pages) {
     for (const n of page.nodes) {
-      if (n.type !== 'device') continue;
+      if (!isDevice(n)) continue;
       const label = String((n.data as { label?: unknown } | undefined)?.label ?? '').trim();
       if (!label || seen.has(label.toLowerCase())) continue;
       seen.add(label.toLowerCase());

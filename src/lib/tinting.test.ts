@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { colourForKey, keyFor, keyForData, legendFor } from './tinting';
+import { DEVICE_KINDS, colourForKey, groupColour, keyFor, keyForData, legendFor } from './tinting';
+import { DEVICE_LABEL } from '../components/icons';
+import { canvasPalette } from '../theme';
+import { SHAPE_DEVICE_TYPES, type DeviceType } from '../types/domain';
 import type { TopoNode } from '../state/store';
 
 const device = (id: string, over: Record<string, unknown> = {}): TopoNode =>
@@ -158,5 +161,42 @@ describe('colour by site, vendor, model and software version', () => {
       ['Contoso CS-9000 4.1(2)', 2],
     ]);
     expect(legendFor(nodes, 'vendor', 'dark').map((l) => [l.key, l.count])).toEqual([['Contoso', 4]]);
+  });
+});
+
+describe('colour by what a device is', () => {
+  const kinds = (Object.keys(DEVICE_LABEL) as DeviceType[]).filter((k) => !SHAPE_DEVICE_TYPES.has(k));
+
+  it('every kind of device has a colour of its own, on either ground', () => {
+    expect([...DEVICE_KINDS].sort()).toEqual([...kinds].sort());
+    for (const ground of ['dark', 'light'] as const) {
+      const colours = kinds.map((k) => groupColour('role', k, ground));
+      expect(new Set(colours).size, ground).toBe(kinds.length);
+      expect(colours).not.toContain(canvasPalette(ground).neutralNode);
+    }
+  });
+
+  it('no two of them are close enough to be taken for each other', () => {
+    // Distance in OKLab, where 0.02 is about the least that can be told apart.
+    const lab = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)) as [number, number, number];
+      const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+      const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+      const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+      return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s] as const;
+    };
+    for (const ground of ['dark', 'light'] as const) {
+      const all = kinds.map((k) => ({ k, c: lab(groupColour('role', k, ground)) }));
+      for (const [i, a] of all.entries()) {
+        for (const b of all.slice(i + 1)) {
+          expect(Math.hypot(a.c[0] - b.c[0], a.c[1] - b.c[1], a.c[2] - b.c[2]), `${ground}: ${a.k} and ${b.k}`).toBeGreaterThan(0.08);
+        }
+      }
+    }
+  });
+
+  it('the key names a kind as the shapes panel does, and leaves out what is only drawn', () => {
+    const nodes = [device('a', { deviceType: 'access-point' }), device('h', { deviceType: 'vm-host' }), device('z', { deviceType: 'zone' }), device('t', { deviceType: 'text' })];
+    expect(legendFor(nodes, 'role', 'dark', (k) => DEVICE_LABEL[k as DeviceType]).map((l) => [l.name, l.count])).toEqual([['VM host', 1], ['Wireless AP', 1]]);
   });
 });

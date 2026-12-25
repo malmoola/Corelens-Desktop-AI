@@ -67,7 +67,7 @@ fn network(ip: &str, plen: u8) -> Option<String> {
     }
 }
 
-fn is_mgmt(iface: Option<&str>) -> bool {
+pub(crate) fn is_mgmt(iface: Option<&str>) -> bool {
     let i = iface.unwrap_or("").to_ascii_lowercase();
     i.starts_with("mgmt")
         || i.starts_with("management")

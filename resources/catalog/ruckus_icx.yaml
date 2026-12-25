@@ -15,10 +15,7 @@ os: ruckus_icx
 name: ICX FastIron
 ntc_platform: brocade_fastiron
 phase: 1
-parser_engine: rust
-# Which engine carries this OS's sessions (sidecar until chosen otherwise),
-# and whether the Rust session engine has met a real device of it.
-session_engine: rust
+# Whether the session engine has met a real device of this OS.
 session_verified: unverified
 fingerprint:
   probe: show version
@@ -51,8 +48,7 @@ session:
     - "Invalid input"
     - "Incomplete command"
     - "Ambiguous input"
-    # scrapli_community's ruckus_fastiron fails a reply on it too, which the
-    # sidecar applies; here so the Rust engine applies it alike.
+    # scrapli_community's ruckus_fastiron fails a reply on it too.
     - "Error -"
   source: scrapli_community ruckus_fastiron; netmiko ruckus_fastiron.py
 role_hint:
@@ -99,13 +95,13 @@ commands:
   - id: show_lldp_neighbors_detail
     cmd: show lldp neighbors detail
     gate: cap.lldp
-    parser: textfsm:brocade_fastiron_show_lldp_neighbors_detail
+    parser: reader:icx_lldp_detail
     feeds:
       - neighbor
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (2 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Ruckus's FastIron command reference and ntc-templates' captures of it
   - id: show_mac_address
     cmd: show mac-address
     gate: always
@@ -139,23 +135,23 @@ commands:
   - id: show_span
     cmd: show span
     gate: always
-    parser: textfsm:brocade_fastiron_show_span
+    parser: reader:icx_span
     feeds:
       - stp
     weight: light
     timeout: 30
-    verified: lab
-    evidence: ntc-templates tests (2 captures)
+    verified: docs
+    evidence: Corelens reader; layout from Ruckus's FastIron command reference and ntc-templates' captures of it
   - id: show_ip_route
     cmd: show ip route
     gate: cap.routing
-    parser: none
+    parser: reader:icx_ip_route
     feeds:
       - route
     weight: heavy
     timeout: 120
-    verified: unverified
-    evidence: no template, no structured output, no capture yet
+    verified: docs
+    evidence: Corelens reader; layout from Ruckus's FastIron command reference
   - id: show_running_config
     cmd: show running-config
     gate: always

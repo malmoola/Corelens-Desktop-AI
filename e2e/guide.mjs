@@ -52,6 +52,27 @@ const guide = page.getByRole("complementary", { name: "Guided tour" });
 check("the guided sample opens with its tour", (await guide.count()) === 1 && /0 of 6/.test(await guide.textContent()));
 check("starting at the first step, explained", /Click Core switch/.test(await guide.textContent()));
 
+// The tour's card is furniture over the drawing: the view a sample opens at
+// leaves it a place, at every size of window, with nothing under it.
+const underTour = (p) => p.evaluate(() => {
+  const box = (e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+  const over = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+  const pane = box(document.querySelector(".react-flow"));
+  const card = box(document.querySelector(".cv-tour"));
+  const nodes = [...document.querySelectorAll(".react-flow__node")].map((n) => ({ name: n.innerText.split("\n")[0], ...box(n) }));
+  return { under: nodes.filter((n) => over(n, card)).map((n) => n.name), out: nodes.filter((n) => n.l < pane.l || n.t < pane.t || n.r > pane.r || n.b > pane.b).map((n) => n.name) };
+});
+for (const size of [{ width: 1600, height: 1000 }, { width: 1440, height: 900 }, { width: 1280, height: 760 }]) {
+  const at = await browser.newPage({ viewport: size });
+  await at.goto(URL, { waitUntil: "networkidle" });
+  await settle(at);
+  await at.locator(".cv-sample", { hasText: "Guided tour" }).click();
+  await settle(at);
+  const got = await underTour(at);
+  check(`at ${size.width} x ${size.height} no device of the sample is under the tour's card, and all are in sight`, got.under.length === 0 && got.out.length === 0, JSON.stringify(got));
+  await at.close();
+}
+
 const st = (fn, arg) => page.evaluate(fn, arg);
 await st(() => {
   const s = window.__cvStore.getState();
@@ -87,9 +108,18 @@ check("validation and its answers tick off two more", /4 of 6/.test(await guide.
 
 await page.keyboard.press("Control+k");
 await settle(page);
-await page.keyboard.press("Escape");
-await settle(page);
 check("opening search is the fifth", /5 of 6/.test(await guide.textContent()));
+{
+  // As the step says it: what is typed, then Enter, ends on the device.
+  const drawn = () => st(() => window.__cvStore.getState().doc.pages[0].nodes.length);
+  const before = await drawn();
+  await page.keyboard.type("acc sw");
+  await settle(page);
+  await page.keyboard.press("Enter");
+  await settle(page);
+  const chosen = await st(() => window.__cvStore.getState().doc.pages[0].nodes.filter((n) => n.selected).map((n) => n.data.label));
+  check("what the step says to type goes to the device, and adds nothing to the drawing", JSON.stringify(chosen) === '["Access switch 1"]' && (await drawn()) === before, JSON.stringify({ chosen, before, now: await drawn() }));
+}
 
 // The tour is furniture: on the light ground its own text stays readable.
 await st(() => window.__cvStore.getState().setSettings({ ground: "light" }));
@@ -110,14 +140,37 @@ await settle(page);
 
 const kept = await st(() => window.__cvStore.getState().doc.guide.done);
 check("what was done is kept on the project", JSON.stringify(kept) === JSON.stringify(["select", "link", "validate", "answer", "search"]), JSON.stringify(kept));
+const card = await guide.boundingBox();
 await guide.getByRole("button", { name: "Hide the tour" }).click();
 await settle(page);
 check("and the tour hides for good", (await guide.count()) === 0 && (await st(() => window.__cvStore.getState().doc.guide.hidden)) === true);
 
+// Shown again on a project somebody is at work in, it leaves the view alone.
+{
+  const view = () => st(() => document.querySelector(".react-flow__viewport").style.transform);
+  const before = await view();
+  // Moves the drawing so that the device last gone to is where the card was.
+  const device = await page.locator(".react-flow__node", { hasText: "Access switch 1" }).first().boundingBox();
+  await page.keyboard.down("Space");
+  await page.mouse.move(device.x + device.width / 2, device.y + device.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Space");
+  await settle(page);
+  const near = await view();
+  const under = async () => (await underTour(page)).under;
+  await page.locator('[data-region="help"]').first().click();
+  await settle(page);
+  await page.locator('.cv-helpscreen [data-action="tour-again"]').click();
+  await settle(page);
+  check("shown again from Help, the tour is there and the view the person had is kept", near !== before && (await guide.count()) === 1 && (await under()).length > 0 && (await view()) === near, JSON.stringify({ before, near, now: await view(), under: await under() }));
+}
+
 // ------------------------------------------------ the first-crawl tour
 {
   const crawlPage = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
-  await crawlPage.addInitScript(() => {
+  const backend = (more) => {
     const listeners = {}, callbacks = {};
     let next = 1;
     let saved = null;
@@ -142,11 +195,12 @@ check("and the tour hides for good", (await guide.count()) === 0 && (await st(()
         if (cmd === "start_collection") return Promise.resolve("col-tour");
         if (cmd === "collection_topology") return Promise.resolve({ crawlRunId: "topo-col-tour", leftOut: null, notVisited: [],
           graph: { nodes: [], links: [], l3: [], overlays: [], endpoints: [], findings: [] },
-          devices: [device("TOUR-CORE", "192.0.2.10", "switch", 0), device("TOUR-EDGE", "192.0.2.1", "router", 1)] });
+          devices: [device("TOUR-CORE", "192.0.2.10", "switch", 0), device("TOUR-EDGE", "192.0.2.1", "router", 1), ...Array.from({ length: more }, (_, i) => device(`TOUR-ACC-${i + 1}`, `192.0.2.${20 + i}`, "switch", 1))] });
         return Promise.resolve([]);
       },
     };
-  });
+  };
+  await crawlPage.addInitScript(backend, 0);
   crawlPage.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
   await crawlPage.goto(URL, { waitUntil: "networkidle" });
   await settle(crawlPage);
@@ -196,6 +250,7 @@ check("and the tour hides for good", (await guide.count()) === 0 && (await st(()
   await settle(crawlPage);
   const drawn = await crawlPage.evaluate(() => window.__cvStore.getState().doc.pages.flatMap((p) => p.nodes).filter((n) => n.type === "device").map((n) => n.data.label).sort());
   check("applying draws the devices", JSON.stringify(drawn) === JSON.stringify(["TOUR-CORE", "TOUR-EDGE"]), JSON.stringify(drawn));
+  check("none of them under the tour's card, and all in sight", await (async () => { const got = await underTour(crawlPage); return got.under.length === 0 && got.out.length === 0; })(), JSON.stringify(await underTour(crawlPage)));
   check("and finishes the tour", /5 of 5/.test(await text()) && /That is your first crawl/.test(await text()), (await text()).slice(0, 200));
   check("each step kept on the project, in order",
     JSON.stringify(await crawlPage.evaluate(() => window.__cvStore.getState().doc.guide.done)) === JSON.stringify(["seed", "login", "run", "review", "diagram"]));
@@ -217,6 +272,57 @@ check("and the tour hides for good", (await guide.count()) === 0 && (await st(()
   check("ticking again only what is true now: the form, the run's result, the diagram", /4 of 5/.test(await text()) && /tick the devices to keep/.test(await text()), (await text()).slice(0, 200));
   check("Discover is open beside it", await crawlPage.locator('[data-step="seeds"]').first().isVisible());
   check("and showing it again starts nothing", JSON.stringify(await sent()) === JSON.stringify(["start_collection"]), JSON.stringify(await sent()));
+
+  // A discovery large enough to fill the canvas it is drawn on.
+  for (const size of [{ width: 1600, height: 1000 }, { width: 1440, height: 900 }]) for (const more of [10, 28]) {
+    const at = await browser.newPage({ viewport: size });
+    await at.addInitScript(backend, more);
+    await at.goto(URL, { waitUntil: "networkidle" });
+    await settle(at);
+    await at.locator('[data-region="start-map"] input').fill("192.0.2.10");
+    await at.locator('[data-region="start-map"] button[type="submit"]').click();
+    await settle(at);
+    const login = at.locator('[data-step="logins"]');
+    await login.locator("label", { hasText: /^Username/ }).locator("input").first().fill("tour-user");
+    await login.locator("label", { hasText: /^Password/ }).locator("input").first().fill("not-a-real-password");
+    await at.locator('[data-region="crawl-start"]').click();
+    await settle(at);
+    await at.evaluate((n) => {
+      window.__cvEmit("corelens://collection", { kind: "started", runId: "col-tour", targets: 1 });
+      window.__cvEmit("corelens://collection", { kind: "finished", runId: "col-tour", devices: n, failed: 0, cancelled: false });
+    }, 2 + more);
+    await settle(at);
+    await at.locator("button", { hasText: /^Add \d+ to diagram$/ }).click();
+    await settle(at);
+    await at.locator("button", { hasText: /^Apply \d+ changes?$/ }).click();
+    await settle(at);
+    const got = await underTour(at);
+    check(`at ${size.width} x ${size.height} none of the ${2 + more} devices a first discovery draws is under the tour's card, and all are in sight`, got.under.length === 0 && got.out.length === 0, JSON.stringify(got));
+    if (process.env.SHOTS) await at.screenshot({ path: `${process.env.SHOTS}/tour-${size.width}-${more}.png` });
+    await at.close();
+  }
+
+  // A mapped network whose tour was never hidden opens as any other does:
+  // none of that tour's steps is on the drawing.
+  {
+    const opensAt = async (guide) => {
+      await crawlPage.evaluate(async (guide) => {
+        const store = window.__cvStore;
+        store.setState({ dirty: false });
+        await store.getState().closeProject();
+        const nodes = Array.from({ length: 84 }, (_, i) => ({ id: `m${i}`, type: "device", position: { x: (i % 12) * 170, y: Math.floor(i / 12) * 190 }, width: 76, height: 76,
+          data: { label: `MAP-SW${i}`, deviceType: "access-switch", tags: [], locked: false, maintenance: false, showDetails: true, addresses: [] } }));
+        const edges = nodes.slice(12).map((n, i) => ({ id: `l${i}`, source: `m${i % 12}`, target: n.id, data: {} }));
+        const canvas = { gridEnabled: true, snapEnabled: true, minimap: true, nodeStyle: "glyph" };
+        await store.getState().createProject({ name: "Mapped" }, { activePageId: "p1", probes: [], pages: [{ id: "p1", name: "Page 1", canvas, nodes, edges }], ...(guide ? { guide } : {}) });
+      }, guide);
+      await settle(crawlPage);
+      return crawlPage.evaluate(() => document.querySelector(".react-flow__viewport").style.transform);
+    };
+    const plain = await opensAt(null);
+    const toured = await opensAt({ kind: "crawl", done: ["seed", "login", "run", "review", "diagram"] });
+    check("a mapped network with its tour still shown opens at the view it has without one", (await tour.count()) === 1 && toured === plain, JSON.stringify({ plain, toured }));
+  }
   await crawlPage.close();
 }
 

@@ -111,8 +111,9 @@ impl Device {
         out
     }
     /// What tells one device from another of its name: the label, the
-    /// hostname and the primary address, case ignored.
-    fn identity(&self) -> (String, String, String) {
+    /// hostname and the primary address, case ignored, and the SSH port it
+    /// keeps: two boxes can answer on one address, each on its own port.
+    fn identity(&self) -> Identity {
         (
             self.label().trim().to_lowercase(),
             self.field("hostname").trim().to_lowercase(),
@@ -120,6 +121,9 @@ impl Device {
                 .into_iter()
                 .map(|(_, a)| a.to_lowercase())
                 .next()
+                .unwrap_or_default(),
+            crate::device_port::own(&self.data, crate::device_port::Over::Ssh)
+                .map(|p| p.to_string())
                 .unwrap_or_default(),
         )
     }
@@ -161,10 +165,15 @@ impl Device {
                 parts.push(format!("{name} {v}"));
             }
         }
+        if let Some(port) = crate::device_port::own(&self.data, crate::device_port::Over::Ssh) {
+            parts.push(format!("SSH on port {port}"));
+        }
+        // Its own login only: the project's kept logins are tried on a
+        // device without one, which the list says under its lines.
         parts.push(if self.has_login() {
-            "login saved".into()
+            "its own login saved".into()
         } else {
-            "no login saved".into()
+            "no login of its own".into()
         });
         // Only where it is drawn more than once: one page says nothing new.
         let pages = self.pages();
@@ -204,8 +213,52 @@ pub struct Link {
     pub data: Value,
 }
 
+/// The classes that are shapes drawn about the diagram: a section or a
+/// boundary, a box, a circle, a cloud, a callout, a line of text. They are
+/// kept as nodes of the device kind, because they are drawn and moved the
+/// same way, and are not devices. The page's own list is
+/// `SHAPE_DEVICE_TYPES` in `src/types/domain.ts`; a test holds the two
+/// together.
+const SHAPES: [&str; 8] = [
+    "rectangle",
+    "rounded",
+    "circle",
+    "diamond",
+    "cloud",
+    "text",
+    "zone",
+    "callout",
+];
+
+fn is_shape(data: &Value) -> bool {
+    SHAPES.contains(&s(data, "deviceType"))
+}
+
 /// The project's devices, every page, in page then drawing order.
 pub fn devices(document: &Value) -> Vec<Device> {
+    let mut out = drawn(document, false);
+    group_drawings(&mut out);
+    out
+}
+
+/// What is drawn about the diagram, in the same order: sections and
+/// boundaries, boxes, clouds, callouts and lines of text.
+pub fn shapes(document: &Value) -> Vec<Device> {
+    drawn(document, true)
+}
+
+/// What a shape is called where an answer names one.
+pub fn shape_word(shape: &Device) -> &str {
+    match shape.field("deviceType") {
+        "zone" => "section",
+        "rounded" => "rounded box",
+        "rectangle" => "box",
+        kind => kind,
+    }
+}
+
+/// The nodes of the device kind that are shapes, or those that are not.
+fn drawn(document: &Value, wanted_shapes: bool) -> Vec<Device> {
     let mut out = Vec::new();
     for page in document
         .get("pages")
@@ -226,6 +279,9 @@ pub fn devices(document: &Value) -> Vec<Device> {
             let Some(data) = node.get("data") else {
                 continue;
             };
+            if is_shape(data) != wanted_shapes {
+                continue;
+            }
             out.push(Device {
                 id: s(node, "id").to_string(),
                 page: page_name.clone(),
@@ -235,23 +291,45 @@ pub fn devices(document: &Value) -> Vec<Device> {
             });
         }
     }
-    group_drawings(&mut out);
     out
 }
 
+/// The name, the hostname, the primary address and the SSH port of a
+/// drawing.
+type Identity = (String, String, String, String);
+
 /// Whether two identities do not contradict each other: the same name,
-/// and a hostname and a primary address that agree wherever both drawings
-/// carry one.
-fn agree(a: &(String, String, String), b: &(String, String, String)) -> bool {
+/// and a hostname, a primary address and a port that agree wherever both
+/// drawings carry one.
+fn agree(a: &Identity, b: &Identity) -> bool {
     let fits = |x: &str, y: &str| x.is_empty() || y.is_empty() || x == y;
-    !a.0.is_empty() && a.0 == b.0 && fits(&a.1, &b.1) && fits(&a.2, &b.2)
+    !a.0.is_empty() && a.0 == b.0 && fits(&a.1, &b.1) && fits(&a.2, &b.2) && fits(&a.3, &b.3)
 }
 
 /// Tells every drawing which others are drawings of the same device: the
 /// same name on different pages, with nothing that says they differ. Two
 /// things of one name on one page are two things, as they always were.
+/// Of two boxes of one name behind one address, a drawing that keeps no
+/// port is the one on the usual port: where its page shows the box that
+/// keeps a port as well, it is not taken for another drawing of that one.
 fn group_drawings(all: &mut [Device]) {
-    let identities: Vec<(String, String, String)> = all.iter().map(Device::identity).collect();
+    let identities: Vec<Identity> = all.iter().map(Device::identity).collect();
+    // Whether the page of drawing `i` has another of its name and address
+    // that keeps `port`.
+    let beside = |i: usize, port: &str| {
+        let mut with = identities[i].clone();
+        with.3 = port.to_string();
+        identities
+            .iter()
+            .enumerate()
+            .any(|(k, id)| k != i && all[k].page == all[i].page && id.3 == port && agree(id, &with))
+    };
+    let one = |a: usize, b: usize| {
+        let (pa, pb) = (&identities[a].3, &identities[b].3);
+        agree(&identities[a], &identities[b])
+            && (pa == pb
+                || (!pa.is_empty() || !beside(a, pb)) && (!pb.is_empty() || !beside(b, pa)))
+    };
     // Each group: the indexes of its drawings, in page order.
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
@@ -260,7 +338,7 @@ fn group_drawings(all: &mut [Device]) {
             candidates.iter().copied().find(|g| {
                 groups[*g]
                     .iter()
-                    .all(|m| all[*m].page != all[i].page && agree(&identities[*m], id))
+                    .all(|m| all[*m].page != all[i].page && one(*m, i))
             })
         });
         match joined {
@@ -320,7 +398,7 @@ pub fn distinct(devices: &[Device]) -> Vec<&Device> {
 pub struct Page {
     pub name: String,
     pub active: bool,
-    /// Devices and drawn shapes; notes are not counted.
+    /// Notes, sections and drawn shapes are not counted.
     pub devices: usize,
     pub links: usize,
 }
@@ -343,6 +421,7 @@ pub fn pages(document: &Value) -> Vec<Page> {
                     n.iter()
                         .filter(|x| {
                             x.get("type").and_then(Value::as_str).unwrap_or("device") == "device"
+                                && !x.get("data").is_some_and(is_shape)
                         })
                         .count()
                 })
@@ -434,30 +513,252 @@ pub fn hostname_from_prompt(prompt: &str) -> String {
             t = host;
         }
     }
-    let t = t.split([':', '(']).next().unwrap_or("").trim();
-    t.to_string()
+    let t = t.split([':', '(']).next().unwrap_or("");
+    // VRP and Comware write `<SW-1>` and `[SW-1]`, RouterOS and a Linux
+    // shell `[admin@SW-1]`.
+    t.trim_start_matches(['<', '[', '~', '*', ' '])
+        .trim_end_matches([']', '~', ' '])
+        .to_string()
 }
 
-/// Gives each device the hostnames discovery found at its addresses:
-/// `(address, hostname)` pairs, from crawls and collection runs. A name
-/// found at an address no device has names nothing.
-pub fn with_discovered_names(devices: &mut [Device], names: &[(String, String)]) {
-    for (address, name) in names {
-        let (address, name) = (address.trim(), name.trim());
-        if address.is_empty() || name.is_empty() {
+/// A device discovery met: the address it was reached on, what it called
+/// itself, and the port it was logged in to on, where that is known (not
+/// for one reached through a neighbour, or read over SNMP or an API).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Met {
+    pub address: String,
+    pub name: String,
+    pub port: Option<u16>,
+}
+
+impl From<(String, String)> for Met {
+    fn from((address, name): (String, String)) -> Met {
+        Met {
+            address,
+            name,
+            port: None,
+        }
+    }
+}
+
+/// Of what discovery met at one address, `here`, what was this device. Two
+/// boxes can answer on one address, each on its own port, and the name of
+/// one is not the other's: a name another device drawn there calls itself
+/// is that device's, and so is one met on the port another keeps. Of what
+/// is left, a device that keeps a port is what was met on it. One that
+/// keeps none is whatever was met, where that was one box; of several, the
+/// one it calls itself, else the one on SSH's own port, which is where it
+/// is dialled. `there`: the devices drawn at the address, this one among
+/// them.
+fn met_as<'m>(device: &Device, address: &str, there: &[&Device], here: &[&'m Met]) -> Vec<&'m Met> {
+    let own = |d: &Device| crate::device_port::own(&d.data, crate::device_port::Over::Ssh);
+    let others: Vec<&Device> = there
+        .iter()
+        .copied()
+        .filter(|d| !device.same_as(d))
+        .collect();
+    let mut mine: Vec<&Met> = here
+        .iter()
+        .copied()
+        .filter(|m| device.calls_itself(&m.name) || !others.iter().any(|d| d.calls_itself(&m.name)))
+        .collect();
+    let managed = device
+        .target()
+        .is_none_or(|t| t.eq_ignore_ascii_case(address));
+    let kept = there
+        .iter()
+        .filter(|d| managed && device.same_as(d))
+        .find_map(|d| own(d));
+    if let Some(kept) = kept {
+        mine.retain(|m| m.port.is_none_or(|p| p == kept));
+        return mine;
+    }
+    mine.retain(|m| {
+        m.port
+            .is_none_or(|p| !others.iter().any(|d| own(d) == Some(p)))
+    });
+    if several_boxes(&mine) {
+        let dialled = mine
+            .iter()
+            .filter(|m| managed && device.calls_itself(&m.name))
+            .find_map(|m| m.port)
+            .unwrap_or(22);
+        let called: Vec<&str> = mine
+            .iter()
+            .filter(|m| m.port == Some(dialled))
+            .map(|m| m.name.as_str())
+            .collect();
+        let called: Vec<String> = called.into_iter().map(str::to_string).collect();
+        mine.retain(|m| m.port.is_none() || called.iter().any(|n| same_name(n, &m.name)));
+    }
+    mine
+}
+
+/// Whether what discovery met at one address was more than one box: two
+/// names, each on a port of its own.
+fn several_boxes(met: &[&Met]) -> bool {
+    met.iter().any(|a| {
+        met.iter().any(|b| {
+            a.port.is_some() && b.port.is_some() && a.port != b.port && !same_name(&a.name, &b.name)
+        })
+    })
+}
+
+/// The names of the box a session to `address` on `port` reaches, asked for
+/// as `asked`: what an approval, the name typed for it and the records call
+/// it. At the address `device` is managed on, what discovery met there that
+/// was it. At another address of its entry the box is another device, and
+/// its name is what was met on that very port; the entry's own name is not
+/// one of them. Where several boxes were met at the address and none on
+/// the port, or one asked for by name was met on another port, which box
+/// would answer is not known, and the reason not to dial it is given.
+pub fn named_at(
+    drawn: &[Device],
+    device: &Device,
+    (address, port): (&str, u16),
+    names: &[Met],
+    asked: &str,
+) -> Result<Vec<String>, String> {
+    let as_names = |met: Vec<&Met>| -> Vec<String> {
+        met.into_iter().map(|m| m.name.trim().to_string()).collect()
+    };
+    if device
+        .target()
+        .is_none_or(|t| t.eq_ignore_ascii_case(address))
+    {
+        return Ok(as_names(met_there(drawn, device, address, names)));
+    }
+    let there: Vec<&Device> = drawn
+        .iter()
+        .filter(|d| d.answers_at(address) && !device.same_as(d))
+        .collect();
+    let keeps = |d: &Device| crate::device_port::own(&d.data, crate::device_port::Over::Ssh);
+    let mine: Vec<&Met> = names
+        .iter()
+        .filter(|m| m.address.trim().eq_ignore_ascii_case(address) && !m.name.trim().is_empty())
+        .filter(|m| {
+            !there
+                .iter()
+                .any(|d| d.calls_itself(&m.name) || (m.port.is_some() && keeps(d) == m.port))
+        })
+        .collect();
+    let on_port: Vec<&Met> = mine
+        .iter()
+        .copied()
+        .filter(|m| m.port == Some(port))
+        .collect();
+    let found = if !on_port.is_empty() {
+        on_port
+    } else if several_boxes(&mine) {
+        Vec::new()
+    } else {
+        mine.clone()
+    };
+    let wanted = asked.trim().to_lowercase();
+    let is_it = wanted == address.trim().to_lowercase()
+        || !mine.iter().any(|m| means(&wanted, &m.name))
+        || found.iter().any(|m| means(&wanted, &m.name));
+    if !found.is_empty() && is_it {
+        return Ok(as_names(found));
+    }
+    let mut met: Vec<String> = mine
+        .iter()
+        .map(|m| match m.port {
+            Some(p) => format!("{} on port {p}", m.name.trim()),
+            None => m.name.trim().to_string(),
+        })
+        .collect();
+    met.dedup();
+    let met = if met.is_empty() {
+        "discovery met no device there that is not another entry of the project".to_string()
+    } else {
+        format!("discovery met {} there", met.join(", "))
+    };
+    Err(format!(
+        "{address} is listed under {} in the project, but it is not the address {} is managed on, and which device would answer there on port {port} is not known: {met}. Nothing was dialled. The device meant needs an entry of its own in the project, with this address and, in its inspector, its SSH port.",
+        device.label(),
+        device.label()
+    ))
+}
+
+/// Gives each device the hostnames discovery found at its addresses, from
+/// crawls and collection runs, the newest first. A name found at an
+/// address no device has names nothing, and one of the box behind another
+/// port of the address is not this device's ([`met_as`]).
+pub fn with_discovered_names(devices: &mut [Device], names: &[Met]) {
+    use std::collections::HashMap;
+    let mut by_address: HashMap<String, Vec<&Met>> = HashMap::new();
+    for m in names {
+        let address = m.address.trim().to_lowercase();
+        if address.is_empty() || m.name.trim().is_empty() {
             continue;
         }
-        for d in devices.iter_mut() {
-            let here = d
+        let here = by_address.entry(address).or_default();
+        if !here
+            .iter()
+            .any(|x| x.port == m.port && x.name.eq_ignore_ascii_case(&m.name))
+        {
+            here.push(m);
+        }
+    }
+    if by_address.is_empty() {
+        return;
+    }
+    let at: Vec<Vec<String>> = devices
+        .iter()
+        .map(|d| {
+            let mut own: Vec<String> = d
                 .addresses()
+                .into_iter()
+                .map(|(_, a)| a)
+                .chain(d.target())
+                .map(|a| a.trim().to_lowercase())
+                .filter(|a| by_address.contains_key(a))
+                .collect();
+            own.dedup();
+            own
+        })
+        .collect();
+    let mut drawn_at: HashMap<&str, Vec<&Device>> = HashMap::new();
+    for (d, addresses) in devices.iter().zip(&at) {
+        for a in addresses {
+            drawn_at.entry(a.as_str()).or_default().push(d);
+        }
+    }
+    let found: Vec<Vec<String>> = devices
+        .iter()
+        .zip(&at)
+        .map(|(d, addresses)| {
+            addresses
                 .iter()
-                .any(|(_, a)| a.eq_ignore_ascii_case(address))
-                || d.target().is_some_and(|t| t.eq_ignore_ascii_case(address));
-            if here && !d.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)) {
-                d.aliases.push(name.to_string());
+                .flat_map(|a| met_as(d, a, &drawn_at[a.as_str()], &by_address[a]))
+                .map(|m| m.name.trim().to_string())
+                .collect()
+        })
+        .collect();
+    for (d, names) in devices.iter_mut().zip(found) {
+        for name in names {
+            if !d.aliases.iter().any(|a| a.eq_ignore_ascii_case(&name)) {
+                d.aliases.push(name);
             }
         }
     }
+}
+
+/// What discovery met at `address` that was `device`, one of `drawn`.
+pub fn met_there<'m>(
+    drawn: &[Device],
+    device: &Device,
+    address: &str,
+    names: &'m [Met],
+) -> Vec<&'m Met> {
+    let address = address.trim();
+    let there: Vec<&Device> = drawn.iter().filter(|d| d.answers_at(address)).collect();
+    let here: Vec<&Met> = names
+        .iter()
+        .filter(|m| m.address.trim().eq_ignore_ascii_case(address) && !m.name.trim().is_empty())
+        .collect();
+    met_as(device, address, &there, &here)
 }
 
 impl Device {
@@ -496,6 +797,11 @@ fn means(wanted: &str, name: &str) -> bool {
             && short_name(&name) == short_name(wanted))
 }
 
+/// Whether two host names are one, with a domain or without.
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    means(&a.trim().to_lowercase(), b)
+}
+
 impl Device {
     /// The names the device carries itself, without what discovery found
     /// at its addresses: its label, hostname, DNS name and the hostname its
@@ -513,6 +819,25 @@ impl Device {
             .map(str::trim)
             .filter(|x| !x.is_empty())
             .collect()
+    }
+
+    /// Whether `address` is one of the device's own.
+    pub(crate) fn answers_at(&self, address: &str) -> bool {
+        let address = address.trim();
+        self.addresses()
+            .iter()
+            .any(|(_, a)| a.eq_ignore_ascii_case(address))
+            || self
+                .target()
+                .is_some_and(|t| t.eq_ignore_ascii_case(address))
+    }
+
+    /// Whether `name` is one the device carries itself, with its domain or
+    /// without, case ignored: not one it has only because discovery met it
+    /// at an address of the device, which another box may answer on too.
+    pub(crate) fn calls_itself(&self, name: &str) -> bool {
+        let wanted = name.trim().to_lowercase();
+        !wanted.is_empty() && self.own_names().iter().any(|n| means(&wanted, n))
     }
 
     /// Whether `wanted` is this device's own: its id, a name it carries
@@ -537,14 +862,10 @@ impl Device {
 /// to that address: what is addressed to a management address reaches the
 /// device that owns it, not the one the entry happens to list first.
 ///
-/// `found` is `(address, hostname)` as discovery met them. An address of
+/// `found` is what discovery met, and where. An address of
 /// the entry that discovery never logged in to (an interface's) is not
 /// dialled for being named: the session goes where the device is managed.
-pub fn session_address(
-    device: &Device,
-    wanted: &str,
-    found: &[(String, String)],
-) -> Option<String> {
+pub fn session_address(device: &Device, wanted: &str, found: &[Met]) -> Option<String> {
     let primary = device.target()?;
     let wanted = wanted.trim();
     if wanted.is_empty() || device.owns(wanted) {
@@ -559,9 +880,9 @@ pub fn session_address(
     // A name discovery found at the address the device is managed on is
     // the device's as well.
     let at_primary = |name: &str| {
-        found
-            .iter()
-            .any(|(a, n)| a.trim().eq_ignore_ascii_case(&primary) && means(&name.to_lowercase(), n))
+        found.iter().any(|m| {
+            m.address.trim().eq_ignore_ascii_case(&primary) && means(&name.to_lowercase(), &m.name)
+        })
     };
     if own_names.iter().any(|n| means(&lower, n)) || at_primary(wanted) {
         return Some(primary);
@@ -572,8 +893,8 @@ pub fn session_address(
         .map(|(_, a)| a)
         .filter(|a| !a.eq_ignore_ascii_case(&primary))
         .find(|a| {
-            found.iter().any(|(at, name)| {
-                at.trim().eq_ignore_ascii_case(a)
+            found.iter().any(|Met { address, name, .. }| {
+                address.trim().eq_ignore_ascii_case(a)
                     && !name.trim().is_empty()
                     && (a.eq_ignore_ascii_case(wanted) || means(&lower, name))
                     // The same device met again on another of its addresses
@@ -588,8 +909,9 @@ pub fn session_address(
 /// What the device a session reaches is called, for the person reading the
 /// answer: the entry's label, or, where the session goes to another
 /// address of the entry than the one it is managed on, the host name
-/// discovery found there with the entry it is listed under.
-pub fn label_at(device: &Device, address: &str, found: &[(String, String)]) -> String {
+/// discovery found there (the address, where none is known) with the entry
+/// it is listed under.
+pub fn label_at(device: &Device, address: &str, found: &[Met]) -> String {
     let label = device.label().to_string();
     if device
         .target()
@@ -599,10 +921,11 @@ pub fn label_at(device: &Device, address: &str, found: &[(String, String)]) -> S
     }
     match found
         .iter()
-        .find(|(at, name)| at.trim().eq_ignore_ascii_case(address) && !name.trim().is_empty())
+        .find(|m| m.address.trim().eq_ignore_ascii_case(address) && !m.name.trim().is_empty())
     {
-        Some((_, name)) => format!("{}{LISTED_UNDER}{label}{IN_THE_PROJECT}", name.trim()),
-        None => label,
+        Some(Met { name, .. }) => format!("{}{LISTED_UNDER}{label}{IN_THE_PROJECT}", name.trim()),
+        // Not the device the entry is named for, whatever it is.
+        None => format!("{}{LISTED_UNDER}{label}{IN_THE_PROJECT}", address.trim()),
     }
 }
 
@@ -618,19 +941,20 @@ pub fn is_listed_under(name: &str) -> bool {
 /// `label_at` for a device prepared for a session to `address`, whose
 /// aliases are then the names discovery found at that address.
 pub fn called(device: &Device, address: &str) -> String {
-    let found: Vec<(String, String)> = device
+    let found: Vec<Met> = device
         .aliases
         .iter()
-        .map(|name| (address.to_string(), name.clone()))
+        .map(|name| (address.to_string(), name.clone()).into())
         .collect();
     label_at(device, address, &found)
 }
 
 /// The name of the device a session to `address` reaches, for a device
 /// prepared for that session: the host name discovery found there where
-/// that is another address of the entry than the one it is managed on,
-/// else the entry's label. One name, as an approval shows it, as the
-/// engineer types it and as the records keep it.
+/// that is another address of the entry than the one it is managed on (the
+/// address itself where no name is known: the entry's label is another
+/// device's), else the entry's label. One name, as an approval shows it, as
+/// the engineer types it and as the records keep it.
 pub fn name_at(device: &Device, address: &str) -> String {
     let label = device.label().to_string();
     if device
@@ -644,8 +968,8 @@ pub fn name_at(device: &Device, address: &str) -> String {
         .iter()
         .map(|name| name.trim())
         .find(|name| !name.is_empty())
-        .map(str::to_string)
-        .unwrap_or(label)
+        .unwrap_or(address.trim())
+        .to_string()
 }
 
 /// The device a person meant, or why there is not exactly one.
@@ -750,6 +1074,24 @@ pub mod fixture {
         })
     }
 
+    /// The same project with what is drawn about it: a section round the
+    /// two devices, a cloud with an address SW1 is linked to, and a line of
+    /// text. None of the three is a device.
+    pub fn document_with_shapes() -> Value {
+        let mut doc = document();
+        let core = &mut doc["pages"][0];
+        core["nodes"].as_array_mut().unwrap().extend([
+            json!({ "id": "z1", "type": "device", "data": { "label": "Server room", "deviceType": "zone", "tags": [], "addresses": [] } }),
+            json!({ "id": "c1", "type": "device", "data": { "label": "Provider", "deviceType": "cloud", "tags": [],
+                "addresses": [{ "id": "a9", "label": "", "address": "203.0.113.9", "isPrimary": true }] } }),
+            json!({ "id": "t1", "type": "device", "data": { "label": "Floor 2", "deviceType": "text", "tags": [], "addresses": [] } }),
+        ]);
+        core["edges"].as_array_mut().unwrap().push(
+            json!({ "id": "e9", "source": "n2", "target": "c1", "data": { "sourcePortLabel": "Gi0/1", "targetPortLabel": "", "label": "" } }),
+        );
+        doc
+    }
+
     /// The same project with SW1 shown on a third page as well: the same
     /// device drawn a second time, with a server on one of its ports.
     pub fn document_drawn_twice() -> Value {
@@ -786,6 +1128,43 @@ mod tests {
 
     /// One device shown on two pages is one device: its name finds it,
     /// where it used to be refused as naming two.
+    /// A section, a cloud and a line of text are kept as nodes of the
+    /// device kind, because they are drawn the same way. They are not
+    /// devices: there is nothing to log in to, back up or diagnose.
+    #[test]
+    fn a_shape_is_not_a_device() {
+        let doc = fixture::document_with_shapes();
+        let all = devices(&doc);
+        let names: Vec<&str> = all.iter().map(Device::label).collect();
+        assert_eq!(names, ["SW1", "RTR1", "FW1"]);
+        assert!(resolve(&all, "Server room").is_err());
+        assert!(resolve(&all, "203.0.113.9").is_err());
+        assert_eq!(pages(&doc)[0].devices, 2);
+        let about = shapes(&doc);
+        let drawn: Vec<(&str, &str)> = about.iter().map(|x| (x.label(), shape_word(x))).collect();
+        assert_eq!(
+            drawn,
+            [
+                ("Server room", "section"),
+                ("Provider", "cloud"),
+                ("Floor 2", "text")
+            ]
+        );
+    }
+
+    /// The page and the tools say the same of what is a shape.
+    #[test]
+    fn the_shapes_are_the_page_s_own() {
+        let page = include_str!("../../../src/types/domain.ts");
+        let list = page
+            .split("SHAPE_DEVICE_TYPES: ReadonlySet<string> = new Set([")
+            .nth(1)
+            .and_then(|r| r.split("])").next())
+            .expect("the page's list of shapes");
+        let theirs: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        assert_eq!(theirs, SHAPES);
+    }
+
     #[test]
     fn a_device_drawn_on_two_pages_is_one_device() {
         let doc = fixture::document_drawn_twice();
@@ -801,7 +1180,7 @@ mod tests {
         assert_eq!(each, ["SW1", "RTR1", "FW1", "SRV-1"]);
         let line = distinct(&d)[0].summary();
         assert!(
-            line.ends_with("login saved · drawn on: Core, Servers"),
+            line.ends_with("its own login saved · drawn on: Core, Servers"),
             "{line}"
         );
         assert!(
@@ -898,6 +1277,75 @@ mod tests {
         assert!(resolve(&d, "").is_err());
     }
 
+    fn met(address: &str, name: &str, port: Option<u16>) -> Met {
+        Met {
+            address: address.into(),
+            name: name.into(),
+            port,
+        }
+    }
+
+    /// Two boxes behind one address, each on its own port: the name a run
+    /// found on one port was given to every device drawn at the address,
+    /// so one was found by the other's name.
+    #[test]
+    fn a_name_is_the_box_s_on_the_port_it_was_found_on() {
+        let node = |id: &str, label: &str, port: Option<u16>| {
+            let mut data = serde_json::json!({
+                "label": label, "deviceType": "switch",
+                "addresses": [{ "id": "a", "label": "mgmt", "address": "192.0.2.1", "isPrimary": true }]
+            });
+            if let Some(p) = port {
+                data["sshPort"] = p.into();
+            }
+            serde_json::json!({ "id": id, "type": "device", "data": data })
+        };
+        let named = |nodes: Vec<Value>, found: &[Met]| -> Vec<Vec<String>> {
+            let doc =
+                serde_json::json!({ "pages": [{ "id": "p", "name": "Page 1", "nodes": nodes }] });
+            let mut d = devices(&doc);
+            with_discovered_names(&mut d, found);
+            d.into_iter().map(|d| d.aliases).collect()
+        };
+        let both = [
+            met("192.0.2.1", "edge-b", Some(2202)),
+            met("192.0.2.1", "edge-a", Some(2201)),
+        ];
+        // Each keeps its port.
+        let two = vec![
+            node("n1", "Left", Some(2201)),
+            node("n2", "Right", Some(2202)),
+        ];
+        assert_eq!(named(two, &both), [["edge-a"], ["edge-b"]]);
+        // One keeps a port: the other box is the other.
+        let one = vec![node("n1", "Left", None), node("n2", "Right", Some(2202))];
+        assert_eq!(named(one, &both), [["edge-a"], ["edge-b"]]);
+        // One drawn, which calls itself what was met on one of the ports.
+        let alone = named(vec![node("n1", "EDGE-A", None)], &both);
+        assert_eq!(alone, [["edge-a"]]);
+        // One drawn under a name of its own: neither, for which it is is
+        // not known, or the one where it is dialled.
+        let own = || vec![node("n1", "Gateway", None)];
+        assert_eq!(named(own(), &both), [Vec::<String>::new()]);
+        let usual = [
+            met("192.0.2.1", "edge-b", Some(2202)),
+            met("192.0.2.1", "edge-a", Some(22)),
+        ];
+        assert_eq!(named(own(), &usual), [["edge-a"]]);
+        // One box there, whatever its port, or a port nobody kept: its
+        // name is the device's, as it always was.
+        for port in [Some(2202), Some(22), None] {
+            let found = [met("192.0.2.1", "edge-b", port)];
+            assert_eq!(named(own(), &found), [["edge-b"]], "{port:?}");
+        }
+        // One box met on two ports, over SSH and telnet.
+        let same = [
+            met("192.0.2.1", "edge-a", Some(23)),
+            met("192.0.2.1", "edge-a.example.test", Some(22)),
+        ];
+        assert_eq!(named(own(), &same), [["edge-a", "edge-a.example.test"]]);
+    }
+
     #[test]
     fn a_device_is_found_by_the_hostname_discovery_found_at_its_address() {
         let mut d = devices(&fixture::document());
@@ -906,8 +1354,8 @@ mod tests {
         with_discovered_names(
             &mut d,
             &[
-                ("192.0.2.10".into(), "access-switch".into()),
-                ("203.0.113.9".into(), "elsewhere-sw".into()),
+                met("192.0.2.10", "access-switch", None),
+                met("203.0.113.9", "elsewhere-sw", None),
             ],
         );
         for name in [
@@ -944,7 +1392,7 @@ mod tests {
     /// taken for one device: the entry CORE-A is managed on its own address
     /// and lists its peer's among its interface addresses. Discovery logged
     /// in at both and met a different host name at each.
-    fn pair_drawn_as_one() -> (Value, Vec<(String, String)>) {
+    fn pair_drawn_as_one() -> (Value, Vec<Met>) {
         let mut doc = fixture::document();
         doc["pages"][0]["nodes"][0]["data"] = serde_json::json!({
             "label": "CORE-A", "hostname": "CORE-A", "deviceType": "switch", "sshCredentialId": "cred-1", "tags": [],
@@ -956,8 +1404,8 @@ mod tests {
             ]
         });
         let found = vec![
-            ("192.0.2.11".to_string(), "CORE-A".to_string()),
-            ("192.0.2.12".to_string(), "CORE-B".to_string()),
+            met("192.0.2.11", "CORE-A", None),
+            met("192.0.2.12", "CORE-B", None),
         ];
         (doc, found)
     }
@@ -1001,6 +1449,15 @@ mod tests {
             assert_eq!(address, dialled, "{asked}");
             assert_eq!(label_at(device, &address, &found), called, "{asked}");
         }
+        // No name known at the other address: the address, never the entry's
+        // name, which is another device's.
+        let entry = &devices(&doc)[0];
+        assert_eq!(name_at(entry, "192.0.2.12"), "192.0.2.12");
+        assert_eq!(
+            called(entry, "192.0.2.12"),
+            "192.0.2.12 (listed under CORE-A in the project)"
+        );
+        assert_eq!(name_at(entry, "192.0.2.11"), "CORE-A");
     }
 
     /// One device that discovery reached on two of its own addresses is
@@ -1010,8 +1467,8 @@ mod tests {
         let (mut doc, _) = pair_drawn_as_one();
         doc["pages"][0]["nodes"][0]["data"]["addresses"][2]["label"] = "Loopback0".into();
         let found = vec![
-            ("192.0.2.11".to_string(), "core-a.example.test".to_string()),
-            ("192.0.2.12".to_string(), "CORE-A".to_string()),
+            met("192.0.2.11", "core-a.example.test", None),
+            met("192.0.2.12", "CORE-A", None),
         ];
         let mut d = devices(&doc);
         with_discovered_names(&mut d, &found);
@@ -1071,6 +1528,11 @@ mod tests {
             ("FGT-01 (root) #", "FGT-01"),
             ("RP/0/RSP0/CPU0:XR-1#", "XR-1"),
             ("RP/0/RP0/CPU0:XR-1(config)#", "XR-1"),
+            ("<ACC-1>", "ACC-1"),
+            ("[ACC-1]", "ACC-1"),
+            ("[~ACC-1]", "ACC-1"),
+            ("[admin@RTR-1] >", "RTR-1"),
+            ("[root@leaf-1 ~]#", "leaf-1"),
             ("#", ""),
         ] {
             assert_eq!(hostname_from_prompt(prompt), name, "{prompt}");
@@ -1088,8 +1550,8 @@ mod tests {
             ),
             "{line}"
         );
-        assert!(line.ends_with("login saved"));
-        assert!(d[1].summary().ends_with("no login saved"));
+        assert!(line.ends_with("its own login saved"));
+        assert!(d[1].summary().ends_with("no login of its own"));
         assert_eq!(d[0].target().as_deref(), Some("192.0.2.10"));
     }
 }

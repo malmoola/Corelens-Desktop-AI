@@ -42,7 +42,7 @@ devices:
                            # aoss, cisco_iosxr, cisco_s300, cisco_viptela,
                            # cisco_wlc_aireos, mikrotik_routeros,
                            # ubiquiti_edgeos, vyos, cumulus, cumulus_nvue,
-                           # sonic, onyx, dell_os10, esxi, linux, windows;
+                           # sonic, onyx, dell_os10, linux;
                            # and those in "Platforms added from
                            # documentation"
     # optional: dir, privileged (false: `enable` needed), login, banner,
@@ -74,6 +74,11 @@ in the journal under its own name.
 address rewritten to its `address`, so a CDP or LLDP entry, an ARP entry or
 a route that names a neighbour's management address names an address the
 simulator answers on, and a crawl follows it.
+
+The devices of one network answer in one /24, `127.62.1.0/24` for the
+multivendor campus, and that is the range to give a run. A smaller one that
+seems to hold them may not: `127.62.1.0/29` ends at `.7`, which is its
+broadcast address and is not swept, and FSW-1 answers there.
 
 ## What the simulator cannot show
 
@@ -143,8 +148,8 @@ where the catalog reads text.
 
 ## Platforms built from vendor documentation
 
-`office-mixed` holds the platforms added for the Rust session engine's
-per-OS agreement with the sidecar, one device each, every one written from
+`office-mixed` holds the platforms added so the session engine could be
+checked on each OS, one device each, every one written from
 its vendor's CLI guides and nothing else (each platform's module in
 `src/platform/` names its documents):
 
@@ -157,8 +162,8 @@ its vendor's CLI guides and nothing else (each platform's module in
 | cisco_viptela | VEDGE-1, a vEdge 2000 | `VEDGE-1# ` | a caret, then `syntax error: unknown argument` |
 | cisco_wlc_aireos | WLC-1, an AIR-CT3504 | `(WLC-1) >` | `Incorrect Usage. Use the '?' or <TAB> key to list commands.` |
 
-Their agreement says the two engines read the same text the same way; it
-is no evidence about the hardware, and each catalog's session stays
+That the session engine reads these says it reads what the documents
+describe; it is no evidence about the hardware, and each catalog's session stays
 `session_verified: unverified`.
 
 The AOS-S switch holds its banner on "Press any key to continue" until a

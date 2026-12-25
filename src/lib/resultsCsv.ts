@@ -31,8 +31,8 @@ export function whereIsCsv(hits: readonly WhereHit[]): string {
 }
 
 /** What a collection run said: each fact with the command and time behind
- *  it. `cite` is how a citation reads in the panel. */
-export function locateCsv(answer: QueryAnswer, cite: (c: QueryAnswer['facts'][number]['cites'][number]) => string): string {
+ *  it. `cite` is how a citation reads in the panel, `run` the run's name. */
+export function locateCsv(answer: QueryAnswer, cite: (c: QueryAnswer['facts'][number]['cites'][number]) => string, run: string): string {
   const rows: unknown[][] = [['Device', 'Port', 'VLAN', 'Likeliest', 'Says', 'Evidence', 'Handles', 'Run']];
   for (const f of answer.facts) {
     rows.push([
@@ -43,7 +43,7 @@ export function locateCsv(answer: QueryAnswer, cite: (c: QueryAnswer['facts'][nu
       f.says,
       f.cites.map(cite).join('; '),
       f.cites.map((c) => c.handle).join(' '),
-      answer.run,
+      run,
     ]);
   }
   return toCsv(rows);

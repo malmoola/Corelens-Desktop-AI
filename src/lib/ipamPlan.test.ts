@@ -4,8 +4,6 @@ import { buildIpam, containerTree, type IpamState } from './ipam';
 import {
   allocationProblems,
   freeBlocks,
-  halfOf,
-  nextFreeBlock,
   planMerge,
   planSplit,
   splitProblem,
@@ -141,12 +139,6 @@ describe('merging two subnets', () => {
     const plan = planMerge(blockOf(full, '192.0.2.0/25'), blockOf(full, '192.0.2.128/25'));
     expect(plan.addresses).toBe(2);
   });
-
-  it('knows what half of a prefix is', () => {
-    expect(halfOf('192.0.2.0/24')).toBe(25);
-    expect(halfOf('192.0.2.0/32')).toBeNull();
-    expect(halfOf('nonsense')).toBeNull();
-  });
 });
 
 describe('space inside a container', () => {
@@ -216,11 +208,11 @@ describe('space inside a container', () => {
   });
 
   it('finds the lowest free block of the size asked for', () => {
-    expect(nextFreeBlock(regionNorth(), 24)?.cidr).toBe('10.20.1.0/24');
-    expect(nextFreeBlock(regionNorth(), 26)?.cidr).toBe('10.20.1.0/26');
+    expect(freeBlocks(regionNorth(), 24, 1)[0]?.cidr).toBe('10.20.1.0/24');
+    expect(freeBlocks(regionNorth(), 26, 1)[0]?.cidr).toBe('10.20.1.0/26');
     // Not smaller than the container, and not longer than /32.
-    expect(nextFreeBlock(regionNorth(), 16)).toBeNull();
-    expect(nextFreeBlock(regionNorth(), 33)).toBeNull();
+    expect(freeBlocks(regionNorth(), 16)).toEqual([]);
+    expect(freeBlocks(regionNorth(), 33)).toEqual([]);
   });
 
   it('offers a few to choose from, not just the first', () => {
@@ -234,7 +226,6 @@ describe('space inside a container', () => {
       subnets: [{ id: 's1', cidr: '192.0.2.0/24' }],
     };
     const c = containerTree(full, buildIpam([], full).blocks)[0]!;
-    expect(nextFreeBlock(c, 26)).toBeNull();
     expect(freeBlocks(c, 26)).toEqual([]);
   });
 });
@@ -270,6 +261,24 @@ describe('what stops an address being allocated', () => {
     // A free address of the inner subnet belongs to the inner subnet.
     expect(allocationProblems(blocks, site, '192.0.2.2').join(' ')).toMatch(/192\.0\.2\.0\/30/);
     expect(allocationProblems(blocks, site, '192.0.2.50')).toEqual([]);
+  });
+
+  it('refuses a gateway\'s virtual address a run read, and says what it is', () => {
+    const holder = (id: string, label: string, address: string) => device(id, label, address, { inventory: { collectedAt: 0, ports: [], vlans: [], spanningTree: [], routes: [], virtualAddresses: [{ address: '192.0.2.1', kind: 'hsrp', group: '10', interface: 'Vlan10', own: true }] } });
+    const blocks = buildIpam([holder('a', 'DIST-1', '192.0.2.2'), holder('b', 'DIST-2', '192.0.2.3')], state).blocks;
+    const b = blocks.find((x) => x.cidr === '192.0.2.0/24')!;
+    expect(b.nextFree).toBe('192.0.2.4');
+    expect(allocationProblems(blocks, b, '192.0.2.1')).toEqual(['192.0.2.1 is already in use — HSRP group 10 virtual address (DIST-1, DIST-2).']);
+  });
+
+  it('refuses an address inside a pool a firewall translates to, whatever its size', () => {
+    const fw = device('f', 'FW-1', '203.0.112.1', { inventory: { collectedAt: 0, ports: [], vlans: [], spanningTree: [], routes: [], virtualAddresses: [{ address: '203.0.112.10', to: '203.0.113.250', kind: 'nat', name: 'POOL-1', own: true }] } });
+    const blocks = buildIpam([fw], { subnets: [{ id: 'o', cidr: '203.0.112.0/22' }] }).blocks;
+    const b = blocks.find((x) => x.cidr === '203.0.112.0/22')!;
+    for (const address of ['203.0.112.10', '203.0.113.77', '203.0.113.250']) {
+      expect(allocationProblems(blocks, b, address)).toEqual([`${address} is already in use — NAT address POOL-1 (FW-1).`]);
+    }
+    expect(allocationProblems(blocks, b, '203.0.113.251')).toEqual([]);
   });
 
   it('refuses the network and broadcast addresses', () => {

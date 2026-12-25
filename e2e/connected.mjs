@@ -116,6 +116,20 @@ const connectedTick = page.locator('[data-field="ai-connected-tools"]');
 const discoveryTick = page.locator('[data-field="ai-discovery-tools"]');
 check("Settings > AI has both ticks, and both start off",
   (await connectedTick.count()) === 1 && (await discoveryTick.count()) === 1 && !(await connectedTick.isChecked()) && !(await discoveryTick.isChecked()));
+// The two ticks that hold only an assistant connected through the bridge
+// are with the bridge's own switch, not among the chat's.
+{
+  const inPart = (part, field) => page.locator(`[data-region="${part}"] [data-field="${field}"]`).count();
+  check("the connected-devices tick is in the chat's part",
+    (await inPart("ai-chat-settings", "ai-connected-tools")) === 1 && (await inPart("ai-mcp", "ai-connected-tools")) === 0);
+  check("the bridge's discovery and diagram ticks are in the bridge's part, under its switch, and not in the chat's",
+    (await inPart("ai-mcp", "ai-discovery-tools")) === 1 && (await inPart("ai-mcp", "ai-diagram-tools")) === 1
+    && (await inPart("ai-chat-settings", "ai-discovery-tools")) === 0 && (await inPart("ai-chat-settings", "ai-diagram-tools")) === 0
+    && (await page.locator('[data-region="ai-mcp"]').evaluate((part) => {
+      const order = [...part.querySelectorAll("input[data-field]")].map((i) => i.getAttribute("data-field"));
+      return order.indexOf("mcp-enabled") === 0 && order.indexOf("ai-discovery-tools") > 0 && order.indexOf("ai-diagram-tools") > order.indexOf("ai-discovery-tools");
+    })));
+}
 await connectedTick.click();
 await settle(page);
 const setCalls = await calls("ai_setting_set");
@@ -170,8 +184,9 @@ check("and only it is listed", (await rows.count()) === 1 && (await rows.first()
 await view.locator('[data-field="connected-kind"]').selectOption("");
 await settle(page);
 
-// Details and the engineer's note.
-await view.locator('tr[data-mac="00:00:5E:00:53:01"]').click();
+// Details and the engineer's note. Clicked on the device's own name: the
+// switch's name further along the row is a link to the switch.
+await view.locator('tr[data-mac="00:00:5E:00:53:01"] td').first().click();
 await settle(page);
 const details = page.locator('[data-region="connected-details"]');
 check("a device opens its details with why it was profiled", (await details.count()) === 1 && /voice domain/i.test(await details.innerText()), (await details.innerText()).slice(0, 300));
@@ -204,7 +219,6 @@ check("a proposal opens the approval dialog", (await dialog.count()) === 1);
 const said = (await dialog.innerText()).replace(/\s+/g, " ");
 check("it says the engine, where, the saved login, how far and inside what, and why",
   /Collection/.test(said) && /192\.0\.2\.11/.test(said) && /Read-only/.test(said) && /1 hops?/.test(said) && /192\.0\.2\.0\/24/.test(said) && /List what is plugged into ACC-1/.test(said), said);
-check("and that it runs with the session engine chosen in Settings", /Session engines/.test(said));
 check("nothing has started before the engineer answers", (await calls("start_collection")).length === 0);
 await dialog.locator('[data-action="discovery-approve"]').click();
 await settle(page);
@@ -247,6 +261,25 @@ check("declining starts nothing and passes the note", (await calls("start_sweep"
 await page.evaluate((p) => { window.__waiting = [p]; window.__emit("corelens://discovery-proposals", [p]); }, proposal("disc-3", "collect", { projectId: "elsewhere" }));
 await settle(page);
 check("another project's proposal is not shown here", (await dialog.count()) === 0);
+
+// ------------------------------------------------ from a row to its switch
+// A row names the switch a device hangs off. Where that switch is drawn,
+// its name is the way to it: the screen closes and the switch is selected.
+{
+  if ((await view.count()) === 0) {
+    await page.locator(".cv-nav-item", { hasText: /^Inventory$/ }).click();
+    await settle(page);
+    await page.locator('[data-view="connected"]').click();
+    await settle(page);
+  }
+  const link = view.locator('tr[data-mac="00:00:5E:00:53:01"] [data-action="show-on-diagram"]');
+  check("a row's switch, where it is drawn, is a link to it", (await link.count()) === 1 && (await link.innerText()) === "ACC-1", String(await link.count()));
+  await link.click();
+  await settle(page);
+  const went = await page.evaluate(() => { const s = window.__cvStore.getState(); return { tools: s.toolsOpen, selected: s.selectedNodeId, page: s.doc.activePageId }; });
+  check("following it closes the screen and selects the switch on the diagram", went.tools === false && went.selected === "a" && went.page === "p1" && (await view.count()) === 0, JSON.stringify(went));
+  check("and opens no details for the row on the way", (await page.locator('[data-region="connected-details"]').count()) === 0);
+}
 
 await browser.close();
 console.log(failures ? `\n${failures} failed` : "\nall passed");

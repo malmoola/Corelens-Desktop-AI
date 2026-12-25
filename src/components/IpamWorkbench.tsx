@@ -33,6 +33,7 @@ import { allocationProblems, freeBlocks, planMerge, planSplit } from '../lib/ipa
 import { formatTime } from '../lib/timeFormat';
 import { useStore } from '../state/store';
 import { RegisterRuns, type RunsMode } from './RegisterRuns';
+import { ShowInFolder, useWrittenPath } from './ShowInFolder';
 
 export type WorkbenchView = 'hierarchy' | 'allocate' | 'split' | 'history';
 
@@ -58,10 +59,14 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
 
   // The same function every render, so what reads the kept runs is not
   // read again each time a message is shown.
-  const say = useCallback((message: string | null, ok?: string) => {
+  // A line that says where a file went keeps that path, for Show in folder.
+  const [written, keepWritten] = useWrittenPath(said);
+  const say = useCallback((message: string | null, ok?: string, path?: string) => {
     setProblem(message);
-    setSaid(message ? null : (ok ?? null));
-  }, []);
+    const line = message ? null : (ok ?? null);
+    if (line && path) keepWritten(line, path);
+    setSaid(line);
+  }, [keepWritten]);
 
   const inVrf = <T extends { vrfId: string }>(xs: readonly T[]) =>
     vrfId ? xs.filter((x) => x.vrfId === vrfId) : xs;
@@ -94,7 +99,7 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
       </div>
 
       {problem && <p className="cv-problem">{problem}</p>}
-      {!problem && said && <p className="cv-help cv-lab-said">{said}</p>}
+      {!problem && said && <p className="cv-help cv-lab-said">{said}<ShowInFolder path={written} /></p>}
 
       {model.conflicts.length > 0 && (
         <div className="cv-lab-conflicts">
@@ -176,7 +181,7 @@ export function IpamWorkbench({ view: fixed, selected }: { view?: WorkbenchView;
 }
 
 type Store = ReturnType<typeof useStore.getState>;
-type Say = (message: string | null, ok?: string) => void;
+type Say = (message: string | null, ok?: string, path?: string) => void;
 
 function Hierarchy({
   model, vrfId, store, say, inVrf,

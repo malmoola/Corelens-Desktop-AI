@@ -1,17 +1,19 @@
 //! Over SSH, as a client meets them: a banner before the login and one
 //! after it, a pager that stops a reply until a key is pressed, and a
 //! context entered and left, on the simulated firewalls of
-//! `networks/firewall-contexts` and a paging campus switch. Then the real
-//! Python sidecar collects those firewalls, entering each VDOM the FortiGate
-//! lists and reading each one's own rows.
+//! `networks/firewall-contexts` and a paging campus switch. Then the
+//! collector, through the Rust session engine, collects those firewalls,
+//! entering each VDOM the FortiGate lists and reading each one's own rows.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use corelens_catalog::load_dir;
+use corelens_catalog::textfsm::Engine;
 use corelens_collect::run::{collect_device, Quiet, RunOptions, Target};
-use corelens_collect::sidecar::{Auth, Sidecar, SidecarLocation};
+use corelens_collect::rust_session::RustStart;
+use corelens_collect::session::{Auth, CollectorSession, StartSession};
 use corelens_sim::{Network, Simulator};
 use russh::client::{self, Handle};
 use russh::keys::PublicKeyOrCertificate;
@@ -259,40 +261,24 @@ async fn each_firewall_enters_a_context_it_has_and_answers_from_it() {
     fgt.until("FGT-VD # ").await;
 }
 
-fn dev_sidecar() -> Option<SidecarLocation> {
-    let templates = repo().join("resources/templates/ntc");
-    if let Ok(python) = std::env::var("CORELENS_SIDECAR_PYTHON") {
-        let cwd = std::env::var("CORELENS_SIDECAR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| repo().join("sidecar"));
-        return Some(SidecarLocation {
-            python: PathBuf::from(python),
-            cwd,
-            templates_dir: templates,
-        });
-    }
-    let venv = repo().join("sidecar/.venv/bin/python");
-    venv.exists().then(|| SidecarLocation {
-        python: venv,
-        cwd: repo().join("sidecar"),
-        templates_dir: templates,
-    })
-}
-
-/// The sidecar finds the FortiGate's two VDOMs, runs each per-VDOM step in
-/// each, and reads each VDOM's own policy and routes; the ASA's contexts
-/// and the Palo Alto's virtual systems are found. Needs the development
-/// sidecar; without one it says so and passes.
+/// The collector finds the FortiGate's two VDOMs, runs each per-VDOM step
+/// in each, and reads each VDOM's own policy and routes; the ASA's contexts
+/// and the Palo Alto's virtual systems are found.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_sidecar_reads_each_vdom_of_a_simulated_fortigate() {
-    let Some(location) = dev_sidecar() else {
-        eprintln!("skipped: no development sidecar (sidecar/.venv or CORELENS_SIDECAR_PYTHON)");
-        return;
-    };
+async fn the_collector_reads_each_vdom_of_a_simulated_fortigate() {
     let net = Network::load(networks().join("firewall-contexts")).unwrap();
     let sim = Simulator::start(&net, None, 0).await.unwrap();
     let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
-    let mut sidecar = Sidecar::spawn(&location).await.expect("the sidecar starts");
+    let templates = repo().join("resources/templates/ntc");
+    // A run's options as the app sets them: templates read by the Rust engine.
+    let options = RunOptions {
+        engine: Some(Arc::new(Engine::new(&templates))),
+        ..RunOptions::default()
+    };
+    let mut session = RustStart::new(templates)
+        .start()
+        .await
+        .expect("the session engine starts");
     let auth = Auth {
         username: "sim".into(),
         password: "not-a-real-password".into(),
@@ -310,19 +296,9 @@ async fn the_sidecar_reads_each_vdom_of_a_simulated_fortigate() {
             transport: Default::default(),
             via: Vec::new(),
         };
-        runs.push(
-            collect_device(
-                &mut sidecar,
-                &catalogs,
-                &target,
-                &auth,
-                &RunOptions::default(),
-                &Quiet,
-            )
-            .await,
-        );
+        runs.push(collect_device(&mut session, &catalogs, &target, &auth, &options, &Quiet).await);
     }
-    sidecar.quit().await;
+    session.quit().await;
 
     let fgt = &runs[0];
     assert_eq!(fgt.failure, None, "{:?}", fgt.log);

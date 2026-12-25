@@ -138,20 +138,20 @@ describe('the diagnosis on the map and the highlight', () => {
   it("a traced path's arrows go with its highlight when a diagnosis or a filter takes it", () => {
     const s = useStore.getState();
     s.setCanvasHighlight(new Set(['a', 'b']), 'path');
-    s.setCanvasPath(['a', 'b']);
+    s.setCanvasPath(new Map([['ab', 1]]));
     s.showDiagnosis(report('d1'));
     expect(useStore.getState().canvasPath).toBeNull();
     s.clearDiagnosis();
     expect(useStore.getState().canvasPath).toBeNull();
 
     s.setCanvasHighlight(new Set(['a', 'b']), 'path');
-    s.setCanvasPath(['a', 'b']);
+    s.setCanvasPath(new Map([['ab', 1]]));
     s.setCanvasHighlight(new Set(['a']), 'filter');
     expect(useStore.getState().canvasPath).toBeNull();
     // The path lighting itself again keeps its arrows.
     s.setCanvasHighlight(new Set(['a', 'b']), 'path');
-    s.setCanvasPath(['a', 'b']);
+    s.setCanvasPath(new Map([['ab', 1]]));
     s.setCanvasHighlight(new Set(['a', 'b', 'c']), 'path');
-    expect(useStore.getState().canvasPath).toEqual(['a', 'b']);
+    expect(useStore.getState().canvasPath).toEqual(new Map([['ab', 1]]));
   });
 });

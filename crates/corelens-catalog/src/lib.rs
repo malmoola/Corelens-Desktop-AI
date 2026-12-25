@@ -10,7 +10,7 @@
 //! allowlist that every command passes before it is sent.
 //!
 //! It is data and rules only: no SSH, no HTTP, no Tauri. The collector
-//! (`corelens-collect`) and the sidecar consume what it produces.
+//! (`corelens-collect`) consumes what it produces.
 
 pub mod allowlist;
 pub mod gate;

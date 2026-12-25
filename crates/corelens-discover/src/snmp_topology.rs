@@ -133,18 +133,9 @@ pub struct SnmpTopology {
 }
 
 /// Reads a device's LLDP and bridge tables over one session, with a credential
-/// already known to work. Best effort per table: a table a device does not
-/// implement comes back empty and costs nothing else.
-pub async fn read_topology(
-    host: &str,
-    auth: &SnmpAuth,
-    timeout: Duration,
-) -> Result<SnmpTopology, SnmpError> {
-    read_topology_on(host, 161, auth, timeout).await
-}
-
-/// The same, on a port of the caller's choosing (the tests run an agent
-/// on a free port).
+/// already known to work, on a port of the caller's choosing (the tests run
+/// an agent on a free port). Best effort per table: a table a device does
+/// not implement comes back empty and costs nothing else.
 pub async fn read_topology_on(
     host: &str,
     port: u16,
@@ -666,9 +657,10 @@ pub fn lldp_neighbors(cols: &LldpColumns) -> Vec<Neighbor> {
             device_id,
             addresses: addresses.remove(key).unwrap_or_default(),
             local_interface,
-            // As the CLI parser does: a readable port description beats a port
-            // id that is often a MAC.
-            remote_interface: port_desc.get(key).and_then(|b| text(b)).or(remote_port),
+            remote_interface: crate::lldp::far_port(
+                remote_port,
+                port_desc.get(key).and_then(|b| text(b)),
+            ),
             platform,
             capabilities,
             version: description,

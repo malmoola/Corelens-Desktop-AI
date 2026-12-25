@@ -31,9 +31,9 @@ describe('the run the panels act on', () => {
     expect(c.refused).toBeNull();
   });
   it('is none, with why, when the run in focus cannot be checked; another run is never used in its place', () => {
-    expect(runForCheck(runs, 'col-0')).toEqual({ run: null, newest: false, refused: { id: 'col-0', why: 'planOnly' } });
-    expect(runForCheck(runs, 'col-3')).toEqual({ run: null, newest: false, refused: { id: 'col-3', why: 'running' } });
-    expect(runForCheck(runs, 'col-e')).toEqual({ run: null, newest: false, refused: { id: 'col-e', why: 'noDevices' } });
+    expect(runForCheck(runs, 'col-0')).toEqual({ run: null, newest: false, refused: { id: 'col-0', why: 'planOnly', startedMs: 50 } });
+    expect(runForCheck(runs, 'col-3')).toEqual({ run: null, newest: false, refused: { id: 'col-3', why: 'running', startedMs: 400 } });
+    expect(runForCheck(runs, 'col-e')).toEqual({ run: null, newest: false, refused: { id: 'col-e', why: 'noDevices', startedMs: 300 } });
   });
   it('is the newest that can be checked when none is in focus, or the one in focus is gone', () => {
     for (const s of [null, undefined, '', 'col-gone']) {

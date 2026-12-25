@@ -309,6 +309,24 @@ export const GROUP_WHEEL_LIGHT = [
   '#c2410c', '#4d7c0f', '#be123c', '#0369a1', '#8a6d00', '#7e22ce',
 ];
 
+/** A colour for each kind of device when a page is coloured by what its
+ *  devices are, in the order of `DEVICE_KINDS` (lib/tinting.ts). Chosen as
+ *  far apart as the ground allows, the kinds most pages have first, each
+ *  holding on the page and on the desk. */
+export const KIND_COLOURS_DARK = [
+  '#fe9140', '#1187ee', '#fb2af4', '#38fa4b', '#2aa033', '#f2f2f2', '#3aced3', '#dea5f0', '#cc6492',
+  '#fde836', '#a5bf36', '#a76ef8', '#a38851', '#70fccc', '#279ea2', '#ddc89e', '#fb4c10', '#85a4e4',
+  '#fe1f9d', '#b9d3f9', '#c7969b', '#fa75bf', '#35df8b', '#8ab091', '#9583aa', '#27c538', '#ecbe24',
+  '#fea9b3', '#bae178', '#de7bfb', '#e9fcb0', '#fdcbf8', '#d25bcb',
+];
+
+export const KIND_COLOURS_LIGHT = [
+  '#c43b10', '#0e036c', '#3069f6', '#1e5301', '#80038b', '#460200', '#447d7e', '#b31ff1', '#3816c7',
+  '#77312f', '#9e5b99', '#22476e', '#012b04', '#500457', '#81600e', '#dd0987', '#0d7c1c', '#733ad4',
+  '#aa1d5c', '#0d61ac', '#6a4d7b', '#46310b', '#072f46', '#b104ab', '#2a6056', '#013bfb', '#342289',
+  '#a1655b', '#6664c0', '#630c2c', '#58359d', '#622e5e', '#a20a01',
+];
+
 export interface Sheet {
   ground: Ground;
   paper: string;

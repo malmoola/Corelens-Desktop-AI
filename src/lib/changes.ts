@@ -115,6 +115,18 @@ export function nextPending(changes: Record<string, Change>, diagnose = false): 
   );
 }
 
+/** The fix plan step a review goes on to when `closed` is put away: the
+ *  first step of the plan on screen that still waits (`order`: its
+ *  proposals in the plan's order), whichever proposal was made first; and
+ *  where that plan has none, the proposal of any plan waiting longest. */
+export function nextInReview(changes: Record<string, Change>, order: readonly string[], closed: string): Change | null {
+  for (const id of order) {
+    const c = changes[id];
+    if (c && c.id !== closed && c.status === 'pending') return c;
+  }
+  return nextPending(Object.fromEntries(Object.entries(changes).filter(([id]) => id !== closed)), true);
+}
+
 /** Whether a device of a change is held: left changed after its checks
  *  or its push, waiting for the engineer to roll it back or keep it, or
  *  for its own timer. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { rackElevationSvg } from './rackSvg';
+import { textWidth } from './textWidth';
 
 describe('rack elevation export', () => {
   const racks = [{ id: 'r', name: 'Rack <A>', units: 4 }];
@@ -77,4 +78,26 @@ describe('cables in the export', () => {
     expect(right).toBeGreaterThan(left + 150);
     expect(barX(rackElevationSvg(racks, [pdu('right')], 'front'))).toBe(right);
   });
+});
+
+describe('a name on a faceplate', () => {
+  const racks = [{ id: 'r', name: 'R1', units: 6 }];
+  const names = ['CORE-1', 'A core switch with rather a long name, building 4'];
+  const devices = names.map((label, i) => ({ id: `d${i}`, label, rack: 'R1', rackUnits: 1, rackU: 6 - i, kind: 'device' as const, deviceType: 'core-switch', portCount: 48, airflow: 'front-to-back' as const }));
+
+  for (const face of ['front', 'rear'] as const) {
+    it(`is clear of the ports beside it, seen from the ${face}`, () => {
+      const svg = rackElevationSvg(racks, devices, face);
+      for (const name of names) {
+        const m = new RegExp(`<text x="([\\d.]+)" y="([\\d.]+)"([^>]*)>(${name.slice(0, 5)}[^<]*)</text>`).exec(svg);
+        expect(m, name).not.toBeNull();
+        const w = textWidth(m![4]!, 11);
+        const x = Number(m![1]) - (m![3]!.includes('middle') ? w / 2 : 0);
+        const y = Number(m![2]) - 4;
+        const ticks = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="[\d.]+" height="[36]" /g)].filter((t) => Math.abs(Number(t[2]) - y) < 9).map((t) => Number(t[1]));
+        expect(ticks.length, name).toBeGreaterThan(0);
+        expect(x + w, name).toBeLessThan(Math.min(...ticks));
+      }
+    });
+  }
 });

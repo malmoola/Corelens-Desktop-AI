@@ -74,7 +74,7 @@ export const routeCite = (c: WhatIfCite): string => (c.proposed ? t('whatif.prop
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ');
 
 /** The answer as Markdown: limits and "k of n" first, then the rows, each with its cites. */
-export function whatIfMarkdown(a: WhatIfAnswer, title: string): string {
+export function whatIfMarkdown(a: WhatIfAnswer, title: string, runNamed: string): string {
   const out: string[] = [`# ${title}`, ''];
   const partial = !!a.change && a.change.modelled < a.change.lines;
   out.push(`## ${t('whatif.limits')}`, '', ...a.limits.map((l) => `- ${l}`), '');
@@ -98,7 +98,7 @@ export function whatIfMarkdown(a: WhatIfAnswer, title: string): string {
     out.push(`## ${t('whatif.down.heading')}`, '');
     out.push(...a.down.devices.map((d) => `- ${d}`), ...a.down.links.map((l) => `- ${l.device} ${l.interface}`), '');
   }
-  out.push(`${t('whatif.run', { id: a.run.id })} ${t('whatif.times', { times: a.run.times })}`, '');
+  out.push(`${t('whatif.run', { run: runNamed })} ${t('whatif.times', { times: a.run.times })}`, '');
   out.push(`## ${t('whatif.prefixes.heading')}`, '');
   if (a.prefixes.length === 0) out.push(partial ? t('whatif.change.notAll') : t('whatif.prefixes.none'), '');
   else {
@@ -123,14 +123,16 @@ export function whatIfMarkdown(a: WhatIfAnswer, title: string): string {
 
 /** What the panel's fields hold when the engineer asks the assistant. */
 export type WhatIfAskFields = {
-  mode: 'failure' | 'change'; run: string;
+  mode: 'failure' | 'change';
+  /** The run's id, which the tool takes, and its name, which a person reads. */
+  run: string; runNamed: string;
   devices: string[]; links: { device: string; interface: string }[];
   device: string; lines: string[]; flows: { from: string; to: string }[];
 };
 
 /** The chat request for the same what-if: over the run the engineer picked (the newest only when none is), with the flows they entered. */
 export function whatIfAskRequest(f: WhatIfAskFields): string {
-  const run = f.run ? t('whatif.ask.onRun', { run: f.run }) : t('whatif.ask.onNewest');
+  const run = f.run ? t('whatif.ask.onRun', { run: f.runNamed, id: f.run }) : t('whatif.ask.onNewest');
   const flows = f.flows.map((x) => `${x.from} -> ${x.to}`).join(', ') || '-';
   return f.mode === 'failure'
     ? t('whatif.ask.failure', { run, flows, devices: f.devices.join(', ') || '-', links: f.links.map((x) => `${x.device} ${x.interface}`).join(', ') || '-' })

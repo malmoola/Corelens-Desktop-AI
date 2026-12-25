@@ -175,9 +175,108 @@ const wheel = async (page, x, y, dy, times) => {
   check("and the flow says the page is drawn far", cheap.far);
   check("the far view says what it is", /1,?093 devices|\d+ devices/.test((await page.locator('[data-region="far-view"]').getAttribute("aria-label")) ?? ""));
 
+  // Drawn far with its fans folded, a selection is of the whole page all the
+  // same, and a switch carries the workstations folded away behind it.
+  await page.keyboard.press("Control+a");
+  await settle(page);
+  s = await state(page);
+  check("Select all takes what is behind the chips too", s.selected.length === nodes.length, `${s.selected.length} of ${nodes.length}`);
+  check("and says so", (await page.evaluate(() => window.__cvStore.getState().statusMessage)) === `Selected ${nodes.length} devices, 1080 of them folded away.`, await page.evaluate(() => window.__cvStore.getState().statusMessage));
+  await page.keyboard.press("Escape");
+  await settle(page);
+  if (process.env.CV_SHOT) await page.screenshot({ path: `${process.env.CV_SHOT}-farfolds.png` });
+  {
+    const first = await pointOf(page, "d6a0");
+    const last = await pointOf(page, "d6a8");
+    const half = (130 * s.view.zoom) / 2;
+    await page.mouse.move(first.x - half, first.y - 8);
+    await page.mouse.down();
+    await page.mouse.move((first.x + last.x) / 2, first.y, { steps: 4 });
+    await page.mouse.move(last.x + half, first.y + 3, { steps: 6 });
+    await page.mouse.up();
+    await settle(page);
+    s = await state(page);
+    check("a box round a site's switches takes what they carry, and its links", s.selected.length === 99 && s.selected.every((id) => id.startsWith("d6a")) && s.selectedLinks.length === 99, `${s.selected.length} devices, ${s.selectedLinks.length} links`);
+    await page.mouse.click(first.x, 200);
+    await settle(page);
+    check("a click on empty canvas lets go of all of it", (await state(page)).selected.length === 0, String((await state(page)).selected.length));
+    const held = await pointOf(page, "d6a4h9");
+    await page.mouse.move((await pointOf(page, "d6a4")).x, first.y);
+    await page.mouse.down();
+    await page.mouse.move((await pointOf(page, "d6a4")).x + 24, first.y - 30, { steps: 8 });
+    await page.mouse.up();
+    await settle(page);
+    const sw = await pointOf(page, "d6a4");
+    const gone = await pointOf(page, "d6a4h9");
+    const was = nodes.find((n) => n.id === "d6a4").position;
+    check("a switch dragged carries what is behind its chip", sw.px !== was.x && Math.abs(gone.px - held.px - (sw.px - was.x)) < 1 && Math.abs(gone.py - held.py - (sw.py - was.y)) < 1, `${sw.px - was.x},${sw.py - was.y} and ${gone.px - held.px},${gone.py - held.py}`);
+    await page.keyboard.press("Control+z");
+    await settle(page);
+    const back = await pointOf(page, "d6a4h9");
+    check("and one undo puts all of it back", back.px === held.px && back.py === held.py && (await pointOf(page, "d6a4")).px === was.x);
+    await page.keyboard.press("Escape");
+    await settle(page);
+  }
+
   // Open the fans, so that every device is on the picture.
   await page.evaluate(() => { const st = window.__cvStore.getState(); st.setSettings({ foldFans: false }); });
   await settle(page);
+  // One site folded into its box: pressed, it is what is in it, less what a
+  // filter hides, and let go of it leaves no link behind.
+  {
+    const inside = nodes.filter((n) => n.id.startsWith("d6a")).map((n) => n.id);
+    await page.evaluate((ids) => {
+      const st = window.__cvStore.getState();
+      st.updateManyNodeData(ids, { site: "Annex" });
+      st.setFoldedGroups(["site:Annex"]);
+    }, inside);
+    await settle(page);
+    // The box is 200 by 96 from its devices' top left corner.
+    const boxAt = async () => {
+      const corner = await pointOf(page, "d6a0");
+      const { zoom } = (await state(page)).view;
+      return { x: corner.x + (100 - 20 - 38) * zoom, y: corner.y + (48 - 38) * zoom };
+    };
+    let box = await boxAt();
+    await page.mouse.click(box.x, box.y);
+    await settle(page);
+    s = await state(page);
+    check("a click on a folded site's box selects what is in it", s.far && s.selected.length === 99 && s.selected.every((id) => id.startsWith("d6a")), `${s.selected.length}`);
+    await page.mouse.click(box.x, box.y, { button: "right" });
+    await settle(page);
+    s = await state(page);
+    check("a right-click on it keeps that, and names nothing that is not there", s.selected.length === 99 && s.inspected === null, `${s.selected.length} ${s.inspected}`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await settle(page);
+    const chip = page.locator('[data-region="cluster-chip"][data-id="collapsed:site:Annex"]');
+    await chip.click({ modifiers: ["Control"] });
+    await settle(page);
+    s = await state(page);
+    check("Ctrl+click on its chip takes the links too", s.selected.length === 99 && s.selectedLinks.length === 99, `${s.selected.length} ${s.selectedLinks.length}`);
+    await page.keyboard.down("Control");
+    await page.mouse.click(box.x, box.y);
+    await page.keyboard.up("Control");
+    await settle(page);
+    s = await state(page);
+    check("and on its box lets go of both", s.selected.length === 0 && s.selectedLinks.length === 0, `${s.selected.length} ${s.selectedLinks.length}`);
+    await page.evaluate(() => window.__cvStore.getState().setCanvasFilter({ text: "ACC-7-3", hide: true }));
+    await settle(page);
+    // The toolbar says what is hidden, and can take a second row for it.
+    box = await boxAt();
+    await page.mouse.click(box.x, box.y);
+    await settle(page);
+    s = await state(page);
+    check("of a site a filter hides most of, a click takes what matches", s.selected.join() === "d6a2", s.selected.join().slice(0, 80));
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const st = window.__cvStore.getState();
+      st.setCanvasFilter(null);
+      st.setFoldedGroups([]);
+      st.undo();
+    });
+    await settle(page);
+  }
   s = await state(page);
   check("with folding off every device is on the picture", s.far?.devices === nodes.length && s.far?.links === edges.length && s.elements === 0, JSON.stringify(s.far));
 
@@ -225,10 +324,13 @@ const wheel = async (page, x, y, dy, times) => {
   const a8 = await pointOf(page, "d6a8");
   const low = await pointOf(page, "d6a8h9");
   const gap = (130 * s.view.zoom) / 2;
+  // Well past the last column: a mouse in WebKit is at whole pixels, and at
+  // this zoom one pixel is nine of the page's.
+  const past = 150 * s.view.zoom;
   await page.mouse.move(a0.x - gap, a0.y - 8);
   await page.mouse.down();
   await page.mouse.move((a0.x + a8.x) / 2, a0.y + 10, { steps: 4 });
-  await page.mouse.move(a8.x + gap, low.y + 10, { steps: 6 });
+  await page.mouse.move(a8.x + past, low.y + 10, { steps: 6 });
   await page.mouse.up();
   await settle(page);
   s = await state(page);
@@ -273,11 +375,13 @@ const wheel = async (page, x, y, dy, times) => {
   // Not so much as a caret: a press that leaves one has begun a selection
   // of text, which the moves after it stretch over whatever writing they
   // pass (the chips of a page with folded fans).
-  check("a drag begins no selection of the page's writing", writing.kind === "None", JSON.stringify(writing));
+  // WebKit has a caret wherever it was last pressed, also where no writing
+  // can be selected; what may not be is any writing in it.
+  check("a drag begins no selection of the page's writing", writing.text === "" && (writing.kind === "None" || (process.env.BROWSER === "webkit" && writing.kind === "Caret")), JSON.stringify(writing));
   await page.mouse.move(a0.x - gap, a0.y - 8);
   await page.mouse.down();
   for (let i = 1; i <= 30; i++) {
-    await page.mouse.move(a0.x - gap + ((a8.x + 2 * gap - a0.x) * i) / 30, a0.y - 8 + ((low.y + 18 - a0.y) * i) / 30);
+    await page.mouse.move(a0.x - gap + ((a8.x + past + gap - a0.x) * i) / 30, a0.y - 8 + ((low.y + 18 - a0.y) * i) / 30);
   }
   const during = await page.evaluate(() => Boolean(document.querySelector(".react-flow__selection")));
   await page.mouse.up();

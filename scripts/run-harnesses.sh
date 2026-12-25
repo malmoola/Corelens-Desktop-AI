@@ -4,7 +4,7 @@
 # any failed; the failing harnesses' output is in $OUT_DIR.
 #
 # Left out: benchmarks and profilers (bench-*, perf, profile-*, domcount),
-# screenshot makers (linkshots, storeshots, elkshots) and the helpers the harnesses
+# screenshot makers (linkshots, layoutshots) and the helpers the harnesses
 # import (fixture, kept-keyboard, harness). Those are run by hand.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -67,7 +67,7 @@ failed=()
 total=0
 for f in e2e/*.mjs; do
   name=$(basename "$f" .mjs)
-  case "$name" in bench-*|perf|profile-*|domcount|linkshots|storeshots|elkshots|fixture|kept-keyboard|harness) continue ;; esac
+  case "$name" in bench-*|perf|profile-*|domcount|linkshots|layoutshots|fixture|kept-keyboard|harness) continue ;; esac
   [ -z "$ONLY" ] || [[ "$name" =~ $ONLY ]] || continue
   start=$(date +%s)
   CV_URL="http://127.0.0.1:$port/" timeout "$EACH_TIMEOUT" node "$f" > "$OUT_DIR/$name.log" 2>&1

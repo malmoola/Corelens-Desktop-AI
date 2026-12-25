@@ -69,6 +69,17 @@ describe('a ping sweep with no panel on the screen', () => {
   });
 });
 
+describe('a sweep that ends', () => {
+  it('lists its hosts in address order, not the order they answered in', () => {
+    speak({ kind: 'started', total: 254 });
+    for (const ip of ['192.0.2.100', '192.0.2.9', '192.0.2.21', '192.0.2.10']) speak(alive(ip));
+    nextFrame();
+    expect(sweepHits.get().map((h) => h.ip), 'rows are listed as they answer while it runs').toEqual(['192.0.2.100', '192.0.2.9', '192.0.2.21', '192.0.2.10']);
+    speak({ kind: 'finished', alive: 4, scanned: 254, cancelled: false });
+    expect(sweepHits.get().map((h) => h.ip)).toEqual(['192.0.2.9', '192.0.2.10', '192.0.2.21', '192.0.2.100']);
+  });
+});
+
 describe('rows arriving in a burst', () => {
   it('are added once a frame, together, not one table copy per row', () => {
     speak({ kind: 'started', total: 65534 });

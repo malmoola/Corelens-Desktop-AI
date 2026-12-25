@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { capPath, capsFor, dashFor, doubleMaskBox, doubleWidths, kindOf, stepAlong, strokeFor } from './linkStyle';
-import { measurePath } from './pathMeasure';
-import { readText } from './sourceText.fixture';
-import { fileURLToPath } from 'url';
+import { capPath, capsFor, dashFor, doubleStroke, kindOf, stepAlong, strokeFor } from './linkStyle';
 
 describe('dashFor', () => {
   it('keeps the health meaning when nothing has been chosen', () => {
@@ -116,22 +113,28 @@ describe('strokeFor', () => {
   });
 
   it('draws a double line as two strokes with a gap between them', () => {
-    const { outer, gap } = doubleWidths(2);
-    // Each of the two strokes left either side of the gap is visible.
-    expect((outer - gap) / 2).toBeGreaterThan(1);
-    expect(gap).toBeGreaterThan(1.5);
+    const { width, off } = doubleStroke(2);
+    // Each of the two strokes either side of the gap is visible.
+    expect(width).toBeGreaterThan(1);
+    expect(2 * off - width).toBeGreaterThan(1.5);
+    // Selected, heavier with the same gap.
+    const chosen = doubleStroke(2, true);
+    expect(chosen.width).toBeGreaterThan(width);
+    expect(2 * chosen.off - chosen.width).toBeCloseTo(2 * off - width);
   });
 });
 
 
 describe('arrows on a traced path', () => {
   it('points a link the way the path runs along it', () => {
-    expect(stepAlong(['a', 'b', 'c'], 'a', 'b')).toBe(1);
-    expect(stepAlong(['a', 'b', 'c'], 'c', 'b')).toBe(-1);
-    // Not a step: both on the path but not next to each other, or one off it.
-    expect(stepAlong(['a', 'b', 'c'], 'a', 'c')).toBe(0);
-    expect(stepAlong(['a', 'b'], 'a', 'x')).toBe(0);
-    expect(stepAlong(null, 'a', 'b')).toBe(0);
+    const path = new Map<string, 1 | -1>([['ab', 1], ['cb', -1]]);
+    expect(stepAlong(path, 'ab')).toBe(1);
+    expect(stepAlong(path, 'cb')).toBe(-1);
+    // Not crossed, though both its ends are on the path.
+    expect(stepAlong(path, 'ac')).toBe(0);
+    // Several links folded into one line, one of them crossed.
+    expect(stepAlong(path, 'fold', ['ac', 'cb'])).toBe(-1);
+    expect(stepAlong(null, 'ab')).toBe(0);
   });
 
   it('adds the arrow to an undirected link, and leaves a chosen end alone', () => {
@@ -139,39 +142,5 @@ describe('arrows on a traced path', () => {
     expect(capsFor({ direction: 'none' }, -1)).toEqual({ start: 'arrow', end: 'none' });
     expect(capsFor({ direction: 'none', endCap: 'circle' }, 1).end).toBe('circle');
     expect(capsFor({ direction: 'none' }, 0)).toEqual({ start: 'none', end: 'none' });
-  });
-});
-
-describe('the mask a double line is cut with', () => {
-  const path = 'M 100 200 C 100 500 900 300 900 700';
-
-  it('covers the line with room for its stroke and a hop, and no more than that', () => {
-    const m = measurePath(path);
-    const box = doubleMaskBox(m, 2, 5.2)!;
-    const widest = doubleWidths(3).outer / 2 + 5.2;
-    expect(box.x).toBeLessThanOrEqual(m.minX - widest);
-    expect(box.y).toBeLessThanOrEqual(m.minY - widest);
-    expect(box.x + box.w).toBeGreaterThanOrEqual(m.maxX + widest);
-    expect(box.y + box.h).toBeGreaterThanOrEqual(m.maxY + widest);
-    // Within a couple of dozen units of the line's own box on every side.
-    expect(box.w).toBeLessThan(m.maxX - m.minX + 60);
-    expect(box.h).toBeLessThan(m.maxY - m.minY + 60);
-  });
-
-  it('a straight line across still has an area: the stroke gives it height', () => {
-    const box = doubleMaskBox(measurePath('M 0 50 L 400 50'), 2, 5.2)!;
-    expect(box.h).toBeGreaterThan(doubleWidths(3).outer);
-    expect(box.w).toBeGreaterThan(400);
-  });
-
-  it('a line with no points has none', () => {
-    expect(doubleMaskBox(measurePath(''), 2, 5)).toBeNull();
-  });
-
-  it('is what a link draws its mask in: never the whole plane', () => {
-    const source = readText(fileURLToPath(new URL('../components/edges/LiveEdge.tsx', import.meta.url)));
-    const mask = /<mask[^>]*>/.exec(source)?.[0] ?? '';
-    expect(mask).toContain('maskBox');
-    expect(mask).not.toMatch(/1e6|2e6|100%/);
   });
 });

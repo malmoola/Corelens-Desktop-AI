@@ -354,6 +354,8 @@ pub struct Console {
     to_port: std::sync::mpsc::Sender<ToPort>,
     from_device: mpsc::Receiver<Result<Vec<u8>, String>>,
     stop: Arc<AtomicBool>,
+    /// What was typed and has not gone down the line yet.
+    waiting: crate::outbox::Waiting,
     /// For tests: what the port's thread has done (`Reads`). Only the
     /// pseudo-terminal tests read it, and they run on Unix.
     #[cfg(test)]
@@ -424,6 +426,8 @@ impl Console {
         let (to_port, asks) = std::sync::mpsc::channel::<ToPort>();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
+        let waiting = crate::outbox::Waiting::default();
+        let left = waiting.clone();
         #[cfg(test)]
         let reads = Arc::new(Reads::default());
         #[cfg(test)]
@@ -434,9 +438,15 @@ impl Console {
             .name("console-io".to_string())
             .spawn(move || {
                 let mut buffer = [0u8; 4096];
+                // What was typed, in order, written a piece at a time with a
+                // read between, so a long paste down a slow line neither
+                // loses what the device says meanwhile nor holds the port
+                // after the session is closed.
+                let mut asked: std::collections::VecDeque<ToPort> = Default::default();
                 while !stopped.load(Ordering::Relaxed) {
                     // What was typed, before the next read.
-                    while let Ok(ask) = asks.try_recv() {
+                    asked.extend(asks.try_iter());
+                    while let Some(ask) = asked.front_mut() {
                         match ask {
                             ToPort::Bytes(bytes) => {
                                 // Noted before the write, so it is there by the time the bytes are.
@@ -444,20 +454,41 @@ impl Console {
                                 counted
                                     .begun_at_write
                                     .store(counted.begun.load(Ordering::SeqCst), Ordering::SeqCst);
-                                if let Err(e) = port.write_all(&bytes).and_then(|()| port.flush()) {
-                                    let _ = tx.blocking_send(Err(e.to_string()));
-                                    return;
+                                let piece = bytes.len().min(WRITE_PIECE);
+                                match port.write(&bytes[..piece]) {
+                                    Ok(n) => {
+                                        bytes.drain(..n);
+                                        left.taken(n);
+                                    }
+                                    // The line is full, or held by flow control.
+                                    Err(e) if not_yet(&e) => break,
+                                    Err(e) => {
+                                        let _ = tx.blocking_send(Err(e.to_string()));
+                                        return;
+                                    }
+                                }
+                                if !bytes.is_empty() {
+                                    break;
                                 }
                             }
-                            ToPort::Break(done) => {
-                                let held =
-                                    port.set_break().map_err(|e| e.to_string()).and_then(|()| {
+                            ToPort::Break(_) => {
+                                // The line is held low only once what was
+                                // typed before it has gone.
+                                let held = port
+                                    .flush()
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|()| port.set_break().map_err(|e| e.to_string()))
+                                    .and_then(|()| {
                                         std::thread::sleep(BREAK);
                                         port.clear_break().map_err(|e| e.to_string())
                                     });
-                                let _ = done.send(held);
+                                if let Some(ToPort::Break(done)) = asked.pop_front() {
+                                    let _ = done.send(held);
+                                }
+                                continue;
                             }
                         }
+                        asked.pop_front();
                     }
                     #[cfg(test)]
                     {
@@ -476,13 +507,7 @@ impl Console {
                                 return;
                             }
                         }
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                std::io::ErrorKind::TimedOut
-                                    | std::io::ErrorKind::WouldBlock
-                                    | std::io::ErrorKind::Interrupted
-                            ) => {}
+                        Err(e) if not_yet(&e) => {}
                         // The cable came out, or the adapter went away.
                         Err(e) => {
                             let _ = tx.blocking_send(Err(e.to_string()));
@@ -500,6 +525,7 @@ impl Console {
             to_port,
             from_device,
             stop,
+            waiting,
             #[cfg(test)]
             reads,
         })
@@ -523,9 +549,15 @@ impl Console {
     /// before its next read. A write that fails ends the session, as `read`
     /// then says.
     pub fn send(&mut self, bytes: &[u8]) -> Result<(), ConsoleError> {
+        self.waiting.add(bytes.len());
         self.to_port
             .send(ToPort::Bytes(bytes.to_vec()))
             .map_err(|_| self.lost("the port was closed".into()))
+    }
+
+    /// How much of what was typed has not gone down the line yet.
+    pub fn waiting(&self) -> crate::outbox::Waiting {
+        self.waiting.clone()
     }
 
     /// A keepalive tick. A serial line has no connection to keep up, but a
@@ -585,6 +617,21 @@ impl Drop for Console {
 /// How long one read waits before writing what was typed meanwhile and
 /// looking at whether to stop: short, because a keystroke waits for it.
 const READ_WAIT: Duration = Duration::from_millis(10);
+
+/// How much is written between two reads: more than the fastest line a
+/// console has carries in [`READ_WAIT`].
+const WRITE_PIECE: usize = 512;
+
+/// A read or a write that did nothing this time, on a port that is still
+/// there.
+fn not_yet(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -816,6 +863,41 @@ mod tests {
             let mut typed = [0u8; 7];
             device.read_exact(&mut typed).expect("the device hears it");
             assert_eq!(&typed, b"enable\r");
+        }
+
+        /// A paste longer than the line holds: the device is read while it
+        /// goes, it arrives whole, and closing does not wait for its rest.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_long_paste_is_read_between_and_left_when_the_console_closes() {
+            let (mut console, mut device) = pair();
+            serialport::SerialPort::set_timeout(&mut device, Duration::from_secs(60))
+                .expect("a timeout on the device's end");
+            let waiting = console.waiting();
+            // No line end in it: a terminal's line discipline would hold it.
+            let paste: Vec<u8> = (0..64 * 1024u32).map(|i| b'a' + (i % 23) as u8).collect();
+            console.send(&paste).expect("typed");
+            assert!(waiting.bytes() > 0);
+            // The device speaks before it has read any of it.
+            device.write_all(b"Switch>").expect("the device speaks");
+            let mut heard = Vec::new();
+            while heard.len() < 7 {
+                heard.extend(next(&mut console).await);
+            }
+            assert_eq!(heard, b"Switch>");
+            let mut got = vec![0u8; paste.len()];
+            device
+                .read_exact(&mut got)
+                .expect("the device hears it all");
+            assert!(got == paste, "whole and in order");
+            // Again, with nobody reading it: the port is let go of all the
+            // same, which the device sees as its end of the line closing.
+            console.send(&paste).expect("typed");
+            console.close();
+            let mut rest = vec![0u8; paste.len()];
+            assert!(
+                device.read_exact(&mut rest).is_err(),
+                "the port was held until all of it had gone"
+            );
         }
 
         /// Each keystroke reaches the device at once, while the console is

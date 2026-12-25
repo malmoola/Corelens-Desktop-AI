@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import { ipc, isDesktop, type LicenceView } from '../lib/ipc';
-import { licenceLoadFailure, licenceNotice, licenceReason, licenceSentence } from '../lib/licence';
+import { licenceNotLoaded, licenceNotice, licenceReason, licenceSentence } from '../lib/licence';
 import { useStore } from '../state/store';
 import { useSettingsSection } from './settingsSection';
+import { problemWhy } from '../lib/problem';
 
 /** The licence state as Rust last worked it out, kept current by its event. */
 export function useLicence(): [LicenceView | null, (v: LicenceView) => void] {
@@ -37,7 +38,7 @@ function LicenceRequest({ view }: { view: LicenceView }) {
       await navigator.clipboard.writeText(code);
       setSaid({ ok: true, text: t('licence.request.copied') });
     } catch (e) {
-      setSaid({ ok: false, text: t('licence.request.copyFailed', { why: String(e) }) });
+      setSaid({ ok: false, text: t('licence.request.copyFailed', { why: problemWhy(e) }) });
     }
   };
   const save = async () => {
@@ -47,7 +48,7 @@ function LicenceRequest({ view }: { view: LicenceView }) {
       const path = await ipc.licenceSaveRequest(label.trim() || null);
       if (path) setSaid({ ok: true, text: t('licence.request.saved', { path }) });
     } catch (e) {
-      setSaid({ ok: false, text: t('licence.request.saveFailed', { why: String(e) }) });
+      setSaid({ ok: false, text: t('licence.request.saveFailed', { why: problemWhy(e) }) });
     } finally {
       setBusy(false);
     }
@@ -107,7 +108,7 @@ export function LicenceSettings() {
         setSaid({ ok: true, text: t('licence.loaded') });
       }
     } catch (e) {
-      setSaid({ ok: false, text: t('licence.loadFailed', { why: licenceLoadFailure(e) }) });
+      setSaid({ ok: false, text: licenceNotLoaded(e) });
     } finally {
       setBusy(false);
     }
@@ -137,8 +138,8 @@ export function LicenceSettings() {
             </p>
           )}
           {view.clockBack && <p className="cv-help" data-field="licence-clock">{t('licence.clockBack')}</p>}
-          {view.state !== 'notRequired' && <LicenceRequest view={view} />}
-          {view.state !== 'notRequired' && isDesktop && (
+          <LicenceRequest view={view} />
+          {isDesktop && (
             <div className="cv-row">
               <button type="button" className="cv-btn" data-action="licence-load" disabled={busy} onClick={() => void load()}>
                 {busy ? t('licence.loading') : t('licence.load')}
@@ -146,15 +147,13 @@ export function LicenceSettings() {
             </div>
           )}
           {said && <p className={said.ok ? 'cv-help' : 'cv-licence-state is-readOnly'} role={said.ok ? 'status' : 'alert'} data-field="licence-said">{said.text}</p>}
-          {view.state !== 'notRequired' && (
-            <div className="cv-licence-means" data-field="licence-read-only-means">
-              <h3>{t('licence.readOnly.title')}</h3>
-              <ul>
-                <li>{t('licence.readOnly.keeps')}</li>
-                <li>{t('licence.readOnly.waits')}</li>
-              </ul>
-            </div>
-          )}
+          <div className="cv-licence-means" data-field="licence-read-only-means">
+            <h3>{t('licence.readOnly.title')}</h3>
+            <ul>
+              <li>{t('licence.readOnly.keeps')}</li>
+              <li>{t('licence.readOnly.waits')}</li>
+            </ul>
+          </div>
         </>
       )}
     </section>
@@ -162,14 +161,7 @@ export function LicenceSettings() {
 }
 
 /** Settings → Licence, which is on the start screen: the project is closed first. */
-async function openLicence(): Promise<void> {
-  const s = useStore.getState();
-  if (s.meta) {
-    await s.closeProject();
-    if (useStore.getState().meta) return;
-  }
-  useStore.getState().setAppSettings('licence');
-}
+const openLicence = (): Promise<void> => useStore.getState().openAppSettingsFromProject('licence');
 
 /** Keeps the store's `viewOnly` with the licence, for the life of the window. */
 export function useViewOnly(): void {

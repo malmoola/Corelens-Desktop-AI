@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use corelens_catalog::textfsm::Engine;
 use corelens_collect::tables::normalise_all;
-use corelens_path::walk::{Ending, Request};
+use corelens_path::walk::{DownLink, Ending, Request};
 use corelens_topology::{DeviceIn, Row};
 
 fn engine() -> Engine {
@@ -181,6 +181,265 @@ fn ios_route_rows_walk_as_two_equal_cost_legs() {
         .paths
         .iter()
         .any(|p| matches!(&p.ending, Ending::Delivered { device: Some(d), .. } if d == "CORE1")));
+}
+
+// ------------------------------------------- IOS policy routing
+
+/// `show ip policy` and `show route-map`, with the access list an entry
+/// matches on, each through what the catalog names for it.
+fn with_policy(applied: &str, map: &str) -> Vec<DeviceIn> {
+    let mut acc = acc1();
+    let mut policy = asa_rows(
+        "show_ip_policy",
+        "reader:cisco_ip_policy",
+        "policy_route",
+        applied,
+    );
+    policy.extend(rows(
+        "cisco_ios_show_route-map",
+        "show_route_map",
+        "policy_route",
+        map,
+    ));
+    acc.tables.insert("policy_route".into(), policy);
+    acc.tables.insert(
+        "acl".into(),
+        rows(
+            "cisco_ios_show_ip_access-lists",
+            "show_ip_access_lists",
+            "acl",
+            "Extended IP access list WEB
+    10 deny ip any 10.0.0.0 0.255.255.255
+    20 permit tcp 192.0.2.0 0.0.0.255 any eq www
+    30 permit tcp 192.0.2.0 0.0.0.255 any eq 443 (18 matches)
+",
+        ),
+    );
+    vec![acc, core1()]
+}
+
+const MAP: &str = "route-map WAN2, permit, sequence 10
+  Match clauses:
+    ip address (access-lists): WEB
+  Set clauses:
+    ip next-hop 203.0.113.99 198.51.100.6
+  Policy routing matches: 18 packets, 1764 bytes
+route-map WAN2, permit, sequence 20
+  Match clauses:
+    length 1000 1500
+  Set clauses:
+    interface Null0
+  Policy routing matches: 0 packets, 0 bytes
+";
+
+/// A route-map an interface applies sends what its entry's access list
+/// permits by the entry's next hop, the first that is attached; what it does
+/// not permit is left to the entries after it, and one that cannot be
+/// decided is said and the table used. Applied elsewhere, it does nothing.
+#[test]
+fn a_route_map_an_interface_applies_is_followed_where_its_clauses_are_known() {
+    let on = |i: &str| format!("Interface      Route map\n{i}        WAN2\n");
+    let web = tcp("192.0.2.50", "203.0.113.50", 443);
+    let first = |o: &corelens_path::Outcome| -> Vec<(String, Option<String>, Vec<String>)> {
+        o.forward
+            .paths
+            .iter()
+            .map(|p| {
+                let h = &p.hops[0];
+                (
+                    format!("{:?}", h.decision),
+                    h.next_hop.clone(),
+                    h.notes.clone(),
+                )
+            })
+            .collect()
+    };
+    let steered = first(&corelens_path::trace_run(
+        &with_policy(&on("Vlan10"), MAP),
+        &web,
+    ));
+    assert_eq!(steered.len(), 1, "{steered:#?}");
+    assert_eq!(steered[0].0, "Pbr");
+    assert_eq!(steered[0].1.as_deref(), Some("198.51.100.6"));
+    let notes = steered[0].2.join("\n");
+    assert!(
+        notes.contains("Route-map WAN2 entry 10, applied on Vlan10, matches")
+            && notes.contains("203.0.113.99 is on no subnet"),
+        "{notes}"
+    );
+
+    // Mail is not in the list; the next entry asks for the packet's length.
+    let mail = first(&corelens_path::trace_run(
+        &with_policy(&on("Vlan10"), MAP),
+        &tcp("192.0.2.50", "203.0.113.50", 25),
+    ));
+    assert_eq!(mail.len(), 2, "the table's two equal-cost legs: {mail:#?}");
+    let notes = mail[0].2.join("\n");
+    assert!(
+        notes.contains("Route-map WAN2 entry 20, applied on Vlan10, may apply")
+            && notes.contains("length 1000 1500")
+            && notes.contains("the routing table was used"),
+        "{notes}"
+    );
+
+    // On another interface, or for the device's own packets: not this one's.
+    for elsewhere in [on("GigabitEthernet1/0/49"), on("local")] {
+        let o = first(&corelens_path::trace_run(
+            &with_policy(&elsewhere, MAP),
+            &web,
+        ));
+        assert_eq!(o.len(), 2, "{elsewhere}: {o:#?}");
+        assert!(
+            o.iter().all(|(_, _, n)| !n.join(" ").contains("oute-map")),
+            "{elsewhere}: {o:#?}"
+        );
+    }
+    let own = first(&corelens_path::trace_run(
+        &with_policy(
+            &on("local"),
+            &MAP.replace("ip address (access-lists): WEB", ""),
+        ),
+        &Request {
+            from: "ACC1".into(),
+            ..web.clone()
+        },
+    ));
+    assert_eq!(own.len(), 1, "{own:#?}");
+    assert_eq!(own[0].1.as_deref(), Some("198.51.100.6"));
+
+    // Applied, and its entries not read: said.
+    let unread = first(&corelens_path::trace_run(
+        &with_policy("Interface      Route map\nVlan10         OTHER\n", MAP),
+        &web,
+    ));
+    assert_eq!(unread.len(), 2);
+    assert!(
+        unread[0].2.join(" ").contains(
+            "Route-map OTHER is applied on Vlan10, and what it matches and sets was not collected"
+        ),
+        "{unread:#?}"
+    );
+}
+
+/// Several next hops or interfaces in one set clause are asked in order: the
+/// one after a way that is down is used, whether the device says it is down
+/// or the question does, and the table only where none is left.
+#[test]
+fn a_set_clause_goes_on_to_the_next_way_where_the_first_is_down() {
+    let on = "Interface      Route map\nVlan10         WAN2\n";
+    let hops = MAP.replace("203.0.113.99 198.51.100.6", "198.51.100.2 198.51.100.6");
+    let ports = MAP.replace(
+        "ip next-hop 203.0.113.99 198.51.100.6",
+        "interface GigabitEthernet1/0/49 GigabitEthernet1/0/50",
+    );
+    let web = tcp("192.0.2.50", "203.0.113.50", 443);
+    let first = |d: &[DeviceIn], r: &Request| -> Vec<(String, Option<String>, String)> {
+        corelens_path::trace_run(d, r)
+            .forward
+            .paths
+            .iter()
+            .map(|p| {
+                let h = &p.hops[0];
+                (
+                    format!("{:?}", h.decision),
+                    h.out_interface.clone(),
+                    h.notes.join("\n"),
+                )
+            })
+            .collect()
+    };
+    let down = |port: &str| DownLink {
+        device: "ACC1".into(),
+        interface: port.into(),
+    };
+    let via = |o: &[(String, Option<String>, String)], port: &str, why: &str| {
+        assert_eq!(o.len(), 1, "{why}: {o:#?}");
+        assert_eq!(
+            (o[0].0.as_str(), o[0].1.as_deref()),
+            ("Pbr", Some(port)),
+            "{why}: {o:#?}"
+        );
+    };
+    for map in [&hops, &ports] {
+        let up = with_policy(on, map);
+        via(&first(&up, &web), "GigabitEthernet1/0/49", "both up");
+
+        let mut read_down = up.clone();
+        read_down[0].tables.insert(
+            "interface".into(),
+            vec![Row {
+                command: "show_interfaces".into(),
+                columns: [
+                    ("name".to_string(), "GigabitEthernet1/0/49".to_string()),
+                    ("oper".to_string(), "down".to_string()),
+                ]
+                .into(),
+                extra: Default::default(),
+                at: None,
+            }],
+        );
+        let o = first(&read_down, &web);
+        via(&o, "GigabitEthernet1/0/50", "the first read as down");
+        assert!(
+            o[0].2.contains("GigabitEthernet1/0/49 is down on ACC1"),
+            "{o:#?}"
+        );
+
+        let one = Request {
+            down_links: vec![down("GigabitEthernet1/0/49")],
+            ..web.clone()
+        };
+        via(
+            &first(&up, &one),
+            "GigabitEthernet1/0/50",
+            "the first put down",
+        );
+        let both = Request {
+            down_links: vec![down("GigabitEthernet1/0/49"), down("GigabitEthernet1/0/50")],
+            ..web.clone()
+        };
+        assert!(first(&up, &both).iter().all(|(d, _, _)| d != "Pbr"));
+    }
+    // The device the first next hop is, put down.
+    let core = Request {
+        down_devices: vec!["CORE1".into()],
+        ..web.clone()
+    };
+    via(
+        &first(&with_policy(on, &hops), &core),
+        "GigabitEthernet1/0/50",
+        "the first next hop's device put down",
+    );
+}
+
+/// A device that was asked and applies no route-map says so: one that sets a
+/// next hop for a routing protocol is then no doubt about the path. Only
+/// where it was not asked is that said.
+#[test]
+fn a_route_map_no_interface_applies_is_no_doubt_about_the_path() {
+    let notes = |d: &[DeviceIn]| -> String {
+        corelens_path::trace_run(d, &tcp("192.0.2.50", "203.0.113.50", 443))
+            .forward
+            .paths
+            .iter()
+            .flat_map(|p| p.hops.iter().flat_map(|h| h.notes.clone()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for none in [
+        "Interface      Route map\n",
+        "Interface        Route-map        Status  VRF-Name\nVlan10           WAN2             Inactive  --\n",
+    ] {
+        let said = notes(&with_policy(none, MAP));
+        assert!(!said.contains("olicy") && !said.contains("oute-map"), "{none}: {said}");
+    }
+    let mut unasked = with_policy("Interface      Route map\n", MAP);
+    unasked[0]
+        .tables
+        .get_mut("policy_route")
+        .unwrap()
+        .retain(|r| r.command != "show_ip_policy");
+    assert!(notes(&unasked).contains("was not collected"));
 }
 
 // ------------------------------------------------------------------- ASA

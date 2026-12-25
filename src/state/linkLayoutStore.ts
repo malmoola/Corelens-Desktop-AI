@@ -83,10 +83,3 @@ export function useLinkLayout(id: string): LinkLayout | undefined {
 export function useLinkLayoutVersion(): number {
   return useSyncExternalStore(subscribe, () => version, () => version);
 }
-
-/** Test seam: module state would otherwise leak between cases. */
-export function resetLinkLayout(): void {
-  current = new Map();
-  shifts = new Map();
-  changed = false;
-}

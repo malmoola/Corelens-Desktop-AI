@@ -283,21 +283,6 @@ jobs:
       - name: Build frontend
         run: npm run build
 
-      # The collector sidecar, on the Python its lockfiles were compiled for
-      # and the Windows build embeds (sidecar/.python-version).
-      - uses: actions/setup-python@v6
-        if: matrix.os == 'ubuntu-latest'
-        with:
-          python-version-file: sidecar/.python-version
-
-      - name: Sidecar tests
-        if: matrix.os == 'ubuntu-latest'
-        working-directory: sidecar
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --disable-pip-version-check -q --require-hashes -r requirements.txt -r requirements-dev.txt
-          .venv/bin/python -m pytest -q
-
       - name: Probe crate tests
         run: cargo test -p corelens-probe
 
@@ -342,7 +327,7 @@ jobs:
       # crate does not stop the rest from running.
       - name: Workspace crate tests
         if: matrix.os == 'ubuntu-latest'
-        run: cargo test --workspace --exclude corelens-desktop-ai --exclude corelens-probe --exclude corelens-macos --no-fail-fast
+        run: cargo test --workspace --exclude corelens-desktop-ai --exclude corelens-probe --no-fail-fast
 
       # Findings are echoed as annotations as well as logged. A failure here is
       # otherwise only visible by downloading the job log, which needs admin
@@ -359,17 +344,6 @@ jobs:
             done
             exit 1
           fi
-
-      # The sandbox self-check is built only into the Mac test build
-      # (mac-sandbox.yml); this keeps it compiling between those runs.
-      - name: Clippy, with the sandbox self-check
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy -p corelens-desktop-ai --all-targets --features sandbox-check -- -D warnings
-
-      # The Mac App Store's edition: no updater in it (edition.rs).
-      - name: Clippy, the App Store edition
-        if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy -p corelens-desktop-ai --all-targets --no-default-features --features custom-protocol,store -- -D warnings
 
       # Windows-only clippy findings (dead code or imports that only Unix
       # tests use) used to surface first on the release tag's Windows run and
@@ -468,10 +442,10 @@ jobs:
 
   # The simulator tests too long for every push, such as the evidence test
   # that resolves every row of the simulated campus (about 142 s; the
-  # sampled one beside it runs in the test job), and the session
-  # conformance suite (about 4 minutes). They are marked #[ignore]
-  # and run here only: nightly when main has changed, on the build box's
-  # self-hosted runners, never on a push or a pull request.
+  # sampled one beside it runs in the test job), which are marked #[ignore]
+  # and run here only, and the session conformance suite run whole, one
+  # test at a time. The job runs nightly when main has changed, on the
+  # build box's self-hosted runners, never on a push or a pull request.
   nightly-sim:
     needs: plan
     if: ${{ github.event_name == 'schedule' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' }}
@@ -511,23 +485,6 @@ jobs:
 
       - name: The ignored simulator tests
         run: cargo test -p corelens-desktop-ai -- --ignored sim_tests
-
-      # The session conformance suite: every fixture a session engine can be
-      # run against, through the Python sidecar and through the Rust session
-      # engine, compared exactly (scripts/session-conformance.sh). It needs
-      # the sidecar's Python, and fails without it.
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: sidecar/.python-version
-
-      - name: The sidecar's Python for the conformance suite
-        working-directory: sidecar
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --disable-pip-version-check -q --require-hashes -r requirements.txt
-
-      - name: Session conformance, both engines on every fixture
-        run: bash scripts/session-conformance.sh
 
   # The canvas speed gate on the self-hosted runner, on a run by hand with
   # `bench` ticked and nothing else:
@@ -715,31 +672,11 @@ jobs:
           certificate: ${{ secrets.WINDOWS_CERTIFICATE }}
           password: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
 
-      # The collector sidecar — the embeddable CPython from
-      # python.org (checksum pinned in the script), the hashed wheels, the
-      # package — laid as a plain folder under src-tauri/sidecar/, every PE in
-      # it signed (sign.ps1; Tauri signs only its own exe and the installer),
-      # and shipped by tauri.sidecar.conf.json as a resource. No PyInstaller,
-      # no UPX, nothing that unpacks itself into %TEMP%.
-      - uses: actions/setup-python@v6
-        if: matrix.os == 'windows-latest'
-        with:
-          python-version-file: sidecar/.python-version
-
-      - name: Lay the collector sidecar
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: sidecar/build/windows.ps1
-
-      - name: Sign the collector sidecar
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: sidecar/build/sign.ps1
-
       # libvisio's Visio converter, which turns a folder of Visio stencils
       # into icons: pinned, checksummed MSYS2 packages laid flat under
-      # src-tauri/visio/, tried on a drawing, signed, and shipped by
-      # tauri.visio.conf.json as a resource.
+      # src-tauri/visio/, tried on a drawing, every PE in it signed
+      # (scripts/sign-windows-folder.ps1; Tauri signs only its own exe and
+      # the installer), and shipped by tauri.visio.conf.json as a resource.
       - name: Lay the Visio converter
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -748,7 +685,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "::error title=Visio converter::scripts/windows-libvisio.mjs failed"; exit 1 }
           $out = & src-tauri\visio\vsd2xhtml.exe src-tauri\fixtures\blue-box.vsdx | Out-String
           if ($LASTEXITCODE -ne 0 -or $out -notmatch "<svg:svg") { Write-Host "::error title=Visio converter::the laid vsd2xhtml.exe produced no drawing"; exit 1 }
-          sidecar/build/sign.ps1 -Folder visio
+          scripts/sign-windows-folder.ps1 -Folder visio
 
       # This one carries a WebView2 *bootstrapper* rather than the runtime: the
       # runtime itself goes in both the NSIS exe and the MSI and takes them
@@ -800,7 +737,7 @@ jobs:
         run: |
           $extra = @()
           if ("${{ matrix.os }}" -eq "windows-latest") {
-            $extra = @("--config", "src-tauri/tauri.sidecar.conf.json", "--config", "src-tauri/tauri.visio.conf.json", "--runner", "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd")
+            $extra = @("--config", "src-tauri/tauri.visio.conf.json", "--runner", "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd")
           }
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             $extra += @("--config", "src-tauri/tauri.updater.conf.json")
@@ -826,10 +763,9 @@ jobs:
           # stop on upload; the manifest needs the names as uploaded.
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi target/release/bundle/deb target/release/bundle/appimage
 
-      # An SBOM for everything the installer carries — the Rust
-      # executable (CycloneDX, and its embedded list audited), the sidecar's
-      # Python (pip-audit, CycloneDX, failing on any advisory not written up in
-      # sidecar/pip-audit-ignore.txt) and the page's npm packages (CycloneDX).
+      # An SBOM for what the installer carries of the application's own
+      # build: the Rust executable (CycloneDX, and its embedded list audited)
+      # and the page's npm packages (CycloneDX).
       - name: SBOM and audit of what shipped
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -846,10 +782,6 @@ jobs:
           cargo cyclonedx --format json --target x86_64-pc-windows-msvc --override-filename corelens-rust.cdx
           Pop-Location
           Move-Item src-tauri/corelens-rust.cdx.json "$out/corelens-rust.cdx.json"
-          python -m pip install --disable-pip-version-check -q pip-audit==2.10.1
-          $ignore = Get-Content sidecar/pip-audit-ignore.txt | Where-Object { $_ -match '^[A-Z]' } | ForEach-Object { "--ignore-vuln"; ($_ -split '\s')[0] }
-          python -m pip_audit -r sidecar/requirements.txt --require-hashes --disable-pip @ignore --format cyclonedx-json -o "$out/sidecar-python.cdx.json"
-          if ($LASTEXITCODE -ne 0) { Write-Host "::error title=SBOM::pip-audit found an advisory in the sidecar that is not written up in sidecar/pip-audit-ignore.txt"; exit 1 }
           npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --omit dev --output-format JSON --output-file "$out/page-npm.cdx.json"
           Write-Host "::notice title=SBOM::$((Get-ChildItem $out).Name -join ', ')"
 
@@ -968,10 +900,9 @@ jobs:
   # download gets to ask. It costs a second compile of the same code.
   #
   # Signed with a Developer ID and notarized when the Apple secrets are
-  # configured (.github/actions/sign-macos): the app and every program in
-  # it, the collector's Python included, under the hardened runtime, the app
-  # and the disk image each notarized and stapled, and the result put to
-  # Gatekeeper before it is kept. Without the secrets it is signed ad hoc,
+  # configured (.github/actions/sign-macos): the app under the hardened
+  # runtime, the app and the disk image each notarized and stapled, and the
+  # result put to Gatekeeper before it is kept. Without the secrets it is signed ad hoc,
   # as a fork's build is: macOS then asks the person installing it to allow
   # it once, which docs/INSTALL-MACOS.md walks through.
   #
@@ -1009,9 +940,8 @@ jobs:
 
       - run: npm ci
 
-      # Before anything is signed: the identity the sidecar script and the
-      # bundler sign with, and the notarization key. Nothing when the
-      # secrets are not configured.
+      # Before anything is signed: the identity the bundler signs with, and
+      # the notarization key. Nothing when the secrets are not configured.
       - name: Prepare code signing
         uses: ./.github/actions/sign-macos
         with:
@@ -1026,30 +956,10 @@ jobs:
       - name: The ping tests on a Mac
         run: cargo test -p corelens-probe --lib icmp
 
-      # The folders a sandboxed copy keeps: Apple's bookmarks, made and
-      # opened again on a real Mac.
-      - name: The bookmark tests on a Mac
-        run: cargo test -p corelens-macos
-
       # Where the AI assistants' bridge puts its socket when the data
       # folder's path is too long for one: asked of macOS itself.
       - name: The bridge tests on a Mac
         run: cargo test -p corelens-mcp --lib bridge
-
-      # The collector sidecar, as on Windows: a relocatable CPython
-      # (python-build-standalone, checksum pinned in the script), the hashed
-      # wheels and the package, laid under src-tauri/sidecar/, every Mach-O
-      # in it signed (with the identity above, or ad hoc), proved by
-      # sidecar/build/smoke.py as signed, and shipped by
-      # tauri.sidecar.conf.json as a resource. Apple Silicon only (the
-      # script says why); this runner is Apple Silicon, so the smoke test
-      # runs the interpreter that ships.
-      - uses: actions/setup-python@v6
-        with:
-          python-version-file: sidecar/.python-version
-
-      - name: Lay the collector sidecar
-        run: bash sidecar/build/macos.sh python
 
       # The pass a copy shows to download its updates: read-only, for the
       # repository the installers are kept in, compiled into the build
@@ -1091,7 +1001,10 @@ jobs:
           CORELENS_UPDATE_TOKEN: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
           CORELENS_NOTARY_WAIT_MINUTES: '15'
         run: |
-          extra=(--config src-tauri/tauri.sidecar.conf.json)
+          # Nothing more when there is an identity and no updater key, so
+          # the list is expanded in the form that an empty one survives in
+          # macOS's own bash.
+          extra=()
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
             extra+=(--config '{"bundle":{"macOS":{"signingIdentity":"-"}}}')
           fi
@@ -1100,7 +1013,7 @@ jobs:
           else
             echo "::notice title=Updater::TAURI_SIGNING_PRIVATE_KEY is not set, so no updater archive is produced"
           fi
-          build() { npm run tauri build -- --target universal-apple-darwin "${extra[@]}"; }
+          build() { npm run tauri build -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }
           if [ "${CORELENS_MAC_NOTARIZE:-}" != "1" ]; then
             build
           else
@@ -1153,7 +1066,7 @@ jobs:
               sent_hash=$(code_hash)
               # From what is already built. Should that not work, built again,
               # which is slow and known to.
-              npm run tauri bundle -- --target universal-apple-darwin "${extra[@]}" || {
+              npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"} || {
                 echo "::warning title=Build::Bundling what was already built did not work, so it is built again."
                 build
               }
@@ -1167,12 +1080,10 @@ jobs:
           fi
           node scripts/asset-names.mjs target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos
 
-      # The sidecar as it ships: from inside the built app, not the folder
-      # it was copied from.
-      - name: The collector inside the app
+      # The app as it ships: its signature holds for everything in it.
+      - name: The app's signature
         run: |
           app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
-          python sidecar/build/smoke.py "$app/Contents/Resources/sidecar/bin/python" resources/templates/ntc
           codesign --verify --deep --strict --verbose=1 "$app"
 
       # The disk image is what is downloaded, so it is signed, notarized and
@@ -1367,7 +1278,7 @@ jobs:
       - name: Compile the Mac tests and the universal app, without bundling
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          cargo test -p corelens-probe -p corelens-macos -p corelens-mcp --no-run
+          cargo test -p corelens-probe -p corelens-mcp --no-run
           npx tauri build --target universal-apple-darwin --no-bundle
 
   appimage-smoke:
@@ -1420,16 +1331,16 @@ jobs:
             fi
           '
 
-  # The installed Windows build collects with no Python on the
-  # machine. Installs the artifact's own installer silently, checks the
-  # installed tree has what collection.rs looks for where it looks, strips
-  # every Python from PATH and proves none is left, then runs a collection
-  # through the *installed* interpreter, catalogs and templates against the
-  # russh fake switch, using the same Sidecar client the app uses. The one
-  # thing this cannot do is click the app's window; that is the operator's
-  # first run. Every failure is an annotation (the job log needs admin rights).
+  # The installed Windows build collects with what the installer put
+  # there. Installs the artifact's own installer silently, checks the
+  # installed tree has what collection.rs looks for where it looks and no
+  # second program's folder, then runs a collection with the *installed*
+  # catalogs and templates against the russh fake switch, through the same
+  # session engine the app uses. The one thing this cannot do is click the
+  # app's window; that is the first run by hand. Every failure is an
+  # annotation (the job log needs admin rights).
   install-check-windows:
-    name: install check (Windows, no Python)
+    name: install check (Windows)
     needs: bundle
     # Paused with the bundles above. To turn it back on, restore:
     # if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -1453,7 +1364,7 @@ jobs:
           name: corelens-windows-v${{ steps.ver.outputs.version }}
           path: dl
 
-      - name: Build the fake switch and the collector client
+      - name: Build the fake switch and the capture example
         run: cargo build -p corelens-collect --example fake_switch --example capture
 
       - name: Install silently and check the installed tree
@@ -1468,9 +1379,13 @@ jobs:
           if (-not $exe) { Fail "corelens-desktop-ai.exe is not installed anywhere expected" }
           $dir = $exe.DirectoryName
           # The paths src-tauri/src/collection.rs resolves under the resource directory.
-          foreach ($need in @("sidecar\python.exe", "sidecar\python312._pth", "sidecar\Lib\site-packages\corelens_sidecar\__main__.py", "sidecar\Lib\site-packages\scrapli", "sidecar\Lib\site-packages\paramiko", "catalog\cisco_ios.yaml", "catalog\fortios.yaml", "templates\ntc\index", "templates\ntc\cisco_ios_show_version.textfsm", "templates\LICENSE", "THIRD-PARTY-NOTICES.md", "visio\vss2xhtml.exe", "visio\vsd2xhtml.exe", "visio\libvisio-0.1.dll")) {
+          foreach ($need in @("catalog\cisco_ios.yaml", "catalog\fortios.yaml", "templates\ntc\index", "templates\ntc\cisco_ios_show_version.textfsm", "templates\LICENSE", "THIRD-PARTY-NOTICES.md", "visio\vss2xhtml.exe", "visio\vsd2xhtml.exe", "visio\libvisio-0.1.dll")) {
             if (-not (Test-Path (Join-Path $dir $need))) { Fail "installed tree lacks $need (under $dir)" }
           }
+          # Versions up to 2.31.0 installed a private Python in this folder.
+          # A fresh install has none, and an update removes it
+          # (src-tauri/windows/hooks.nsh).
+          if (Test-Path (Join-Path $dir "sidecar")) { Fail "the installed tree holds a sidecar folder (under $dir), which no version after 2.31.0 installs" }
           # The installed Visio converter starts from its own folder and draws.
           $visio = & (Join-Path $dir "visio\vsd2xhtml.exe") src-tauri\fixtures\blue-box.vsdx | Out-String
           if ($visio -notmatch "<svg:svg") { Fail "the installed visio\vsd2xhtml.exe produced no drawing" }
@@ -1478,22 +1393,13 @@ jobs:
           Write-Host "::notice title=Install check::installed at $dir; corelens-desktop-ai.exe signed by $($sig.SignerCertificate.Subject)"
           "CORELENS_INSTALL=$dir" >> $env:GITHUB_ENV
 
-      - name: Collect through the installed sidecar with no Python on PATH
+      - name: Collect with the installed catalogs and templates
         shell: pwsh
         run: |
           function Fail([string]$m) { Write-Host "::error title=Install check::$m"; exit 1 }
           $dir = $env:CORELENS_INSTALL
-          # No Python anywhere on PATH: the runner's own, the tool cache, the Store alias.
-          $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and $_ -notmatch '(?i)python|pipx|WindowsApps|hostedtoolcache' }) -join ';'
-          Remove-Item Env:PYTHONHOME, Env:PYTHONPATH -ErrorAction SilentlyContinue
-          foreach ($name in @("python", "python3")) {
-            $found = Get-Command $name -ErrorAction SilentlyContinue
-            if ($found) { Fail "$name is still on PATH at $($found.Source); the check would prove nothing" }
-          }
           $switch = Start-Process -FilePath target\debug\examples\fake_switch.exe -ArgumentList 2230 -PassThru -WindowStyle Hidden
           Start-Sleep -Seconds 3
-          $env:CORELENS_SIDECAR_PYTHON = Join-Path $dir "sidecar\python.exe"
-          $env:CORELENS_SIDECAR_DIR = Join-Path $dir "sidecar"
           $env:CORELENS_CATALOG_DIR = Join-Path $dir "catalog"
           $env:CORELENS_TEMPLATES_DIR = Join-Path $dir "templates\ntc"
           $env:CORELENS_CAPTURE_PASSWORD = "correct-horse-fixture"
@@ -1507,7 +1413,7 @@ jobs:
           if (-not $version -or -not $arp) { Fail ("replies were not collected and parsed: " + (($lines | Select-Object -Last 8) -join ' | ')) }
           $text = Get-Content captures\127.0.0.1\show-version.txt -Raw
           if ($text -notmatch 'Cisco IOS Software') { Fail "show-version.txt does not hold the switch's answer" }
-          Write-Host "::notice title=Install check::collected with the installed sidecar and no Python on PATH: $(($lines | Where-Object { $_ -match '^ok' }).Count) replies ok, show version and show ip arp parsed to rows"
+          Write-Host "::notice title=Install check::collected with the installed catalogs and templates: $(($lines | Where-Object { $_ -match '^ok' }).Count) replies ok, show version and show ip arp parsed to rows"
 
   # The GitHub Release for this version, if there is none yet.
   #

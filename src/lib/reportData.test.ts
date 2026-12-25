@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+import { capsFor } from './linkStyle';
 import { asBuiltView, documentableRuns, numberRanges, reportInput, runDiagram } from './reportData';
 import { REPORT_TEMPLATES } from './reportPdf';
 import { ACL_A, VERSION_A, sampleAsBuilt } from './asBuilt.fixture';
 import type { CollectionRunSummary, TopologyBuilt } from './ipc';
 import { emptyDocument, type TopoNode } from '../state/store';
-import type { DeviceNodeData, EventRow, Probe } from '../types/domain';
+import type { DeviceNodeData, EventRow, LinkData, Probe } from '../types/domain';
 
 describe('what a report says', () => {
   const doc = emptyDocument();
@@ -90,7 +91,7 @@ describe('a report\u2019s results, from what was recorded', () => {
 
   it('carries the golden configurations’ verdicts as the report prints them, and none where none were asked for', () => {
     expect(made('verification').baselines).toBeUndefined();
-    const verdict = { baselineId: 'b1', baselineName: 'Access', device: 'CORE-SW1', address: '192.0.2.10', source: 'backup' as const, folder: 'CORE-SW1', file: 'f', taken: '19700101-000000', missing: [{ line: 3, text: 'ntp server 192.0.2.123', section: [] }], extra: [], missingCount: 1, extraCount: 0, ignored: 0, truncated: false };
+    const verdict = { baselineId: 'b1', baselineName: 'Access', device: 'CORE-SW1', address: '192.0.2.10', source: 'backup' as const, folder: 'CORE-SW1', file: 'f', taken: '19700101-000000', missing: [{ line: 3, text: 'ntp server 192.0.2.123', section: [] }], extra: [], missingCount: 1, extraCount: 0, ignored: 0, truncated: false, secrets: 0, cut: 0 };
     const r = made('verification', { baselines: [verdict] });
     expect(r.baselines).toEqual([expect.objectContaining({ device: 'CORE-SW1', baseline: 'Access', result: '1 missing', lines: ['- ntp server 192.0.2.123'] })]);
   });
@@ -166,7 +167,7 @@ describe("a collection run's as-built in words", () => {
   });
 
   it('says which run, when, and whose clock the times are', () => {
-    expect(view.runLine).toBe('Collection run col-7, collected live from 192.0.2.10, started 2026-11-30 09:00:00 UTC, finished 2026-11-30 09:04:30 UTC, status finished.');
+    expect(view.runLine).toBe('Collection run of 2026-11-30 09:00:00 UTC, collected live from 192.0.2.10, finished 2026-11-30 09:04:30 UTC, status finished.');
     expect(view.stamp).toBe('As collected at 2026-11-30 09:04:30 UTC');
     expect(view.times).toContain('when the device’s reply arrived');
     expect(view.totals).toBe('2 devices (2 reached). 1 address in 1 subnet; 0 address conflicts. 5 tables a device holds nothing in, each with the reason. 1 section withheld because it still looked as if it held a secret.');
@@ -188,7 +189,7 @@ describe("a collection run's as-built in words", () => {
       runtime: new Map(), samples: new Map(), events: [], nodeStatus: () => 'unknown', typeLabel: (t) => t, diagrams: [], diffs: [],
       asBuilt: sampleAsBuilt(),
     });
-    expect(r.asBuilt?.runId).toBe('col-7');
+    expect(r.asBuilt?.run).toBe('2026-11-30 09:00:00 UTC');
   });
 
   it("carries a model's summary only beside the as-built of the run it is of", () => {
@@ -219,6 +220,11 @@ describe("a run's topology as the review draws it", () => {
     const { nodes, edges } = runDiagram(built, 'm');
     expect(nodes.map((n) => (n.data as DeviceNodeData).label).sort()).toEqual(['EDGE-SW1', 'EDGE-SW2']);
     expect(edges).toHaveLength(1);
+    // With the look of a link on a new page, and no arrowhead: the end a
+    // cable happened to be read at says nothing of the network.
+    const data = edges[0]!.data as LinkData;
+    expect([data.direction, data.pathType]).toEqual(['none', 'bezier']);
+    expect(capsFor(data)).toEqual({ start: 'none', end: 'none' });
   });
 });
 

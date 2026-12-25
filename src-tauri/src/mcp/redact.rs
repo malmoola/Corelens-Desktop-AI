@@ -1110,7 +1110,7 @@ canary-user-dlee [dhcp] | 192.0.2.172 | 00:11:22:33:55:03\n";
             "ffeeddccbbaa99887766554433221100",
         ];
         let reply = format!(
-            "FGT (192.0.2.1) · FortiOS · `diagnose vpn tunnel list`\nOutput (31 line(s)):\n{list}"
+            "FGT (192.0.2.1) · FortiOS · `diagnose vpn tunnel list`\nOutput (31 lines):\n{list}"
         );
         let passed = gate(&reply, &Secrets::default()).expect("made safe, not withheld");
         let logged = shapes_only(&reply);

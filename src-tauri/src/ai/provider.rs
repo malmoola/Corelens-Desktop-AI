@@ -987,10 +987,74 @@ async fn once(
     parser.finish().map_err(|e| (e, None))
 }
 
-/// A reqwest error as a sentence. No key is ever in a URL here (they go
+/// A reqwest error as a sentence a person can act on: what happened, in
+/// plain words, without the library's own text. That text, with what lay
+/// under it, goes to the app's log, without the address it was sent to:
+/// a provider's host can name an account or a resource, and the log
+/// travels in a diagnostic bundle. No key is ever in a URL here (they go
 /// in headers), and the shapes of keys are removed all the same.
 pub fn clean_error(e: &reqwest::Error) -> String {
-    redact::shapes_only(&e.to_string())
+    log_failed("ai", e);
+    let plain = if e.is_timeout() {
+        "it took too long to answer"
+    } else if certificate_refused(e) {
+        // The library calls this a failure to connect, like a server that
+        // is not there. It is the opposite: something answered, with a
+        // certificate of its own or that of a proxy inspecting the way.
+        "it answered, but its certificate was not accepted by this computer"
+    } else if e.is_connect() {
+        "nothing answered at that address: it is not running there, or this computer cannot reach it"
+    } else if e.is_redirect() {
+        "it sent the request on to another address too many times"
+    } else if e.is_body() || e.is_decode() {
+        "its answer could not be read"
+    } else {
+        "the request could not be sent"
+    };
+    plain.to_string()
+}
+
+/// The library's own words for a failed request, and what lay under them, in
+/// the app's log and nowhere else.
+pub(crate) fn log_failed(area: &str, e: &reqwest::Error) {
+    crate::applog::warn(area, &redact::shapes_only(&for_log(e)));
+}
+
+/// Whether what lay under a failed request is a certificate the TLS
+/// library would not accept: its own error for that, or, from another TLS
+/// library, an error that says so.
+pub(crate) fn certificate_refused(e: &reqwest::Error) -> bool {
+    let mut under = std::error::Error::source(e);
+    while let Some(cause) = under {
+        if matches!(
+            cause.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::InvalidCertificate(_))
+        ) || cause.to_string().to_lowercase().contains("certificate")
+        {
+            return true;
+        }
+        under = cause.source();
+    }
+    false
+}
+
+/// What the log gets of a failed request: the library's words and what lay
+/// under them, with the address reduced to its scheme and path. The host,
+/// its port and any query are left out.
+fn for_log(e: &reqwest::Error) -> String {
+    let mut raw = e.to_string();
+    if let Some(url) = e.url() {
+        raw = raw.replace(
+            url.as_str(),
+            &format!("{}://<host>{}", url.scheme(), url.path()),
+        );
+    }
+    let mut under = std::error::Error::source(e);
+    while let Some(cause) = under {
+        raw.push_str(&format!(": {cause}"));
+        under = cause.source();
+    }
+    raw
 }
 
 /// A GET to a provider, for its model list or a health check.
@@ -1184,6 +1248,81 @@ pub fn error_message(body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_provider_that_does_not_answer_is_said_in_plain_words() {
+        // A port nothing listens on: the connection is refused.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let url = format!("http://127.0.0.1:{port}/api/tags");
+        let e = reqwest::Client::new().get(&url).send().await.unwrap_err();
+        let said = clean_error(&e);
+        assert!(
+            said.starts_with("nothing answered at that address"),
+            "{said}"
+        );
+        assert!(
+            !said.contains("error sending request") && !said.contains(&url),
+            "{said}"
+        );
+        // The log keeps the library's words, and not where it was sent.
+        let logged = for_log(&e);
+        assert!(
+            logged.contains("error sending request") && logged.contains("http://<host>/api/tags"),
+            "{logged}"
+        );
+        assert!(
+            !logged.contains("127.0.0.1") && !logged.contains(&port.to_string()),
+            "{logged}"
+        );
+    }
+
+    /// A server that answers with a certificate this computer does not
+    /// accept (its own, or an inspecting proxy's) is not one that "is not
+    /// running": the library reports both as a failure to connect.
+    #[tokio::test]
+    async fn a_certificate_that_is_not_accepted_is_not_a_server_that_is_not_running() {
+        use std::io::Read;
+        use std::sync::Arc;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["provider-test.invalid".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let der = rustls_pki_types::CertificateDer::from(cert.der().to_vec());
+        let key = rustls_pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![der], key)
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for tcp in listener.incoming().flatten() {
+                let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&config)) else {
+                    return;
+                };
+                let mut tls = rustls::StreamOwned::new(conn, tcp);
+                let _ = tls.read(&mut [0u8; 64]);
+            }
+        });
+        let url = format!("https://127.0.0.1:{port}/v1/models");
+        let e = client(&url).unwrap().get(&url).send().await.unwrap_err();
+        let said = clean_error(&e);
+        assert!(
+            said.starts_with("it answered, but its certificate was not accepted"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn the_wait_between_tries_grows_and_follows_what_the_provider_asked() {

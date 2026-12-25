@@ -11,6 +11,7 @@
  */
 import type { DeviceNodeData } from '../types/domain';
 import type { TopoNode } from '../state/store';
+import { isDevice } from './deviceKind';
 
 /** The /24 an address belongs to, as a label. */
 export function subnetOf(address: string): string | null {
@@ -51,7 +52,7 @@ export function groupBySubnet(nodes: TopoNode[]): SubnetGrouping {
   let ungrouped = 0;
 
   for (const n of nodes) {
-    if (n.type !== 'device') continue;
+    if (!isDevice(n)) continue;
     const subnet = subnetOf(addressOf(n) ?? '');
     if (!subnet) {
       ungrouped += 1;

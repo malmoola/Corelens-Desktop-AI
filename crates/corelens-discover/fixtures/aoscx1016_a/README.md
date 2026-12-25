@@ -10,5 +10,5 @@ description of four lines. MSTP, the first switch the root of MST0. Each
 file is the reply to the command its name spells.
 
 The readers in `crates/corelens-collect/src/readers/aoscx.rs` are tested on
-them, and the session conformance suite has both session engines read each
+them, and the session conformance suite has the session engine read each
 one as the AOS-CX catalog's step for its command.

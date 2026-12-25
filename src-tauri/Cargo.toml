@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.31.0"
+version = "2.32.0"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = ["isolation"] }
 corelens-formats = { path = "../crates/corelens-formats" }
 corelens-probe = { path = "../crates/corelens-probe" }
 corelens-discover = { path = "../crates/corelens-discover" }
+# The SSH library's own errors, read to say why a terminal session failed.
+russh = "0.65"
 corelens-meraki = { path = "../crates/corelens-meraki" }
 corelens-catalog = { path = "../crates/corelens-catalog" }
 corelens-collect = { path = "../crates/corelens-collect" }
@@ -31,7 +33,6 @@ corelens-diagnose = { path = "../crates/corelens-diagnose" }
 corelens-advisories = { path = "../crates/corelens-advisories" }
 corelens-endpoints = { path = "../crates/corelens-endpoints" }
 corelens-query = { path = "../crates/corelens-query" }
-corelens-macos = { path = "../crates/corelens-macos" }
 # The licence file, checked offline against the publisher's public key.
 corelens-licence = { path = "../crates/corelens-licence" }
 # The operating system's identifier for this installation, which the
@@ -54,7 +55,10 @@ serde_json = "1"
 # The ledger's signed checkpoints, and the randomness its key is made from.
 ed25519-dalek = "3"
 getrandom = "0.2"
-rusqlite = { version = "0.41", features = ["bundled"] }
+# `backup` is SQLite's own online backup: the copy of the data kept before a
+# newer version first opens it, and that copy put back on the connection
+# already open. Part of the same library; no other crate comes with it.
+rusqlite = { version = "0.41", features = ["bundled", "backup"] }
 tokio = { version = "1", features = ["sync", "rt-multi-thread", "macros", "time"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
@@ -88,11 +92,15 @@ zeroize = "1"
 # feature unification happening to hold.
 # Held to 2.14: updater.rs configures the plugin's own HTTP client, whose
 # crate the plugin may change in a minor release.
-tauri-plugin-updater = { version = "~2.14.1", default-features = false, features = ["system-proxy", "zip"], optional = true }
+tauri-plugin-updater = { version = "~2.14.1", default-features = false, features = ["system-proxy", "zip"] }
 regex = "1"
+# Versions compared as the updater compares them: which release is the
+# older one when a person goes back to the version before. Already part of
+# the build through Tauri and the updater; named here because it is used.
+semver = "1"
 # `system-proxy` is named here and not left to the updater plugin's own
-# feature to turn on: the App Store edition is built without that plugin,
-# and an AI provider behind the Mac's proxy would then not be reached.
+# feature to turn on: an AI provider behind the system's proxy is reached
+# whatever the updater plugin's features come to.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "system-proxy"] }
 # Forwarding the ledger to the person's syslog server over TLS: the same
 # rustls and aws-lc-rs the rest of the workspace uses, and the system's
@@ -112,7 +120,21 @@ backtrace = "0.3.76"
 # Which module an address in a crash report's call stack is in (dladdr).
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# WebKitGTK's own word that a window's web content process has ended, which
+# the runtime passes on only on a Mac. The version and feature already in
+# the tree through Tauri.
+webkit2gtk = { version = "2.0", features = ["v2_40"] }
+# Whether the system has the window in full screen, which the runtime
+# answers from what it was last asked for. The version already in the tree
+# through Tauri.
+gtk = "0.18"
+
 [target.'cfg(windows)'.dependencies]
+# WebView2's own word that a window's page process has failed, which the
+# runtime passes on only on a Mac. The version already in the tree through
+# Tauri.
+webview2-com = "0.39"
 # The message box a crash shows where a release build has no console. The
 # same version and feature the dialog plugin already uses.
 rfd = { version = "0.16", default-features = false, features = ["common-controls-v6"] }
@@ -127,17 +149,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 plist = "1"
 
 [features]
-default = ["custom-protocol", "updater"]
+default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
-# The check for a newer release on GitHub (updater.rs). Every build but the
-# Mac App Store's, which the store updates.
-updater = ["dep:tauri-plugin-updater"]
-# The Mac App Store's build (edition.rs): built with
-# --no-default-features --features custom-protocol,store.
-store = []
-# `--sandbox-check`: the test build's report of what works inside the Mac
-# App Store's sandbox (sandbox_check.rs). No installer is built with it.
-sandbox-check = []
 
 [dev-dependencies]
 tempfile = "3"
@@ -146,7 +159,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 # Counts the commits a write makes (`hooks`), for the test that a batch of
 # probe results is one.
-rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.41", features = ["bundled", "backup", "hooks"] }
 # The policy tests read managed preferences plists, as on a Mac.
 plist = "1"
 # Signs the licences the licence tests check, with keys made at run time.

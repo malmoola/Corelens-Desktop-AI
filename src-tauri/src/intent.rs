@@ -99,14 +99,14 @@ pub(crate) fn run_input(
     })
 }
 
-fn catalogs_for(app: Option<&tauri::AppHandle>) -> Vec<corelens_catalog::Catalog> {
+fn catalogs_for(app: Option<&tauri::AppHandle>) -> std::sync::Arc<Vec<corelens_catalog::Catalog>> {
     let dir = match app {
         Some(app) => crate::collection::catalog_dir(app).ok(),
         None => crate::collection::repo_root()
             .map(|r| r.join("resources/catalog"))
             .filter(|p| p.exists()),
     };
-    dir.and_then(|d| corelens_catalog::load_dir(&d).ok())
+    dir.and_then(|d| crate::collection::catalogs_in(&d).ok())
         .unwrap_or_default()
 }
 
@@ -197,20 +197,14 @@ fn judge(
 ) -> Result<Judged, String> {
     let catalogs = catalogs_for(app);
     let secrets = crate::mcp::vault_secrets(state);
-    let (run, earlier) = {
-        let conn = state.db.lock().map_err(db_err)?;
-        let summary = run_of(&conn, project_id, run_id)?;
-        let run = run_input(&conn, &summary, &catalogs)?;
+    let (run, earlier) = crate::db::reading(&state.db, |conn| {
+        let run = run_input(conn, &run_of(conn, project_id, run_id)?, &catalogs)?;
         let earlier = match against.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => Some(run_input(
-                &conn,
-                &run_of(&conn, project_id, id)?,
-                &catalogs,
-            )?),
+            Some(id) => Some(run_input(conn, &run_of(conn, project_id, id)?, &catalogs)?),
             None => None,
         };
-        (run, earlier)
-    };
+        Ok((run, earlier))
+    })?;
     let now = corelens_intent::evaluate(&run, assertions);
     let changed = earlier
         .as_ref()
@@ -284,8 +278,9 @@ pub fn run_finished(
 }
 
 /// For a run that finished and can be judged, the judgeable run before it
-/// (newest first, as `list_runs` gives them), if any; `None` for a run that
-/// is not to be judged.
+/// that finished too (newest first, as `list_runs` gives them), if any;
+/// `None` for a run that is not to be judged. What a run that was stopped
+/// had not read cannot be judged, and would read as a verdict that changed.
 fn previous_of(runs: &[cdb::RunSummary], run_id: &str) -> Option<Option<String>> {
     let at = runs.iter().position(|r| r.id == run_id)?;
     if runs[at].status != "finished" || !judgeable(&runs[at]) {
@@ -294,7 +289,7 @@ fn previous_of(runs: &[cdb::RunSummary], run_id: &str) -> Option<Option<String>>
     Some(
         runs.iter()
             .filter(|r| r.id != run_id && r.started_ms <= runs[at].started_ms)
-            .find(|r| judgeable(r))
+            .find(|r| judgeable(r) && r.status == "finished")
             .map(|r| r.id.clone()),
     )
 }

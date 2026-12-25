@@ -1,12 +1,12 @@
 import { cycleRegion } from './lib/regions';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 
 import { Canvas } from './components/Canvas';
 import { Inspector } from './components/inspector/Inspector';
 import { Palette } from './components/Palette';
 import { ProjectScreen } from './components/ProjectScreen';
-import { CopyQuestion, SaveConflict, SharedNotice } from './components/SharedProjects';
+import { CopyQuestion, SaveConflict, SharedAhead, SharedNotice } from './components/SharedProjects';
 import { HelpScreen } from './components/HelpScreen';
 import { RegisterScreen } from './components/RegisterScreen';
 import { ToolsScreen } from './components/ToolsScreen';
@@ -19,6 +19,7 @@ import { TopBar } from './components/TopBar';
 import { WhatsNew, offerWhatsNew, type WhatsNewOffer } from './components/WhatsNew';
 import { Welcome } from './components/Welcome';
 import { CrashBanner } from './components/CrashBanner';
+import { KeptNoteBanner } from './components/KeptNoteBanner';
 import { useViewOnly, ViewOnlyBanner } from './components/LicenceSettings';
 import { LocalNetworkBanner } from './components/LocalNetworkBanner';
 import { ipc, isDesktop } from './lib/ipc';
@@ -33,11 +34,16 @@ let whatsNewTried = false;
 let welcomeTried = false;
 import { useStore } from './state/store';
 import { reopenOncePerWindow, usePageRestart } from './state/pageRestart';
-import { autoUiScale, dockSideFor, dockWidthClass, fitColumns, stepUiScale } from './lib/dockPlacement';
+import { installLeaving } from './state/leaving';
+import { installStatusLifetime } from './state/statusLifetime';
+import { watchProjectCards } from './state/projectCards';
+import { autoUiScale, dockSideFor, dockTakesDiagram, dockWidthClass, fitColumns, fitSides, roomClasses, stepUiScale } from './lib/dockPlacement';
+import { dockRoom } from './lib/aiChatFrame';
 import { NavRail } from './components/NavRail';
 import { CanvasToolbar } from './components/CanvasToolbar';
 import { AiChat } from './components/AiChat';
 import { AskDialog } from './components/AskDialog';
+import { Leaving } from './components/Leaving';
 import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { ApiChangeApproval } from './components/ApiChangeApproval';
@@ -54,6 +60,7 @@ import { DESKTOP_APP_URL } from './components/EmptyState';
 import { hearSessions } from './components/sshFeed';
 import { t } from './i18n';
 import { installRowKeys } from './lib/rowKeys';
+import { takeScreen } from './lib/presentScreen';
 import { groundFor } from './themes/blueprint-classic';
 
 /** The smallest interface scale high contrast allows. */
@@ -70,6 +77,7 @@ export default function App() {
   const dockTab = useStore((s) => s.dockTab);
   const dockPlacements = useStore((s) => s.dockPlacements);
   const dockDetached = useStore((s) => s.dockDetached);
+  const panelOpen = useStore((s) => s.panelOpen);
   // Whether anything is selected, not which: the columns do not depend on
   // it, and a click from one device to another drew the whole window again.
   const selection = useStore((s) => Boolean(s.selectedNodeId ?? s.selectedEdgeId));
@@ -104,26 +112,37 @@ export default function App() {
   }, []);
   const scale = uiScale === 'auto' ? autoUiScale(vw) : uiScale;
   const effectiveScale = highContrast ? Math.max(CONTRAST_SCALE_FLOOR, scale) : scale;
-  // The root size the stylesheet sets, `html { font-size }`, at this scale;
-  // the body is the window less the navigation rail.
+  // The root size the stylesheet sets, `html { font-size }`, at this scale.
   const rem = Math.min(16, Math.max(13, 0.0025 * vw + 9)) * effectiveScale;
-  const preferredSide = dockDetached ? 'bottom' : dockSideFor(dockTab, dockPlacements);
-  const fit = fitColumns({
-    body: vw - 4.92307692 * rem, vw, rem,
-    dock: dockWidthClass(dockTab, dockHasSession) === 'is-dock-wide' ? 'wide' : 'narrow',
+  // Ask AI docked to the right is a column of the window: everything else is
+  // laid out in what it leaves. Presenting, the diagram is the whole window.
+  const presenting = useStore((s) => s.presenting);
+  const beside = useStore((s) => (s.presenting ? 0 : s.aiChatBeside));
+  const work = vw - beside;
+  // Folded, the dock is its strip along the bottom whichever side it opens
+  // on: a column kept for a folded dock is a column of nothing, taken from
+  // the diagram.
+  const preferredSide = dockDetached || !panelOpen ? 'bottom' : dockSideFor(dockTab, dockPlacements);
+  const room = {
+    // The body is the workspace less the navigation rail (--rail-w).
+    body: work - Math.max(5.53846154 * rem, 4.5 * rem + 13), vw: work, rem,
     selection, paletteOpen, inspectorOpen, keepPalette, keepInspector,
-  });
+  };
+  const fit = fitColumns({ ...room, dock: dockWidthClass(dockTab, dockHasSession) === 'is-dock-wide' ? 'wide' : 'narrow' });
   const roomBelow = preferredSide === 'right' && fit.dockBelow;
   useEffect(() => {
     if (useStore.getState().dockBelowForRoom !== roomBelow) useStore.setState({ dockBelowForRoom: roomBelow });
   }, [roomBelow]);
   // In its own window the dock takes no room here at all.
   const dockSide = roomBelow ? 'bottom' : preferredSide;
-  const paletteShown = dockSide === 'right' ? fit.palette : paletteOpen;
-  const inspectorShown = dockSide === 'right' ? fit.inspector : inspectorOpen;
-  // Maximise is a bottom-dock idea: a right dock already takes a column, and
-  // the canvas must not vanish when a tall tab opens beside it.
-  const dockMax = useStore((s) => s.dockMax) && dockSide === 'bottom';
+  const sides = dockSide === 'right' ? fit : fitSides(room);
+  const paletteShown = sides.palette;
+  const inspectorShown = sides.inspector;
+  // Maximise is for the dock open along the bottom: a right dock already
+  // takes a column, and the canvas must not vanish beside a tall tab, behind
+  // a folded dock, or while the dock is in a window of its own.
+  const dockMaxSet = useStore((s) => s.dockMax);
+  const dockMax = dockTakesDiagram({ max: dockMaxSet, open: panelOpen, detached: dockDetached, presenting, side: dockSide });
   const ground = useStore((s) => groundFor(s.settings.canvasTheme, s.settings.ground));
   const applyEngineEvent = useStore((s) => s.applyEngineEvent);
   // Read above the early return: a hook after one is called conditionally,
@@ -131,13 +150,18 @@ export default function App() {
   // project entirely.
   const setPaletteOpen = useStore((s) => s.setPaletteOpen);
   const setInspectorOpen = useStore((s) => s.setInspectorOpen);
-  const presenting = useStore((s) => s.presenting);
   const registerOpen = useStore((s) => s.registerOpen);
   const helpOpen = useStore((s) => s.helpOpen);
   const toolsOpen = useStore((s) => s.toolsOpen);
 
   // Up and Down between the rows of any table.
   useEffect(() => installRowKeys(), []);
+
+  // What the status line says goes by itself once it has been read.
+  useEffect(() => installStatusLifetime(), []);
+
+  // What each project's card on the start screen says of it.
+  useEffect(() => watchProjectCards(), []);
 
   // The chrome's scale, on the root element so every rem follows it.
   useEffect(() => {
@@ -170,20 +194,11 @@ export default function App() {
 
   // Presentation takes the whole screen where the window can go full
   // screen, and leaving full screen by the system's own means leaves
-  // presentation too. Where full screen is refused, the chrome still goes.
+  // presentation too (lib/presentScreen.ts). Where full screen is refused,
+  // the chrome still goes.
   useEffect(() => {
-    if (!presenting) {
-      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-      return;
-    }
-    let entered = false;
-    const onChange = () => {
-      if (document.fullscreenElement) entered = true;
-      else if (entered) useStore.getState().setPresenting(false);
-    };
-    document.addEventListener('fullscreenchange', onChange);
-    void document.documentElement.requestFullscreen?.().catch(() => undefined);
-    return () => document.removeEventListener('fullscreenchange', onChange);
+    if (!presenting) return;
+    return takeScreen(() => useStore.getState().setPresenting(false));
   }, [presenting]);
 
   // A vault whose key this machine keeps opens by itself — once per
@@ -242,6 +257,10 @@ export default function App() {
     return () => un?.();
   }, []);
 
+  // Closing, quitting, an update and going back ask this page first, which
+  // saves what is not saved.
+  useEffect(() => installLeaving(), []);
+
   // Belt and braces alongside the Rust-side window close handler.
   useEffect(() => {
     const stop = () => {
@@ -267,7 +286,12 @@ export default function App() {
     return (
       <div className={`cv-app cv-reopening ${highContrast ? 'is-contrast' : ''} ${ground === 'light' ? 'is-light' : ''} ${reduceMotion ? 'is-reduce-motion' : ''}`}>
         {/* The backend answers at once; only an opening takes long enough to say. */}
-        {reopening === 'opening' && <p role="status" data-region="reopening">{t('pageRestart.opening')}</p>}
+        {reopening === 'opening' && (
+          <div role="status" data-region="reopening" className="cv-reopening-said">
+            <p>{t('pageRestart.opening')}</p>
+            <p className="cv-help">{t('pageRestart.openingWhy')}</p>
+          </div>
+        )}
         {/* A kept project's opening can ask which of two copies to open. */}
         <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
       </div>
@@ -285,14 +309,19 @@ export default function App() {
         )}
         {/* A crash report written since the last start, offered once. */}
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        {/* A going-back that did not finish, and what was done about the data. */}
+        <ErrorBoundary what={t('errorBoundary.keptNote')}><KeptNoteBanner /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.startScreen')}><ProjectScreen /></ErrorBoundary>
+        {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
+        <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
+        {/* What was reported with no project open: there is no dock here to say it. */}
+        <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine onStart /></ErrorBoundary>
+        {/* Last, over every other dialog, as in a project. */}
         {/* A kept project changed here and in the folder: which to open. */}
         <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
         {/* The window's own question, here too: the application's Settings
             are on this screen, and turning an AI feature on asks first. */}
         <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
-        {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
-        <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
       </div>
     );
   }
@@ -302,7 +331,8 @@ export default function App() {
       <div
         className={`cv-app cv-workspace ${highContrast ? 'is-contrast' : ''} ${ground === 'light' ? 'is-light' : ''} ${reduceMotion ? 'is-reduce-motion' : ''}${
           presenting ? ' is-presenting' : ''
-        }`}
+        }${beside ? ' has-chat' : ''}${roomClasses(work)}`}
+        style={beside ? { '--work-vw': `${work / 100}px`, '--beside-w': `${beside}px` } as CSSProperties : undefined}
       >
         {/* The rail names the modes; everything else is the shell beside it. */}
         <ErrorBoundary what="The rail"><NavRail /></ErrorBoundary>
@@ -311,13 +341,15 @@ export default function App() {
         {/* Who else has a kept project open, while they do. */}
         <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedNotice /></ErrorBoundary>
         <ErrorBoundary what={t('errorBoundary.crashBanner')}><CrashBanner /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.keptNote')}><KeptNoteBanner /></ErrorBoundary>
         {/* After the trial or the licence: look, but change nothing. */}
         <ErrorBoundary what={t('licence.title')}><ViewOnlyBanner /></ErrorBoundary>
         {/* macOS keeping the live checks off the local network. */}
         <ErrorBoundary what={t('errorBoundary.localNetwork')}><LocalNetworkBanner /></ErrorBoundary>
         {/* A save refused because another window saved this project. */}
         <ErrorBoundary what={t('errorBoundary.saveConflict')}><SaveConflict /></ErrorBoundary>
-        <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
+        {/* A colleague saved this kept project since: saves stay here. */}
+        <ErrorBoundary what={t('errorBoundary.sharedNotice')}><SharedAhead /></ErrorBoundary>
         {whatsNew && <ErrorBoundary what={t('errorBoundary.whatsNew')}><WhatsNew offer={whatsNew} onClose={() => setWhatsNew(null)} /></ErrorBoundary>}
         {/* A device or a finding, at a width the rail cannot give. */}
         <ErrorBoundary what="The drawer"><DrawerHost /></ErrorBoundary>
@@ -400,23 +432,30 @@ export default function App() {
         </DockHost>
         </ErrorBoundary>
         </div>
+        {/* The window's foot where no dock is drawn in it. */}
+        <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>
         </div>
         {/* Ask AI, and where a change or an investigation it proposes is
             decided. They sit over the workspace: a proposal can arrive
             whichever screen is open. */}
-        <ErrorBoundary what="The AI chat"><AiChat /></ErrorBoundary>
+        <ErrorBoundary what="The AI chat"><AiChat room={dockRoom({ w: vw, rem })} /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The API change approval"><ApiChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
         <ErrorBoundary what="The assistant's drawing"><DiagramRequests /></ErrorBoundary>
         <ErrorBoundary what="The Meraki live tool approval"><MerakiLiveApproval /></ErrorBoundary>
-        <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
         <ErrorBoundary what="The welcome"><Welcome /></ErrorBoundary>
-        <ErrorBoundary what={t('errorBoundary.statusLine')}><StatusLine /></ErrorBoundary>
         <ErrorBoundary what="Diagnose network"><DiagnosePanel /></ErrorBoundary>
         <ErrorBoundary what={t('advisories.title')}><AdvisoryCheck /></ErrorBoundary>
         <ErrorBoundary what={t('neighbours.button')}><NeighboursDialog /></ErrorBoundary>
+        {/* Every dialog lies in one layer, the later over the earlier. These
+            come by themselves (an autosave, the window's close button), with
+            any of the others open, and must not be under it: a question
+            nobody can see is one nobody answers. */}
+        <ErrorBoundary what={t('errorBoundary.copyQuestion')}><CopyQuestion /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.askDialog')}><AskDialog /></ErrorBoundary>
+        <ErrorBoundary what={t('errorBoundary.leaving')}><Leaving /></ErrorBoundary>
       </div>
     </ReactFlowProvider>
   );

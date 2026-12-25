@@ -24,7 +24,6 @@ export function Welcome() {
   const open = useStore((s) => s.welcomeOpen);
   const [at, setAt] = useState(0);
   const [dataDir, setDataDir] = useState<string | null>(null);
-  const [store, setStore] = useState(false);
   const [updateCheck, setUpdateCheck] = useState(false);
   const [wsName, setWsName] = useState('');
   const [wsLocalOnly, setWsLocalOnly] = useState(false);
@@ -56,7 +55,6 @@ export function Welcome() {
       .then((info) => {
         if (!live) return;
         setDataDir(typeof info?.dataDir === 'string' && info.dataDir ? info.dataDir : null);
-        setStore(info?.edition === 'store');
       })
       .catch(() => undefined);
     return () => {
@@ -83,8 +81,7 @@ export function Welcome() {
 
   if (!open) return null;
 
-  // The App Store keeps its own copy up to date, so it is not asked.
-  const steps: Step[] = store ? ['what', 'data', 'safe', 'workspace'] : ['what', 'data', 'safe', 'updates', 'workspace'];
+  const steps: Step[] = ['what', 'data', 'safe', 'updates', 'workspace'];
   const step = steps[Math.min(at, steps.length - 1)]!;
   const last = at >= steps.length - 1;
   const skip = () => void useStore.getState().closeWelcome();
@@ -117,7 +114,7 @@ export function Welcome() {
     }
     setBusy(false);
     busyNow.current = false;
-    await useStore.getState().closeWelcome(!store && updateCheck);
+    await useStore.getState().closeWelcome(updateCheck);
   };
 
   return (
@@ -147,7 +144,7 @@ export function Welcome() {
             )}
             <p>{t('welcome.dataNothing')}</p>
             <ul className="cv-intro-list" data-region="welcome-sends">
-              {!store && <li data-sends="update">{t('welcome.sendsUpdate')}</li>}
+              <li data-sends="update">{t('welcome.sendsUpdate')}</li>
               <li data-sends="ai">{t('welcome.sendsAi')}</li>
               <li data-sends="meraki">{t('welcome.sendsMeraki')}</li>
               <li data-sends="devices">{t('welcome.sendsDevices')}</li>

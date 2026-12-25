@@ -2,17 +2,17 @@
  * The command palette: Ctrl/Cmd+K, then type.
  *
  * Without a prefix it searches the whole project — devices on every page,
- * their addresses, MACs, hostnames, ports, VLANs and subnets, the probes, the
+ * their addresses, MACs, hostnames, serials, ports, VLANs and subnets, the probes, the
  * notes and the shapes — and choosing a result goes to it: to its page,
  * selected, in view. With `>` it lists commands instead. Arrow keys move,
  * Enter chooses, Escape closes.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { fuzzyScore, search, searchIndex, type SearchItem, type SearchKind } from '../lib/search';
+import { fuzzyScore, searchAll, searchIndex, type SearchItem, type SearchKind } from '../lib/search';
 import { useStore } from '../state/store';
 import { DEVICE_LABEL, PALETTE_GROUPS } from './icons';
-import { t } from '../i18n';
+import { t, type MessageKey } from '../i18n';
 
 export interface PaletteCommand {
   id: string;
@@ -21,17 +21,18 @@ export interface PaletteCommand {
   run: () => void;
 }
 
-const KIND_LABEL: Record<SearchKind, string> = {
-  device: 'Device',
-  address: 'Address',
-  mac: 'MAC',
-  hostname: 'Hostname',
-  port: 'Port',
-  vlan: 'VLAN',
-  subnet: 'Subnet',
-  probe: 'Probe',
-  note: 'Note',
-  shape: 'Shape',
+const KIND_LABEL: Record<SearchKind, MessageKey> = {
+  device: 'commandPalette.kindDevice',
+  address: 'commandPalette.kindAddress',
+  mac: 'commandPalette.kindMac',
+  hostname: 'commandPalette.kindHostname',
+  serial: 'commandPalette.kindSerial',
+  port: 'commandPalette.kindPort',
+  vlan: 'commandPalette.kindVlan',
+  subnet: 'commandPalette.kindSubnet',
+  probe: 'commandPalette.kindProbe',
+  note: 'commandPalette.kindNote',
+  shape: 'commandPalette.kindShape',
 };
 
 export function CommandPalette({
@@ -50,6 +51,12 @@ export function CommandPalette({
   const [at, setAt] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  // Where the pointer was last seen. A list that opens or scrolls under a
+  // pointer at rest is sent the same events as one it is moved over, and the
+  // row it happened to lie on took the choice from the best match: only a
+  // pointer that has moved chooses.
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const moved = (e: React.MouseEvent) => pointer.current !== null && (pointer.current.x !== e.clientX || pointer.current.y !== e.clientY);
 
   const shapes = useMemo(
     () => [...new Set(PALETTE_GROUPS.flatMap((g) => g.items))].map((type) => ({ type, label: DEVICE_LABEL[type] })),
@@ -58,6 +65,7 @@ export function CommandPalette({
   const index = useMemo(() => searchIndex(doc, shapes), [doc, shapes]);
   const commandMode = query.startsWith('>');
 
+  const found = useMemo(() => (commandMode ? null : searchAll(index, query)), [commandMode, index, query]);
   const rows: { key: string; title: string; detail: string; kind: string; choose: () => void }[] = useMemo(() => {
     if (commandMode) {
       const q = query.slice(1).trim();
@@ -67,14 +75,14 @@ export function CommandPalette({
         .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
         .map(({ c }) => ({ key: c.id, title: c.label, detail: c.hint ?? '', kind: 'Command', choose: c.run }));
     }
-    return search(index, query).map((item, i) => ({
+    return (found?.items ?? []).map((item, i) => ({
       key: `${item.kind}-${i}-${item.text}`,
       title: item.text,
       detail: item.detail,
-      kind: KIND_LABEL[item.kind],
+      kind: t(KIND_LABEL[item.kind]),
       choose: () => (item.kind === 'shape' && item.shape ? onAddShape(item.shape) : onGoTo(item)),
     }));
-  }, [commandMode, commands, index, onAddShape, onGoTo, query]);
+  }, [commandMode, commands, found, onAddShape, onGoTo, query]);
 
   useEffect(() => input.current?.focus(), []);
   // Opening search is a step of the guided tour.
@@ -93,7 +101,8 @@ export function CommandPalette({
   };
 
   return (
-    <div className="cv-palette-backdrop" role="presentation" onMouseDown={onClose}>
+    <div className="cv-palette-backdrop" role="presentation" onMouseDown={onClose}
+      onMouseMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }}>
       <div className="cv-command-palette" role="dialog" aria-label={t('commandPalette.commandPalette')} onMouseDown={(e) => e.stopPropagation()}>
         <input
           ref={input}
@@ -138,7 +147,7 @@ export function CommandPalette({
               role="option"
               aria-selected={i === at}
               className={i === at ? 'is-active' : ''}
-              onMouseEnter={() => setAt(i)}
+              onMouseMove={(e) => { if (moved(e)) setAt(i); }}
               onMouseDown={(e) => {
                 e.preventDefault();
                 choose(i);
@@ -151,7 +160,7 @@ export function CommandPalette({
           ))}
         </ul>
         <p className="cv-command-foot">
-          {query && rows.length === 0 ? 'Nothing matches.' : commandMode ? `${t('plural.command', { count: rows.length })}` : query ? `${rows.length} found` : 'Type to search every page. > for commands.'}
+          {query && rows.length === 0 ? 'Nothing matches.' : commandMode ? `${t('plural.command', { count: rows.length })}` : query && found ? t(found.total > rows.length ? 'commandPalette.shown' : 'commandPalette.found', { shown: rows.length, count: found.total }) : 'Type to search every page. > for commands.'}
         </p>
       </div>
     </div>

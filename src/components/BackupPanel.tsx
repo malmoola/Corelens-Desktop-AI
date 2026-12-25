@@ -1,8 +1,9 @@
 import { FolderSettings } from './FolderSettings';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  backupAwaiting, backupFailed, backupNotes, backupGroupsEnded, backupProblem, backupProgress, backupPush, backupRunning, backupSaved, backupStatus,
-  byName, launchGroup, retryTargets, startCollection, stopBackup, stopCollection, watchBackupRuns, type GroupProgress,
+  backupAwaiting, backupFailed, backupForm, backupGroupsEnded, backupLoginsRefused, backupMissing, backupNotes, backupProblem, backupProgress, backupPush, backupResults,
+  backupRunning, backupSaved, backupStatus, backupStopped, launchGroup, loginsRefused, refusedCommands, retryTargets, savedFile, setBackupChoice,
+  setBackupTransport, startCollection, stopBackup, stopCollection, telnetPortOf, watchBackupRuns, type BackupForm, type GroupProgress, type SavedLine,
 } from '../lib/backupRun';
 import { useKept } from '../lib/keptState';
 import {
@@ -15,7 +16,8 @@ import {
   serializeGroups,
   type CollectionGroup,
 } from '../lib/collectionGroups';
-import { diagramTargets, matchesTarget, type DrawnDevice } from '../lib/backupTargets';
+import { diagramTargets, matchesTarget, targetKey, withHanded, type DrawnDevice, type HandedTarget } from '../lib/backupTargets';
+import { placeText } from '../lib/devicePort';
 import { PAGING_CHOICES, isPagingMode, parseCommandList, type PagingMode } from '../lib/showCommands';
 import {
   newCommandSet,
@@ -37,9 +39,10 @@ import {
   type ConfigDiff,
 } from '../lib/ipc';
 import { limitHunks } from '../lib/configDiff';
-import { beforeAfterHtml, beforeAfterMarkdown, beforeAfterModel } from '../lib/beforeAfterDoc';
+import { beforeAfterHtml, beforeAfterMarkdown, beforeAfterModel, beforeAfterSummary, nothingShared } from '../lib/beforeAfterDoc';
 import { saveExport, slug } from '../lib/exports';
 import { ConfigDiffView } from './ConfigDiffView';
+import { CaptureView } from './CaptureView';
 
 const KIND_LABEL: Record<ComparedDevice['kind'], string> = {
   running: 'running config',
@@ -70,15 +73,66 @@ import { BackupChecks } from './BackupChecks';
 import { BackupSearch } from './BackupSearch';
 import { BackupBaselines, type BaselineStart } from './BackupBaselines';
 import { CredentialPicker, SavedCredentialSelect } from './CredentialPicker';
+import { useVaultRefusal } from './VaultGate';
 
 import { FILE_TOKENS, describeCapture, describeStamp, patternProblem, previewFileName } from '../lib/fileNames';
-import { t } from '../i18n';
+import {
+  NEVER, closeLiveCompare, compareWithDevice, deviceFor, keepAnswer, liveCompare, runBefore, whyNot, whyNotText,
+  type ListedDevice,
+} from '../lib/liveCompare';
+import { t, type MessageKey } from '../i18n';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
+import { ShowInFolder } from './ShowInFolder';
+import { PortInput } from './PortInput';
+import { isDevice } from '../lib/deviceKind';
+
+/** What to take, as the project's settings keep it: `running,startup`, or
+ *  `none` for show commands alone. */
+function parseKinds(stored: string | undefined): BackupForm['kinds'] | null {
+  if (!stored) return null;
+  if (stored === 'none') return [];
+  const out = stored.split(',').filter((k): k is 'running' | 'startup' => k === 'running' || k === 'startup');
+  return out.length ? out : null;
+}
 
 /** How many changed lines of a diff are drawn before it asks to be shown whole. */
 const DIFF_SHOWN = 200;
+
+/** One file a run saved: its device, what it is and its file, its size,
+ *  and what there is to say of it. A device's three files of one run read
+ *  as three different lines. */
+function SavedLineRow({ line }: { line: SavedLine }) {
+  const file = savedFile(line);
+  const timeFormat = useStore((s) => s.settings.timeFormat);
+  return (
+    <p className="cv-help" data-region="backup-saved-line">
+      {/* Defensive: a payload that arrives without a
+          byte count must read as unknown, never throw. */}
+      <span className="cv-reached">Saved</span> {line.name ?? 'device'} —{' '}
+      {file && <><span className="cv-mono" data-field="saved-file">{describeCapture(file, timeFormat)}</span> — </>}
+      {typeof line.bytes === 'number' ? `${line.bytes.toLocaleString()} bytes` : 'size unknown'}
+      {line.unchanged && ' (unchanged since the last capture)'}
+      {line.endsEarly && <span className="cv-backup-early" data-hint="ends-early"> {t('backup.savedEndsEarly')}</span>}
+    </p>
+  );
+}
+
+/** One setter a choice, as `useState` gave: each the same function at
+ *  every draw, writing to the form kept while another tab is shown. */
+const choice = <K extends keyof BackupForm>(key: K) =>
+  (next: BackupForm[K] | ((prev: BackupForm[K]) => BackupForm[K])) => setBackupChoice(key, next);
+const setSecondFactor = choice('secondFactor');
+const setPort = choice('port');
+const setCredentialId = choice('credentialId');
+const setSnmpCredentialId = choice('snmpCredentialId');
+const setKinds = choice('kinds');
+const setShowOn = choice('showOn');
+const setPauseBetween = choice('pauseBetween');
+const setStopOnFailure = choice('stopOnFailure');
+const setPicked = choice('picked');
+const setHanded = choice('handed');
 
 /**
  * Take configuration backups, and look at the ones already taken.
@@ -95,7 +149,7 @@ export function BackupPanel({
   /** Devices handed over from a discovery run. Shown alongside the diagram's
    *  own, because a crawl finds things that are not drawn yet and backing them
    *  up should not require drawing them first. */
-  fromCrawl?: { address: string; name: string }[];
+  fromCrawl?: HandedTarget[];
   onConsumed?: () => void;
 } = {}) {
   // What every page's devices are and say: the same list while a click, a
@@ -106,24 +160,31 @@ export function BackupPanel({
   // details as a whole are a new object after every save.
   const site = meta?.site ?? '';
   const settings = useStore((s) => s.settings);
+  const { timeFormat } = settings;
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [enablePassword, setEnablePassword] = useState('');
-  const [secondFactor, setSecondFactor] = useState(false);
-  const [port, setPort] = useState(22);
-  const [transport, setTransport] = useState<'ssh' | 'telnet' | 'sshThenTelnet'>('ssh');
+  // Whether the port field holds a port; while it does not, no backup starts.
+  const [portOk, setPortOk] = useState(true);
+  // The ticks and the choices are kept while another tab is shown, and let
+  // go of when the project is closed: the devices ticked, the saved login
+  // (its id), the port, what to take. What is typed as a login above is the
+  // panel's alone and goes with it.
+  const [form] = useKept(backupForm);
+  const { secondFactor, port, transport, credentialId, kinds, picked, handed, pauseBetween, stopOnFailure } = form;
   const telnetOff = !!useAdminPolicy()?.telnetOff;
-  const [credentialId, setCredentialId] = useState<string | null>(null);
   // Ask Cisco devices to send their configuration over SNMP to the
-  // project's SFTP server. Off unless ticked, every run: it is a write to
-  // the device, small as it is, and the tick says so.
+  // project's SFTP server. Off unless ticked, every time the panel is shown,
+  // and never kept past it or written to disk: it is a write to the device,
+  // small as it is, and the tick says so. The SNMP login chosen for it is
+  // kept with the form's other choices.
   const [snmpCopy, setSnmpCopy] = useState(false);
-  const [snmpCredentialId, setSnmpCredentialId] = useState<string | undefined>(undefined);
-  const [kinds, setKinds] = useState<('running' | 'startup')[]>(['running']);
-  // Show commands filed beside the configurations. Off unless ticked,
-  // so an ordinary backup never runs a list someone typed last week. The list
-  // and the paging choice are remembered; whether to run them is not.
-  const [showOn, setShowOn] = useState(false);
+  const { snmpCredentialId } = form;
+  // Show commands filed beside the configurations. Off unless ticked. The
+  // list, the paging choice and the tick itself are kept with the project,
+  // as the configurations ticked are: what to take is how the person set
+  // the form up for this estate, and only commands that read are ever sent.
+  const { showOn } = form;
   const [showText, setShowText] = useState('');
   // The device's own tables go with a backup unless someone says not.
   const [tablesOn, setTablesOn] = useState(true);
@@ -135,15 +196,12 @@ export function BackupPanel({
   const [filePattern, setFilePattern] = useState('');
   // Collect in ordered groups, stopping to look between them.
   const [groups, setGroups] = useState<CollectionGroup[]>([]);
-  const [pauseBetween, setPauseBetween] = useState(true);
-  const [stopOnFailure, setStopOnFailure] = useState(true);
   // What the run is doing and what it has done are kept apart from this
   // panel, which leaves the screen when another tab is shown while the run
   // goes on: the groups' progress, the wait between two of them, the
   // results, and the collection in flight itself.
   const [progress] = useKept(backupProgress);
   const [awaitingNext] = useKept(backupAwaiting);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
 
   const [running] = useKept(backupRunning);
   /** Running, or paused between groups: either way the form is locked. */
@@ -151,10 +209,13 @@ export function BackupPanel({
   const [status] = useKept(backupStatus);
   const [pushMessage] = useKept(backupPush);
   const [problem, setProblem] = useKept(backupProblem);
+  useVaultRefusal(problem, () => setProblem(null));
   const [saved] = useKept(backupSaved);
   const [failed] = useKept(backupFailed);
   const [notes] = useKept(backupNotes);
+  const [refusedLogins] = useKept(backupLoginsRefused);
   const [groupsEnded] = useKept(backupGroupsEnded);
+  const [stopped] = useKept(backupStopped);
 
   // Browsing what is already there.
   const [devices, setDevices] = useState<BackupDevice[]>([]);
@@ -165,9 +226,13 @@ export function BackupPanel({
   const backupListRef = useRef<HTMLUListElement>(null);
   useRovingTabindex(backupListRef, [devices.length, deviceFilter]);
   const [compare, setCompare] = useState<[string, string] | null>(null);
+  // The capture whose button asked for the comparison of the two.
+  const [compareOf, setCompareOf] = useState('');
   const [diff, setDiff] = useState<ConfigDiff | null>(null);
   // Whether every changed line of the diff is drawn, or the first of them.
   const [diffAll, setDiffAll] = useState(false);
+  // One capture opened to be read.
+  const [reading, setReading] = useState<{ device: string; file: string; text: string | null } | null>(null);
   // Two whole runs, before and after a change.
   const [runs, setRuns] = useState<BackupRunSummary[]>([]);
   const [beforeRun, setBeforeRun] = useState('');
@@ -178,47 +243,48 @@ export function BackupPanel({
   const [comparedPair, setComparedPair] = useState<{ before: string; after: string } | null>(null);
   const [savingDoc, setSavingDoc] = useState(false);
   const [onlyChanged, setOnlyChanged] = useState(true);
+  // One capture against its device now. The asking and its result are
+  // kept apart from this panel: the device answers whichever tab is shown.
+  const [live] = useKept(liveCompare);
+  const [liveAll, setLiveAll] = useState(false);
+  // An answer just asked for is brought into view whole, once when its
+  // place is made and again when it has come; one that is there when the
+  // panel is opened moves nothing.
+  const answerRef = useRef<HTMLDivElement>(null);
+  const bring = useRef(false);
+  const answered = live.phase === 'done' || live.phase === 'failed' ? live.phase : reading ? reading.text !== null : diff !== null;
+  useEffect(() => {
+    const el = answerRef.current;
+    if (!bring.current || !el) return;
+    const room = el.closest('.cv-panel-body')?.clientHeight ?? window.innerHeight;
+    el.scrollIntoView?.({ block: el.offsetHeight > room ? 'start' : 'nearest' });
+    if (answered) bring.current = false;
+  }, [answered, live.phase, reading, diff]);
+  const liveJob = useStore((s) => s.jobs.find((j) => j.kind === 'compare-live'));
+  const viewOnly = useStore((s) => s.viewOnly);
   // A backup handed to the golden configurations to start one from.
   const [baselineStart, setBaselineStart] = useState<BaselineStart | null>(null);
   const clearBaselineStart = useCallback(() => setBaselineStart(null), []);
 
-  /** What a crawl's review sent here to be backed up, for as long as this
-   *  panel is drawn. */
-  const [handed, setHanded] = useState<typeof fromCrawl>([]);
-  /** What can be backed up: the diagram's devices, plus anything a crawl just
-   *  handed over. Merged by address so a device that is both does not appear
-   *  twice. */
-  const targets = useMemo(() => {
-    // Every page: a device's config doesn't care which page it is
-    // drawn on, the same reasoning as the Monitored Objects table.
-    const fromDiagram = diagramTargets(
-      drawn.filter((n) => n.type === 'device').map((n) => n.data as DrawnDevice),
+  // Every page: a device's config doesn't care which page it is drawn on,
+  // the same reasoning as the Monitored Objects table.
+  const fromDiagram = useMemo(() => {
+    // The page of each, read as the devices change: which two are drawn side
+    // by side tells two boxes from one drawn twice.
+    const pageOf = new Map(useStore.getState().doc.pages.flatMap((p) => p.nodes.map((n) => [n.id, p.id] as const)));
+    return diagramTargets(
+      drawn.filter(isDevice).map((n) => ({ ...(n.data as DrawnDevice), page: pageOf.get(n.id) })),
       sets,
       site,
     );
-
-    const seen = new Set(fromDiagram.map((t) => t.address));
-    // A device handed over from a crawl has no inspector entry yet, so it has
-    // no commands of its own — only the global list applies to it.
-    return [
-      ...fromDiagram,
-      ...handed
-        .filter((t) => t.address && !seen.has(t.address))
-        .map((t) => ({
-          ...t,
-          role: undefined as string | undefined,
-          tags: [] as string[],
-          commands: [] as string[],
-          own: 0,
-          setNames: [] as string[],
-          site,
-        })),
-    ];
-  }, [drawn, site, handed, sets]);
+  }, [drawn, site, sets]);
+  /** What can be backed up: the diagram's devices, plus anything a crawl just
+   *  handed over, a device that is both once. */
+  const targets = useMemo(() => withHanded(fromDiagram, handed, site).targets, [fromDiagram, handed, site]);
 
   // The ticked devices that are in the list: what a press will back up,
   // which is what the button counts.
-  const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.address)).length, [targets, picked]);
+  const chosenCount = useMemo(() => targets.filter((t) => picked.has(t.key)).length, [targets, picked]);
   // The list narrowed as a filter is typed over it. A device ticked and
   // then filtered out stays ticked; "Select what is shown" makes the ticks
   // exactly what the filter shows.
@@ -226,11 +292,12 @@ export function BackupPanel({
   const shownTargets = useMemo(() => targets.filter((t) => matchesTarget(t, targetFilter)), [targets, targetFilter]);
 
   // The devices the last run failed on, as the list has them now: what
-  // "Back up the N that failed" backs up. One the list no longer has (a
-  // crawl's hand-over is not kept when the tab is left) goes as it failed.
+  // "Back up the N that failed" backs up. One the list no longer has goes
+  // as it failed.
   const retry = useMemo(
     () =>
       retryTargets(failed, targets, (f) => ({
+        key: targetKey(f),
         address: f.address,
         name: f.name,
         role: undefined as string | undefined,
@@ -242,24 +309,55 @@ export function BackupPanel({
       })),
     [failed, targets, site],
   );
-  // Devices read side by side finish in any order; shown by name.
-  const savedShown = useMemo(() => byName(saved), [saved]);
-  const failedShown = useMemo(() => byName(failed), [failed]);
+  // Devices read side by side finish in any order; shown by name, what
+  // failed first and what was saved whole last.
+  const results = useMemo(() => backupResults(saved, failed), [saved, failed]);
+  // A show command the devices did not accept, counted with the results:
+  // filed and marked in each capture, and said nowhere else.
+  const refused = useMemo(() => refusedCommands(saved), [saved]);
+  // Devices that refused the run's login and took another one.
+  const otherLogin = useMemo(() => loginsRefused(refusedLogins), [refusedLogins]);
+  const showResults = saved.length > 0 || failed.length > 0 || notes.length > 0;
+  // Whether the lines saved whole are listed: by themselves while they are
+  // few, and as the person last left them once the heading was pressed.
+  const [savedOpen, setSavedOpen] = useState<boolean | null>(null);
+  const savedListed = savedOpen ?? !results.folded;
 
+  // The device whose captures are listed, for what answers after a press.
+  const openRef = useRef<string | null>(null);
+  // The newest run the pickers were last set for.
+  const newestRun = useRef<string | null>(null);
   const refreshDevices = () => {
     void ipc
       .listBackupDevices()
       .then(setDevices)
       .catch(() => setDevices([]));
+    // The open device's list is read again with the device list: a run
+    // that ended added to it, and it went on showing the captures there
+    // were before.
+    const open = openRef.current;
+    if (open) {
+      void ipc
+        .deviceCaptureHistory(open)
+        .then((rows) => { if (openRef.current === open) setCaptures(rows); })
+        .catch(() => {});
+    }
     // The newest run is the natural "after" and the one before it the
-    // "before"; a choice already made is kept while it still exists.
+    // "before". A choice already made is kept while it still exists and no
+    // newer run has been taken; a new run moves both, as it moves the
+    // newest of everything else on this tab.
     void ipc
       .listBackupRuns()
       .then((r) => {
         setRuns(r);
+        const newest = r[0]?.stamp ?? '';
+        const moved = newest !== newestRun.current;
+        newestRun.current = newest;
         const has = (s: string) => r.some((x) => x.stamp === s);
-        setAfterRun((prev) => (prev && has(prev) ? prev : r[0]?.stamp ?? ''));
-        setBeforeRun((prev) => (prev && has(prev) ? prev : r[1]?.stamp ?? ''));
+        setAfterRun((prev) => (!moved && prev && has(prev) ? prev : newest));
+        // The one it can be compared with, where the run just before it is
+        // of other devices.
+        setBeforeRun((prev) => (!moved && prev && has(prev) ? prev : r[0]?.previous ?? r[1]?.stamp ?? ''));
       })
       .catch(() => setRuns([]));
   };
@@ -277,6 +375,9 @@ export function BackupPanel({
         if (st.backupShowCommands) setShowText(st.backupShowCommands);
         if (isPagingMode(st.backupPaging)) setPaging(st.backupPaging);
         if (st.backupTables === 'off') setTablesOn(false);
+        const took = parseKinds(st.backupKinds);
+        if (took) setKinds(took);
+        if (st.backupShowOn === 'on') setShowOn(true);
         setSets(parseCommandSets(st.backupCommandSets));
         if (st.backupFilePattern) setFilePattern(st.backupFilePattern);
         setGroups(parseGroups(st.backupGroups));
@@ -290,6 +391,11 @@ export function BackupPanel({
     void ipc.setSetting('backupPaging', paging).catch(() => {});
     void ipc.setSetting('backupTables', tablesOn ? null : 'off').catch(() => {});
   }, [showRestored, showText, paging, tablesOn]);
+  useEffect(() => {
+    if (!showRestored) return;
+    void ipc.setSetting('backupKinds', kinds.length ? kinds.join(',') : 'none').catch(() => {});
+    void ipc.setSetting('backupShowOn', showOn ? 'on' : null).catch(() => {});
+  }, [showRestored, kinds, showOn]);
   useEffect(() => {
     if (!showRestored) return;
     void ipc.setSetting('backupCommandSets', serializeCommandSets(sets)).catch(() => {});
@@ -307,7 +413,7 @@ export function BackupPanel({
     setGroups((prev) => prev.map((g) => (g.id === id ? { ...g, ...patch } : g)));
 
   const patternIssue = patternProblem(filePattern);
-  const sample = targets.find((t) => picked.has(t.address)) ?? targets[0];
+  const sample = targets.find((t) => picked.has(t.key)) ?? targets[0];
   const preview = previewFileName(
     filePattern,
     sample ?? { name: 'device', address: '192.0.2.1', site: '' },
@@ -322,7 +428,7 @@ export function BackupPanel({
   const anyShowCommand =
     showOn &&
     (globalCommands.length > 0 ||
-      targets.some((t) => picked.has(t.address) && (t.commands?.length ?? 0) > 0));
+      targets.some((t) => picked.has(t.key) && (t.commands?.length ?? 0) > 0));
 
   // Handed-over devices arrive already chosen — they were picked a moment ago
   // in the other tab, and asking again would be asking twice.
@@ -333,9 +439,8 @@ export function BackupPanel({
     // crawl found that is not drawn yet left the list at once, the button
     // went on reading "Back up 3" over nothing, and pressing it backed up
     // nothing and said nothing.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setHanded(fromCrawl);
-    setPicked(new Set(fromCrawl.map((t) => t.address)));
+    setPicked(new Set(withHanded(fromDiagram, fromCrawl, site).keys));
     onConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fromCrawl]);
@@ -344,7 +449,7 @@ export function BackupPanel({
     watchBackupRuns();
   }, []);
 
-  const start = (from: typeof targets = targets.filter((t) => picked.has(t.address))) => {
+  const start = (from: typeof targets = targets.filter((t) => picked.has(t.key))) => {
     // The timestamp is chosen once for the run, so every device in one backup
     // shares a filename and a set can be compared as a set — and every group
     // of an ordered collection shares it too, so the whole collection is one
@@ -382,20 +487,44 @@ export function BackupPanel({
   /** The devices that failed, backed up again in one press: ticked in the
    *  list, so what ran is what the list shows, and started at once. */
   const retryFailed = () => {
-    const unlisted = retry.filter((r) => !targets.some((t) => t.address === r.address));
+    const unlisted = retry.filter((r) => !targets.some((t) => t.key === r.key));
     if (unlisted.length) setHanded((prev) => [...prev, ...unlisted.map((r) => ({ address: r.address, name: r.name }))]);
-    setPicked(new Set(retry.map((r) => r.address)));
+    setPicked(new Set(retry.map((r) => r.key)));
     start(retry);
   };
 
   const openCaptures = (device: string) => {
+    openRef.current = device;
     setOpenDevice(device);
     setDiff(null);
     setCompare(null);
-    void ipc.deviceCaptureHistory(device).then(setCaptures).catch(() => setCaptures([]));
+    setReading(null);
+    void ipc
+      .deviceCaptureHistory(device)
+      .then((rows) => { if (openRef.current === device) setCaptures(rows); })
+      .catch(() => { if (openRef.current === device) setCaptures([]); });
   };
 
-  const runDiff = (device: string, before: string, after: string) => {
+  /** One capture read in the app, as the search's Open reads one. */
+  const readOne = (device: string, file: string) => {
+    bring.current = true;
+    setDiff(null);
+    setCompare(null);
+    setReading({ device, file, text: null });
+    void ipc
+      .readCapture(device, file)
+      .then((text) => setReading((r) => (r && r.device === device && r.file === file ? { ...r, text } : r)))
+      .catch((e: unknown) => {
+        setReading(null);
+        setProblem(e instanceof Error ? e.message : String(e));
+      });
+  };
+
+  const runDiff = (device: string, before: string, after: string, of: string) => {
+    bring.current = true;
+    setReading(null);
+    setDiff(null);
+    setCompareOf(of);
     setCompare([before, after]);
     setDiffAll(false);
     void ipc
@@ -404,11 +533,45 @@ export function BackupPanel({
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
-  const compareRuns = () => {
+  /** Asks `device` for what capture `c` holds, the way a backup would log
+   *  in to it now: the login, the port and the transport the form holds. */
+  const compareLive = (c: CaptureHistoryRow, device: ListedDevice) => {
+    if (!openDevice) return;
+    bring.current = true;
+    setDiff(null);
+    setCompare(null);
+    setReading(null);
+    setLiveAll(false);
+    void compareWithDevice(
+      {
+        device: openDevice,
+        filename: c.file,
+        address: device.address,
+        site: device.site || undefined,
+        credentialId: credentialId ?? undefined,
+        // The device's own port, else the form's.
+        port: (transport === 'telnet' ? undefined : device.sshPort) ?? port,
+        ...(device.telnetPort ? { telnetPort: device.telnetPort } : {}),
+        transport,
+        paging,
+        filePattern: filePattern.trim() || undefined,
+      },
+      { username, password, enablePassword: enablePassword || undefined },
+    );
+  };
+
+  /** Keeps what the device answered as one more capture, and lists it. */
+  const keepLive = () => {
+    void keepAnswer().then((written) => {
+      if (written) refreshDevices();
+    });
+  };
+
+  const compareRuns = (before: string = beforeRun, after: string = afterRun) => {
     setProblem(null);
     setComparison(null);
     setComparing(true);
-    const pair = { before: beforeRun, after: afterRun };
+    const pair = { before, after };
     void ipc
       .compareBackupRuns(pair.before, pair.after)
       .then((c) => {
@@ -430,6 +593,8 @@ export function BackupPanel({
       const masked = await ipc.compareBackupRuns(comparedPair.before, comparedPair.after, true);
       const model = beforeAfterModel(masked, comparedPair, {
         subtitle: meta ? [meta.customer, meta.name, meta.site].filter(Boolean).join(' · ') : '',
+        // Fixed on purpose, whatever the Times setting: a record read
+        // elsewhere says UTC and means it.
         made: new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC',
       });
       const name = `${slug(meta?.name ?? 'project')}-before-after-${comparedPair.before}-${comparedPair.after}.${format}`;
@@ -439,7 +604,7 @@ export function BackupPanel({
         format === 'md' ? 'text/markdown' : 'text/html',
         settings.exportFolder,
       );
-      if (path) useStore.getState().setStatusMessage(t('backup.saved', { path }));
+      if (path) useStore.getState().setStatusMessage(t('backup.saved', { path }), path);
     } catch (e: unknown) {
       setProblem(e instanceof Error ? e.message : String(e));
     } finally {
@@ -468,15 +633,154 @@ export function BackupPanel({
   }
 
   const changed = diff ? diff.added + diff.removed : 0;
+  const liveChanged = live.phase === 'done' ? live.result.diff.added + live.result.diff.removed : 0;
+  // What a comparison with a device logs in with: the form's login, as a backup's.
+  const liveForm = { login: Boolean(credentialId) || Boolean(username && password), viewOnly, running: live.phase === 'running' };
+  // What was asked of a capture is shown under that capture: at the foot of
+  // a list of twenty it was a screen away from the button that asked.
+  const liveShown = <>
+      {live.phase === 'running' && (
+        <p className="cv-help" role="status" data-region="live-asking">
+          {t('backup.live.asking', { address: live.address, capture: describeCapture(live.file, timeFormat) })}
+        </p>
+      )}
+      {live.phase === 'failed' && (
+        <p className="cv-discover-problem" role="alert" data-region="live-problem">
+          {live.message}{' '}
+          <button type="button" className="cv-btn cv-btn-small" data-action="live-close" onClick={closeLiveCompare}>
+            {t('backup.live.close')}
+          </button>
+        </p>
+      )}
+      {live.phase === 'done' && (
+        <div className="cv-diff" data-region="live-compare">
+          <p className="cv-compared-name">
+            {t('backup.live.title', {
+              capture: describeCapture(live.result.filename, timeFormat),
+              name: live.result.name,
+              address: live.result.address,
+            })}
+          </p>
+          <p className="cv-help" data-region="live-asked">
+            {t('backup.live.asked', { count: live.result.commands.length, commands: live.result.commands.join(', ') })}{' '}
+            {liveChanged === 0 ? t('backup.live.same') : t('backup.live.differ', { count: liveChanged })}
+          </p>
+          {live.result.kind === 'show-commands' && <p className="cv-help">{t('backup.live.showNote')}</p>}
+          {live.result.endsEarly && <p className="cv-backup-early" data-hint="ends-early">{t('backup.live.endsEarly')}</p>}
+          {/* What a backup says in its notes: that nothing answered
+              on SSH and telnet was tried; and how it was reached. */}
+          {live.result.notes.map((note) => (
+            <p key={note} className="cv-help" data-region="live-note">{live.result.address}: {note}</p>
+          ))}
+          {live.result.loginRefused && (
+            <p className="cv-backup-early" data-region="live-login-refused">{loginsRefused([live.result.loginRefused]).said[0]}</p>
+          )}
+          {live.result.over === 'telnet' && <p className="cv-help cv-transport-warning" data-region="live-telnet">{t('backup.live.overTelnet')}</p>}
+          {liveChanged > 0 && (
+            <>
+              <p className="cv-help">{t('backup.live.legend')}</p>
+              {live.result.diff.approximate && <p className="cv-help">{t('backup.compareApproximate')}</p>}
+              <ConfigDiffView hunks={limitHunks(live.result.diff.hunks, liveAll ? Infinity : DIFF_SHOWN).hunks} />
+              {!liveAll && liveChanged > DIFF_SHOWN && (
+                <p className="cv-help" data-region="diff-more">
+                  {t('backup.diffMore', { shown: DIFF_SHOWN, count: liveChanged - DIFF_SHOWN })}{' '}
+                  <button type="button" className="cv-btn cv-btn-small" onClick={() => setLiveAll(true)}>{t('backup.diffShowAll')}</button>
+                </p>
+              )}
+            </>
+          )}
+          {live.kept ? (
+            <p className="cv-help" role="status" data-region="live-kept">
+              {t(live.kept.unchanged ? 'backup.live.keptUnchanged' : 'backup.live.kept', { file: live.kept.file, device: live.kept.device })}
+            </p>
+          ) : (
+            <p className="cv-help" data-region="live-memory">{t('backup.live.memory')}</p>
+          )}
+          {live.keepProblem && <p className="cv-discover-problem" role="alert" data-region="live-keep-problem">{live.keepProblem}</p>}
+          <div className="cv-discover-actions">
+            {!live.kept && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="live-keep" title={t('backup.live.keepHint')}
+                disabled={live.keeping || viewOnly} onClick={keepLive}>
+                {live.keeping ? t('backup.live.keeping') : t('backup.live.keep')}
+              </button>
+            )}
+            <button type="button" className="cv-btn cv-btn-small" data-action="live-close" onClick={closeLiveCompare}>
+              {t('backup.live.close')}
+            </button>
+          </div>
+        </div>
+      )}
+    </>;
+  const readShown = <>
+      {reading && (
+        <CaptureView device={reading.device} file={reading.file} text={reading.text} line={null} onClose={() => setReading(null)} />
+      )}
+    </>;
+  const diffShown = <>
+      {diff && compare && (
+        <div className="cv-diff" data-region="capture-diff">
+          {/* Which two captures, before the count of what differs. */}
+          <p className="cv-compared-name" data-region="diff-title">
+            {t('backup.diffTitle', { device: openDevice ?? '', before: describeCapture(compare[0], timeFormat), after: describeCapture(compare[1], timeFormat) })}
+          </p>
+          <p className="cv-help">
+            {changed === 0
+              ? 'Identical — nothing changed between these two captures.'
+              : `${t('plural.line', { count: changed })} differ.`}
+          </p>
+          {changed > 0 && (
+            <>
+              {diff.approximate && <p className="cv-help">{t('backup.compareApproximate')}</p>}
+              <ConfigDiffView hunks={limitHunks(diff.hunks, diffAll ? Infinity : DIFF_SHOWN).hunks} />
+              {/* What is left out is said. The first two hundred were
+                  drawn under "N lines differ" and nothing said that
+                  the rest were not there. */}
+              {!diffAll && changed > DIFF_SHOWN && (
+                <p className="cv-help" data-region="diff-more">
+                  {t('backup.diffMore', { shown: DIFF_SHOWN, count: changed - DIFF_SHOWN })}{' '}
+                  <button type="button" className="cv-btn cv-btn-small" onClick={() => setDiffAll(true)}>{t('backup.diffShowAll')}</button>
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>;
+  const listedFile = (device: string, file: string) => openDevice === device && captures.some((c) => c.file === file);
+  const liveOf = live.phase === 'idle' ? null : live.phase === 'done' ? { device: live.result.device, file: live.result.filename } : live;
+  const answers = [
+    ...(liveOf ? [{ key: 'live', file: liveOf.file, listed: listedFile(liveOf.device, liveOf.file), shown: liveShown }] : []),
+    ...(reading ? [{ key: 'read', file: reading.file, listed: listedFile(reading.device, reading.file), shown: readShown }] : []),
+    ...(diff && compare ? [{ key: 'diff', file: compareOf, listed: openDevice !== null && listedFile(openDevice, compareOf), shown: diffShown }] : []),
+  ];
+  // The run the one chosen as After can be compared with, for one press:
+  // the last before it that took the same of its devices, or of the most.
+  const priorRun = runBefore(runs, afterRun);
+  const afterCount = runs.find((r) => r.stamp === afterRun) ?? null;
+  const oldest = runs.length > 0 && runs[runs.length - 1]!.stamp === afterRun;
+  // The comparison shown is of the two runs chosen; others chosen since put
+  // it away, as the checks put away the results of another run.
+  const shownPair = comparison && comparedPair && comparedPair.before === beforeRun && comparedPair.after === afterRun ? comparedPair : null;
+  const shownModel = comparison && shownPair ? beforeAfterModel(comparison, shownPair, { subtitle: '', made: '' }) : null;
+  // What the form still lacks before a backup can start, named beside the
+  // button: a button that cannot be pressed and does not say why sends the
+  // person looking through the whole form.
+  const missing = backupMissing({
+    devices: chosenCount,
+    login: Boolean(credentialId) || Boolean(username && password),
+    snmp: snmpCopy,
+    snmpLogin: Boolean(snmpCredentialId),
+    snmpServer: Boolean(settings.sftpHost),
+    takes: kinds.length > 0 || anyShowCommand || tablesOn,
+    fileNames: !patternIssue,
+    port: portOk,
+  });
   /** What stops any backup from starting, whichever devices it is of. */
-  const cannotStart =
-    (!credentialId && (!username || !password) && !(snmpCopy && snmpCredentialId)) ||
-    (snmpCopy && (!snmpCredentialId || !settings.sftpHost)) ||
-    (!kinds.length && !anyShowCommand && !tablesOn) ||
-    !!patternIssue;
+  const cannotStart = missing.some((m) => m !== 'devices');
 
   return (
-    <div className="cv-discover">
+    <div className="cv-discover is-barred">
+      <div className="cv-discover-scroll">
       <div className="cv-discover-form">
         <CredentialPicker kind="ssh" triesAll disabled={busy} chosen={credentialId} onChoose={setCredentialId}
           remember typed={{ username, secret: password, secondSecret: enablePassword }}>
@@ -497,14 +801,13 @@ export function BackupPanel({
           </label>
         </CredentialPicker>
         <label className="cv-field cv-field-narrow">
-          <span>Port</span>
-          <input className="cv-input" type="number" value={port} disabled={busy}
-            onChange={(e) => setPort(Number(e.target.value) || 22)} />
+          <span title={t('backup.portHint')}>Port</span>
+          <PortInput value={port} disabled={busy} restore onChange={setPort} onValid={setPortOk} />
         </label>
         <label className="cv-field">
           <span>{t('backup.transport')}</span>
           <select className="cv-input" data-field="backup-transport" value={transport} disabled={busy}
-            onChange={(e) => setTransport(e.target.value === 'telnet' || e.target.value === 'sshThenTelnet' ? e.target.value : 'ssh')}>
+            onChange={(e) => setBackupTransport(e.target.value === 'telnet' || e.target.value === 'sshThenTelnet' ? e.target.value : 'ssh')}>
             <option value="ssh">{t('backup.transportSsh')}</option>
             <option value="sshThenTelnet" disabled={telnetOff}>{t('backup.transportFallback')}</option>
             <option value="telnet" disabled={telnetOff}>{t('backup.transportTelnet')}</option>
@@ -512,7 +815,7 @@ export function BackupPanel({
           <ManagedNote policyKey="telnet" />
         </label>
       </div>
-      {transport !== 'ssh' && <p className="cv-help cv-transport-warning" data-hint="backup-telnet">{t('backup.telnetWarning')}</p>}
+      {transport !== 'ssh' && <p className="cv-help cv-transport-warning" data-hint="backup-telnet">{t('backup.telnetPort', { port: telnetPortOf(form) })} {t('backup.telnetWarning')}</p>}
 
       <div className="cv-discover-form cv-backup-snmp" data-region="snmp-backup">
         <label className="cv-check" title={t('backup.snmpHint')}>
@@ -527,24 +830,14 @@ export function BackupPanel({
               <SavedCredentialSelect kind="snmp" value={snmpCredentialId} onChange={setSnmpCredentialId}
                 label={t('backup.snmpWith')} disabled={busy} />
             </label>
-            <p className={settings.sftpHost ? 'cv-help' : 'cv-problem'} data-hint="snmp-backup">
+            <p className={settings.sftpHost ? 'cv-help' : 'cv-help cv-update-problem'} data-hint="snmp-backup">
               {settings.sftpHost ? t('backup.snmpCost', { server: settings.sftpHost }) : t('backup.snmpNoServer')}
             </p>
           </>
         )}
       </div>
 
-      <div className="cv-discover-run">
-        {running ? (
-          <button type="button" className="cv-btn cv-btn-stop" onClick={stopBackup}>
-            Stop
-          </button>
-        ) : (
-          <button type="button" className="cv-btn cv-btn-start" onClick={() => start()}
-            disabled={busy || !chosenCount || cannotStart}>
-            Back up {chosenCount || 'selected'}
-          </button>
-        )}
+      <div className="cv-backup-take" data-region="backup-take">
         <label className="cv-check cv-check-inline">
           <input type="checkbox" checked={kinds.includes('running')} disabled={busy}
             onChange={() => toggleKind('running')} />
@@ -753,9 +1046,71 @@ export function BackupPanel({
       )}
 
       <p className="cv-discover-status">
+        {/* The run's count is said once, in the results below, once it
+            has ended; this line says where the files go. */}
         {problem ? <span className="cv-discover-problem">{problem}</span>
-          : status ?? `Saving to ${settings.backupFolder}`}
+          : (busy || !showResults ? status : null) ?? `Saving to ${settings.backupFolder}`}
+        {/* The way to what was saved, wherever the line above has got to. */}
+        <ShowInFolder path={settings.backupFolder} label={t('backup.openFolder')} />
       </p>
+
+      {/* What the run saved and what failed, under the line that says how
+          it went and above everything there is to scroll through. What
+          failed is first, with the button that backs it up again; a line
+          saved with something to say of it stays in sight; the lines saved
+          whole are listed while they are few and folded under their count
+          once they are many. */}
+      {showResults && (
+        <div className="cv-backup-results" data-region="backup-results">
+          <div className="cv-backup-summary">
+            <strong data-field="backup-summary">
+              {t(busy ? 'backup.results.soFar' : stopped ? 'backup.results.stopped' : 'backup.results.summary', { saved: saved.length, failed: failed.length })}
+              {refused.length > 0 && <>{t('backup.results.refusedCount', { count: refused.length })}</>}
+              {otherLogin.devices > 0 && <>{t('backup.results.loginRefusedCount', { count: otherLogin.devices })}</>}
+            </strong>
+            {!busy && retry.length > 0 && (
+              <button type="button" className="cv-btn cv-btn-small" data-action="backup-retry-failed"
+                title={t('backup.retryFailedHint')} disabled={cannotStart} onClick={retryFailed}>
+                {t('backup.retryFailed', { count: retry.length })}
+              </button>
+            )}
+          </div>
+          {/* The run's own login refused and another used: what was saved
+              does not say that the login being tried works. */}
+          {otherLogin.said.map((line) => (
+            <p key={line} className="cv-backup-early" data-region="backup-login-refused">{line}</p>
+          ))}
+          {refused.length > 0 && (
+            <p className="cv-help" data-region="backup-refused">
+              {t('backup.results.refusedLead')}{' '}
+              {refused.map((r, i) => (
+                <span key={r.command}>
+                  {i > 0 && '; '}
+                  <span className="cv-mono">{r.command}</span> {t('backup.results.refusedBy', { count: r.devices })}
+                </span>
+              ))}
+            </p>
+          )}
+          {results.failed.map((f, i) => (
+            <p key={`${f.name}-${i}`} className="cv-discover-problem">{f.name} — {f.reason}</p>
+          ))}
+          {results.warned.map((s) => <SavedLineRow key={s.path} line={s} />)}
+          {/* What was said of a device that did not fail it: why something
+              asked for was not taken, or was taken another way. */}
+          {notes.map((n, i) => (
+            <p key={`${n.address}-${i}`} className="cv-help" data-region="backup-note">{n.address}: {n.text}</p>
+          ))}
+          {results.whole.length > 0 && (
+            <details className="cv-backup-saved" data-region="backup-saved" open={savedListed}>
+              {/* The press is the panel's to answer: what it shows is its own state. */}
+              <summary onClick={(e) => { e.preventDefault(); setSavedOpen(!savedListed); }}>
+                {t('backup.results.savedWhole', { count: results.whole.length })}
+              </summary>
+              {savedListed && results.whole.map((s) => <SavedLineRow key={s.path} line={s} />)}
+            </details>
+          )}
+        </div>
+      )}
 
       <div className="cv-backup-columns">
         <section>
@@ -769,7 +1124,7 @@ export function BackupPanel({
             <>
               <div className="cv-discover-actions">
                 <button type="button" className="cv-btn cv-btn-small"
-                  onClick={() => setPicked(new Set(targets.map((t) => t.address)))}>
+                  onClick={() => setPicked(new Set(targets.map((t) => t.key)))}>
                   Select all
                 </button>
                 <button type="button" className="cv-btn cv-btn-small" onClick={() => setPicked(new Set())}>
@@ -780,7 +1135,7 @@ export function BackupPanel({
                   onChange={(e) => setTargetFilter(e.target.value)} />
                 <button type="button" className="cv-btn cv-btn-small" data-action="backup-select-shown"
                   title={t('backup.selectShownHint')} disabled={shownTargets.length === 0}
-                  onClick={() => setPicked(new Set(shownTargets.map((x) => x.address)))}>
+                  onClick={() => setPicked(new Set(shownTargets.map((x) => x.key)))}>
                   {t('backup.selectShown')}
                 </button>
               </div>
@@ -794,17 +1149,17 @@ export function BackupPanel({
                 </thead>
                 <tbody>
                   {shownTargets.map((t) => (
-                    <tr key={t.address}>
+                    <tr key={t.key}>
                       <td>
-                        <input type="checkbox" checked={picked.has(t.address)} aria-label={`Back up ${t.name}`}
+                        <input type="checkbox" checked={picked.has(t.key)} aria-label={`Back up ${t.name}`}
                           onChange={() => setPicked((prev) => {
                             const next = new Set(prev);
-                            if (next.has(t.address)) next.delete(t.address); else next.add(t.address);
+                            if (next.has(t.key)) next.delete(t.key); else next.add(t.key);
                             return next;
                           })} />
                       </td>
                       <td>{t.name}</td>
-                      <td className="cv-mono">{t.address}</td>
+                      <td className="cv-mono">{placeText(t.address, transport === 'telnet' ? t.telnetPort : t.sshPort)}</td>
                       <td className="cv-muted" title={t.commands.join('\n') || 'Set in the device inspector, or by a command set'}>
                         {t.commands.length > 0 ? `${t.commands.length}` : '—'}
                         {t.setNames.length > 0 && (
@@ -852,6 +1207,14 @@ export function BackupPanel({
             </>
           )}
 
+        </section>
+      </div>
+
+      {/* A device's captures, and what is opened of them, across the
+          whole width: in the second column the rows were squeezed into
+          half of it, their buttons broken over four lines. */}
+      {((openDevice && captures.length > 0) || live.phase !== 'idle' || (diff && compare) || reading) && (
+        <section className="cv-backup-history" data-region="backup-history">
           {openDevice && captures.length > 0 && (
             <div className="cv-backup-captures">
               {/* Every capture, flagged against the previous of its
@@ -861,17 +1224,64 @@ export function BackupPanel({
                   ? t('backup.historyHint')
                   : t('backup.historyOne')}
               </p>
+              {/* What a comparison with the device still lacks, said once
+                  over the list: a button that cannot be pressed says why
+                  only to a pointer resting on it. */}
+              {captures.some((c) => !c.notAgain) && (liveForm.viewOnly || !liveForm.login) && (
+                <p className="cv-help" data-region="live-needs">
+                  {whyNotText(liveForm.viewOnly ? 'viewOnly' : 'noLogin')}
+                </p>
+              )}
               <ul>
-                {captures.map((c) => (
+                {captures.map((c) => {
+                  // The newest of its kind and device, as the history
+                  // itself names it: by the rule it names the previous.
+                  const newest = c.newest;
+                  const device = deviceFor(openDevice, c, targets);
+                  const why = whyNot(c, device, liveForm);
+                  const asking = live.phase === 'running' && live.device === openDevice && live.file === c.file;
+                  return (
                   <li key={c.file} data-changed={c.changed === null ? 'first' : c.changed ? 'yes' : 'no'}>
-                    <span className="cv-mono">{describeCapture(c.file)}</span>
+                    <span className="cv-mono">{describeCapture(c.file, timeFormat)}</span>
                     {c.changed === true && <span className="cv-backup-badge is-changed">{t('backup.rowChanged')}</span>}
                     {c.changed === false && <span className="cv-backup-badge">{t('backup.rowUnchanged')}</span>}
                     {c.changed === null && <span className="cv-backup-badge">{t('backup.rowFirst')}</span>}
+                    <span className="cv-backup-capture-actions">
+                    {/* Read in the app, as the search's Open reads the newest. */}
+                    <button type="button" className="cv-btn cv-btn-small" data-action="open-capture"
+                      aria-label={t('backup.openCaptureOf', { capture: describeCapture(c.file, timeFormat) })}
+                      onClick={() => readOne(openDevice, c.file)}>
+                      {t('configSearch.open')}
+                    </button>
                     {c.previous && (
-                      <button type="button" className="cv-btn cv-btn-small"
-                        onClick={() => runDiff(openDevice, c.previous as string, c.file)}>
+                      <button type="button" className="cv-btn cv-btn-small" data-action="compare-previous"
+                        onClick={() => runDiff(openDevice, c.previous as string, c.file, c.file)}>
                         {t('backup.diffToPrevious')}
+                      </button>
+                    )}
+                    {newest && (
+                      <button type="button" className="cv-btn cv-btn-small" data-action="compare-newest"
+                        title={t('backup.compareNewestHint')}
+                        onClick={() => runDiff(openDevice, c.file, newest, c.file)}>
+                        {t('backup.compareNewest')}
+                      </button>
+                    )}
+                    {/* Against the device as it is now. A capture with no
+                        command to ask again has no button, and says why. */}
+                    {why && NEVER.has(why) ? (
+                      <span className="cv-help" data-region="live-cannot" data-why={why}>{whyNotText(why)}</span>
+                    ) : asking ? (
+                      <button type="button" className="cv-btn cv-btn-small cv-btn-stop" data-action="compare-live-stop"
+                        disabled={!liveJob || liveJob.state !== 'running'}
+                        onClick={() => liveJob && void ipc.cancelJob(liveJob.id).catch(() => false)}>
+                        {liveJob?.state === 'stopping' ? t('jobs.stopping') : t('backup.live.stop')}
+                      </button>
+                    ) : (
+                      <button type="button" className="cv-btn cv-btn-small" data-action="compare-live"
+                        disabled={why !== null}
+                        title={why ? whyNotText(why) : t('backup.live.hint', { address: device?.address ?? '' })}
+                        onClick={() => device && compareLive(c, device)}>
+                        {t('backup.live.compare')}
                       </button>
                     )}
                     {(c.kind === 'running-config' || c.kind === 'startup-config') && (
@@ -886,38 +1296,22 @@ export function BackupPanel({
                         {t('baselines.useCapture')}
                       </button>
                     )}
+                    </span>
+                    {answers.filter((a) => a.listed && a.file === c.file).map((a) => (
+                      <div key={a.key} className="cv-backup-answer" data-region="capture-answer" ref={answerRef}>{a.shown}</div>
+                    ))}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           )}
 
-          {diff && compare && (
-            <div className="cv-diff">
-              <p className="cv-help">
-                {changed === 0
-                  ? 'Identical — nothing changed between these two captures.'
-                  : `${t('plural.line', { count: changed })} differ.`}
-              </p>
-              {changed > 0 && (
-                <>
-                  {diff.approximate && <p className="cv-help">{t('backup.compareApproximate')}</p>}
-                  <ConfigDiffView hunks={limitHunks(diff.hunks, diffAll ? Infinity : DIFF_SHOWN).hunks} />
-                  {/* What is left out is said. The first two hundred were
-                      drawn under "N lines differ" and nothing said that
-                      the rest were not there. */}
-                  {!diffAll && changed > DIFF_SHOWN && (
-                    <p className="cv-help" data-region="diff-more">
-                      {t('backup.diffMore', { shown: DIFF_SHOWN, count: changed - DIFF_SHOWN })}{' '}
-                      <button type="button" className="cv-btn cv-btn-small" onClick={() => setDiffAll(true)}>{t('backup.diffShowAll')}</button>
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-          )}
+          {/* Of a capture that is not in the list shown: another device's,
+              or one opened before its device's list was put away. */}
+          {answers.some((a) => !a.listed) && <>{answers.filter((a) => !a.listed).map((a) => <Fragment key={a.key}>{a.shown}</Fragment>)}</>}
         </section>
-      </div>
+      )}
 
       {devices.length > 0 && <BackupSearch />}
 
@@ -938,7 +1332,7 @@ export function BackupPanel({
                 <select className="cv-input" value={beforeRun} onChange={(e) => setBeforeRun(e.target.value)}>
                   {runs.map((r) => (
                     <option key={r.stamp} value={r.stamp}>
-                      {describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}
+                      {describeStamp(r.stamp, timeFormat)} · {t('plural.device', { count: r.devices })}
                     </option>
                   ))}
                 </select>
@@ -948,14 +1342,26 @@ export function BackupPanel({
                 <select className="cv-input" value={afterRun} onChange={(e) => setAfterRun(e.target.value)}>
                   {runs.map((r) => (
                     <option key={r.stamp} value={r.stamp}>
-                      {describeStamp(r.stamp)} · {t('plural.device', { count: r.devices })}
+                      {describeStamp(r.stamp, timeFormat)} · {t('plural.device', { count: r.devices })}
                     </option>
                   ))}
                 </select>
               </label>
-              <button type="button" className="cv-btn cv-btn-small" onClick={compareRuns}
+              <button type="button" className="cv-btn cv-btn-small" onClick={() => compareRuns()}
                 disabled={comparing || !beforeRun || !afterRun || beforeRun === afterRun}>
                 {comparing ? 'Comparing…' : 'Compare runs'}
+              </button>
+              {/* The run chosen as After against the one taken before it,
+                  whatever Before says: the usual question, in one press. */}
+              <button type="button" className="cv-btn cv-btn-small" data-action="compare-run-before"
+                title={priorRun ? t('backup.compareRunBeforeHint', { before: describeStamp(priorRun.stamp, timeFormat) }) : t(oldest ? 'backup.compareRunBeforeNone' : 'backup.compareRunBeforeOthers')}
+                disabled={comparing || !afterRun || !priorRun}
+                onClick={() => {
+                  if (!priorRun) return;
+                  setBeforeRun(priorRun.stamp);
+                  compareRuns(priorRun.stamp, afterRun);
+                }}>
+                {t('backup.compareRunBefore')}
               </button>
               <label className="cv-check cv-check-inline">
                 <input type="checkbox" checked={onlyChanged} onChange={(e) => setOnlyChanged(e.target.checked)} />
@@ -965,14 +1371,29 @@ export function BackupPanel({
             {beforeRun && beforeRun === afterRun && (
               <p className="cv-help">Pick two different runs.</p>
             )}
-            {comparison && (
+            {priorRun && afterCount !== null && afterCount.shared < afterCount.devices && (
+              <p className="cv-help" data-region="run-before-some">
+                {t('backup.compareRunBeforeSome', { before: describeStamp(priorRun.stamp, timeFormat), shared: afterCount.shared, count: afterCount.devices })}
+              </p>
+            )}
+            {!priorRun && afterRun && !oldest && (
+              <p className="cv-help" data-region="no-run-before">{t('backup.compareRunBeforeOthers')}</p>
+            )}
+            {comparison && comparedPair && !shownPair && (
+              <p className="cv-help" data-region="before-after-other-runs">
+                {t('backup.otherRuns', { before: describeStamp(comparedPair.before, timeFormat), after: describeStamp(comparedPair.after, timeFormat) })}
+              </p>
+            )}
+            {comparison && shownModel && (
               <div className="cv-before-after-result">
-                <p className="cv-help">
+                {/* Counted by the model the saved document is made from, so
+                    the two say the same and each device is counted once. */}
+                <p className="cv-help" data-region="before-after-summary">
                   {comparison.length === 0
                     ? 'Neither run has any captures to compare.'
-                    : `${comparison.filter((d) => d.changed > 0).length} of ${t('plural.capture', { count: comparison.length })} changed between ${describeStamp(beforeRun)} and ${describeStamp(afterRun)}.`}
+                    : beforeAfterSummary(shownModel, timeFormat)}
                 </p>
-                {comparison.length > 0 && comparedPair && (
+                {comparison.length > 0 && !nothingShared(shownModel) && (
                   <div className="cv-discover-actions" data-region="before-after-save">
                     <button type="button" className="cv-btn cv-btn-small" data-action="before-after-save-md"
                       title={t('backup.saveHint')} disabled={savingDoc} onClick={() => void saveComparison('md')}>
@@ -984,7 +1405,7 @@ export function BackupPanel({
                     </button>
                   </div>
                 )}
-                {comparison
+                {(nothingShared(shownModel) ? [] : comparison)
                   .filter((d) => !onlyChanged || d.changed > 0)
                   .map((d) => (
                     <details key={`${d.device}-${d.kind}`} className="cv-compared-device" open={d.changed > 0}>
@@ -994,7 +1415,7 @@ export function BackupPanel({
                           ? 'no change'
                           : d.parts.length === 1
                             ? partStatus(d.parts[0]!)
-                            : `${d.changed} of ${d.parts.length} commands differ`}
+                            : t('beforeAfter.commandsDiffer', { changed: d.changed, count: d.parts.length })}
                       </summary>
                       {d.parts
                         .filter((p) => !onlyChanged || p.status !== 'same')
@@ -1020,37 +1441,34 @@ export function BackupPanel({
       </section>
 
       <BackupChecks runs={runs} />
+      </div>
 
-      {(saved.length > 0 || failed.length > 0 || notes.length > 0) && (
-        <div className="cv-backup-results">
-          {!busy && retry.length > 0 && (
-            <div className="cv-discover-actions">
-              <button type="button" className="cv-btn cv-btn-small" data-action="backup-retry-failed"
-                title={t('backup.retryFailedHint')} disabled={cannotStart} onClick={retryFailed}>
-                {t('backup.retryFailed', { count: retry.length })}
-              </button>
-            </div>
+      {/* The run bar, at the foot of the panel wherever the panel is, as
+          Discover's: how a run goes, what a backup waits for, and Back up or
+          Stop. It is beside what scrolls, not within it: as a sticky part of
+          the form it could keep the picture of an earlier line after its
+          text had changed. */}
+      <div className="cv-discover-run" data-region="backup-run">
+        <div className="cv-discover-run-said">
+          {busy && status && <span className="cv-discover-run-summary" title={status}>{status}</span>}
+          {!busy && missing.length > 0 && (
+            <span className="cv-discover-run-needs" role="status" data-hint="backup-missing">
+              {t('backup.missing.lead')}{' '}
+              {missing.map((m) => <span key={m} data-missing={m}>{t(`backup.missing.${m}` as MessageKey)} </span>)}
+            </span>
           )}
-          {savedShown.map((s) => (
-            <p key={s.path} className="cv-help">
-              {/* Defensive: a payload that arrives without a
-                  byte count must read as unknown, never throw. */}
-              <span className="cv-reached">Saved</span> {s.name ?? 'device'} —{' '}
-              {typeof s.bytes === 'number' ? `${s.bytes.toLocaleString()} bytes` : 'size unknown'}
-              {s.unchanged && ' (unchanged since the last capture)'}
-              {s.endsEarly && <span className="cv-backup-early" data-hint="ends-early"> {t('backup.savedEndsEarly')}</span>}
-            </p>
-          ))}
-          {failedShown.map((f, i) => (
-            <p key={`${f.name}-${i}`} className="cv-discover-problem">{f.name} — {f.reason}</p>
-          ))}
-          {/* What was said of a device that did not fail it: why something
-              asked for was not taken, or was taken another way. */}
-          {notes.map((n, i) => (
-            <p key={`${n.address}-${i}`} className="cv-help" data-region="backup-note">{n.address}: {n.text}</p>
-          ))}
         </div>
-      )}
+        {running ? (
+          <button type="button" className="cv-btn cv-btn-stop" onClick={stopBackup}>
+            Stop
+          </button>
+        ) : (
+          <button type="button" className="cv-btn cv-btn-start" onClick={() => start()}
+            disabled={busy || !chosenCount || cannotStart}>
+            Back up {chosenCount || 'selected'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

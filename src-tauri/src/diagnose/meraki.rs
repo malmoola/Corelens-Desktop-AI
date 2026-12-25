@@ -1200,6 +1200,7 @@ pub async fn diagnose_meraki_start(
             Library::embedded(),
             &corelens_diagnose::Run {
                 online_advisories: None,
+                beside: None,
                 id: id.clone(),
                 scope: Scope::Devices {
                     devices: names.clone(),
@@ -1272,22 +1273,6 @@ pub async fn diagnose_meraki_start(
         app.state::<DiagnoseHub>().done(&id);
     });
     Ok(run_id)
-}
-
-/// One Meraki step of a kept diagnosis as a proposal for the change path.
-#[tauri::command(async)]
-pub fn diagnose_meraki_proposal(
-    state: tauri::State<'_, AppState>,
-    run_id: String,
-    seq: u32,
-    credential_id: String,
-) -> Result<Value, String> {
-    let conn = state.db.lock().map_err(db_err)?;
-    let (_, report) = super::store::get(&conn, &run_id)
-        .map_err(db_err)?
-        .ok_or("That diagnosis is no longer kept.")?;
-    proposal_for_step(&report, seq, &credential_id)
-        .ok_or_else(|| "That step is not a Meraki setting.".to_string())
 }
 
 #[cfg(test)]

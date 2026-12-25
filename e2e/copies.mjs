@@ -38,11 +38,12 @@ const shared = {
   [`${ROOT}/core-upgrade`]: { meta: meta("p-one", "Core upgrade", NOW + 5000), documentVersion: 1, document: doc("FROM-FOLDER-1") },
   [`${ROOT}/branch-refresh`]: { meta: meta("p-two", "Branch refresh", NOW + 5000), documentVersion: 1, document: doc("FROM-FOLDER-2") },
 };
+const colleague = { engineer: "casey", machine: "desk-9" };
 const lock = { engineer: "alex", machine: "desk-7", since_ms: NOW - 60000, seen_ms: NOW, mine: false, stale: false };
 
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } });
-await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
+await page.addInitScript(({ local, shared, lock, colleague, ROOT, NOW }) => {
   // What is stored on this machine, as the backend holds it.
   const camel = (m) => ({ ...m, createdAt: m.createdAt ?? m.created_at, updatedAt: m.updatedAt ?? m.updated_at });
   const snake = (m) => ({ ...m, created_at: m.createdAt, updated_at: m.updatedAt });
@@ -61,6 +62,14 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
       : { ...p.document, nodes: relabel(p.document.nodes) };
     saved.set(id, { ...p, meta: { ...p.meta, updatedAt: at }, document });
   };
+  // A colleague's machine saves the kept project in the folder.
+  window.__savedBy = {};
+  window.__colleagueSaves = (id, label, at) => {
+    const f = folderOf(id);
+    shared[f] = { ...shared[f], meta: { ...shared[f].meta, updatedAt: at, updated_at: at }, document: { nodes: [{ ...local[0].document.nodes[0], data: { ...local[0].document.nodes[0].data, label } }], edges: [], probes: [], canvas: {} } };
+    window.__savedBy[f] = colleague;
+  };
+  window.__inFolder = (id) => shared[folderOf(id)];
   let next = 1;
   const folderOf = (id) => perProject[id]?.projectFolder;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -85,7 +94,7 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
         const f = folderOf(args.projectId);
         if (!f) return Promise.resolve(null);
         const p = shared[f];
-        return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, seen_at: seen[args.projectId] ?? null, lock: f.endsWith("core-upgrade") ? lock : null });
+        return Promise.resolve({ folder: f, exists: Boolean(p), updated_at: p ? p.meta.updatedAt : null, seen_at: seen[args.projectId] ?? null, saved_by: window.__savedBy[f] ?? null, set_aside: [], lock: f.endsWith("core-upgrade") ? lock : null });
       }
       if (cmd === "note_kept_seen") { seen[args.projectId] = args.updatedAt; return Promise.resolve(); }
       // The workspace list is not read here (it answers nothing), as when
@@ -96,16 +105,19 @@ await page.addInitScript(({ local, shared, lock, ROOT, NOW }) => {
         const f = folderOf(args.projectId);
         if (!f) return Promise.reject("This project is not kept in a shared folder.");
         const before = shared[f]?.meta.updatedAt ?? null;
+        // Over the copy this machine last read, and no other.
+        if (before !== null && before !== args.knownUpdatedAt) return Promise.resolve({ folder: f, refused: before, refused_by: window.__savedBy[f] ?? null, unreadable_kept: null, lock: null });
         shared[f] = JSON.parse(args.json);
+        delete window.__savedBy[f];
         seen[args.projectId] = shared[f].meta.updatedAt;
-        return Promise.resolve({ folder: f, overwrote: before !== null && args.knownUpdatedAt != null && before !== args.knownUpdatedAt ? before : null, lock: null });
+        return Promise.resolve({ folder: f, refused: null, refused_by: null, unreadable_kept: null, lock: null });
       }
       if (cmd === "keep_project_lock") return Promise.resolve(folderOf(args.projectId) ? { engineer: "me", machine: "here", since_ms: 1, seen_ms: 2, mine: true, stale: false } : null);
       if (cmd === "vault_status") return Promise.resolve({ exists: false, unlocked: false, credentials: 0, minimumPassphrase: 12 });
       return Promise.resolve([]);
     },
   };
-}, { local, shared, lock, ROOT, NOW });
+}, { local, shared, lock, colleague, ROOT, NOW });
 page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
 await page.goto(URL, { waitUntil: "networkidle" });
 await idle(page);
@@ -165,7 +177,7 @@ check("naming the project", /Two copies of “Core upgrade”/.test(await questi
   check("saying when each was changed, and who has the folder's open", lines.length === 2 && /on this computer/.test(lines[0]) && /in the shared folder/.test(lines[1]) && /alex on desk-7/.test(lines[1]), lines.join(" | "));
   check("and that the other is kept", /kept as a separate project/.test(await question.innerText()));
   const buttons = await question.locator("button").allInnerTexts();
-  check("with the two answers and no other", JSON.stringify(buttons) === JSON.stringify(["Use the shared copy", "Use this computer’s copy"]), buttons.join(" | "));
+  check("with the two answers, and a way to give neither", JSON.stringify(buttons) === JSON.stringify(["Do not open", "Use the shared copy", "Use this computer’s copy"]), buttons.join(" | "));
 }
 check("nothing is opened until it is answered", (await openId()) === null);
 check("and nothing written", (await calls("save_project")).length === 0 && (await calls("keep_project")).length === 0);
@@ -173,9 +185,19 @@ check("and nothing written", (await calls("save_project")).length === 0 && (awai
 {
   const inside = await st(() => { const d = document.querySelector('[data-region="copy-question"] .cv-modal').getBoundingClientRect(); return d.left >= 0 && d.top >= 0 && d.right <= innerWidth && d.bottom <= innerHeight; });
   const focused = await st(() => document.activeElement?.textContent ?? "");
-  check("the question is inside the window, the keyboard on its first answer", inside && focused === "Use the shared copy", `inside=${inside} focus=${focused}`);
+  check("the question is inside the window, the keyboard on the button that changes nothing", inside && focused === "Do not open", `inside=${inside} focus=${focused}`);
 }
 await questionKeys("Tab and Shift+Tab stay inside the question about the two copies");
+
+// ---------------------------------------------------------------- put off
+await page.keyboard.press("Escape");
+await settle();
+check("Escape puts the question off: nothing is opened", (await question.count()) === 0 && (await openId()) === null);
+check("the start screen says so", /“Core upgrade” was not opened\. Both copies are as they were/.test(await page.locator("body").innerText()));
+check("and nothing was written, on either side", (await calls("save_project")).length === 0 && (await calls("keep_project")).length === 0 && (await calls("note_kept_seen")).length === 0);
+await card("Core upgrade").click();
+await settle();
+check("opened again, it is asked again", (await question.count()) === 1 && (await openId()) === null);
 
 // ------------------------------------------------ answered: the shared copy
 await question.locator("button", { hasText: "Use the shared copy" }).click();
@@ -233,6 +255,38 @@ check("this computer's copy opens", (await openId()) === "p-two" && (await first
   await settle(3600);
   check("and the project settles saved, its own saves not refused", (await st(() => window.__cvStore.getState().dirty)) === false && (await page.locator('[data-region="save-conflict"]').count()) === 0,
     `dirty=${await st(() => window.__cvStore.getState().dirty)} ${await st(() => window.__cvStore.getState().statusMessage ?? "")}`);
+}
+
+// ------------------------------ a colleague saves while the project is open here
+{
+  const ahead = page.locator('[data-region="shared-ahead"]');
+  const label = () => st(() => window.__inFolder("p-two").document.pages?.[0]?.nodes[0].data.label ?? window.__inFolder("p-two").document.nodes[0].data.label);
+  await st(([at]) => window.__colleagueSaves("p-two", "FROM-CASEY", at), [NOW + 30000]);
+  await st(() => window.__cvStore.getState().addPage("Drawn while Casey saved"));
+  await question.waitFor({ timeout: 15000 });
+  check("an autosave leaves the colleague's copy in the folder", (await label()) === "FROM-CASEY", await label());
+  check("and asks at once, naming who saved it", /saved by casey on desk-9/.test(await question.innerText()), await question.innerText());
+  check("the work is saved on this computer meanwhile", await st(() => window.__saved.get("p-two").document.pages.some((p) => p.name === "Drawn while Casey saved")));
+  check("the keyboard is on Not now, so nothing typed on answers it", (await st(() => document.activeElement?.textContent)) === "Not now");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/copies-ahead-question.png` });
+  await page.keyboard.press("Escape");
+  await settle();
+  check("put off, a banner says where the work is", /saved on this computer only: casey on desk-9 saved this project in the shared folder/.test(await ahead.innerText()));
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/copies-ahead-banner.png` });
+  await st(() => window.__cvStore.getState().addPage("And more"));
+  await page.waitForFunction(() => window.__saved.get("p-two").document.pages.some((p) => p.name === "And more"), null, { timeout: 15000 });
+  await settle();
+  check("autosave goes on here, leaves the folder alone and does not ask again", (await label()) === "FROM-CASEY" && (await question.count()) === 0 && (await ahead.count()) === 1);
+  await ahead.locator("button").click();
+  await settle();
+  await question.locator("button", { hasText: "Use this computer’s copy" }).click();
+  await page.waitForFunction(() => window.__inFolder("p-two").document.pages?.some((p) => p.name === "And more"), null, { timeout: 15000 }).catch(() => undefined);
+  await settle();
+  const all = await storedProjects();
+  check("chosen, this computer's copy is in the folder, and the colleague's is a project of its own here",
+    await st(() => Boolean(window.__inFolder("p-two").document.pages?.some((p) => p.name === "And more"))) && all.some((p) => p.id !== "p-two" && p.label === "FROM-CASEY"), JSON.stringify(all));
+  check("which the write says it replaced", (await calls("keep_project")).some((a) => a.chosen === true && a.knownUpdatedAt === NOW + 30000));
+  check("and the banner is gone", (await ahead.count()) === 0 && (await question.count()) === 0);
 }
 
 // -------------------------------------------- a save another window got to first

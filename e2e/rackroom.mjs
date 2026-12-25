@@ -198,6 +198,26 @@ check("airflow is set from the chosen bar", (await st(() => window.__cvStore.get
 
 await rackNamed("RACK-01").locator(".cv-rack-name").click();
 await page.locator('.cv-racks-furniture-item[data-kind="patch-panel"]').click();
+{
+  // What was said of the last thing done goes at the next one, or by itself.
+  await settle(page);
+  const said = await page.locator(".cv-racks-message").allTextContents();
+  const stays = await st(async () => { await new Promise((r) => setTimeout(r, 700)); return document.querySelector(".cv-racks-message") !== null; });
+  await page.locator(".cv-racks button", { hasText: /^Rear$/ }).click();
+  await settle(page);
+  check("the line about what was added is there to be read, and goes when another side is shown", said.length === 1 && /added to/.test(said[0]) && stays && (await page.locator(".cv-racks-message").count()) === 0, JSON.stringify({ said, stays }));
+  await page.locator(".cv-racks button", { hasText: /^Front$/ }).click();
+  await settle(page);
+  // Left alone it goes too, once there has been time to read it.
+  await page.locator('.cv-racks-furniture-item[data-kind="shelf"]').click();
+  await settle(page);
+  const again = await page.locator(".cv-racks-message").allTextContents();
+  await page.mouse.move(4, 4);
+  const gone = await page.locator(".cv-racks-message").waitFor({ state: "detached", timeout: 30_000 }).then(() => true, () => false);
+  check("and goes by itself where nothing more is done", again.length === 1 && gone, JSON.stringify({ again, gone }));
+  await st(() => window.__cvStore.getState().undo());
+  await settle(page);
+}
 await settle(page);
 let items = (await racks()).find((r) => r.id === "r1").items ?? [];
 check("a patch panel is added to the chosen rack at the first free U from the top", items.length === 1 && items[0].kind === "patch-panel" && items[0].u === 39, JSON.stringify(items));
@@ -592,8 +612,10 @@ await settle(page);
 check("a template that no longer fits where the box is, is refused", /taken by|does not fit/.test(await message()) && (await st(() => window.__cvStore.getState().doc.pages[0].nodes.find((n) => n.id === "sw3").data.rackUnits)) === 1, await message());
 await rackNamed("RACK-02").locator(".cv-rack-name").click();
 await page.getByLabel("Template").selectOption("pp-48");
+const stepsBeforeTemplate = await st(() => window.__cvStore.getState().past.length);
 await page.locator('[data-region="rack-templates"] button', { hasText: /^Add to RACK-02$/ }).click();
 await settle(page);
+check("adding from a template is one step to undo", (await st(() => window.__cvStore.getState().past.length)) === stepsBeforeTemplate + 1, String((await st(() => window.__cvStore.getState().past.length)) - stepsBeforeTemplate));
 const pp48 = (await racks()).find((r) => r.id === "r2").items.at(-1);
 check("a furniture template adds a box with its figures", pp48?.kind === "patch-panel" && pp48.units === 2 && pp48.ports === 48 && pp48.depthMm === 100, JSON.stringify(pp48));
 check("drawn with that many jacks", (await page.locator(`.cv-rack-item[data-device="${pp48.id}"] .cv-fascia.is-jacks`).getAttribute("data-count")) === "48");

@@ -21,7 +21,6 @@ export const DEFAULT_PAGE_CANVAS: ProjectPage['canvas'] = {
   // nothing and keeps reading as lines, so nobody's habit moves under them.
   gridStyle: 'dots',
   snapEnabled: true,
-  minimap: true,
   nodeStyle: 'glyph',
 };
 
@@ -134,16 +133,33 @@ export function edgeById(doc: ProjectDocument, id: string): TopoEdge | undefined
   return index.get(id);
 }
 
-function uniqueName(pages: ProjectPage[], name: string): string {
-  const taken = new Set(pages.map((p) => p.name.toLowerCase()));
-  const base = name.trim() || 'Page';
-  let candidate = base;
+/**
+ * `name`, or what a page of that name is called where it is taken: "Core 2"
+ * beside "Core". A name that is only a page's number is not one somebody
+ * chose, so where it is taken the page is numbered on as a new one is:
+ * "Page 1 2" is no name for the second of two.
+ */
+export function freePageName(pages: readonly Pick<ProjectPage, 'name'>[], name: string): string {
+  const base = name.trim();
+  const taken = new Set(pages.map((p) => p.name.trim().toLowerCase()));
+  if (base && !taken.has(base.toLowerCase())) return base;
+  if (!base || /^page \d+$/i.test(base)) return nextPageName(pages);
   let n = 2;
-  while (taken.has(candidate.toLowerCase())) {
-    candidate = `${base} ${n}`;
-    n += 1;
-  }
-  return candidate;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
+  return `${base} ${n}`;
+}
+
+/**
+ * The name a page is given when it is added without one: "Page" and a
+ * number, counted on from the pages there are and never one already on a
+ * tab. A page added to "Page 1" was called just "Page", and the one after
+ * it "Page 2", so the tabs read Page 1, Page, Page 2.
+ */
+export function nextPageName(pages: readonly Pick<ProjectPage, 'name'>[]): string {
+  const taken = new Set(pages.map((p) => p.name.trim().toLowerCase()));
+  let n = pages.length + 1;
+  while (taken.has(`page ${n}`)) n += 1;
+  return `Page ${n}`;
 }
 
 /**
@@ -163,7 +179,7 @@ export function withNewPage(
   id: string,
   content?: { nodes: TopoNode[]; edges: TopoEdge[] },
 ): ProjectDocument {
-  const page = newPage(uniqueName(doc.pages, name), id);
+  const page = newPage(freePageName(doc.pages, name), id);
   if (content) {
     page.nodes = content.nodes;
     page.edges = content.edges;
@@ -247,7 +263,7 @@ export function duplicatePage(
 
   const copy: ProjectPage = {
     id: newId(),
-    name: uniqueName(doc.pages, `${source.name} copy`),
+    name: freePageName(doc.pages, `${source.name} copy`),
     nodes,
     edges,
     canvas: JSON.parse(JSON.stringify(source.canvas)) as ProjectPage['canvas'],

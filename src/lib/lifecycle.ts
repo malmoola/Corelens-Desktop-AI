@@ -13,6 +13,7 @@ import { parseCsv, toCsv } from './csv';
 import { allNodes } from './pages';
 import type { ProjectDocument } from '../state/store';
 import type { DeviceNodeData } from '../types/domain';
+import { isDevice } from './deviceKind';
 
 export interface LifecycleRow {
   /** The model as the vendor writes it; matched case-insensitively, and a
@@ -160,7 +161,7 @@ export const LIFECYCLE_RANK: Record<LifecycleState, number> = { unsupported: 0, 
 export function lifecycleVerdicts(doc: Pick<ProjectDocument, 'pages'>, rows: readonly LifecycleRow[], today: string): LifecycleVerdict[] {
   const out: LifecycleVerdict[] = [];
   for (const n of allNodes(doc)) {
-    if (n.type !== 'device') continue;
+    if (!isDevice(n)) continue;
     const d = n.data as DeviceNodeData;
     const model = d.model?.trim() ?? '';
     const { state, row } = lifecycleState(model, rows, today);

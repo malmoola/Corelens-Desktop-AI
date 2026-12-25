@@ -29,6 +29,7 @@
 //! Every way a VPN connection goes wrong ends in a sentence naming the
 //! address and what to check, within the time limits below, never a hang.
 
+use corelens_diagnose::report::counted;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -876,8 +877,8 @@ async fn run_limited(
     };
     if let Some((template, rows)) = parsed {
         text.push_str(&format!(
-            "Parsed with {template} ({} row(s)):\n",
-            rows.len()
+            "Parsed with {template} ({}):\n",
+            counted(rows.len(), "row", "rows")
         ));
         for row in &rows {
             text.push_str(&serde_json::to_string(row).unwrap_or_default());
@@ -885,7 +886,11 @@ async fn run_limited(
         }
     }
     let lines = output.lines().count();
-    text.push_str(&format!("Output ({lines} line(s)):\n{}", output.trim_end()));
+    text.push_str(&format!(
+        "Output ({}):\n{}",
+        counted(lines, "line", "lines"),
+        output.trim_end()
+    ));
     text.push('\n');
     Ok(Ran { text })
 }
@@ -1215,7 +1220,7 @@ mod tests {
         );
         assert!(
             ran.text
-                .contains("Parsed with cisco_ios_show_ip_arp.textfsm (1 row(s))"),
+                .contains("Parsed with cisco_ios_show_ip_arp.textfsm (1 row)"),
             "{}",
             ran.text
         );

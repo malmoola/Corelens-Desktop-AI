@@ -163,6 +163,30 @@ export function readStamp(raw: unknown): WorkspaceStamp | null {
   return { name: nameOk ? name : null, localOnly, assistants: !localOnly && r.assistants === true };
 }
 
+/**
+ * Where several projects brought in together come from, for the one
+ * question asked about them all. Where their files all say the same, that:
+ * one stamp, or none for files from before workspaces. Where they differ,
+ * `mixed`, with the name of the first file that names a workspace and the
+ * strictest of what any of them says: each project is held to its own
+ * stamp as it joins, so the workspace chosen ends up as strict as the
+ * strictest. `unstamped` counts the files that say nothing.
+ */
+export function importOrigin(stamps: readonly (WorkspaceStamp | null)[]): { stamp: WorkspaceStamp | null; mixed: boolean; unstamped: number } {
+  const stamped = stamps.filter((s): s is WorkspaceStamp => s !== null);
+  const unstamped = stamps.length - stamped.length;
+  const first = stamped[0];
+  if (!first) return { stamp: null, mixed: false, unstamped };
+  const same = unstamped === 0 && stamped.every((s) => s.name === first.name && s.localOnly === first.localOnly && s.assistants === first.assistants);
+  if (same) return { stamp: first, mixed: false, unstamped };
+  const named = stamped.find((s) => s.name !== null) ?? first;
+  return {
+    stamp: { name: named.name, localOnly: stamped.some((s) => s.localOnly), assistants: stamped.every((s) => s.assistants) },
+    mixed: true,
+    unstamped,
+  };
+}
+
 /** The workspace of the same name, ignoring case and surrounding space: the one an import proposes. */
 export function sameNamed(tree: WorkspaceTree, name: string | null): Workspace | null {
   if (!name) return null;

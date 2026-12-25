@@ -70,9 +70,9 @@ describe('the NetBox export', () => {
     expect(out._corelens.exported).toBe('1970-01-01T00:00:00.000Z');
   });
 
-  it('reads straight back in through the NetBox reader, in JSON and in YAML', () => {
-    for (const text of [netboxJson(doc(), meta), netboxYaml(doc(), meta)]) {
-      const back = readNetbox(text);
+  it('reads straight back in through the NetBox reader, in JSON and in YAML', async () => {
+    for (const text of [netboxJson(doc(), meta), await netboxYaml(doc(), meta)]) {
+      const back = await readNetbox(text);
       expect(back.problems).toEqual([]);
       expect(back.devices.map((d) => [d.name, d.type, d.address, d.model, d.site, d.rackU])).toEqual([
         ['CORE-SW1', 'core-switch', '192.0.2.1', 'CS-9000', 'Head office', 20],
@@ -82,6 +82,6 @@ describe('the NetBox export', () => {
         { source: 'CORE-SW1', target: 'ACCESS-SW7', sourcePort: 'Gi1/0/1', targetPort: 'Gi0/24', label: 'uplink', healthRule: 'both-endpoints' },
       ]);
     }
-    expect(parseYaml(netboxYaml(doc(), meta)).devices).toHaveLength(2);
+    expect(parseYaml(await netboxYaml(doc(), meta)).devices).toHaveLength(2);
   });
 });

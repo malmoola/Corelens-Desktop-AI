@@ -374,61 +374,31 @@ fn frac(v: f64) -> String {
     }
 }
 
-/// The master a device type is drawn from. Each name is one the importer's
-/// `device_type_for` reads back as the same type, where it has that type;
-/// a type it has no word for comes back generic rather than as another.
+/// The master a device type is drawn from: the name the importer knows that
+/// kind by (`OWN_KINDS`).
 fn master_name(device_type: &str) -> String {
-    let named = match device_type.trim() {
-        "" | "generic" => "Device",
-        "firewall" => "Firewall",
-        "router" => "Router",
-        "core-switch" => "Core switch",
-        "distribution-switch" => "Distribution switch",
-        "access-switch" => "Access switch",
-        "l3-switch" => "Layer 3 switch",
-        "l2-switch" => "Layer 2 switch",
-        "wireless-controller" => "Wireless controller",
-        "access-point" => "Access point",
-        "ip-phone" => "IP phone",
-        "blade-chassis" => "Blade chassis",
-        "load-balancer" => "Load balancer",
-        "waf" => "Web application firewall",
-        "server" => "Server",
-        "vm" => "Virtual machine",
-        "vm-host" => "Virtual machine host",
-        "storage" => "Storage",
-        "endpoint" => "PC",
-        "printer" => "Printer",
-        "camera" => "Camera",
-        "internet" => "Internet",
-        "private-cloud" => "Private cloud",
-        "site" => "Site",
-        "vpn" => "VPN",
-        "mpls-cloud" => "MPLS cloud",
-        "rack" => "Rack",
-        "patch-panel" => "Patch panel",
-        "pdu" => "PDU",
-        "ups" => "UPS",
-        "application" => "Application",
-        "database" => "Database",
-        other => {
-            // A type this list has not met: its own words, capitalised,
-            // and only the characters a master name is safe with.
-            let words: String = other
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut chars = words.chars();
-            return match chars.next() {
-                Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-                None => "Device".into(),
-            };
-        }
-    };
-    named.into()
+    let kind = device_type.trim();
+    let kind = if kind.is_empty() { "generic" } else { kind };
+    if let Some((_, name)) = corelens_formats::visio_import::OWN_KINDS
+        .iter()
+        .find(|(k, _)| *k == kind)
+    {
+        return (*name).into();
+    }
+    // A type this list has not met: its own words, capitalised, and only the
+    // characters a master name is safe with.
+    let words: String = kind
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => "Device".into(),
+    }
 }
 
 const CONNECTOR_MASTER: &str = "Dynamic connector";
@@ -2831,11 +2801,26 @@ mod tests {
         d.pages[0].links = vec![
             link("a", "b", "Gi0/1 <> Gi0/2\nTrunk VLAN 10,20,30"),
             link("a", "b", "Gi0/3 \u{2194} Gi0/4"),
+            // Ports nothing would take for ports by their look.
+            VisioLink {
+                source_port: "vmnic2".into(),
+                target_port: "fc0".into(),
+                ..link("a", "b", "Storage fabric B")
+            },
+            VisioLink {
+                source_port: "ha1".into(),
+                target_port: "ha1".into(),
+                ..link("a", "b", "")
+            },
+            VisioLink {
+                target_port: "wan".into(),
+                ..link("a", "b", "")
+            },
         ];
         let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&d).expect("vsdx"))
             .expect("reads back");
         let links = &read.pages[0].links;
-        assert_eq!(links.len(), 2);
+        assert_eq!(links.len(), 5);
         let with = |port: &str| {
             links
                 .iter()
@@ -2853,6 +2838,26 @@ mod tests {
             with("Gi0/3").target_port,
             "Gi0/4",
             "the arrow an earlier version wrote between two ports"
+        );
+        // Each port once: the pair is not the line's label as well.
+        let said: Vec<_> = links[1..]
+            .iter()
+            .map(|l| {
+                (
+                    l.source_port.as_str(),
+                    l.target_port.as_str(),
+                    l.label.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("Gi0/3", "Gi0/4", ""),
+                ("vmnic2", "fc0", "Storage fabric B"),
+                ("ha1", "ha1", ""),
+                ("", "wan", "")
+            ]
         );
     }
 
@@ -3079,6 +3084,11 @@ mod tests {
             3,
             "the zone and the note are not devices: {:?}",
             core.devices
+        );
+        assert_eq!(
+            read.warnings,
+            vec!["Core: 2 areas, captions and other shapes that are not devices were left out."],
+            "and what was left out is said"
         );
         let device = |label: &str| {
             core.devices
@@ -3355,46 +3365,44 @@ mod tests {
         }
     }
 
-    /// Each device type's master is one the importer reads back as that
-    /// type, where the importer has the type at all.
+    /// Every kind the application draws comes back from its own file as that
+    /// kind, a load balancer and an IP phone as much as a router, and with
+    /// no model it was never given.
     #[test]
     fn each_types_master_reads_back_as_that_type() {
-        use corelens_formats::visio_import::device_type_for;
-        for t in [
-            "firewall",
-            "router",
-            "core-switch",
-            "distribution-switch",
-            "access-switch",
-            "wireless-controller",
-            "access-point",
-            "server",
-            "storage",
-            "printer",
-            "camera",
-            "internet",
-            "endpoint",
-            "generic",
-        ] {
+        use corelens_formats::visio_import::{device_type_for, OWN_KINDS};
+        for (t, _) in OWN_KINDS {
             assert_eq!(
                 device_type_for(&master_name(t)),
-                t,
+                *t,
                 "{t} is drawn from {}",
                 master_name(t)
             );
         }
-        // Types the importer has no word for come back as the nearest it has.
-        for (t, back) in [
-            ("l3-switch", "core-switch"),
-            ("l2-switch", "access-switch"),
-            ("waf", "firewall"),
-            ("ip-phone", "endpoint"),
-            ("blade-chassis", "server"),
-            ("load-balancer", "generic"),
-            ("database", "generic"),
-            ("vpn", "generic"),
-        ] {
-            assert_eq!(device_type_for(&master_name(t)), back, "{t}");
+        let d = VisioDrawing {
+            pages: vec![VisioPage {
+                shapes: OWN_KINDS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, _))| VisioShape {
+                        device_type: (*t).into(),
+                        ..shape(t, &format!("ONE-{i}"), 200.0 * i as f64, 100.0)
+                    })
+                    .collect(),
+                ..lab().pages[0].clone()
+            }],
+            ..lab()
+        };
+        let read = corelens_formats::visio_import::import_vsdx(&to_vsdx(&d).expect("vsdx"))
+            .expect("reads back");
+        assert_eq!(read.pages[0].devices.len(), OWN_KINDS.len());
+        for (i, (t, _)) in OWN_KINDS.iter().enumerate() {
+            let back = read.pages[0]
+                .devices
+                .iter()
+                .find(|x| x.label == format!("ONE-{i}"))
+                .unwrap_or_else(|| panic!("{t} came back"));
+            assert_eq!((back.device_type.as_str(), back.model.as_str()), (*t, ""));
         }
         assert_eq!(master_name("some new-type"), "Some new type");
         assert_eq!(

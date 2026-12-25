@@ -2,8 +2,8 @@
 // through the real app. What is held: "Lay out as a mesh" brings a strewn
 // diagram together, its separate parts and its unlinked devices beside the
 // rest, with nothing on anything else; asked for again it moves nothing
-// further apart; the sheet is refitted to the drawing after the mesh, the
-// radial and the grid layout, so Fit view shows the drawing and not the
+// further apart; the sheet is refitted to the drawing after the mesh and
+// the hub and spoke layout, so Fit view shows the drawing and not the
 // largest sheet any layout left; one undo brings the places and the sheet
 // back. And on a diagram of three hundred links crossing each other twenty
 // thousand times, every hop is drawn, the links learn of theirs over several
@@ -11,7 +11,8 @@
 // A page with more crossings than are drawn with hops draws no more than
 // its limit and says so once; a page with more links than hops are found
 // for draws none and says so, when it is opened and when hops are switched
-// on for it. A layout asked for again says the page is already laid out
+// on for it. A layout undone takes the view back with it, and Fit leaves the
+// breadcrumb of the folded fans its corner. A layout asked for again says the page is already laid out
 // that way. And a page on which every cable was written
 // ten times over draws each cable as one line with its count, hops over
 // each once, and is arranged by every layout as the page with one of each is.
@@ -197,11 +198,11 @@ const open = async (p, { overview = true } = {}) => {
 
   // A sheet left far larger than the drawing by something earlier.
   const huge = { x: -60000, y: -60000, w: 120000, h: 120000 };
-  for (const [label, name] of [["Lay out radially", "radial"], ["Lay out on a grid", "grid"], ["Lay out as a mesh", "mesh"]]) {
+  for (const [label, name] of [["Lay out as hub and spoke", "hub and spoke"], ["Lay out as a mesh", "mesh"]]) {
     await st((sheetRect) => window.__cvStore.getState().setCanvas({ sheetRect }), huge);
     await settle(page);
     // Something to move: the mesh is where the last press left it.
-    if (name === "mesh") { await menu("Lay out radially"); await st((sheetRect) => window.__cvStore.getState().setCanvas({ sheetRect }), huge); await settle(page); }
+    if (name === "mesh") { await menu("Lay out as hub and spoke"); await st((sheetRect) => window.__cvStore.getState().setCanvas({ sheetRect }), huge); await settle(page); }
     await menu(label);
     const at = await places();
     check(`the ${name} layout leaves the sheet the size of its drawing`, fitted(await sheet(), at), JSON.stringify({ sheet: await sheet(), drawing: extent(at) }));
@@ -213,6 +214,74 @@ const open = async (p, { overview = true } = {}) => {
     const back = await sheet();
     check(`one undo brings back the sheet it had`, back !== null && back.w === huge.w && back.h === huge.h, JSON.stringify(back));
   }
+  await page.close();
+}
+
+// --------------------------------------- the view on either side of a layout
+// Two cores, eight distribution switches and twenty access switches on each,
+// in the rows a list of them is imported in: the first row holds the cores
+// and the distribution switches, right under the sheet's upper edge, and the
+// page is taller than the window, so that Fit puts that edge at the top.
+{
+  const nodes = [device("core-1", "CORE-1", 120, 120, "core-switch"), device("core-2", "CORE-2", 350, 120, "core-switch")];
+  const edges = [];
+  for (let d = 0; d < 8; d++) {
+    nodes.push(device(`dist-${d}`, `DIST-${d}`, 580 + d * 230, 120, "distribution-switch"));
+    edges.push(link(`u${d}a`, "core-1", `dist-${d}`), link(`u${d}b`, "core-2", `dist-${d}`));
+    for (let k = 0; k < 20; k++) {
+      nodes.push(device(`acc-${d}-${k}`, `ACC-${d}-${k}`, 120 + ((d * 20 + k) % 8) * 230, 420 + Math.floor((d * 20 + k) / 8) * 210));
+      edges.push(link(`a${d}-${k}`, `dist-${d}`, `acc-${d}-${k}`));
+    }
+  }
+  const page = await open(packageOf("view", "View", nodes, edges));
+  const view = () => page.evaluate(() => {
+    const m = new DOMMatrix(getComputedStyle(document.querySelector(".react-flow__viewport")).transform);
+    return { x: Math.round(m.e), y: Math.round(m.f), zoom: Math.round(m.a * 1000) / 1000 };
+  });
+  const same = (a, b) => Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1 && Math.abs(a.zoom - b.zoom) < 0.002;
+  const rest = async () => { await settle(page); await page.waitForTimeout(450); await settle(page); };
+  const covered = () => page.evaluate(() => {
+    const bar = document.querySelector(".cv-canvas-crumbs")?.getBoundingClientRect();
+    if (!bar) return null;
+    return [...document.querySelectorAll(".react-flow__node")].filter((n) => {
+      const b = n.getBoundingClientRect();
+      return b.width > 0 && b.left < bar.right && b.right > bar.left && b.top < bar.bottom && b.bottom > bar.top;
+    }).map((n) => n.getAttribute("data-id"));
+  });
+  // From close up, where nothing is folded: it is the fit that folds the
+  // fans, and the breadcrumb comes after it.
+  await page.evaluate(() => window.__cvStore.getState().requestFit());
+  await rest();
+  for (let i = 0; i < 8; i++) await page.locator('[data-region="zoom-in"]').first().click().catch(() => {});
+  await rest();
+  check("close up nothing is folded, and there is no breadcrumb", (await covered()) === null, JSON.stringify(await view()));
+  await page.locator('[data-region="fit-view"]').click();
+  await rest();
+  check("fitted, the breadcrumb says what is folded and lies on no device", (await covered())?.length === 0, JSON.stringify(await covered()));
+  await page.locator('[data-region="fit-view"]').click();
+  await rest();
+  const before = await view();
+  check("nor does it with Fit pressed again", (await covered())?.length === 0, JSON.stringify(await covered()));
+
+  await page.locator('[data-region="arrange-layers"]').click();
+  await rest();
+  const laid = await view();
+  check("Arrange by layer shows the whole drawing, in another view", !same(before, laid), JSON.stringify({ before, laid }));
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press("Control+z");
+  await rest();
+  check("undone, the view is the one the page had before it", same(await view(), before), JSON.stringify({ before, now: await view() }));
+  await page.keyboard.press("Control+y");
+  await rest();
+  check("done again, it is the layout's", same(await view(), laid), JSON.stringify({ laid, now: await view() }));
+  // A view moved in since is somebody's own.
+  await page.mouse.move(700, 500);
+  await page.mouse.wheel(0, 300);
+  await rest();
+  const own = await view();
+  await page.keyboard.press("Control+z");
+  await rest();
+  check("a view moved since the layout stays where it was put", !same(own, laid) && same(await view(), own), JSON.stringify({ own, now: await view() }));
   await page.close();
 }
 
@@ -441,9 +510,8 @@ const open = async (p, { overview = true } = {}) => {
 
   for (const [name, run] of [
     ["Arrange by layer", () => window.__cvStore.getState().flowLayout()],
-    ["the radial layout", () => window.__cvStore.getState().autoLayout("radial")],
+    ["the hub and spoke layout", () => window.__cvStore.getState().autoLayout("radial")],
     ["the mesh layout", () => window.__cvStore.getState().autoLayout("force")],
-    ["the grid layout", () => window.__cvStore.getState().autoLayout("orthogonal")],
     ["Tidy", () => window.__cvStore.getState().tidyLayout()],
   ]) {
     await a.st(run);

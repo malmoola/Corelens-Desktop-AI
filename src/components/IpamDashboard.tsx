@@ -40,7 +40,7 @@ export function IpamDashboard() {
       <div className="cv-lab-bar">
         <span className="cv-help">
           {t('dash.summary', {
-            subnets: totals.subnets,
+            subnets: t('plural.subnet', { count: totals.subnets }),
             used: totals.used,
             usable: totals.usable,
           })}

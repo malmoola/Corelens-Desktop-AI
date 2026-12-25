@@ -20,6 +20,7 @@ import { t } from '../i18n';
 import type { Colouriser } from '../lib/colourise';
 import { ipc, type SshEvent } from '../lib/ipc';
 import { useStore, type SshTab } from '../state/store';
+import { isDevice } from '../lib/deviceKind';
 
 export type Held = {
   term: Terminal;
@@ -34,10 +35,165 @@ export type Held = {
    *  ended session is reopened in the same tab, and the screen stays. */
   id: string;
   reconnecting?: boolean;
+  /** Whether the screen follows the newest line: false only once the
+   *  person has scrolled up themselves, or a search has gone to a line
+   *  further up; true again when they scroll back down or type. */
+  pinned?: boolean;
+  /** Until when a scroll is taken for the person's own (a wheel, a
+   *  scrolling key, the scroll bar, a selection dragged past the edge),
+   *  rather than the screen's room changing under it. */
+  scrollingUntil?: number;
+  /** The screen's room is changing (a fit, and the frame it is drawn in):
+   *  a scroll now is the resize's, whatever the person did a moment ago. */
+  fitting?: boolean;
   /** Writes through what the colouriser is holding, a moment after the
    *  device stops talking. */
   settle?: ReturnType<typeof setTimeout>;
 };
+
+/** The keys that scroll a screen when Shift is held, as xterm reads them. */
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown']);
+/** How far a pressed pointer travels before it is a drag and not a click. */
+const DRAG_PX = 6;
+
+/**
+ * Watches how the person scrolls a screen, so that a change of the room it
+ * has (a bar opening above it, the tab shown again, the panel resized) can
+ * put it back at the newest line without undoing a scroll up they made. A
+ * resize moves the scroll position by itself, and that is not taken for
+ * theirs.
+ *
+ * Only what scrolls is theirs: the wheel, Shift with a scrolling key, the
+ * scroll bar pressed, a selection dragged. A key typed at the prompt or a
+ * click that puts the cursor in the screen is not, or the bar opened a
+ * moment after either would leave the screen where the resize put it, and
+ * out of following from then on.
+ */
+export function followScrolling(held: Held) {
+  const el = held.term.element;
+  if (!el) return;
+  const theirs = () => {
+    held.scrollingUntil = performance.now() + 1000;
+  };
+  el.addEventListener('wheel', theirs, { capture: true, passive: true });
+  el.addEventListener('keydown', (e) => {
+    if (e.shiftKey && SCROLL_KEYS.has(e.key)) theirs();
+  }, { capture: true });
+  // Where the pointer went down, while it is down: on the scroll bar (the
+  // viewport itself, the text being a layer over the rest of it) the press
+  // is a scroll; anywhere else it is one once it has become a drag, which
+  // scrolls when a selection is pulled past the edge.
+  let pressed: { x: number; y: number } | null = null;
+  el.addEventListener('pointerdown', (e) => {
+    pressed = { x: e.clientX, y: e.clientY };
+    const on = e.target as { classList?: { contains: (name: string) => boolean } } | null;
+    if (on?.classList?.contains('xterm-viewport')) theirs();
+  }, { capture: true });
+  el.addEventListener('pointermove', (e) => {
+    if (!e.buttons || !pressed) return;
+    if (Math.abs(e.clientX - pressed.x) + Math.abs(e.clientY - pressed.y) >= DRAG_PX) theirs();
+  }, { capture: true, passive: true });
+  el.addEventListener('pointerup', () => { pressed = null; }, { capture: true, passive: true });
+  const look = () => {
+    if (held.fitting || (held.scrollingUntil ?? 0) < performance.now()) return;
+    const buffer = held.term.buffer.active;
+    held.pinned = buffer.viewportY >= buffer.baseY;
+  };
+  // A wheel or the scroll bar moves the viewport element, which xterm does
+  // not report as a scroll of its own; a key (Shift+Page Up) moves the
+  // buffer, which it does.
+  el.querySelector('.xterm-viewport')?.addEventListener('scroll', look, { passive: true });
+  held.term.onScroll(look);
+  // Typing brings the screen back to the prompt, as xterm itself does.
+  held.term.onData(() => {
+    held.pinned = true;
+  });
+}
+
+/**
+ * Keeps the box a selection is drawn with off the first row while the
+ * selection itself is out of sight. xterm draws the box of a selection
+ * scrolled out of view there, over letters it has nothing to do with, which
+ * it hides: a line found and then scrolled away from left one behind.
+ */
+export function hideSelectionOutOfView(held: Held) {
+  const { term } = held;
+  const el = term.element;
+  if (!el) return;
+  const look = () => {
+    const at = term.getSelectionPosition();
+    const top = term.buffer.active.viewportY;
+    el.classList.toggle('is-selection-away', Boolean(at) && (at!.end.y < top || at!.start.y >= top + term.rows));
+  };
+  term.onSelectionChange(look);
+  term.onScroll(look);
+  // Output pushing lines out of the scrollback, and a new size.
+  term.onRender(look);
+  el.querySelector('.xterm-viewport')?.addEventListener('scroll', look, { passive: true });
+}
+
+/** After a search has gone to a match: a view that is no longer at the
+ *  newest line is the person's, who asked for that line, and stays there
+ *  when the search's bar closes or anything else changes the room. */
+export function followUnlessAway(held: Held) {
+  const buffer = held.term.buffer.active;
+  held.pinned = buffer.viewportY >= buffer.baseY;
+}
+
+/**
+ * Puts the scroll bar back where the view is. A screen taken out of the
+ * page, or hidden, loses the position of its scroll bar and not the lines
+ * it shows: the prompt was drawn with the bar at the very top, so the wheel
+ * did nothing upwards and jumped to the oldest line downwards. xterm moves
+ * the bar only when the view moves, so the view is moved a line and back.
+ * Answers whether it had to.
+ */
+function setScrollBar(held: Held): boolean {
+  const { viewportY, baseY } = held.term.buffer.active;
+  const bar = held.term.element?.querySelector('.xterm-viewport');
+  // Nothing to scroll, or no size to scroll in yet.
+  if (!bar?.clientHeight || !baseY) return false;
+  const travel = bar.scrollHeight - bar.clientHeight;
+  const line = travel / baseY;
+  if (line > 0 && Math.abs(bar.scrollTop - viewportY * line) < line) return false;
+  const step = viewportY > 0 ? -1 : 1;
+  held.term.scrollLines(step);
+  held.term.scrollLines(-step);
+  return true;
+}
+
+/** Puts a screen that follows the newest line back at it, now and once
+ *  the change of its room has been drawn. Until then a scroll is the
+ *  change's own and says nothing of where the person wants the screen. */
+export function keepAtNewest(held: Held) {
+  held.fitting = true;
+  if (held.pinned !== false) held.term.scrollToBottom();
+  requestAnimationFrame(() => {
+    // The scroll a resize causes is told at the start of a frame, before
+    // this; one frame more covers the scroll this pass itself makes.
+    const here = terminals.get(held.id) === held;
+    if (held.pinned !== false && here) held.term.scrollToBottom();
+    const settled = () => {
+      held.fitting = false;
+    };
+    // A scroll bar put back is moved in the next frame, and says so in the
+    // one after: a frame more, and that scroll is still the change's own.
+    if (here && setScrollBar(held)) requestAnimationFrame(() => requestAnimationFrame(settled));
+    else requestAnimationFrame(settled);
+  });
+}
+
+/** Fits a screen to the room it has, a following one kept at its newest
+ *  line. What the fit itself scrolls is the fit's. Throws, as the fit
+ *  does, while the screen has no size. */
+export function fitKeeping(held: Held) {
+  held.fitting = true;
+  try {
+    held.fit.fit();
+  } finally {
+    keepAtNewest(held);
+  }
+}
 
 /** Every session's screen, by the session's id. */
 export const terminals = new Map<string, Held>();
@@ -158,6 +314,37 @@ function settleEarlyEnds(tabs: SshTab[]) {
   }
 }
 
+/**
+ * Opens a new session in the tab of one that ended: its screen, scrollback
+ * and place kept, the screen re-keyed to the new session before the tab
+ * is, so nothing in between takes it for a tab that has gone.
+ */
+export function reopenIn(tabId: string, newId: string, opened?: Parameters<ReturnType<typeof useStore.getState>['reopenSshTab']>[2]) {
+  const held = terminals.get(tabId);
+  if (held) {
+    terminals.delete(tabId);
+    held.id = newId;
+    // A new session begins on a whole character.
+    held.decoder = new TextDecoder();
+    hold(held);
+  }
+  useStore.getState().reopenSshTab(tabId, newId, opened);
+}
+
+/**
+ * The ended tab a new session to the same place opens in: same address,
+ * port, protocol and way through, not a console. The one in front where it
+ * is one of them, else the newest.
+ */
+export function endedTabFor(where: { address: string; port?: number; telnet?: boolean; via?: string }): SshTab | undefined {
+  const { sshSessions, sshActive } = useStore.getState();
+  const same = sshSessions.filter((tab) =>
+    tab.status === 'closed' && !tab.console && !terminals.get(tab.id)?.reconnecting &&
+    tab.address === where.address && (tab.port ?? null) === (where.port ?? null) &&
+    Boolean(tab.telnet) === Boolean(where.telnet) && (tab.via?.address ?? null) === (where.via ?? null));
+  return same.find((tab) => tab.id === sshActive) ?? same[same.length - 1];
+}
+
 /** Drops a session's screen and everything it was holding. Also for a
  *  session that is closed without ever having had a tab. */
 export function dispose(id: string) {
@@ -191,7 +378,7 @@ export function onSessionEvent(e: SshEvent) {
   if (e.kind === 'progress') {
     const name = store.doc.pages
       .flatMap((pg) => pg.nodes)
-      .find((n) => n.type === 'device' && (n.data as { addresses?: { address: string }[] }).addresses?.some((a) => a.address === e.address));
+      .find((n) => isDevice(n) && (n.data as { addresses?: { address: string }[] }).addresses?.some((a) => a.address === e.address));
     const label = (name?.data as { label?: string } | undefined)?.label ?? e.address;
     store.setStatusMessage(t(`ssh.stage.${e.stage}`, { name: label }));
     return;

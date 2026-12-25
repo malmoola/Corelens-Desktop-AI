@@ -29,12 +29,23 @@
 //! Secrets are not compared as values: the caller scrubs both sides with
 //! the same scrub as the kept collection replies before judging, so a
 //! baseline never holds a device's secret and a result never shows one.
+//! How many of a device's lines matched with a secret taken out of them is
+//! counted ([`Judged::secrets`]), for a result to say what was not compared.
+//!
+//! **A line a collection run kept only the first word of.** A run keeps a
+//! line that names a secret with the rest of it dropped (`enable [value
+//! removed]`) where the scrub did not know the value's place, and runs kept
+//! by earlier versions did so with every such line. It stands for the
+//! baseline's line it is what is left of ([`crate::support::left_as`]). Where
+//! the baseline's line holds no secret, what the device has in its place is
+//! not known: such a line is counted apart ([`Judged::cut`]).
 
 use std::collections::HashMap;
 
 use regex::{Regex, RegexBuilder};
 
 use crate::configsearch::walk;
+use crate::support::{is_masked, left_as, Left};
 
 /// Most ignore patterns one baseline keeps.
 pub const MAX_IGNORE: usize = 100;
@@ -224,6 +235,13 @@ pub struct Judged {
     pub ignored: usize,
     /// More lines differ than are listed.
     pub truncated: bool,
+    /// Lines that match with a secret taken out of them: whether the
+    /// secret itself is the one wanted was not compared.
+    pub secrets: usize,
+    /// Lines of the baseline whose place holds only the first word of a
+    /// line, with no secret to say why: kept so by an earlier version, what
+    /// the device has there is not known.
+    pub cut: usize,
 }
 
 /// One element of a baseline line's place: the text as written, or, with a
@@ -271,9 +289,28 @@ struct Entry {
     shown_section: Vec<String>,
 }
 
+/// Whether `have`, a line of a kept reply with its place, is what is left
+/// of the line `want` at its place, where a `{{variable}}` stands for a word
+/// as it does everywhere; and how much of it that says.
+fn left_of(have: &[String], want: &[String]) -> Option<Left> {
+    if have.len() != want.len() {
+        return None;
+    }
+    let mut out = Left::ButTheSecret;
+    for (h, w) in have.iter().zip(want) {
+        if h == w || Part::of(w).matches(h) {
+            continue;
+        }
+        if left_as(h, w)? == Left::NothingElse {
+            out = Left::NothingElse;
+        }
+    }
+    Some(out)
+}
+
 /// The lines worth comparing, each with its place, and how many were set
-/// aside.
-fn entries(text: &str, ignore: &[Regex]) -> (Vec<Entry>, usize) {
+/// aside. The places of those an ignore pattern took are put in `aside`.
+fn entries(text: &str, ignore: &[Regex], aside: &mut Vec<Vec<String>>) -> (Vec<Entry>, usize) {
     let mut out = Vec::new();
     let mut ignored = 0;
     walk(text, |n, line, section| {
@@ -284,6 +321,11 @@ fn entries(text: &str, ignore: &[Regex]) -> (Vec<Entry>, usize) {
                 .any(|re| re.is_match(trimmed) || section.iter().any(|h| re.is_match(h)))
         {
             ignored += 1;
+            if !volatile(trimmed) {
+                let mut path: Vec<String> = section.to_vec();
+                path.push(trimmed.to_string());
+                aside.push(path);
+            }
             return;
         }
         let mut path: Vec<String> = section.to_vec();
@@ -312,8 +354,9 @@ fn listed(e: &Entry) -> Line {
 
 /// One configuration against one baseline.
 pub fn judge(baseline: &str, ignore: &[Regex], config: &str) -> Judged {
-    let (wanted, _) = entries(baseline, ignore);
-    let (have, ignored) = entries(config, ignore);
+    let mut aside = Vec::new();
+    let (wanted, _) = entries(baseline, ignore, &mut aside);
+    let (have, mut ignored) = entries(config, ignore, &mut Vec::new());
 
     // The device's lines by their place, for the baseline lines written out
     // in full; each is used once.
@@ -348,6 +391,46 @@ pub fn judge(baseline: &str, ignore: &[Regex], config: &str) -> Judged {
         }
     }
     missing.sort_by_key(|e| e.line);
+    // What is left of a line whose secret was dropped with the rest of it,
+    // for the baseline's lines nothing else matched; then for the lines of
+    // the baseline an ignore pattern set aside, which it is as well.
+    let dropped: Vec<usize> = (0..have.len())
+        .filter(|&i| !used[i] && have[i].path.iter().any(|p| is_masked(p)))
+        .collect();
+    let mut cut: Vec<usize> = Vec::new();
+    if !dropped.is_empty() {
+        // The lines that say which secret they lost before those that could
+        // have been any.
+        for how in [Left::ButTheSecret, Left::NothingElse] {
+            missing.retain(|w| {
+                let found = dropped
+                    .iter()
+                    .copied()
+                    .find(|&i| !used[i] && left_of(&have[i].path, &w.path) == Some(how));
+                if let Some(i) = found {
+                    used[i] = true;
+                    if how == Left::NothingElse {
+                        cut.push(i);
+                    }
+                }
+                found.is_none()
+            });
+        }
+        for path in &aside {
+            let found = dropped
+                .iter()
+                .copied()
+                .find(|&i| !used[i] && left_of(&have[i].path, path).is_some());
+            if let Some(i) = found {
+                used[i] = true;
+                ignored += 1;
+            }
+        }
+    }
+    let secrets = (0..have.len())
+        .filter(|i| used[*i] && !cut.contains(i))
+        .filter(|&i| have[i].path.last().is_some_and(|l| is_masked(l)))
+        .count();
     let extra: Vec<&Entry> = have
         .iter()
         .enumerate()
@@ -361,6 +444,8 @@ pub fn judge(baseline: &str, ignore: &[Regex], config: &str) -> Judged {
         missing: missing.into_iter().take(MAX_LINES).map(listed).collect(),
         extra: extra.into_iter().take(MAX_LINES).map(listed).collect(),
         ignored,
+        secrets,
+        cut: cut.len(),
     }
 }
 
@@ -460,6 +545,81 @@ mod tests {
             &a.replace("ntp clock-period 36028797", "ntp clock-period 17179869"),
         );
         assert_eq!((j.missing_count, j.extra_count), (0, 0), "{j:?}");
+    }
+
+    // A collection run keeps a line that names a secret as its first word
+    // alone; the baseline's is the whole line with the value marked. An
+    // unchanged device showed three lines missing and three extra.
+    #[test]
+    fn a_line_kept_without_its_value_is_the_baselines_line() {
+        let golden = "hostname {{host}}\nservice password-encryption\nenable secret 9 <removed-by-corelens>\nusername ops privilege 15 secret 9 <removed-by-corelens>\nline vty 0 4\n password 7 <removed-by-corelens>\n transport input ssh\n";
+        let kept = crate::support::redact(&golden.replace("{{host}}", "EXAMPLE-SW-A"), &[]);
+        assert!(kept.contains("service [value removed]"), "{kept}");
+        let j = judge(golden, &[], &kept);
+        assert_eq!((j.missing_count, j.extra_count), (0, 0), "{j:?}");
+        assert_eq!(j.secrets, 4, "{j:?}");
+        // As it is kept now, whole, it matches line for line, and the
+        // switch that holds no secret is not counted as one.
+        let now = crate::support::redact_scrubbed(&golden.replace("{{host}}", "EXAMPLE-SW-A"), &[]);
+        let j = judge(golden, &[], &now);
+        assert_eq!(
+            (j.missing_count, j.extra_count, j.secrets),
+            (0, 0, 3),
+            "{j:?}"
+        );
+        // A user fewer, or another in the place of the one wanted, is
+        // still a difference.
+        let j = judge(golden, &[], &kept.replace("username [value removed]\n", ""));
+        assert_eq!(
+            texts(&j.missing),
+            ["username ops privilege 15 secret 9 <removed-by-corelens>"]
+        );
+        let j = judge(golden, &[], &now.replace("username ops", "username guest"));
+        assert_eq!((j.missing_count, j.extra_count), (1, 1), "{j:?}");
+        // Under another line it is another line.
+        let j = judge(golden, &[], &kept.replace("line vty 0 4", "line con 0"));
+        assert!(j.missing_count >= 2 && j.extra_count >= 2, "{j:?}");
+        // One the baseline sets aside is set aside here too.
+        let j = judge(golden, &ignore(&["^username "]), &kept);
+        assert_eq!((j.missing_count, j.extra_count), (0, 0), "{j:?}");
+    }
+
+    // A cut line matched any line of the same first word that names a
+    // secret, and a device with another minimum length "matched".
+    #[test]
+    fn a_setting_cut_to_its_first_word_is_not_said_to_match() {
+        let golden = "hostname A\nsecurity passwords min-length 14\n";
+        // As it is kept now, it is compared.
+        let other = "hostname A\nsecurity passwords min-length 8\n";
+        let now = crate::support::redact_scrubbed(other, &[]);
+        let j = judge(golden, &[], &now);
+        assert_eq!(
+            (j.missing_count, j.extra_count, j.secrets, j.cut),
+            (1, 1, 0, 0),
+            "{j:?}"
+        );
+        // As earlier versions kept it, that it was not is said.
+        let before = crate::support::redact(other, &[]);
+        let j = judge(golden, &[], &before);
+        assert_eq!(
+            (j.missing_count, j.extra_count, j.secrets, j.cut),
+            (0, 0, 0, 1),
+            "{j:?}"
+        );
+    }
+
+    #[test]
+    fn a_cut_line_is_found_under_a_heading_with_a_variable() {
+        let golden = "router bgp {{asn}}\n neighbor 192.0.2.2 password 7 <removed-by-corelens>\ninterface {{port}}\n ip ospf authentication-key 7 <removed-by-corelens>\n";
+        let device = golden
+            .replace("{{asn}}", "65000")
+            .replace("{{port}}", "Vlan10");
+        let j = judge(golden, &[], &crate::support::redact(&device, &[]));
+        assert_eq!(
+            (j.missing_count, j.extra_count, j.secrets),
+            (0, 0, 2),
+            "{j:?}"
+        );
     }
 
     #[test]

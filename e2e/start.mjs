@@ -98,6 +98,78 @@ await settle(page);
   check("a name still opens its sample", /Campus wireless/.test(await page.evaluate(() => window.__cvStore.getState().meta?.name ?? "")));
 }
 
+// --- whatever screen the project before was left on --------------------------
+{
+  const diagramShown = () => page.evaluate(() => {
+    const flow = document.querySelector(".react-flow");
+    return !!flow && flow.getBoundingClientRect().width > 300 && document.querySelector(".cv-screen-head") === null;
+  });
+  const marked = () => page.locator(".cv-nav-item.is-current").allInnerTexts();
+  const leave = async (item) => {
+    await page.locator(".cv-nav-item", { hasText: item }).click();
+    await settle(page);
+    const was = await marked();
+    await page.evaluate(() => window.__cvStore.getState().closeProject());
+    await settle(page);
+    return was;
+  };
+  const was = await leave("Inventory");
+  check("a project is left on Inventory", JSON.stringify(was) === JSON.stringify(["Inventory"]), JSON.stringify(was));
+  await page.locator(".cv-proj-samples .cv-sample.is-chip").filter({ hasText: "Branch office" }).click();
+  await settle(page);
+  check("the sample opened next shows its diagram, not Inventory", await diagramShown(), JSON.stringify(await marked()));
+  check("with the dock on its first tab", /^Monitored objects/.test(await page.locator('.cv-panel-tabs button[role="tab"].is-active').innerText().catch(() => "")));
+
+  await leave("Settings");
+  await page.locator(".cv-project-open").first().click();
+  await settle(page);
+  check("a project opened from the list shows its diagram, not Settings", await diagramShown(), JSON.stringify(await marked()));
+
+  await page.locator(".cv-btn-help").click();
+  await settle(page);
+  check("the guide is in front", (await page.locator(".cv-screen-head").count()) === 1);
+  await page.evaluate(() => window.__cvStore.getState().closeProject());
+  await settle(page);
+  await page.evaluate(() => window.__cvStore.getState().mapNetwork("192.0.2.129", null));
+  await settle(page);
+  check("Map a network opens on Discover, not behind the guide", JSON.stringify(await marked()) === JSON.stringify(["Discover"]) && await diagramShown(), JSON.stringify(await marked()));
+  const typed = await page.locator(".cv-field", { hasText: "Seed devices" }).locator("input").inputValue().catch(() => "(no seed field)");
+  check("with its seed filled in", typed === "192.0.2.129", typed);
+}
+
+// --- an install nobody has set up yet ----------------------------------------
+{
+  const fresh = await browser.newPage({ viewport: { width: 1440, height: 900 }, newInstall: true });
+  await fresh.goto(URL, { waitUntil: "networkidle" });
+  await settle(fresh);
+  const shown = () => fresh.evaluate(() => ({ marked: [...document.querySelectorAll(".cv-nav-item.is-current")].map((e) => e.innerText.trim()), dock: document.querySelectorAll('.cv-panel-tabs button[role="tab"]').length }));
+  const open = async (name) => {
+    await fresh.locator(".cv-sample", { hasText: name }).first().click();
+    await settle(fresh);
+    return shown();
+  };
+  const leave = async () => { await fresh.evaluate(() => window.__cvStore.getState().closeProject()); await settle(fresh); };
+  const diagramOnly = (s) => JSON.stringify(s.marked) === '["Diagram"]' && s.dock === 0;
+  const first = await open("Campus wireless");
+  check("the first project a new install opens is on its diagram, the dock folded", diagramOnly(first), JSON.stringify(first));
+  // A tab asked for is for this project; the next opens on its diagram.
+  await fresh.locator(".cv-nav-item", { hasText: "Monitor" }).click();
+  await settle(fresh);
+  check("Monitor opens the dock", (await shown()).dock > 0);
+  await fresh.locator('[data-region="count-down"]').click();
+  await settle(fresh);
+  await leave();
+  const second = await open("Branch office");
+  check("and the next project is on its diagram again", diagramOnly(second), JSON.stringify(second));
+  // Opened by its own button, it stays open for the projects after.
+  await fresh.locator("button", { hasText: "Show status and events" }).first().click();
+  await settle(fresh);
+  await leave();
+  const third = await open("Campus wireless");
+  check("a dock the person opened is open for the next project", third.dock > 0, JSON.stringify(third));
+  await fresh.close();
+}
+
 // A package written before a project had pages keeps its devices and links
 // at the top of the document. It still imports, and draws.
 {
@@ -132,7 +204,7 @@ await settle(page);
   await button.click();
   await settle(fresh);
   const nav = await fresh.locator(".cv-settings-nav-item").allInnerTexts();
-  check("it opens the application's settings, and only those", JSON.stringify(nav) === JSON.stringify(["Display", "Terminal", "Licence", "Updates", "Shared projects", "Saved credentials", "Meraki API key", "FMC and ISE", "AI", "Known advisories", "Audit", "Session engines", "Support"]), JSON.stringify(nav));
+  check("it opens the application's settings, and only those", JSON.stringify(nav) === JSON.stringify(["Display", "Terminal", "Licence", "Updates", "Shared projects", "Saved credentials", "Meraki API key", "AI", "Known advisories", "Audit", "Support"]), JSON.stringify(nav));
   check("in place of the projects", (await fresh.locator('[data-region="projects"]').count()) === 0 && (await fresh.locator('[data-region="settings-application"]').count()) === 1);
   check("saying where a project's own are", /inside that project/.test(await fresh.locator('[data-hint="settings-where"]').innerText()));
   await fresh.locator(".cv-settings-nav-item", { hasText: "AI" }).click();
