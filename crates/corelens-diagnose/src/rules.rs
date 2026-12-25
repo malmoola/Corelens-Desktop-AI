@@ -133,7 +133,7 @@ fn holds(cond: &Condition, row: &Row) -> bool {
 fn per_hour(row: &Row, field: &str, of: Option<&str>) -> Option<f64> {
     let n = parse::number(&parse::text(row, field))?;
     let minutes = parse::minutes(&parse::text(row, of?))?;
-    (minutes > 0.0).then(|| n / (minutes / 60.0))
+    (minutes > 0.0).then_some(n / (minutes / 60.0))
 }
 
 /// The rows a check reads: its command's, each with the fields of the
