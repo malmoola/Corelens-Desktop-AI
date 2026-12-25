@@ -1,10 +1,11 @@
+import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import { en } from '../i18n/en';
 import { recordKind } from './recordKinds';
 import { readText } from './sourceText.fixture';
 
-const RUST = new URL('../../src-tauri/src/', import.meta.url).pathname;
+const RUST = fileURLToPath(new URL('../../src-tauri/src/', import.meta.url));
 
 /** The kinds the backend names as constants in the files that write records. */
 const NAMED: [string, RegExp][] = [

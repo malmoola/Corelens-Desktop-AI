@@ -32,7 +32,7 @@ function calls(): { file: string; folder: string | null }[] {
     const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
     const look = (n: ts.Node): void => {
       if (ts.isCallExpression(n) && n.expression.getText() === 'saveExport') {
-        found.push({ file: relative(root, path), folder: n.arguments[3]?.getText() ?? null });
+        found.push({ file: relative(root, path).replace(/\\/g, '/'), folder: n.arguments[3]?.getText() ?? null });
       }
       ts.forEachChild(n, look);
     };
