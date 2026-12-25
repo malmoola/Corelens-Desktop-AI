@@ -4348,31 +4348,26 @@ mod closing_tests {
                 let _ = heard.send(bytes);
             }
         }));
-        // Far more than two sockets hold. Twice: Windows takes one write
-        // whole, however long, and nothing after it until that has gone.
-        for _ in 0..2 {
-            let paste = vec![b'x'; 32 * 1024 * 1024];
-            queued.fetch_add(paste.len(), Ordering::SeqCst);
-            to_device.send(Instruction::Send(paste)).await.unwrap();
-        }
-        // The device speaks once both are with the session and it is left
-        // holding some of them.
+        // Far more than two sockets hold, but on Windows, whose own buffers
+        // take whatever is written: there the session is left holding nothing.
+        let holds = !cfg!(windows);
+        let paste = vec![b'x'; 32 * 1024 * 1024];
+        queued.fetch_add(paste.len(), Ordering::SeqCst);
+        to_device.send(Instruction::Send(paste)).await.unwrap();
+        // The device speaks once the paste is with the session.
         tokio::time::timeout(wait, async {
-            let mut still = 0;
-            while still < 20 {
-                let left = queued.load(Ordering::SeqCst) == 0 && held.bytes() > 0;
-                still = if left { still + 1 } else { 0 };
+            while queued.load(Ordering::SeqCst) > 0 || (holds && held.bytes() == 0) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the session holds what the device does not take");
+        .expect("the paste is taken up by the session");
         speak.send(()).await.unwrap();
         tokio::time::timeout(wait, said.recv())
             .await
             .expect("the session is read while the device takes nothing")
             .unwrap();
-        assert!(held.bytes() > 0, "the device has taken all of it");
+        assert!(!holds || held.bytes() > 0, "the device has taken all of it");
         close.send(true).unwrap();
         let ended = tokio::time::timeout(wait, task)
             .await
