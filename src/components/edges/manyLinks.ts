@@ -10,3 +10,10 @@
 import { createContext } from 'react';
 
 export const ManyLinksSelected = createContext(false);
+
+/**
+ * Whether the page is drawn only where it is in sight: a link then draws
+ * itself only while some of its line is by the window. Said once by the
+ * canvas, which is what decides it; on paper every link is drawn.
+ */
+export const LinksInSightOnly = createContext(false);

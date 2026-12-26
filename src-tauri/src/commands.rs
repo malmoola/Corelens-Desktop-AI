@@ -1073,8 +1073,9 @@ pub fn probe_history(
 ///
 /// A job, because a folder of stencils converts through LibreOffice
 /// and that takes minutes; the header shows the count and Stop ends it.
-/// What each Visio stencil converted to is kept in the data folder, so the
-/// next start converts only the stencils that are new or changed.
+/// What each Visio, EMF and WMF file converted to is kept in the data
+/// folder, so the next start converts only the files that are new or
+/// changed.
 #[tauri::command(async)]
 pub fn list_icon_library(
     state: State<'_, AppState>,

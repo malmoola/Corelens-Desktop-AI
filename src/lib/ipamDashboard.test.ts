@@ -67,7 +67,7 @@ describe('which subnets are in use', () => {
     expect(totals.subnets).toBe(4);
     expect(totals.usable).toBe(708);
     expect(totals.used).toBe(325);
-    expect(totals.byBand).toEqual({ empty: 1, light: 1, busy: 1, full: 1 });
+    expect(totals.byBand).toEqual({ empty: 1, light: 1, busy: 1, full: 1, link: 0 });
   });
 
   it('names the reclaimable ones', () => {
@@ -83,7 +83,7 @@ describe('which subnets are in use', () => {
     expect(rows).toEqual([]);
     expect(dashboardTotals(rows)).toEqual({
       subnets: 0, usable: 0, used: 0, free: 0,
-      byBand: { empty: 0, light: 0, busy: 0, full: 0 },
+      byBand: { empty: 0, light: 0, busy: 0, full: 0, link: 0 },
     });
   });
 
@@ -91,5 +91,33 @@ describe('which subnets are in use', () => {
     const rows = dashboardRows(model([block('10.0.0.1/32', 0, 0, { prefix: 32 })]));
     expect(rows[0]!.percent).toBe(0);
     expect(rows[0]!.band).toBe('empty');
+  });
+
+  it('a point-to-point subnet with both ends in use is a link in use, not nearly full', () => {
+    // Both addresses of a /30 or a /31 on the two ends of a link is exactly
+    // how such a subnet is meant to be used.
+    const rows = dashboardRows(model([
+      block('10.9.0.0/30', 2, 2, { prefix: 30 }),
+      block('10.9.0.4/31', 2, 2, { prefix: 31 }),
+      block('10.0.2.0/24', 254, 250),
+    ]));
+    const p2p = rows.filter((r) => r.cidr !== '10.0.2.0/24');
+    expect(p2p.map((r) => r.band)).toEqual(['link', 'link']);
+    expect(p2p.every((r) => r.percent === 100)).toBe(true);
+    const totals = dashboardTotals(rows);
+    expect(totals.byBand.full).toBe(1);
+    expect(totals.byBand.link).toBe(2);
+    // The subnet that does need acting on stays at the top.
+    expect(rows[0]!.cidr).toBe('10.0.2.0/24');
+  });
+
+  it('a point-to-point subnet with one end in use, or a larger subnet in full use, bands as before', () => {
+    const rows = dashboardRows(model([
+      block('10.9.0.0/30', 2, 1, { prefix: 30 }),
+      block('10.9.1.0/29', 6, 6, { prefix: 29 }),
+    ]));
+    const band = Object.fromEntries(rows.map((r) => [r.cidr, r.band]));
+    expect(band['10.9.0.0/30']).toBe('light');
+    expect(band['10.9.1.0/29']).toBe('full');
   });
 });

@@ -44,7 +44,7 @@ import {
   Ground, TIER_STEP, besideWhatStays, clearOf, originOf, ringFigure,
   type LayoutResult, type LayoutScope, type Point, type Rect,
 } from './layoutPieces';
-import { placesOnRing, scopeTiers, structureOf, type Structure, type Unit, type UnitLink } from './layoutUnits';
+import { inBand, placesOnRing, scopeTiers, structureOf, type Structure, type Unit, type UnitLink } from './layoutUnits';
 import { countCrossings } from './linkCrossings';
 import { linesDrawn } from './linesDrawn';
 import { linksOver, mostlyDrawn, type ThroughDevice } from './linksThrough';
@@ -274,7 +274,7 @@ export function tierLayout(scope: LayoutScope): LayoutResult {
   // What a device of another block feeds from above: the switch of a
   // section, cabled to the firewalls outside it.
   const fed = new Set<string>();
-  for (const l of scope.links) {
+  for (const l of inBand(scope.links)) {
     const a = result.blockOf.get(l.source);
     const b = result.blockOf.get(l.target);
     if (a === undefined || b === undefined || a === b) continue;

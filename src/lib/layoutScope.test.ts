@@ -225,3 +225,21 @@ describe('the way a route goes and the way out', () => {
     expect(drawn('Was 0.0.0.0/0 until spring.')).toBeUndefined();
   });
 });
+
+describe('a cable on a port named like a management port', () => {
+  const node = (id: string, deviceType: string): TopoNode => ({ id, type: 'device', position: { x: 0, y: 0 }, width: 76, height: 76, data: { label: id, deviceType, tags: [], addresses: [] } }) as unknown as TopoNode;
+  const cable = (source: string, target: string, sourcePortLabel: string, targetPortLabel: string): TopoEdge =>
+    ({ id: `${source}-${target}`, source, target, data: { sourcePortLabel, targetPortLabel } }) as unknown as TopoEdge;
+
+  it('still places a server whose own port is em1: only a switch\'s management port is out of band', () => {
+    const nodes = [node('sw', 'access-switch'), node('srv', 'server'), node('fw', 'firewall')];
+    const links = layoutLinks(nodes, [cable('srv', 'sw', 'em1', 'Gi1/0/5'), cable('fw', 'sw', 'mgmt', 'Gi1/0/6')]);
+    expect(links.map((l) => !!l.outOfBand)).toEqual([false, false]);
+  });
+
+  it('is out of band at a switch\'s own management port', () => {
+    const nodes = [node('sw', 'access-switch'), node('rtr', 'router')];
+    const links = layoutLinks(nodes, [cable('sw', 'rtr', 'mgmt0', 'ether5')]);
+    expect(links.map((l) => !!l.outOfBand)).toEqual([true]);
+  });
+});

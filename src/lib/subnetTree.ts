@@ -4,6 +4,7 @@
  * how full it is, so the tree answers "where is there room" at a glance.
  */
 import type { IpamBlock, IpamContainerNode, IpamModel } from './ipam';
+import { linkInUse } from './ipam';
 
 export interface SubnetTreeRow {
   /** `c:<id>` for a container, `<vrf>|<cidr>` for a subnet — the key the
@@ -22,8 +23,10 @@ export interface SubnetTreeRow {
 
 export const subnetKey = (b: Pick<IpamBlock, 'vrfId' | 'cidr'>): string => `${b.vrfId}|${b.cidr}`;
 
-/** How full, as a band: the meter's colour. */
-export function fillBand(used: number, usable: number): 'low' | 'high' | 'full' {
+/** How full, as a band: the meter's colour. A point-to-point subnet with both
+ *  ends in use is `link`, drawn without a warning colour. */
+export function fillBand(used: number, usable: number, cidr = ''): 'low' | 'high' | 'full' | 'link' {
+  if (linkInUse({ cidr, used, usable })) return 'link';
   const pct = usable > 0 ? (used / usable) * 100 : 0;
   return pct >= 90 ? 'full' : pct >= 75 ? 'high' : 'low';
 }

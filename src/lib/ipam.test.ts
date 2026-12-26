@@ -639,3 +639,35 @@ describe('the export carries where, whose and which device', () => {
       .toEqual(['HQ', 'LAB-SW-A', 'Gi0/5', 'cctv', 'CKT-1']);
   });
 });
+
+describe('point-to-point subnets', () => {
+  it('a /30 or /31, or an IPv6 /126 or /127, with every usable address taken is a link in use', async () => {
+    const { linkInUse, isPointToPoint } = await import('./ipam');
+    expect(isPointToPoint('10.9.0.0/30')).toBe(true);
+    expect(isPointToPoint('10.9.0.0/31')).toBe(true);
+    expect(isPointToPoint('2001:db8::/126')).toBe(true);
+    expect(isPointToPoint('2001:db8::/127')).toBe(true);
+    expect(isPointToPoint('10.9.0.0/29')).toBe(false);
+    expect(isPointToPoint('10.9.0.1/32')).toBe(false);
+    expect(isPointToPoint('2001:db8::/64')).toBe(false);
+    expect(linkInUse({ cidr: '10.9.0.0/30', used: 2, usable: 2 })).toBe(true);
+    expect(linkInUse({ cidr: '10.9.0.0/30', used: 1, usable: 2 })).toBe(false);
+    expect(linkInUse({ cidr: '10.9.0.0/24', used: 254, usable: 254 })).toBe(false);
+  });
+
+  it('the register built from two ends of a /30 makes it a link in use', async () => {
+    const { linkInUse } = await import('./ipam');
+    const end = (id: string, own: string) =>
+      device(id, id.toUpperCase(), [own], {
+        discoveredVia: 'Logged in',
+        inventory: { collectedAt: 0, ports: [], vlans: [], spanningTree: [], routes: [
+          { family: 4, prefix: '198.51.100.4/30', protocol: 'connected', nextHops: [], interface: 'Te1/1' },
+        ] },
+      });
+    const model = buildIpam([end('r1', '198.51.100.5'), end('r2', '198.51.100.6')], undefined);
+    const b = model.blocks.find((x) => x.cidr === '198.51.100.4/30');
+    expect(b).toBeDefined();
+    expect(utilisation(b!)).toBe(100);
+    expect(linkInUse(b!)).toBe(true);
+  });
+});

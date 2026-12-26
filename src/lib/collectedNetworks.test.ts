@@ -217,6 +217,32 @@ describe('the roles of a collected network', () => {
     expect(row('pve-1')).toBeGreaterThan(row('ONYX-1'));
   });
 
+  // The leaf whose management port is plugged into the branch router hung
+  // the spine under the other leaf, and stood itself under that router.
+  it('arranged by layer, a small rack stands its spine over both leaves, whatever a leaf\'s management port is plugged into', () => {
+    const built = buildTopology({ devices: network('edge-and-rack'), notVisited: [] }, 'p', { views: { physical: 'physical', logical: 'logical' } });
+    const at = (name: string) => built.nodes.find((n) => (n.data as DeviceNodeData).label === name)!;
+    expect((at('cl-leaf1').data as DeviceNodeData).role).toBe('Access');
+    expect((at('nv-leaf2').data as DeviceNodeData).role).toBe('Access');
+    const { placed } = arrangePage(built.nodes, built.edges, tierLayout);
+    for (const y of [(l: string) => at(l).position.y, (l: string) => placed.get(at(l).id)!.y]) {
+      expect(y('sonic-spine1')).toBeLessThan(y('cl-leaf1'));
+      expect(y('cl-leaf1')).toBe(y('nv-leaf2'));
+      expect(y('cl-leaf1b')).toBe(y('cl-leaf1'));
+    }
+  });
+
+  it('arranged by layer, a rack\'s servers stand under their switch, the one nothing is linked to as well', () => {
+    const built = buildTopology({ devices: network('datacenter-rack'), notVisited: [] }, 'p', { views: { physical: 'physical', logical: 'logical' } });
+    const at = (name: string) => built.nodes.find((n) => (n.data as DeviceNodeData).label === name)!;
+    const { placed } = arrangePage(built.nodes, built.edges, tierLayout);
+    for (const y of [(l: string) => at(l).position.y, (l: string) => placed.get(at(l).id)!.y]) {
+      expect(y('OS10-1')).toBeLessThan(y('ONYX-1'));
+      expect(y('pve-1')).toBeGreaterThan(y('ONYX-1'));
+      expect(y('lnx-1')).toBeGreaterThan(y('ONYX-1'));
+    }
+  });
+
   it('draws each switch as what it is, and the layers follow', () => {
     const built = buildTopology({ devices: network('campus'), notVisited: [] }, 'p');
     const drawn = new Map(built.nodes.map((n) => [(n.data as DeviceNodeData).label, n]));

@@ -18,6 +18,13 @@ import type { ColourBy } from '../lib/tinting';
 export type CanvasTheme = 'standard' | 'blueprint-classic';
 export const CANVAS_THEMES: readonly CanvasTheme[] = ['standard', 'blueprint-classic'];
 export const BLUEPRINT_THEME: CanvasTheme = 'blueprint-classic';
+/** The width a device's name wraps at in the theme (its stylesheet's
+ *  `max-width` for `.cv-glyph-label`). */
+export const BLUEPRINT_NAME_WRAP = 132;
+/** The face its names are written in, in capitals (the stylesheet's
+ *  `--bp-font`, weight and letter spacing for `.cv-glyph-label`): what a
+ *  name is measured by where it is cut to its room. */
+export const BLUEPRINT_NAME_FACE = { family: 'Arial, Helvetica, Inter, sans-serif', weight: 700, spacingEm: 0.01 } as const;
 
 export function isCanvasTheme(v: unknown): v is CanvasTheme {
   return typeof v === 'string' && (CANVAS_THEMES as readonly string[]).includes(v);

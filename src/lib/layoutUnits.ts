@@ -34,6 +34,12 @@
  *    hanging off it alone (a firewall on a stick, a second provider)
  *    stands beside the unit it shares its neighbour with.
  *
+ * 6. **What decides nothing.** A cable into a switch's management port is
+ *    the out-of-band network: it is drawn and kept clear like any other,
+ *    but no device is fed, hung or ranked by it. A device linked to nothing
+ *    stands in the row of the lowest of what is linked of its tier or
+ *    above, never in the first row beside the way out.
+ *
  * Everything here is settled by counts and names, never by where a device
  * stands or by the order the page lists it in.
  */
@@ -62,7 +68,15 @@ export interface UnitLink {
   /** How the page draws it, where that is known: in runs with corners when
    *  nothing is said, which is how a link is drawn unless asked otherwise. */
   drawn?: 'straight' | 'curved' | 'cornered';
+  /** A cable into a switch's management port. It is drawn and measured like
+   *  any other, but says nothing of tiers: what a switch's out-of-band port
+   *  is plugged into is not above it. */
+  outOfBand?: boolean;
 }
+
+/** The links that say which device stands above which: every one but a
+ *  cable into a management port. */
+export const inBand = <L extends UnitLink>(links: readonly L[]): L[] => links.filter((l) => !l.outOfBand);
 
 export interface Unit {
   /** The first member's id: a name for the unit that outlives the run. */
@@ -133,7 +147,8 @@ const PAIR_PART = 0.75;
  * proved on the link between the two stands. Before that, two linked
  * switches that share nearly all of their neighbours are given one tier.
  */
-export function scopeTiers(devices: readonly UnitDevice[], links: readonly UnitLink[]): Map<string, number> {
+export function scopeTiers(devices: readonly UnitDevice[], all: readonly UnitLink[]): Map<string, number> {
+  const links = inBand(all);
   const tier = tiersFor(
     devices.map((d) => ({ id: d.id, deviceType: d.deviceType })),
     links.map((l) => ({ source: l.source, target: l.target, direction: l.direction })),
@@ -338,15 +353,24 @@ export function structureOf(devices: readonly UnitDevice[], links: readonly Unit
   const inside: UnitLink[] = [];
   const many = new Map<string, number>();
   const both = (a: string, b: string) => (a < b ? `${a}\u0001${b}` : `${b}\u0001${a}`);
+  // A cable into a switch's management port is a link like any other to
+  // the drawing, but not to what stands above what: `over` leaves it out.
+  const bandSets = new Map<string, Set<string>>(ids.map((id) => [id, new Set<string>()]));
   for (const l of links) {
     if (l.source === l.target || !byId.has(l.source) || !byId.has(l.target)) continue;
     sets.get(l.source)!.add(l.target);
     sets.get(l.target)!.add(l.source);
+    if (!l.outOfBand) {
+      bandSets.get(l.source)!.add(l.target);
+      bandSets.get(l.target)!.add(l.source);
+    }
     inside.push(l);
     many.set(both(l.source, l.target), (many.get(both(l.source, l.target)) ?? 0) + 1);
   }
   const adj = new Map<string, string[]>([...sets].map(([id, s]) => [id, [...s].sort()]));
+  const over = new Map<string, string[]>([...bandSets].map(([id, s]) => [id, [...s].sort()]));
   const deg = (id: string) => adj.get(id)!.length;
+  const degOver = (id: string) => over.get(id)!.length;
   const { upstream } = proven(inside);
 
   // 1. Tiers.
@@ -358,14 +382,14 @@ export function structureOf(devices: readonly UnitDevice[], links: readonly Unit
   //    and is not what it plugs into.
   const lowered: [string, number][] = [];
   for (const d of ids) {
-    const all = adj.get(d)!;
+    const all = over.get(d)!;
     if (all.length === 0) continue;
     if (WAY_OUT.has(byId.get(d)!.deviceType) || upstream.has(d)) continue;
     const td = tier.get(d)!;
     if (!all.every((n) => tier.get(n)! > td)) continue;
-    const ns = all.length <= 2 ? all : all.filter((n) => deg(n) > 1);
+    const ns = all.length <= 2 ? all : all.filter((n) => degOver(n) > 1);
     if (ns.length === 0 || ns.length > 2) continue;
-    const fed = ns.some((n) => options.fed?.has(n) || adj.get(n)!.some((m) => m !== d && !ns.includes(m) && tier.get(m)! < tier.get(n)! && deg(m) >= 2));
+    const fed = ns.some((n) => options.fed?.has(n) || over.get(n)!.some((m) => m !== d && !ns.includes(m) && tier.get(m)! < tier.get(n)! && degOver(m) >= 2));
     if (!fed) continue;
     const to = Math.max(...ns.map((n) => tier.get(n)!)) + 0.5;
     if (all.every((n) => ns.includes(n) || tier.get(n)! > to)) lowered.push([d, to]);
@@ -415,7 +439,7 @@ export function structureOf(devices: readonly UnitDevice[], links: readonly Unit
     const degs = comp.map((id) => same(id).length).sort((a, b) => a - b);
     const median = degs[Math.floor(degs.length / 2)]!;
     const most = degs[degs.length - 1]!;
-    const fed = comp.filter((id) => options.fed?.has(id) || adj.get(id)!.some((o) => tier.get(o)! < t));
+    const fed = comp.filter((id) => options.fed?.has(id) || over.get(id)!.some((o) => tier.get(o)! < t));
     // Spines and their leaves: two or more members with the most links in
     // the group and none between themselves, every other member on at
     // least two of them and on at most one member that is no spine (its
@@ -579,7 +603,7 @@ export function structureOf(devices: readonly UnitDevice[], links: readonly Unit
   const parents = new Map<Unit, Map<Unit, number>>(units.map((u) => [u, new Map()]));
   for (const a of ids) {
     const ua = unitOf.get(a)!;
-    for (const b of adj.get(a)!) {
+    for (const b of over.get(a)!) {
       const ub = unitOf.get(b)!;
       if (ua === ub || ua.key >= ub.key) continue;
       const of = parents.get(ub)!;
@@ -621,6 +645,21 @@ export function structureOf(devices: readonly UnitDevice[], links: readonly Unit
     if (rank < 0) rank = level.above + 1;
     u.rank = rank;
     if (rank > level.here) level.here = rank;
+  }
+  // A device linked to nothing is not the top of anything: a server nothing
+  // says the switch of stands in the row of the lowest of what is linked of
+  // its tier or above, and a row below all of it where its tier is lower
+  // still, never in the first row beside the way out.
+  const linked = units.filter((u) => u.members.some((m) => deg(m) > 0));
+  if (linked.length > 0) {
+    for (const u of units) {
+      if (u.members.some((m) => deg(m) > 0)) continue;
+      const t = unitTier(u);
+      const over = linked.filter((o) => unitTier(o) <= t);
+      if (over.length === 0) continue;
+      const deepest = Math.max(...over.map((o) => o.rank));
+      u.rank = over.length === linked.length && linked.every((o) => unitTier(o) < t) ? deepest + 1 : deepest;
+    }
   }
   const roots: Unit[] = [];
   for (const u of units) {

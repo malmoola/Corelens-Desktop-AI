@@ -77,7 +77,10 @@ const open = async (p, { overview = true } = {}) => {
     new MutationObserver((records) => {
       const paths = new Set();
       for (const r of records) {
-        if (r.type === "attributes" && r.target.classList?.contains("react-flow__edge-path") && (r.target.getAttribute("d") ?? "").includes("A")) paths.add(r.target);
+        // A hop is an arc in the link's path; on a page drawn only where it
+        // is in sight the line stops at each hop, whose arc is in a path of
+        // its own beside it, and the link says how many it is drawn with.
+        if (r.type === "attributes" && r.target.classList?.contains("react-flow__edge-path") && ((r.target.getAttribute("d") ?? "").includes("A") || r.target.hasAttribute("data-hops"))) paths.add(r.target);
       }
       if (paths.size) window.__hopTurns.push(paths.size);
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["d"] });
@@ -308,9 +311,13 @@ const open = async (p, { overview = true } = {}) => {
   const page = await open(packageOf("hops", "Hops", nodes, edges), { overview: false });
   const st = (fn, arg) => page.evaluate(fn, arg);
   const drawn = () => st(() => {
-    const paths = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => e.getAttribute("d") ?? "");
-    const hops = paths.map((d) => (d.match(/A/g) ?? []).length);
-    return { links: paths.length, hops: hops.reduce((a, b) => a + b, 0), hopping: hops.filter((n) => n > 0).length, most: Math.max(0, ...hops), least: Math.min(...hops.filter((n) => n > 0), Infinity) };
+    // The page is one drawn only where it is in sight: its hops are in a
+    // path of their own beside each line, counted by the link, and no arc
+    // is in a line.
+    const paths = [...document.querySelectorAll(".react-flow__edge-path")];
+    const hops = paths.map((e) => Number(e.getAttribute("data-hops") ?? 0));
+    const arcs = paths.reduce((n, e) => n + ((e.getAttribute("d") ?? "").match(/A/g) ?? []).length, 0);
+    return { links: paths.length, hops: hops.reduce((a, b) => a + b, 0), hopping: hops.filter((n) => n > 0).length, most: Math.max(0, ...hops), least: Math.min(...hops.filter((n) => n > 0), Infinity), arcs, beside: [...document.querySelectorAll(".cv-edge-hops")].reduce((n, e) => n + ((e.getAttribute("d") ?? "").match(/A/g) ?? []).length, 0) };
   });
   // Every link is drawn whatever part of the page the window shows.
   await st(() => window.__cvStore.getState().requestFit());
@@ -318,6 +325,7 @@ const open = async (p, { overview = true } = {}) => {
   const all = await drawn();
   check("every link is drawn", all.links === 2 * N, JSON.stringify(all));
   check("each link across hops over each link down, and no link down hops", all.hops === N * N && all.hopping === N && all.most === N && all.least === N, JSON.stringify(all));
+  check("on a page of this size the hops are drawn beside the line, which has no arc in it", all.arcs === 0 && all.beside === N * N, JSON.stringify(all));
   const turns = await st(() => window.__hopTurns);
   check("the links learn of their hops over several turns, not all at once", turns.length >= 3 && Math.max(...turns) < N, JSON.stringify(turns));
 
@@ -341,8 +349,8 @@ const open = async (p, { overview = true } = {}) => {
   const after = await drawn();
   check("a link moved, every hop over it moves with it and none is lost", after.hops === N * N && after.hopping === N, JSON.stringify(after));
   const row = await st(() => {
-    const d = document.querySelector('.react-flow__edge[data-id="row3"] .react-flow__edge-path')?.getAttribute("d") ?? "";
-    return [...d.matchAll(/A[^L]*? ([\d.]+),[\d.]+L/g)].map((m) => Number(m[1])).slice(6, 9);
+    const d = document.querySelector('.react-flow__edge[data-id="row3"] .cv-edge-hops')?.getAttribute("d") ?? "";
+    return [...d.matchAll(/A[^MA]*? ([\d.]+),[\d.]+/g)].map((m) => Number(m[1])).slice(6, 9);
   });
   // The hop that was over the eighth link down now ends 40 px further on.
   check("the hop is where the link now is", row.length === 3 && Math.abs(row[1] - row[0] - (STEP + 40)) < 1 && Math.abs(row[2] - row[1] - (STEP - 40)) < 1, JSON.stringify(row));
@@ -368,7 +376,7 @@ const open = async (p, { overview = true } = {}) => {
   const st = (fn, arg) => page.evaluate(fn, arg);
   const SAID = "more crossings than are drawn with hops";
   const drawn = () => st(() => {
-    const hops = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => ((e.getAttribute("d") ?? "").match(/A/g) ?? []).length);
+    const hops = [...document.querySelectorAll(".react-flow__edge-path")].map((e) => Number(e.getAttribute("data-hops") ?? 0));
     return { links: hops.length, hops: hops.reduce((a, b) => a + b, 0), most: Math.max(0, ...hops), counts: [...new Set(hops)].sort((a, b) => a - b) };
   });
   await st(() => window.__cvStore.getState().requestFit());

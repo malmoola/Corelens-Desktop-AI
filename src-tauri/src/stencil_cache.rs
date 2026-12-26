@@ -1,6 +1,6 @@
-//! What converting a Visio stencil produced, kept in the data folder so the
-//! next scan of the same icon folder converts only the stencils that are
-//! new or changed. An entry is keyed by the stencil file's path, its size
+//! What converting a Visio stencil, an EMF or a WMF produced, kept in the
+//! data folder so the next scan of the same icon folder converts only the
+//! files that are new or changed. An entry is keyed by the file's path, its size
 //! and its modified time, and by the converter's identity: a file that
 //! changed, or a converter that did, is converted again. A failure is
 //! never kept. The cache is derived data: losing it costs a conversion,
@@ -22,10 +22,14 @@ use sha2::{Digest, Sha256};
 pub const FOLDER: &str = "stencil-cache";
 const INDEX: &str = "index.json";
 /// The most the entries may hold together on disk; the least recently
-/// used go first beyond it.
-pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
-/// The most entries kept.
-pub const MAX_ENTRIES: usize = 4000;
+/// used go first beyond it. As much artwork as the palette takes at once:
+/// a library the palette holds whole is kept whole, so no start converts
+/// part of it again for want of room, and the cache is never larger than
+/// the largest library the app will hold.
+pub const MAX_BYTES: u64 = crate::icons::MAX_LIBRARY_BYTES as u64;
+/// The most entries kept: one per converted file, and a file is kept only
+/// when it gave at least one drawing, so as many as the palette holds icons.
+pub const MAX_ENTRIES: usize = crate::icons::MAX_ICONS;
 /// The index's own shape; an index of another shape is started afresh.
 const SHAPE: u32 = 1;
 

@@ -90,12 +90,16 @@ export interface Footprint {
 
 const wide = (text: string, size: number, bold: boolean) => textWidth(text, size, bold) * WIDER_FACE;
 
+/** How wide a name is written on one line at a size, by the same measure. */
+export const nameWidth = (text: string, size = 12): number => wide(text, size, true);
+
 /**
  * A name as the lines the canvas writes it on: broken at its spaces, and
  * after a hyphen that a letter follows, where the line would pass 190 px.
  * A part with nowhere to break stays on one line, however long.
+ * `max` is that width where a theme writes names narrower.
  */
-export function nameLines(label: string, size = 12): { lines: number; width: number } {
+export function nameLines(label: string, size = 12, max = NAME_MAX): { lines: number; width: number } {
   const text = label.trim();
   if (!text) return { lines: 0, width: 0 };
   const space = wide(' ', size, true);
@@ -108,7 +112,7 @@ export function nameLines(label: string, size = 12): { lines: number; width: num
     parts.forEach((part, i) => {
       const w = wide(part, size, true);
       const joined = line === 0 ? w : line + (i === 0 ? space : 0) + w;
-      if (line > 0 && joined > NAME_MAX) {
+      if (line > 0 && joined > max) {
         widest = Math.max(widest, line);
         lines += 1;
         line = w;
@@ -119,7 +123,7 @@ export function nameLines(label: string, size = 12): { lines: number; width: num
   }
   widest = Math.max(widest, line);
   // A wrapped name's block is as wide as a name may be.
-  return { lines, width: lines > 1 ? Math.max(NAME_MAX, widest) : widest };
+  return { lines, width: lines > 1 ? Math.max(max, widest) : widest };
 }
 
 export function footprintOf(src: FootprintSource): Footprint {

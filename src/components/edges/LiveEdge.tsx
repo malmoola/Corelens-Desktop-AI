@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BaseEdge,
@@ -6,7 +6,9 @@ import {
   getBezierPath,
   getSmoothStepPath,
   getStraightPath,
+  useStore as useFlowStore,
   type EdgeProps,
+  type ReactFlowState,
 } from '@xyflow/react';
 
 import { followPointer } from '../../lib/pointerDrag';
@@ -21,13 +23,14 @@ import { capPath, capsFor, doubleStroke, strokeFor } from '../../lib/linkStyle';
 import { doublePath } from '../../lib/doublePath';
 import { BLUEPRINT_THEME, CANVAS_INK, WAN_BOLT_PATH, blueprintCaps, blueprintStroke } from '../../themes/blueprint-classic';
 import { lineColourOf } from '../../lib/drawnLinks';
-import { ManyLinksSelected } from './manyLinks';
+import { LinksInSightOnly, ManyLinksSelected } from './manyLinks';
 import { withJumps } from '../../lib/lineJumps';
 import { cableTag, centreLabel } from '../../lib/cables';
 import { cssOf } from '../../lib/textStyle';
 import { CORNER_RADIUS } from '../../lib/avoidRoute';
 import { type LinkLayout, canvasShapeOf, orthoPoints } from '../../lib/linkLayout';
 import { linkPath } from '../../lib/linkPath';
+import { SIGHT_KEEP, SIGHT_MARGIN, hopWindow, isLongLink, hopsInWindow, lineInSight, sightLineOf } from '../../lib/flowCull';
 import { fractionWhereYReaches, nearestFraction, pointAtFraction } from '../../lib/pathMeasure';
 import type { Side } from '../../lib/routeLinks';
 import { linkLayoutOf, useLabelShift, useLinkLayout } from '../../state/linkLayoutStore';
@@ -203,6 +206,11 @@ function linkTooltip(p: { source: string; target: string; data: LinkData }): str
   };
   if (!sp && !tp) return t('link.tip.ends', ends);
   return bundleMembers ? t('link.tip.portChannel', { ...ends, members: bundleMembers[2]! }) : t('link.tip.ports', ends);
+}
+
+/** Whether two lists of hops are the same hops in the same order. */
+function sameHops(a: readonly { x: number; y: number }[], b: readonly { x: number; y: number }[]): boolean {
+  return a === b || (a.length === b.length && a.every((p, i) => p.x === b[i]!.x && p.y === b[i]!.y));
 }
 
 function LiveEdgeInner(props: EdgeProps) {
@@ -797,19 +805,57 @@ function LiveEdgeInner(props: EdgeProps) {
   // This link's own crossings, as of the settled register: it re-renders when
   // they change, not whenever some other link's path does.
   const hopsChanged = useCallback((told: () => void) => subscribeJumps(id, told), [id]);
-  const hops = useSyncExternalStore(hopping ? hopsChanged : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
-  const drawnPath = useMemo(() => {
-    if (wps.length > 0 || wpDrag) return livePath;
-    if (hops.length === 0) return edgePath;
+  const everyHop = useSyncExternalStore(hopping ? hopsChanged : noSubscribe, () => (hopping ? jumpPointsOf(id, hopRadius * 2) : NO_HOPS));
+  // On a page drawn only where it is in sight, the hops by the window: a
+  // link that runs the length of the page is drawn with the few it has
+  // there, not with every one along it (lib/flowCull.ts). The same list
+  // for as long as the same hops are in it, so the path is written again
+  // only when one comes or goes.
+  const inSightOnly = useContext(LinksInSightOnly);
+  // A long link's alone; a short one is drawn as on any page.
+  const hopsApart = inSightOnly && isLongLink(sourceX, sourceY, targetX, targetY);
+  const windowed = hopsApart && everyHop.length > 0;
+  // Asked of the view as it moves, and answered with the list it gave last
+  // while the same hops are in it: the link is drawn again when one of its
+  // own hops comes or goes, not each time the window has moved on.
+  const hopsKept = useRef<{ window: string; of: typeof everyHop; hops: typeof everyHop } | null>(null);
+  const hops = useFlowStore(
+    useCallback(
+      (s: ReactFlowState) => {
+        if (!windowed) return everyHop;
+        const window = hopWindow(s.transform, s.width, s.height);
+        const kept = hopsKept.current;
+        if (kept && kept.window === window && kept.of === everyHop) return kept.hops;
+        const now = hopsInWindow(everyHop, window);
+        const hops = kept && sameHops(kept.hops, now) ? kept.hops : now;
+        hopsKept.current = { window, of: everyHop, hops };
+        return hops;
+      },
+      [windowed, everyHop],
+    ),
+  );
+  // `drawnPath` is the line; `hopPath` its hops where they are drawn in a
+  // path of their own, which is on a long link of a page drawn only where
+  // it is in sight: such a page is painted again on every frame of a pan,
+  // and an arc in a long link is what costs most there (lib/lineJumps.ts).
+  const [drawnPath, hopPath, hopsDrawn] = useMemo((): [string, string, number] => {
+    if (wps.length > 0 || wpDrag) return [livePath, '', 0];
+    if (hops.length === 0) return [edgePath, '', 0];
     // A hop no longer on the path — the link has moved since the register
     // settled — is not drawn; `withJumps` only cuts hops into its own runs.
-    return withJumps(edgePath, hops as { x: number; y: number }[], hopRadius);
-  }, [edgePath, livePath, wps.length, wpDrag, hops, hopRadius]);
-
+    const tally = { hops: 0 };
+    const apart = hopsApart ? { d: '' } : undefined;
+    const line = withJumps(edgePath, hops as { x: number; y: number }[], hopRadius, { apart, tally });
+    return [line, apart?.d ?? '', tally.hops];
+  }, [edgePath, livePath, wps.length, wpDrag, hops, hopRadius, hopsApart]);
+  // What is pointed at, and what glows round the line: the line without
+  // its hops where those are apart, so there is no gap in either.
+  const wholePath = hopPath ? edgePath : drawnPath;
   // A bundle is two thin lines with whatever is under the link showing
   // between them, each a path of its own: see doublePath.ts.
   const pair = useMemo(() => (double ? doubleStroke(width, selected) : null), [double, width, selected]);
   const pairPath = useMemo(() => (pair ? doublePath(drawnPath, pair.off) : ''), [pair, drawnPath]);
+  const pairHops = useMemo(() => (pair && hopPath ? doublePath(hopPath, pair.off) : ''), [pair, hopPath]);
 
   const dash = isLeader ? (data.lineStyle === 'solid' ? undefined : '4 4') : stroke.dash;
   const caps = isLeader
@@ -866,7 +912,7 @@ function LiveEdgeInner(props: EdgeProps) {
   const band = (
           <path
             data-id={id}
-            d={drawnPath}
+            d={wholePath}
             className="nodrag nopan"
             // Not while a button is held: a pan or a drag passing over links is
             // not pointing at any of them, and tracing each in turn flickered
@@ -892,6 +938,16 @@ function LiveEdgeInner(props: EdgeProps) {
           </path>
   );
 
+  const lineStyle: CSSProperties = {
+    stroke: lineColor,
+    strokeWidth: isLeader ? 1 : pair ? pair.width : selected ? width + 1.5 : width,
+    strokeDasharray: dash,
+    opacity: isLeader ? 0.85 : status === 'disabled' ? 0.55 : 1,
+    // Colour changes ease rather than snapping, so a status flip reads as
+    // a transition instead of a jump cut.
+    transition: 'stroke 350ms ease, stroke-width 150ms ease',
+  };
+
   return (
     <>
       {(startShape || endShape) && (
@@ -910,7 +966,7 @@ function LiveEdgeInner(props: EdgeProps) {
           of its own for the compositor, one more per live link. */}
       {animate && (
         <path
-          d={drawnPath}
+          d={wholePath}
           fill="none"
           stroke={color}
           strokeWidth={width + 6}
@@ -925,7 +981,7 @@ function LiveEdgeInner(props: EdgeProps) {
           page said nothing. A stroke and not a shadow, so a box let go over a
           site, which selects every link it catches, costs a stroke each. */}
       {selected && (
-        <path d={drawnPath} fill="none" stroke="var(--canvas-accent)" strokeWidth={width + 9} strokeLinecap="round" strokeOpacity={0.5} className="cv-edge-glow" />
+        <path d={wholePath} fill="none" stroke="var(--canvas-accent)" strokeWidth={width + 9} strokeLinecap="round" strokeOpacity={0.5} className="cv-edge-glow" />
       )}
 
       {/* A flowing dash crawl under the dots was tried here and cut: SMIL on
@@ -940,27 +996,30 @@ function LiveEdgeInner(props: EdgeProps) {
         path={pairPath || drawnPath}
         data-kind={double ? 'bundle' : undefined}
         data-dots={dotCount || undefined}
-        style={{
-          stroke: lineColor,
-          strokeWidth: isLeader ? 1 : pair ? pair.width : selected ? width + 1.5 : width,
-          strokeDasharray: dash,
-          opacity: isLeader ? 0.85 : status === 'disabled' ? 0.55 : 1,
-          // Colour changes ease rather than snapping, so a status flip reads as
-          // a transition instead of a jump cut.
-          transition: 'stroke 350ms ease, stroke-width 150ms ease',
-        }}
+        data-hops={hopsDrawn || undefined}
+        // Where a solid line stops for a hop drawn beside it, it ends
+        // square: half its width on, which is the foot of the hop's arc,
+        // so no notch is left where the two meet.
+        style={hopPath && !dash ? { ...lineStyle, strokeLinecap: 'square' } : lineStyle}
         markerEnd={double ? undefined : markerEnd}
         markerStart={double ? undefined : markerStart}
         // The engine's own wide, invisible path is what makes a thin line
         // practical to point at below the devices; the band in the label
         // layer does the same above them and carries the tooltip. A third
-        // path here used to duplicate both.
-        interactionWidth={18}
+        // path here used to duplicate both. Where the hops are apart the
+        // line stops at each, so the wide path is drawn here, whole.
+        interactionWidth={hopPath ? 0 : 18}
       />
+      {hopPath && (
+        <>
+          <path d={pairHops || hopPath} fill="none" className="cv-edge-hops" style={lineStyle} />
+          <path d={wholePath} fill="none" strokeOpacity={0} strokeWidth={18} className="react-flow__edge-interaction" />
+        </>
+      )}
       {/* The arrowheads of a double line go on a path of their own, down its
           middle and at the link's own scale: one for the two lines. */}
       {double && (markerEnd || markerStart) && (
-        <path d={drawnPath} fill="none" stroke="none" strokeWidth={width} markerEnd={markerEnd} markerStart={markerStart} />
+        <path d={wholePath} fill="none" stroke="none" strokeWidth={width} markerEnd={markerEnd} markerStart={markerStart} />
       )}
 
       {status === 'down' && (
@@ -1333,7 +1392,27 @@ export function EdgeMarkerDefs() {
 function LiveEdgeOrSame(props: EdgeProps) {
   const laid = useLinkLayout(props.id);
   const fold = (props.data as { fold?: unknown } | undefined)?.fold;
+  // On a page drawn only where it is in sight, a link is kept for as long
+  // as the box round its two devices touches the window, which for two
+  // devices far apart is always. It draws itself only while some of its
+  // line is by the window (lib/flowCull.ts); selected, it is drawn wherever
+  // it is, with whatever is being done to it.
+  const { pathType, waypoints, curvature } = (props.data ?? {}) as Partial<LinkData>;
+  const line = useMemo(() => (laid ? sightLineOf(pathType, laid, waypoints ?? [], curvature) : null), [laid, pathType, waypoints, curvature]);
+  const asked = useContext(LinksInSightOnly) && !props.selected;
+  // Taken up nearer the window than it is let go at.
+  const drawn = useRef(true);
+  const inSight = useFlowStore(
+    useCallback(
+      (s: ReactFlowState) => !asked || !line || lineInSight(line, s.transform, s.width, s.height, drawn.current ? SIGHT_KEEP : SIGHT_MARGIN),
+      [line, asked],
+    ),
+  );
+  useEffect(() => {
+    drawn.current = inSight;
+  }, [inSight]);
   if (laid?.under && fold === undefined) return null;
+  if (!inSight) return null;
   return <LiveEdgeInner {...props} />;
 }
 

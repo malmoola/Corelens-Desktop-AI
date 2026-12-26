@@ -171,3 +171,33 @@ describe('who stands beside whom', () => {
     for (const [x, y] of chain) expect(Math.abs(at(x) - at(y)), `${x} ${y}`).toBeLessThanOrEqual(1);
   });
 });
+
+describe('what decides a layer, and what does not', () => {
+  it('a spine stands over its leaves when one leaf\'s management port is plugged into a router', () => {
+    const devices = [dev('internet', 'internet'), dev('edge', 'router'), dev('oob', 'router'), dev('spine', 'core-switch'), dev('leaf-1', 'access-switch'), dev('leaf-2', 'access-switch')];
+    const links: UnitLink[] = [
+      link('internet', 'edge'), link('edge', 'oob'),
+      { source: 'oob', target: 'leaf-1', outOfBand: true },
+      link('spine', 'leaf-1'), link('spine', 'leaf-2'),
+    ];
+    const s = structureOf(devices, links);
+    const rank = (id: string) => s.unitOf.get(id)!.rank;
+    expect(rank('spine')).toBeLessThan(rank('leaf-1'));
+    expect(rank('leaf-1')).toBe(rank('leaf-2'));
+    expect(s.unitOf.get('leaf-1')!.parent).toBe(s.unitOf.get('spine'));
+    // Read as a cable like any other, it hung the spine under the leaf.
+    const asCable = structureOf(devices, links.map((l) => ({ source: l.source, target: l.target })));
+    expect(asCable.unitOf.get('spine')!.rank).toBeGreaterThan(asCable.unitOf.get('leaf-2')!.rank);
+  });
+
+  it('a server linked to nothing stands no higher than the servers that are linked, and never beside the top', () => {
+    const devices = [dev('spine', 'core-switch'), dev('leaf', 'access-switch'), dev('host-1', 'server'), dev('host-2', 'server'), dev('box', 'generic')];
+    const s = structureOf(devices, [link('spine', 'leaf'), link('leaf', 'host-1')]);
+    const rank = (id: string) => s.unitOf.get(id)!.rank;
+    expect(rank('host-2')).toBe(rank('host-1'));
+    expect(rank('box')).toBeGreaterThan(rank('host-1'));
+    // With nothing linked at all, nothing is moved down.
+    const none = structureOf(devices, []);
+    expect(devices.map((d) => none.unitOf.get(d.id)!.rank)).toEqual([0, 0, 0, 0, 0]);
+  });
+});

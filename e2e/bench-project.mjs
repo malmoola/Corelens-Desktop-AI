@@ -456,6 +456,65 @@ export function scaleProject(n, { art = true, labels = true, pathType = "bezier"
   };
 }
 
+/**
+ * A sheet of devices and a sheet of links as the import puts them down, and
+ * nobody has arranged them: every device in one grid in the sheet's order
+ * (lib/importLayout.ts: 230 by 140, as many columns as bring it to a page's
+ * shape), the distribution switches first because the sheet lists them
+ * first, and every access switch linked to one of them, so most links run
+ * the height of the page and cross whatever the window shows.
+ */
+export const IMPORTED = { dx: 230, dy: 140, dists: 16 };
+export const importedColumns = (n) => Math.max(6, Math.ceil(Math.sqrt((n * IMPORTED.dy * 1.5) / IMPORTED.dx)));
+
+export function importedProject(n = 640, { links = n + 14, labels = true, lineJumps = true } = {}) {
+  const id = `bench-imported-${n}`;
+  const { dx, dy, dists } = IMPORTED;
+  const cols = importedColumns(n);
+  const nodes = [];
+  for (let i = 0; i < n; i++) {
+    const dist = i < dists;
+    const data = {
+      label: dist ? `IM-BLDG${String(i + 1).padStart(2, "0")}-MDF-DIST-${String(i + 1).padStart(2, "0")}` : `IM-BLDG${String((i % dists) + 1).padStart(2, "0")}-IDF-ACCESS-${String(i - dists + 1).padStart(3, "0")}`,
+      deviceType: dist ? "distribution-switch" : "access-switch", tags: [], locked: false, maintenance: false, showDetails: true,
+      addresses: [{ id: `a-m${i}`, label: "Imported", address: docAddress(i), isPrimary: true }],
+      vendor: "Fabrikam", model: dist ? "FX-9000" : "FX-2000", role: dist ? "distribution" : "access",
+    };
+    nodes.push({ id: `m${i}`, type: "device", position: { x: 80 + (i % cols) * dx, y: 80 + Math.floor(i / cols) * dy }, width: 76, height: 76, data });
+  }
+  // The side a link leaves by, as the import chooses it (lib/routeLinks.ts).
+  const sides = (a, b) => {
+    const ddx = b.position.x - a.position.x;
+    const ddy = b.position.y - a.position.y;
+    const from = Math.abs(ddx) > Math.abs(ddy) * 1.2 ? (ddx > 0 ? "r" : "l") : ddy > 0 ? "b" : "t";
+    return { sourceHandle: from, targetHandle: { r: "l", l: "r", b: "t", t: "b" }[from] };
+  };
+  const edges = [];
+  const used = new Map();
+  const link = (a, d) => {
+    const k = (used.get(d) ?? 0) + 1;
+    used.set(d, k);
+    const source = nodes[a];
+    const target = nodes[d];
+    edges.push({
+      id: `ml${edges.length}`, source: source.id, target: target.id, ...sides(source, target), type: "live",
+      data: {
+        sourcePortLabel: labels ? "Te1/1/1" : "", targetPortLabel: labels ? `Gi${Math.floor((k - 1) / 48) + 1}/0/${((k - 1) % 48) + 1}` : "", label: "",
+        enabled: true, maintenance: false, healthRule: { type: "manual" },
+      },
+    });
+  };
+  for (let i = dists; i < n; i++) link(i, i % dists);
+  // The rest have a second way in, to the next distribution switch.
+  for (let i = dists; edges.length < links && i < n; i += 20) link(i, (i + 1) % dists);
+  return {
+    meta: { id, name: `Bench imported ${n}`, customer: "", site: "", ticket: "", engineer: "", description: "",
+      createdAt: NOW, updatedAt: NOW, archived: false },
+    documentVersion: 1,
+    document: { nodes, edges, probes: [], canvas: { ...(lineJumps ? {} : { lineJumps: false }) } },
+  };
+}
+
 /** The device with one link nearest a point of the page, and the first
  *  core of the site that point is in. */
 export function scaleLeaf(p, near) {

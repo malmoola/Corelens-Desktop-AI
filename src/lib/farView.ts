@@ -23,6 +23,8 @@ import type { TopoEdge, TopoNode } from '../state/store';
 import { SHAPE_DEVICE_TYPES, type DeviceNodeData, type HealthStatus, type LinkData } from '../types/domain';
 import { lineColourOf } from './drawnLinks';
 import type { Padding } from './fitRoom';
+import { nameWidth } from './layoutFootprint';
+import { cutName } from './nameRoom';
 import { groupColour, keyForData, type ColourBy } from './tinting';
 
 /** A page of fewer objects than this is never drawn far: it is drawn as it
@@ -45,6 +47,8 @@ export const FAR_MIN_PX = 3;
 export const FAR_ALARM_PX = 6;
 /** From this height on screen a block has its name written under it. */
 export const FAR_NAME_PX = 26;
+/** The smallest a name is written, in screen pixels. */
+export const FAR_NAME_TEXT = 9;
 /** A press within this many screen pixels of a device is on it. */
 export const FAR_REACH_PX = 5;
 
@@ -364,7 +368,27 @@ export interface FarPen {
   fillRect(x: number, y: number, w: number, h: number): void;
   strokeRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number, maxWidth?: number): void;
+  /** How wide a text is in the pen's font, where the pen can say. */
+  measureText?(text: string): { width: number };
   setLineDash(segments: number[]): void;
+}
+
+/** The names cut for the room they last had: a view that pans writes the
+ *  same names in the same room on every frame. The room is counted in
+ *  steps, so a zoom cuts a name again only when it has passed one. */
+const cutFor = new Map<string, { at: string; text: string }>();
+const ROOM_STEP = 6;
+
+/** A name as the far view writes it in `room` pixels at `size`. */
+export function farName(label: string, room: number, size: number, measure: (text: string) => number): string {
+  const steps = Math.floor(room / ROOM_STEP);
+  const at = `${steps}|${Math.round(size * 4)}`;
+  const kept = cutFor.get(label);
+  if (kept && kept.at === at) return kept.text;
+  const text = cutName(label, steps * ROOM_STEP, size, (t) => measure(t));
+  if (cutFor.size > 4000) cutFor.clear();
+  cutFor.set(label, { at, text });
+  return text;
 }
 
 export interface FarPaintOptions {
@@ -544,13 +568,20 @@ export function paintFar(pen: FarPen, scene: FarScene, view: View, width: number
   // zoomed in by hand, before the elements have taken the page back.
   if (named.length > 0 && named.length <= MAX_NAMES) {
     pen.fillStyle = opts.ink;
-    pen.font = `${Math.max(9, Math.min(12, 12 * zoom))}px system-ui, sans-serif`;
+    // Never under nine pixels of the screen, which is what the port labels
+    // of a page drawn as elements are kept at. A name longer than its room
+    // is written with its middle left out: squeezed into the room, as the
+    // canvas does by itself, its letters were too narrow to read.
+    const size = Math.max(FAR_NAME_TEXT, Math.min(12, 12 * zoom));
+    const room = Math.max(60, 190 * zoom);
+    pen.font = `${size}px system-ui, sans-serif`;
     pen.textAlign = 'center';
     pen.textBaseline = 'top';
+    const measure = pen.measureText ? (text: string) => pen.measureText!(text).width : (text: string) => nameWidth(text, size);
     for (const i of named) {
       const d = devices[i]!;
       pen.globalAlpha = d.dimmed ? FADED : 0.9;
-      pen.fillText(d.label, cx[i]!, cy[i]! + (d.h * zoom) / 2 + 3, Math.max(60, 190 * zoom));
+      pen.fillText(farName(d.label, room, size, measure), cx[i]!, cy[i]! + (d.h * zoom) / 2 + 3, room);
       out.names += 1;
     }
   }

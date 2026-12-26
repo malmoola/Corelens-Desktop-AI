@@ -251,7 +251,7 @@
   --zone-line: #0038a8;
 }
 .is-contrast :focus-visible { outline: 3px solid #ffd400 !important; outline-offset: 0; }
-.is-contrast .react-flow__edge-path { stroke-width: 3px; }
+.is-contrast .react-flow__edge-path, .is-contrast .cv-edge-hops { stroke-width: 3px; }
 .is-contrast .react-flow__node.selected { outline: 3px solid #ffd400; outline-offset: 3px; }
 .is-contrast .cv-btn { border-color: var(--line-strong); }
 /* A different build, not only a starker palette: two-pixel edges on every
@@ -607,7 +607,8 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
    pointer, shown faintly, and by the line taking the accent: a shadow by
    filter on each caught link had the browser paint every such link's whole
    box apart and blur it, on each move of a box drawn across a site. */
-.react-flow__edge.is-caught path.react-flow__edge-path { stroke: var(--canvas-accent) !important; }
+.react-flow__edge.is-caught path.react-flow__edge-path,
+.react-flow__edge.is-caught path.cv-edge-hops { stroke: var(--canvas-accent) !important; }
 .react-flow__edge.is-caught path.react-flow__edge-interaction { stroke: var(--canvas-accent); stroke-opacity: 0.28; stroke-width: 11px; }
 
 .cv-rail {
@@ -2499,6 +2500,7 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ipam-meter-fill { display: block; height: 100%; background: var(--accent); }
 .cv-ipam-meter.is-high .cv-ipam-meter-fill { background: var(--warning); }
 .cv-ipam-meter.is-full .cv-ipam-meter-fill { background: var(--down); }
+.cv-ipam-meter.is-link .cv-ipam-meter-fill { background: var(--text-dim); }
 .cv-cidr { text-decoration: none; color: var(--text); display: inline-flex; align-items: center; gap: 0.30769231rem; }
 .cv-cidr:hover { color: var(--accent); }
 .cv-cidr[aria-expanded="true"] .cv-fold-caret { transform: rotate(90deg); }
@@ -2681,6 +2683,8 @@ tr:hover > .cv-ipam-actions .cv-btn, tr:focus-within > .cv-ipam-actions .cv-btn 
 .cv-meter > i { display: block; height: 100%; background: var(--accent); }
 .cv-meter.is-high > i { background: var(--warning); }
 .cv-meter.is-full > i { background: var(--down); }
+/* A point-to-point subnet with both ends in use: full, and nothing wrong. */
+.cv-meter.is-link > i { background: var(--text-dim); }
 .cv-register-pane { min-width: 0; }
 .cv-register-tools {
   display: flex; align-items: center; gap: 0.46153846rem; flex-wrap: wrap;
@@ -3380,10 +3384,13 @@ img.cv-glyph-art { object-fit: contain; }
    wrong colour round every name. */
 .cv-canvas { --label-ink: var(--ink); --label-muted: var(--ink-muted); --label-halo: var(--page); }
 .cv-glyph-label { font-weight: 600; font-size: var(--canvas-text-md); color: var(--label-ink); }
-/* Zoomed out it grows with the port labels, where it has the room
-   (lib/nameRoom.ts), broken into the same lines. */
+/* Zoomed out it grows with the port labels (lib/nameRoom.ts): broken into
+   the same lines where it has the room, and otherwise on one line of the
+   room it has, which is given on the name itself, with its middle left
+   out. */
 .cv-canvas { --cv-name-k: 1; }
 .cv-glyph-node > .cv-glyph-label.has-room { --canvas-text-md: calc(12px * var(--cv-name-k)); max-width: calc(190px * var(--cv-name-k)); }
+.cv-glyph-node > .cv-glyph-label.is-cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cv-glyph-addr { font-family: var(--mono); font-size: var(--canvas-text-xs); color: var(--label-muted); }
 .cv-glyph-status { font-size: var(--canvas-text-xs); font-weight: 600; }
 /* A device with more links than its port chips can be read round: how many,
@@ -5151,6 +5158,7 @@ td .cv-inventory-drift { margin-left: 0.46153846rem; border: 1px solid var(--war
 .cv-bar-fill.cv-band-busy { background: var(--warning); }
 .cv-bar-fill.cv-band-light { background: var(--healthy); }
 .cv-bar-fill.cv-band-empty { background: var(--text-dim); }
+.cv-bar-fill.cv-band-link { background: var(--text-dim); }
 .cv-dash .cv-pill {
   display: inline-block; font-size: var(--text-xs); padding: 0 0.46153846rem; border-radius: 9px;
   border: 1px solid; color: var(--text-dim); border-color: var(--line);

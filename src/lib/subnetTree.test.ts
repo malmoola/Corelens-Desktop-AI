@@ -40,4 +40,21 @@ describe('fillBand', () => {
     expect(fillBand(240, 254)).toBe('full');
     expect(fillBand(0, 0)).toBe('low');
   });
+
+  it('a /30 or /31 with both ends in use is a link in use, not full', () => {
+    expect(fillBand(2, 2, '10.9.0.0/30')).toBe('link');
+    expect(fillBand(2, 2, '10.9.0.4/31')).toBe('link');
+    expect(fillBand(2, 2, '2001:db8::/126')).toBe('link');
+    expect(fillBand(2, 2, '2001:db8::4/127')).toBe('link');
+    expect(fillBand(1, 2, '10.9.0.0/30')).toBe('low');
+    expect(fillBand(6, 6, '10.9.1.0/29')).toBe('full');
+    expect(fillBand(240, 254, '198.51.100.0/24')).toBe('full');
+  });
+
+  it('the tree draws a full point-to-point subnet as a link in use', () => {
+    const p2p = block('10.9.0.0/30', 2, 2);
+    const rows = subnetTreeRows({ ...model, blocks: [p2p], containers: [] } as IpamModel, new Set());
+    const r = rows[0]!;
+    expect(fillBand(r.used, r.usable, r.cidr)).toBe('link');
+  });
 });

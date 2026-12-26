@@ -4,8 +4,10 @@ import {
   FAR_ALARM_PX,
   FAR_CROWD,
   FAR_MIN_PX,
+  FAR_NAME_TEXT,
   FAR_UNCROWD,
   FAR_VIEW_MIN,
+  farName,
   FAR_VIEW_ZOOM,
   boundsOf,
   countInWindow,
@@ -315,6 +317,35 @@ describe('the picture', () => {
     const near = recorder();
     expect(paintFar(near.pen, s, { x: 0, y: 0, zoom: 0.5 }, 800, 800, paint).names).toBe(2);
     expect(near.calls.filter((c) => c.op === 'fillText').map((c) => c.text)).toEqual(['core-1', 'core-2']);
+  });
+
+  it('writes a name longer than its room with its middle left out, never under nine pixels', () => {
+    const long = 'XQ-S01-BLDG04-FLOOR02-IDF1-ACCESS-STACK-017';
+    const s = scene([device('a', 0, 0), device('b', 200, 0)]);
+    s.devices[0]!.label = long;
+    s.devices[1]!.label = 'FW1';
+    const { pen, calls } = recorder();
+    const fonts: string[] = [];
+    // A pen that says how wide its text is: seven pixels a letter.
+    pen.measureText = (text) => ({ width: text.length * 7 });
+    const fillText = pen.fillText.bind(pen);
+    pen.fillText = (text, x, y, max) => {
+      fonts.push(pen.font);
+      fillText(text, x, y, max);
+    };
+    paintFar(pen, s, { x: 0, y: 0, zoom: 0.5 }, 800, 800, paint);
+    const [first, second] = calls.filter((c) => c.op === 'fillText').map((c) => c.text!);
+    // 190 px of the page at a half: 95 px, thirteen letters of seven.
+    expect(first).toMatch(/^XQ-S.*\u2026.*017$/);
+    expect(first!.length * 7).toBeLessThanOrEqual(95);
+    expect(first!.length).toBeGreaterThanOrEqual(11);
+    expect(second).toBe('FW1');
+    expect(fonts.every((f) => parseFloat(f) >= FAR_NAME_TEXT)).toBe(true);
+    // The same name in the same room is not cut again.
+    let asked = 0;
+    expect(farName(long, 95, 9, (t) => { asked += 1; return t.length * 7; })).toBe(first);
+    expect(asked).toBe(0);
+    expect(farName(long, 200, 9, (t) => t.length * 7).length).toBeGreaterThan(first!.length);
   });
 
   it('draws five thousand devices and their links in a few dozen calls that paint', () => {

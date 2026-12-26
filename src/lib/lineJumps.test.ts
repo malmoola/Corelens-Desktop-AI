@@ -369,3 +369,51 @@ describe('how many hops are drawn', () => {
     expect([...overPageLimit([['x', 80], ['y', 30], ['z', 80]], 100)]).toEqual(['x', 'z']);
   });
 });
+
+describe('hops drawn in a path of their own', () => {
+  it('leave the line in straight runs, which stops at each hop and starts again after it', () => {
+    const arcs = withJumps('M0,50L200,50', [{ x: 100, y: 50 }, { x: 40, y: 50 }], 5);
+    expect(arcs).toBe('M0,50L35,50A5,5 0 0 1 45,50L95,50A5,5 0 0 1 105,50L200,50');
+    const apart = { d: '' };
+    const tally = { hops: 0 };
+    const line = withJumps('M0,50L200,50', [{ x: 100, y: 50 }, { x: 40, y: 50 }], 5, { apart, tally });
+    expect(line).toBe('M0,50L35,50M45,50L95,50M105,50L200,50');
+    // The same arcs, each from where the line stopped.
+    expect(apart.d).toBe('M35,50A5,5 0 0 1 45,50M95,50A5,5 0 0 1 105,50');
+    expect(tally.hops).toBe(2);
+  });
+
+  it('leave a path with no hop on it as it is, and add nothing', () => {
+    const apart = { d: '' };
+    expect(withJumps('M0,50L200,50', [{ x: 100, y: 90 }], 5, { apart })).toBe('M0,50L200,50');
+    expect(apart.d).toBe('');
+  });
+
+  it('keep the corners of a stepped line in the line', () => {
+    const d = 'M0,0L95,0Q100,0 100,5L100,200';
+    const apart = { d: '' };
+    const line = withJumps(d, [{ x: 50, y: 0 }, { x: 100, y: 120 }], 5, { apart });
+    expect(line).toContain('Q100,0 100,5');
+    expect(line).not.toContain('A');
+    expect((apart.d.match(/A/g) ?? []).length).toBe(2);
+    expect(apart.d).not.toMatch(/[LQC]/);
+  });
+
+  it('count every hop cut, and none left out', () => {
+    const tally = { hops: 0 };
+    // The second is too near the end of the run to be drawn.
+    withJumps('M0,50L200,50', [{ x: 60, y: 50 }, { x: 198, y: 50 }, { x: 140, y: 50 }], 5, { tally });
+    expect(tally.hops).toBe(2);
+  });
+
+  it('are taken out of a curve as well', () => {
+    const d = 'M0,0C100,0 100,200 200,200';
+    const apart = { d: '' };
+    const tally = { hops: 0 };
+    const line = withJumps(d, [{ x: 100, y: 100 }], 5, { apart, tally });
+    expect(line).not.toContain('A');
+    expect((line.match(/M/g) ?? []).length).toBe(2);
+    expect((apart.d.match(/A5,5/g) ?? []).length).toBe(1);
+    expect(tally.hops).toBe(1);
+  });
+});
