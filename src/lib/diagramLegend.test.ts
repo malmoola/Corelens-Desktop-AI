@@ -54,6 +54,12 @@ describe('the diagram legend in Blueprint Classic', () => {
     expect(keys(diagramLegend(nodes, [mgmt], bp))).toEqual(['fabric:1']);
     expect(keys(diagramLegend(nodes, [mgmt], { ...bp, hideManagement: true }))).toEqual([]);
   });
+
+  it('leaves out logical links while they are hidden', () => {
+    const links = [edge('l3', 'sw1', 'sw2', { layer3: true }), edge('c', 'sw1', 'sw2'), edge('n', 'sw1', 'sw2', { drawnCheck: 'unmet' })];
+    expect(keys(diagramLegend(nodes, links, bp))).toEqual(['fabric:2', 'unmet:1']);
+    expect(keys(diagramLegend(nodes, links, { ...bp, hideLogical: true }))).toEqual(['fabric:1']);
+  });
 });
 
 describe('the diagram legend in the standard theme', () => {

@@ -11,7 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { shallow } from 'zustand/shallow';
 
-import { GLOW_LINKS, deviceViewOf, linkViewOf, manyLinksSelected, sameFields, type LinkAsk } from './canvasSelectors';
+import { deviceViewOf, linkViewOf, sameFields, type LinkAsk } from './canvasSelectors';
 import { useStore } from './store';
 import { LiveCard } from '../components/nodes/DeviceNode';
 
@@ -212,44 +212,6 @@ describe('what a diagnosis lights, on paper', () => {
     // A filter's highlight is the drawing's own, and prints as it is.
     useStore.setState({ highlightOwner: 'filter' });
     expect(deviceViewOf(useStore.getState(), 'a').dimmed).toBe(true);
-  });
-});
-
-describe('how selected links are lit', () => {
-  const nodes = Array.from({ length: 12 }, (_, i) => dev(`n${i}`, i * 100));
-  const links = (selected: number) =>
-    Array.from({ length: 11 }, (_, i) => ({ ...(link(`l${i}`, `n${i}`, `n${i + 1}`) as object), selected: i < selected }) as never);
-
-  it('each by a glow of its own while they are few', () => {
-    page(nodes, links(0));
-    expect(manyLinksSelected(useStore.getState())).toBe(false);
-    page(nodes, links(1));
-    expect(manyLinksSelected(useStore.getState())).toBe(false);
-    page(nodes, links(GLOW_LINKS));
-    expect(manyLinksSelected(useStore.getState())).toBe(false);
-  });
-
-  it('and without one each once a box has selected more than that', () => {
-    page(nodes, links(GLOW_LINKS + 1));
-    expect(manyLinksSelected(useStore.getState())).toBe(true);
-    // Let go of, they are few again.
-    useStore.getState().selectNone();
-    expect(manyLinksSelected(useStore.getState())).toBe(false);
-  });
-
-  it('is counted once for a list of links, however many ask', () => {
-    let reads = 0;
-    const watched = (links(GLOW_LINKS + 3) as { selected?: boolean }[]).map((l) => {
-      const flag = l.selected;
-      return Object.defineProperty({ ...l }, 'selected', { get: () => { reads += 1; return flag; }, enumerable: true });
-    });
-    page(nodes, watched);
-    const st = useStore.getState();
-    expect(manyLinksSelected(st)).toBe(true);
-    const first = reads;
-    expect(first).toBeLessThanOrEqual(GLOW_LINKS + 1);
-    for (let i = 0; i < 500; i++) manyLinksSelected(st);
-    expect(reads).toBe(first);
   });
 });
 

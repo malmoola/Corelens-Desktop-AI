@@ -27,6 +27,7 @@ import { arrangeByLayerMessage, layoutMessage, tidyMessage } from './arrangeMess
 import { arrangeSelection, viewToResult } from './arrangeView';
 import { foldableRoles, holdersBelow, holdersOfRole, ROLE_WORD, siteKeys } from '../lib/clusters';
 import { COLOUR_BY } from '../lib/tinting';
+import { hideLogicalLinks, logicalLinks } from './logicalLinksAction';
 import { PORT_LABEL_MODES } from '../lib/portLabels';
 import { watchDiagramRoom } from '../lib/diagramRoom';
 import { crowdedLinks, subscribeChips } from './edges/chipRegistry';
@@ -65,6 +66,7 @@ export function CanvasToolbar() {
   const foldFans = useStore((s) => s.settings.foldFans);
   const farView = useStore((s) => s.settings.farView);
   const portMode = useStore((s) => s.doc.portLabels ?? 'always');
+  const logical = useStore((s) => logicalLinks(activePage(s.doc).edges));
   const colourBy = blueprint ? 'health' : canvas.colourBy ?? 'health';
   // What there is to fold, read when the menu opens rather than on every
   // change: every device's branch is walked to find the fans.
@@ -317,7 +319,7 @@ export function CanvasToolbar() {
         {/* When a link's port names show: always, on hover, or not at all.
             Kept with the project; a view, so not an undo step. */}
         <details className="cv-dropdown cv-ports-menu">
-          <summary className={`cv-icon-btn is-menu${portMode === 'always' ? '' : ' is-on'}`} aria-label={t('canvasTools.ports')} title={t('canvasTools.portsHint')} data-region="ports-menu">
+          <summary className={`cv-icon-btn is-menu${portMode === 'always' && !(canvas.hideLogical && logical > 0) ? '' : ' is-on'}`} aria-label={t('canvasTools.ports')} title={t('canvasTools.portsHint')} data-region="ports-menu">
             <ChromeIcon name="ports" />
             <span className="cv-sr">{t('canvasTools.ports')}: {t(`canvasTools.ports.${portMode}`)}</span>
             <ChromeIcon name="chevron-down" className="cv-icon-caret" />
@@ -331,6 +333,12 @@ export function CanvasToolbar() {
             ))}
             {portMode === 'always' && <PortsWithoutRoom />}
             <p className="cv-help">{t('canvasTools.portsHelp')}</p>
+            {logical > 0 && (
+              <label className="cv-check" title={t('canvasTools.logicalHint')}>
+                <input type="checkbox" checked={!canvas.hideLogical} data-region="logical-links" onChange={(e) => hideLogicalLinks(!e.target.checked)} />
+                {t('canvasTools.logical', { count: logical })}
+              </label>
+            )}
           </div>
         </details>
       </div>

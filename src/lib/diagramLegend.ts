@@ -25,6 +25,7 @@ import {
   type LinkRole,
 } from '../themes/blueprint-classic';
 import { drawnLegend, drawnMark } from './drawnLinks';
+import { isLogicalLink } from './linkStyle';
 
 export type DrawnMark = LinkMedia | 'management' | 'unmet';
 
@@ -40,6 +41,8 @@ export interface LegendOptions {
   linkStatus?: (id: string) => HealthStatus;
   /** Management links are on the page and not drawn. */
   hideManagement?: boolean;
+  /** Logical links are on the page and not drawn. */
+  hideLogical?: boolean;
 }
 
 const ROLE_LABEL: Record<LinkRole, MessageKey> = {
@@ -78,6 +81,7 @@ export function diagramLegend(nodes: readonly TopoNode[], edges: readonly TopoEd
     const data = (e.data ?? {}) as LinkData;
     if (data.kind === 'leader') continue;
     if (opts.hideManagement && data.linkKind === 'management') continue;
+    if (opts.hideLogical && isLogicalLink(data)) continue;
     const a = end(e.source);
     const b = end(e.target);
     if (data.drawingRole === 'wan' || isWanLink(data, a, b)) wan += 1;

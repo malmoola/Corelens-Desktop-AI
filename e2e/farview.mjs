@@ -440,9 +440,9 @@ const wheel = async (page, x, y, dy, times) => {
   check("and its element in the middle of the window", el !== null && Math.abs(el.x + el.width / 2 - 750) < 420 && Math.abs(el.y + el.height / 2 - 475) < 320, JSON.stringify(el));
   check("links are elements there too", s.edgeElements > 0);
 
-  // How selected links are lit: one, by a glow of its own; a whole
-  // selection of them, each by a wider copy of its line and none by a
-  // filter, which is what a box let go over a site used to wait on.
+  // How selected links are lit: one or a whole selection of them, each by
+  // a wider band under its line and none by a filter, which is what a box
+  // let go over a site used to wait on.
   const lit = () => page.evaluate(() => {
     const paths = [...document.querySelectorAll(".react-flow__edge path.react-flow__edge-path")];
     return { links: paths.length, filtered: paths.filter((p) => p.style.filter.includes("drop-shadow")).length, wide: document.querySelectorAll(".react-flow__edge .cv-edge-glow").length };
@@ -455,7 +455,7 @@ const wheel = async (page, x, y, dy, times) => {
   await choose(["cd4"]);
   await settle(page);
   let glow = await lit();
-  check("one selected link glows by itself", glow.filtered === 1 && glow.wide === 0, JSON.stringify(glow));
+  check("one selected link is lit by a band of its own", glow.filtered === 0 && glow.wide === 1, JSON.stringify(glow));
   await choose("all");
   await settle(page);
   glow = await lit();

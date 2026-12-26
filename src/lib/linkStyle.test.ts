@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { capPath, capsFor, dashFor, doubleStroke, kindOf, stepAlong, strokeFor } from './linkStyle';
+import { capPath, capsFor, dashFor, doubleStroke, isLogicalLink, kindOf, stepAlong, strokeFor } from './linkStyle';
 
 describe('dashFor', () => {
   it('keeps the health meaning when nothing has been chosen', () => {
@@ -65,6 +65,27 @@ describe('capPath', () => {
   it('leaves the open arrow unfilled, which is what makes it open', () => {
     expect(capPath('open-arrow')!.filled).toBe(false);
     expect(capPath('arrow')!.filled).toBe(true);
+  });
+});
+
+describe('isLogicalLink', () => {
+  it('is a layer 3 neighbour, a tunnel, a kind chosen as either, or a drawn link no device reports', () => {
+    expect(isLogicalLink({ layer3: true })).toBe(true);
+    expect(isLogicalLink({ overlay: true })).toBe(true);
+    expect(isLogicalLink({ linkKind: 'logical' })).toBe(true);
+    expect(isLogicalLink({ linkKind: 'tunnel' })).toBe(true);
+    expect(isLogicalLink({ drawnCheck: 'unmet' })).toBe(true);
+  });
+
+  it('is no cable, bundle, circuit, management link or leader, nor one said to be a cable', () => {
+    expect(isLogicalLink(undefined)).toBe(false);
+    expect(isLogicalLink({})).toBe(false);
+    expect(isLogicalLink({ linkKind: 'bundle' })).toBe(false);
+    expect(isLogicalLink({ cableType: 'wan' })).toBe(false);
+    expect(isLogicalLink({ linkKind: 'management' })).toBe(false);
+    expect(isLogicalLink({ kind: 'leader', layer3: true })).toBe(false);
+    expect(isLogicalLink({ linkKind: 'cable', layer3: true })).toBe(false);
+    expect(isLogicalLink({ linkKind: 'cable', drawnCheck: 'unmet' })).toBe(false);
   });
 });
 

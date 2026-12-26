@@ -80,6 +80,8 @@ import { foldsFor, pathOverlay, findingMarks } from '../lib/diagnosisOverlay';
 import { EdgeHitHost, EdgeHitLayer, type EdgeLayerHosts } from './edges/edgeHitLayer';
 import { AlignmentGuides, CanvasFlow, type CanvasStructure } from './CanvasFlow';
 import { openPage, pageView, pageViewNodes } from '../lib/pageView';
+import { isLogicalLink } from '../lib/linkStyle';
+import { hideLogicalLinks, logicalLinks } from './logicalLinksAction';
 import { foldsOfView, keepFolds, withFolded, withinReach } from '../lib/folds';
 import { BLUEPRINT_THEME, groundFor } from '../themes/blueprint-classic';
 import { BlueprintTitleBlock } from '../themes/blueprint-classic/BlueprintPanels';
@@ -1288,6 +1290,9 @@ export function Canvas() {
       ...(isDesktop && edge
         ? [{ label: t('diagnose.link'), onSelect: () => useStore.getState().requestDiagnose(diagnoseArgs.link(end(edge.source), end(edge.target)), true) }]
         : []),
+      ...(isLogicalLink(data)
+        ? [{ label: t('drawn.hideLogical', { count: logicalLinks(pg.edges) }), onSelect: () => hideLogicalLinks(true) }]
+        : []),
       {
         label: 'Reverse flow direction',
         onSelect: () =>
@@ -1423,6 +1428,12 @@ export function Canvas() {
         ? [{
             label: pg.canvas.hideManagement ? t('drawn.showManagement') : t('drawn.hideManagement'),
             onSelect: () => useStore.getState().setCanvas({ hideManagement: !pg.canvas.hideManagement }),
+          }]
+        : []),
+      ...(logicalLinks(pg.edges) > 0
+        ? [{
+            label: t(pg.canvas.hideLogical ? 'drawn.showLogical' : 'drawn.hideLogical', { count: logicalLinks(pg.edges) }),
+            onSelect: () => hideLogicalLinks(!pg.canvas.hideLogical),
           }]
         : []),
       {
@@ -2257,8 +2268,8 @@ export function Canvas() {
   // devices where the drag has them.
   const printing = useStore((s) => s.printing);
   const viewed = useMemo(
-    () => pageView(pg.nodes, pg.edges, { layers: pg.canvas.layers, hideManagement: pg.canvas.hideManagement }, folded, printing),
-    [pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, folded, printing],
+    () => pageView(pg.nodes, pg.edges, { layers: pg.canvas.layers, hideManagement: pg.canvas.hideManagement, hideLogical: pg.canvas.hideLogical }, folded, printing),
+    [pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, pg.canvas.hideLogical, folded, printing],
   );
   // Its links as the one list while they are the same links: with a view
   // hidden or a site folded the list is made again for every device
@@ -2295,7 +2306,7 @@ export function Canvas() {
     const now = { collapsed: manualCollapsed, autoCollapsed, foldedGroups, printing };
     return keepFolds(pg, now, foldsOfView(view, openPage(pg.nodes, pg.edges, pg.canvas, printing), now));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- of the canvas only its views, which `view` follows
-  }, [view, pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, manualCollapsed, autoCollapsed, foldedGroups, printing]);
+  }, [view, pg.nodes, pg.edges, pg.canvas.layers, pg.canvas.hideManagement, pg.canvas.hideLogical, manualCollapsed, autoCollapsed, foldedGroups, printing]);
   // What of it a filter that hides leaves, with every folded site open: a
   // site's box is asked for each device in it, not for the box.
   const litOpen = useMemo(

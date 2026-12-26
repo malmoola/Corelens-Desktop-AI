@@ -42,6 +42,7 @@ export const ColourLegend = memo(function ColourLegend() {
   const nodes = useStore(pageNodesAsDrawn) as TopoNode[];
   const edges = useStore(pageEdgesAsDrawn) as TopoEdge[];
   const hideManagement = useStore((s) => activePage(s.doc).canvas.hideManagement);
+  const hideLogical = useStore((s) => activePage(s.doc).canvas.hideLogical);
   const hidden = useStore((s) => activePage(s.doc).canvas.legendHidden === true);
   const colourBy = useStore((s) => colouringFor(s.settings.canvasTheme, activePage(s.doc).canvas.colourBy));
   const theme = useStore((s) => s.settings.canvasTheme);
@@ -62,9 +63,10 @@ export const ColourLegend = memo(function ColourLegend() {
     () => diagramLegend(nodes, edges, {
       theme,
       hideManagement,
+      hideLogical,
       linkStatus: health || session ? useStore.getState().linkStatus : undefined,
     }),
-    [nodes, edges, theme, hideManagement, health, session],
+    [nodes, edges, theme, hideManagement, hideLogical, health, session],
   );
   // The breadcrumb stands in the same corner: the legend starts under it.
   const crumbs = useCrumbRoom((s) => s.height);
@@ -94,7 +96,7 @@ export const ColourLegend = memo(function ColourLegend() {
             <span className="cv-legend-key">{legendLabel(i)}</span>
             <span className="cv-legend-count">
               {i.count}
-              {i.key === 'management' && hideManagement ? ` · ${t('drawn.legend.hidden')}` : ''}
+              {(i.key === 'management' && hideManagement) || (i.key === 'unmet' && hideLogical) ? ` · ${t('drawn.legend.hidden')}` : ''}
             </span>
           </span>
         ))}

@@ -107,13 +107,14 @@ export function foldsOfView(view: CollapsedView, open: CollapsedView, now: Folde
   return { open, folder, holders, hidden, behind, holderOf, boxes };
 }
 
-type Canvas = Pick<ProjectPage['canvas'], 'layers' | 'hideManagement'>;
+type Canvas = Pick<ProjectPage['canvas'], 'layers' | 'hideManagement' | 'hideLogical'>;
 let last: { nodes: TopoNode[]; edges: TopoEdge[]; canvas: Canvas; now: FoldedNow; folds: PageFolds } | null = null;
 
 const same = (canvas: Canvas, now: FoldedNow) =>
   last !== null &&
   last.canvas.layers === canvas.layers &&
   last.canvas.hideManagement === canvas.hideManagement &&
+  last.canvas.hideLogical === canvas.hideLogical &&
   last.now.collapsed === now.collapsed &&
   last.now.autoCollapsed === now.autoCollapsed &&
   last.now.foldedGroups === now.foldedGroups &&
