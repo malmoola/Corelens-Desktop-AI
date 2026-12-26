@@ -29,6 +29,7 @@ import { standsForDevice } from './deviceKind';
 import { identity, serialsDisagree, shortInterface } from './topology';
 import { parseSerials } from './serials';
 import { chooseHandles } from './routeLinks';
+import { isLogicalLink } from './linkStyle';
 import type { Neighbor } from './ipc';
 import { isManagementPort, isWayOut } from './neighbourKinds';
 import type { TopoEdge, TopoNode } from '../state/store';
@@ -764,9 +765,19 @@ export function lineColourOf(d: Partial<Pick<LinkData, 'drawnCheck' | 'media' | 
   return mark ? linkMarkColours(ground)[mark] : null;
 }
 
-/** A page's links without its management links, where they are hidden.
- *  The same list back when there is nothing to leave out. */
-export function withoutHiddenManagement<T extends { data?: unknown }>(edges: T[], hide: boolean | undefined): T[] {
-  if (!hide || !edges.some((e) => (e.data as LinkData | undefined)?.linkKind === 'management')) return edges;
-  return edges.filter((e) => (e.data as LinkData | undefined)?.linkKind !== 'management');
+/** Which kinds of link a page keeps and does not draw. */
+export interface HiddenLinks {
+  hideManagement?: boolean;
+  hideLogical?: boolean;
+}
+
+/** A page's links without the kinds it hides. The same list back when
+ *  there is nothing to leave out. */
+export function withoutHiddenLinks<T extends { data?: unknown }>(edges: T[], hide: HiddenLinks): T[] {
+  if (!hide.hideManagement && !hide.hideLogical) return edges;
+  const hidden = (e: T) => {
+    const d = e.data as LinkData | undefined;
+    return (hide.hideManagement && d?.linkKind === 'management') || (hide.hideLogical && isLogicalLink(d));
+  };
+  return edges.some(hidden) ? edges.filter((e) => !hidden(e)) : edges;
 }

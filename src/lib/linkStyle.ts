@@ -57,6 +57,21 @@ export function kindOf(data: Partial<Pick<LinkData, 'linkKind' | 'overlay' | 'la
   return 'cable';
 }
 
+/** What a link is drawn as. A drawn link the devices do not report is kept
+ *  as what it then is, a logical link, unless a kind was chosen for it. */
+function drawnKindOf(data: Parameters<typeof kindOf>[0] & Partial<Pick<LinkData, 'drawnCheck'>>): LinkKind {
+  const unmet = data.drawnCheck === 'unmet' && (!data.linkKind || data.linkKind === 'auto');
+  return unmet ? 'logical' : kindOf(data);
+}
+
+/** Whether a link is no cable: a layer 3 neighbour, a tunnel, or a drawn
+ *  link no device reports a cable for. */
+export function isLogicalLink(data: Partial<LinkData> | undefined): boolean {
+  if (!data || data.kind === 'leader') return false;
+  const kind = drawnKindOf(data);
+  return kind === 'logical' || kind === 'tunnel';
+}
+
 /** The pattern each kind is drawn with, where it has one. */
 const KIND_DASH: Partial<Record<LinkKind, string>> = {
   tunnel: '6 4',
@@ -82,10 +97,7 @@ export function strokeFor(
   data: Partial<Pick<LinkData, 'linkKind' | 'overlay' | 'layer3' | 'notes' | 'cableType' | 'lineStyle' | 'width' | 'drawnCheck'>>,
   status: HealthStatus,
 ): LinkStroke {
-  // A drawn link the devices do not report is kept as what it then is, a
-  // logical link, unless a kind was chosen for it.
-  const unmet = data.drawnCheck === 'unmet' && (!data.linkKind || data.linkKind === 'auto');
-  const kind = unmet ? 'logical' : kindOf(data);
+  const kind = drawnKindOf(data);
   const width = data.width ?? 2;
   const chosen = data.lineStyle === 'dashed' || data.lineStyle === 'dotted' || data.lineStyle === 'dash-dot';
   const dash = chosen ? dashFor(data.lineStyle, status) : (KIND_DASH[kind] ?? dashFor(data.lineStyle, status));

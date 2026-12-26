@@ -1,6 +1,6 @@
 import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
 import { collapseView, type CollapsedView } from './collapse';
-import { withoutHiddenManagement } from './drawnLinks';
+import { withoutHiddenLinks } from './drawnLinks';
 import { allPrinted, isPrinted, isVisible, layersOf } from './layers';
 
 /** The objects on the views that are shown (or, while printing, printed). */
@@ -18,14 +18,14 @@ function onShownLayers(
 
 /**
  * The page as it is being looked at: the views that are hidden (or, while
- * printing, not printed) taken out, management links out where the page
- * hides them, and folded groups drawn as their boxes. Everything after
+ * printing, not printed) taken out, management and logical links out where
+ * the page hides them, and folded groups drawn as their boxes. Everything after
  * this (folding, routing, hops) reasons about the diagram as it is seen.
  */
 export function pageView(
   nodes: TopoNode[],
   edges: TopoEdge[],
-  canvas: Pick<ProjectPage['canvas'], 'layers' | 'hideManagement'>,
+  canvas: Pick<ProjectPage['canvas'], 'layers' | 'hideManagement' | 'hideLogical'>,
   folded: Set<string>,
   printing: boolean,
 ): CollapsedView {
@@ -41,12 +41,12 @@ export function pageView(
 export function openPage(
   nodes: TopoNode[],
   edges: TopoEdge[],
-  canvas: Pick<ProjectPage['canvas'], 'layers' | 'hideManagement'>,
+  canvas: Pick<ProjectPage['canvas'], 'layers' | 'hideManagement' | 'hideLogical'>,
   printing: boolean,
 ): CollapsedView {
   const { shown, anyHidden, shows } = onShownLayers(nodes, canvas, printing);
   const alive = new Set(shown.map((n) => n.id));
-  const drawnEdges = withoutHiddenManagement(edges, canvas.hideManagement);
+  const drawnEdges = withoutHiddenLinks(edges, canvas);
   const shownEdges = anyHidden
     ? drawnEdges.filter(
         (e) =>

@@ -158,6 +158,10 @@ export interface ProjectPage {
     /** Management links are on the page and not drawn: the network
      *  without the ports it is managed through. */
     hideManagement?: boolean;
+    /** Logical links (layer 3 neighbours, tunnels, drawn links no device
+     *  reports a cable for) are on the page and not drawn: the cables
+     *  alone. */
+    hideLogical?: boolean;
     /** Three or more parallel links between two devices drawn as one line
      *  labelled with how many there are. A view of the page only: the
      *  links are kept and exported one by one wherever a reader cannot
@@ -2919,7 +2923,7 @@ export interface PresentKept {
 
 /** What of a page's settings is only how it is looked at. */
 const LOOKS: ReadonlySet<string> = new Set([
-  'colourBy', 'legendHidden', 'gridEnabled', 'gridStyle', 'inkHidden', 'hideManagement', 'foldParallel', 'showMargins', 'rulers', 'minimapHealth',
+  'colourBy', 'legendHidden', 'gridEnabled', 'gridStyle', 'inkHidden', 'hideManagement', 'hideLogical', 'foldParallel', 'showMargins', 'rulers', 'minimapHealth',
 ]);
 
 /**

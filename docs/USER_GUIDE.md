@@ -897,8 +897,8 @@ name when the link leaves down through it, and the two ends take opposite
 sides. It keeps off the other links' lines, sliding along its own, and
 where one end finds no room neither end's label is drawn, so that one alone
 is not read as the far port. Point at the link, or select it, to see both;
-the **Ports** menu in the canvas strip says how many links that is, and
-hides the labels or shows them on hover. An exported or printed drawing says
+the **Ports and links** menu in the canvas strip says how many links that is,
+and hides the labels or shows them on hover. An exported or printed drawing says
 it under its legend, and the cable schedule lists every port. Where you have
 put one of a link's two labels by hand, the other is always drawn too. A short link's centre label slides below the name above it. Drag any
 label along its link to put it where you want it. Two links' centre labels
@@ -1905,6 +1905,11 @@ what you drew, as one undo step:
   `fxp0`, or a switch's `Gi0/0` — are drawn in **sky blue**, thinner than a
   cable. **Hide management links** on the same menu takes them off the page
   and out of exports without deleting them.
+- **Hide logical links** takes every link that is no cable off the page and
+  out of exports: layer 3 neighbours, tunnels, and drawn links with no cable
+  found. It is on the canvas's right-click menu, on a logical link's own, and
+  as a tick under **Ports and links** in the canvas strip. Nothing is
+  deleted, and each page keeps its own choice.
 
 **What is believed, and what is not.** A wrong cable is worse than a
 missing one, so:

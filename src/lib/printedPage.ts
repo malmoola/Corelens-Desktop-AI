@@ -1,16 +1,16 @@
 /**
  * A page as it prints: views that are hidden or set not to print left out,
- * the links to what is left out with them, and management links where the
- * page hides them. Every drawing export reads a page through this.
+ * the links to what is left out with them, and management and logical links
+ * where the page hides them. Every drawing export reads a page through this.
  */
 import type { ProjectPage, TopoEdge, TopoNode } from '../state/store';
-import { withoutHiddenManagement } from './drawnLinks';
+import { withoutHiddenLinks } from './drawnLinks';
 import { allPrinted, isPrinted, layersOf } from './layers';
 
 export function printedPage(page: Pick<ProjectPage, 'nodes' | 'edges' | 'canvas'>): { nodes: TopoNode[]; edges: TopoEdge[] } {
   const layers = layersOf(page.canvas.layers);
-  // Management links the page hides are not in the document either.
-  const pageEdges = withoutHiddenManagement(page.edges, page.canvas.hideManagement);
+  // Management and logical links the page hides are not in the document either.
+  const pageEdges = withoutHiddenLinks(page.edges, page.canvas);
   if (allPrinted(layers)) {
     return { nodes: page.nodes, edges: pageEdges };
   }

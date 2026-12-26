@@ -253,6 +253,34 @@ await (await paneMenu("Show management links")).click();
 await settle(page);
 check("shown again, they are back", (await page.locator(".react-flow__edge").count()) === 8);
 
+// --------------------------------------------------- hiding logical links
+
+{
+  const drawn = () => page.locator(".react-flow__edge").count();
+  const all = await drawn();
+  const logical = await page.evaluate(() => {
+    const s = window.__cvStore.getState();
+    const pg = s.doc.pages.find((p) => p.id === s.doc.activePageId);
+    return pg.edges.filter((e) => e.data.drawnCheck === "unmet" || e.data.linkKind === "logical" || e.data.linkKind === "tunnel" || e.data.layer3).map((e) => e.id);
+  });
+  check("the page has logical links to hide", logical.length > 0 && logical.length < all, JSON.stringify([logical, all]));
+  // One of them selected goes out of the selection with them.
+  await page.evaluate((id) => window.__cvStore.getState().onEdgesChange([{ id, type: "select", selected: true }]), logical[0]);
+  await settle(page);
+  await (await paneMenu(`Hide logical links (${logical.length})`)).click();
+  await settle(page);
+  check("hidden, the logical links are not drawn", (await drawn()) === all - logical.length, String(await drawn()));
+  check("but are still in the document", (await edges()).length === 8);
+  check("none is left selected unseen", !(await page.evaluate(() => { const s = window.__cvStore.getState(); return s.selectedEdgeId !== null || s.doc.pages.some((p) => p.edges.some((e) => e.selected)); })));
+  await page.locator('[data-region="ports-menu"]').click();
+  const box = page.locator('[data-region="logical-links"]');
+  check("the strip's Ports and links menu says they are hidden", !(await box.isChecked()));
+  await box.check();
+  await page.keyboard.press("Escape");
+  await settle(page);
+  check("ticked there, they are back", (await drawn()) === all, String(await drawn()));
+}
+
 // ----------------------------------------------------------- asked again
 
 await (await paneMenu("Fill in drawn links from the devices")).click();

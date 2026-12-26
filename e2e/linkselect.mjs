@@ -234,7 +234,7 @@ await clear();
   await settle();
   const line = () => st(() => {
     const paths = [...document.querySelectorAll('.react-flow__edge[data-id^="r"] path.react-flow__edge-path')];
-    return { lines: paths.length, of: paths[0]?.closest(".react-flow__edge")?.getAttribute("data-id") ?? "", glow: paths.some((p) => p.style.filter.includes("drop-shadow")), width: parseFloat(paths[0]?.style.strokeWidth ?? "0") };
+    return { lines: paths.length, of: paths[0]?.closest(".react-flow__edge")?.getAttribute("data-id") ?? "", glow: document.querySelectorAll('.react-flow__edge[data-id^="r"] .cv-edge-glow').length > 0, width: parseFloat(paths[0]?.style.strokeWidth ?? "0") };
   });
   const plain = await line();
   check("the cable written three times is one line, not drawn selected", plain.lines === 1 && plain.of === "r1" && !plain.glow, JSON.stringify(plain));
@@ -268,6 +268,32 @@ await clear();
   await st(() => window.__cvStore.getState().select(null, "e3"));
   await settle();
   check("another link chosen from a list leaves the cable's line plain", !(await line()).glow, JSON.stringify(await line()));
+}
+
+// What says a link is selected: a band in the selection colour. A link
+// nobody checks is grey, and one lit in its own colour looked unselected.
+{
+  await clear();
+  const mark = (id) => st((id) => {
+    const g = document.querySelector(`.react-flow__edge[data-id="${id}"]`);
+    const band = g?.querySelector(".cv-edge-glow");
+    const line = g?.querySelector("path.react-flow__edge-path");
+    const probe = document.createElement("i");
+    probe.style.color = "var(--canvas-accent)";
+    g?.closest(".react-flow").append(probe);
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    const b = band && getComputedStyle(band);
+    return { band: b?.stroke ?? null, wide: b ? parseFloat(b.strokeWidth) : 0, seen: b ? parseFloat(b.strokeOpacity) : 0, line: line ? getComputedStyle(line).stroke : null, accent };
+  }, id);
+  const before = await mark("e1");
+  check("a link not selected has no band", before.band === null, JSON.stringify(before));
+  await st(() => window.__cvStore.getState().onEdgesChange([{ id: "e1", type: "select", selected: true }]));
+  await settle();
+  const one = await mark("e1");
+  check("one selected link has a band in the selection colour, not its own", one.band === one.accent && one.band !== one.line, JSON.stringify(one));
+  check("wide and strong enough to see", one.wide >= 8 && one.seen >= 0.4, JSON.stringify(one));
+  await clear();
 }
 
 await browser.close();

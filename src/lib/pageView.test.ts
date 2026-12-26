@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { pageView, pageViewNodes } from './pageView';
+import { printedPage } from './printedPage';
 import type { Layer } from './layers';
 import type { TopoEdge, TopoNode } from '../state/store';
 
@@ -48,5 +49,26 @@ describe('the objects of the page as looked at, without its links', () => {
     const box = pageViewNodes(moved, { layers }, new Set(['site:HQ']), false).find((n) => n.id === 'collapsed:site:HQ');
     // The member on a hidden view is not in the box, so does not place it.
     expect(box?.position).toEqual({ x: -20, y: 10 });
+  });
+});
+
+describe('a page that hides its logical links', () => {
+  const nodes = [device('a', 0, 0), device('b', 100, 0)];
+  const of = (id: string, data: object) => ({ ...link(id, 'a', 'b'), data }) as TopoEdge;
+  const edges = [of('cable', {}), of('l3', { layer3: true }), of('tunnel', { overlay: true }), of('mgmt', { linkKind: 'management' })];
+  const ids = (list: TopoEdge[]) => list.map((e) => e.id);
+
+  it('draws and exports its cables alone, with every device', () => {
+    const view = pageView(nodes, edges, { hideLogical: true }, new Set(), false);
+    expect(ids(view.edges)).toEqual(['cable', 'mgmt']);
+    expect(view.nodes).toHaveLength(2);
+    const canvas = { hideLogical: true } as Parameters<typeof printedPage>[0]['canvas'];
+    expect(ids(printedPage({ nodes, edges, canvas }).edges)).toEqual(['cable', 'mgmt']);
+  });
+
+  it('hides them apart from the management links, and shows all when neither is hidden', () => {
+    expect(ids(pageView(nodes, edges, { hideManagement: true }, new Set(), false).edges)).toEqual(['cable', 'l3', 'tunnel']);
+    expect(ids(pageView(nodes, edges, { hideManagement: true, hideLogical: true }, new Set(), false).edges)).toEqual(['cable']);
+    expect(pageView(nodes, edges, {}, new Set(), false).edges).toBe(edges);
   });
 });
