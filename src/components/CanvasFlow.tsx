@@ -48,14 +48,15 @@ import { useFarView } from '../state/farView';
 import { slidePans } from '../lib/panSlide';
 import { FarView } from './FarView';
 import { StrayLinks } from './edges/StrayLinks';
+import { LinksInSightOnly } from './edges/manyLinks';
 import { labelObstacles, labelSpots, lineOf, placeLabels, sceneOf, type LabelShift, type LabelSpot, type LineCache, type Rect, type SpotCache } from '../lib/linkLabels';
 import { checkedIds } from '../lib/deviceKind';
 import { chipObstacles, nameBlockHeight, statusRoom } from '../lib/portLabels';
-import { nameScale, namesWithRoom } from '../lib/nameRoom';
-import { setGrowingNames } from './nodes/nameGrowth';
+import { nameRooms, nameScale } from '../lib/nameRoom';
+import { setNameRooms } from './nodes/nameGrowth';
 import { setAreaCaptions } from './nodes/areaCaptions';
 import { captionPlace } from '../lib/areaCaption';
-import { BLUEPRINT_THEME } from '../themes/blueprint-classic';
+import { BLUEPRINT_NAME_WRAP, BLUEPRINT_THEME } from '../themes/blueprint-classic';
 import { boundaryTitle } from '../lib/boundaries';
 import { portScale, subscribePortScale } from './edges/portScale';
 import { alignmentFor, spacingHint, type Box, type Guide } from '../lib/alignment';
@@ -570,11 +571,16 @@ export const CanvasFlow = memo(function CanvasFlow({
     if (far) return;
     const shapeOf = canvasShapeOf(nodeStyle);
     const shapes = structureNodes.map((n) => ({ n, b: shapeOf(n), d: n.data as DeviceNodeData }));
-    // And the names that grow with the port labels as the view goes out.
-    const growing = namesWithRoom(shapes.filter(({ b, d }) => b.round && !d.labelStyle?.size).map(({ n, b, d }) => ({ id: n.id, x: b.x, y: b.y, w: b.w, h: b.h, label: d.label ?? '' })));
-    setGrowingNames(growing);
-    const checked = checks ? checkedIds(checks) : null;
+    // And the names that grow with the port labels as the view goes out:
+    // whole where there is the room, otherwise on one line of what there is.
     const nameK = nameScale(portK);
+    const growing = nameRooms(
+      shapes.filter(({ b, d }) => b.round && !d.labelStyle?.size).map(({ n, b, d }) => ({ id: n.id, x: b.x, y: b.y, w: b.w, h: b.h, label: d.label ?? '' })),
+      nameK,
+      blueprint ? { wrap: BLUEPRINT_NAME_WRAP } : {},
+    );
+    setNameRooms(growing, nameK);
+    const checked = checks ? checkedIds(checks) : null;
     const boxes = chipObstacles(
       shapes.map(({ n, b, d }) => ({
         ...b,
@@ -1093,6 +1099,7 @@ export const CanvasFlow = memo(function CanvasFlow({
   }, [flushDrag, guidesLive, dragHeld]);
 
   return (
+    <LinksInSightOnly.Provider value={inSight}>
     <ReactFlow
       nodes={flowNodes}
       edges={flowEdges}
@@ -1200,5 +1207,6 @@ export const CanvasFlow = memo(function CanvasFlow({
       )}
       <LinkBands nodeStyle={nodeStyle} lookOnly={presenting} />
     </ReactFlow>
+    </LinksInSightOnly.Provider>
   );
 });

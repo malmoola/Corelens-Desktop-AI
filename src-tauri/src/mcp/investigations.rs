@@ -1155,6 +1155,34 @@ pub fn admit_devices<'h>(
     })
 }
 
+/// What the in-app chat is told when a call of its names investigation
+/// `id` but was not counted under it (`refusal` is why it was not
+/// admitted): the call ran all the same, and, where the investigation has
+/// ended, that it has and why, in words the chat can pass on.
+pub fn not_counted_under(state: &AppState, project_id: &str, id: &str, refusal: &str) -> String {
+    let inv = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|c| get(&c, id).ok().flatten())
+        .filter(|i| i.project_id == project_id);
+    let ended = match inv.as_ref().map(|i| (i.state, i.live.is_some())) {
+        // Started inside a live session: it ended with that session or
+        // from going unused, and the record does not say which.
+        Some((State::Expired, true)) => Some(format!("Investigation {id} has ended.")),
+        Some((State::Expired, false)) => Some(format!(
+            "Investigation {id} has ended: it went unused for more than {} minutes.",
+            IDLE_MS / 60_000
+        )),
+        Some((State::Closed, _)) => Some(format!("Investigation {id} has ended: it was closed.")),
+        _ => None,
+    };
+    match ended {
+        Some(why) => format!("{why} This call ran all the same but was not counted under it, so a report written from that investigation does not include it. Tell the engineer in plain words that the investigation has ended, and call propose_investigation for a new one if the work should go on being recorded."),
+        None => format!("This call ran all the same but was not counted under investigation {id}: {refusal}"),
+    }
+}
+
 /// Counts what a call sent against its investigation.
 pub fn spend(host: &Host<'_>, id: &str, commands: u32) {
     let spent = host.state.db.lock().ok().and_then(|conn| {
@@ -1399,7 +1427,9 @@ fn sweep(state: &AppState, waits: &Waits, now: i64) -> Option<(usize, usize)> {
     let mut still_open = 0;
     let stale: Vec<(Investigation, String)> = {
         let conn = state.db.lock().ok()?;
-        let mut stmt = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND body LIKE '%\"state\":\"approved\"%'").ok()?;
+        // Both open kinds: one the engineer approved and one the in-app
+        // chat opened for its own record end after the same idle time.
+        let mut stmt = conn.prepare("SELECT body FROM investigations WHERE project_id IN (SELECT id FROM projects) AND (body LIKE '%\"state\":\"approved\"%' OR body LIKE '%\"state\":\"opened\"%')").ok()?;
         let open: Vec<Investigation> = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .map(|rows| {
@@ -3024,5 +3054,131 @@ mod tests {
             waits.stop_clock();
             clock.join().unwrap();
         });
+    }
+
+    /// The clock expires an idle investigation of either kind, the one the
+    /// in-app chat opened as well as the one the engineer approved, after
+    /// the same idle time and written down the way a call that finds it
+    /// idle writes it: expired in the database, an `investigation_expired`
+    /// row in the audit log, a ledger record by Corelens and the window
+    /// told. One with a call running in it, and one used within the
+    /// window, stay open.
+    #[test]
+    fn the_clock_expires_an_idle_investigation_the_chat_opened() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let hub = super::super::changes::ChangeHub::default();
+        let waits = &hub.investigations;
+        let seen = recorder(waits);
+        let (emit, emit_change) = (
+            |_: &super::super::Activity| {},
+            |_: &super::super::changes::Change| {},
+        );
+        let (_, chat) = hosts(&state, &hub, &emit, &emit_change);
+        put_as(&state, TEST_ID, |i| i.state = State::Closed);
+        let opened = |id: &str, last_used_ms: i64| {
+            put_as(&state, id, |i| {
+                i.state = State::Opened;
+                i.source = "chat".into();
+                i.note = OPENED_BY_CHAT.into();
+                i.live = None;
+                i.last_used_ms = last_used_ms;
+            })
+        };
+        let now = now_ms();
+        let stale = now - IDLE_MS - 1;
+        opened("i-chat-idle", stale);
+        opened("i-chat-recent", now - 10 * 60_000);
+        opened("i-chat-busy", stale);
+        put_as(&state, "i-approved-idle", |i| {
+            i.state = State::Approved;
+            i.live = None;
+            i.last_used_ms = stale;
+        });
+        let args = serde_json::json!({ "investigation_id": "i-chat-busy" });
+        // A call admitted while it was still fresh, running long after.
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, "i-chat-busy").unwrap().unwrap();
+            i.last_used_ms = now;
+            put(&conn, &i).unwrap();
+        }
+        let running = admit(&chat, "p1", &args, &["SW1".to_string()]).unwrap();
+        {
+            let conn = state.db.lock().unwrap();
+            let mut i = get(&conn, "i-chat-busy").unwrap().unwrap();
+            i.last_used_ms = stale;
+            put(&conn, &i).unwrap();
+        }
+        std::mem::take(&mut *seen.lock().unwrap());
+
+        assert_eq!(expire_stale(&state, waits, now), 2);
+        assert_eq!(state_of(&state, "i-chat-idle"), State::Expired);
+        assert_eq!(
+            state_of(&state, "i-approved-idle"),
+            State::Expired,
+            "as before"
+        );
+        assert_eq!(
+            state_of(&state, "i-chat-recent"),
+            State::Opened,
+            "used within the window"
+        );
+        assert_eq!(
+            state_of(&state, "i-chat-busy"),
+            State::Opened,
+            "a call runs in it"
+        );
+        let mut told = std::mem::take(&mut *seen.lock().unwrap());
+        told.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(
+            told,
+            [
+                (What::Expired, "i-approved-idle".to_string()),
+                (What::Expired, "i-chat-idle".to_string())
+            ]
+        );
+        // Written down exactly as for the approved kind.
+        let rows = |id: &str| -> Vec<(String, String)> {
+            crate::mcp::audit::list(&state.db.lock().unwrap(), Some("p1"), 500)
+                .unwrap()
+                .into_iter()
+                .filter(|e| {
+                    e.investigation_id.as_deref() == Some(id)
+                        && e.tool.starts_with("investigation_")
+                })
+                .map(|e| (e.tool, e.result))
+                .collect()
+        };
+        let expected = vec![(
+            "investigation_expired".to_string(),
+            format!("unused for more than {} minutes", IDLE_MS / 60_000),
+        )];
+        assert_eq!(rows("i-chat-idle"), expected);
+        assert_eq!(rows("i-approved-idle"), expected);
+        let recs =
+            ledger::records(&state.db.lock().unwrap(), &ledger::project_chain("p1")).unwrap();
+        let ledgered = |id: &str| -> Vec<(String, serde_json::Value)> {
+            recs.iter()
+                .filter(|(_, k, _, b)| k == "investigation.expired" && b["investigation"] == id)
+                .map(|(_, _, a, b)| (a.clone(), b["result"].clone()))
+                .collect()
+        };
+        assert_eq!(ledgered("i-chat-idle"), ledgered("i-approved-idle"));
+        assert_eq!(
+            ledgered("i-chat-idle"),
+            [(
+                ledger::CORELENS.to_string(),
+                serde_json::json!(expected[0].1)
+            )]
+        );
+
+        // The running call ends: that is use, so it stays open until it
+        // has been idle the whole time again.
+        drop(running);
+        assert_eq!(expire_stale(&state, waits, now_ms() + 60_000), 0);
+        assert_eq!(state_of(&state, "i-chat-busy"), State::Opened);
+        assert_eq!(expire_stale(&state, waits, now_ms() + IDLE_MS + 60_000), 2);
+        assert_eq!(state_of(&state, "i-chat-busy"), State::Expired);
+        assert_eq!(state_of(&state, "i-chat-recent"), State::Expired);
     }
 }

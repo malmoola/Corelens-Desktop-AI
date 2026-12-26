@@ -16,10 +16,11 @@
  * list — a sorted list makes you read all of it to find the two that matter.
  */
 import type { IpamBlock, IpamModel } from './ipam';
-import { utilisation } from './ipam';
+import { linkInUse, utilisation } from './ipam';
 
-/** How full a subnet is, in the terms an engineer acts on. */
-export type Band = 'empty' | 'light' | 'busy' | 'full';
+/** How full a subnet is, in the terms an engineer acts on. `link` is a
+ *  point-to-point subnet with both ends in use: full, and as it should be. */
+export type Band = 'empty' | 'light' | 'busy' | 'full' | 'link';
 
 /** Above this a subnet is about to run out. */
 export const FULL_AT = 90;
@@ -71,19 +72,22 @@ export function dashboardRows(model: IpamModel): DashboardRow[] {
       excluded: b.excluded,
       pooled: b.pooled,
       percent,
-      band: bandOf(percent, b.used),
+      band: linkInUse(b) ? 'link' : bandOf(percent, b.used),
       untouched: b.used === 0 && b.excluded === 0 && b.pooled === 0,
     };
   };
   return model.blocks
     .map(row)
     // Fullest first, then the largest, then by name so the order never wobbles
-    // between renders of the same data.
-    .sort((a, b) => b.percent - a.percent || b.usable - a.usable || a.cidr.localeCompare(b.cidr));
+    // between renders of the same data. Links in use need nothing done, so
+    // they come after the rest.
+    .sort((a, b) =>
+      Number(a.band === 'link') - Number(b.band === 'link') ||
+      b.percent - a.percent || b.usable - a.usable || a.cidr.localeCompare(b.cidr));
 }
 
 export function dashboardTotals(rows: readonly DashboardRow[]): DashboardTotals {
-  const byBand: Record<Band, number> = { empty: 0, light: 0, busy: 0, full: 0 };
+  const byBand: Record<Band, number> = { empty: 0, light: 0, busy: 0, full: 0, link: 0 };
   let usable = 0;
   let used = 0;
   let free = 0;

@@ -22,6 +22,7 @@ import { footprintBox, footprintOfNode, type Footprint } from './layoutFootprint
 import { Ground, type LayoutBlock, type LayoutDevice, type LayoutResult, type LayoutScope, type Point, type Rect } from './layoutPieces';
 import { declaredPairs, natural, type UnitLink } from './layoutUnits';
 import { linkCountsOf } from './linkCounts';
+import { isManagementPort } from './neighbourKinds';
 import { distinctLinks } from './sameLinks';
 import { DEFAULT_PAGE } from './pageRect';
 import { isZone, laidOut, refitZones } from './zones';
@@ -97,15 +98,33 @@ const proved = (d: LinkData | undefined): UnitLink['direction'] => (d?.layer3 &&
  *  before links did, the note the discovery wrote on it names the route. */
 export const byDefaultRoute = (d: LinkData): boolean => d.defaultRoute ?? /^Routes [^;]*(?<![\d.:])(?:0\.0\.0\.0\/0|::\/0)/.test(d.notes ?? '');
 
+/** Whether a cable is plugged into a switch's management port at either
+ *  end: the out-of-band network, which carries none of the network's own
+ *  traffic and says nothing of which device stands above which. */
+function outOfBand(e: TopoEdge, dataOf: ReadonlyMap<string, DeviceNodeData>): boolean {
+  const d = e.data as LinkData | undefined;
+  if (!d || d.layer3 || d.overlay) return false;
+  const onSwitch = (id: string) => /switch/i.test(String(dataOf.get(id)?.deviceType ?? ''));
+  const at = (id: string, port: string | undefined) => onSwitch(id) && isManagementPort(port ?? '', true);
+  return at(e.source, d.sourcePortLabel) || at(e.target, d.targetPortLabel);
+}
+
 /** The links a layout reads: each cable once, with the direction a device
  *  proved, and what a MAC table says hangs off which switch. */
 export function layoutLinks(devices: readonly TopoNode[], edges: readonly TopoEdge[], linkPath?: LinkData['pathType']): UnitLink[] {
   const ids = new Set(devices.map((n) => n.id));
+  const dataOf = new Map(devices.map((n) => [n.id, n.data as DeviceNodeData]));
   return [
     ...distinctLinks(edges)
       // A leader points a note at something; it is not a cable.
       .filter((e) => ids.has(e.source) && ids.has(e.target) && (e.data as LinkData | undefined)?.kind !== 'leader')
-      .map((e) => ({ source: e.source, target: e.target, direction: proved(e.data as LinkData | undefined), drawn: drawnAs((e.data as LinkData | undefined)?.pathType ?? linkPath) })),
+      .map((e) => ({
+        source: e.source,
+        target: e.target,
+        direction: proved(e.data as LinkData | undefined),
+        drawn: drawnAs((e.data as LinkData | undefined)?.pathType ?? linkPath),
+        ...(outOfBand(e, dataOf) ? { outOfBand: true } : {}),
+      })),
     ...hangsOffLinks(devices),
   ];
 }

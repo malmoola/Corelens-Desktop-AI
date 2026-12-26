@@ -80,6 +80,11 @@
   shape-rendering: geometricPrecision;
   stroke-linecap: square;
 }
+/* And the hops of a line that are drawn beside it. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-edge-hops {
+  vector-effect: non-scaling-stroke;
+  shape-rendering: geometricPrecision;
+}
 
 /* The minimap and the controls: white, square, framed, flat. */
 .cv-canvas[data-theme="blueprint-classic"] .react-flow__minimap,
@@ -93,8 +98,9 @@
 
 /* ------------------------------------------------------------- devices */
 
-/* Names: bold capitals, tight, two lines at most, never cut short; the
-   halo keeps them readable where a link runs under them. */
+/* Names: bold capitals, tight, two lines at most, never cut short at
+   their own size; the halo keeps them readable where a link runs under
+   them. */
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label {
   font-family: var(--bp-font);
   font-weight: 700;
@@ -117,9 +123,16 @@
     1px 1px 0 var(--bp-canvas), -1px -1px 0 var(--bp-canvas),
     1px -1px 0 var(--bp-canvas), -1px 1px 0 var(--bp-canvas);
 }
+/* Grown, a name is as tall as the port labels beside it, which are not
+   smaller in this theme than in any other. */
 .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label.has-room {
-  font-size: calc(10.5px * var(--cv-name-k));
+  font-size: calc(12px * var(--cv-name-k));
   max-width: calc(132px * var(--cv-name-k));
+}
+/* Without the room for its lines it is on one, cut to the room it has. */
+.cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label.is-cut {
+  white-space: nowrap;
+  overflow-wrap: normal;
 }
 @supports (paint-order: stroke fill) and ((color: light-dark(#000, #fff)) or (font: -apple-system-body)) {
   .cv-canvas[data-theme="blueprint-classic"] .cv-glyph-node > .cv-glyph-label {

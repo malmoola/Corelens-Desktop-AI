@@ -39,6 +39,7 @@ import {
   type RangeKind,
   entriesOf,
 } from '../lib/ipam';
+import { fillBand } from '../lib/subnetTree';
 import { cleanCustom, customValueProblem, visibleColumns, type AddressColumn } from '../lib/ipamMeta';
 import { allNodes } from '../lib/pages';
 import type { BulkAction } from '../lib/ipamBulk';
@@ -950,6 +951,7 @@ function SubnetRows({
   onCancel: () => void;
 }) {
   const used = utilisation(block);
+  const band = fillBand(block.used, block.usable, block.cidr);
   const declared = Boolean(block.subnetId);
   // The columns this machine shows, and the address and actions
   // either side of them.
@@ -971,8 +973,9 @@ function SubnetRows({
         <td>{block.vlan ?? ''}</td>
         <td className="cv-ipam-used">
           {/* Banded: the accent until three quarters, the warning colour to
-              nine tenths, then the down colour. */}
-          <span className={`cv-ipam-meter${used >= 90 ? ' is-full' : used >= 75 ? ' is-high' : ''}`} title={t('ipam.utilisation', { percent: used, usable: block.usable })}>
+              nine tenths, then the down colour; a point-to-point subnet with
+              both ends in use is neither. */}
+          <span className={`cv-ipam-meter${band === 'low' ? '' : ` is-${band}`}`} title={t(band === 'link' ? 'ipam.utilisationLink' : 'ipam.utilisation', { percent: used, usable: block.usable })}>
             <span className="cv-ipam-meter-fill" style={{ width: `${used}%` }} />
           </span>
           {t('ipam.usedOf', { used: block.used, usable: block.usable })}

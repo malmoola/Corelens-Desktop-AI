@@ -259,6 +259,18 @@ async fn lab(switches: &[Switch], extra: &[(&str, &str)]) -> Lab {
     for s in rest {
         devs.push(s.start(port).await);
     }
+    let mut lab = lab_drawn(switches, extra, port);
+    lab.devs = devs;
+    lab
+}
+
+/// The project of a lab whose devices are already listening on `port`.
+fn lab_on(switches: &[Switch], port: u16) -> Lab {
+    lab_drawn(switches, &[], port)
+}
+
+fn lab_drawn(switches: &[Switch], extra: &[(&str, &str)], port: u16) -> Lab {
+    let devs = Vec::new();
     let state = crate::mcp::roundtrip::app_state_as("SW1", true);
     let mut nodes: Vec<Value> = switches
         .iter()
@@ -899,6 +911,98 @@ async fn a_path_through_a_null_route_never_passes() {
     );
     assert_eq!(find(&r, "path.null_route").len(), 1, "{}", says(&r));
     assert_eq!(r.path.as_ref().unwrap().first_break, Some(0));
+}
+
+/// A path whose first device is a FortiGate, an AOS-CX switch or a PAN-OS
+/// firewall and whose second is SW2: the first is a fake of that platform,
+/// answering its route lookup toward SW2 with `route` (from the platform's
+/// `null-route` fixture, the route moved to the lab's addresses).
+async fn first_hop_as(kind: FakeKind, lookup: &str, route: &str) -> (Lab, Report) {
+    let first = FakeDevice::start_on(kind, "127.0.0.1", 0).await;
+    let port = first.port;
+    first.answer(lookup, route);
+    let b = sw2();
+    let second = b.start(port).await;
+    let mut lab = lab_on(&[sw1(), b], port);
+    lab.devs = vec![first, second];
+    let r = lab
+        .diagnose(json!({ "scope": "path", "src": "SW1", "dst": "SW2" }))
+        .await;
+    (lab, r)
+}
+
+fn null_route_fixture(platform: &str) -> String {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../resources/diagnose/fixtures")
+        .join(platform)
+        .join("null-route/route_to_dst.txt");
+    std::fs::read_to_string(&p)
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        .replace("198.51.100.0/24", "127.0.0.0/8")
+}
+
+/// In a live run a FortiGate's and an AOS-CX switch's route to the far
+/// end are read, and a blackhole or null route there is where the path
+/// breaks, as on IOS and NX-OS. Their outputs are from the vendors'
+/// documentation (see the fixtures' README), not from a device.
+#[tokio::test]
+async fn a_live_null_route_on_a_fortigate_or_an_aoscx_switch_breaks_the_path() {
+    for (kind, platform, lookup, interface) in [
+        (
+            FakeKind::FortiOs,
+            "fortinet",
+            "get router info routing-table details 127.0.0.2",
+            "Null",
+        ),
+        (
+            FakeKind::AosCx,
+            "aruba_aoscx",
+            "show ip route 127.0.0.2",
+            "nullroute",
+        ),
+    ] {
+        let (lab, r) = first_hop_as(kind, lookup, &null_route_fixture(platform)).await;
+        assert!(
+            lab.devs[0].asked().iter().any(|c| c == lookup),
+            "{platform}: the route was read live: {:?}",
+            lab.devs[0].asked()
+        );
+        let null = find(&r, "path.null_route");
+        assert_eq!(null.len(), 1, "{platform}: {}", says(&r));
+        assert_eq!(null[0].device, "SW1", "{platform}");
+        assert!(
+            null[0].says.contains(interface),
+            "{platform}: {}",
+            null[0].says
+        );
+        assert_eq!(r.path.as_ref().unwrap().first_break, Some(0), "{platform}");
+        assert!(
+            lab.configured().is_empty(),
+            "{platform}: {:?}",
+            lab.configured()
+        );
+    }
+}
+
+/// A PAN-OS firewall's route to the far end is read in a live run (its
+/// FIB lookup), but no check reads a discard route from it: no Palo Alto
+/// document prints what that lookup says of one, so its playbook has no
+/// null-route check until a capture from a device shows it.
+#[tokio::test]
+async fn a_pan_os_route_to_the_far_end_is_read_in_a_live_run() {
+    let lookup = "test routing fib-lookup virtual-router default ip 127.0.0.2";
+    let healthy = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../resources/diagnose/fixtures/paloalto_panos/healthy/route_to_dst.txt"),
+    )
+    .unwrap();
+    let (lab, _) = first_hop_as(FakeKind::PanOs, lookup, &healthy).await;
+    assert!(
+        lab.devs[0].asked().iter().any(|c| c == lookup),
+        "{:?}",
+        lab.devs[0].asked()
+    );
+    assert!(lab.configured().is_empty(), "{:?}", lab.configured());
 }
 
 // A fix step proposed from a diagnosis is a record, and so is what the
@@ -3101,6 +3205,83 @@ async fn the_chat_reads_and_diagnoses_with_no_approval_and_the_bridge_still_need
     assert!(
         tools.iter().filter(|t| *t == "run_show_command").count() >= 5,
         "every call, refused or not, is in the record: {tools:?}"
+    );
+}
+
+/// An investigation the chat opened and then left unused is ended by the
+/// clock after the idle time its own text states. The chat's next read
+/// that names it still runs, is counted under nothing, and its result says
+/// in plain words that the investigation has ended and why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chat_is_told_its_idle_investigation_has_ended() {
+    use crate::mcp::investigations as inv;
+    let lab = lab(&[sw1()], &[]).await;
+    let emit_change = |_: &Change| {};
+    let chat = as_chat(&lab, &emit_change);
+    let waits = &lab.hub.investigations;
+    let opened = at_once(
+        &chat,
+        "propose_investigation",
+        json!({ "symptom": "phones get no address", "devices": ["SW1"], "budget": 5 }),
+    )
+    .await;
+    assert!(!opened.is_error, "{}", opened.text);
+    assert!(
+        opened
+            .text
+            .contains(&format!("after {} minutes unused", inv::IDLE_MS / 60_000)),
+        "{}",
+        opened.text
+    );
+    let id = inv::list(&lab.state.db.lock().unwrap(), "p1", 50)
+        .unwrap()
+        .into_iter()
+        .find(|i| i.id != inv::TEST_ID)
+        .unwrap()
+        .id;
+    let get = || {
+        inv::get(&lab.state.db.lock().unwrap(), &id)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(get().state, inv::State::Opened);
+    // The fixture's approved one is not this test's to expire.
+    {
+        let conn = lab.state.db.lock().unwrap();
+        let mut fixture = inv::get(&conn, inv::TEST_ID).unwrap().unwrap();
+        fixture.state = inv::State::Closed;
+        inv::put(&conn, &fixture).unwrap();
+    }
+    let now = get().last_used_ms;
+    assert_eq!(
+        inv::expire_stale(&lab.state, waits, now + 60_000),
+        0,
+        "used a minute ago"
+    );
+    assert_eq!(
+        inv::expire_stale(&lab.state, waits, now + inv::IDLE_MS + 1),
+        1,
+        "idle past the limit, with nothing asking"
+    );
+    assert_eq!(get().state, inv::State::Expired);
+
+    let before = lab.devs[0].asked().len();
+    let read = at_once(
+        &chat,
+        "run_show_command",
+        json!({ "target": "SW1", "command": "show version", "investigation_id": id }),
+    )
+    .await;
+    assert!(!read.is_error, "{}", read.text);
+    assert!(lab.devs[0].asked().len() > before, "the read ran");
+    assert_eq!(get().used, 0, "counted under nothing");
+    assert!(
+        read.text.contains(&format!(
+            "Investigation {id} has ended: it went unused for more than {} minutes.",
+            inv::IDLE_MS / 60_000
+        )) && read.text.contains("was not counted under it"),
+        "{}",
+        read.text
     );
 }
 

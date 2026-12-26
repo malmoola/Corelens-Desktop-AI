@@ -21,11 +21,20 @@
  * line in the window while that box is not, and would not be drawn. Those
  * links are found here (`linksLeavingTheirEnds`), and the canvas draws each
  * one itself while React Flow does not (`straysToDraw`, StrayLinks.tsx).
+ *
+ * The other way round costs more. A link between two devices far apart has
+ * a box round them as large as the page, the window is inside it wherever
+ * the view is, and React Flow keeps the link whether or not any of its line
+ * is there. On a page nobody has arranged yet most links are like that: of
+ * the links kept, one in six had any of its line in the window, and each of
+ * the rest was a path the height of the page for the browser to carry
+ * through every frame. So a link React Flow keeps draws itself only while
+ * its line is in or near the window (`sightLineOf`, `lineInSight`).
  */
 import { Position, type Node } from '@xyflow/react';
 
 import type { LinkLayout } from './linkLayout';
-import { linkReach } from './linkPath';
+import { isOrthogonal, linkReach } from './linkPath';
 import type { LinkData } from '../types/domain';
 
 /** From this many objects on, a page is drawn only where it is in sight.
@@ -150,6 +159,154 @@ export function straysToDraw(
     ids.push(id);
   }
   return ids;
+}
+
+/** How far outside the window a link's line may run and still be drawn, in
+ *  screen pixels and never less than as many of the page's: room for the
+ *  band it is pressed on, the text along it and the chips by its ends. */
+export const SIGHT_MARGIN = 200;
+/** How far outside the window the line of a link that is drawn may run
+ *  before the link is let go: further than it is taken up at, so a view
+ *  moved a little there and back draws nothing again. */
+export const SIGHT_KEEP = 500;
+
+/** A link's line as points, and whether the line runs straight from each
+ *  to the next (`runs`) or only stays within the box round them. */
+export interface SightLine {
+  points: readonly { x: number; y: number }[];
+  runs: boolean;
+}
+
+/**
+ * The line a link is drawn along, for asking whether any of it is in the
+ * window. A link drawn in straight runs is its corners, and a curve between
+ * its two ends the points along its bow, each a short run from the last. A
+ * route bent by hand that is not kept square, and a curve taken over or
+ * under a device, bow between their points: for those the box round the
+ * points is what the line stays in.
+ */
+export function sightLineOf(
+  kind: LinkData['pathType'] | undefined,
+  lay: Pick<LinkLayout, 's' | 't' | 'points'>,
+  waypoints: readonly { x: number; y: number }[] = [],
+  curvature?: number,
+): SightLine {
+  const points = linkReach(kind, lay, waypoints, curvature);
+  const runs = isOrthogonal(kind) || kind === 'straight' || (waypoints.length === 0 && !lay.points);
+  return { points, runs };
+}
+
+/** Whether the run from `a` to `b` has a point in the box. */
+function runMeetsBox(a: { x: number; y: number }, b: { x: number; y: number }, x1: number, y1: number, x2: number, y2: number): boolean {
+  let from = 0;
+  let to = 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  // Clipped against each side in turn; what is left of the run is in the box.
+  for (const [p, q] of [[-dx, a.x - x1], [dx, x2 - a.x], [-dy, a.y - y1], [dy, y2 - a.y]] as const) {
+    if (p === 0) {
+      if (q < 0) return false;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > to) return false;
+      if (r > from) from = r;
+    } else {
+      if (r < from) return false;
+      if (r < to) to = r;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether any of a link's line is in the window of this view, or within
+ * `margin` of it. The view is React Flow's transform and the pane's size.
+ * A window with no size yet shows everything.
+ */
+export function lineInSight(
+  line: SightLine,
+  [tx, ty, zoom]: readonly [number, number, number],
+  width: number,
+  height: number,
+  margin = SIGHT_MARGIN,
+): boolean {
+  const { points } = line;
+  if (!width || !height || !(zoom > 0) || points.length === 0) return true;
+  const m = Math.max(margin, margin / zoom);
+  const x1 = -tx / zoom - m;
+  const y1 = -ty / zoom - m;
+  const x2 = (width - tx) / zoom + m;
+  const y2 = (height - ty) / zoom + m;
+  if (!line.runs) {
+    let left = Infinity;
+    let top = Infinity;
+    let right = -Infinity;
+    let bottom = -Infinity;
+    for (const p of points) {
+      if (p.x < left) left = p.x;
+      if (p.x > right) right = p.x;
+      if (p.y < top) top = p.y;
+      if (p.y > bottom) bottom = p.y;
+    }
+    return left <= x2 && right >= x1 && top <= y2 && bottom >= y1;
+  }
+  if (points.length === 1) return runMeetsBox(points[0]!, points[0]!, x1, y1, x2, y2);
+  for (let i = 1; i < points.length; i++) {
+    if (runMeetsBox(points[i - 1]!, points[i]!, x1, y1, x2, y2)) return true;
+  }
+  return false;
+}
+
+/** How far apart a link's ends are, across or down, before it is a long
+ *  one: about a window's worth of page. Only a long link is drawn with the
+ *  hops by the window alone, and with them in a path beside its line
+ *  (lib/lineJumps.ts). On an arranged page, where a link runs from one row
+ *  to the next, none is, and every link is drawn there as on a small page. */
+export const LONG_LINK = 1200;
+
+export function isLongLink(sx: number, sy: number, tx: number, ty: number): boolean {
+  return Math.abs(sx - tx) > LONG_LINK || Math.abs(sy - ty) > LONG_LINK;
+}
+
+/**
+ * The part of the page a link's hops are drawn in, for a view: the window
+ * and `SIGHT_MARGIN` round it, taken out to the lines of a coarse grid, as
+ * `left,top,right,bottom`. A link that crosses the window can run the
+ * length of the page and hop a hundred other links on the way, all but a
+ * few of them far out of sight, and each one drawn is more for the browser
+ * to paint on every frame of a pan: on a page of long links, 3,600 hops
+ * where six were near the window, that was most of the frame. Taken out to
+ * a grid, so the same answer comes back while the view moves within a
+ * square of it, and the hops are cut again only when it has moved by about
+ * half a window.
+ */
+export function hopWindow([tx, ty, zoom]: readonly [number, number, number], width: number, height: number, margin = SIGHT_MARGIN): string {
+  if (!width || !height || !(zoom > 0)) return '';
+  const m = Math.max(margin, margin / zoom);
+  // A square of the grid is between a quarter and a half of the window.
+  const cell = 2 ** Math.floor(Math.log2(Math.max(width, height) / zoom / 2));
+  const x1 = Math.floor((-tx / zoom - m) / cell) * cell;
+  const y1 = Math.floor((-ty / zoom - m) / cell) * cell;
+  const x2 = Math.ceil(((width - tx) / zoom + m) / cell) * cell;
+  const y2 = Math.ceil(((height - ty) / zoom + m) / cell) * cell;
+  return `${x1},${y1},${x2},${y2}`;
+}
+
+/** The hops among `points` that are in a hop window; all of them for no
+ *  window. The list itself where none is left out. */
+export function hopsInWindow<P extends { x: number; y: number }>(points: readonly P[], window: string): readonly P[] {
+  if (!window || points.length === 0) return points;
+  const [x1, y1, x2, y2] = window.split(',').map(Number) as [number, number, number, number];
+  let all = true;
+  for (const p of points) {
+    if (p.x < x1 || p.x > x2 || p.y < y1 || p.y > y2) {
+      all = false;
+      break;
+    }
+  }
+  return all ? points : points.filter((p) => p.x >= x1 && p.x <= x2 && p.y >= y1 && p.y <= y2);
 }
 
 type Handles = NonNullable<Node['handles']>;

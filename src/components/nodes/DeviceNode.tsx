@@ -21,8 +21,10 @@ import { SHAPE_DEVICE_TYPES, STATUS_GLYPH, STATUS_LABEL } from '../../types/doma
 import { t } from '../../i18n';
 import { ChromeIcon } from '../chromeIcons';
 import { areaCaptionOf, subscribeAreaCaptions } from './areaCaptions';
-import { nameGrows, subscribeNameGrowth } from './nameGrowth';
-import { BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
+import { nameGrowthScale, nameRoomOf, subscribeNameGrowth } from './nameGrowth';
+import { CANVAS_NAME_TEXT, cutName } from '../../lib/nameRoom';
+import { BLUEPRINT_NAME_FACE, BLUEPRINT_THEME, blueprintKind } from '../../themes/blueprint-classic';
+import { widthOnScreen } from '../../lib/textWidth';
 import { BlueprintGlyph } from '../../themes/blueprint-classic/icons';
 import { STAR_PATH } from '../../themes/blueprint-classic';
 import { STAR_SIZE } from '../../lib/starMark';
@@ -118,6 +120,7 @@ const OUTLINES: Partial<Record<string, string>> = {
  */
 function EditableLabel({
   value,
+  shown,
   className,
   style,
   multiline = false,
@@ -126,6 +129,9 @@ function EditableLabel({
   onStarted,
 }: {
   value: string;
+  /** What is written while the name is not being typed, where there is
+   *  not the room for all of it. */
+  shown?: string;
   className: string;
   /** The label's own bold, italic, size, colour, background, alignment. */
   style?: React.CSSProperties;
@@ -180,9 +186,9 @@ function EditableLabel({
           setDraft(value);
           setEditing(true);
         }}
-        title={t('deviceNode.doubleClickToRename')}
+        title={shown !== undefined && shown !== value ? t('deviceNode.cutName', { name: value }) : t('deviceNode.doubleClickToRename')}
       >
-        {value}
+        {shown ?? value}
       </div>
     );
   }
@@ -236,13 +242,31 @@ function EditableLabel({
   );
 }
 
+/**
+ * How wide a name comes out on the canvas at a size, in the face the theme
+ * writes it in: what a name cut to its room is cut by. The interface's own
+ * face is the body's; the canvas's is the theme's a moment after a switch.
+ */
+function nameMeasureFor(theme: string | undefined, style: DeviceNodeData['labelStyle']): (text: string, size: number) => number {
+  if (theme === BLUEPRINT_THEME) {
+    const { family, weight, spacingEm } = BLUEPRINT_NAME_FACE;
+    return (text, size) => widthOnScreen(text.toUpperCase(), size, weight, Boolean(style?.italic), family) + [...text].length * size * spacingEm;
+  }
+  const family = typeof document === 'undefined' ? undefined : getComputedStyle(document.body).fontFamily;
+  return (text, size) => widthOnScreen(text, size, style?.bold ? 700 : 600, Boolean(style?.italic), family);
+}
+
 /** The side of the drawing on a card, in CSS pixels (`.cv-node-image`). */
 const CARD_ART = 30;
 
 function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
   const d = data as DeviceNodeData;
   const caption = useSyncExternalStore(subscribeAreaCaptions, () => areaCaptionOf(id));
-  const roomy = useSyncExternalStore(subscribeNameGrowth, () => nameGrows(id));
+  // Far enough out for names to grow, this one's room: all it needs, or a
+  // line of so many pixels.
+  const nameRoom = useSyncExternalStore(subscribeNameGrowth, () => nameRoomOf(id));
+  const nameK = useSyncExternalStore(subscribeNameGrowth, nameGrowthScale);
+  const cut = nameRoom > 0 && nameRoom !== Infinity;
   // Everything this device reads from the store, in one selector compared
   // field by field, so a write about something else re-renders nothing.
   // Its probe result is its own primary probe's, so an answer from anywhere
@@ -465,9 +489,10 @@ function DeviceNodeInner({ id, data, selected, width, height }: NodeProps) {
         {/* Text sits under the glyph and is allowed to be wider than it, so
             adding an address moves nothing and resizes nothing. */}
         <EditableLabel
-          className={`cv-glyph-label${roomy ? ' has-room' : ''}`}
-          style={cssOf(d.labelStyle)}
+          className={`cv-glyph-label${nameRoom > 0 ? ' has-room' : ''}${cut ? ' is-cut' : ''}`}
+          style={cut ? { ...cssOf(d.labelStyle), maxWidth: `${nameRoom}px` } : cssOf(d.labelStyle)}
           value={d.label}
+          shown={cut ? cutName(d.label, nameRoom - 1, CANVAS_NAME_TEXT * nameK, nameMeasureFor(theme, d.labelStyle)) : undefined}
           onCommit={(label) => rename(id, { label })}
           startEditing={editingNow}
           onStarted={() => beginEditing(null)}

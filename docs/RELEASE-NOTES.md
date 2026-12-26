@@ -2,6 +2,46 @@
 
 Newest first.
 
+## 2.32.1 — 2026-12-26
+
+Logical links you can hide, a selected link you can see, and a handful of
+faults put right.
+
+**Added**
+- **Hide a page's logical links.** Layer-3 hops, tunnels and other logical
+  links can be hidden and shown again, page by page, as management links
+  can: right-click the diagram or a logical link, or use the tick under
+  Ports and links in the strip above the diagram (the Ports menu, renamed).
+  Nothing is deleted; the legend, a print and an export follow what the
+  page shows.
+- **EMF and WMF stencils are remembered between starts**, as Visio stencils
+  already were. A start converts only the files that are new or changed.
+
+**Fixed**
+- **A selected link shows that it is selected.** It is marked with a band in
+  the selection colour, the same for one link and for many. Before, a link
+  glowed in its own colour, so a grey link on the dark ground showed nothing.
+- **A large page that was imported and not yet arranged pans smoothly.** Links
+  that run the length of the page are drawn only where they pass the window,
+  and only with the line jumps near it. A print and an export draw them whole.
+- **Device names stay as readable as port labels when a page is zoomed out to
+  fit.** A long name with no room is shortened in the middle; the full name is
+  shown on hover and in the inspector.
+- **Arrange by layer stands a rack's spine above its leaves** even when a
+  leaf's management port is plugged into a router, and a device that nothing
+  is linked to stands below its network instead of in the top row.
+- **A /30 or /31 with both ends in use is no longer red or counted as nearly
+  full** in the address register. It is shown as a point-to-point link in
+  use, in a neutral colour.
+- **Ask AI's investigations end by themselves after 30 minutes unused**, as
+  the assistant already said they would. If the assistant then names one that
+  has ended, it is told so and passes that on.
+
+**Known**
+- Diagnose finds a null or blackhole route on a FortiGate and an Aruba AOS-CX
+  switch during a live path check (now covered by tests); on a PAN-OS
+  firewall it does not yet.
+
 ## 2.32.0 — 2026-12-25
 
 One collection engine, a way back to the previous version, a diagram that

@@ -648,17 +648,43 @@ function apart(list: readonly Point[], minGap: number, most = Infinity): Point[]
   return points;
 }
 
+/** How the hops of a path are drawn, and how many were. */
+export interface HopsDrawn {
+  /** Each hop left out of the path, which stops where the hop begins and
+   *  starts again where it ends, and its arc added to `d` here: the hops as
+   *  a path of their own, to be drawn beside the line. An arc in a path
+   *  that runs the length of a page costs the engine that paints on the
+   *  processor far more than it shows: sixty-five of them on such links
+   *  were half of every frame of a pan, and the same arcs in a short path
+   *  of their own, beside a line of straight runs, were none of it. */
+  apart?: { d: string };
+  /** Counts the hops cut into the path. */
+  tally?: { hops: number };
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/** A hop from `a` to `b`, both already on the line. */
+function hop(a: Point, b: Point, radius: number, how: HopsDrawn | undefined): string {
+  if (how?.tally) how.tally.hops += 1;
+  const from = `${round2(a.x)},${round2(a.y)}`;
+  const arc = `A${radius},${radius} 0 0 1 ${round2(b.x)},${round2(b.y)}`;
+  if (!how?.apart) return `L${from}${arc}`;
+  how.apart.d += `M${from}${arc}`;
+  return `L${from}M${round2(b.x)},${round2(b.y)}`;
+}
+
 /**
  * The same path with a little arc at each crossing.
  *
  * Only `L` runs are rewritten, so the rounded corners of a step path and any
  * curve are handed back untouched.
  */
-export function withJumps(d: string, jumps: Point[], radius = 5): string {
+export function withJumps(d: string, jumps: Point[], radius = 5, how?: HopsDrawn): string {
   if (jumps.length === 0) return d;
   // A path with a cubic curve has no straight run to cut the hop into,
   // so it is drawn as a fine polyline with the hop cut in by distance along it.
-  if (/C/i.test(d)) return withJumpsAlongCurve(d, jumps, radius);
+  if (/C/i.test(d)) return withJumpsAlongCurve(d, jumps, radius, how);
   const tokens = d.match(/[MLQCA][^MLQCA]*/gi) ?? [];
   let at: Point | null = null;
   let out = '';
@@ -669,7 +695,7 @@ export function withJumps(d: string, jumps: Point[], radius = 5): string {
   // and flush it as one span the moment the direction changes.
   let runStart: Point | null = null;
   const flushRun = (end: Point) => {
-    if (runStart) out += rewriteRun(runStart, end, jumps, radius);
+    if (runStart) out += rewriteRun(runStart, end, jumps, radius, how);
     else out += `L${end.x},${end.y}`;
     runStart = null;
   };
@@ -699,7 +725,7 @@ export function withJumps(d: string, jumps: Point[], radius = 5): string {
 }
 
 /** One straight run, cut at each hop and stitched back with arcs. */
-function rewriteRun(from: Point, to: Point, jumps: Point[], radius: number): string {
+function rewriteRun(from: Point, to: Point, jumps: Point[], radius: number, how?: HopsDrawn): string {
   const length = Math.hypot(to.x - from.x, to.y - from.y);
   if (length < radius * 3) return `L${to.x},${to.y}`;
   const ux = (to.x - from.x) / length;
@@ -718,7 +744,6 @@ function rewriteRun(from: Point, to: Point, jumps: Point[], radius: number): str
 
   if (along.length === 0) return `L${to.x},${to.y}`;
 
-  const round = (n: number) => Math.round(n * 100) / 100;
   let out = '';
   for (const { t } of along) {
     const ax = from.x + ux * (t - radius);
@@ -727,7 +752,7 @@ function rewriteRun(from: Point, to: Point, jumps: Point[], radius: number): str
     const by = from.y + uy * (t + radius);
     // sweep 1 so every hop bows the same way along the line's direction,
     // which is what makes a row of them look deliberate rather than random.
-    out += `L${round(ax)},${round(ay)}A${radius},${radius} 0 0 1 ${round(bx)},${round(by)}`;
+    out += hop({ x: ax, y: ay }, { x: bx, y: by }, radius, how);
   }
   return `${out}L${to.x},${to.y}`;
 }
@@ -770,7 +795,7 @@ function flatten(d: string): Point[] {
  * with each hop cut in by its distance along the line, so a hop may span
  * several pieces of the curve and still read as one arc.
  */
-function withJumpsAlongCurve(d: string, jumps: Point[], radius: number): string {
+function withJumpsAlongCurve(d: string, jumps: Point[], radius: number, how?: HopsDrawn): string {
   const pts = flatten(d);
   if (pts.length < 2) return d;
   const cum = [0];
@@ -820,7 +845,7 @@ function withJumpsAlongCurve(d: string, jumps: Point[], radius: number): string 
     }
     const a = pointAt(s - radius);
     const b = pointAt(s + radius);
-    out += `L${round(a.x)},${round(a.y)}A${radius},${radius} 0 0 1 ${round(b.x)},${round(b.y)}`;
+    out += hop(a, b, radius, how);
     skipTo = s + radius;
     while (i < pts.length && cum[i]! <= skipTo) i++;
   }

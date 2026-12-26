@@ -41,6 +41,7 @@ export function SubnetTree({
       {rows.length === 0 && <p className="cv-help cv-subnet-empty">{t('register.noSubnets')}</p>}
       {rows.map((r) => {
         const pct = r.usable > 0 ? Math.round((r.used / r.usable) * 100) : 0;
+        const band = r.kind === 'subnet' ? fillBand(r.used, r.usable, r.cidr) : fillBand(r.used, r.usable);
         return (
           <button
             key={r.key}
@@ -60,8 +61,8 @@ export function SubnetTree({
               <span className="cv-subnet-cidr">{r.cidr}</span>
               {r.name && <span className="cv-subnet-name">{r.name}</span>}
             </span>
-            <span className="cv-subnet-fill" title={t('register.fill', { used: r.used, usable: r.usable, pct })}>
-              <span className={`cv-meter is-${fillBand(r.used, r.usable)}`} aria-hidden="true">
+            <span className="cv-subnet-fill" title={t(band === 'link' ? 'register.fillLink' : 'register.fill', { used: r.used, usable: r.usable, pct })}>
+              <span className={`cv-meter is-${band}`} aria-hidden="true">
                 <i style={{ width: `${Math.min(100, pct)}%` }} />
               </span>
               <span className="cv-subnet-pct">{pct}%</span>

@@ -791,18 +791,43 @@ fn from_chat(source: &Source) -> bool {
 /// is open and has budget left: what its commands are counted under. A
 /// call that names none, or one that is closed, spent or of other devices,
 /// runs all the same and is counted under none.
+/// Where it names one it is not counted under, the second is what the
+/// chat is told of that with the call's result.
 fn recorded_under<'h>(
     host: &Host<'h>,
     project_id: &str,
     arguments: &Value,
     diagnosis: bool,
-) -> Option<investigations::Ticket<'h>> {
-    arguments
+) -> (Option<investigations::Ticket<'h>>, Option<String>) {
+    let Some(id) = arguments
         .get("investigation_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    investigated(host, project_id, arguments, diagnosis).ok()
+        .filter(|s| !s.is_empty())
+    else {
+        return (None, None);
+    };
+    match investigated(host, project_id, arguments, diagnosis) {
+        Ok(ticket) => (Some(ticket), None),
+        Err(refusal) => (
+            None,
+            Some(investigations::not_counted_under(
+                host.state, project_id, id, &refusal,
+            )),
+        ),
+    }
+}
+
+/// A call's result with what the chat is told about the investigation it
+/// named and was not counted under.
+fn told_not_counted(mut raw: Raw, note: Option<String>) -> Raw {
+    if let Some(note) = note {
+        raw.result = match raw.result {
+            Ok(text) => Ok(format!("{text}\n\n{note}")),
+            Err(text) => Err(format!("{text}\n\n{note}")),
+        };
+    }
+    raw
 }
 
 /// The investigation a device-touching call names, admitted for the devices
@@ -1076,7 +1101,7 @@ pub(crate) async fn execute_in(
         // where the command is counted, when it is open; it holds nothing
         // back.
         Some(p) if tool == "run_show_command" && from_chat(&host.source) => {
-            let ticket = recorded_under(host, p, &arguments, false);
+            let (ticket, note) = recorded_under(host, p, &arguments, false);
             investigation = ticket.as_ref().map(|t| t.id.clone());
             let raw = run_show(host, p, &without_investigation(&arguments)).await;
             // Counted when a command was sent: an answer that dialled
@@ -1084,10 +1109,10 @@ pub(crate) async fn execute_in(
             if let (Some(t), true) = (&ticket, raw.result.is_ok() && !raw.address.is_empty()) {
                 investigations::spend(host, &t.id, 1);
             }
-            raw
+            told_not_counted(raw, note)
         }
         Some(p) if tool == "run_diagnostic" && from_chat(&host.source) => {
-            let ticket = recorded_under(host, p, &arguments, true);
+            let (ticket, note) = recorded_under(host, p, &arguments, true);
             investigation = ticket.as_ref().map(|t| t.id.clone());
             let mut args = without_investigation(&arguments);
             if let Some(t) = &ticket {
@@ -1097,7 +1122,7 @@ pub(crate) async fn execute_in(
             if let (Some(t), true) = (&ticket, sent > 0) {
                 investigations::spend(host, &t.id, sent);
             }
-            raw
+            told_not_counted(raw, note)
         }
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,

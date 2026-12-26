@@ -53,6 +53,9 @@
 //   finds its way round the devices (`auto`). A drag draws such a link as
 //   a plain run and its way round is found after the drop, so these rows
 //   say what a drag and its drop cost where every link is routed.
+// - ROW=IM and ROW=IMA: 640 devices and 654 links as a sheet's import puts
+//   them down (`importedProject`), nobody having arranged them, at 100% on
+//   the middle of the page; and the same page after Arrange by layer.
 // - SIZES, LINKS, PATH_TYPE=smoothstep|bezier|auto, LABELS=0|1, ART=0|1
 //   (an invented 20 KB drawing on every device), MONITOR=0|1, ZOOM=fit|1|0.6
 //   and STEPS override the row. BROWSER=webkit runs Playwright's WebKit.
@@ -86,7 +89,7 @@
 // over the ground the 60-step gesture covers rather than off the page. A pan
 // starts on empty canvas: a middle press on a device does not pan.
 import { writeFileSync } from "node:fs";
-import { KNOWN_LINK_SUMS, SITE, linkSum, project, scaleCore, scaleLeaf, scaleProject, siteLeaf, siteProject } from "./bench-project.mjs";
+import { KNOWN_LINK_SUMS, SITE, importedProject, linkSum, project, scaleCore, scaleLeaf, scaleProject, siteLeaf, siteProject } from "./bench-project.mjs";
 import {
   FRAME_MS, deviceNear, domCensus, emptySpot, everyProbeAnswered, gestures, judge, kindOf, launch, measure, medians,
   newBenchPage, openProject, paneCentre, panTo, phaseNamer, printStages, quiet, setView, startSamples, startTrace, stopSamples, styleWrites,
@@ -104,6 +107,8 @@ const ROWS = {
   X1: { shape: "estate", sizes: [1000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
   X5: { shape: "estate", sizes: [5000], pathType: "bezier", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
   R1: { shape: "site", sizes: [150], pathType: "auto", labels: true, art: true, monitor: false, views: ["0.6"], steps: 150 },
+  IM: { shape: "imported", sizes: [640], labels: true, art: false, monitor: false, views: ["1"], steps: 150, scenarios: ["pan", "zoom", "drag"] },
+  IMA: { shape: "imported", arranged: true, sizes: [640], labels: true, art: false, monitor: false, views: ["1"], steps: 150, scenarios: ["pan", "zoom", "drag"] },
   RX: { shape: "estate", sizes: [1000], pathType: "auto", labels: true, art: true, monitor: false, views: ["1", "fit"], steps: 150 },
 };
 
@@ -127,7 +132,8 @@ const cfg = {
   drag2: row?.drag2 ?? null,
   shape: row?.shape ?? null,
   views: env.VIEWS ? env.VIEWS.split(",") : (row?.views ?? null),
-  scenarios: env.SCENARIOS ? env.SCENARIOS.split(",") : ["pan", "zoom", "drag", "core", "box"],
+  scenarios: env.SCENARIOS ? env.SCENARIOS.split(",") : (row?.scenarios ?? ["pan", "zoom", "drag", "core", "box"]),
+  arranged: row?.arranged ?? false,
   css: env.CSS || null,
   steps: Number(env.STEPS ?? row?.steps ?? 60),
   runs: Math.max(1, Number(env.RUNS ?? 1)),
@@ -264,9 +270,12 @@ async function benchRow(browser, engine, n, runNo) {
  */
 async function benchShaped(browser, engine, n, runNo) {
   const estate = cfg.shape === "estate";
-  const p = estate
-    ? scaleProject(n, { art: cfg.art, labels: cfg.labels, pathType: cfg.pathType })
-    : siteProject({ art: cfg.art, labels: cfg.labels, pathType: cfg.pathType });
+  const imported = cfg.shape === "imported";
+  const p = imported
+    ? importedProject(n, { labels: cfg.labels, lineJumps: env.JUMPS !== "0" })
+    : estate
+      ? scaleProject(n, { art: cfg.art, labels: cfg.labels, pathType: cfg.pathType })
+      : siteProject({ art: cfg.art, labels: cfg.labels, pathType: cfg.pathType });
   const nodes = p.document.nodes;
   const edges = p.document.edges.length;
   const sum = linkSum(p.document.edges);
@@ -275,7 +284,13 @@ async function benchShaped(browser, engine, n, runNo) {
     x: (Math.min(...nodes.map((nd) => nd.position.x)) + Math.max(...nodes.map((nd) => nd.position.x))) / 2,
     y: (Math.min(...nodes.map((nd) => nd.position.y)) + Math.max(...nodes.map((nd) => nd.position.y))) / 2,
   };
-  const core = estate ? scaleCore(p, mid) : SITE.core;
+  /** The device nearest the middle of the page. */
+  const middleMost = () => {
+    const xs = [...posOf.values()];
+    const c = { x: (Math.min(...xs.map((q) => q.x)) + Math.max(...xs.map((q) => q.x))) / 2, y: (Math.min(...xs.map((q) => q.y)) + Math.max(...xs.map((q) => q.y))) / 2 };
+    return [...posOf.entries()].sort((a, b) => Math.hypot(a[1].x - c.x, a[1].y - c.y) - Math.hypot(b[1].x - c.x, b[1].y - c.y))[0][0];
+  };
+  let core = imported ? middleMost() : estate ? scaleCore(p, mid) : SITE.core;
   const { context, page, cdp } = await newBenchPage(browser, engine, p, { label: `${n}, run ${runNo}` });
   try {
     await page.goto(URL, { waitUntil: "networkidle" });
@@ -291,6 +306,23 @@ async function benchShaped(browser, engine, n, runNo) {
       if (env.PROFILE_OUT) writeFileSync(env.PROFILE_OUT, JSON.stringify(profile));
     }
     await quiet(page, 500);
+    // The same page after Arrange by layer, fitted again: the devices are
+    // where the arrangement put them from here on.
+    if (cfg.arranged) {
+      const placed = await page.evaluate(() => {
+        const st = window.__cvStore;
+        if (!st) return null;
+        st.getState().flowLayout();
+        st.getState().requestFit();
+        const s = st.getState();
+        return s.doc.pages.find((pg) => pg.id === s.doc.activePageId).nodes.map((nd) => [nd.id, nd.position]);
+      });
+      if (!placed) throw new Error("the store is not reachable: build with VITE_BENCH=1 or use the dev server");
+      for (const [nid, at] of placed) posOf.set(nid, at);
+      core = middleMost();
+      await page.waitForTimeout(1500);
+      await quiet(page, 500);
+    }
     if (cfg.css) { await page.addStyleTag({ content: cfg.css }); await quiet(page, 300); }
     const centre = await paneCentre(page);
     const fit = await viewOf(page);
@@ -348,7 +380,7 @@ async function benchShaped(browser, engine, n, runNo) {
       const c = posOf.get(core);
       const degree = new Map();
       for (const e of p.document.edges) for (const end of [e.source, e.target]) degree.set(end, (degree.get(end) ?? 0) + 1);
-      const first = estate ? scaleLeaf(p, c) : siteLeaf(p);
+      const first = imported ? core : estate ? scaleLeaf(p, c) : siteLeaf(p);
       const rest = nodes.filter((nd) => degree.get(nd.id) === 1).map((nd) => nd.id)
         .sort((a, b) => Math.hypot(posOf.get(a).x - c.x, posOf.get(a).y - c.y) - Math.hypot(posOf.get(b).x - c.x, posOf.get(b).y - c.y));
       for (const id of [first, ...rest].slice(0, 40)) {

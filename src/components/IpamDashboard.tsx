@@ -20,6 +20,7 @@ const BAND_LABEL: Record<Band, () => string> = {
   busy: () => t('dash.busy'),
   light: () => t('dash.light'),
   empty: () => t('dash.empty'),
+  link: () => t('dash.link'),
 };
 
 export function IpamDashboard() {
@@ -45,7 +46,7 @@ export function IpamDashboard() {
             usable: totals.usable,
           })}
         </span>
-        {(['full', 'busy', 'light', 'empty'] as Band[]).map((b) =>
+        {(['full', 'busy', 'light', 'empty', 'link'] as Band[]).map((b) =>
           totals.byBand[b] ? (
             <span key={b} className={`cv-pill cv-band-${b}`}>
               {totals.byBand[b]} {BAND_LABEL[b]()}

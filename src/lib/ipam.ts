@@ -1243,6 +1243,26 @@ export function nextFreeIn(
   return null;
 }
 
+/**
+ * A point-to-point subnet: an IPv4 /30 or /31, an IPv6 /126 or /127. It holds
+ * the two ends of one link and nothing else.
+ */
+export function isPointToPoint(cidr: string): boolean {
+  const slash = cidr.lastIndexOf('/');
+  if (slash < 0) return false;
+  const prefix = Number(cidr.slice(slash + 1));
+  if (!Number.isInteger(prefix)) return false;
+  return cidr.includes(':') ? prefix === 126 || prefix === 127 : prefix === 30 || prefix === 31;
+}
+
+/**
+ * A point-to-point subnet with both ends in use. That is how such a subnet is
+ * meant to be used, so it is shown as in use rather than as running out.
+ */
+export function linkInUse(block: Pick<IpamBlock, 'cidr' | 'used' | 'usable'>): boolean {
+  return block.usable > 0 && block.used >= block.usable && isPointToPoint(block.cidr);
+}
+
 /** A block's utilisation as a percentage, rounded, 0 when it has no room. */
 export function utilisation(block: IpamBlock): number {
   return block.usable === 0 ? 0 : Math.round((block.used / block.usable) * 100);

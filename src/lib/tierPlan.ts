@@ -211,7 +211,9 @@ type Item =
     among?: boolean;
     /** Each row a lane further along; and what stands under them all. */
     lanes?: boolean;
-    under?: Unit[] }
+    under?: Unit[];
+    /** Devices linked to nothing, standing this many rows down. */
+    down?: number }
   | { kind: 'stack'; groups: Item[]; aside?: boolean }
   | { kind: 'ring'; ring: number };
 
@@ -1261,6 +1263,11 @@ export function planner(s: Structure, layerOf: (id: string) => number, foot: (id
   const itemBox = (item: Item, level: Level): Box => {
     if (item.kind === 'ring') return ringBox(item.ring);
     if (item.kind === 'group' && item.lanes && policy.close && item.owner) return lanesBox(item.cells, item.under ?? [], item.owner, item.rows, level);
+    if (item.kind === 'group' && item.down) {
+      const b = groupBox(item.cells, item.owner, item.rows, level, item.among, item.lanes);
+      const by = item.down * TIER_STEP;
+      return { ...b, h: b.h + by, tops: [], rows: moved(b.rows, 0, by), put: (x, y) => b.put(x, y + by) };
+    }
     if (item.kind === 'group') return groupBox(item.cells, item.owner, item.rows, level, item.among, item.lanes);
     if (item.kind === 'stack') return stackBox(item.groups.map((g, i) => itemBox(g, { band: `${level.band}+${i}`, depth: level.depth })));
     const u = item.unit;
@@ -1769,7 +1776,12 @@ export function planner(s: Structure, layerOf: (id: string) => number, foot: (id
   const forest = pieceOf(null, () => {
     const half = Math.ceil(deep.length / 2);
     const items = [...deep.slice(0, half), ...itemsFor(cells, null), ...deep.slice(half)];
-    if (loose.length) items.push({ kind: 'group', cells: loose, owner: null, rows: rowsFor(loose.length, Math.min(policy.across, ROW_LEAST)) });
+    // Devices linked to nothing, a group to each row their ranks put them in.
+    for (const rank of [...new Set(loose.map((u) => u.rank))].sort((a, b) => a - b)) {
+      const cells = loose.filter((u) => u.rank === rank);
+      const down = Math.max(0, rank - topRank);
+      items.push({ kind: 'group', cells, owner: null, rows: rowsFor(cells.length, Math.min(policy.across, ROW_LEAST)), ...(down ? { down } : {}) });
+    }
     return items;
   }, free);
 
