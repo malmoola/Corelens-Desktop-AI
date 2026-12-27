@@ -190,7 +190,9 @@ verification commands and reports; deny, or let 10 minutes pass (*Settings → A
 no configuration command is sent. A device left changed after a failed
 check is rolled back, or kept, only on a proposal of its own that you
 approve in the same dialog; no tool proposes, approves or carries out
-either. Saving is `propose_save_config`, a separate approval.
+either. Saving is `propose_save_config`, a separate approval, and a command
+that acts without being configuration (`clear`, `debug`, `reload`) is
+`propose_device_command`, approved in the same dialog and never rolled back.
 `get_change_status` reports a change's state and outcome.
 
 Nothing Claude sends, and no Claude Code permission mode, approves a

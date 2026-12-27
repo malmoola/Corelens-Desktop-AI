@@ -3646,9 +3646,12 @@ propose it: the approval dialog shows the exact lines for each device, and
 nothing is sent until you approve them. Saving the configuration is its own
 approval.
 
-A command that changes a device without being configuration (`reload`,
-`clear`, `copy`, `write`, `delete`, `erase`, `debug`) is never sent by Ask
-AI. It tells you what to type, and you run it in the terminal yourself.
+A command that acts on a device without being configuration (`reload`,
+`clear`, `debug`, `delete`, killing a process) waits for you in the same
+way: the dialog shows the exact commands, and one that can restart, erase
+or interrupt needs the device's name typed. Corelens cannot take a command
+back once it is sent. It answers yes where the device asks to confirm an
+approved command, and no where it asks to save the configuration first.
 
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,

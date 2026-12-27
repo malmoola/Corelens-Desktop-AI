@@ -863,7 +863,7 @@ check("the chat is off by default and says nothing is sent", !(await ai.locator(
     /What Ask AI does without asking, and what waits for you/.test(said)
       && /Without asking: it reads the project and what was collected, runs read-only commands and diagnoses on your devices/.test(await rule.locator('[data-rule="reads"]').innerText())
       && /Only with your approval: anything that changes a device or a controller\. Before a single line is sent you are shown the exact lines, and nothing goes until you approve them\./.test(await rule.locator('[data-rule="changes"]').innerText())
-      && /Never sent by Ask AI: .*\(reload, clear, copy, write, delete, erase, debug\)/.test(await rule.locator('[data-rule="never"]').innerText())
+      && /With your approval too: .*\(reload, clear, debug, delete, killing a process\)/.test(await rule.locator('[data-rule="never"]').innerText())
       && /An assistant connected through the AI bridge is still asked for an investigation you approve/.test(await rule.locator('[data-rule="kept"]').innerText()),
     said);
 }

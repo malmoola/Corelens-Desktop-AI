@@ -114,7 +114,8 @@ async fn a_refused_command_stops_the_rest_but_debugging_is_still_turned_off() {
     let t = &c.targets[0];
     assert_eq!(t.status, TargetStatus::CommandFailed, "{}", t.message);
     assert!(
-        t.message.contains("Not sent: `clear counters`"),
+        t.message
+            .contains("Not sent or not taken: `clear counters`"),
         "{}",
         t.message
     );
@@ -122,6 +123,51 @@ async fn a_refused_command_stops_the_rest_but_debugging_is_still_turned_off() {
     assert!(!sent.iter().any(|a| a == "clear counters"), "{sent:?}");
     assert!(sent.iter().any(|a| a == "undebug all"), "{sent:?}");
     assert!(out.text.contains("refused"), "{}", out.text);
+}
+
+// The session that held the debug died before it was turned off, and
+// nothing said the debugging was still on.
+#[tokio::test(flavor = "multi_thread")]
+async fn debugging_whose_session_died_is_turned_off_in_a_new_one_or_said_to_be_on() {
+    let lab = lab().await;
+    lab.dev
+        .answer("debug ip packet", "IP packet debugging is on\n");
+    lab.dev.drop_unanswered("undebug");
+    let (_, c) = lab
+        .command_and(&["debug ip packet", "undebug all"], all)
+        .await;
+    let t = &c.targets[0];
+    assert_eq!(t.status, TargetStatus::CommandFailed, "{}", t.message);
+    assert!(
+        t.message.contains("debugging may still be on"),
+        "{}",
+        t.message
+    );
+    let tries = lab
+        .dev
+        .asked()
+        .iter()
+        .filter(|a| *a == "undebug all")
+        .count();
+    assert_eq!(tries, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shortened_configuration_word_on_a_fortigate_is_refused_before_it_is_shown() {
+    let lab = lab_as(FakeKind::FortiOs).await;
+    let out = lab
+        .call(
+            "propose_device_command",
+            json!({ "target": "SW1", "commands": ["c firewall policy", "delete 5", "end"], "reason": "x" }),
+        )
+        .await;
+    assert!(
+        out.is_error && out.text.contains("propose_config_change"),
+        "{}",
+        out.text
+    );
+    assert!(lab.shown.lock().unwrap().is_empty());
+    assert!(!lab.dev.asked().iter().any(|a| a.contains("firewall")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

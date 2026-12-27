@@ -33,12 +33,15 @@ fn key_value() -> &'static Regex {
 }
 
 /// An IKE SA's keys as `diagnose vpn ike gateway list` prints them:
-/// `key: <hex>-<hex>` for IKEv1, `SK_ei: <hex>-<hex>` for IKEv2.
+/// `key: <hex>-<hex>` for IKEv1, `SK_ei: <hex>-<hex>` for IKEv2; a debug
+/// prints the length before the colon (`key 16:<hex>`, `SK_ei 32:<hex>`).
 fn ike_key_value() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\b((?:key|sk_[a-z]+)[ \t]*:[ \t]*)[0-9a-f]{8,}(?:-[0-9a-f]+)*")
-            .expect("a fixed regex")
+        Regex::new(
+            r"(?i)\b((?:key|sk_[a-z]+)(?:[ \t]+\d{1,4})?[ \t]*:[ \t]*)[0-9a-f]{8,}(?:-[0-9a-f]+)*",
+        )
+        .expect("a fixed regex")
     })
 }
 
@@ -121,6 +124,12 @@ mod tests {
             "  proposal: aes128-sha256\n  key: <removed-by-corelens>\n  SK_ei: <removed-by-corelens>\n  lifetime/rekey: 86400/85000\n"
         );
         assert!(!holds_sa_key(&mask_sa_keys(text)));
+        // As the daemon's debug prints them, from the vendor's description.
+        let text = "ike 0:LAB:1: ISAKMP SA 0011/2233 key 16:0123456789ABCDEF0123456789ABCDEF\nike 0:LAB:1: IKE SA 0011/2233 SK_ei 32:0123456789ABCDEF0123456789ABCDEF\n";
+        assert_eq!(
+            mask_sa_keys(text),
+            "ike 0:LAB:1: ISAKMP SA 0011/2233 key 16:<removed-by-corelens>\nike 0:LAB:1: IKE SA 0011/2233 SK_ei 32:<removed-by-corelens>\n"
+        );
     }
 
     #[test]

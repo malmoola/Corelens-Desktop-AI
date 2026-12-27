@@ -41,6 +41,15 @@ const CONTEXT: usize = 512;
 /// The most a debug's output is read of, in bytes.
 const MOST_HEARD: usize = 256 * 1024;
 
+/// What came of a command that acts on the device.
+pub struct Acted {
+    /// Its reply, up to the prompt.
+    pub said: String,
+    /// What was printed after it, while it was listened for.
+    pub heard: String,
+    pub ended: Result<(), SshError>,
+}
+
 /// Where a wire's records go: the project's chain, tied to one change and
 /// to the step of it the session is for.
 pub struct Trail<'s> {
@@ -145,7 +154,7 @@ impl<'s> Wire<'s> {
     /// Types a command that acts on the device, its questions answered as
     /// given, and reads for `listen` more once it has ended, for what a
     /// debug prints. What the device printed, kept also where the command
-    /// did not end, and how it ended. The value after any label that names
+    /// did not end, what it printed after, and how it ended. The value after any label that names
     /// a key or a password is taken out here, before the record: a debug
     /// prints those in no form the gate knows.
     pub async fn act(
@@ -154,9 +163,9 @@ impl<'s> Wire<'s> {
         answers: &[(&str, &[u8])],
         limit: Duration,
         listen: Duration,
-    ) -> (String, Result<(), SshError>) {
+    ) -> Acted {
         let at = now_ms();
-        let (mut said, ended) = match self
+        let (said, ended) = match self
             .device
             .run_answering_within(command, answers, limit)
             .await
@@ -164,9 +173,9 @@ impl<'s> Wire<'s> {
             Ok(out) => (out, Ok(())),
             Err(e) => (self.device.take_partial(command), Err(e)),
         };
+        let mut heard = Vec::new();
         if ended.is_ok() && !listen.is_zero() {
             let until = tokio::time::Instant::now() + listen;
-            let mut heard = Vec::new();
             while heard.len() < MOST_HEARD {
                 let left = until.saturating_duration_since(tokio::time::Instant::now());
                 if left.is_zero() {
@@ -177,22 +186,24 @@ impl<'s> Wire<'s> {
                     Received::Quiet | Received::Closed => break,
                 }
             }
-            said.push('\n');
-            said.push_str(&corelens_discover::cli::readable(&String::from_utf8_lossy(
-                &heard,
-            )));
         }
-        let said = super::super::show::chat::without_labelled_secrets(
-            command,
-            &said.replace("\r\n", "\n"),
-        );
+        let clean = |text: &str| {
+            super::super::show::chat::without_labelled_secrets(command, &text.replace("\r\n", "\n"))
+        };
+        let said = clean(&said);
+        let heard = if heard.is_empty() {
+            String::new()
+        } else {
+            let text = corelens_discover::cli::readable(&String::from_utf8_lossy(&heard));
+            format!("\n{}", clean(&text))
+        };
         let typed: Vec<Value> = answers.iter().map(|(question, answer)| json!({ "ifAsked": question, "answer": String::from_utf8_lossy(answer).trim_end_matches(['\r', '\n']) })).collect();
         let noted = match &ended {
-            Ok(()) => said.clone(),
+            Ok(()) => format!("{said}{heard}"),
             Err(e) => format!("{said}\n[Corelens: {e}]"),
         };
         self.note(at, command, &typed, Ok(noted), false);
-        (said, ended)
+        Acted { said, heard, ended }
     }
 
     /// Privilege, with the secret typed where one is given; the record

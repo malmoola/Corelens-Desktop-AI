@@ -197,7 +197,7 @@ describe('what the chat guide says of its limits and of devices', () => {
     // Settings says the same rule, and the guides do.
     expect(en['aiSettings.chatRuleReads']).toMatch(/^Without asking: it reads the project and what was collected, runs read-only commands and diagnoses on your devices/);
     expect(en['aiSettings.chatRuleChanges']).toMatch(/^Only with your approval: anything that changes a device or a controller\. Before a single line is sent you are shown the exact lines, and nothing goes until you approve them\./);
-    expect(en['aiSettings.chatRuleNever']).toMatch(/reload, clear, copy, write, delete, erase, debug/);
+    expect(en['aiSettings.chatRuleNever']).toMatch(/With your approval too: .*reload, clear, debug, delete/);
     expect(en['aiSettings.chatRuleKept']).toMatch(/An assistant connected through the AI bridge is still asked for an investigation you approve/);
     expect(component('AiSettings.tsx')).toMatch(/data-region="ai-chat-rule"/);
     for (const key of ['chatRuleTitle', 'chatRuleReads', 'chatRuleChanges', 'chatRuleNever', 'chatRuleKept']) {

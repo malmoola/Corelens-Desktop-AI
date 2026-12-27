@@ -373,7 +373,7 @@ pub fn without_labelled_secrets(command: &str, text: &str) -> String {
         })
     } else {
         LABEL.get_or_init(|| {
-            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
+            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*(?:[ \t]+\d{1,4})?[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
                 .expect("a fixed regex")
         })
     };

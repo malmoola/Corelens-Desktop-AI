@@ -128,10 +128,13 @@ controller. The model can only propose it: the approval dialog shows the
 exact lines for each device, and not one of them is sent until you approve
 them there. Saving the configuration is a proposal of its own.
 
-**Never sent by the chat.** A command that changes a device without being
-configuration, such as `reload`, `clear`, `copy`, `write`, `delete`,
-`erase` or `debug`. The chat says what to type and you run it in the
-terminal yourself.
+**Also only with your approval.** A command that acts on a device without
+being configuration, such as `reload`, `clear`, `debug` or `delete`
+(`propose_device_command`). The dialog shows the exact commands, one that
+can restart, erase or interrupt needs the device's name typed, and nothing
+is rolled back afterwards: a command cannot be taken back. What the device
+printed goes back to the chat with its secrets removed. A shell, a session
+to another device and configuration are refused there.
 
 **Investigations are a record, not a permission.** For work worth keeping
 together (an incident, a complaint), the model may open an investigation
