@@ -97,9 +97,17 @@ commands:
     command: test routing fib-lookup virtual-router default ip {dst}
     depth: quick
     path: true
+    # The answer is a next hop (`via 192.0.2.1 interface ethernet1/1, …`), a
+    # network the firewall is connected to (`interface ethernet1/2, source …`)
+    # or a discard route (`discard packet`), as PAN-OS 10.2 prints them, on
+    # the line under `result:`. `result: no route` has none.
     parser:
-      lines:
-        pattern: '^\s*via (?P<next_hop>\S+) interface (?P<interface>\S+)'
+      blocks:
+        start: '^result:\s*$'
+        fields:
+          how: '(?m)^\s*(via|interface|discard)\b'
+          next_hop: '(?m)^\s*via (\S+)'
+          interface: '(?m)(?:^\s*|\binterface )(discard\b|[a-z]+[\d.][^\s,]*)'
 checks:
   - id: health.recent_reload
     title: Restarted in the last day
@@ -223,3 +231,12 @@ checks:
     severity: critical
     says: "{device} has no route to the destination."
     passed: A route to the destination.
+  - id: path.null_route
+    title: The route onward is a null route
+    layer: path
+    command: route_to_dst
+    rule: { kind: each, when: [{ field: how, op: eq, value: discard }] }
+    severity: critical
+    says: "{device}'s route to the destination is a {interface} route: the packet is dropped there."
+    evidence: [interface]
+    passed: No null route to the destination.

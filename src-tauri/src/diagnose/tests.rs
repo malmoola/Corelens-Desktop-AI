@@ -941,12 +941,13 @@ fn null_route_fixture(platform: &str) -> String {
         .replace("198.51.100.0/24", "127.0.0.0/8")
 }
 
-/// In a live run a FortiGate's and an AOS-CX switch's route to the far
-/// end are read, and a blackhole or null route there is where the path
-/// breaks, as on IOS and NX-OS. Their outputs are from the vendors'
-/// documentation (see the fixtures' README), not from a device.
+/// In a live run a FortiGate's, an AOS-CX switch's and a PAN-OS firewall's
+/// route to the far end are read, and a blackhole, null or discard route
+/// there is where the path breaks, as on IOS and NX-OS. The first two
+/// outputs are from the vendors' documentation, the third from a device
+/// (see the fixtures' README).
 #[tokio::test]
-async fn a_live_null_route_on_a_fortigate_or_an_aoscx_switch_breaks_the_path() {
+async fn a_live_null_route_on_a_fortigate_an_aoscx_switch_or_a_pan_os_firewall_breaks_the_path() {
     for (kind, platform, lookup, interface) in [
         (
             FakeKind::FortiOs,
@@ -959,6 +960,12 @@ async fn a_live_null_route_on_a_fortigate_or_an_aoscx_switch_breaks_the_path() {
             "aruba_aoscx",
             "show ip route 127.0.0.2",
             "nullroute",
+        ),
+        (
+            FakeKind::PanOs,
+            "paloalto_panos",
+            "test routing fib-lookup virtual-router default ip 127.0.0.2",
+            "discard",
         ),
     ] {
         let (lab, r) = first_hop_as(kind, lookup, &null_route_fixture(platform)).await;
@@ -982,27 +989,6 @@ async fn a_live_null_route_on_a_fortigate_or_an_aoscx_switch_breaks_the_path() {
             lab.configured()
         );
     }
-}
-
-/// A PAN-OS firewall's route to the far end is read in a live run (its
-/// FIB lookup), but no check reads a discard route from it: no Palo Alto
-/// document prints what that lookup says of one, so its playbook has no
-/// null-route check until a capture from a device shows it.
-#[tokio::test]
-async fn a_pan_os_route_to_the_far_end_is_read_in_a_live_run() {
-    let lookup = "test routing fib-lookup virtual-router default ip 127.0.0.2";
-    let healthy = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../resources/diagnose/fixtures/paloalto_panos/healthy/route_to_dst.txt"),
-    )
-    .unwrap();
-    let (lab, _) = first_hop_as(FakeKind::PanOs, lookup, &healthy).await;
-    assert!(
-        lab.devs[0].asked().iter().any(|c| c == lookup),
-        "{:?}",
-        lab.devs[0].asked()
-    );
-    assert!(lab.configured().is_empty(), "{:?}", lab.configured());
 }
 
 // A fix step proposed from a diagnosis is a record, and so is what the

@@ -1194,6 +1194,26 @@ fn a_blackhole_route_in_use_is_where_the_path_stops() {
         );
     }
     assert!(found("aruba_aoscx", &cx("\tvia  192.0.2.193,  [1/0],  static")).is_empty());
+    // As PAN-OS 10.2 prints them: a discard route, a next hop, and a network
+    // the firewall is connected to, which has no `via`.
+    let pan = |result: &str| {
+        let bar = "-".repeat(80);
+        format!("{bar}\nruntime route lookup\n{bar}\nvirtual-router:   default\ndestination:      198.51.100.200\nresult:           {result}\n{bar}\n")
+    };
+    assert_eq!(
+        found("paloalto_panos", &pan("\n  discard packet")),
+        null("SW1's route to the destination is a discard route: the packet is dropped there.")
+    );
+    for hop in [
+        "\n  via 192.0.2.1 interface ethernet1/1, source 192.0.2.2, metric 10",
+        "\n  interface ethernet1/2.88, source 198.51.100.1",
+    ] {
+        assert!(found("paloalto_panos", &pan(hop)).is_empty(), "{hop}");
+    }
+    assert_eq!(
+        found("paloalto_panos", &pan("no route"))[0].0,
+        "path.no_route"
+    );
 }
 
 /// "Not in the table" is no route: it passes no check that speaks of one.
@@ -1206,6 +1226,7 @@ fn no_route_is_not_said_to_go_to_an_interface() {
         "juniper_junos",
         "fortinet",
         "aruba_aoscx",
+        "paloalto_panos",
     ] {
         let pb = lib.playbook(p).unwrap();
         let c = pb
