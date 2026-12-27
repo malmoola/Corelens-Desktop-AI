@@ -29,7 +29,8 @@ async fn asked(dev: &FakeDevice, command: &str) -> Result<String, String> {
 }
 
 async fn asked_within(dev: &FakeDevice, command: &str, limits: Limits) -> Result<String, String> {
-    run_limited(
+    run_as(
+        Reader::Listed,
         "SW1",
         "127.0.0.1",
         dev.port,

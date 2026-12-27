@@ -32,11 +32,23 @@ fn key_value() -> &'static Regex {
     })
 }
 
+/// An IKE SA's keys as `diagnose vpn ike gateway list` prints them:
+/// `key: <hex>-<hex>` for IKEv1, `SK_ei: <hex>-<hex>` for IKEv2.
+fn ike_key_value() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b((?:key|sk_[a-z]+)[ \t]*:[ \t]*)[0-9a-f]{8,}(?:-[0-9a-f]+)*")
+            .expect("a fixed regex")
+    })
+}
+
 /// The text with every SA key's hex removed. Line ends are kept, so a line
 /// number means the same before and after.
 pub fn mask_sa_keys(text: &str) -> String {
+    let text =
+        ike_key_value().replace_all(text, |c: &regex::Captures| format!("{}{REMOVED}", &c[1]));
     key_value()
-        .replace_all(text, |c: &regex::Captures| {
+        .replace_all(&text, |c: &regex::Captures| {
             let mut out = String::new();
             for (n, line) in c[0].split('\n').enumerate() {
                 if n == 0 {
@@ -59,7 +71,7 @@ pub fn mask_sa_keys(text: &str) -> String {
 
 /// Whether an SA key's hex is still in the text.
 pub fn holds_sa_key(text: &str) -> bool {
-    key_value().is_match(text)
+    key_value().is_match(text) || ike_key_value().is_match(text)
 }
 
 #[cfg(test)]
@@ -97,6 +109,18 @@ mod tests {
             "  dec: spi=0a0b0c0d esp=aes key=32 <removed-by-corelens>\r\n       <removed-by-corelens>\r\n       ah=sha256 key=32 <removed-by-corelens>\r\n  dec:pkts/bytes=0/0\r\n"
         );
         assert!(!holds_sa_key(&out));
+    }
+
+    /// Written from Fortinet's documentation, with invented values.
+    #[test]
+    fn an_ike_sa_s_keys_go_too() {
+        let text = "  proposal: aes128-sha256\n  key: 0123456789abcdef-0123456789abcdef\n  SK_ei: 00112233445566778899aabbccddeeff-0011223344556677\n  lifetime/rekey: 86400/85000\n";
+        assert!(holds_sa_key(text));
+        assert_eq!(
+            mask_sa_keys(text),
+            "  proposal: aes128-sha256\n  key: <removed-by-corelens>\n  SK_ei: <removed-by-corelens>\n  lifetime/rekey: 86400/85000\n"
+        );
+        assert!(!holds_sa_key(&mask_sa_keys(text)));
     }
 
     #[test]

@@ -600,22 +600,33 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
         address: String::new(),
         command: String::new(),
     };
-    let args: ShowArgs = match tools::args("run_show_command", arguments) {
+    let mut args: ShowArgs = match tools::args("run_show_command", arguments) {
         Ok(a) => a,
         Err(e) => {
             raw.result = Err(e);
             return raw;
         }
     };
+    // The chat runs whatever reads or measures; an assistant over the
+    // bridge is held to the lists.
+    let in_chat = from_chat(&host.source);
+    if in_chat {
+        args.command = show::chat::written_out(&args.command);
+    }
+    let precheck = if in_chat {
+        show::chat::precheck
+    } else {
+        show::precheck
+    };
     raw.command = args.command.trim().to_string();
     let state = host.state;
     // Paging off or a wider terminal, asked for in the chat: answered, and
     // nothing is dialled. Over the bridge it is refused as it always was.
-    if from_chat(&host.source) && show::sets_paging(&args.command) {
+    if in_chat && show::sets_paging(&args.command) {
         raw.result = Ok(show::PAGING_NOT_NEEDED.into());
         return raw;
     }
-    if let Err(why) = show::precheck(&args.command) {
+    if let Err(why) = precheck(&args.command) {
         let body = json!({ "tool": "run_show_command", "target": args.target, "command": raw.command, "why": why });
         ledger::note_logged(
             state,
@@ -626,7 +637,7 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             body,
         );
     }
-    let prepared = show::precheck(&args.command)
+    let prepared = precheck(&args.command)
         .and_then(|_| login_for(state, project_id, &args.target, host.ssh_port));
     let Prepared {
         device,
@@ -664,7 +675,12 @@ async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             &raw.address,
         );
     }
-    let ran = show::run(
+    let ran = show::run_by(
+        if in_chat {
+            show::Reader::Chat
+        } else {
+            show::Reader::Listed
+        },
         &raw.device,
         &address,
         port,
