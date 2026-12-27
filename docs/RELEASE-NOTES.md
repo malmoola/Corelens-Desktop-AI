@@ -2,6 +2,34 @@
 
 Newest first.
 
+## 2.33.0 — 2026-12-27
+
+Ask AI can clear, debug and reload, once you approve the exact command.
+
+**Added**
+- **A command that acts on a device waits for your approval.** Ask AI can
+  propose commands that act without configuring anything, such as `clear`,
+  `debug`, `reload` or killing a process. The approval dialog shows the
+  device and the exact commands, and nothing is sent until you approve. One
+  that can restart, erase or interrupt the device also needs its name typed.
+  Assistants connected through MCP can propose them too, with the same
+  approval.
+- **Debugging is turned off again.** When Corelens turned it on and the
+  session drops, it signs in again to turn it off, or says that debugging
+  may still be on.
+
+**Fixed**
+- **VPN keys in a FortiGate's IKE debug output are removed** before the
+  output is kept or sent to an AI provider.
+
+**Known**
+- A command cannot be taken back once it is sent. Corelens answers yes where
+  the device asks to confirm an approved command, and no where it asks to
+  save the configuration first.
+- Configuration, shells and sessions to another device are refused as
+  commands. Configuration keeps its own approval.
+- These commands were tested against simulated devices.
+
 ## 2.32.2 — 2026-12-27
 
 Ask AI runs the diagnostic commands it was refused, and two faults on the
