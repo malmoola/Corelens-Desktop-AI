@@ -948,7 +948,7 @@ fn runbook_text(
             let how = match c.kind {
                 runbook::CmdKind::Check => "read-only: run_show_command each line",
                 runbook::CmdKind::Config => "configuration: propose_config_change with these lines as written",
-                runbook::CmdKind::Exec => "exec, not configuration: the engineer runs these (a save is propose_save_config)",
+                runbook::CmdKind::Exec => "exec, not configuration: propose_device_command with these lines as written (a save is propose_save_config)",
             };
             out.push_str(&format!(
                 "Commands ({how}):\n```\n{}\n```\n",

@@ -42,7 +42,9 @@
 //! of a change: it is its own proposal and its own approval, and it writes
 //! only the running configuration its proposal showed. A device whose
 //! change still waits on its confirm timer, or on the engineer after it,
-//! takes no other change or save until that is settled.
+//! takes no other change or save until that is settled. A command that acts
+//! on a device without being configuration (`clear`, `debug`, `reload`) is a
+//! proposal of its own as well ([`command`]).
 //!
 //! Every step is a record in the project's ledger: the proposal, what it
 //! read, what was shown, the decision, each command sent ([`wire`]), each
@@ -55,6 +57,7 @@
 
 pub mod api;
 pub mod checks;
+pub mod command;
 pub mod decide;
 pub mod diff;
 pub mod forti_undo;
@@ -87,12 +90,13 @@ use std::time::Duration;
 
 use corelens_diagnose::report::counted;
 use corelens_discover::dialect::Family;
-use corelens_discover::ssh::{connect_first_accepted, SshOptions};
+use corelens_discover::ssh::{connect_first_accepted, SshError, SshOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{oneshot, Notify};
 
+pub use self::command::propose_command;
 #[cfg(test)]
 pub(crate) use self::decide::decide_as_operator;
 pub use self::model::{

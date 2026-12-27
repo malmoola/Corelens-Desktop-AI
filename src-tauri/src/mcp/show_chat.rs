@@ -319,7 +319,7 @@ pub fn precheck(command: &str) -> Result<(), String> {
 }
 
 /// What a refusal says of the rest, to the chat.
-const ONLY_READS: &str = "Whatever only reads or measures runs at once; configuration is propose_config_change, and what else acts on a device is the engineer's to type.";
+const ONLY_READS: &str = "Whatever only reads or measures runs at once; configuration is propose_config_change, and a command that acts on a device without being configuration (clear, debug, reload) is propose_device_command, which the engineer approves.";
 
 /// [`super::platform_allows`] for the chat, on a device identified as `f`.
 pub fn allows(f: Family, command: &str) -> Result<(), String> {

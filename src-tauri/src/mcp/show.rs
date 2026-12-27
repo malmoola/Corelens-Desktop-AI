@@ -328,7 +328,7 @@ fn refused_everywhere(lower: &str) -> Option<&'static str> {
 
 /// [`refused_everywhere`] without the word `debug`, which after `show`
 /// only asks what is turned on.
-fn refused_beside_debugging(lower: &str) -> Option<&'static str> {
+pub(crate) fn refused_beside_debugging(lower: &str) -> Option<&'static str> {
     if lower.contains("tech-support")
         || lower.contains("tech support")
         || lower.contains("show tech")

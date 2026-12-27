@@ -145,7 +145,7 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
   const stillHeld = held.some((h) => h.rollback || h.keep);
   // The question while it waits for the engineer (or a held device of it
   // does); once decided, what it is and what became of it.
-  const question = change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : t('changes.title');
+  const question = change.kind === 'save' ? t('changes.titleSave') : change.kind === 'rollback' ? t('changes.titleRollback') : change.kind === 'keep' ? t('changes.titleKeep') : change.kind === 'command' ? t('changes.titleCommand') : t('changes.title');
   const title = stillHeld ? t('changes.titleHeld') : pending ? question : t('changes.titleDecided', { what: t(`changes.kind.${change.kind}`), status: t(`changes.status.${change.status}`) });
 
   const decide = async (approve: number[]) => {
@@ -229,14 +229,14 @@ function Dialog({ change, changes, byItself, onClose, onOpen }: { change: Change
         <p className="cv-change-reason" data-field="change-reason">
           <strong>{t('changes.reason')}</strong> {change.reason}
         </p>
-        <p className="cv-help" data-hint="change-from">{t('changes.from', { proposer: change.proposer, id: change.id })}</p>
+        <p className="cv-help" data-hint="change-from">{t(change.kind === 'command' ? 'changes.fromCommand' : 'changes.from', { proposer: change.proposer, id: change.id })}</p>
         {change.parent && (
           <p className="cv-help" data-hint="change-about">
             {t('changes.about', { id: change.parent.id, device: change.parent.seq + 1 })}
           </p>
         )}
         {!pending && <p className={`cv-change-status is-${change.status}`} data-hint="change-status">{t(`changes.status.${change.status}`)}{change.note ? ` — ${change.note}` : ''}</p>}
-        {change.targets.some((tg) => tg.safetyNet?.verifiedAgainstHardware !== true) && <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>}
+        {change.kind !== 'command' && change.targets.some((tg) => tg.safetyNet?.verifiedAgainstHardware !== true) && <p className="cv-help cv-change-sim">{t('changes.simulatorOnly')}</p>}
         {pending && change.kind === 'change' ? <ChangeRequestFields change={change} edit={edit} onEdit={setEdit} /> : <ChangeRequestShown change={change} />}
         {pending && <ApproverField value={approver} onChange={setApprover} />}
         <div className="cv-change-targets">

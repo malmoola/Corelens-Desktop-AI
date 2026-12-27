@@ -1112,7 +1112,7 @@ function Item({ item, projectId, changes, onOpenApproval, onExport }: { item: Ch
   if (item.kind === 'grounding') return <Grounding item={item} />;
   if (item.kind === 'suggestions') return <Suggestions item={item} />;
   const change = item.changeId ? changes[item.changeId] : undefined;
-  const isProposal = item.name === 'propose_config_change' || item.name === 'propose_save_config';
+  const isProposal = item.name === 'propose_config_change' || item.name === 'propose_save_config' || item.name === 'propose_device_command';
   return (
     <div className={`cv-ai-tool${item.isError ? ' is-error' : ''}`} data-kind="tool" data-tool={item.name}>
       <details open={isProposal}>

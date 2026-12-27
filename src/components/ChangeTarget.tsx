@@ -69,7 +69,7 @@ export function TargetCard({
       {why && (
         <div className="cv-change-hard" role="note" data-region={why === 'cutsOff' ? 'change-hard-block' : 'change-high-risk'}>
           <p>
-            <ChromeIcon name="alert" /> {why === 'cutsOff' ? t('changes.hardTitle') : why === 'keeps' ? t('changes.keepTitle') : t('changes.highTitle')}
+            <ChromeIcon name="alert" /> {why === 'cutsOff' ? t('changes.hardTitle') : why === 'keeps' ? t('changes.keepTitle') : change.kind === 'command' ? t('changes.highCommand') : t('changes.highTitle')}
           </p>
           {why === 'cutsOff' && (
             <ul>
@@ -143,8 +143,12 @@ export function TargetCard({
         </>
       )}
       {target.trial && <Trial trial={target.trial} />}
-      <h3>{target.actual.length ? t('changes.actualDiff') : target.predictedIsModel ? t('changes.predictedDiff') : t('changes.asTyped')}</h3>
-      <ChangeDiff lines={target.actual.length ? target.actual : target.predicted} />
+      {change.kind !== 'command' && (
+        <>
+          <h3>{target.actual.length ? t('changes.actualDiff') : target.predictedIsModel ? t('changes.predictedDiff') : t('changes.asTyped')}</h3>
+          <ChangeDiff lines={target.actual.length ? target.actual : target.predicted} />
+        </>
+      )}
       {target.verifyCommands.length > 0 && (
         <>
           <h3>{t('changes.verifyWith')}</h3>
@@ -239,18 +243,21 @@ function SecretValues({ target, pending, values, onValue }: { target: ChangeTarg
   );
 }
 
-/** After a push that did not go as planned: the state the device is in,
+/** After a push that did not go as planned, or a command sent: the state the device is in,
  *  in plain words, and the lines sent with the device's own replies, as
  *  the assistant is given them. */
 function WhatWasSent({ target }: { target: ChangeTarget }) {
   const status = target.status;
-  if (!deviceStateShown(status)) return null;
+  const failed = deviceStateShown(status);
+  if (!failed && status !== 'commandSent') return null;
   const sent = target.push.filter((e) => e.command.trim() !== '');
   return (
     <section data-region="change-sent" data-target-status={target.status}>
-      <p className="cv-help" data-hint="change-device-state">
-        <strong>{t('changes.deviceStateLabel')}</strong> {heldForComparison(target) ? t('changes.deviceState.heldForComparison') : t(`changes.deviceState.${status}`)}
-      </p>
+      {failed && (
+        <p className="cv-help" data-hint="change-device-state">
+          <strong>{t('changes.deviceStateLabel')}</strong> {heldForComparison(target) ? t('changes.deviceState.heldForComparison') : t(`changes.deviceState.${status}`)}
+        </p>
+      )}
       {sent.length > 0 && (
         <details className="cv-change-readback" open>
           <summary>{t('changes.sentLog', { count: sent.length })}</summary>

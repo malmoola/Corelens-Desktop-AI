@@ -509,6 +509,8 @@ export type ChangeTargetStatus =
   | 'keepFailed'
   | 'saved'
   | 'saveFailed'
+  | 'commandSent'
+  | 'commandFailed'
   | 'interrupted';
 export type ChangeStatus = 'pending' | 'denied' | 'timedOut' | 'withdrawn' | 'running' | 'done' | 'failed' | 'interrupted';
 /** How heavy a verify command is: a read the catalog calls light or heavy, or a probe that sends packets. */
@@ -1301,7 +1303,7 @@ export interface Change {
   id: string;
   projectId: string | null;
   /** A rollback or a keep is a proposal of its own about one device of an earlier change (`parent`). */
-  kind: 'change' | 'save' | 'rollback' | 'keep';
+  kind: 'change' | 'save' | 'rollback' | 'keep' | 'command';
   source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'corelens';
   proposer: string;
   reason: string;

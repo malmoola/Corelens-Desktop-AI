@@ -25,7 +25,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use corelens_discover::ssh::{Device, Secret, SshError};
+use corelens_discover::ssh::{Device, Received, Secret, SshError};
 use serde_json::{json, Value};
 
 use super::super::{ledger, redact};
@@ -38,13 +38,16 @@ pub const SENT: &str = "change.sent";
 /// key or a certificate chain typed a line at a time.
 const CONTEXT: usize = 512;
 
+/// The most a debug's output is read of, in bytes.
+const MOST_HEARD: usize = 256 * 1024;
+
 /// Where a wire's records go: the project's chain, tied to one change and
 /// to the step of it the session is for.
 pub struct Trail<'s> {
     pub state: &'s AppState,
     pub project_id: String,
     pub change: String,
-    /// `proposal`, `push`, `read back`, `rollback`, `save`.
+    /// `proposal`, `push`, `read back`, `rollback`, `save`, `command`.
     pub step: &'static str,
     pub actor: String,
     pub secrets: redact::Secrets,
@@ -137,6 +140,59 @@ impl<'s> Wire<'s> {
         let typed: Vec<Value> = answers.iter().map(|(question, answer)| json!({ "question": question, "answer": String::from_utf8_lossy(answer).trim_end_matches(['\r', '\n']) })).collect();
         self.note(at, command, &typed, reply(&out), false);
         out
+    }
+
+    /// Types a command that acts on the device, its questions answered as
+    /// given, and reads for `listen` more once it has ended, for what a
+    /// debug prints. What the device printed, kept also where the command
+    /// did not end, and how it ended. The value after any label that names
+    /// a key or a password is taken out here, before the record: a debug
+    /// prints those in no form the gate knows.
+    pub async fn act(
+        &mut self,
+        command: &str,
+        answers: &[(&str, &[u8])],
+        limit: Duration,
+        listen: Duration,
+    ) -> (String, Result<(), SshError>) {
+        let at = now_ms();
+        let (mut said, ended) = match self
+            .device
+            .run_answering_within(command, answers, limit)
+            .await
+        {
+            Ok(out) => (out, Ok(())),
+            Err(e) => (self.device.take_partial(command), Err(e)),
+        };
+        if ended.is_ok() && !listen.is_zero() {
+            let until = tokio::time::Instant::now() + listen;
+            let mut heard = Vec::new();
+            while heard.len() < MOST_HEARD {
+                let left = until.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match self.device.next_bytes(left).await {
+                    Received::Data(bytes) => heard.extend(bytes),
+                    Received::Quiet | Received::Closed => break,
+                }
+            }
+            said.push('\n');
+            said.push_str(&corelens_discover::cli::readable(&String::from_utf8_lossy(
+                &heard,
+            )));
+        }
+        let said = super::super::show::chat::without_labelled_secrets(
+            command,
+            &said.replace("\r\n", "\n"),
+        );
+        let typed: Vec<Value> = answers.iter().map(|(question, answer)| json!({ "ifAsked": question, "answer": String::from_utf8_lossy(answer).trim_end_matches(['\r', '\n']) })).collect();
+        let noted = match &ended {
+            Ok(()) => said.clone(),
+            Err(e) => format!("{said}\n[Corelens: {e}]"),
+        };
+        self.note(at, command, &typed, Ok(noted), false);
+        (said, ended)
     }
 
     /// Privilege, with the secret typed where one is given; the record

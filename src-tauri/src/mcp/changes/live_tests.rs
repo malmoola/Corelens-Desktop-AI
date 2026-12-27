@@ -19,6 +19,7 @@ mod change_record;
 mod checkpoint;
 mod countdown;
 mod delete_open;
+mod device_command;
 mod device_port;
 mod eos;
 mod fake_state;

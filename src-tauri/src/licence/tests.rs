@@ -780,6 +780,10 @@ async fn the_bridge_refuses_device_tools_and_answers_reads_while_read_only() {
             serde_json::json!({ "target": "SW1" }),
         ),
         (
+            "propose_device_command",
+            serde_json::json!({ "target": "SW1", "commands": ["clear counters"], "reason": "test" }),
+        ),
+        (
             "propose_investigation",
             serde_json::json!({ "devices": ["SW1"], "reason": "test" }),
         ),
