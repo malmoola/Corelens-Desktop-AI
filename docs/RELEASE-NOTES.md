@@ -2,6 +2,18 @@
 
 Newest first.
 
+## 2.32.2 — 2026-12-27
+
+Two faults put right.
+
+**Fixed**
+- **Find a device can always be closed.** The box has a close button, and it
+  also closes on Esc wherever the keyboard is and on a click outside it.
+  Before, Esc worked only while the cursor was in the box.
+- **Fit page to content fits the page and shows it.** The page becomes the
+  size of the devices on it plus a margin, also when a paper size was set,
+  and the view then goes to it. Devices hidden on the page no longer count.
+
 ## 2.32.1 — 2026-12-26
 
 Logical links you can hide, a selected link you can see, and a handful of
