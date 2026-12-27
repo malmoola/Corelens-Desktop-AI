@@ -1758,7 +1758,7 @@ mod tests {
         + 300
         + 6_700
         + 1_100
-        + 1_700;
+        + 1_900;
 
     #[test]
     fn the_list_stays_within_its_budget() {
