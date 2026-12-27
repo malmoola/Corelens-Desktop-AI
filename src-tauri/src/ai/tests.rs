@@ -5326,9 +5326,10 @@ async fn the_markdown_export_masks_secrets_kept_in_the_conversation() {
 // ------------------------------------------- diagnose only, per provider
 
 /// The tools that ask for a change, as the registry marks them.
-const CHANGE_TOOLS: [&str; 3] = [
+const CHANGE_TOOLS: [&str; 4] = [
     "propose_config_change",
     "propose_save_config",
+    "propose_device_command",
     "propose_api_change",
 ];
 
@@ -5559,6 +5560,10 @@ async fn the_tool_layer_refuses_a_change_to_an_ai_set_to_diagnose_only() {
         (
             "propose_save_config",
             json!({ "target": "SW1", "reason": "keep it" }),
+        ),
+        (
+            "propose_device_command",
+            json!({ "target": "SW1", "commands": ["clear counters"], "reason": "x" }),
         ),
         (
             "propose_api_change",

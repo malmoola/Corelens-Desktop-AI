@@ -319,7 +319,7 @@ pub fn precheck(command: &str) -> Result<(), String> {
 }
 
 /// What a refusal says of the rest, to the chat.
-const ONLY_READS: &str = "Whatever only reads or measures runs at once; configuration is propose_config_change, and what else acts on a device is the engineer's to type.";
+const ONLY_READS: &str = "Whatever only reads or measures runs at once; configuration is propose_config_change, and a command that acts on a device without being configuration (clear, debug, reload) is propose_device_command, which the engineer approves.";
 
 /// [`super::platform_allows`] for the chat, on a device identified as `f`.
 pub fn allows(f: Family, command: &str) -> Result<(), String> {
@@ -373,7 +373,7 @@ pub fn without_labelled_secrets(command: &str, text: &str) -> String {
         })
     } else {
         LABEL.get_or_init(|| {
-            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
+            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*(?:[ \t]+\d{1,4})?[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
                 .expect("a fixed regex")
         })
     };

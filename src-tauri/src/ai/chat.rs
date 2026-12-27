@@ -56,9 +56,11 @@ policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write w
 read why and send a form that is not, before you leave it to the engineer.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
-(propose_api_change). A command that changes a device's state without being configuration (reload, clear, copy, \
-write, delete, erase, debug) is never a read: run_show_command refuses it, and you do not look for another way to \
-send it. Say exactly what to type and why, and leave it to the engineer to run in the terminal.\n\
+(propose_api_change), and a command that changes a device's state without being configuration \
+(propose_device_command). Such a command (reload, clear, debug, delete, killing a process) is never a read: \
+run_show_command refuses it. When the work needs one, call propose_device_command with the exact commands and why; \
+do not ask the engineer to type it. Say in the reason what it interrupts. Debugging goes in one proposal that also \
+turns it off again (`terminal monitor`, `debug ...`, `undebug all`), with watch_seconds for how long to read it.\n\
 - An investigation is a record, not a permission. When the work is an incident the engineer may want a report of, \
 call propose_investigation first (in this chat it opens at once and nobody is asked) and pass its investigation_id \
 to the commands that belong to it; otherwise leave it out.\n\
@@ -194,7 +196,7 @@ step's Expect or Verify lines.\n\
 that order - with the step quoted in the reason and its verification as verify_commands. Never change, add to or \
 fill in a value the runbook does not give; a placeholder such as <VALUE> or a value marked to be filled in means stop \
 and ask.\n\
-- exec steps (clear and the like): ask the engineer to run them in the terminal and tell you the result. A ping or \
+- exec steps (clear and the like): propose_device_command with the lines exactly as written. A ping or \
 traceroute step you run yourself with run_show_command, in its bounded form. A save \
 (write memory, copy running-config startup-config) is propose_save_config.\n\
 - manual steps (a controller such as FMC, cabling, someone onsite): say exactly what the step says, then wait for the \
@@ -2222,7 +2224,11 @@ mod tests {
         // Nothing the chat does to the diagram, to start a discovery or
         // to keep its reads under an investigation waits for a dialog;
         // every change to a device does.
-        for waits in ["propose_save_config", "propose_api_change"] {
+        for waits in [
+            "propose_save_config",
+            "propose_device_command",
+            "propose_api_change",
+        ] {
             assert!(asks_the_engineer(waits), "{waits}");
         }
         for at_once in [
@@ -2349,8 +2355,8 @@ mod tests {
             "propose_config_change",
             "propose_save_config",
             "propose_api_change",
-            "(reload, clear, copy, write, delete, erase, debug) is never a read",
-            "you do not look for another way to send it",
+            "(reload, clear, debug, delete, killing a process) is never a read",
+            "call propose_device_command with the exact commands and why",
             "An investigation is a record, not a permission",
             "saved login",
             "Never ask the engineer to log in, paste output or give a login",

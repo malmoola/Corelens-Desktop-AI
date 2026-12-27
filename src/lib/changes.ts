@@ -233,7 +233,7 @@ export function canPlanRollback(status: ChangeTargetStatus, kind: Change['kind']
 /** Whether a device's card says, in plain words, what state the device is
  *  in and what was sent to it: every outcome that did not go as planned.
  *  Rust says the same to the assistant (`device_state`). */
-const STATE_SHOWN = ['pushFailed', 'verifyFailed', 'deviceRollingBack', 'rollbackFailed', 'keepFailed', 'saveFailed', 'interrupted'] as const;
+const STATE_SHOWN = ['pushFailed', 'verifyFailed', 'deviceRollingBack', 'rollbackFailed', 'keepFailed', 'saveFailed', 'commandFailed', 'interrupted'] as const;
 export type StateShown = (typeof STATE_SHOWN)[number];
 export function deviceStateShown(status: ChangeTargetStatus): status is StateShown {
   return (STATE_SHOWN as readonly string[]).includes(status);
@@ -245,6 +245,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     case 'verified':
     case 'rolledBack':
     case 'saved':
+    case 'commandSent':
     case 'kept':
       return 'ok';
     case 'verifyFailed':
@@ -255,6 +256,7 @@ export function tone(status: ChangeTargetStatus): 'ok' | 'warn' | 'bad' | 'quiet
     case 'rollbackFailed':
     case 'keepFailed':
     case 'saveFailed':
+    case 'commandFailed':
       return 'bad';
     default:
       return 'quiet';

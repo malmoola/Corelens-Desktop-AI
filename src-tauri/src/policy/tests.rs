@@ -640,6 +640,13 @@ fn each_door_asks_the_policy_before_it_acts() {
             "tools::args(",
         ),
         (
+            "mcp/changes/command.rs",
+            include_str!("../mcp/changes/command.rs"),
+            "pub(super) async fn propose_command_inner(",
+            "crate::policy::permit_changes()?",
+            "tools::args(",
+        ),
+        (
             "mcp/changes/mod.rs",
             include_str!("../mcp/changes/mod.rs"),
             "pub(crate) fn decide_with_request(",

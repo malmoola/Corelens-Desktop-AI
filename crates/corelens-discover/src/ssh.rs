@@ -1788,6 +1788,21 @@ impl Device {
         out
     }
 
+    /// [`Device::run_answering`] with a time limit of its own for this one
+    /// command, in place of the session's.
+    pub async fn run_answering_within(
+        &mut self,
+        command: &str,
+        answers: &[(&str, &[u8])],
+        limit: Duration,
+    ) -> Result<String, SshError> {
+        let whole = self.options.command_timeout;
+        self.options.command_timeout = limit;
+        let out = self.run_answering(command, answers).await;
+        self.options.command_timeout = whole;
+        out
+    }
+
     /// Reads until the device draws its prompt, returning the prompt itself.
     async fn read_until_prompt(&mut self, command: Option<&str>) -> Result<Prompt, SshError> {
         let Reading { raw, prompt, .. } = self.read_raw_until_prompt(command).await?;

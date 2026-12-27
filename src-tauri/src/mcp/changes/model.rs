@@ -11,6 +11,9 @@ pub enum Kind {
     /// Keeps one device's change whose checks failed, by confirming it
     /// before the device's own timer takes it back.
     Keep,
+    /// Sends commands that act on a device and are not configuration
+    /// ([`command`]).
+    Command,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +74,10 @@ pub enum TargetStatus {
     KeepFailed,
     Saved,
     SaveFailed,
+    /// Commands that are not configuration, typed and refused by nothing.
+    CommandSent,
+    /// Such a command was refused, did not end or was not sent.
+    CommandFailed,
     Interrupted,
 }
 

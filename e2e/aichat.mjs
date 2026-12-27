@@ -663,6 +663,28 @@ await settle(page);
   await settle(page);
 }
 
+// ------------------------------------------------- a command that acts on the device
+{
+  const reload = { commands: ["reload in 5"], predicted: [], verifyCommands: [], verifyRatings: [], rollbackPlan: "None: a command that was sent cannot be taken back.", assessment: { class: "high", hardBlocks: [{ command: "reload in 5", risk: "restarts the device" }], summary: "Restarts the device." } };
+  await emit("corelens://change", change("c0ffee08", { kind: "command" }, [target(reload)]));
+  await settle(page);
+  const go = dialog.locator('[data-action="change-approve"]');
+  check("a device command asks to send it, shows it exactly, and shows no configuration diff",
+    /Send these commands to the device\?/.test(await dialog.locator('[data-hint="change-title"]').innerText()) && (await dialog.locator('[data-field="change-commands"]').innerText()).trim() === "reload in 5" && (await dialog.locator('[data-field="change-diff"]').count()) === 0 && /cannot be taken back/.test(await dialog.innerText()));
+  await dialog.locator('[data-field="change-tick"]').check();
+  check("one that restarts the device needs its name typed", await go.isDisabled());
+  await dialog.locator('[data-field="change-typed"]').fill("SW1");
+  await go.click();
+  await settle(page);
+  const last = (await sent("change_decide")).at(-1);
+  check("approved, it goes to Rust with the name", last?.args.id === "c0ffee08" && last.args.typed[0] === "SW1", JSON.stringify(last));
+  await emit("corelens://change", change("c0ffee08", { kind: "command", status: "done", decidedMs: Date.now(), decidedBy: "operator" }, [target({ ...reload, status: "commandSent", push: [{ command: "reload in 5", output: "Reload scheduled in 5 minutes" }] })]));
+  await settle(page);
+  check("and what the device printed is shown, with no rollback offered", /Reload scheduled in 5 minutes/.test(await dialog.locator('[data-region="change-sent"]').innerText()) && (await dialog.locator('[data-action="change-plan-rollback"]').count()) === 0);
+  await dialog.locator('[data-action="change-close"]').click();
+  await settle(page);
+}
+
 // ------------------------------------------------- a denial
 await emit("corelens://change", change("c0ffee02", {}, [target({ assessment: { class: "low", hardBlocks: [], summary: "Labels and descriptions only." }, commands: ["interface Gi1/0/24", " description LAB-PORT", "snmp-server community <removed-by-corelens> RO"], touchesSecret: true })]));
 await settle(page);
@@ -841,7 +863,7 @@ check("the chat is off by default and says nothing is sent", !(await ai.locator(
     /What Ask AI does without asking, and what waits for you/.test(said)
       && /Without asking: it reads the project and what was collected, runs read-only commands and diagnoses on your devices/.test(await rule.locator('[data-rule="reads"]').innerText())
       && /Only with your approval: anything that changes a device or a controller\. Before a single line is sent you are shown the exact lines, and nothing goes until you approve them\./.test(await rule.locator('[data-rule="changes"]').innerText())
-      && /Never sent by Ask AI: .*\(reload, clear, copy, write, delete, erase, debug\)/.test(await rule.locator('[data-rule="never"]').innerText())
+      && /With your approval too: .*\(reload, clear, debug, delete, killing a process\)/.test(await rule.locator('[data-rule="never"]').innerText())
       && /An assistant connected through the AI bridge is still asked for an investigation you approve/.test(await rule.locator('[data-rule="kept"]').innerText()),
     said);
 }
