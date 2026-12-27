@@ -14,6 +14,7 @@ import { findNodes, type Match } from '../lib/findNodes';
 import { useStore } from '../state/store';
 import { activePage } from '../lib/pages';
 import { t } from '../i18n';
+import { ChromeIcon } from './chromeIcons';
 
 /** What a row says it matched on, before the value that matched. */
 const where = (on: Match['matchedOn']): string => {
@@ -38,10 +39,32 @@ export function FindBox({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState('');
   const [at, setAt] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
 
   const { matches, more } = useMemo(() => findNodes(nodes, query), [nodes, query]);
 
   useEffect(() => inputRef.current?.focus(), []);
+  // The box goes at a press anywhere else, and at Escape wherever the
+  // cursor is by then: listened for in its own field alone, a box the
+  // cursor had left could not be closed. Seen on the way down, since the
+  // diagram keeps its presses to itself.
+  useEffect(() => {
+    const press = (e: PointerEvent) => {
+      if (!boxRef.current?.contains(e.target as Node)) onClose();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Its own: the same key must not also clear the selection.
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('pointerdown', press, true);
+    window.addEventListener('keydown', key, true);
+    return () => {
+      window.removeEventListener('pointerdown', press, true);
+      window.removeEventListener('keydown', key, true);
+    };
+  }, [onClose]);
   // A new search starts at the top; keeping the old index would land the
   // operator on whatever happened to be third in an unrelated list.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- local state follows a prop or store value and is reset when it changes
@@ -63,9 +86,7 @@ export function FindBox({ onClose }: { onClose: () => void }) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      onClose();
-    } else if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown') {
       e.preventDefault();
       const next = Math.min(at + 1, matches.length - 1);
       setAt(next);
@@ -85,17 +106,22 @@ export function FindBox({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div className="cv-find" role="search">
-      <input
-        ref={inputRef}
-        type="text"
-        className="cv-find-input"
-        placeholder={t('findBox.findADeviceBy')}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={onKeyDown}
-        aria-label={t('findBox.findADevice')}
-      />
+    <div className="cv-find" role="search" ref={boxRef}>
+      <div className="cv-find-row">
+        <input
+          ref={inputRef}
+          type="text"
+          className="cv-find-input"
+          placeholder={t('findBox.findADeviceBy')}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={onKeyDown}
+          aria-label={t('findBox.findADevice')}
+        />
+        <button type="button" className="cv-icon-btn" onClick={onClose} aria-label={t('findBox.close')} title={t('findBox.close')}>
+          <ChromeIcon name="x" />
+        </button>
+      </div>
       {query.trim() !== '' && (
         <div className="cv-find-results" role="listbox">
           {matches.length === 0 ? (

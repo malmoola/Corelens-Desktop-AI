@@ -3543,7 +3543,9 @@ img.cv-glyph-art { object-fit: contain; }
   border-radius: var(--radius); box-shadow: 0 16px 38px var(--shadow);
   display: flex; flex-direction: column; overflow: hidden;
 }
+.cv-find-row { display: flex; align-items: center; padding-right: 0.30769231rem; }
 .cv-find-input {
+  flex: 1; min-width: 0;
   background: none; border: none; color: var(--text);
   padding: 0.69230769rem 0.84615385rem; font-size: var(--text-lg); font-family: inherit; outline-offset: -2px;
 }

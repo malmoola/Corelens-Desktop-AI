@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  DEFAULT_PAGE, effectivePage, offTheSheet, pageForContent, sameRect, unionRect,
+  DEFAULT_PAGE, effectivePage, offTheSheet, pageAround, pageForContent, sameRect, unionRect,
 } from './pageRect';
 import type { TopoNode } from '../state/store';
 
@@ -9,6 +9,16 @@ const at = (id: string, x: number, y: number, w = 168, h = 92): TopoNode =>
   ({ id, type: 'device', position: { x, y }, width: w, height: h,
      data: { label: id, deviceType: 'generic', tags: [], addresses: [],
        locked: false, maintenance: false, showDetails: true } }) as TopoNode;
+
+describe('pageAround', () => {
+  it('is the content with its margin, however small', () => {
+    expect(pageAround([at('a', 400, 400)])).toEqual({ x: 240, y: 240, w: 480, h: 420 });
+  });
+
+  it('is the default sheet where there is nothing to go round', () => {
+    expect(pageAround([])).toEqual(DEFAULT_PAGE);
+  });
+});
 
 describe('pageForContent', () => {
   it('is the default sheet for an empty diagram', () => {

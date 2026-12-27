@@ -81,6 +81,15 @@ export function pageForContent(nodes: TopoNode[]): Rect {
   };
 }
 
+/**
+ * The page drawn closely round these nodes: their bounds, the margin and
+ * the grid step, however small that is. What "Fit page to content" gives,
+ * where a layout's page keeps at least the default sheet.
+ */
+export function pageAround(nodes: TopoNode[]): Rect {
+  return contentRect(nodes) ?? DEFAULT_PAGE;
+}
+
 /** The union of two rects — how the page grows without ever shrinking. */
 export function unionRect(a: Rect, b: Rect): Rect {
   const x = Math.min(a.x, b.x);
