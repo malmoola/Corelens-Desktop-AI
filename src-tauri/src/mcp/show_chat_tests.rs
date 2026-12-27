@@ -33,6 +33,16 @@ fn the_chat_runs_every_diagnose_read_on_a_fortigate() {
         "diagnose switch mac-address list",
         "diagnose vpn ike gateway list",
         "diagnose vpn tunnel list",
+        "diagnose vpn tunnel list name HQ-to-DC1",
+        "diagnose vpn ike gateway list name to-branch",
+        "diagnose hardware deviceinfo nic ha",
+        "diagnose sys sdwan sla-log ping 1",
+        "diagnose sys sdwan intf-sla-log port1",
+        "diagnose sys session sync",
+        "diagnose ip router command show show ip bgp",
+        "diagnose sys ha dump-by group",
+        "diagnose sys csf authorization pending-list",
+        "diagnose switch physical-ports summary",
         "diagnose netlink brctl name host root.b",
         "diagnose switch-controller switch-info mac-table",
         "diagnose wireless-controller wlac -c wtp",
@@ -75,6 +85,27 @@ fn what_acts_on_a_fortigate_is_not_sent_shortened_or_not() {
         "diagnose sys ha force-failover",
         "diagnose sys cpuset 100 1",
         "diagnose firewall auth log",
+        "diagnose wireless-controller wlac kickmac 00:00:5e:00:53:01",
+        "diagnose wireless-controller wlac kickwtp 192.0.2.1 5246",
+        "diagnose wireless-controller wlac scanclr",
+        "diag wire wlac kickmac 00:00:5e:00:53:01",
+        "diagnose hardware setpci -s 00:1f.0 04.w=0007",
+        "diagnose hardware ioport byte 80 1",
+        "diag hard setp -s 00:1f.0",
+        "diagnose sys csf authorization accept FIXTURE",
+        "diagnose sys csf authorization deny FIXTURE",
+        "diagnose sys \"ki\" 11 1",
+        "diagnose sys ki\"ll\" 11 1",
+        "diagnose sys k\\ill 11 1",
+        "diagnose sys session 'cl'",
+        "diagnose sys session \"|grep x\" kill",
+        "diagnose switch physical-ports cable-diag port3",
+        "diagnose switch physical-ports cable port3",
+        "diagnose switch physical-ports led-flash 5",
+        "diagnose sniffer packet any 'udp port 161 and udp[20:4]=0x7075626c' 4 1",
+        "diagnose sys profile cpumask 1",
+        "diagnose ip router bgp level info",
+        "diagnose sys modem cmd AT",
         "diagnose test application ipsmonitor 99",
         "diagnose traffictest run -c 192.0.2.1",
         "diagnose sniffer packet any",
@@ -130,6 +161,14 @@ fn the_other_platforms_simulations_and_listings_run_too() {
         (Family::CiscoIos, "show tech-support"),
         (Family::CiscoIos, "get system status"),
         (Family::CiscoIos, "diagnose sys top"),
+        (
+            Family::CiscoAsa,
+            "packet-tracer input inside tcp 192.0.2.2 1024 198.51.100.1 443 transmit",
+        ),
+        (
+            Family::CiscoAsa,
+            "packet-tracer input inside tcp 192.0.2.2 1024 198.51.100.1 443 det tr",
+        ),
         (Family::PanOs, "test vpn ike-sa"),
         (Family::PanOs, "request restart system"),
         (Family::FortiOs, "dir"),
@@ -158,12 +197,48 @@ fn an_assistant_over_mcp_keeps_the_lists() {
 #[test]
 fn a_daemon_s_labelled_keys_are_removed() {
     let said = without_labelled_secrets(
+        "diagnose example list",
         "ssid : FIXTURE\n  passphrase       : fixture-not-a-key one\r\n psk=fixture-not-a-key\nmem: 40\n",
     );
     assert!(!said.contains("fixture-not-a-key"), "{said}");
     assert!(
         said.contains("ssid : FIXTURE") && said.contains("mem: 40"),
         "{said}"
+    );
+}
+
+// The log's two forms, with an invented value: a field run into its value,
+// and a line's words quoted one by one.
+#[test]
+fn the_configuration_error_log_s_secrets_are_removed() {
+    let said = without_labelled_secrets(
+        "diagnose debug config-error-log read",
+        ">>> node_check_object fail! for psksecret fixture-not-a-key\n>>> \"set\" \"password\" \"ENC\" \"fixture-not-a-key\" @ root.system.admin:value parse error\n>>> \"set\" \"interface\" \"port9\" @ root.firewall.policy.1:value parse error\n",
+    );
+    assert!(!said.contains("fixture-not-a-key"), "{said}");
+    assert!(
+        said.contains("\"port9\" @ root.firewall.policy.1"),
+        "{said}"
+    );
+}
+
+// A refusal names what would run, not the lists of another reader.
+#[test]
+fn a_refusal_tells_the_chat_what_runs() {
+    let sniffer = chat_takes(
+        Family::FortiOs,
+        "diagnose sniffer packet any 'host 192.0.2.1' 6 20",
+    )
+    .unwrap_err();
+    assert!(
+        sniffer.contains("<level 1 or 4> <count 1-100>"),
+        "{sniffer}"
+    );
+    let reload = chat_takes(Family::CiscoIos, "reload").unwrap_err();
+    assert!(
+        reload.contains("Whatever only reads or measures runs at once")
+            && !reload.contains("Only read-only commands"),
+        "{reload}"
     );
 }
 

@@ -10,10 +10,13 @@
 //! them reads. One is refused when a word of it, or a part of a hyphenated
 //! word, is a verb that acts ([`DIAGNOSE_ACTS`]). FortiOS completes a
 //! shortened word, so the start of such a verb is refused as the verb is.
+//! Branches whose commands a verb does not tell apart are held to their
+//! reads by name.
 //! A few reads that hold such a word are named in [`named_read`].
 
 use std::sync::OnceLock;
 
+use corelens_catalog::allowlist;
 use corelens_discover::dialect::Family;
 use regex::Regex;
 
@@ -50,23 +53,28 @@ const DIAGNOSE_ACTS: &[&str] = &[
     "recalculate",
     // And the rest.
     "abort",
+    "accept",
     "activate",
     "apply",
     "backup",
     "ban",
     "block",
     "bypass",
+    "cable-diag",
     "cancel",
     "change",
     "commit",
     "connect",
     "copy",
+    "cmd",
+    "cpumask",
     "cpuset",
     "crash",
     "create",
     "deactivate",
     "deauth",
     "deauthenticate",
+    "deny",
     "deregister",
     "destroy",
     "disconnect",
@@ -85,10 +93,13 @@ const DIAGNOSE_ACTS: &[&str] = &[
     "import",
     "inject",
     "install",
+    "ioport",
     "iperf",
     "join",
     "kick",
     "leave",
+    "led-flash",
+    "level",
     "load",
     "lock",
     "login",
@@ -123,6 +134,7 @@ const DIAGNOSE_ACTS: &[&str] = &[
     "run",
     "save",
     "send",
+    "setpci",
     "shutdown",
     "simulate",
     "start",
@@ -149,39 +161,90 @@ const DIAGNOSE_ACTS: &[&str] = &[
 ];
 
 /// Words in full that happen to begin one of [`DIAGNOSE_ACTS`], and where
-/// after `diagnose` each is a branch of the tree: `diagnose ip`, `diagnose
-/// log`, `diagnose sys ha`. Anywhere else `log` could be `logout`.
-const BRANCHES: &[(usize, &str)] = &[(0, "ip"), (0, "log"), (1, "ha")];
+/// after `diagnose` each is a branch of the tree: `diagnose log`, `diagnose
+/// sys ha`. Anywhere else `log` could be `logout`.
+const BRANCHES: &[(usize, &str)] = &[(0, "log"), (1, "ha")];
 
-/// The verb in a `diagnose` command that acts on the device, or `None`
-/// when it only reads. Only what stands before the first pipe is looked at,
-/// and not the value of a single-letter option (`wlac -d sta`).
-fn acts(lower: &str) -> Option<&'static str> {
+/// The `diagnose hardware` branches that only read. Its others write
+/// registers and ports.
+const HARDWARE_READS: &[&str] = &[
+    "sysinfo",
+    "deviceinfo",
+    "lspci",
+    "pciconfig",
+    "certificate",
+    "smartctl",
+];
+
+/// The form of capture that runs.
+const CAPTURE: &str = "a capture runs only where it ends by itself and prints headers alone: `diagnose sniffer packet <interface> '<filter>' <level 1 or 4> <count 1-100>`, its filter of hosts, nets, ports and protocols joined by and, or, not";
+
+/// Why a `diagnose` command does not only read, or `None` when it does.
+/// Only what stands before the first pipe is looked at, which no quote can
+/// hide: a quoted word is refused.
+fn acts(lower: &str) -> Option<String> {
     let head = lower.split('|').next().unwrap_or("");
+    // The one form that runs is a [`named_read`], met before this.
+    if head.split_whitespace().nth(1) == Some("sniffer") {
+        return Some(CAPTURE.into());
+    }
+    if lower.contains(['"', '\'', '\\']) {
+        return Some("a quote or a backslash in a diagnose command can hide a word from the check, and only a capture's filter is written in quotes. Leave it out, and filter the whole list with `| grep <word>` instead".into());
+    }
     let words: Vec<&str> = head.split_whitespace().skip(1).collect();
+    let begins = |w: Option<&&str>, full: &str| w.is_some_and(|w| full.starts_with(*w));
+    if begins(words.first(), "hardware")
+        && !words.get(1).is_some_and(|w| HARDWARE_READS.contains(w))
+    {
+        return Some(format!(
+            "of `diagnose hardware` only these read, and are written in full: {}",
+            HARDWARE_READS.join(", ")
+        ));
+    }
+    if begins(words.first(), "wireless-controller")
+        && !matches!(words.get(1..3), Some(["wlac", "-c" | "-d" | "help"]))
+    {
+        return Some(
+            "of `diagnose wireless-controller` only `wlac -c …`, `wlac -d …` and `wlac help` read"
+                .into(),
+        );
+    }
+    if matches!(words.as_slice(), ["sys", "session" | "session6", "sync"]) {
+        return None;
+    }
     let option = |w: &str| w.len() == 2 && w.starts_with('-');
     for (i, word) in words.iter().enumerate() {
-        if option(word) {
+        // What follows these is a value: a tunnel's, a port's name.
+        let value = i > 0 && (option(words[i - 1]) || ["name", "nic"].contains(&words[i - 1]));
+        if option(word) || value || BRANCHES.contains(&(i, *word)) {
             continue;
         }
-        // Only a keyword is completed: not an option's value, and not a name
-        // or an address, which holds what no keyword does (`root.b`).
-        let completed = !(i > 0 && option(words[i - 1]))
+        // `ip` and `switch` in full are keywords of their own.
+        let completed = !["ip", "switch"].contains(word)
             && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        for part in word.split(|c: char| !c.is_ascii_alphanumeric()) {
-            // `switch-info`, `switch mac-address`: never `switchover`.
-            if part.is_empty() || part == "switch" || BRANCHES.contains(&(i, *word)) {
-                continue;
-            }
-            let found = DIAGNOSE_ACTS
-                .iter()
-                .find(|a| **a == part || (completed && a.starts_with(part)));
-            if let Some(a) = found {
-                return Some(a);
-            }
+        let found = DIAGNOSE_ACTS.iter().find(|a| {
+            (completed && a.starts_with(word))
+                || word
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|part| part == **a)
+        });
+        if let Some(verb) = found {
+            return Some(format!("`{verb}` in a diagnose command acts on the device, and a word shortened to the start of such a verb is taken for it: write the words out in full"));
         }
     }
     None
+}
+
+/// Whether an ASA's `packet-tracer` only simulates: one flow, and after it
+/// nothing but the form of the answer. `transmit` would send the packet.
+fn traces_only(lower: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let head = lower.split('|').next().unwrap_or("");
+    RE.get_or_init(|| {
+        Regex::new(r"^packet-tracer input [a-z0-9/._-]+ (?:(?:tcp|udp|sctp) [0-9a-f.:]+ [a-z0-9-]+ [0-9a-f.:]+ [a-z0-9-]+|icmp [0-9a-f.:]+ [0-9]+ [0-9]+(?: [0-9]+)? [0-9a-f.:]+)(?: (?:detailed|xml))*$")
+            .expect("a fixed regex")
+    })
+    .is_match(head.trim())
 }
 
 /// Reads that no rule by the first word or by an acting verb could know:
@@ -195,8 +258,9 @@ fn named_read(lower: &str) -> bool {
             r"^(?:",
             r"diagnose debug (?:crashlog (?:read|history)|config-error-log read|rating)",
             // Levels 1 and 4 print headers and no payload; the count is
-            // what ends it.
-            r#"|diagnose sniffer packet [a-z0-9_.-]+ (?:none|'[a-z0-9 .:/()\[\]=!-]*'|"[a-z0-9 .:/()\[\]=!-]*") [14] (?:[1-9][0-9]?|100)(?: [al])?"#,
+            // what ends it. No byte match (`udp[20:4]=…`): whether a packet
+            // came back would confirm a guess at what it carries.
+            r#"|diagnose sniffer packet [a-z0-9_.-]+ (?:none|'[a-z0-9 ./():-]*'|"[a-z0-9 ./():-]*") [14] (?:[1-9][0-9]?|100)(?: [al])?"#,
             r"|execute (?:time|date)",
             r"|dir(?: /all)?(?: [a-z0-9_-]+:)?(?:/?[a-z0-9_.-]+)*/?",
             r")$"
@@ -232,22 +296,30 @@ pub fn precheck(command: &str) -> Result<(), String> {
     if super::not_text(command).is_none() && !command.contains(';') {
         // What follows a pipe is still held to the filters.
         let piped = lower.split_once('|').map_or("", |(_, p)| p);
-        let filters_only = piped.is_empty()
-            || corelens_catalog::allowlist::verdict(&format!("show version |{piped}")).is_ok();
+        let filters_only =
+            piped.is_empty() || allowlist::verdict(&format!("show version |{piped}")).is_ok();
         if named_read(&lower) && filters_only {
             return Ok(());
         }
+        if lower.starts_with("diagnose ") {
+            if let Some(why) = acts(&lower) {
+                return Err(format!("`{}` was refused: {why}.", command.trim()));
+            }
+        }
         // `show debugging` and its kind say what is on and turn nothing on.
         let shows = lower.split_whitespace().next() == Some("show");
-        if shows && corelens_catalog::allowlist::verdict(command).is_ok() {
+        if shows && allowlist::verdict(command).is_ok() {
             return match super::refused_beside_debugging(&lower) {
                 Some(why) => Err(format!("`{}` was refused: {why}.", command.trim())),
                 None => Ok(()),
             };
         }
     }
-    super::precheck(command)
+    super::precheck(command).map_err(|why| why.replace(super::ONLY_LISTED, ONLY_READS))
 }
+
+/// What a refusal says of the rest, to the chat.
+const ONLY_READS: &str = "Whatever only reads or measures runs at once; configuration is propose_config_change, and what else acts on a device is the engineer's to type.";
 
 /// [`super::platform_allows`] for the chat, on a device identified as `f`.
 pub fn allows(f: Family, command: &str) -> Result<(), String> {
@@ -258,34 +330,54 @@ pub fn allows(f: Family, command: &str) -> Result<(), String> {
         Family::FortiOs if named && first != "dir" => Ok(()),
         Family::FortiOs if first == "diagnose" => match acts(&lower) {
             None => Ok(()),
-            Some(verb) => Err(format!(
-                "`{}` was refused: `{verb}` in a diagnose command acts on the device, and a word shortened to the start of such a verb is taken for it. Every diagnose command that only reads runs: write its words out in full.",
-                command.trim()
-            )),
+            Some(why) => Err(format!("`{}` was refused: {why}.", command.trim())),
         },
         Family::CiscoIos | Family::CiscoNxOs | Family::CiscoAsa | Family::AristaEos
             if named && first == "dir" =>
         {
             Ok(())
         }
-        // A simulation: the packet is traced through the rules, not sent.
-        Family::CiscoAsa if lower.starts_with("packet-tracer input ") => Ok(()),
+        Family::CiscoAsa if first == "packet-tracer" => {
+            if traces_only(&lower) {
+                Ok(())
+            } else {
+                Err(format!("`{}` was refused: a trace is one flow and, after it, `detailed` or `xml`: `packet-tracer input <interface> tcp <source> <port> <destination> <port>`, or `icmp <source> <type> <code> <destination>`. Anything more could send the packet.", command.trim()))
+            }
+        }
         // Lookups and policy matches: the shared allowlist takes no other `test`.
         Family::PanOs if first == "test" => Ok(()),
-        _ => super::platform_allows(f, command),
+        _ => super::platform_allows(f, command).map_err(|why| match (f, allowlist::probe(command.trim())) {
+            (_, Some(_)) => why,
+            (Family::FortiOs, None) => format!("`{}` was refused: on FortiOS `get …`, `show …`, every `diagnose …` that only reads, `execute ping`, `execute traceroute`, `execute time` and `execute date` run.", command.trim()),
+            (Family::CiscoAsa, None) => format!("{why} So can `packet-tracer input …` and `dir`."),
+            (Family::PanOs, None) => format!("{why} So can `test routing fib-lookup …` and the policy matches."),
+            (Family::CiscoIos | Family::CiscoNxOs | Family::AristaEos, None) => format!("{why} So can `dir`."),
+            _ => why,
+        }),
     }
 }
 
-/// The output of a `diagnose` command with the value after any label that
-/// names a key or a password removed. The gate knows a configuration's
-/// lines; a daemon's status prints `label : value`, in no fixed form.
-pub fn without_labelled_secrets(text: &str) -> String {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre-?shared-?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
-            .expect("a fixed regex")
-    })
-    .replace_all(text, |c: &regex::Captures| {
+/// The output of the `diagnose` command `command` with the value after any
+/// label that names a key or a password removed. The gate knows a
+/// configuration's lines; a daemon's status prints `label : value`, in no
+/// fixed form. The configuration error log quotes a line's words one by one
+/// (`"set" "psksecret" "…"`) or runs a field into its value, so there the
+/// rest of the line goes.
+pub fn without_labelled_secrets(command: &str, text: &str) -> String {
+    static LABEL: OnceLock<Regex> = OnceLock::new();
+    static LOG: OnceLock<Regex> = OnceLock::new();
+    let re = if command.to_lowercase().contains("config-error-log") {
+        LOG.get_or_init(|| {
+            Regex::new(r#"(?im)([\w-]*(?:pass|psk|secret|key|community|token|\benc\b)[\w-]*["':=]*[ \t]+)[^\r\n]+"#)
+                .expect("a fixed regex")
+        })
+    } else {
+        LABEL.get_or_init(|| {
+            Regex::new(r"(?im)(\b[\w-]*(?:passphrase|passwd|password|psk|pre[ _-]?shared[ _-]?key|secret|pmk|ptk|gtk|sk_[a-z]+|session[ _-]?key|private[ _-]?key|community)[\w-]*[ \t]*[:=][ \t]*)[^\s,;][^\r\n]*")
+                .expect("a fixed regex")
+        })
+    };
+    re.replace_all(text, |c: &regex::Captures| {
         format!("{}{}", &c[1], corelens_discover::fortigate_ipsec::REMOVED)
     })
     .into_owned()
