@@ -186,7 +186,7 @@ describe('what the chat guide says of its limits and of devices', () => {
     expect(rust('src-tauri/src/mcp/mod.rs')).toMatch(needs);
     expect(chat()).toMatch(/Nothing is approved first and no dialog opens\./);
     expect(chat()).toMatch(/not one of them is sent until you approve them there/);
-    expect(chat()).toMatch(/\*\*Never sent by the chat\.\*\* A command that changes a device without being configuration/);
+    expect(chat()).toMatch(/\*\*Also only with your approval\.\*\* A command that acts on a device without being configuration, such as `reload`, `clear`, `debug` or `delete`/);
     expect(chat()).toMatch(/assistants connected through the AI bridge \(`docs\/MCP\.md`\), which still reach a device only inside an investigation you approved/);
     expect(chat()).not.toMatch(/only inside an \*\*investigation\*\* you approved/);
     for (const tool of ['propose_investigation', 'close_investigation', 'run_show_command', 'run_diagnostic']) {
