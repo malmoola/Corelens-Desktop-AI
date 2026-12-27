@@ -48,6 +48,12 @@ bounded form: one address or name, at most 5 probes, a timeout of at most 5 seco
 (IOS `ping 192.0.2.1 repeat 5 timeout 2`, NX-OS `ping 192.0.2.1 count 5`, Junos `ping 192.0.2.1 count 5 wait 2`, \
 PAN-OS `ping count 5 host 192.0.2.1`, FortiOS `execute ping 192.0.2.1`). Any other form is refused, and the refusal \
 names the form that platform takes: use it, and do not ask the engineer to ping for you.\n\
+- Diagnostic commands are reads too, and none needs to be on a list: run whichever the question needs. On FortiOS \
+every diagnose command that only reads (`diagnose sys top 2 20 1`, `diagnose sys top-mem 10`, `diagnose hardware \
+sysinfo conserve`, `diagnose debug crashlog read`), and a capture of headers that ends by itself (`diagnose sniffer \
+packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN-OS `test routing fib-lookup` and the \
+policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
+read why and send a form that is not, before you leave it to the engineer.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
 (propose_api_change). A command that changes a device's state without being configuration (reload, clear, copy, \
@@ -423,6 +429,17 @@ fn for_the_chat(mut def: ToolDef) -> ToolDef {
         }
     }
     match def.name.as_str() {
+        "run_show_command" => {
+            def.description.push_str(" Diagnostic commands that only read run too, whether or not they are named here: every such FortiOS diagnose command, a bounded header capture, PAN-OS test lookups and policy matches, ASA packet-tracer, dir.");
+            if let Some(c) = def.schema.pointer_mut("/properties/command/description") {
+                if let Some(said) = c.as_str() {
+                    *c = json!(said.replace(
+                        "a listed read-only `diagnose ...`",
+                        "any `diagnose ...` that only reads"
+                    ));
+                }
+            }
+        }
         "propose_investigation" => {
             def.description = "Opens a record of a piece of troubleshooting: the complaint, the devices it concerns and how many commands to count under it. In this chat nobody is asked and nothing waits: it returns an investigation_id at once. It is optional, since run_show_command and run_diagnostic run without one. Open one when the work is an incident the engineer may want a report of, pass its id to the commands that belong to it, and write_report with kind incident is written from it.".into();
         }
@@ -2351,6 +2368,44 @@ mod tests {
             DEFAULT_MAX_TOOL_CALLS >= 40,
             "a full diagnosis fits in one turn"
         );
+    }
+
+    /// The chat is told that a diagnostic command needs no list, and the
+    /// examples it is given are ones it may send.
+    #[test]
+    fn the_prompt_and_the_tool_say_diagnostic_commands_run() {
+        assert!(SYSTEM_PROMPT.contains("Diagnostic commands are reads too"));
+        for example in [
+            "diagnose sys top 2 20 1",
+            "diagnose sys top-mem 10",
+            "diagnose hardware sysinfo conserve",
+            "diagnose debug crashlog read",
+            "diagnose sniffer packet any 'host 192.0.2.1' 4 20",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(example), "{example}");
+            assert!(
+                crate::mcp::show::chat::precheck(example).is_ok(),
+                "{example}"
+            );
+            assert!(
+                crate::mcp::show::chat::allows(
+                    corelens_discover::dialect::Family::FortiOs,
+                    example
+                )
+                .is_ok(),
+                "{example}"
+            );
+        }
+        let def = tool_defs()
+            .into_iter()
+            .find(|d| d.name == "run_show_command")
+            .expect("offered to the chat");
+        assert!(def
+            .description
+            .contains("Diagnostic commands that only read run too"));
+        assert!(def.schema["properties"]["command"]["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("any `diagnose ...` that only reads")));
     }
 
     /// A ping and a traceroute from a device are reads the chat runs

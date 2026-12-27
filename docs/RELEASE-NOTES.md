@@ -2,6 +2,32 @@
 
 Newest first.
 
+## 2.32.2 — 2026-12-27
+
+Ask AI runs the diagnostic commands it was refused, and two faults on the
+diagram are put right.
+
+**Fixed**
+- **Find a device can always be closed.** The box has a close button, and it
+  also closes on Esc wherever the keyboard is and on a click outside it.
+  Before, Esc worked only while the cursor was in the box.
+- **Fit page to content fits the page and shows it.** The page becomes the
+  size of the devices on it plus a margin, also when a paper size was set,
+  and the view then goes to it. Devices hidden on the page no longer count.
+- **Ask AI is no longer refused diagnostic commands.** It was held to twelve
+  FortiGate diagnose commands and, on most other platforms, to show and ping.
+  It now runs the diagnose commands that only read (`diagnose sys top`,
+  `diagnose sys top-mem`, the crash log), short packet captures of headers,
+  route and policy tests on PAN-OS, `packet-tracer` on an ASA, and `dir` on
+  Cisco and Arista. A configuration change still waits for your approval.
+- **VPN session keys in a FortiGate's IKE gateway list are removed** before
+  the output is kept or sent to an AI provider.
+
+**Known**
+- Ask AI does not send commands that act on a device without configuring it,
+  such as clear, debug and reload. It says what to type.
+- The new diagnostic commands were tested against simulated devices.
+
 ## 2.32.1 — 2026-12-26
 
 Logical links you can hide, a selected link you can see, and a handful of
