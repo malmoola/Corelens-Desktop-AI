@@ -11,11 +11,11 @@ ago (a large total over a long uptime, reported as since boot, not as a
 problem now); `fortinet/near-red/` is memory above the conserve-mode green
 threshold while conserve mode is off; `fortinet/ha-lost/` is an HA unit
 whose secondary has left the cluster; `null-route/` (IOS, NX-OS, Junos,
-FortiOS, AOS-CX) is a path whose route to the far end is a null route; the
+FortiOS, AOS-CX, PAN-OS) is a path whose route to the far end is a null route; the
 FortiOS one is from Fortinet's technical tip on blackhole routes, the AOS-CX
-one from the `show ip route` examples of its IP Routing Guide. No Palo Alto
-document found prints what `test routing fib-lookup` says of a discard route,
-so PAN-OS has no such check. `fortinet/broken/ha.txt` and
+one from the `show ip route` examples of its IP Routing Guide. The
+PAN-OS one is what a firewall on PAN-OS 10.2 printed for a discard route,
+its address replaced. `fortinet/broken/ha.txt` and
 `fortinet/ha-lost/ha.txt` are in FortiOS 7.4's layout (group name and id,
 checksum dumps, a health status over several lines), written from
 Fortinet's "Check HA synchronization status" guide for 7.4;
