@@ -535,6 +535,7 @@ export const en = {
   'errorBoundary.statusLine': 'The status line',
   'findBox.findADeviceBy': 'Find a device by name, address, hostname, MAC, serial, model, tag or note',
   'findBox.findADevice': 'Find a device',
+  'findBox.close': 'Close',
   'findBox.nothing': 'Nothing matches “{query}”.',
   'findBox.more': 'and {count} more. Type more of it to narrow the list.',
   'findBox.onName': 'name',

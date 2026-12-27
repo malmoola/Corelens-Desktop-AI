@@ -38,11 +38,12 @@ import { nearestInDirection, nearestTo, type Direction } from '../lib/spatialNav
 import { InkStrokes, InkTools } from './InkLayer';
 import { Page } from './Page';
 import { PageTabs } from './PageTabs';
-import { effectivePage, pageForContent } from '../lib/pageRect';
+import { effectivePage } from '../lib/pageRect';
+import { fitPageToContent } from './fitPageAction';
 import { crumbLabel, groupIdOf, isCollapsed } from '../lib/collapse';
 import { resetToDefault, styleOf } from '../lib/linkDefaults';
 import { foldsNow, useStore, type TopoEdge, type TopoNode } from '../state/store';
-import { pageHealthKey } from '../state/chromeSelectors';
+import { drawnSheet, pageHealthKey } from '../state/chromeSelectors';
 import { CanvasMiniMap, OVERVIEW, overviewScale, useOverviewSize, useWholePageInView } from './CanvasMiniMap';
 import { drawnBoxes, openingView } from '../lib/openingView';
 import { fittedInstead, showFit } from '../lib/fittedView';
@@ -1389,8 +1390,8 @@ export function Canvas() {
           // The one deliberate shrink. Growth is automatic; going back is not,
           // because a sheet that snaps smaller on its own makes the layout
           // jump under the pointer.
-          useStore.getState().setCanvas({ sheetRect: pageForContent(pg.nodes) });
-          useStore.getState().setStatusMessage('The page now fits what is on it.');
+          fitPageToContent();
+          fitEverything();
         },
       },
       { label: 'Find a device…', onSelect: () => setFinding(true) },
@@ -1598,9 +1599,8 @@ export function Canvas() {
       return;
     }
     showFit(rf, () => {
-      const now = activePage(useStore.getState().doc);
       // The same rect the page renderer draws — one function, not two copies.
-      const sheet = effectivePage(now.canvas.sheetRect, now.nodes);
+      const sheet = drawnSheet(useStore.getState());
       const { width, height, minZoom } = rfStore.getState();
       return width && height ? fitFor({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, width, height, fitPadding(0.08, height), 2, minZoom) : null;
     });

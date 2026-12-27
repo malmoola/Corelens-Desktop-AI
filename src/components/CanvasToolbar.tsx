@@ -15,10 +15,11 @@ import { activePage } from '../lib/pages';
 import { effectivePage, offTheSheet, pageForContent } from '../lib/pageRect';
 import { boundsOf, fitFor } from '../lib/farView';
 import { showFit } from '../lib/fittedView';
+import { fitPageToContent } from './fitPageAction';
 import { fitPadding } from '../lib/fitRoom';
 import { PAGE_SIZES, pageRectFor, type Orientation, type PageSizeId } from '../lib/pageSize';
 import { useStore } from '../state/store';
-import { pinnedNodeCount, selectedNodeCount } from '../state/chromeSelectors';
+import { drawnSheet, pinnedNodeCount, selectedNodeCount } from '../state/chromeSelectors';
 import { CanvasFilterMenu } from './CanvasFilterMenu';
 import { CanvasTypeFilter } from './CanvasTypeFilter';
 import { ChromeIcon, IconButton } from './chromeIcons';
@@ -154,7 +155,7 @@ export function CanvasToolbar() {
       const show = (box: { x: number; y: number; width: number; height: number }, padding: number, names: boolean) =>
         fitFor(box, width, height, fitPadding(padding, height, names), 2, minZoom);
       if (now.sheet ?? true) {
-        const sheet = effectivePage(now.sheetRect, pgNow().nodes);
+        const sheet = drawnSheet(useStore.getState());
         return show({ x: sheet.x, y: sheet.y, width: sheet.w, height: sheet.h }, 0.08, false);
       }
       // From where the document has the page's objects: React Flow holds
@@ -251,7 +252,7 @@ export function CanvasToolbar() {
               <input type="checkbox" checked={growPage} onChange={(e) => useStore.getState().setCanvas({ growPage: e.target.checked })} />
               {t('canvasTools.growPage')}
             </label>
-            <button type="button" role="menuitem" onClick={(e) => { closeMenus(e); useStore.getState().setCanvas({ sheetRect: pageForContent(pgNow().nodes) }); useStore.getState().setStatusMessage(t('canvasTools.pageFitted')); }}>
+            <button type="button" role="menuitem" onClick={(e) => { closeMenus(e); fitPageToContent(); fit(); }}>
               {t('canvasTools.fitPage')}
             </button>
             <p className="cv-help">{t('canvasTools.gridHelp')}</p>
