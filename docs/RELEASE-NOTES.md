@@ -2,6 +2,21 @@
 
 Newest first.
 
+## 2.33.1 — 2026-12-28
+
+Diagnose network reads a Palo Alto firewall's routes correctly.
+
+**Fixed**
+- **A discard route on a Palo Alto firewall is reported.** Diagnose network
+  now says when the firewall's route to the destination throws the traffic
+  away.
+- **A directly connected network on a Palo Alto firewall is read as a
+  route.** Diagnose network took it for no route at all.
+
+**Known**
+- The route answers were read from a firewall running PAN-OS 10.2. Other
+  versions were not tried.
+
 ## 2.33.0 — 2026-12-27
 
 Ask AI can clear, debug and reload, once you approve the exact command.
