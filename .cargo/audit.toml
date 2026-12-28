@@ -11,4 +11,13 @@ ignore = [
   # host-key signature, which uses the public key. There is no fixed release.
   # Revisit if public-key login is ever added.
   "RUSTSEC-2023-0071",
+  # RUSTSEC-2026-0724, `zbus`: a message with an unknown header field can cut a
+  # program off from D-Bus (Linux only, availability only). The `zbus` that is
+  # compiled in is a patched 5.x. The lock file also lists 4.4.0, which has no
+  # fixed release: it belongs to `keyring`'s asynchronous secret-service store,
+  # an optional part Corelens does not turn on, so it is never compiled
+  # (`cargo tree --workspace --all-features --target all -i zbus@4.4.0` prints
+  # nothing). Keep the 5.x at 5.19.1 or later; remove this when 4.x leaves the
+  # lock file.
+  "RUSTSEC-2026-0724",
 ]
