@@ -860,9 +860,9 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.2 | Unicode-3.0 |
 | zbus | 4.4.0 | MIT |
-| zbus | 5.19.0 | MIT |
+| zbus | 5.19.1 | MIT |
 | zbus_macros | 4.4.0 | MIT |
-| zbus_macros | 5.19.0 | MIT |
+| zbus_macros | 5.19.1 | MIT |
 | zbus_names | 3.0.0 | MIT |
 | zbus_names | 4.3.5 | MIT |
 | zcheapstr | 1.4.0 | MIT |
@@ -3842,9 +3842,9 @@ SOFTWARE.
 ### 9 components
 
 - zbus 4.4.0
-- zbus 5.19.0
+- zbus 5.19.1
 - zbus_macros 4.4.0
-- zbus_macros 5.19.0
+- zbus_macros 5.19.1
 - zbus_names 4.3.5
 - zvariant 4.2.0
 - zvariant 5.15.1
