@@ -2,6 +2,46 @@
 
 Newest first.
 
+## 2.34.1 — 2026-12-29
+
+The application carries no shared secret, and a Windows server is reached
+over HTTPS. Version 2.34.0 was not released; everything listed under it
+below is first available in this version.
+
+**Changed**
+- **Updates are public, signed files.** An update is downloaded from the
+  product's public page on GitHub, and installed only when its signature
+  matches the key built into Corelens, as before. No pass is built into the
+  application any more. Check for updates and Go back work as they did.
+- **A Windows server is reached over HTTPS on port 5986**, and its
+  certificate is checked against the roots this computer trusts before any
+  login is sent. A certificate that is untrusted, expired or made for
+  another name is refused, and Corelens says which.
+- **Plain HTTP only where you allow it.** In a server's inspector, "Allow
+  unencrypted HTTP for this server" is off until you switch it on. Corelens
+  warns there, on the approval card and in every result that the login and
+  the session are not protected by a certificate. HTTPS that fails never
+  falls back to HTTP by itself.
+- **Remote PowerShell runs under the server's own execution policy.**
+  Corelens no longer asks the server to bypass it. Where the policy stops a
+  module from loading, Corelens says so and what to check.
+
+**Security**
+- A release build is searched for tokens, passwords and private keys, and
+  fails if it holds one.
+- A login over HTTPS is bound to the server's certificate, so it cannot be
+  passed on to another server.
+
+**Known**
+- HTTPS to a Windows server, and running without the execution policy
+  bypass, were built from Microsoft's documentation and tested against a
+  stand-in server. They have not yet been tried on a real one.
+- A server whose certificate comes from your own authority must have that
+  authority trusted on this computer.
+- After the old download pass is withdrawn, version 2.33.1 and older can no
+  longer install an update or go back from inside the application: install
+  2.34.1 or later once from its installer.
+
 ## 2.34.0 — 2026-12-29
 
 Ask AI carries out a whole job on your firewalls and Windows servers from
