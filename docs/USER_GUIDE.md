@@ -3665,6 +3665,20 @@ or interrupt needs the device's name typed. Corelens cannot take a command
 back once it is sent. It answers yes where the device asks to confirm an
 approved command, and no where it asks to save the configuration first.
 
+A Windows server is read over remote PowerShell (WinRM), over HTTPS on
+port 5986 with the server's certificate checked: issued for the device's name
+or address, by an authority this computer trusts, and in date. If the check
+fails, nothing is sent and the answer says why; Corelens does not switch to
+HTTP by itself. A server needs a certificate for its name and a WinRM HTTPS
+listener that uses it. Where a server has neither and you trust its network,
+tick **Allow unencrypted HTTP for this server** in the device's inspector,
+under **Windows server: how Corelens connects**. Over HTTP (port 5985) the
+login and the session are not protected by a certificate, and a machine that
+answers at that address can capture the login attempt, so the warning is
+shown beside the switch, on a plan's card and under every answer read that
+way. Only you can change that switch, and it is kept for that one server in
+that project on this computer.
+
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,
 and the list shows it as "open (Ask AI's own record; no approval was

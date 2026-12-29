@@ -3173,11 +3173,14 @@ tr[data-picked="yes"] td { background: var(--hover); }
 
 /* A login typed on the device itself, in the inspector. Chrome
    colours throughout — the inspector does not follow the canvas ground. */
-.cv-cred-overrides { margin: 0.61538462rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
-.cv-cred-overrides > summary {
+.cv-cred-overrides, .cv-server-transport { margin: 0.61538462rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.cv-cred-overrides > summary, .cv-server-transport > summary {
   cursor: pointer; padding: 0.46153846rem 0.69230769rem; font-size: var(--text-xs); color: var(--text-dim);
   text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600;}
-.cv-cred-overrides > summary:hover { color: var(--text); }
+.cv-cred-overrides > summary:hover, .cv-server-transport > summary:hover { color: var(--text); }
+/* How a Windows server is reached: the switch and its warning, inset as
+   the login above it is. */
+.cv-server-transport > :not(summary) { margin: 0.46153846rem 0.69230769rem; }
 .cv-cred-override {
   display: flex; flex-direction: column; gap: 0.46153846rem;
   padding: 0.61538462rem 0.69230769rem; border-top: 1px solid var(--line); background: var(--bg-raised);

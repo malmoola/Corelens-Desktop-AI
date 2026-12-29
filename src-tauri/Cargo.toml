@@ -164,6 +164,9 @@ tokio = { version = "1", features = ["test-util"] }
 rusqlite = { version = "0.41", features = ["bundled", "backup", "hooks"] }
 # The policy tests read managed preferences plists, as on a Mac.
 plist = "1"
+# The fake WinRM server the Windows tests sign in to, over HTTP and over
+# HTTPS with a certificate made at run time.
+corelens-winrm = { path = "../crates/corelens-winrm", features = ["fake"] }
 # Signs the licences the licence tests check, with keys made at run time.
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.

@@ -8,14 +8,26 @@
 //! offered to it again until it is saved anew: a password tried against a
 //! domain that does not know it counts towards locking the account. The
 //! logins of network devices are never offered.
+//!
+//! A server is reached over HTTPS on port 5986, its certificate checked
+//! against the authorities this computer trusts. Where that does not work
+//! the sign-in fails and says why: nothing here goes on over HTTP by
+//! itself. HTTP on port 5985 is used only for a server the person allowed
+//! it for, by its address, in the project's own settings
+//! ([`HTTP_SERVERS`]). That list is written by the window's settings
+//! command and by nothing else: no tool, plan or step has an argument for
+//! it, and it is not part of the project's document, so neither a drawing
+//! nor an imported project can carry it.
 
 pub mod reads;
+#[cfg(test)]
+mod transport_tests;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use corelens_winrm::{Ended, Output, Session, WinRmError};
+use corelens_winrm::{Ended, Output, Session, Transport, WinRmError};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -37,11 +49,100 @@ struct ReadArgs {
     login: Option<String>,
 }
 
-/// A server a call names: where it is and the id of the login for it.
+/// The project setting that lists the addresses of the servers the person
+/// allowed unencrypted HTTP for, as one JSON list. Addresses only.
+pub const HTTP_SERVERS: &str = "windowsHttpServers";
+
+/// What is said wherever a server is reached over HTTP.
+pub(crate) const HTTP_WARNING: &str = "Unencrypted HTTP: {server} was reached over HTTP on port 5985, which was allowed for this server in its settings. The login and the session were not protected by a certificate: a machine that answers at that address can capture the login attempt. Use it only on a network you trust.";
+
+/// Whether the person allowed HTTP for the server at `address`. Anything
+/// that cannot be read is a no.
+pub(crate) fn http_allowed(state: &AppState, project_id: &str, address: &str) -> bool {
+    let Ok(conn) = state.db.lock() else {
+        return false;
+    };
+    let listed = crate::db::project_settings(&conn, project_id)
+        .ok()
+        .and_then(|all| all.get(HTTP_SERVERS).cloned())
+        .and_then(|list| serde_json::from_str::<Vec<String>>(&list).ok())
+        .unwrap_or_default();
+    let address = address.trim();
+    !address.is_empty()
+        && listed
+            .iter()
+            .any(|a| a.trim().eq_ignore_ascii_case(address))
+}
+
+/// `https` or `http`: how a server at `address` would be reached now.
+pub(crate) fn transport_name(state: &AppState, project_id: &str, address: &str) -> &'static str {
+    if http_allowed(state, project_id, address) {
+        "http"
+    } else {
+        "https"
+    }
+}
+
+/// A server a call names: where it is, the id of the login for it, and
+/// whether the person allowed HTTP for it.
 pub(crate) struct Server {
     pub name: String,
     pub address: String,
     pub login: String,
+    pub http: bool,
+}
+
+/// Where the tests' own server listens, and the authority it is trusted
+/// by, for one test's application state. The application has no such
+/// thing: it dials 5986 and 5985 and trusts what this computer trusts.
+#[cfg(test)]
+pub(crate) mod seam {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Dial {
+        pub https: u16,
+        pub http: u16,
+        pub authority: Option<Vec<u8>>,
+    }
+
+    static DIAL: Mutex<Option<HashMap<usize, Dial>>> = Mutex::new(None);
+
+    fn key(state: &crate::commands::AppState) -> usize {
+        std::ptr::from_ref(state) as usize
+    }
+
+    /// For `state`, which must stay where it is from here on.
+    pub(crate) fn set(state: &crate::commands::AppState, dial: Dial) {
+        DIAL.lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(key(state), dial);
+    }
+
+    pub(super) fn of(state: &crate::commands::AppState) -> Option<Dial> {
+        DIAL.lock().unwrap().as_ref()?.get(&key(state)).cloned()
+    }
+}
+
+/// The port and the transport a server is dialled with.
+fn dialled(_state: &AppState, http: bool) -> (u16, Transport) {
+    #[cfg(test)]
+    if let Some(d) = seam::of(_state) {
+        return if http {
+            (d.http, Transport::Http)
+        } else {
+            let trust = corelens_winrm::Trust::system_and(d.authority.into_iter().collect());
+            (d.https, Transport::Https(trust))
+        };
+    }
+    let transport = if http {
+        Transport::Http
+    } else {
+        Transport::https()
+    };
+    (transport.port(), transport)
 }
 
 /// Which login a server is signed in to with: the one asked for by its
@@ -112,6 +213,7 @@ pub(crate) fn server_for(
     Ok(Server {
         login: choose(device.label(), own, login, &saved)?,
         name: project::called(&device, &address),
+        http: http_allowed(host.state, project_id, &address),
         address,
     })
 }
@@ -126,13 +228,17 @@ static REFUSED: Mutex<Option<Refused>> = Mutex::new(None);
 /// being sent to the next.
 static SIGNING_IN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Signs in to `server`, once.
+/// Signs in to `server`, once: over HTTPS, or over HTTP where `http` says
+/// so, which a caller only does for a server the person allowed it for.
+/// The one is never tried after the other.
 pub(crate) async fn open(
     state: &AppState,
     project_id: &str,
     server: &Server,
     purpose: &str,
+    http: bool,
 ) -> Result<Session, String> {
+    let http = http && server.http;
     let login = crate::vault_commands::windows_credentials(state, &server.login)?;
     let _one = SIGNING_IN.lock().await;
     let this = (server.login.clone(), login.version.clone());
@@ -147,16 +253,25 @@ pub(crate) async fn open(
             server.name
         ));
     }
+    let (port, transport) = dialled(state, http);
     crate::vault_commands::note_use(
         state,
         Some(project_id),
         &server.login,
-        purpose,
+        &format!(
+            "{purpose} ({})",
+            if http {
+                "over HTTP, not encrypted"
+            } else {
+                "over HTTPS"
+            }
+        ),
         &server.address,
     );
     let opened = Session::connect(
         &server.address,
-        corelens_winrm::PORT,
+        port,
+        &transport,
         &login.username,
         &login.password,
     )
@@ -166,16 +281,42 @@ pub(crate) async fn open(
             r.get_or_insert_with(Default::default).insert(this);
         }
     }
-    opened.map_err(|e| explain(&server.name, &e))
+    opened.map_err(|e| explain(&server.name, &e, http))
 }
 
+/// `said` with the warning under it, where the server was reached over
+/// HTTP: whoever reads the answer reads how it was fetched.
+fn warned(said: Result<String, String>, server: &Server, http: bool) -> Result<String, String> {
+    if !http {
+        return said;
+    }
+    let under = |text: String| {
+        format!(
+            "{text}\n\n{}",
+            HTTP_WARNING.replace("{server}", &server.name)
+        )
+    };
+    said.map(under).map_err(under)
+}
+
+/// What a script's failure means where the server's execution policy
+/// caused it, in plain words.
+const POLICY_STOPPED: &str = "The server's PowerShell execution policy stopped a script file or a module from loading. Corelens starts PowerShell under the server's own policy and does not override it. On that server, Get-ExecutionPolicy -List shows which policy applies and where it is set; its administrator decides whether that module may load.";
+
+/// What is said where HTTPS did not work: HTTP is not tried by itself.
+const NO_FALLBACK: &str = " Corelens did not try HTTP instead. If this server is on a network you trust, the engineer can allow unencrypted HTTP for this one server on the device, in its inspector, and ask again.";
+
 /// Why a server could not be signed in to or asked, with what to do.
-fn explain(name: &str, e: &WinRmError) -> String {
+fn explain(name: &str, e: &WinRmError, http: bool) -> String {
+    let https = |why: &str| format!(" HTTPS on port 5986 did not work: {why}{NO_FALLBACK}");
     let then = match e {
-        WinRmError::Unreachable(..) => " On the server, Enable-PSRemoting turns it on.",
-        WinRmError::LoginRefused => " The engineer checks the login saved on the device: DOMAIN\\name or name@domain, and its password.",
-        WinRmError::NoNegotiate(_) | WinRmError::Ntlm(_) => " The server's policy for WinRM decides which logins it takes.",
-        _ => "",
+        WinRmError::Unreachable(..) if !http => https("nothing answered there. The server needs a WinRM HTTPS listener with a certificate issued for its name."),
+        WinRmError::Certificate { .. } => https("the server's certificate did not pass this computer's check. It has to be issued for the name or address the device has in the project, by an authority this computer trusts, and be in date."),
+        WinRmError::Tls(..) => https("no secure connection could be made. The server needs a WinRM HTTPS listener with a certificate issued for its name."),
+        WinRmError::Unreachable(..) => " On the server, Enable-PSRemoting turns it on.".to_string(),
+        WinRmError::LoginRefused => " The engineer checks the login saved on the device: DOMAIN\\name or name@domain, and its password.".to_string(),
+        WinRmError::NoNegotiate(_) | WinRmError::Ntlm(_) => " The server's policy for WinRM decides which logins it takes.".to_string(),
+        _ => String::new(),
     };
     format!("{name}: {e}.{then}")
 }
@@ -202,17 +343,29 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
         (None, code) => Err(format!(
             "The command failed{}: {}",
             code.map(|c| format!(" (code {c})")).unwrap_or_default(),
-            [err, text]
-                .into_iter()
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
+            [
+                err,
+                text,
+                if out.stopped_by_execution_policy() {
+                    POLICY_STOPPED
+                } else {
+                    ""
+                }
+            ]
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
         )),
     }
 }
 
 /// Runs one line of an approved plan on a server, with the secrets it
-/// reads beside it. The caller holds it to what was approved.
+/// reads beside it. The caller holds it to what was approved, and that
+/// includes the way there: `http` is whether the approved card said the
+/// step goes over HTTP. Where it did not, the step goes over HTTPS even
+/// if HTTP has been allowed for the server since.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn change(
     host: &Host<'_>,
     project_id: &str,
@@ -221,11 +374,13 @@ pub(crate) async fn change(
     line: &str,
     secrets: Vec<(String, zeroize::Zeroizing<String>)>,
     limit: Duration,
+    http: bool,
 ) -> Result<String, String> {
     crate::policy::permit_changes()?;
     crate::licence::permit(host.state, crate::licence::Action::Change)?;
     let server = server_for(host, project_id, device, login)?;
-    let mut s = open(host.state, project_id, &server, "Approved plan").await?;
+    let http = http && server.http;
+    let mut s = open(host.state, project_id, &server, "Approved plan", http).await?;
     for (_, value) in &secrets {
         crate::applog::remember_secret(value);
     }
@@ -236,8 +391,8 @@ pub(crate) async fn change(
     let out = s
         .run(line, &secrets, limit)
         .await
-        .map_err(|e| explain(&server.name, &e))?;
-    told(&out, limit)
+        .map_err(|e| explain(&server.name, &e, http))?;
+    warned(told(&out, limit), &server, http)
 }
 
 /// `run_windows_read`.
@@ -275,13 +430,14 @@ async fn read_inner(
         project_id,
         &server,
         "Ask AI: read-only Windows command",
+        server.http,
     )
     .await?;
     let out = s
         .run(command, &[], READ)
         .await
-        .map_err(|e| explain(&server.name, &e))?;
-    told(&out, READ)
+        .map_err(|e| explain(&server.name, &e, server.http))?;
+    warned(told(&out, READ), &server, server.http)
 }
 
 #[cfg(test)]

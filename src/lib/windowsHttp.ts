@@ -1,0 +1,37 @@
+/**
+ * The Windows servers of a project that may be reached over unencrypted
+ * HTTP.
+ *
+ * Corelens signs in to a Windows server over HTTPS and checks its
+ * certificate. HTTP is for a server a person allowed it for, one server at
+ * a time, by its address. The list is the project setting
+ * `windowsHttpServers`, a JSON list of addresses kept on this computer: it
+ * is not part of the project's document, so nothing that edits or imports
+ * a diagram can add to it. Only the device's inspector writes it.
+ */
+
+/** The addresses listed, trimmed; nothing where the setting cannot be read. */
+export function httpServers(setting: string | null | undefined): string[] {
+  if (!setting) return [];
+  try {
+    const list: unknown = JSON.parse(setting);
+    if (!Array.isArray(list)) return [];
+    return list.filter((a): a is string => typeof a === 'string').map((a) => a.trim()).filter((a) => a !== '');
+  } catch {
+    return [];
+  }
+}
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** Whether HTTP is allowed for the server at `address`. */
+export function httpAllowed(setting: string | null | undefined, address: string): boolean {
+  return address.trim() !== '' && httpServers(setting).some((a) => same(a, address));
+}
+
+/** The setting with `address` allowed or not; null where nothing is left. */
+export function withHttp(setting: string | null | undefined, address: string, allowed: boolean): string | null {
+  const others = httpServers(setting).filter((a) => !same(a, address));
+  const next = allowed && address.trim() !== '' ? [...others, address.trim()] : others;
+  return next.length > 0 ? JSON.stringify(next) : null;
+}

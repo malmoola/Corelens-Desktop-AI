@@ -46,6 +46,8 @@ export function planReport(plan: Plan): string {
   if (plan.decisions.length) lines.push('', `## ${t('plan.decisions')}`, ...plan.decisions.map((d) => `- ${d}`));
   plan.steps.forEach((s, i) => {
     lines.push('', `## ${i + 1}. ${s.target}: ${s.title}`, t('plan.source', { source: s.source }));
+    if (s.transport === 'https') lines.push(t('plan.transport.https'));
+    if (s.transport === 'http') lines.push(t('plan.transport.http', { device: s.target }));
     const block = (title: string, text: string) => {
       if (text.trim()) lines.push('', title, '', FENCE, text.trimEnd(), FENCE);
     };

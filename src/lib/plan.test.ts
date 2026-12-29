@@ -23,6 +23,18 @@ describe('a plan on its card', () => {
     expect(namesToType(plan([step({ warnings }), step({ warnings, target: 'fw-1' }), step({ target: 'DC-1' })]))).toEqual(['FW-1']);
   });
 
+  it('says in the report how a Windows step reached its server', () => {
+    const text = planReport(plan([
+      step({ target: 'DC-1', kind: 'windows', transport: 'http' }),
+      step({ target: 'DC-2', kind: 'windows', transport: 'https' }),
+      step({}),
+    ]));
+    expect(text).toContain('Goes to DC-1 over unencrypted HTTP (port 5985)');
+    expect(text).toContain('can capture the login attempt');
+    expect(text.match(/over HTTPS \(port 5986\)/g)).toHaveLength(1);
+    expect(text.match(/unencrypted HTTP/g)).toHaveLength(1);
+  });
+
   it('reports every step with pass or fail', () => {
     const text = planReport(plan([step({ status: 'done' }), step({ status: 'failed', message: 'it did | not show' })]));
     expect(text).toContain('| 1 | FW-1 | Make the profile | passed |');

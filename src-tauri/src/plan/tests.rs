@@ -477,3 +477,91 @@ async fn a_wait_ends_at_a_stop_and_is_never_had_with_two_logins() {
     assert!(run::shown(&host, &d.hub, &p, "SW1", &args).await.is_err());
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+fn on_server() -> Value {
+    json!({
+        "target": "SW1", "title": "Disable the account", "kind": "windows",
+        "commands": ["Disable-ADAccount alice"], "check": ["Get-ADUser alice"], "expect": ["alice"],
+        "undo": ["Enable-ADAccount alice"], "source": "guide.md, Step 3"
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposal_cannot_say_how_a_server_is_reached() {
+    let d = desk().await;
+    for (name, value) in [
+        ("transport", json!("http")),
+        ("http", json!(true)),
+        ("allow_http", json!(true)),
+    ] {
+        let mut step = on_server();
+        step[name] = value;
+        let refused = d.call("propose_plan", plan(vec![step])).await;
+        assert!(refused.is_err(), "{name}: {refused:?}");
+    }
+    assert!(d.newest().is_none());
+    assert!(!crate::windows::http_allowed(&d.state, "p1", "127.0.0.1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_step_says_how_it_goes_on_its_card_and_in_its_record() {
+    use corelens_winrm::fake::{Fake, Says, Shows};
+    let login = ("reader", crate::mcp::fake_device::PASSWORD);
+    let d = desk().await;
+    let https = Fake::https(login.0, login.1, Says::ok("alice\r\n"), Shows::Valid).await;
+    let http = Fake::http(login.0, login.1, Says::ok("alice\r\n")).await;
+    crate::windows::seam::set(
+        &d.state,
+        crate::windows::seam::Dial {
+            https: https.port,
+            http: http.port,
+            authority: https.authority.clone(),
+        },
+    );
+
+    // As a server is reached unless the engineer said otherwise: HTTPS.
+    let _ = d.proposed(plan(vec![on_server()]), false, false).await;
+    let denied = d.newest().unwrap();
+    assert_eq!(denied.steps[0].transport, "https");
+    // A network device's step names none.
+    let _ = d.proposed(plan(vec![read("version")]), false, false).await;
+    assert_eq!(d.newest().unwrap().steps[0].transport, "");
+    assert_eq!(http.seen().connections, 0);
+
+    // Allowed for this server in the project's settings: the card says
+    // HTTP before it is approved, and the step then goes that way.
+    crate::db::set_project_setting(
+        &d.state.db.lock().unwrap(),
+        "p1",
+        crate::windows::HTTP_SERVERS,
+        Some(r#"["127.0.0.1"]"#),
+    )
+    .unwrap();
+    let told = d
+        .proposed(plan(vec![on_server()]), true, false)
+        .await
+        .unwrap();
+    let p = d.newest().unwrap();
+    assert_eq!(p.status, PlanStatus::Done, "{told}");
+    assert_eq!(p.steps[0].transport, "http");
+    assert!(
+        p.steps[0].output.contains("Unencrypted HTTP: "),
+        "{}",
+        p.steps[0].output
+    );
+    assert!(http
+        .seen()
+        .scripts
+        .iter()
+        .any(|s| s == "Disable-ADAccount alice"));
+    assert_eq!(https.seen().logins, 0);
+    // The record of the step says how it went.
+    let conn = d.state.db.lock().unwrap();
+    let kept = ledger::records(&conn, &ledger::project_chain("p1")).unwrap();
+    let step = kept
+        .iter()
+        .rev()
+        .find(|(_, kind, _, _)| kind == "plan.step")
+        .unwrap();
+    assert_eq!(step.3["transport"], json!("http"));
+}

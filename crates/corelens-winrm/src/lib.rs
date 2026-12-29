@@ -2,8 +2,27 @@
 //!
 //! One [`Session`] is one login to one server: an NTLMv2 login on one
 //! connection, tried once and never again by itself (a wrong password
-//! repeated locks an account), after which every message is sealed with
-//! that login's keys ([`ntlm`]).
+//! repeated locks an account).
+//!
+//! A session is made one of two ways ([`Transport`]), and the caller says
+//! which; neither is ever tried in place of the other.
+//!
+//! - **HTTPS, port 5986.** The server's certificate is checked first: it
+//!   has to chain to an authority this computer trusts and be valid for
+//!   the name or address connected to ([`tls`]). Nothing turns the check
+//!   off, and no login message is sent to a server that fails it. The
+//!   login is then made inside TLS and bound to that certificate and to
+//!   the service's name, and the messages travel as they are, protected
+//!   by TLS.
+//! - **HTTP, port 5985.** No certificate says who answers. Every message
+//!   is sealed with the login's own keys ([`ntlm`]) and an answer in clear
+//!   is refused, but a machine that answers at the address is handed the
+//!   login attempt. It is for a network the person trusts, and only where
+//!   they said so for that server.
+//!
+//! The crate is built from the protocols' documents (MS-WSMV, MS-NLMP,
+//! RFC 5929). The login over HTTPS and its channel binding have not been
+//! checked against a server.
 //!
 //! [`Session::run`] runs one script and returns what it wrote and how it
 //! ended. The script and its secrets go in through standard input: neither
@@ -14,23 +33,61 @@
 //! instead of waiting, and a script that outlasts its limit is ended on
 //! the server, its process with it.
 
+#[cfg(any(test, feature = "fake"))]
+pub mod fake;
 pub mod ntlm;
 mod soap;
+pub mod tls;
 
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{timeout, Instant};
 use zeroize::Zeroizing;
 
 use ntlm::{Fresh, NtlmError, Seal};
+pub use tls::{CertProblem, Trust};
 
-/// WinRM's port for messages sealed by the login itself.
-pub const PORT: u16 = 5985;
+/// WinRM's port for HTTPS.
+pub const HTTPS_PORT: u16 = 5986;
+/// WinRM's port for HTTP, where messages are sealed by the login itself.
+pub const HTTP_PORT: u16 = 5985;
+
+/// How a session reaches its server.
+#[derive(Debug, Clone)]
+pub enum Transport {
+    /// Inside TLS, the server's certificate checked against `Trust`.
+    Https(Trust),
+    /// Without TLS: nothing proves who answers.
+    Http,
+}
+
+impl Transport {
+    /// HTTPS, checked against the authorities this computer trusts.
+    pub fn https() -> Transport {
+        Transport::Https(Trust::system())
+    }
+
+    /// The port WinRM listens on for it.
+    pub fn port(&self) -> u16 {
+        match self {
+            Transport::Https(_) => HTTPS_PORT,
+            Transport::Http => HTTP_PORT,
+        }
+    }
+
+    /// `https` or `http`, as a record names it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Transport::Https(_) => "https",
+            Transport::Http => "http",
+        }
+    }
+}
 
 const CONNECT: Duration = Duration::from_secs(10);
 /// How long one exchange may take: longer than the server holds a read of
@@ -50,6 +107,10 @@ const PIECE: usize = 48 * 1024;
 pub enum WinRmError {
     #[error("{0} did not answer on port {1}: remote management (WinRM) is off there, or a firewall is in the way")]
     Unreachable(String, u16),
+    #[error("the certificate {host} showed was not accepted, so nothing was sent to it: {why}")]
+    Certificate { host: String, why: CertProblem },
+    #[error("a secure connection to {0} on port {1} could not be made: {2}")]
+    Tls(String, u16, String),
     #[error("the server refused this login. It was tried once and not again, so that the account is not locked")]
     LoginRefused,
     #[error("the server does not offer a Windows login over WinRM (it offers: {0})")]
@@ -81,6 +142,16 @@ impl Output {
     pub fn ok(&self) -> bool {
         self.code == Some(0)
     }
+
+    /// Whether the script ended because the server's execution policy
+    /// would not load a script file or a module: PowerShell's own words
+    /// for that refusal.
+    pub fn stopped_by_execution_policy(&self) -> bool {
+        let said = self.stderr.to_ascii_lowercase();
+        said.contains("running scripts is disabled on this system")
+            || said.contains("about_execution_policies")
+            || (said.contains("pssecurityexception") && said.contains("unauthorizedaccess"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,9 +168,16 @@ pub struct Secret {
     pub value: Zeroizing<String>,
 }
 
+/// The connection a session is held on: TCP, or TLS over it.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+type Stream = Box<dyn Io>;
+
 pub struct Session {
-    stream: TcpStream,
-    seal: Seal,
+    stream: Stream,
+    /// The keys messages are sealed with over HTTP. Over HTTPS there are
+    /// none: TLS protects what is sent.
+    seal: Option<Seal>,
     host: String,
     port: u16,
 }
@@ -134,7 +212,7 @@ fn host_header(host: &str, port: u16) -> String {
 }
 
 async fn exchange(
-    stream: &mut TcpStream,
+    stream: &mut Stream,
     host: &str,
     port: u16,
     headers: &[(&str, &str)],
@@ -158,7 +236,7 @@ async fn exchange(
     .map_err(|_| WinRmError::Lost("no answer in time".into()))?
 }
 
-async fn more(stream: &mut TcpStream, buf: &mut Vec<u8>) -> Result<(), WinRmError> {
+async fn more(stream: &mut Stream, buf: &mut Vec<u8>) -> Result<(), WinRmError> {
     if buf.len() > MOST_ANSWER {
         return Err(WinRmError::Answer("it is too large".into()));
     }
@@ -173,7 +251,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-async fn read_answer(stream: &mut TcpStream) -> Result<Answer, WinRmError> {
+async fn read_answer(stream: &mut Stream) -> Result<Answer, WinRmError> {
     let bad = |what: &str| WinRmError::Answer(what.to_string());
     let mut buf = Vec::new();
     let head_end = loop {
@@ -245,6 +323,7 @@ async fn read_answer(stream: &mut TcpStream) -> Result<Answer, WinRmError> {
     Ok(Answer { body, ..answer })
 }
 
+const SOAP_TYPE: &str = "application/soap+xml;charset=UTF-8";
 const SEALED_TYPE: &str = "multipart/encrypted;protocol=\"application/HTTP-SPNEGO-session-encrypted\";boundary=\"Encrypted Boundary\"";
 const OCTETS: &[u8] = b"Content-Type: application/octet-stream\r\n";
 
@@ -308,20 +387,34 @@ fn plain_name(n: &str) -> bool {
 }
 
 impl Session {
-    /// Logs in, once. `login` is `DOMAIN\name`, `name@domain` or a local
-    /// account's name.
+    /// Logs in, once, over `transport` and over nothing else. `login` is
+    /// `DOMAIN\name`, `name@domain` or a local account's name. `port` is
+    /// the transport's own ([`Transport::port`]) unless the server
+    /// listens elsewhere.
+    ///
+    /// Over HTTPS the server's certificate is checked before the first
+    /// request is written, so a server that fails the check is sent no
+    /// login message at all.
     pub async fn connect(
         host: &str,
         port: u16,
+        transport: &Transport,
         login: &str,
         password: &str,
     ) -> Result<Session, WinRmError> {
         let unreachable = || WinRmError::Unreachable(host.to_string(), port);
-        let mut stream = timeout(CONNECT, TcpStream::connect((host, port)))
+        let tcp = timeout(CONNECT, TcpStream::connect((host, port)))
             .await
             .map_err(|_| unreachable())?
             .map_err(|_| unreachable())?;
-        let _ = stream.set_nodelay(true);
+        let _ = tcp.set_nodelay(true);
+        let (mut stream, bound): (Stream, _) = match transport {
+            Transport::Http => (Box::new(tcp), None),
+            Transport::Https(trust) => {
+                let (tls, bound) = tls::open(tcp, host, port, trust, CONNECT).await?;
+                (Box::new(tls), Some(bound))
+            }
+        };
 
         let first = ntlm::negotiate();
         let hello = format!("Negotiate {}", B64.encode(&first));
@@ -341,7 +434,14 @@ impl Session {
                     offered.join(", ")
                 })
             })?;
-        let (third, seal) = ntlm::authenticate(&first, &second, login, password, &Fresh::random())?;
+        let (third, seal) = ntlm::authenticate(
+            &first,
+            &second,
+            login,
+            password,
+            &Fresh::random(),
+            bound.as_ref(),
+        )?;
         let proof = format!("Negotiate {}", B64.encode(&third));
         let a = exchange(&mut stream, host, port, &[("Authorization", &proof)], b"").await?;
         match a.status {
@@ -351,22 +451,31 @@ impl Session {
         }
         Ok(Session {
             stream,
-            seal,
+            // Inside TLS a message is not sealed a second time.
+            seal: bound.is_none().then_some(seal),
             host: host.to_string(),
             port,
         })
     }
 
+    /// Whether the session is inside TLS.
+    pub fn secure(&self) -> bool {
+        self.seal.is_none()
+    }
+
     async fn ask(&mut self, envelope: &str) -> Result<soap::Reply, WinRmError> {
-        let body = frame(&mut self.seal, envelope.as_bytes());
-        let a = exchange(
-            &mut self.stream,
-            &self.host,
-            self.port,
-            &[("Content-Type", SEALED_TYPE)],
-            &body,
-        )
-        .await?;
+        let a = match &mut self.seal {
+            Some(seal) => {
+                let body = frame(seal, envelope.as_bytes());
+                let sealed = [("Content-Type", SEALED_TYPE)];
+                exchange(&mut self.stream, &self.host, self.port, &sealed, &body).await?
+            }
+            None => {
+                let soap = [("Content-Type", SOAP_TYPE)];
+                let body = envelope.as_bytes();
+                exchange(&mut self.stream, &self.host, self.port, &soap, body).await?
+            }
+        };
         if a.status == 401 {
             return Err(WinRmError::Refused(
                 "this account may not use remote management".into(),
@@ -375,7 +484,11 @@ impl Session {
         if a.body.is_empty() {
             return Err(WinRmError::Refused(format!("status {}", a.status)));
         }
-        let plain = unframe(&mut self.seal, &a.body)?;
+        let plain = match &mut self.seal {
+            // Over HTTP an answer in clear is never read.
+            Some(seal) => unframe(seal, &a.body)?,
+            None => a.body,
+        };
         let text =
             String::from_utf8(plain).map_err(|_| WinRmError::Answer("it is not UTF-8".into()))?;
         soap::read(&text).map_err(WinRmError::Answer)
@@ -390,7 +503,8 @@ impl Session {
     }
 
     fn url(&self) -> String {
-        format!("http://{}/wsman", host_header(&self.host, self.port))
+        let scheme = if self.secure() { "https" } else { "http" };
+        format!("{scheme}://{}/wsman", host_header(&self.host, self.port))
     }
 
     /// Runs one script to its end, or ends it once `limit` has passed.
@@ -523,6 +637,230 @@ mod tests {
         for n in ["", "1a", "a b", "a;b", "a$b", "env:x"] {
             assert!(!plain_name(n), "{n}");
         }
+    }
+
+    use fake::{Fake, Says, Shows};
+
+    // Nobody's login: the fake server knows it and nothing else does.
+    const LOGIN: &str = "EXAMPLE\\reader";
+    const WORD: &str = "not-a-real-password";
+
+    fn trusting(server: &Fake) -> Transport {
+        Transport::Https(Trust::system_and(vec![server.authority.clone().unwrap()]))
+    }
+
+    async fn dial(server: &Fake, transport: &Transport) -> Result<Session, WinRmError> {
+        Session::connect("127.0.0.1", server.port, transport, LOGIN, WORD).await
+    }
+
+    /// What the server has received once it has had time to receive it.
+    async fn settled(server: &Fake) -> fake::Seen {
+        for _ in 0..50 {
+            if server.seen().connections > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        server.seen()
+    }
+
+    #[test]
+    fn a_session_is_https_on_5986_unless_http_is_asked_for() {
+        let usual = Transport::https();
+        assert!(matches!(usual, Transport::Https(_)));
+        assert_eq!((usual.port(), usual.name()), (5986, "https"));
+        assert_eq!(
+            (Transport::Http.port(), Transport::Http.name()),
+            (5985, "http")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trusted_certificate_completes_a_command_bound_to_it() {
+        let server = Fake::https(LOGIN, WORD, Says::ok("ready\r\n"), Shows::Valid).await;
+        let mut s = dial(&server, &trusting(&server)).await.unwrap();
+        assert!(s.secure());
+        let out = s
+            .run("Get-Date", &[], Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert_eq!((out.stdout.as_str(), out.code), ("ready\n", Some(0)));
+
+        let seen = server.seen();
+        assert_eq!((seen.handshakes, seen.logins), (1, 1));
+        assert_eq!(seen.scripts, ["Get-Date"]);
+        // The login names the certificate the server showed and the
+        // service asked for, and its integrity code holds.
+        let certificate = server.certificate.clone().unwrap();
+        assert_eq!(
+            seen.channel.as_deref(),
+            Some(&ntlm::bindings_hash(&tls::end_point(&certificate))[..])
+        );
+        assert_eq!(seen.target.as_deref(), Some("HTTP/127.0.0.1"));
+        assert_eq!(seen.code_holds, Some(true));
+        // Two messages log in; what follows carries no login, and goes as
+        // SOAP inside TLS, not sealed a second time.
+        let (login, after) = seen.requests.split_at(2);
+        assert!(login.iter().all(|r| r
+            .authorization
+            .as_deref()
+            .is_some_and(|a| a.starts_with("Negotiate "))));
+        assert!(!after.is_empty());
+        for r in after {
+            assert_eq!(r.authorization, None);
+            assert_eq!(r.content_type, SOAP_TYPE);
+            assert!(find(&r.body, b"<s:Envelope").is_some());
+        }
+        // PowerShell is started with no execution policy of ours.
+        let line = &seen.command_lines[0];
+        assert!(
+            line.starts_with("-NoProfile -NonInteractive -EncodedCommand "),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_binding_hashes_with_the_certificates_own_stronger_hash() {
+        use sha2::{Digest, Sha384};
+        let server = Fake::https(LOGIN, WORD, Says::ok(""), Shows::ValidSha384).await;
+        dial(&server, &trusting(&server)).await.unwrap();
+        let certificate = server.certificate.clone().unwrap();
+        let mut data = b"tls-server-end-point:".to_vec();
+        data.extend_from_slice(&Sha384::digest(&certificate));
+        assert_eq!(
+            server.seen().channel.as_deref(),
+            Some(&ntlm::bindings_hash(&data)[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_fails_the_check_is_sent_nothing() {
+        // An authority this computer does not know.
+        let unknown = Fake::https(LOGIN, WORD, Says::ok(""), Shows::Valid).await;
+        let refused = dial(&unknown, &Transport::https()).await.err().unwrap();
+        assert!(
+            matches!(
+                &refused,
+                WinRmError::Certificate {
+                    why: CertProblem::UntrustedIssuer,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("does not trust"), "{refused}");
+
+        // A trusted authority's certificate for another server.
+        let other = Fake::https(LOGIN, WORD, Says::ok(""), Shows::AnotherName).await;
+        let refused = dial(&other, &trusting(&other)).await.err().unwrap();
+        assert!(
+            matches!(
+                &refused,
+                WinRmError::Certificate {
+                    why: CertProblem::WrongName,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("another name"), "{refused}");
+
+        // A trusted authority's certificate for this server, run out.
+        let old = Fake::https(LOGIN, WORD, Says::ok(""), Shows::Expired).await;
+        let refused = dial(&old, &trusting(&old)).await.err().unwrap();
+        assert!(
+            matches!(
+                &refused,
+                WinRmError::Certificate {
+                    why: CertProblem::Expired,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("expired"), "{refused}");
+
+        // Not one of them was sent a request: no login message, no
+        // Authorization header, nothing.
+        for server in [&unknown, &other, &old] {
+            let seen = settled(server).await;
+            assert_eq!(seen.connections, 1);
+            assert!(seen.requests.is_empty(), "{:?}", seen.requests);
+            assert_eq!(seen.logins, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn https_that_fails_is_not_tried_again_over_http() {
+        // A server that speaks only HTTP, asked over HTTPS: the handshake
+        // fails, and the one connection is all it ever sees.
+        let server = Fake::http(LOGIN, WORD, Says::ok("")).await;
+        let failed = dial(&server, &Transport::https()).await.err().unwrap();
+        assert!(matches!(failed, WinRmError::Tls(..)), "{failed:?}");
+        let seen = settled(&server).await;
+        assert_eq!(seen.connections, 1);
+        assert!(seen.requests.is_empty());
+        assert_eq!(seen.logins, 0);
+    }
+
+    #[tokio::test]
+    async fn over_http_every_message_is_sealed_and_nothing_is_bound() {
+        let server = Fake::http(LOGIN, WORD, Says::ok("ready\r\n")).await;
+        let mut s = dial(&server, &Transport::Http).await.unwrap();
+        assert!(!s.secure());
+        let out = s
+            .run("Get-Date", &[], Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "ready\n");
+        let seen = server.seen();
+        assert_eq!((seen.logins, seen.in_clear), (1, 0));
+        assert_eq!(seen.scripts, ["Get-Date"]);
+        assert_eq!((seen.channel, seen.target), (None, None));
+        for r in &seen.requests[2..] {
+            assert_eq!(r.content_type, SEALED_TYPE);
+            assert!(find(&r.body, b"<s:Envelope").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_is_tried_once() {
+        let server = Fake::https(LOGIN, "another-fake-password", Says::ok(""), Shows::Valid).await;
+        let refused = dial(&server, &trusting(&server)).await.err().unwrap();
+        assert!(matches!(refused, WinRmError::LoginRefused), "{refused:?}");
+        let seen = settled(&server).await;
+        assert_eq!(
+            (seen.connections, seen.requests.len(), seen.logins),
+            (1, 2, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_by_the_execution_policy_is_recognised() {
+        // PowerShell's own words, as a server set to Restricted prints
+        // them when a script loads a module.
+        let said = "Import-Module : File C:\\Modules\\Example\\Example.psm1 cannot be loaded because running scripts is disabled on this system. For more information, see about_Execution_Policies at https:/go.microsoft.com/fwlink/?LinkID=135170.\r\n    + CategoryInfo          : SecurityError: (:) [Import-Module], PSSecurityException\r\n    + FullyQualifiedErrorId : UnauthorizedAccess,Microsoft.PowerShell.Commands.ImportModuleCommand\r\n";
+        let says = Says {
+            stdout: String::new(),
+            stderr: said.into(),
+            code: 1,
+        };
+        let server = Fake::http(LOGIN, WORD, says).await;
+        let mut s = dial(&server, &Transport::Http).await.unwrap();
+        let out = s
+            .run("Import-Module Example", &[], Duration::from_secs(20))
+            .await
+            .unwrap();
+        assert_eq!(out.code, Some(1));
+        assert!(out.stopped_by_execution_policy());
+
+        let other = Output {
+            stderr: "Cannot find path 'C:\\nothing' because it does not exist.".into(),
+            code: Some(1),
+            ..Output::default()
+        };
+        assert!(!other.stopped_by_execution_policy());
     }
 
     #[test]
