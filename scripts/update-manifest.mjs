@@ -3,14 +3,15 @@
  * are where its update can fetch them.
  *
  * The release job writes `latest.json` with each installer's address in the
- * source repository's release, which nobody without access can open. The
- * installers are then put, as release assets, in a repository kept for
- * them, and this rewrites each address to that asset: the address the
- * application's pass is good for, and the only one it is shown to.
+ * source repository's release. The installers are then put, as release
+ * assets, in the public repository kept for them, and this rewrites each
+ * address to the file there: a public address anybody can fetch, with no
+ * credential. What makes a download safe to install is its signature, which
+ * the update file carries and this never touches.
  *
- *   node scripts/update-manifest.mjs latest.json assets.json owner/name
+ *   node scripts/update-manifest.mjs latest.json assets.json [owner/name]
  *
- * `assets.json` is a list of `{ name, id }`, as the release's assets are
+ * `assets.json` is a list of `{ name }`, as the public release's assets are
  * listed. The new file goes to standard output; nothing is written.
  *
  * The second use puts that file at the update address, in a checkout of the
@@ -26,6 +27,22 @@
  * goes back to does not change when a later release is published or an
  * earlier one is put back. Nothing is committed or pushed here; one line
  * is printed for each file written.
+ *
+ * A live file written by an earlier release may still name its installers
+ * as assets of the repository they used to be kept in, which is not open to
+ * the public. Kept as `before/<version>.json` it is written with each of
+ * those addresses as the same file's public address, signatures untouched.
+ * The files have to be at that address by then:
+ *
+ *   node scripts/update-manifest.mjs --to-keep folder published.json
+ *
+ * prints, before anything is written, one line `version<TAB>file name` for
+ * each such file, and nothing when no file would be kept or none is named
+ * that way. A file already kept under `before/` is never rewritten.
+ *
+ *   node scripts/update-manifest.mjs --public-repository
+ *
+ * prints the public repository's name, which is written down here alone.
  */
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -37,11 +54,71 @@ export const LATEST = 'latest.json';
  *  holding the update file that was live before it. */
 export const BEFORE = 'before';
 
-/** The address of one asset of a repository's release. */
-export function assetAddress(repo, id) {
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`not a repository: ${repo}`);
-  if (!Number.isInteger(id) || id <= 0) throw new Error(`not an asset: ${id}`);
-  return `https://api.github.com/repos/${repo}/releases/assets/${id}`;
+/** The public repository whose releases hold the installers: release
+ *  `v<version>`, one asset for each file an update installs. */
+export const PUBLIC_REPO = 'Ritaj-LLC/corelens-desktop-ai-public';
+/** Where the installers were kept before, which is not open to the public.
+ *  Named only to recognise an address written by an earlier release. */
+export const FORMER_REPO = 'Ritaj-LLC/corelens-desktop-ai-installers';
+
+/** The public address of one file of a release: what anybody's browser
+ *  would download it from. */
+export function publicAddress(version, name, repo = PUBLIC_REPO) {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split('/').some((part) => /^\.+$/.test(part))) throw new Error(`not a repository: ${repo}`);
+  if (!parts(version)) throw new Error(`not a release version: ${version}`);
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 _.-]*$/.test(name)) throw new Error(`not a file name: ${name}`);
+  return `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`;
+}
+
+/** The file a platform's update installs, as a release names it. */
+export function installerFile(platform, version) {
+  if (!parts(version)) throw new Error(`not a release version: ${version}`);
+  if (platform === 'windows-x86_64') return `Corelens-Desktop-AI_${version}_x64-setup.exe`;
+  if (platform === 'darwin-aarch64' || platform === 'darwin-x86_64') return 'Corelens-Desktop-AI.app.tar.gz';
+  throw new Error(`no installer is known for ${platform}`);
+}
+
+/** Whether an address is an asset of the repository the installers used
+ *  to be kept in. */
+function isFormerAddress(address) {
+  const prefix = `https://api.github.com/repos/${FORMER_REPO}/releases/assets/`;
+  return typeof address === 'string' && address.startsWith(prefix) && /^\d+$/.test(address.slice(prefix.length));
+}
+
+/**
+ * The files of an update file (its text) that are named as assets of the
+ * former repository: `{ version, files }`, each file's name once. Null
+ * when the text is not an update file or names none that way.
+ */
+export function formerFiles(text) {
+  const version = versionOf(text);
+  if (!version) return null;
+  const platforms = JSON.parse(text).platforms;
+  if (!platforms || typeof platforms !== 'object') return null;
+  const files = [];
+  for (const [platform, entry] of Object.entries(platforms)) {
+    if (!isFormerAddress(entry?.url)) continue;
+    const name = installerFile(platform, version);
+    if (!files.includes(name)) files.push(name);
+  }
+  return files.length > 0 ? { version, files } : null;
+}
+
+/**
+ * An update file's text with every installer that is named as an asset of
+ * the former repository named at its public address instead. Everything
+ * else is as it was: the signatures, the notes, an address that is
+ * already somewhere else. A text that names none that way is given back
+ * byte for byte.
+ */
+export function madePublic(text, repo = PUBLIC_REPO) {
+  if (!formerFiles(text)) return text;
+  const file = JSON.parse(text);
+  const platforms = {};
+  for (const [platform, entry] of Object.entries(file.platforms)) {
+    platforms[platform] = isFormerAddress(entry?.url) ? { ...entry, url: publicAddress(file.version, installerFile(platform, file.version), repo) } : entry;
+  }
+  return `${JSON.stringify({ ...file, platforms }, null, 2)}\n`;
 }
 
 /** The file an address ends in, as it was named when uploaded. */
@@ -50,11 +127,12 @@ function fileOf(address) {
 }
 
 /**
- * `manifest` with every platform's installer at its asset in `repo`.
- * Refuses a platform whose installer is not among the assets, and two
- * assets of one name: an update that points nowhere is worse than none.
+ * `manifest` with every platform's installer at its public address in
+ * `repo`'s release of that version. Refuses a platform whose installer is
+ * not among that release's assets, and two assets of one name: an update
+ * that points nowhere is worse than none.
  */
-export function withInstallers(manifest, assets, repo) {
+export function withInstallers(manifest, assets, repo = PUBLIC_REPO) {
   if (!manifest || typeof manifest.version !== 'string' || !manifest.platforms) throw new Error('not an update file');
   const platforms = {};
   for (const [platform, entry] of Object.entries(manifest.platforms)) {
@@ -62,7 +140,7 @@ export function withInstallers(manifest, assets, repo) {
     const found = assets.filter((a) => a.name === name);
     if (found.length !== 1) throw new Error(`${platform}: ${found.length} assets named ${name}`);
     if (typeof entry.signature !== 'string' || entry.signature.length === 0) throw new Error(`${platform}: no signature`);
-    platforms[platform] = { ...entry, url: assetAddress(repo, found[0].id) };
+    platforms[platform] = { ...entry, url: publicAddress(manifest.version, name, repo) };
   }
   return { ...manifest, platforms };
 }
@@ -122,6 +200,9 @@ function writeWhole(path, text) {
  *   that version's `before/<version>.json`, then replaced. A file already
  *   kept for that version is never written over: what the version's copies
  *   were told to go back to stays what it was.
+ *   Where the live file names an installer as an asset of the former
+ *   repository, the kept file names it at its public address
+ *   (`madePublic`); a file kept before is left as it was written.
  * - The same version: nothing is kept, so a second run for a release
  *   changes nothing, and a release cut again for the same version still
  *   has the version before it to go back to.
@@ -152,16 +233,36 @@ export function putAtAddress(folder, published, { older = false } = {}) {
   if (order > 0 && was !== null && live !== null) {
     if (!existsSync(beforePath)) {
       mkdirSync(dirname(beforePath), { recursive: true });
-      writeWhole(beforePath, was);
+      // With its installers at their public address where it named them
+      // in the repository that is not open to the public.
+      writeWhole(beforePath, madePublic(was));
       before = beforeName;
     } else {
       const kept = readFileSync(beforePath, 'utf8');
-      if (kept !== was) left = versionOf(kept) ?? 'nothing that can be read';
+      if (kept !== was && kept !== madePublic(was)) left = versionOf(kept) ?? 'nothing that can be read';
     }
   }
   const latest = was !== published;
   if (latest) writeWhole(latestPath, published);
   return { version, live, latest, before, left };
+}
+
+/**
+ * What putting `published` at the address in `folder` would keep that
+ * still names files in the former repository: `{ version, files }` of the
+ * live file, or null when no file would be kept or it names none that
+ * way. Those files have to be at their public address before the file is
+ * put there. Writes nothing.
+ */
+export function toKeep(folder, published) {
+  const version = versionOf(published);
+  if (!version) throw new Error('the file to publish is not an update file');
+  const latestPath = join(folder, LATEST);
+  if (!existsSync(latestPath) || existsSync(join(folder, beforeFile(version)))) return null;
+  const was = readFileSync(latestPath, 'utf8');
+  const live = versionOf(was);
+  if (live === null || compareVersions(version, live) <= 0) return null;
+  return formerFiles(was);
 }
 
 /** Whether this file is the program that was run, also where the folder
@@ -197,13 +298,33 @@ if (isProgramRun()) {
   const args = process.argv.slice(2);
   if (args[0] === '--put') {
     put(args.slice(1));
-  } else {
-    const [manifestPath, assetsPath, repo] = args;
-    if (!manifestPath || !assetsPath || !repo) {
-      console.error('usage: update-manifest.mjs latest.json assets.json owner/name');
+  } else if (args[0] === '--public-repository' && args.length === 1) {
+    console.log(PUBLIC_REPO);
+  } else if (args[0] === '--to-keep') {
+    const [folder, publishedPath] = args.slice(1);
+    if (!folder || !publishedPath || args.length !== 3) {
+      console.error('usage: update-manifest.mjs --to-keep folder published.json');
       process.exit(1);
     }
-    const out = withInstallers(JSON.parse(readFileSync(manifestPath, 'utf8')), JSON.parse(readFileSync(assetsPath, 'utf8')), repo);
-    process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    try {
+      const kept = toKeep(folder, readFileSync(publishedPath, 'utf8'));
+      for (const name of kept?.files ?? []) console.log(`${kept.version}\t${name}`);
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      process.exit(1);
+    }
+  } else {
+    const [manifestPath, assetsPath, repo] = args;
+    if (!manifestPath || !assetsPath || args.length > 3) {
+      console.error('usage: update-manifest.mjs latest.json assets.json [owner/name]');
+      process.exit(1);
+    }
+    try {
+      const out = withInstallers(JSON.parse(readFileSync(manifestPath, 'utf8')), JSON.parse(readFileSync(assetsPath, 'utf8')), repo ?? PUBLIC_REPO);
+      process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      process.exit(1);
+    }
   }
 }

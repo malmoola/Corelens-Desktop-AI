@@ -72,6 +72,25 @@ describe('scripts/build-macos-local.sh', () => {
     expect(script).toContain('run codesign --verify --deep --strict --verbose=1 "$app"');
   });
 
+  // What is built here is handed out as the job's is, and is searched for
+  // secrets the same way, before its signature is checked or it is named
+  // as ready.
+  it('searches the app for secrets as the CI job does, and compiles none in', () => {
+    expect(job).toContain('node scripts/no-secrets-in-build.mjs "$app"');
+    expect(script).toContain('run node scripts/no-secrets-in-build.mjs "$app"\n');
+    const searched = script.indexOf('run node scripts/no-secrets-in-build.mjs "$app"\n');
+    expect(searched).toBeGreaterThan(script.indexOf('run npm run tauri build'));
+    expect(searched).toBeLessThan(script.indexOf('run codesign --verify'));
+    const named = script.match(/^export NO_SECRETS_VALUES=(.*)$/m)?.[1].split(',') ?? [];
+    expect(named).toEqual(expect.arrayContaining(['TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD']));
+    // Nothing but the build's own flags is handed to the compiler.
+    expect(script).not.toMatch(/Authorization|Bearer/);
+    const windows = text('scripts/build-windows-local.ps1');
+    expect(windows).toContain('node scripts/no-secrets-in-build.mjs $exe\nCheck "the search of the build for secrets"');
+    expect(windows.indexOf('node scripts/no-secrets-in-build.mjs $exe')).toBeGreaterThan(windows.indexOf('Check "tauri build"'));
+    expect(windows.indexOf('node scripts/no-secrets-in-build.mjs $exe')).toBeLessThan(windows.indexOf('Step "Certificates, scan and checksums"'));
+  });
+
   it('runs the Mac-only tests the CI job runs', () => {
     const ci = [...job.matchAll(/run: (cargo test [^\n]+)/g)].map((m) => m[1].trim());
     expect(ci.length).toBeGreaterThan(0);
@@ -89,7 +108,7 @@ describe('scripts/build-macos-local.sh', () => {
 
   it('never traces or prints a secret', () => {
     expect(script).not.toMatch(/^\s*set -[a-z]*x/m);
-    const secrets = /\$\{?(TAURI_SIGNING_PRIVATE_KEY|TAURI_SIGNING_PRIVATE_KEY_PASSWORD|APPLE_API_KEY|APPLE_API_ISSUER|CORELENS_UPDATE_TOKEN|APPLE_PASSWORD)\b/;
+    const secrets = /\$\{?(TAURI_SIGNING_PRIVATE_KEY|TAURI_SIGNING_PRIVATE_KEY_PASSWORD|APPLE_API_KEY|APPLE_API_ISSUER|APPLE_PASSWORD)\b/;
     for (const line of script.split('\n')) {
       if (/^\s*(say|warn|fail|echo|missing)\b/.test(line)) expect(line).not.toMatch(secrets);
     }

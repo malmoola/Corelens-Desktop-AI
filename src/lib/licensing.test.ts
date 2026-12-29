@@ -179,7 +179,10 @@ describe('what Corelens says its own licence is', () => {
     // addresses, and the policy may not say that nothing does.
     expect(policy).not.toMatch(/None of these goes to Ritaj LLC/);
     expect(policy).toMatch(/the installer is downloaded from Ritaj LLC's installers on GitHub/);
-    expect(policy).toMatch(/a pass built into the application/);
+    // The download is of a public file: the application holds no pass, token
+    // or other credential for it, and the policy says so.
+    expect(policy).toMatch(/public files, and the application holds no password, token or key for them/);
+    expect(policy).not.toMatch(/a pass built into the application/);
     expect(read('src/components/TopBar.tsx').replace(/\s+/g, ' ')).not.toMatch(/release on GitHub|never contacts a server of its own/);
     expect(read('docs/USER_GUIDE.md').replace(/\s+/g, ' ')).not.toMatch(/GitHub Releases page|why GitHub could not be reached/);
   });
@@ -194,7 +197,7 @@ describe('what Corelens says its own licence is', () => {
     const about = read('src/i18n/en.ts').split('\n').filter((l) => l.includes(`'about.privacy`)).join(' ');
     const said: Record<string, [RegExp, RegExp] | null> = {
       'updates.ritajit.com': [/updates\.ritajit\.com.*previous version/, /updates\.ritajit\.com.*Ask for the previous version/],
-      'api.github.com': [/installers on GitHub/, /downloaded from GitHub/],
+      'github.com': [/installers on GitHub/, /downloaded from GitHub/],
       '*.githubusercontent.com': [/installers on GitHub/, /downloaded from GitHub/],
       'id.cisco.com': [/`id\.cisco\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],
       'apix.cisco.com': [/`apix\.cisco\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],

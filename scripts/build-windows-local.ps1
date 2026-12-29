@@ -23,6 +23,11 @@
 #      the test builds' sccache keys stay as they were. The PDB and the
 #      executable it belongs to are copied to target\release\symbols\ and
 #      are never part of the installer.
+#      Nothing secret is compiled in: the updater key signs and stays
+#      outside the program. The executable is then searched for a token, a
+#      password and a private key, and for the value of each secret this
+#      shell holds (scripts/no-secrets-in-build.mjs); a finding stops here,
+#      before the installer is scanned or named as ready.
 #   5. the file names a download URL can carry (scripts/asset-names.mjs)
 #   6. the SBOM and audit of what shipped: cargo audit of the exe (reported,
 #      not failed), cargo cyclonedx, the npm SBOM
@@ -139,16 +144,6 @@ if ($Offline) {
   Write-Host "No updater key (TAURI_SIGNING_PRIVATE_KEY or $keyFile): no updater signature is produced."
 }
 
-# The pass a copy shows to download an update is compiled in from the
-# environment, as the release build does it. It is said, never printed.
-Step "Update pass"
-$updatePass = -not [string]::IsNullOrWhiteSpace($env:CORELENS_UPDATE_TOKEN)
-if ($updatePass) {
-  Write-Host "An update pass is in the environment and is compiled in."
-} else {
-  Write-Host "No update pass (CORELENS_UPDATE_TOKEN): copies of this build cannot download an update and are updated by hand."
-}
-
 if (-not $NoSbom) {
   Step "SBOM tools"
   foreach ($t in @(@("cargo-auditable", "auditable"), @("cargo-audit", "audit"), @("cargo-cyclonedx", "cyclonedx"))) {
@@ -207,6 +202,13 @@ $exe = Join-Path $root "target\release\corelens-desktop-ai.exe"
 if (-not (Test-Path $exe)) { Fail "no executable at $exe" }
 Copy-Item -Force $exe $symbols
 Write-Host "Symbols kept in $symbols (never shipped)."
+# Nothing that is handed out may hold a secret. The program is searched as
+# the CI build's is, and for the value of each secret this shell holds; a
+# finding names the kind and the place, never the value.
+Step "No secret in the build"
+$env:NO_SECRETS_VALUES = "TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,WINDOWS_CERTIFICATE_PASSWORD,VIRUSTOTAL_API_KEY"
+node scripts/no-secrets-in-build.mjs $exe
+Check "the search of the build for secrets"
 if ($Offline) {
   foreach ($f in Get-ChildItem (Join-Path $nsis "*-setup.exe")) {
     Rename-Item $f.FullName ($f.Name -replace '-setup\.exe$', '-offline-setup.exe')
@@ -272,4 +274,4 @@ if (Test-Path $mpCmdRun) {
 $signature = (Get-AuthenticodeSignature $installer.FullName).Status
 Write-Host ""
 Write-Host "Installer: $($installer.FullName)" -ForegroundColor Green
-Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' }), update pass: $(if ($updatePass) { 'yes' } else { 'no' }), Defender: $defenderResult"
+Write-Host "  $([math]::Round($installer.Length / 1MB, 1)) MB, Authenticode: $signature, updater signature: $(if (Test-Path "$($installer.FullName).sig") { 'yes' } else { 'no' }), secrets in the build: none found, Defender: $defenderResult"

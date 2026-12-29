@@ -14,7 +14,7 @@
 //! version to go back to; any other answer that is not the file is said as
 //! what it is, not as "none". The file is believed only when the version
 //! it names is older than the one running ([`older`]). The request names
-//! the version running, in the file's name, and carries no pass; an answer
+//! the version running, in the file's name, and carries no credential; an answer
 //! that sends it on to another host is not followed.
 //!
 //! **Going back** ([`go_back`]) takes the version the person was shown and
@@ -610,7 +610,7 @@ enum At {
 /// The plugin's errors, in words a person at the button can act on.
 fn said(e: tauri_plugin_updater::Error, at: At) -> String {
     use tauri_plugin_updater::Error as E;
-    const FROM: &str = "The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com.";
+    const FROM: &str = "The installers are fetched from GitHub: github.com, which hands the download on to a host under githubusercontent.com.";
     match (e, at) {
         (E::TargetNotFound(target), _) => {
             format!("The previous version has no build for this platform ({target}).")
@@ -636,7 +636,7 @@ fn said(e: tauri_plugin_updater::Error, at: At) -> String {
             crate::updater::why_not(&err)
         ),
         (E::Network(why), _) if why.starts_with("Download request failed") => format!(
-            "The previous version could not be downloaded ({}). This copy may not be let in to fetch installers any more: ask the publisher for the installer.",
+            "The previous version could not be downloaded ({}). The installer is a public file on GitHub: github.com, which hands the download on to a host under githubusercontent.com. If this network filters what leaves it, that answer may be its own; try again later, or ask the publisher for the installer.",
             why.trim_start_matches("Download request failed with status: ")
         ),
         (E::AuthenticationFailed, _) => {
@@ -686,7 +686,7 @@ fn asking(client: reqwest::ClientBuilder, tls_only: bool) -> Result<reqwest::Cli
 }
 
 /// Reads the file at `asked` as JSON, with one request that carries no
-/// pass. `None` when the address answers that there is no such file (404):
+/// credential. `None` when the address answers that there is no such file (404):
 /// no version is kept there to go back to. Every other answer that is not
 /// the file is an error that says what was answered, so a proxy's refusal
 /// or a server's failure is never read as "there is none".
@@ -733,7 +733,7 @@ async fn read_file(
 
 /// Asks the address for the version before this one. `None` when it
 /// offers none: no file is kept there for this version, or the file names
-/// this version or a newer one. Sends exactly one request, with no pass.
+/// this version or a newer one. Sends exactly one request, with no credential.
 async fn ask(app: &AppHandle) -> CmdResult<Option<Update>> {
     let running = env!("CARGO_PKG_VERSION");
     // A build that is no release's has no file kept for it.
@@ -849,7 +849,7 @@ pub async fn go_back(
     // Asked again now: what is installed is what the address names at this
     // moment, and only if that is what the person was shown.
     let fetched = async {
-        let mut update = ask(&app).await?.ok_or(
+        let update = ask(&app).await?.ok_or(
             "The update address offers no earlier version to go back to now. Nothing was changed.",
         )?;
         if update.version != version {
@@ -858,7 +858,6 @@ pub async fn go_back(
                 update.version
             ));
         }
-        crate::updater::show_pass(&mut update);
         let window = app.clone();
         let mut downloaded = 0u64;
         let installer = update

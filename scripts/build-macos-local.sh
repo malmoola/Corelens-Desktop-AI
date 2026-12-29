@@ -36,9 +36,8 @@
 #      Nothing here prints a key, a password or a token, or copies a key file.
 #   5. the updater signature, when TAURI_SIGNING_PRIVATE_KEY is set or
 #      ~/.tauri/corelens-desktop-ai.key exists (password from
-#      TAURI_SIGNING_PRIVATE_KEY_PASSWORD, empty when unset); and the update
-#      pass from CORELENS_UPDATE_TOKEN, checked against the installers'
-#      repository when it is set
+#      TAURI_SIGNING_PRIVATE_KEY_PASSWORD, empty when unset). The key signs
+#      and stays outside the app: nothing secret is compiled in
 #   6. tauri build --target universal-apple-darwin (with the ad hoc signing
 #      config without an identity, and tauri.updater.conf.json with the
 #      updater key), through cargo-auditable so `cargo audit bin` can read
@@ -46,8 +45,11 @@
 #      (CARGO_ENCODED_RUSTFLAGS, this step only). `npm run build` inside it
 #      checks the built page with scripts/check-release-bundle.mjs, which
 #      is run again after it.
-#   7. the file names a download URL can carry (scripts/asset-names.mjs)
-#      and codesign --verify of the app
+#   7. the file names a download URL can carry (scripts/asset-names.mjs),
+#      the app searched for a token, a password and a private key and for
+#      the value of each secret this shell holds
+#      (scripts/no-secrets-in-build.mjs; a finding stops here), and
+#      codesign --verify of the app
 #   8. with an identity: the disk image signed (and notarised and stapled
 #      with the key), then every program in the app checked for the team
 #      and the hardened runtime, and Gatekeeper asked as on a double-click
@@ -273,26 +275,6 @@ if [ "$updater" = 1 ]; then
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 fi
 
-# The pass a copy shows to download an update, compiled in from the
-# environment as the release build does it. Said, never printed.
-step "Update pass"
-update_pass=0
-if [ -n "${CORELENS_UPDATE_TOKEN:-}" ]; then
-  update_pass=1
-  if [ "$dry" = 1 ]; then
-    say "(would ask the installers' repository with the pass, which goes to curl on its standard input)"
-  else
-    # The header goes in on standard input, so the pass is in no process's arguments.
-    status="$(printf 'header = "Authorization: Bearer %s"\n' "$CORELENS_UPDATE_TOKEN" |
-      curl -sS -K - -o /dev/null -w '%{http_code}' --max-time 30 -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases?per_page=1" || true)"
-    [ "$status" = 200 ] || fail "the update pass in CORELENS_UPDATE_TOKEN cannot read the installers (HTTP ${status:-none}): it has ended, awaits approval, or is for another repository"
-  fi
-  say "An update pass is in the environment and is compiled in."
-else
-  say "No update pass (CORELENS_UPDATE_TOKEN): copies of this build cannot download an update and are updated by hand."
-fi
-
 # ---------------------------------------------------------------- 6
 runner="$root/scripts/sbom/cargo-auditable-runner"
 if [ "$sbom" = 1 ]; then
@@ -358,6 +340,11 @@ else
   [ -n "$app" ] || fail "no .app in $bundle/macos"
   [ -n "$dmg" ] || fail "no .dmg in $bundle/dmg"
 fi
+# Nothing that is handed out may hold a secret. The app, everything in it,
+# is searched as the CI build's is, and for the value of each secret this
+# shell holds; a finding names the kind and the place, never the value.
+export NO_SECRETS_VALUES=TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,APPLE_CERTIFICATE_PASSWORD,APPLE_PASSWORD
+run node scripts/no-secrets-in-build.mjs "$app"
 run codesign --verify --deep --strict --verbose=1 "$app"
 
 # ---------------------------------------------------------------- 8
@@ -469,14 +456,12 @@ signed="ad hoc (no Developer ID)"
 [ -n "$identity" ] && signed="Developer ID ($identity)"
 updater_sig=no
 [ -n "$(first "$bundle"/macos/*.tar.gz.sig)" ] && updater_sig=yes
-pass_said=no
-[ "$update_pass" = 1 ] && pass_said=yes
 
 printf '\n\033[32mDisk image: %s/%s\033[0m\n' "$root" "$dmg"
 say "  $size, version $version, universal (Apple Silicon and Intel)"
 say "  signed: $signed"
 say "  notarised: app $app_notarized, disk image $dmg_notarized"
-say "  updater signature: $updater_sig, update pass: $pass_said"
+say "  updater signature: $updater_sig, secrets in the build: none found"
 say "  checksums: $root/$bundle/dmg/SHA256SUMS.txt"
 [ "$sbom" = 1 ] && say "  SBOMs: $root/$bundle/dmg/sbom"
 

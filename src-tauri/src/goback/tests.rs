@@ -925,6 +925,18 @@ fn what_went_wrong_is_said_of_the_previous_version() {
         refused.contains("ask the publisher for the installer"),
         "{refused}"
     );
+    // The hosts a firewall has to let through, and nothing about this
+    // copy being let in: the installer is a public file.
+    assert!(
+        refused.contains(
+            "GitHub: github.com, which hands the download on to a host under githubusercontent"
+        ),
+        "{refused}"
+    );
+    assert!(
+        !refused.contains("api.") && !refused.contains("let in"),
+        "{refused}"
+    );
     assert_eq!(
         said(
             E::Io(std::io::Error::other("the request was declined")),
@@ -1051,10 +1063,10 @@ fn client() -> reqwest::Client {
 
 const FILE: &str = r#"{"version":"9.1.0","notes":"What changed.","platforms":{}}"#;
 
-/// The file is read with one request that carries no pass, and a file
+/// The file is read with one request that carries no credential, and a file
 /// that is not there is "none", in so many words.
 #[tokio::test]
-async fn the_file_is_read_with_one_request_and_no_pass() {
+async fn the_file_is_read_with_one_request_and_no_credential() {
     let (host, seen) = a_host_answering(|path| match path {
         "/corelens-desktop-ai/before/9.2.0.json" => {
             answer("200 OK", &[("Content-Type", "application/json")], FILE)
@@ -1228,7 +1240,7 @@ fn the_commands_use_the_address_the_comparator_and_the_signature_s_rule() {
             ".version_comparator(|running, offered| older(&offered.version, &running))",
             // The window is not hidden before the installer has started.
             ".on_before_exit(|| {})",
-            // Read by this side, with the client that shows no pass.
+            // Read by this side, with a client that carries no credential.
             "read_file(&asking(reqwest::Client::builder(), true)?, asked)",
             "named_in(&file, running)?",
             // And only as a file that is not vouched for by itself.
@@ -1240,12 +1252,21 @@ fn the_commands_use_the_address_the_comparator_and_the_signature_s_rule() {
         !ask.contains(".check()"),
         "nothing of the plugin's asks an address"
     );
-    assert!(!ask.contains("show_pass"), "the asking carries no pass");
+    // No request here is given a credential: not the asking, not the
+    // reading of the file, not the download. The installer is a public
+    // file, and its signature decides whether it is installed.
     let read = body("async fn read_file(");
-    assert!(
-        !read.contains("AUTHORIZATION") && !read.contains("pass"),
-        "{read}"
-    );
+    for (name, text) in [("ask", &ask), ("read_file", &read), ("goback.rs", &source)] {
+        for never in [
+            "AUTHORIZATION",
+            "Bearer",
+            ".headers",
+            "option_env!",
+            "env::var",
+        ] {
+            assert!(!text.contains(never), "{name} has {never}");
+        }
+    }
 
     let check = body("pub async fn previous_version_check(\n    app: AppHandle");
     in_order(
@@ -1266,8 +1287,6 @@ fn the_commands_use_the_address_the_comparator_and_the_signature_s_rule() {
             // Asked again, and only the version the person was shown.
             "ask(&app).await?",
             "update.version != version",
-            // The pass for the download alone, after the asking.
-            "crate::updater::show_pass(&mut update)",
             ".download(",
             // Nothing is changed before the download has ended whole.
             "past_calling_off()",
