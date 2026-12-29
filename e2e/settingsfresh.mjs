@@ -426,7 +426,6 @@ await part("About", async () => {
   check("About no longer says there is one request", !/The one request it can make/.test(words));
   for (const [what, says] of [
     ["the update check and its address", /updates\.ritajit\.com/],
-    ["asking for the previous version", /previous version/],
     ["the installer's download", /GitHub/],
     ["the advisory sources", /Cisco, NIST, CISA and Palo Alto Networks/],
     ["Meraki", /Meraki/],

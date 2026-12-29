@@ -12,8 +12,9 @@
 //! - its SSH server's own version line, which arrives before the key
 //!   exchange ([`says_windows`]);
 //! - the ports only Windows listens on ([`listens_as_windows`]): the RPC
-//!   endpoint mapper (135) or remote management (5985), or file sharing and
-//!   remote desktop together. One of the last two alone says nothing: Samba
+//!   endpoint mapper (135) or remote management (5985, or 5986 over HTTPS),
+//!   or file sharing and remote desktop together. One of the last two alone
+//!   says nothing: Samba
 //!   and xrdp run on anything, and a firewall may forward one of them to a
 //!   computer behind it.
 
@@ -27,6 +28,7 @@ const RPC: u16 = 135;
 const SMB: u16 = 445;
 const RDP: u16 = 3389;
 const WINRM: u16 = 5985;
+const WINRM_HTTPS: u16 = 5986;
 /// A port nothing listens on. A firewall or a load balancer that accepts a
 /// connection on every port accepts one here too, and then no open port of
 /// its says anything.
@@ -46,6 +48,8 @@ fn read(open: &[u16]) -> Option<&'static str> {
     let has = |p: u16| open.contains(&p);
     if has(WINRM) {
         Some("it listens for Windows remote management (5985)")
+    } else if has(WINRM_HTTPS) {
+        Some("it listens for Windows remote management over HTTPS (5986)")
     } else if has(RPC) {
         Some("it listens for Windows RPC (135)")
     } else if has(SMB) && has(RDP) {
@@ -67,17 +71,21 @@ pub async fn listens_as_windows(host: &str, wait: Duration) -> Option<&'static s
     {
         return None;
     }
-    let (rpc, smb, rdp, winrm, nothing) = tokio::join!(
+    let (rpc, smb, rdp, winrm, winrm_https, nothing) = tokio::join!(
         accepts(host, RPC, wait),
         accepts(host, SMB, wait),
         accepts(host, RDP, wait),
         accepts(host, WINRM, wait),
+        accepts(host, WINRM_HTTPS, wait),
         accepts(host, NOTHING, wait),
     );
     if nothing.is_some() {
         return None;
     }
-    let open: Vec<u16> = [rpc, smb, rdp, winrm].into_iter().flatten().collect();
+    let open: Vec<u16> = [rpc, smb, rdp, winrm, winrm_https]
+        .into_iter()
+        .flatten()
+        .collect();
     read(&open)
 }
 
@@ -114,6 +122,8 @@ mod tests {
     fn only_ports_that_are_windows_own_say_windows() {
         assert!(read(&[RPC]).is_some());
         assert!(read(&[WINRM]).is_some());
+        // A server that listens for remote management over HTTPS alone.
+        assert!(read(&[WINRM_HTTPS]).is_some_and(|why| why.contains("5986")));
         assert!(read(&[SMB, RDP]).is_some());
         // Samba, or a forwarded remote desktop, on something else.
         assert!(read(&[SMB]).is_none());

@@ -116,12 +116,6 @@ check("Updates: the check is managed", (await managed(region, "updateCheck").fir
 check("and its button is disabled", await region.locator('[data-action="check-updates"]').isDisabled());
 check("and so is the at-start tick", await region.locator('[data-field="update-on-start"]').isDisabled());
 check("the label says where the policy was read", (await managed(region, "updateCheck").first().getAttribute("title"))?.includes(ORIGIN));
-// Going back to the previous version asks the same address: off with it.
-{
-  const goBack = region.locator('[data-region="go-back"]');
-  check("going back to the previous version is managed by the same key", (await managed(goBack, "updateCheck").count()) === 1 && (await managed(region, "updateCheck").count()) === 2);
-  check("and its button is disabled", await goBack.locator('[data-action="ask-previous"]').isDisabled());
-}
 
 await openSettingsSection(page, "shared");
 region = page.locator('[data-region="shared-settings"]');
@@ -211,7 +205,6 @@ await openSettingsSection(page, "updates");
 region = page.locator('[data-region="updates"]');
 check("without a policy nothing is managed", (await page.locator("[data-managed]").count()) === 0);
 check("and the update button can be pressed", await region.locator('[data-action="check-updates"]').isEnabled());
-check("and the previous version can be asked for", await region.locator('[data-action="ask-previous"]').isEnabled());
 await openSettingsSection(page, "ai");
 check("and the chat can be turned on", await page.locator('[data-field="ai-chat-enabled"]').isEnabled());
 check("and Local only says nothing of a policy's syslog server", (await page.locator('[data-hint="ai-local-only-policy-syslog"]').count()) === 0);

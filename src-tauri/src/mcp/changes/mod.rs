@@ -381,12 +381,6 @@ impl ChangeHub {
             .unwrap_or(false)
     }
 
-    /// How many approved changes, of any project, are being carried out
-    /// on their devices at this moment.
-    pub fn pushing_now(&self) -> usize {
-        self.pushing.lock().map(|p| p.values().sum()).unwrap_or(0)
-    }
-
     /// Comes back once no approved change of `project` is being carried out.
     pub async fn pushed(&self, project: &str) {
         while self.is_pushing(project) {

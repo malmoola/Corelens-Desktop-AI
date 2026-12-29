@@ -119,12 +119,9 @@ syslog server below, that an administrator's policy on your computer sets up:
   updater's name, as any request to a web server does, and nothing about
   you or your work. If you then install the release, the installer is
   downloaded from Ritaj LLC's installers on GitHub. That request carries
-  the same, and a pass built into the application that lets a copy of it
-  fetch installers; the pass is the same in every copy and says nothing of
-  who you are. Going back to the previous version, when you ask for it in
-  Settings, asks the same address which release came before yours: that
-  request also names the version you have, and nothing else about you or
-  your work, and that release's installer is downloaded the same way.
+  the same and nothing more: the installers are public files, and the
+  application holds no password, token or key for them. An installer is
+  installed only if its signature matches the application's own key.
 - **A shared folder.** If you choose a company folder to keep projects in,
   the application writes your projects there, with the names your system has
   for you and for this computer, so that colleagues see who has a project

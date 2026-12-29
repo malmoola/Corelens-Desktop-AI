@@ -1,8 +1,8 @@
 //! Nothing that ends the window ends it over unsaved work.
 //!
 //! The document that is open lives in the page: what was drawn since the
-//! last save is nowhere else. So closing the window, quitting, installing an
-//! update and going back a version each ask the page first
+//! last save is nowhere else. So closing the window, quitting and installing an
+//! update each ask the page first
 //! ([`EVENT`], answered with [`leaving_answer`]). The page writes its copy
 //! for recovery, saves what is not saved, and answers whether the window may
 //! go. Where the save fails or does not end, the page asks the person, and
@@ -51,8 +51,6 @@ pub enum Why {
     Quit,
     /// An update that is about to be installed.
     Update,
-    /// The version before this one about to be put back.
-    GoBack,
 }
 
 /// The question as the page gets it. Its answer names the same turn.
@@ -541,19 +539,11 @@ mod tests {
             &rest[..rest.find("\n}\n").unwrap_or(rest.len())]
         };
         let update = body(include_str!("updater.rs"), "pub async fn install_update(");
-        let back = body(include_str!("goback.rs"), "pub async fn go_back(\n");
-        for (what, text, before) in [
-            ("installing an update", update, ".install("),
-            ("going back a version", back, ".stop_writes("),
-        ] {
-            let asks = text
-                .find("may_leave(")
-                .unwrap_or_else(|| panic!("{what} asks nobody"));
-            let step = text
-                .find(before)
-                .unwrap_or_else(|| panic!("{what}: {before}"));
-            assert!(asks < step, "{what} asks after {before}");
-        }
+        let asks = update
+            .find("may_leave(")
+            .expect("installing an update asks nobody");
+        let step = update.find(".install(").expect("the install");
+        assert!(asks < step, "installing an update asks after it installs");
         let main = include_str!("main.rs");
         let close = &main[main
             .find("WindowEvent::CloseRequested")

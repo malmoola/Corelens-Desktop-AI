@@ -33,20 +33,20 @@
     },
     {
       "hosts": ["updates.ritajit.com"],
-      "what": "The update check: one request for the file that names the newest release and its signatures. Going back to the previous version: one request, which names the version running, for the file that names the release before it.",
-      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default); and when the person presses Ask for the previous version, and again on choosing to go back to it.",
-      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs", "src-tauri/tauri.conf.json"]
+      "what": "The update check: one request for the file that names the newest release and its signatures.",
+      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default).",
+      "files": ["src-tauri/src/updater.rs", "src-tauri/tauri.conf.json"]
     },
     {
-      "hosts": ["api.github.com"],
-      "what": "The download of an installer, kept by the publisher as a release asset on GitHub.",
-      "when": "Only when the person chooses to install an update the check found, or to go back to the version before.",
-      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs"]
+      "hosts": ["github.com"],
+      "what": "The download of an installer, a public file the publisher keeps as a release asset on GitHub. The request carries no credential. The publisher's public page is on the same host and is shown as a link, which the person's own browser opens when it is clicked.",
+      "when": "Only when the person chooses to install an update the check found.",
+      "files": ["src-tauri/src/updater.rs"]
     },
     {
       "hosts": ["*.githubusercontent.com"],
       "what": "Where GitHub hands that download on to (for example objects.githubusercontent.com).",
-      "when": "Only during the installer's download, after api.github.com redirects it.",
+      "when": "Only during the installer's download, after github.com redirects it.",
       "files": ["src-tauri/src/updater.rs"]
     },
     {
@@ -143,10 +143,6 @@
     {
       "hosts": ["127.0.0.9", "127.1.2.3", "::ffff:127.0.0.1", "::ffff:192.0.2.1", "models.localhost"],
       "why": "Spellings of this computer's own address, and one documentation address, in the tests of whether a model's address is on this computer. Nothing contacts them."
-    },
-    {
-      "hosts": ["github.com"],
-      "why": "The publisher's public page, shown as a link. The person's own browser opens it when the link is clicked; Corelens requests nothing from it."
     },
     {
       "hosts": ["sec.cloudapps.cisco.com", "www.cisco.com", "www.fortiguard.com", "fortiguard.fortinet.com", "supportportal.juniper.net", "kb.juniper.net"],

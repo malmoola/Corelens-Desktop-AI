@@ -159,7 +159,6 @@ const GATED: &[Action] = &[
     Action::Sweep,
     Action::Connect,
     Action::Export,
-    Action::RestoreData,
 ];
 
 fn assert_read_only(l: &Licensing) {
@@ -970,57 +969,6 @@ fn approving_a_rollback_stays_open_while_read_only_and_a_keep_does_not() {
     assert!(keep.contains("read-only"), "{keep}");
 }
 
-/// While the application hands over to an installer nothing is permitted,
-/// whatever the licence says, and a save is not let through either; the
-/// licence's own state is not touched, and the doors open again as they
-/// were when the hand-over does not happen.
-#[test]
-fn nothing_is_permitted_while_writes_are_stopped() {
-    let l = Licensing::permitting();
-    assert_permits_all(&l);
-    assert_eq!(l.permit(Action::Save), Ok(()));
-    assert_eq!(l.writes_stopped(), None);
-
-    assert!(l.stop_writes("going back to version 9.1.0"));
-    assert!(!l.stop_writes("doing something else"), "one at a time");
-    assert_eq!(
-        l.writes_stopped().as_deref(),
-        Some("going back to version 9.1.0")
-    );
-    for a in GATED.iter().chain([Action::Save].iter()) {
-        let refused = l.permit(*a).expect_err("refused while stopped");
-        assert!(
-            refused
-                .starts_with("Corelens Desktop AI is going back to version 9.1.0, so it cannot "),
-            "{refused}"
-        );
-        assert!(
-            refused.ends_with(" now. Nothing has been removed."),
-            "{refused}"
-        );
-        assert!(!refused.contains("read-only"), "{refused}");
-    }
-    assert_eq!(
-        l.permit(Action::Edit).unwrap_err(),
-        "Corelens Desktop AI is going back to version 9.1.0, so it cannot change a project now. Nothing has been removed."
-    );
-    assert!(!l.view().read_only, "the licence is as it was");
-
-    l.resume_writes();
-    assert_eq!(l.writes_stopped(), None);
-    assert_permits_all(&l);
-    assert_eq!(l.permit(Action::Save), Ok(()));
-
-    // A read-only copy says the same while stopped, and why it is
-    // read-only again afterwards.
-    let over = Licensing::trial_over();
-    assert!(over.stop_writes("going back to version 9.1.0"));
-    let refused = over.permit(Action::Save).unwrap_err();
-    assert!(refused.contains("going back to version 9.1.0"), "{refused}");
-    over.resume_writes();
-    assert_read_only(&over);
-}
-
 fn body(text: &str, head: &str) -> String {
     let text = crate::source_scan::text(text);
     let from = text
@@ -1116,7 +1064,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             include_str!("../mcp/changes/api/mod.rs"),
         ),
         ("neighbours.rs", include_str!("../neighbours.rs")),
-        ("goback.rs", include_str!("../goback.rs")),
         ("live_compare.rs", include_str!("../live_compare.rs")),
     ];
     let src = |name: &str| files.iter().find(|(n, _)| *n == name).unwrap().1;
@@ -1394,20 +1341,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "pub async fn incident_summary(",
             "Action::AiChat",
         ),
-        // Going back with the copy from before put in the data's place:
-        // the working data is replaced.
-        (
-            "goback.rs",
-            "pub async fn go_back(\n    app: AppHandle",
-            "Action::RestoreData",
-        ),
-        // Data set aside asked to take the working data's place at the
-        // next start: the working data is replaced then.
-        (
-            "goback.rs",
-            "pub fn set_aside_put_back(",
-            "Action::RestoreData",
-        ),
     ] {
         let b = body(src(file), head);
         assert!(
@@ -1539,18 +1472,6 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ("migrate.rs", "pub fn migrate_sources("),
         ("migrate.rs", "pub fn migrate_translate("),
         ("migrate.rs", "pub(crate) fn report_tool("),
-        // Which version came before, and what is kept on this computer
-        // for going back to it: asked, listed and deleted like a setting.
-        // Going back itself is refused only where it replaces the data.
-        ("goback.rs", "pub async fn previous_version_check("),
-        ("goback.rs", "pub fn kept_data("),
-        ("goback.rs", "pub fn kept_copy_delete("),
-        ("goback.rs", "pub fn set_aside_delete("),
-        // Calling a going-back off, calling off a putting-back that was
-        // asked for, and marking a start's note as read change no data.
-        ("goback.rs", "pub fn go_back_cancel("),
-        ("goback.rs", "pub fn set_aside_put_back_cancel("),
-        ("goback.rs", "pub fn kept_note_read("),
     ] {
         let text = src(file);
         let Some(at) = text.find(head) else {

@@ -2,8 +2,8 @@
  * The window is about to go, and the page says whether it may.
  *
  * What was drawn since the last save is in this page and nowhere else, so
- * closing the window, quitting, installing an update and going back a
- * version each ask here first (`src-tauri/src/leaving.rs`). The copy for
+ * closing the window, quitting and installing an update each ask here
+ * first (`src-tauri/src/leaving.rs`). The copy for
  * recovery is written, what is not saved is saved, and the window goes. A
  * save that fails, or has not ended in its time, is said in a question:
  * go without saving, or keep the window open. View only, nothing is saved
@@ -73,9 +73,7 @@ export async function answerLeaving(ask: LeavingAsk): Promise<void> {
     turn = null;
     if (goes) {
       // Nothing more is drawn: it would be in no save.
-      // Going back has a dialog of its own over the window, which says how
-      // far it has got.
-      useStore.setState({ leaving: ask.why === 'update' ? 'installing' : ask.why === 'goBack' ? null : ask.why });
+      useStore.setState({ leaving: ask.why === 'update' ? 'installing' : ask.why });
       if (ask.why === 'close' || ask.why === 'quit') setTimeout(() => useStore.setState({ leaving: null }), GONE_MS);
     } else {
       useStore.setState({ leaving: null });

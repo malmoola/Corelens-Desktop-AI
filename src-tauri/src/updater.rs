@@ -8,12 +8,14 @@
 //! from the publisher's update address (`updates.ritajit.com`); it carries this machine's
 //! address and the updater's User-Agent, and nothing about the operator, the
 //! projects or the estate. An update is downloaded from where that manifest
-//! says: the installers are assets of a repository that is not open to the
-//! public, and the build carries a read-only pass for it, shown to that
-//! repository and to no other address ([`pass_for`]). The download is
-//! refused unless its minisign signature verifies against the public key
-//! compiled into this build (`plugins.updater.pubkey` in tauri.conf.json),
-//! so a tampered download is never installed.
+//! says: the installers are public files, release assets on GitHub, fetched
+//! as anybody could fetch them. The build holds no credential of any kind
+//! and the download carries none. What makes a download safe to install is
+//! its signature and not where it came from: it is refused unless its
+//! minisign signature verifies against the public key compiled into this
+//! build (`plugins.updater.pubkey` in tauri.conf.json), so a tampered
+//! download, or one from an address the manifest should not have named, is
+//! never installed.
 //!
 //! The plugin's own JavaScript API is not used: the page's messages pass the
 //! isolation frame, whose table knows these two argument-less commands and
@@ -66,12 +68,12 @@ pub struct Progress {
 /// How long a check or a download may wait on the network before it is
 /// called off. A machine on a customer's network often has no route out,
 /// and the button should say so rather than hang.
-pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a download may go without anything arriving before it is
 /// called off. Not a limit on the whole download: an installer is large
 /// and a slow line is a working one, so only silence is timed.
-pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 
 /// The waits no request of the updater's may exceed: `connect` to reach
 /// the host, and `stall` with nothing arriving once it is reached, counted
@@ -81,7 +83,7 @@ pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 /// have one, and without these a connection that goes silent part way (the
 /// network changed, a firewall dropped the flow without a word) is waited
 /// on for ever: no error, and a progress bar that never moves again.
-pub(crate) fn never_left_waiting(
+fn never_left_waiting(
     client: reqwest::ClientBuilder,
     connect: Duration,
     stall: Duration,
@@ -92,48 +94,7 @@ pub(crate) fn never_left_waiting(
 /// The host a check asks, as the messages name it. The address itself is
 /// `plugins.updater.endpoints` in tauri.conf.json, and a test holds the two
 /// together.
-pub(crate) const HOST: &str = "updates.ritajit.com";
-
-/// Where a release's installers are kept: the assets of a repository that
-/// only the publisher, and a copy of the application showing its pass, can
-/// read.
-const INSTALLERS: &str =
-    "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/";
-
-/// The pass this build carries for downloading an installer: read-only,
-/// for that one repository, put in when the release was built. A build
-/// made without one has none, and its copies are updated by hand. Never
-/// logged, never shown, never sent anywhere but there.
-fn pass() -> Option<&'static str> {
-    option_env!("CORELENS_UPDATE_TOKEN")
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-}
-
-/// The header that shows the pass, for a download of one of the
-/// installers and for no other address. The manifest says where an
-/// installer is, and a manifest that named another host, another
-/// repository or anything but an asset is not handed the pass.
-fn pass_for(download: &tauri::Url, pass: Option<&str>) -> Option<reqwest::header::HeaderValue> {
-    // The address as parsed: the host in lower case, no way up out of the
-    // path left in it.
-    let asset = download.as_str().strip_prefix(INSTALLERS)?;
-    if asset.is_empty() || !asset.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let mut shown = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", pass?)).ok()?;
-    shown.set_sensitive(true);
-    Some(shown)
-}
-
-/// Shows the pass for the download of `update`, when that download is one
-/// of the installers. What asks the update address carries no pass: it is
-/// put on the release found there, for its download alone.
-pub(crate) fn show_pass(update: &mut Update) {
-    if let Some(shown) = pass_for(&update.download_url, pass()) {
-        update.headers.insert(reqwest::header::AUTHORIZATION, shown);
-    }
-}
+const HOST: &str = "updates.ritajit.com";
 
 /// Asks the update address whether a newer release exists. Sends exactly one request.
 #[tauri::command(async)]
@@ -184,14 +145,14 @@ const KEPT_OPEN: &str =
 #[tauri::command(async)]
 pub async fn install_update(app: AppHandle, pending: State<'_, Pending>) -> CmdResult<()> {
     crate::policy::permit_update_check()?;
-    let mut update = pending
+    let update = pending
         .0
         .lock()
         .map_err(|_| "the update's state was poisoned")?
         .clone()
         .ok_or("Check for updates first; there is nothing waiting to be installed.")?;
-    // The check itself carried no pass: it is shown for the download only.
-    show_pass(&mut update);
+    // The download is a public file: the request carries no credential,
+    // and the signature decides whether what arrived is installed.
     let window = app.clone();
     let mut downloaded = 0u64;
     let installer = update
@@ -226,10 +187,10 @@ pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
         // Called off by this side: the host was not reached in time, or
         // the download went quiet part way.
         E::Reqwest(err) if err.is_timeout() => {
-            "The update's download was called off: the connection went quiet and nothing more arrived. Check the connection and try again. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com.".into()
+            "The update's download was called off: the connection went quiet and nothing more arrived. Check the connection and try again. The installers are fetched from GitHub: github.com, which hands the download on to a host under githubusercontent.com.".into()
         }
         E::Reqwest(err) => format!(
-            "The update could not be downloaded: {}. The installers are fetched from GitHub: api.github.com, which hands the download on to a host under githubusercontent.com. If this network does not let both through, ask the publisher for the installer.",
+            "The update could not be downloaded: {}. The installers are fetched from GitHub: github.com, which hands the download on to a host under githubusercontent.com. If this network does not let both through, ask the publisher for the installer.",
             why_not(&err)
         ),
         other => explain(other),
@@ -239,7 +200,7 @@ pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
 /// Why a request got no answer that can be used, as the end of a sentence.
 /// The library's own words, which name the whole address and say nothing a
 /// person can act on, go to the app's log.
-pub(crate) fn why_not(e: &reqwest::Error) -> &'static str {
+fn why_not(e: &reqwest::Error) -> &'static str {
     crate::ai::provider::log_failed("updates", e);
     if e.is_timeout() {
         "it did not answer in time"
@@ -254,7 +215,7 @@ pub(crate) fn why_not(e: &reqwest::Error) -> &'static str {
 
 /// The update address asked and no answer had of it, in one sentence and
 /// what to do about it.
-pub(crate) fn not_reached(host: &str, e: &reqwest::Error) -> String {
+fn not_reached(host: &str, e: &reqwest::Error) -> String {
     match why_not(e) {
         "nothing answered" => {
             format!("{host} could not be reached. Check this computer's connection and try again.")
@@ -270,10 +231,10 @@ pub fn explain(e: tauri_plugin_updater::Error) -> String {
     use tauri_plugin_updater::Error as E;
     match e {
         E::Reqwest(err) => not_reached(HOST, &err),
-        // The manifest was read and the installer was not given: this copy
-        // has no pass, or its pass has ended.
+        // The manifest was read and the installer was not given: the file
+        // is not where the manifest says, or something on the way refused.
         E::Network(why) if why.starts_with("Download request failed") => format!(
-            "The update could not be downloaded ({}). This copy may not be let in to fetch updates any more: ask the publisher for the installer.",
+            "The update could not be downloaded ({}). The installer is a public file on GitHub: github.com, which hands the download on to a host under githubusercontent.com. If this network filters what leaves it, that answer may be its own; try again later, or ask the publisher for the installer.",
             why.trim_start_matches("Download request failed with status: ")
         ),
         E::Network(why) => format!("{HOST} could not be reached: {why}"),
@@ -364,6 +325,16 @@ mod tests {
             said.contains("ask the publisher for the installer"),
             "{said}"
         );
+        // The hosts a firewall has to let through are named, and nothing
+        // speaks of this copy being let in or not: the file is public.
+        assert!(
+            said.contains(
+                "GitHub: github.com, which hands the download on to a host under githubusercontent"
+            ),
+            "{said}"
+        );
+        assert!(!said.contains("api."), "{said}");
+        assert!(!said.contains("let in"), "{said}");
         assert!(
             !said.contains("could not be reached"),
             "the address was reached; it is the installer that was not given: {said}"
@@ -524,48 +495,88 @@ mod tests {
         assert!(!install.contains("cleanup_before_exit"), "{install}");
     }
 
+    /// The build holds no credential for downloading an update and sends
+    /// none: nothing here reads one from the build's environment, and no
+    /// request of the update check or the install is given an
+    /// `Authorization` header.
     #[test]
-    fn the_pass_is_shown_to_the_installers_and_to_nothing_else() {
-        let pass = Some("FIXTURE-pass-not-a-token");
-        let at = |address: &str| pass_for(&tauri::Url::parse(address).unwrap(), pass);
-        let shown = at("https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/123456").expect("an installer");
-        assert_eq!(shown.to_str().unwrap(), "Bearer FIXTURE-pass-not-a-token");
-        assert!(
-            shown.is_sensitive(),
-            "never printed by anything that prints a request"
-        );
-        // The host however it is spelt, and its usual port, are the same place.
-        assert!(at("https://API.GitHub.com:443/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1").is_some());
-        for elsewhere in [
-            // Another host, and one that only begins like it.
-            "https://updates.ritajit.com/corelens-desktop-ai/installer.exe",
-            "https://api.github.com.example.test/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
-            "https://example.test/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
-            // Not over TLS, or to another port.
-            "http://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
-            "https://api.github.com:8443/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
-            // A name in front of the host.
-            "https://someone@api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1",
-            // Another repository, also by climbing out of this one.
-            "https://api.github.com/repos/someone/else/releases/assets/1",
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/../../../../someone/else/releases/assets/1",
-            // Not an asset: nothing, a name, a question after it, a part after it.
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/",
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/latest",
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1?to=elsewhere",
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1/extra",
-            "https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers",
-        ] {
-            assert!(at(elsewhere).is_none(), "the pass was shown to {elsewhere}");
+    fn no_credential_is_compiled_in_and_no_request_carries_one() {
+        // Spelt in pieces, so this test does not find itself.
+        let compiled_in = [
+            ["option", "_env!("].concat(),
+            ["std::", "env::var"].concat(),
+            ["env!(\"", "CORELENS"].concat(),
+        ];
+        let header = ["AUTHOR", "IZATION"].concat();
+        let bearer = ["Bear", "er "].concat();
+        let set_by_hand = [".head", "ers"].concat();
+        let secret_word = ["tok", "en"].concat();
+        for (name, source) in [("updater.rs", include_str!("updater.rs"))] {
+            for never in compiled_in.iter().chain([&header, &bearer, &set_by_hand]) {
+                assert!(!source.contains(never.as_str()), "{name} has {never}");
+            }
+            assert!(
+                !source.to_lowercase().contains(&secret_word),
+                "{name} names one"
+            );
         }
     }
 
+    /// A download is installed only when its signature verifies against
+    /// the key in the build's configuration: the key is there, and nothing
+    /// in the application's source or configuration asks the plugin to do
+    /// without the check or to take a key from anywhere else.
     #[test]
-    fn a_build_without_a_pass_shows_none() {
-        let installer = tauri::Url::parse("https://api.github.com/repos/Ritaj-LLC/corelens-desktop-ai-installers/releases/assets/1").unwrap();
-        assert!(pass_for(&installer, None).is_none());
-        // A pass that is not a header's worth of text is not sent in pieces.
-        assert!(pass_for(&installer, Some("two\nlines")).is_none());
+    fn the_signature_check_is_never_switched_off() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json parses");
+        let pubkey = conf["plugins"]["updater"]["pubkey"]
+            .as_str()
+            .expect("pubkey");
+        assert!(pubkey.trim().len() > 40, "the public key is empty");
+        let skip = ["danger", "ous"].concat();
+        let other_key = [".pub", "key("].concat();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut folders = vec![src];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).expect("the source folder") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(path);
+                }
+            }
+        }
+        assert!(files.len() > 20, "the source was not found");
+        for path in files {
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            assert!(
+                !text.contains(&other_key),
+                "{} gives the updater another key",
+                path.display()
+            );
+        }
+        for (name, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.updater.conf.json",
+                include_str!("../tauri.updater.conf.json"),
+            ),
+        ] {
+            assert!(!text.to_lowercase().contains(&skip), "{name}");
+        }
+        // The release found is downloaded and then installed by the plugin,
+        // which verifies between the two; the bytes are never written out
+        // and run by this side.
+        let source = crate::source_scan::text(include_str!("updater.rs"));
+        let rest = &source[source
+            .find("pub async fn install_update(app: AppHandle")
+            .expect("the install")..];
+        let install = &rest[..rest.find("\n}\n").expect("the end of the command")];
+        assert!(install.contains(".download("), "{install}");
+        assert!(install.contains("update.install(installer)"), "{install}");
     }
 
     #[test]

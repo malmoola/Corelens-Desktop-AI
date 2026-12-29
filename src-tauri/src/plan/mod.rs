@@ -244,6 +244,14 @@ fn records(
                 )));
             }
         }
+        // The card says how a step reaches a Windows server, and warns
+        // where that is without a certificate.
+        let to_server = s.kind == StepKind::Windows || (powershell && !s.check.is_empty());
+        let transport = if to_server {
+            crate::windows::transport_name(host.state, project_id, &address).to_string()
+        } else {
+            String::new()
+        };
         let lines: Vec<&String> = s.commands.iter().chain(&s.undo).chain(&s.check).collect();
         let shown = redact::gate_lines(&lines, &secrets);
         if let Some((line, _)) = lines
@@ -273,6 +281,7 @@ fn records(
             status: StepStatus::Pending,
             part_no: numbers[n],
             warnings,
+            transport,
             recheck: false,
             sent: false,
             repair: false,

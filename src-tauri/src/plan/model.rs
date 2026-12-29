@@ -99,6 +99,12 @@ pub struct StepRecord {
     /// What could cut the device off, by line, as the card shows it.
     #[serde(default)]
     pub warnings: Vec<crate::mcp::changes::risk::HardBlock>,
+    /// How a step for a Windows server reaches it: `https`, or `http`
+    /// where the engineer allowed that for the server; empty for a
+    /// network device. Written from the project's settings when the plan
+    /// is recorded, and never read from a proposal.
+    #[serde(default)]
+    pub transport: String,
     /// Whether anything of it was sent: what was not is not taken back.
     #[serde(default)]
     pub sent: bool,

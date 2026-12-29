@@ -72,6 +72,12 @@ on:
         type: boolean
         default: false
 
+# What the workflow's own token may do in a job that says nothing else:
+# read the repository. The job that publishes a release, and the one that
+# asks about earlier runs, each say what more they need.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -85,6 +91,11 @@ jobs:
   # Administration: read). Without that secret the repository variable
   # CI_LINUX_RUNNER decides: `self-hosted`, or anything else for GitHub's.
   # CI_LINUX_RUNNER=github forces GitHub's runner either way.
+  #
+  # A pull request never runs on the self-hosted runner, whatever repository
+  # it comes from: what a pull request changes is run before anybody has
+  # read it, and that machine is kept between runs. No job that can run on
+  # the self-hosted runner is given a secret.
   #
   # A nightly run is skipped when main is still at the commit the last
   # successful nightly run tested.
@@ -105,14 +116,14 @@ jobs:
         env:
           STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           CHOICE: ${{ vars.CI_LINUX_RUNNER }}
-          SAME_REPO: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          EVENT: ${{ github.event_name }}
         run: |
           own='["self-hosted","linux","x64","corelens-ci"]'
           use_own=false
-          if [ "$CHOICE" = "github" ]; then
+          if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "pull_request_target" ]; then
+            why="a pull request never runs on the self-hosted runner"
+          elif [ "$CHOICE" = "github" ]; then
             why="CI_LINUX_RUNNER=github"
-          elif [ "$SAME_REPO" != "true" ]; then
-            why="a pull request from another repository never runs on the self-hosted runner"
           elif [ -n "$STATUS_TOKEN" ]; then
             online=$(GH_TOKEN="$STATUS_TOKEN" gh api "repos/${{ github.repository }}/actions/runners" \
               --jq '[.runners[] | select(.status == "online" and ([.labels[].name] | index("corelens-ci")))] | length' 2>/dev/null || echo 0)
@@ -149,8 +160,9 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     needs: plan
-    # The Linux leg where the plan says; Windows on GitHub's runner.
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && fromJSON(needs.plan.outputs.linux) || matrix.os }}
+    # The Linux leg where the plan says; Windows on GitHub's runner. A pull
+    # request runs on GitHub's runner whatever the plan says.
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && fromJSON(needs.plan.outputs.linux) || matrix.os }}
     # 60, not 30: with no Rust cache for main on the Windows runner (only
     # Linux runs on a push, so only Linux saves one) the Windows leg compiles
     # everything from cold and was cancelled at 30 minutes in Clippy.
@@ -175,6 +187,10 @@ jobs:
           # A pull request is checked out as its merge into the base; the
           # parent before it is the base, so the two say what it changed.
           fetch-depth: 2
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       # Every crate's test binaries together outgrow the runner's free disk.
       # The runner's preinstalled .NET, Android and Haskell toolchains are
@@ -231,8 +247,9 @@ jobs:
 
       # The probe crate is Tauri-free, so it needs none of the GTK stack.
       # src-tauri does; on Windows nothing extra is required.
-      # The self-hosted runner's user has no sudo: the same packages are
-      # installed on that machine once, by its administrator.
+      # The self-hosted runner's user must have no sudo and no other way to
+      # root: the same packages are installed on that machine once, by its
+      # administrator, and a job there installs nothing.
       - name: Linux build dependencies, already on the self-hosted runner
         if: matrix.os == 'ubuntu-latest' && runner.environment == 'self-hosted'
         run: |
@@ -356,6 +373,12 @@ jobs:
         run: |
           set -o pipefail
           if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+            # Installed here on GitHub's runner only: the self-hosted
+            # runner's user has no sudo, and its administrator installs it.
+            if [ "${{ runner.environment }}" != "github-hosted" ]; then
+              echo "::error::gcc-mingw-w64-x86-64 is not installed on the self-hosted runner; see its setup"
+              exit 1
+            fi
             sudo apt-get -o DPkg::Lock::Timeout=60 install -y gcc-mingw-w64-x86-64
           fi
           rustup target add x86_64-pc-windows-gnu
@@ -410,11 +433,16 @@ jobs:
   # skipped while the runner is offline.
   harnesses:
     needs: plan
-    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.harnesses && !inputs.bench)) }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.harnesses && !inputs.bench)) }}
     runs-on: [self-hosted, linux, x64, corelens-ci]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -448,13 +476,18 @@ jobs:
   # build box's self-hosted runners, never on a push or a pull request.
   nightly-sim:
     needs: plan
-    if: ${{ github.event_name == 'schedule' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && github.event_name == 'schedule' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' }}
     runs-on: [self-hosted, linux, x64, corelens-ci, buildbox]
     timeout-minutes: 60
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -499,7 +532,7 @@ jobs:
   # is the artifact `bench-results`. Skipped while the runner is offline.
   bench:
     needs: plan
-    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
+    if: ${{ github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && needs.plan.outputs.run == 'true' && needs.plan.outputs.self_hosted == 'true' && github.event_name == 'workflow_dispatch' && inputs.bench }}
     # Always the same machine, so a run compares with the baseline taken there.
     runs-on: [self-hosted, linux, x64, corelens-ci, corelens-bench]
     # Two builds, then 22 bench runs of a few minutes each.
@@ -509,6 +542,10 @@ jobs:
         with:
           # The base is found from main's history.
           fetch-depth: 0
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -715,25 +752,16 @@ jobs:
           & "${{ github.workspace }}\scripts\sbom\cargo-auditable-runner.cmd" --version
           if ($LASTEXITCODE -ne 0) { Write-Host "::error title=SBOM::cargo-auditable-runner.cmd does not run (exit $LASTEXITCODE)"; exit 1 }
 
-      # The pass a copy shows to download its updates: read-only, for the
-      # repository the installers are kept in, compiled into the build
-      # below. A release without one could never update itself, and a pass
-      # that has ended is found here and not by the people using the copy.
-      # Only its answer is printed.
-      - name: The update pass reads the installers
-        uses: ./.github/actions/update-pass
-        with:
-          token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
-          required: ${{ startsWith(github.ref, 'refs/tags/v') }}
-
       # The updater's signature beside the installer, when the minisign key
       # is configured — a fork without the secret still builds, without it.
+      # The key signs; it is not compiled in, and nothing else that is
+      # secret is given to the build: a copy downloads its updates as public
+      # files and holds no credential.
       - name: Build bundles
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          CORELENS_UPDATE_TOKEN: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
         run: |
           $extra = @()
           if ("${{ matrix.os }}" -eq "windows-latest") {
@@ -762,6 +790,26 @@ jobs:
           # The product name has a space, which GitHub would turn into a full
           # stop on upload; the manifest needs the names as uploaded.
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi target/release/bundle/deb target/release/bundle/appimage
+
+      # Nothing that is handed out may hold a secret. The program that was
+      # built, and the page it carries (dist/, which the program holds
+      # compressed, where nothing can be found in it), are searched for a
+      # token, a password and a private key of any kind, and for the value
+      # of each secret this job holds; a finding names the kind and the
+      # place, never the value, and fails the job before anything is
+      # scanned, uploaded or published.
+      - name: No secret in the build
+        shell: bash
+        env:
+          NO_SECRETS_VALUES: TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,WINDOWS_CERTIFICATE_PASSWORD,VIRUSTOTAL_API_KEY
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+          VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+        run: |
+          built=target/release/corelens-desktop-ai
+          if [ -f "$built.exe" ]; then built="$built.exe"; fi
+          node scripts/no-secrets-in-build.mjs "$built" dist
 
       # An SBOM for what the installer carries of the application's own
       # build: the Rust executable (CycloneDX, and its embedded list audited)
@@ -818,16 +866,8 @@ jobs:
         id: ver
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      # One an engine flagged is kept for a week, to be sent to that engine's
-      # maker as a false alarm: the job has failed and nothing is published.
-      - name: Keep an installer the scan flagged
-        if: failure() && runner.os == 'Windows'
-        uses: actions/upload-artifact@v7
-        with:
-          name: FLAGGED-do-not-install
-          path: target/release/bundle/nsis/*.exe
-          retention-days: 7
-          if-no-files-found: ignore
+      # An installer an engine flagged is not uploaded anywhere: the job has
+      # failed, nothing is published, and the file ends with the runner.
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}-v${{ steps.ver.outputs.version }}
@@ -885,6 +925,19 @@ jobs:
         run: |
           npx tauri build --config src-tauri/tauri.offline.conf.json
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi
+
+      # Nothing that is handed out may hold a secret. The program that was
+      # built, and the page it carries (dist/), are searched for a token, a
+      # password and a private key of any kind, and for the value of each
+      # secret this job holds; a finding names the kind and the place, never
+      # the value, and fails the job before anything is scanned, uploaded or
+      # published.
+      - name: No secret in the build
+        shell: bash
+        env:
+          NO_SECRETS_VALUES: WINDOWS_CERTIFICATE_PASSWORD
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: node scripts/no-secrets-in-build.mjs target/release/corelens-desktop-ai.exe dist
 
       - name: The build's version, for the artifact name
         id: ver
@@ -971,18 +1024,33 @@ jobs:
       - name: The bridge tests on a Mac
         run: cargo test -p corelens-mcp --lib bridge
 
-      # The pass a copy shows to download its updates: read-only, for the
-      # repository the installers are kept in, compiled into the build
-      # below. A release without one could never update itself, and a pass
-      # that has ended is found here and not by the people using the copy.
-      # Only its answer is printed.
-      - name: The update pass reads the installers
-        uses: ./.github/actions/update-pass
-        with:
-          token: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
-          required: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # The application is compiled first, and nothing is bundled, signed or
+      # sent anywhere yet: what was compiled, and the page it carries, are
+      # searched for secrets in the next step, before the bundler signs the
+      # app and sends it to Apple to be notarized.
+      - name: Build the application
+        run: npm run tauri build -- --target universal-apple-darwin --no-bundle
 
-      # With the minisign key configured, the build also writes the
+      # Nothing that is handed out may hold a secret, and nothing that holds
+      # one is sent to Apple either. The program that was built, and the
+      # page it carries (dist/, which the program holds compressed, where
+      # nothing can be found in it), are searched for a token, a password
+      # and a private key of any kind, and for the value of each secret this
+      # job holds; a finding names the kind and the place, never the value,
+      # and fails the job before anything is bundled, notarized, uploaded or
+      # published.
+      - name: No secret in the build
+        env:
+          NO_SECRETS_VALUES: TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,APPLE_CERTIFICATE_PASSWORD,APPLE_API_KEY_P8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: node scripts/no-secrets-in-build.mjs target/universal-apple-darwin/release/corelens-desktop-ai dist
+
+      # The bundles are made from what was built and searched above
+      # (`tauri bundle` compiles nothing).
+      # With the minisign key configured, the bundler also writes the
       # update archive (Corelens-Desktop-AI.app.tar.gz) and its signature, which is
       # what an installed copy downloads when it updates itself. With the
       # identity and the notarization key in the environment the bundler
@@ -1008,7 +1076,6 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          CORELENS_UPDATE_TOKEN: ${{ secrets.UPDATE_DOWNLOAD_TOKEN }}
           CORELENS_NOTARY_WAIT_MINUTES: '15'
         run: |
           # Nothing more when there is an identity and no updater key, so
@@ -1023,15 +1090,18 @@ jobs:
           else
             echo "::notice title=Updater::TAURI_SIGNING_PRIVATE_KEY is not set, so no updater archive is produced"
           fi
+          bundle() { npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }
+          # Only where bundling what is built does not work, and only once
+          # the notarization key is out of the environment: built again.
           build() { npm run tauri build -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }
           if [ "${CORELENS_MAC_NOTARIZE:-}" != "1" ]; then
-            build
+            bundle
           else
             log="$RUNNER_TEMP/tauri-build.log"
             : > "$log"
             # Its own process group, so that all of it can be ended.
             set -m
-            build > "$log" 2>&1 &
+            bundle > "$log" 2>&1 &
             pid=$!
             set +m
             tail -n +1 -f "$log" &
@@ -1076,7 +1146,7 @@ jobs:
               sent_hash=$(code_hash)
               # From what is already built. Should that not work, built again,
               # which is slow and known to.
-              npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"} || {
+              bundle || {
                 echo "::warning title=Build::Bundling what was already built did not work, so it is built again."
                 build
               }
@@ -1089,6 +1159,21 @@ jobs:
             fi
           fi
           node scripts/asset-names.mjs target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos
+
+      # The application as it was bundled, everything in it, is searched
+      # the same way once more: what the bundler laid beside the program is
+      # handed out too. A finding fails the job before anything is uploaded
+      # or published.
+      - name: No secret in the application
+        env:
+          NO_SECRETS_VALUES: TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,APPLE_CERTIFICATE_PASSWORD,APPLE_API_KEY_P8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)
+          node scripts/no-secrets-in-build.mjs "$app"
 
       # The app as it ships: its signature holds for everything in it.
       - name: The app's signature

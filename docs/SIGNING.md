@@ -1,6 +1,8 @@
 # Signing
 
-Three different signatures are involved, and one pass for downloads
+Three different signatures are involved. No secret is compiled into the
+application: the keys below sign what is built and stay outside it, and a
+copy downloads its updates as public files
 ([Where an update's installer comes from](#where-an-updates-installer-comes-from)).
 
 | | What it proves | State |
@@ -27,50 +29,52 @@ repository and backed up.
 
 ## Where an update's installer comes from
 
-| Secret | Value |
-| --- | --- |
-| `UPDATE_DOWNLOAD_TOKEN` | a fine-grained personal access token: resource owner Ritaj LLC, the one repository `corelens-desktop-ai-installers`, *Contents: Read-only* |
+The installers of a release are public files: release assets of the public
+repository `Ritaj-LLC/corelens-desktop-ai-public`, release `vX.Y.Z`, at
+`https://github.com/Ritaj-LLC/corelens-desktop-ai-public/releases/download/vX.Y.Z/<file name>`.
+A copy downloads one as anybody could, with no credential: **no secret is
+compiled into the application**, and no secret is given to a build to be
+compiled in. Where a download comes from is not what makes it safe to
+install. The signature above is: a copy installs only what verifies against
+the public key it was built with, so a file that was changed, or one put at
+another address, is refused.
 
-The installers of a release are not open to the public. They are kept as
-release assets of a private repository that holds nothing else, and a
-release build compiles in that token as the pass a copy shows when it
-downloads an update (`CORELENS_UPDATE_TOKEN`, read by `updater.rs`). The
-application shows it to an asset of that repository on `api.github.com`
-and to no other address, and only for the download: the check that asks
-`updates.ritajit.com` carries no pass. The signature above is still what
-decides whether a download is installed.
-
-- A release build stops when the secret is missing or cannot read the
-  repository (*The update pass reads the installers*), so a release whose
-  copies could not update is not built. The job *update pass check*, run
-  by hand, tries the same thing in a minute: after the token is made or
-  replaced, and before a release is spent finding out.
+- Each build is searched before anything of it is uploaded, and on a Mac
+  before the app is signed or sent to Apple
+  (`scripts/no-secrets-in-build.mjs`, the step *No secret in the build*):
+  the program and the page it carries (`dist/`, which the program holds
+  compressed), for a GitHub token, a private key, a minisign secret key, the keys of
+  the usual services, and the value of each secret the job holds. A finding
+  fails the build and names the kind and the place, never the value. The
+  local build scripts run the same search.
 - After the release's build has finished, `scripts/publish-update.sh X.Y.Z`
-  puts its two update files in that repository and the update file, with
-  each installer at its asset there, at the update address.
-- When that puts a newer version at the address, the update file that was
-  live is kept as `before/X.Y.Z.json`, X.Y.Z being the newer version, in
-  the same commit. It is what a copy of X.Y.Z asks when its person chooses
-  to go back to the previous version, so the release before stays
-  installable, signature and all. Each release has a file of its own,
-  written once and never written over: a later release, a patch of an
-  earlier line or a release put back with `--older` does not change what
-  another version goes back to. A second run for the same version changes
-  no file, and `--older` writes none under `before/`. A release whose file
-  is not there offers its copies nothing to go back to; the script says so
-  when it ends.
-- The pass can be read out of the application by someone who has it. It
-  opens nothing but the installers, which that person already has.
-- The Windows installer of every release is still sent to VirusTotal to be
+  takes its two update files from the source repository's release, checks
+  them against the release's checksums, puts them in a release of the
+  public repository, and puts the update file, with each installer at its
+  public address, at the update address. That one file is written there.
+  A second run for the same version changes nothing, and pushes a commit
+  whose push did not arrive the first time. An older version than the one
+  at the address is refused unless `--older` is said.
+- The Windows installer of every release is sent to VirusTotal to be
   scanned (below), whose partners and paying users can fetch what is sent
-  there. So the installer, and the pass in it, reach people it was not
-  handed to. If the pass is found there and withdrawn, copies built with it
-  are updated by hand once and the next release carries a new one. The
-  choice is between that scan and keeping the installer wholly closed; the
-  scan is kept.
-- A copy can update itself for as long as its pass lasts. When the token
-  ends or is replaced, copies built with it are updated by hand once; put
-  the new token in the secret before the next release.
+  there. It holds nothing that is not public already.
+
+### Versions up to 2.33.1
+
+Versions up to 2.33.1 were built with a read-only token for a repository
+that is not open to the public, where the installers were kept then, and
+show it only when they download from there. Those copies update to a later
+version from the public address like any other, since the update file
+names it, and nothing is put in that repository any more.
+
+What still reads it is those versions' own "Go back to the previous
+version": the file each of them asks, written when it was released and
+left at the update address as it is, names an address there. That stops
+working once the token is revoked; an earlier version is then installed
+from its installer. Later versions have no such button.
+
+Once copies have moved to a later version, the token is revoked and the
+repository secret that held it is deleted.
 
 ## Authenticode, when there is a certificate
 

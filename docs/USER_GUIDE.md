@@ -828,7 +828,7 @@ Autosave writes about two and a half seconds after you stop editing. The top bar
 says either *Unsaved changes* or *Saved* with a time.
 
 What is not saved yet is also saved when you close the window, quit, install
-an update, go back a version or close the project. That takes a moment at
+an update or close the project. That takes a moment at
 most; if the save fails, or has not ended after five seconds, Corelens says
 so and asks: **Keep open**, or **Close without saving**. Work you closed
 without saving is offered to you when you next open the project on this
@@ -3452,9 +3452,8 @@ not be reached.
 A newer version shows its date and, under **What changed**, its release
 notes. **Install and restart** downloads it, checks its signature against
 the key built into Corelens, runs the installer and starts the new version.
-The installer is kept where only a copy of Corelens can fetch it. If the
-download is refused, this copy is no longer let in: ask the publisher for
-the installer and install it by hand once.
+The installer is a public file on the publisher's page on GitHub, and
+Corelens holds no password or key for it.
 Windows asks for an administrator's approval, as it did when you first
 installed; a download whose signature does not match is refused and says so.
 Save your work before you press it.
@@ -3466,90 +3465,13 @@ this page. If the check fails quietly — a machine with no route out, say —
 nothing is announced, and this page says why if you look. Untick it and
 Corelens goes back to contacting nobody.
 
-## Go back to the previous version
-
-If a new version does not work for you, Corelens can put the version before
-it back, from inside the app. On the start screen press **Settings**, then
-**Updates**, and under **Go back to the previous version** press
-**Ask for the previous version**. That sends one request to the publisher's
-update address, `updates.ritajit.com`, which names the version you have, and
-the line beside the button says which version came before this one, or that
-there is none to go back to. Each version has a file of its own there, so
-what you are offered is the version yours replaced, whatever has been
-released since. If the address cannot be reached, or answers with anything
-but that file, Corelens says so and offers nothing. Asking downloads nothing
-and changes nothing.
-
-Going back downloads that version's signed installer, checks its signature
-against the key built into Corelens, closes Corelens and starts it again as
-the earlier version. Your system may ask for an administrator's approval, as
-it does for an update, and Corelens stays on the screen until the installer
-has started. Running checks stop and terminal sessions are closed. A
-collection, a crawl, a sweep, a backup, a diagnosis, a change or an answer
-that is still running has to finish first, and Corelens says which one is.
-
-While the installer is downloading, **Cancel going back** calls it off:
-nothing has been changed by then. Once Corelens has begun to stop its checks
-it can no longer be called off.
-
-You choose what happens to your data:
-
-- **Keep my data as it is now.** Everything you did in the newer version
-  stays, and the earlier version opens it. This is what is chosen unless
-  you choose otherwise.
-- **Put back my data as it was before this version.** Before a new version
-  first opens your data, Corelens keeps one copy of it as it was. This puts
-  that copy back. Your data as it is now is set aside first, whole, in a
-  file whose name you are shown, and is never deleted for you. What you did
-  since the copy is in that file, and not in the data put back. It is
-  offered only when the copy was taken the last time the version you are
-  running first opened your data, when the earlier version can open it, and
-  not while Corelens is read-only.
-
-Corelens asks once more before it starts. If the installer does not take
-over, because the download failed or the approval was not given, Corelens
-stays the version it is, puts back any data it had set aside, and says so.
-Checks it had stopped by then are for you to start again.
-
-If the installer was started and never finished, because it was cancelled
-or the computer was turned off, the version you had starts again. Before it
-opens your data it looks at what it left: where it had put the copy back and
-nothing has touched the data since, it puts the data it had set aside back
-in its place, and a line at the top of the window says what it did until you
-press **Understood**. Where the earlier version did run, nothing is put
-back: the data it worked on stays your data, and the data set aside stays in
-its file.
-
-Under **The copy kept before this version** the copy is listed with its date
-and size, with **Show in folder** and **Delete this copy**. Under
-**Data set aside** each file that was set aside is listed the same way. Both
-hold everything your data held at that time, saved logins in their encrypted
-form included, and also a project or a workspace you have deleted since, so
-delete them when you no longer need them. There is one copy: the next new
-version replaces it with its own.
-
-**Put this data back** makes a file of data set aside your data again. It is
-done when Corelens next starts: your data as it is then is first set aside,
-whole, in a file of its own, and the file you chose takes its place. Until
-you close Corelens, **Call that off** undoes the request. Data that a newer
-version set aside is not put back by an older one.
-
-Version 2.31.0 and the versions before it do not have this part of
-Settings: after going back to one of them, the copy and any data set aside
-are still on this computer, and that version can neither show nor delete
-them. Corelens says so before you go back, with the folder they are in,
-`before-update` in its data folder. Delete them on this page first, or in
-that folder afterwards.
-
-The copy is of the database: projects, settings, saved logins, the address
-register, collected runs and the ledger. It does not hold what Corelens
-keeps elsewhere: backups, exports and session logs in the folders you chose,
-projects kept in a company folder, the files of a run kept beside the
-database, logs, the licence file, the undo history, or anything in the
-system's keychain. Those stay as they are whichever you choose.
-
-Where an administrator has turned the update check off, going back is off
-too.
+To return to an earlier version, install that version's installer over
+this one. Versions after 2.31.0 and before 2.34.1 kept a copy of your data
+before they first opened it, and any data they set aside, in the folder
+`before-update` of Corelens's data folder. This version neither makes nor reads such files,
+and leaves that folder as it is: the files hold everything your data held at
+that time, saved logins in their encrypted form included, so delete the
+folder when you no longer need them.
 
 ## AI chat: turning it on, and what a question sends
 
@@ -3664,6 +3586,20 @@ way: the dialog shows the exact commands, and one that can restart, erase
 or interrupt needs the device's name typed. Corelens cannot take a command
 back once it is sent. It answers yes where the device asks to confirm an
 approved command, and no where it asks to save the configuration first.
+
+A Windows server is read over remote PowerShell (WinRM), over HTTPS on
+port 5986 with the server's certificate checked: issued for the device's name
+or address, by an authority this computer trusts, and in date. If the check
+fails, nothing is sent and the answer says why; Corelens does not switch to
+HTTP by itself. A server needs a certificate for its name and a WinRM HTTPS
+listener that uses it. Where a server has neither and you trust its network,
+tick **Allow unencrypted HTTP for this server** in the device's inspector,
+under **Windows server: how Corelens connects**. Over HTTP (port 5985) the
+login and the session are not protected by a certificate, and a machine that
+answers at that address can capture the login attempt, so the warning is
+shown beside the switch, on a plan's card and under every answer read that
+way. Only you can change that switch, and it is kept for that one server in
+that project on this computer.
 
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,

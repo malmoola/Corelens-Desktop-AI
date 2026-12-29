@@ -576,19 +576,6 @@ pub fn permit_update_check() -> Result<(), String> {
     Ok(())
 }
 
-/// Going back to the version before asks the same address and fetches an
-/// installer as an update does: where the update check is off, so is it.
-pub fn permit_going_back() -> Result<(), String> {
-    let p = current();
-    if p.update_check_off {
-        return Err(p.refusal(
-            "updateCheck",
-            "Going back to the previous version is turned off on this computer, as checking for updates is.",
-        ));
-    }
-    Ok(())
-}
-
 pub fn permit_telnet() -> Result<(), String> {
     let p = current();
     if p.telnet_off {

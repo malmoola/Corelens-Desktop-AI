@@ -1835,7 +1835,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 64] = [
+pub(crate) const SETTABLE: [&str; 65] = [
     "backupFolder",
     "exportFolder",
     // The company folder every engineer's machine sees, where
@@ -1982,6 +1982,12 @@ pub(crate) const SETTABLE: [&str; 64] = [
     crate::connected::LOCAL_NAMES_KEY,
     // How long a slow device is waited for while signing in; seconds.
     crate::device_wait::KEY,
+    // The Windows servers of a project that may be reached over
+    // unencrypted HTTP, as one JSON list of addresses. Per project and
+    // kept on this computer, so a project brought from elsewhere never
+    // arrives with it. Written from the device's inspector only: no tool
+    // of the assistant's stores a setting.
+    crate::windows::HTTP_SERVERS,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.
@@ -2022,11 +2028,6 @@ pub fn set_setting(
     db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
     if key == crate::device_wait::KEY {
         crate::device_wait::apply(value.as_deref());
-    }
-    // The page names the version it is once it has loaded; a version named
-    // there later is one that has had the data since.
-    if key == db::LAST_SEEN_VERSION_KEY {
-        crate::kept::page_named(&conn, value.as_deref(), env!("CARGO_PKG_VERSION"));
     }
     Ok(())
 }

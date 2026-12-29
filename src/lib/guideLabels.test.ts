@@ -31,7 +31,6 @@ const LABELLED = [
   'The ledger',
   'When something goes wrong',
   'Install for a whole organization',
-  'Go back to the previous version',
   'Compare a backup with the device now',
 ];
 

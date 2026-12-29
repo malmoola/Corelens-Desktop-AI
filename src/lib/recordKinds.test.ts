@@ -11,7 +11,6 @@ const RUST = fileURLToPath(new URL('../../src-tauri/src/', import.meta.url));
 const NAMED: [string, RegExp][] = [
   ['device_ledger.rs', /^pub const \w+: &str = "([a-z_]+\.[a-z_]+)";/gm],
   ['advisories.rs', /^pub const \w+: &str = "(advisories\.[a-z_]+)";/gm],
-  ['kept.rs', /^pub const \w+_KIND: &str = "([a-z_.]+)";/gm],
   ['mcp/ledger.rs', /^pub const \w+_KIND: &str = "([a-z_.]+)";/gm],
   ['mcp/ledger_sign.rs', /^pub const \w*KIND: &str = "([a-z_.]+)";/gm],
   ['mcp/ledger_file.rs', /^pub const RECORD_EXPORTED: &str = "([a-z_.]+)";/gm],

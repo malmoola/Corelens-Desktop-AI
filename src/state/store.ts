@@ -685,7 +685,7 @@ export type NotSaved =
   | { why: 'conflict'; at: number };
 
 /** What the window is about to go for. */
-export type LeavingWhy = 'close' | 'quit' | 'update' | 'goBack';
+export type LeavingWhy = 'close' | 'quit' | 'update';
 
 /** How long the last save of a project about to be let go of is waited for. */
 export const SAVE_LIMIT_MS = 5000;
@@ -2585,7 +2585,7 @@ export async function closeWithoutSaving(get: () => Store, notSaved: NotSaved, w
     : notSaved.why === 'late' ? t('leaving.late', { seconds: SAVE_LIMIT_MS / 1000 })
     : t('leaving.conflict', { when: when(notSaved.at) });
   const after = keptForRecovery(get) ? t('leaving.offered') : t('leaving.lost');
-  const yes = what === 'update' ? t('leaving.yesUpdate') : what === 'goBack' ? t('leaving.yesGoBack') : t('leaving.yes');
+  const yes = what === 'update' ? t('leaving.yesUpdate') : t('leaving.yes');
   // A save that was only slow, or an autosave tried again, may go through
   // while the question stands: nothing is unsaved then, and what was asked
   // for goes ahead.

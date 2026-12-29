@@ -1,7 +1,7 @@
 /**
  * Every action in Settings that takes away something a person made or
- * saved (chats, the AI's activity record, a key, a login, a connection, a
- * kept copy, the vault) asks first, in the window's own question
+ * saved (chats, the AI's activity record, a key, a login, a connection,
+ * the vault) asks first, in the window's own question
  * (lib/ask.ts), so that each asks the same way: what goes, a button that
  * keeps it in front, and one that goes ahead. One click on Clear all chats
  * used to delete every project's conversations with no question asked.
