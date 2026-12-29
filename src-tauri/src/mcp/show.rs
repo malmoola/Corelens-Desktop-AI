@@ -696,10 +696,17 @@ pub fn explain(address: &str, port: u16, e: &SshError) -> String {
         SshError::AuthFailed { .. } => format!("{address} rejected every saved login tried for it. The engineer can check the device's login in Corelens."),
         SshError::AuthTimeout { timeout, .. } => format!("Logging in to {address} did not finish within {}s; if it asks for a second factor (a Duo push), it was not approved in time.", timeout.as_secs()),
         SshError::NoPrompt { .. } => format!("{address} accepted the login but never showed a command prompt, so no command was sent."),
+        SshError::CommandTimeout { last_seen, .. } if e.timed_out_logging_in() => format!("{address} accepted the login and then showed no command prompt, so no command was sent{}. A device whose management side is busy or in trouble does this, after a commit for one: sign in to it yourself to see how it is, and try again later.", last_seen.trim_end()),
         SshError::CommandTimeout { command, .. } => format!("{address} stopped answering while running `{command}`; nothing more came within {}s. The VPN may have dropped, or the command takes too long: try a narrower one.", COMMAND.as_secs()),
         SshError::OutputTooLarge { command, .. } => format!("`{command}` produced far more output than can be returned and was abandoned. Narrow it with a pipe filter (| include …, | section …)."),
         other => format!("{address}: {other}"),
     }
+}
+
+/// Whether [`explain`] said that nothing answered at the address at all:
+/// no login was sent, so asking again costs none.
+pub(crate) fn nothing_answered(said: &str) -> bool {
+    said.contains("does it route that subnet?") || said.contains("refused the connection on port")
 }
 
 /// What a successful run returns, before redaction.
@@ -1675,11 +1682,29 @@ mod tests {
             timeout.contains("did not answer within 10s") && timeout.contains("VPN"),
             "{timeout}"
         );
+        assert!(nothing_answered(&timeout) && nothing_answered(&route));
         let key = explain(
             "192.0.2.9",
             22,
             &SshError::HostKeyChanged("fingerprint differs".into()),
         );
         assert!(key.contains("host key"), "{key}");
+        assert!(!nothing_answered(&key));
+        let mute = SshError::CommandTimeout {
+            host: "h".into(),
+            command: "<login>".into(),
+            last_seen:
+                "Last login: today\r\n\r\nInvalid user. Please login using a valid account.\r\n"
+                    .into(),
+        };
+        let mute = explain("192.0.2.9", 22, &mute);
+        assert!(
+            mute.contains("accepted the login")
+                && mute.contains("Please login using a valid account.")
+                && !mute.contains("VPN"),
+            "{mute}"
+        );
+        let login = SshError::AuthFailed { host: "h".into() };
+        assert!(!nothing_answered(&explain("192.0.2.9", 22, &login)));
     }
 }

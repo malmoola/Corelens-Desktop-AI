@@ -149,6 +149,7 @@ async fn main() {
                     .collect(),
                 login_classes: Vec::new(),
                 follow_anywhere: false,
+                targets_only: false,
             };
             collected(
                 &hosts,

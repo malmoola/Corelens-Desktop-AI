@@ -202,7 +202,7 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
     await chip("Servers").click();
     const everything = step("seeds").locator('[data-region="follow-anywhere"] input');
     const note = () => step("seeds").locator('[data-region="follow-anywhere-note"]').textContent();
-    check(`${which}: Discover everything sits under the subnets, off by default`, (await everything.count()) === 1 && !(await everything.isChecked()) && !(await everything.isDisabled()) && /no boundary|outside/.test(await note()), await note());
+    check(`${which}: Discover everything sits under the subnets, off by default`, (await everything.count()) === 1 && !(await everything.isChecked()) && !(await everything.isDisabled()) && /only the addresses you start from|outside/.test(await note()), await note());
     await everything.check();
     await settle(page);
     check(`${which}: ticked, the note says neighbours are followed wherever they are`, (await everything.isChecked()) && /wherever they are/.test(await note()), await note());

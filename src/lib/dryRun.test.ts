@@ -49,7 +49,8 @@ describe('a crawl dry run', () => {
   });
 
   it('warns when there is no subnet limit, without promising that the way out is followed', () => {
-    const line = dryRun({ ...base, subnets: [] }, label, 'x').limits[1];
+    expect(dryRun({ ...base, subnets: [] }, label, 'x').limits[1]).toBe(t('dryRun.targetsOnly'));
+    const line = dryRun({ ...base, subnets: [], followAnywhere: true }, label, 'x').limits[1];
     expect(line).toMatch(/No subnet limit/);
     expect(line).toMatch(/next hop of a default route on a public address is still not followed/);
   });
@@ -257,7 +258,7 @@ describe('a collector dry run', () => {
     const none = dryRun({ ...base, subnets: ['10.20.0.0/16'] }, label, 'x').limits;
     expect(none.some((l) => /public range/.test(l))).toBe(false);
     // With no limit nothing public is followed at all, and the line says so.
-    const open = dryRun({ ...base, subnets: [] }, label, 'x').limits;
+    const open = dryRun({ ...base, subnets: [], followAnywhere: true }, label, 'x').limits;
     expect(open).toContain(t('dryRun.collectorNoLimit'));
     expect(t('dryRun.collectorNoLimit')).toMatch(/public address is drawn and never logged in to/);
   });

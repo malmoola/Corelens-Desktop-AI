@@ -260,7 +260,8 @@ describes what is checked.
 own documents on this computer. They come from the open project's
 documents folder (the project's *Settings → AI in this project*) and the
 library folder (*Settings → AI* on the start screen): designs, IP plans, MOPs, runbooks and vendor guides in Word,
-Excel, PowerPoint, PDF, Markdown or text. A search returns the
+Excel, PowerPoint, PDF, Markdown, text, HTML,
+CSV, JSON or YAML. A search returns the
 best-matching sections, each named by its document and headings; a read
 returns one section or the whole document with line numbers. What is
 returned passes the same redaction as every other result. Nothing is

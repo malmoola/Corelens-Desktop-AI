@@ -214,6 +214,15 @@ pub fn notes(conn: &Connection, project_id: &str, from: i64) -> rusqlite::Result
         .collect())
 }
 
+/// The newest message of the project's conversation, notes aside.
+pub fn last_id(conn: &Connection, project_id: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM ai_chat WHERE project_id = ?1 AND substr(body, 1, 15) <> '{\"role\":\"note\",'",
+        [project_id],
+        |r| r.get(0),
+    )
+}
+
 /// The project's messages, oldest first; the last `limit`. Notes are not
 /// messages and are not among them.
 pub fn list(conn: &Connection, project_id: &str, limit: i64) -> rusqlite::Result<Vec<Row>> {

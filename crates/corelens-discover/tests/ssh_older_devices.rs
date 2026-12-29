@@ -565,3 +565,60 @@ async fn a_device_with_only_3des_is_reached_with_the_older_algorithms_alone() {
     );
     assert_eq!(seen.logins.load(Ordering::SeqCst), 0);
 }
+
+/// A server on the loopback that says it is `version`.
+async fn serve_as(version: &'static str) -> (u16, Arc<Seen>) {
+    let config = Arc::new(server::Config {
+        server_id: russh::SshId::Standard(version.into()),
+        auth_rejection_time: Duration::from_millis(1),
+        keys: vec![ed25519_key()],
+        ..Default::default()
+    });
+    let seen = Arc::new(Seen::default());
+    let handler = OldDevice {
+        group: DH_GROUP14,
+        seen: Arc::clone(&seen),
+    };
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (config, handler) = (Arc::clone(&config), handler.clone());
+            tokio::spawn(async move {
+                let _ = server::run_stream(config, stream, handler).await;
+            });
+        }
+    });
+    (port, seen)
+}
+
+/// A discovery's session to a server that says it runs on Windows ends
+/// before any login, the question of which logins it takes included. The
+/// same server is logged in to where the person asked for that, and one
+/// that says anything else is logged in to by a discovery.
+#[tokio::test]
+async fn a_discovery_sends_no_login_to_a_windows_ssh_server() {
+    let to = |port: u16, refuse_windows: bool| async move {
+        let options = SshOptions {
+            refuse_windows,
+            ..options(port)
+        };
+        let (login, handshake) = (login(), handshake(false));
+        Device::open_for_engine("127.0.0.1", &login, options, store(), &handshake, None).await
+    };
+    let (port, seen) = serve_as("SSH-2.0-OpenSSH_for_Windows_9.5").await;
+    let refused = refusal(to(port, true).await);
+    assert!(
+        matches!(refused.error, SshError::WindowsHost { .. }),
+        "{}",
+        refused.error
+    );
+    assert!(refused.ssh_answered, "telnet is not tried after it");
+    assert_eq!(seen.logins.load(Ordering::SeqCst), 0, "no login was sent");
+
+    to(port, false).await.expect("a person's own").close().await;
+    let (port, _) = serve_as("SSH-2.0-Cisco-1.25").await;
+    to(port, true).await.expect("a switch").close().await;
+}

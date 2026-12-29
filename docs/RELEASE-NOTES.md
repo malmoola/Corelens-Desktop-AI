@@ -2,6 +2,64 @@
 
 Newest first.
 
+## 2.34.0 — 2026-12-29
+
+Ask AI carries out a whole job on your firewalls and Windows servers from
+your own document, approved once.
+
+**Added**
+- **One approval for a whole job.** Ask AI turns your document into a plan
+  over several devices. The card shows every line, check and undo and where
+  in your document it comes from. Approved, it runs without asking again and
+  stops at the first step that fails. A repair with any new line comes back
+  for your approval.
+- **Take it all back.** One button undoes a plan, last step first. Commands
+  that cannot be undone are marked.
+- **Windows servers.** Ask AI reads a Windows server over remote PowerShell
+  and changes it through a plan: groups, accounts, group policy, signing a
+  certificate.
+- **Certificates between a Palo Alto firewall and your Windows authority.** A
+  plan makes the request on the firewall, has it signed and puts the
+  certificate back. The private key stays on the firewall.
+- **Long jobs keep their thread.** Where a job stands is written down after
+  every step and shown above the chat. Work runs in parts of at most seven
+  steps, with a pause for your review if you want one.
+- **A login type for Windows servers** in Saved logins. It is never offered
+  to a network device.
+- **The context size of a local model** has a slider, up to what the model
+  holds. LM Studio (0.4.0 or later) can load the model with that size from
+  Corelens.
+- **Documents in more formats**: HTML, CSV, JSON and YAML, and files built
+  from tasks or manuals as well as numbered runbooks.
+
+**Changed**
+- **Discovery stays inside the subnets you list.** With none listed and
+  Discover everything not ticked, only the addresses you start from are
+  logged in to.
+- **Discovery sends no login to a Windows computer**, whatever is ticked.
+- **A saved login written as DOMAIN\name or name@domain is no longer tried on
+  every device in turn.** Choose it as the run's login, or save it on the
+  device.
+- **A local model is told about the everyday tools first** and adds the
+  others when it needs them, which leaves it more room.
+- Ollama is asked for 64K of context unless you set another size.
+
+**Fixed**
+- **A firewall that is slow to open an SSH session is waited for.** Some small
+  firewalls take 10 to 30 seconds before they say anything, and Corelens gave
+  up after 8 to 10. It now waits up to 45 seconds for the first answer, in
+  discovery, Ask AI, changes and the terminal.
+- **A commit on a Palo Alto firewall may take 40 minutes** instead of 15, and a
+  plan waits up to 5 minutes for a firewall that is away after its commit.
+
+**Known**
+- Behind a jump server, a Windows computer is recognised only by its SSH
+  server.
+- A plan that stopped cannot be repaired once Corelens was closed, since what
+  was typed on its card is never kept. Ask for a new plan of what is left.
+- PAN-OS 10.2 has no command that moves a GlobalProtect client
+  authentication entry; do that in its web page.
+
 ## 2.33.1 — 2026-12-28
 
 Diagnose network reads a Palo Alto firewall's routes correctly.

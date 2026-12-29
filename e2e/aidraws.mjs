@@ -237,7 +237,7 @@ await page.addInitScript(({ p, script, servers, run }) => {
         chatEnabled: true, agreed: true, provider: "anthropic",
         models: { anthropic: "claude-opus-5-5", openai: "gpt-6-astra", ollama: "qwen3", local: "example/model-a" },
         openaiBaseUrl: "https://api.openai.com/v1", openaiStyle: "responses", ollamaBaseUrl: "http://localhost:11434",
-        contextTokens: { ollama: 32768, local: 32768 }, localBaseUrl: "http://localhost:1234/v1",
+        contextTokens: { ollama: 65536, local: 32768 }, localBaseUrl: "http://localhost:1234/v1",
         maxToolCalls: 40, toolOutputChars: 12000, chatRetentionDays: 90, auditRetentionDays: 90, proposalTimeoutMinutes: 10,
         keys: { anthropic: true, openai: false }, mayChange: { anthropic: true, openai: true, ollama: false, snowflake: true, local: false },
       });

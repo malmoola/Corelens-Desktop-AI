@@ -1774,7 +1774,7 @@ pub(crate) async fn panos_leave(cli: &mut Cli<'_, '_>, admin: &Admin) {
 
 /// How long a PAN-OS commit is waited for. A commit is a job that can
 /// outlast the session's limit for one command on a small model.
-pub const PANOS_COMMIT: std::time::Duration = std::time::Duration::from_secs(900);
+pub const PANOS_COMMIT: std::time::Duration = std::time::Duration::from_secs(2400);
 
 /// How the reason of a PAN-OS commit that got no answer begins: it may
 /// still be running on the device, and may yet commit what was typed.

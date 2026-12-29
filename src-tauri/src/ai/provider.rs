@@ -1122,12 +1122,24 @@ pub async fn post_json(
     headers: &[(String, String)],
     body: &Value,
 ) -> Result<Value, ProviderError> {
+    post_json_within(provider, url, headers, body, Duration::from_secs(20)).await
+}
+
+/// [`post_json`] with `wait_for` as long as the answer may take: loading a
+/// model reads all of it from the disk.
+pub async fn post_json_within(
+    provider: &dyn Provider,
+    url: &str,
+    headers: &[(String, String)],
+    body: &Value,
+    wait_for: Duration,
+) -> Result<Value, ProviderError> {
     let http = client(url)?;
     let mut rb = http.post(url).header("content-type", "application/json");
     for (k, v) in headers {
         rb = rb.header(k.as_str(), v.as_str());
     }
-    let r = tokio::time::timeout(Duration::from_secs(20), rb.body(body.to_string()).send())
+    let r = tokio::time::timeout(wait_for, rb.body(body.to_string()).send())
         .await
         .map_err(|_| {
             record(
@@ -1137,9 +1149,9 @@ pub async fn post_json(
                 headers,
                 Some(body),
                 None,
-                "(no answer within 20 seconds)",
+                &format!("(no answer within {} seconds)", wait_for.as_secs()),
             );
-            ProviderError::Network("no answer within 20 seconds".into())
+            ProviderError::Network(format!("no answer within {} seconds", wait_for.as_secs()))
         })?
         .map_err(|e| {
             let why = clean_error(&e);

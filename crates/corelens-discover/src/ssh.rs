@@ -150,9 +150,15 @@ pub struct Bastion {
 #[derive(Clone, Debug)]
 pub struct SshOptions {
     pub port: u16,
-    /// How long to wait for a TCP connection and key exchange. Short: an
-    /// unreachable device should fail fast so a crawl keeps moving.
+    /// How long to wait for a TCP connection. Short: an unreachable device
+    /// should fail fast so a crawl keeps moving. The banner and the key
+    /// exchange after it have times of their own.
     pub connect_timeout: Duration,
+    /// How long a device that took the connection may stay silent before
+    /// its banner: a small firewall in FIPS mode sends it after 10 to 23
+    /// seconds, and longer while it commits. One that has begun to answer
+    /// has [`HANDSHAKE_WAIT`] more for the key exchange.
+    pub silent_wait: Duration,
     /// How long to wait for authentication to complete. Long, because a Duo
     /// push waits on a person. Kept separate from `connect_timeout` for
     /// exactly that reason — one is a network fact, the other is human.
@@ -182,6 +188,11 @@ pub struct SshOptions {
     /// secrets are redacted there; the boundary above still holds for the
     /// debug log, which never sees any of this.
     pub support_capture: Option<Arc<crate::support::SupportCapture>>,
+    /// Send no login to an SSH server that says it runs on Windows
+    /// ([`crate::windowshost`]): the session ends as
+    /// [`SshError::WindowsHost`]. For a discovery; a person's own session
+    /// goes where the person says.
+    pub refuse_windows: bool,
 }
 
 impl Default for SshOptions {
@@ -189,11 +200,13 @@ impl Default for SshOptions {
         Self {
             port: 22,
             connect_timeout: Duration::from_secs(8),
+            silent_wait: SILENT_WAIT,
             auth_timeout: Duration::from_secs(90),
             command_timeout: Duration::from_secs(60),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             login_transcript: None,
             support_capture: None,
+            refuse_windows: false,
         }
     }
 }
@@ -395,6 +408,10 @@ pub enum SshError {
         said_again(.again)
     )]
     KeyExchange { host: String, again: bool },
+    /// A Windows computer, which a discovery does not log in to
+    /// ([`crate::windowshost`]). `why`: what says it is one.
+    #[error("{host} is a Windows computer ({why}); a discovery does not log in to one, so no login was sent")]
+    WindowsHost { host: String, why: &'static str },
 }
 
 /// Whether an I/O error is the system's resolver saying it found no
@@ -517,6 +534,9 @@ pub(crate) struct Verifier {
     pub(crate) rejection: Arc<std::sync::Mutex<Option<String>>>,
     /// The algorithms the key exchange agreed on, once it has.
     pub(crate) negotiated: Arc<std::sync::Mutex<Option<Negotiated>>>,
+    /// Set where a server that says it runs on Windows is to be refused,
+    /// and true once one was.
+    pub(crate) windows: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// The algorithms one SSH key exchange agreed on: names only, nothing
@@ -589,8 +609,15 @@ impl client::Handler for Verifier {
         &mut self,
         _shared_secret: Option<&[u8]>,
         names: &russh::Names,
-        _session: &mut client::Session,
+        session: &mut client::Session,
     ) -> Result<(), Self::Error> {
+        // Before any login: the connection ends here.
+        if let Some(refused) = &self.windows {
+            if crate::windowshost::says_windows(session.remote_sshid()) {
+                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(russh::Error::UnknownKey);
+            }
+        }
         if let Ok(mut n) = self.negotiated.lock() {
             *n = Some(Negotiated::of(names));
         }
@@ -1220,6 +1247,7 @@ impl Device {
         let rejection = Arc::new(std::sync::Mutex::new(None));
         let jump_store = Arc::clone(&store);
         let negotiated: Arc<std::sync::Mutex<Option<Negotiated>>> = Default::default();
+        let windows = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // One for each connection made: the handshake takes it.
         let verifier = || Verifier {
             host: host.to_string(),
@@ -1227,6 +1255,7 @@ impl Device {
             store: Arc::clone(&store),
             rejection: Arc::clone(&rejection),
             negotiated: Arc::clone(&negotiated),
+            windows: options.refuse_windows.then(|| Arc::clone(&windows)),
         };
 
         // An engine's session offers the older algorithms only where a
@@ -1255,20 +1284,14 @@ impl Device {
         let mut jump = None;
         let connected = match (through, handshake) {
             (None, None) => {
-                match timeout(
-                    options.connect_timeout,
-                    client::connect(config, (host, options.port), verifier()),
+                handshaken(
+                    host,
+                    options.port,
+                    (options.connect_timeout, options.silent_wait),
+                    config,
+                    verifier(),
                 )
-                .await
-                {
-                    Err(_) => {
-                        return Err(SshError::ConnectTimeout {
-                            host: host.to_string(),
-                            timeout: options.connect_timeout,
-                        })
-                    }
-                    Ok(r) => r,
-                }
+                .await?
             }
             _ => {
                 // The TCP connection within the connect timeout; the banner
@@ -1342,6 +1365,13 @@ impl Device {
             }
         };
         let mut handle = match connected {
+            Err(_) if windows.load(std::sync::atomic::Ordering::SeqCst) => {
+                ssh_answered();
+                return Err(SshError::WindowsHost {
+                    host: host.to_string(),
+                    why: "its SSH server says so",
+                });
+            }
             Err(e) => {
                 // A refused key surfaces from russh as a generic handshake
                 // failure, so the specific reason is carried out of the
@@ -2545,6 +2575,7 @@ impl Shell {
             store,
             rejection: Arc::clone(&rejection),
             negotiated: Default::default(),
+            windows: None,
         };
 
         // A person leaves a session open while they think. Five minutes of
@@ -2563,21 +2594,21 @@ impl Shell {
             host: host.to_string(),
         });
 
-        let connect = client::connect(config, (host, options.port), verifier);
-        let mut handle = match timeout(options.connect_timeout, connect).await {
-            Err(_) => {
-                return Err(SshError::ConnectTimeout {
-                    host: host.to_string(),
-                    timeout: options.connect_timeout,
-                })
-            }
-            Ok(Err(e)) => {
+        let connect = handshaken(
+            host,
+            options.port,
+            (options.connect_timeout, options.silent_wait),
+            config,
+            verifier,
+        );
+        let mut handle = match connect.await? {
+            Err(e) => {
                 if let Some(why) = rejection.lock().unwrap().take() {
                     return Err(SshError::HostKeyChanged(why));
                 }
                 return Err(not_connected(host, options.port, e));
             }
-            Ok(Ok(h)) => h,
+            Ok(h) => h,
         };
 
         say(SshProgress::Authenticating {
@@ -2804,6 +2835,7 @@ async fn open_jump(
         store,
         rejection: Arc::clone(&rejection),
         negotiated: Default::default(),
+        windows: None,
     };
     let stream = match timeout(
         options.connect_timeout,
@@ -2919,6 +2951,100 @@ async fn open_tunnel(
         options.port,
     );
     Ok(tunnel.into_stream())
+}
+
+/// How long a device that has begun to answer may take to finish the key
+/// exchange: a small firewall in FIPS mode has been met taking 32 seconds,
+/// and longer while it commits.
+pub const HANDSHAKE_WAIT: Duration = Duration::from_secs(60);
+
+/// [`SshOptions::silent_wait`], where nobody says otherwise.
+pub const SILENT_WAIT: Duration = Duration::from_secs(45);
+
+/// A connection that remembers whether anything has come down it.
+struct Heard {
+    stream: tokio::net::TcpStream,
+    any: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for Heard {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let done = std::pin::Pin::new(&mut self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.any.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        done
+    }
+}
+
+impl tokio::io::AsyncWrite for Heard {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.stream).poll_write(cx, data)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// A TCP connection to `host` within `connect` and the handshake on it: a
+/// device that has said nothing at all within `silent` is given up
+/// on, and one that has begun to answer has [`HANDSHAKE_WAIT`] more. What came of the two is the inner result; the outer
+/// one is a device that did not answer in time.
+pub(crate) async fn handshaken<H>(
+    host: &str,
+    port: u16,
+    (connect, silent): (Duration, Duration),
+    config: Arc<client::Config>,
+    verifier: H,
+) -> Result<Result<client::Handle<H>, russh::Error>, SshError>
+where
+    H: client::Handler<Error = russh::Error> + Send + 'static,
+{
+    let late = |timeout| SshError::ConnectTimeout {
+        host: host.to_string(),
+        timeout,
+    };
+    let stream = match timeout(connect, tokio::net::TcpStream::connect((host, port))).await {
+        Err(_) => return Err(late(connect)),
+        Ok(Err(e)) => return Ok(Err(russh::Error::IO(e))),
+        Ok(Ok(s)) => s,
+    };
+    let _ = stream.set_nodelay(true);
+    let any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heard = Heard {
+        stream,
+        any: Arc::clone(&any),
+    };
+    let mut shaking = Box::pin(client::connect_stream(config, heard, verifier));
+    if let Ok(done) = timeout(silent, &mut shaking).await {
+        return Ok(done);
+    }
+    if !any.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(late(silent));
+    }
+    timeout(HANDSHAKE_WAIT, shaking)
+        .await
+        .map_err(|_| late(silent + HANDSHAKE_WAIT))
 }
 
 /// One connection to `host` and its SSH banner and key exchange within

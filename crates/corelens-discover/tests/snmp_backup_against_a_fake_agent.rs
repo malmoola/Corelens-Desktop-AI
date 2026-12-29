@@ -64,10 +64,12 @@ fn options(
         ssh: SshOptions {
             port: 1,
             connect_timeout: Duration::from_secs(5),
+            silent_wait: corelens_discover::ssh::SILENT_WAIT,
             auth_timeout: Duration::from_secs(10),
             command_timeout: Duration::from_secs(10),
             login_transcript: None,
             support_capture: None,
+            refuse_windows: false,
             max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
         },
         second_factor: false,

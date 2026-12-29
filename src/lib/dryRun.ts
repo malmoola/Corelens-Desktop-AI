@@ -271,7 +271,7 @@ export function dryRun(
       t('dryRun.collectorReach', { hops: t('plural.hop', { count: input.maxHops }), devices: t('plural.device', { count: input.maxDevices }) }),
       input.subnets.length
         ? t(input.followAnywhere ? 'dryRun.collectorInsideAnywhere' : 'dryRun.collectorInside', { subnets: subnetList })
-        : t('dryRun.collectorNoLimit'),
+        : t(input.followAnywhere ? 'dryRun.collectorNoLimit' : 'dryRun.targetsOnly'),
       ...publicRanges,
       t('dryRun.collectorAtOnce', { count: atOnce }),
       ...(input.secondFactor ? [t('dryRun.collectorPush')] : []),
@@ -294,7 +294,7 @@ export function dryRun(
       ? input.followAnywhere
         ? `Inside ${input.subnets.join(', ')}, and any neighbour of a ticked kind on a private address beyond them — Discover everything is on`
         : `Only inside ${input.subnets.join(', ')} — a neighbour outside is drawn from what its neighbour said and never logged in to`
-      : t('dryRun.classicNoLimit'),
+      : t(input.followAnywhere ? 'dryRun.classicNoLimit' : 'dryRun.targetsOnly'),
     ...publicRanges,
     `${input.concurrency ?? 4} at once${input.secondFactor ? ', logging in one at a time for the push factor' : ''}`,
     t('dryRun.classicGiveUp', { minutes: Math.round((input.perHostTimeoutSecs ?? 300) / 60), count: input.retries ?? 1 }),

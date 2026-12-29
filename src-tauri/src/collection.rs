@@ -1307,6 +1307,18 @@ fn direct_reads(target: &Target, run: &DeviceRun, catalogs: &[Catalog]) -> (bool
     )
 }
 
+/// The account of a Windows computer, which was sent nothing.
+fn windows_host_run(host: &str, why: &str) -> DeviceRun {
+    DeviceRun {
+        host: host.to_string(),
+        failure: Some(corelens_collect::failure::WINDOWS_HOST.into()),
+        log: vec![format!(
+            "{host} is a Windows computer ({why}); a discovery does not log in to one, so no login was sent"
+        )],
+        ..Default::default()
+    }
+}
+
 fn snmp_eligible(run: &DeviceRun) -> bool {
     run.failure
         .as_deref()
@@ -1567,6 +1579,10 @@ mod snmp_fallback_tests {
         assert!(
             !snmp_eligible(&r(Some("host_key"), None)),
             "a changed host key is a refusal"
+        );
+        assert!(
+            !snmp_eligible(&windows_host_run("192.0.2.9", "it says so")),
+            "a Windows computer is sent no SNMP login either"
         );
         assert!(!snmp_eligible(&r(None, Some("cisco_ios"))));
         assert!(!snmp_eligible(&r(Some("unrecognised"), None)), "SSH worked");
@@ -2310,6 +2326,9 @@ struct CollectJob {
     origin: Origin,
     /// What was collected by then says it is a device this run logs in to.
     identified: bool,
+    /// Nothing collected, and no run before this one, says what it is: it
+    /// may be a Windows computer, and is looked at before it is sent a login.
+    unknown: bool,
     /// The device, and the devices its session goes through, held while
     /// it is collected.
     hold: corelens_collect::follow::Hold,
@@ -2592,6 +2611,10 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             .with_addresses(&self.frontier.aliases_of(&host)),
         );
         let identified = self.frontier.known_to_be_logged_into(&host);
+        // Behind a jump server the address is another network's, and what
+        // answers on it here would be another computer.
+        let unknown = !self.frontier.class_of(&host).is_infrastructure()
+            && !target.via.first().is_some_and(|v| v.is_jump_server());
         self.flying += 1;
         Next::Job(CollectJob {
             host,
@@ -2603,6 +2626,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             known,
             origin,
             identified,
+            unknown,
             hold,
         })
     }
@@ -3234,6 +3258,22 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 ..asked.clone()
             };
             let options = &own_options;
+            // Before any login, telnet's and SNMP's included.
+            if job.unknown && !asked.remembered_os.contains_key(host) {
+                use corelens_discover::windowshost::{listens_as_windows, LOOK};
+                if let Some(why) = listens_as_windows(host, LOOK).await {
+                    let run = windows_host_run(host, why);
+                    return (
+                        slot,
+                        Collected {
+                            job,
+                            run: Some(run),
+                            lost: false,
+                            cut: false,
+                        },
+                    );
+                }
+            }
             // The device's time runs from here, its logins tried in turn included.
             let started = tokio::time::Instant::now();
             let first_login = &job.logins[0];
@@ -4136,6 +4176,7 @@ fn begin_collection(
             login_classes: crate::discovery::parse_classes(&input.login_classes),
             max_hops: f.max_hops.min(16),
             max_devices: devices_for(f.max_devices),
+            targets_only: subnet_limit.is_empty() && !f.follow_anywhere,
             subnets: subnet_limit,
             follow_anywhere: f.follow_anywhere,
         },
@@ -4152,6 +4193,7 @@ fn begin_collection(
             // What a sweep finds is logged in to under the same kinds.
             login_classes: crate::discovery::parse_classes(&input.login_classes),
             follow_anywhere: false,
+            targets_only: false,
         },
     };
     let port = input.port;
@@ -5117,6 +5159,7 @@ mod tests {
                 max_devices: 1,
                 subnets: Vec::new(),
                 follow_anywhere: false,
+                targets_only: false,
                 login_classes: Vec::new(),
             },
             scan_subnets: Vec::new(),
@@ -5219,6 +5262,7 @@ mod tests {
                 max_devices: 50,
                 subnets: vec![corelens_collect::follow::parse_subnet("127.31.1.0/24").unwrap()],
                 follow_anywhere: false,
+                targets_only: false,
                 login_classes: Vec::new(),
             },
             scan_subnets: Vec::new(),
@@ -5327,6 +5371,7 @@ mod tests {
             max_devices: 1,
             subnets: Vec::new(),
             follow_anywhere: false,
+            targets_only: false,
             login_classes: Vec::new(),
         };
         plan.following = false;

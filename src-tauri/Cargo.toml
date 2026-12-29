@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.33.1"
+version = "2.34.0"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -30,6 +30,8 @@ corelens-impact = { path = "../crates/corelens-impact" }
 corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
+# A Windows server's remote PowerShell.
+corelens-winrm = { path = "../crates/corelens-winrm" }
 corelens-advisories = { path = "../crates/corelens-advisories" }
 corelens-endpoints = { path = "../crates/corelens-endpoints" }
 corelens-query = { path = "../crates/corelens-query" }

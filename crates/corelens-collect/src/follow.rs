@@ -29,6 +29,9 @@ pub struct Limits {
     /// is, and `subnets` then only add public ranges. Off, they are a
     /// boundary.
     pub follow_anywhere: bool,
+    /// Nothing is followed from a target: no subnet was listed and
+    /// "Discover everything" was not ticked. Neighbours are listed.
+    pub targets_only: bool,
     /// The kinds of device logged into, as the classic crawler's
     /// "Log in to" chips say; empty means the infrastructure kinds. A
     /// neighbour whose platform and capabilities classify as another kind
@@ -621,6 +624,12 @@ impl Frontier {
                 self.not_followed.push((
                     n.clone(),
                     format!("more than {} hop(s) from a seed", self.limits.max_hops),
+                ));
+            } else if self.limits.targets_only {
+                self.outside.insert(n.clone());
+                self.not_followed.push((
+                    n.clone(),
+                    corelens_discover::filter::NO_BOUNDARY_GIVEN.into(),
                 ));
             } else if !self.limits.subnets.is_empty()
                 && !named
@@ -1485,6 +1494,7 @@ mod tests {
                 .collect(),
             login_classes: Vec::new(),
             follow_anywhere: false,
+            targets_only: false,
         }
     }
 
@@ -1798,6 +1808,29 @@ mod tests {
             f.next_device(),
             Some(("198.51.100.1".into(), 1)),
             "named by the operator, so followed"
+        );
+    }
+
+    /// With no subnet listed and "Discover everything" not ticked, the
+    /// targets alone are collected and their neighbours are listed.
+    #[test]
+    fn targets_alone_when_no_boundary_was_given() {
+        let mut f = Frontier::new(
+            &["10.0.0.1".to_string()],
+            Limits {
+                max_hops: 5,
+                max_devices: 50,
+                targets_only: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(f.next_device(), Some(("10.0.0.1".to_string(), 0)));
+        f.learn(0, &["10.0.0.1".to_string()], &["10.0.0.2".to_string()]);
+        assert_eq!(f.next_device(), None);
+        assert_eq!(f.not_followed.len(), 1);
+        assert_eq!(
+            f.not_followed[0].1,
+            corelens_discover::filter::NO_BOUNDARY_GIVEN
         );
     }
 

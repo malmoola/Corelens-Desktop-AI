@@ -759,7 +759,8 @@ pub async fn start_crawl(
             crawl_classes: parse_classes(&input.crawl_classes),
             follow_anywhere: input.follow_anywhere,
             ..Default::default()
-        },
+        }
+        .bounded(),
         max_hops: input.max_hops.clamp(0, 32),
         max_devices: input.max_devices.clamp(1, 5_000),
         // A push factor still logs in one at a time (the auth gate);

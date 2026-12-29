@@ -5326,7 +5326,9 @@ async fn the_markdown_export_masks_secrets_kept_in_the_conversation() {
 // ------------------------------------------- diagnose only, per provider
 
 /// The tools that ask for a change, as the registry marks them.
-const CHANGE_TOOLS: [&str; 4] = [
+const CHANGE_TOOLS: [&str; 6] = [
+    "propose_plan",
+    "repair_plan",
     "propose_config_change",
     "propose_save_config",
     "propose_device_command",
@@ -5520,7 +5522,7 @@ async fn a_local_model_is_offered_no_change_tool_and_one_called_by_name_is_refus
     for read in [
         "run_diagnostic",
         "run_show_command",
-        "propose_investigation",
+        "load_tools",
         "get_device",
     ] {
         assert!(tools.iter().any(|t| t == read), "{read} is still offered");
@@ -5599,7 +5601,11 @@ async fn turned_on_a_local_model_is_offered_the_change_tools_and_the_choice_is_i
     desk.turn(&p, "label the spare port", 15).await.unwrap();
     let bodies = fake.bodies.lock().unwrap().clone();
     let tools = offered(&bodies[0]);
-    for t in CHANGE_TOOLS {
+    // Those of a controller come with its group of tools.
+    for t in CHANGE_TOOLS
+        .into_iter()
+        .filter(|t| *t != "propose_api_change")
+    {
         assert!(tools.iter().any(|o| o == t), "{t} is offered");
     }
     assert!(!bodies[0].contains("set to diagnose only"));
@@ -5745,7 +5751,7 @@ async fn an_ollama_request_asks_for_the_context_length_set() {
     assert_eq!(
         s.context_tokens.get("ollama"),
         Some(&ollama::DEFAULT_NUM_CTX),
-        "32768 until another is set"
+        "the default until another is set"
     );
     super::set_setting(&desk.state, "aiContext.ollama".into(), Some("65536".into())).unwrap();
     for bad in ["12", "lots", "99999999"] {
@@ -5801,7 +5807,7 @@ async fn lm_studio_s_loaded_context_is_read_and_too_small_says_how_to_reload() {
     assert!(
         limit
             .fix
-            .contains("lms load example/model-a --context-length 32768"),
+            .contains("lms load example/model-a --context-length 65536"),
         "{}",
         limit.fix
     );
@@ -5816,8 +5822,59 @@ async fn lm_studio_s_loaded_context_is_read_and_too_small_says_how_to_reload() {
     // The setting is what holds where the server does not say.
     assert_eq!(
         super::context_limit(&s, "local", None).unwrap().tokens,
-        u64::from(ollama::DEFAULT_NUM_CTX)
+        32_768
     );
+}
+
+/// Load in Settings: the copy LM Studio has is unloaded, then the model is
+/// loaded with the context length set; more than the model holds is refused
+/// with nothing unloaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn lm_studio_loads_the_model_with_the_context_set() {
+    let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+    let list = json!({ "models": [
+        { "type": "llm", "key": "example/model-a", "max_context_length": 131072,
+          "loaded_instances": [{ "id": "example/model-a", "config": { "context_length": 4096 } }] }
+    ] })
+    .to_string();
+    let unloaded = json!({ "instance_id": "example/model-a" }).to_string();
+    let loaded = json!({ "type": "llm", "instance_id": "example/model-a", "status": "loaded",
+        "load_config": { "context_length": 131072 } })
+    .to_string();
+    let fake = fake_provider(
+        "application/json",
+        vec![list.clone(), unloaded, loaded, list],
+    )
+    .await;
+    let base = format!("{}/v1", fake.base);
+    let set = |tokens: &str| {
+        settle(
+            &state,
+            &[
+                ("aiChatEnabled", "1"),
+                ("aiProvider", "local"),
+                ("aiLocalBaseUrl", base.as_str()),
+                ("aiModel.local", "example/model-a"),
+                ("aiContext.local", tokens),
+            ],
+            true,
+        );
+        super::current(&state)
+    };
+    let got = super::load_with_context(&set("131072"), Default::default()).await;
+    assert_eq!(got, Ok((Some(131072), Some(131072))));
+    let sent = fake.bodies.lock().unwrap().clone();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(sent[1].contains("instance_id"), "{sent:?}");
+    let asked: serde_json::Value = serde_json::from_str(&sent[2]).unwrap();
+    assert_eq!(asked["model"], "example/model-a");
+    assert_eq!(asked["context_length"], 131072);
+
+    let why = super::load_with_context(&set("262144"), Default::default())
+        .await
+        .unwrap_err();
+    assert!(why.contains("at most 131072"), "{why}");
+    assert_eq!(fake.bodies.lock().unwrap().len(), 4, "only the list asked");
 }
 
 /// The context a chat with the whole tool list needs fits in the default,

@@ -37,6 +37,28 @@ pub fn render(b: &Block) -> Option<String> {
     }
 }
 
+/// A table in pieces no longer than a section, cut between rows, each with
+/// the header row: a row without it is values nobody can name.
+fn table_pieces(rows: &[Vec<String>]) -> Vec<String> {
+    let line = |r: &Vec<String>| format!("| {} |", r.join(" | "));
+    let Some((head, rest)) = rows.split_first() else {
+        return Vec::new();
+    };
+    let head = line(head);
+    let mut out = vec![head.clone()];
+    for r in rest {
+        let l = line(r);
+        let cur = out.last_mut().expect("there is always a piece");
+        if cur.len() > head.len() && cur.len() + l.len() + 1 > SECTION_CHARS {
+            out.push(format!("{head}\n{l}"));
+        } else {
+            cur.push('\n');
+            cur.push_str(&l);
+        }
+    }
+    out
+}
+
 pub fn sections(blocks: &[Block]) -> Vec<Section> {
     let mut out = Vec::new();
     let mut trail: Vec<(u8, String)> = Vec::new();
@@ -82,8 +104,9 @@ pub fn sections(blocks: &[Block]) -> Vec<Section> {
             trail.push((*level, text.clone()));
             continue;
         }
-        if let Some(t) = render(b) {
-            lines.push(t);
+        match b {
+            Block::Table { rows } => lines.extend(table_pieces(rows)),
+            b => lines.extend(render(b)),
         }
     }
     flush(&trail, &mut lines, &mut out);

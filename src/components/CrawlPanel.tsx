@@ -1380,7 +1380,7 @@ export function CrawlPanel({
           ? 'Neighbours of the kinds ticked below are followed wherever they are; the subnets above only add public ranges.'
           : subnets.length
             ? 'Nothing outside the subnets above is logged in to. A neighbour outside is drawn from what its neighbour said and left alone.'
-            : 'No subnets listed, so the crawl has no boundary. List one to stay on a site, or tick this to say so on purpose.'}
+            : 'No subnets listed, so only the addresses you start from are logged in to; their neighbours are drawn. List a subnet to follow them inside it, or tick this to follow them everywhere.'}
       </span>
 
       {/* Chosen before the run, because a connection attempt to a phone or a

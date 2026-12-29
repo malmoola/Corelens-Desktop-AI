@@ -14,6 +14,7 @@ pub mod fmc_troubleshoot;
 pub mod fmc_write;
 pub mod fortios;
 pub mod panos;
+pub mod panos_cert;
 mod pin;
 
 pub use pin::{CertPin, PinPolicy};

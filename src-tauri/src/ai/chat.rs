@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::provider::*;
+use super::toolset;
 use super::transcript;
 use crate::mcp::investigation_cost::{self, Answer};
 use crate::mcp::{self, investigations, Host};
@@ -54,6 +55,8 @@ sysinfo conserve`, `diagnose debug crashlog read`), and a capture of headers tha
 packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN-OS `test routing fib-lookup` and the \
 policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
 read why and send a form that is not, before you leave it to the engineer.\n\
+- A Windows server (a domain controller, a certificate authority, NPS) is read with run_windows_read, one PowerShell \
+command that only reads, at once and without asking. It signs in with the login saved on that device or the one saved for Windows servers.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
 (propose_api_change), and a command that changes a device's state without being configuration \
@@ -107,8 +110,21 @@ preamble, no restating the question, no account of how you worked, nothing said 
 - When the engineer asks for short answers, or sets any other rule for how to answer, keep to it in every later \
 answer of the conversation until they say otherwise. Then even a diagnosis is a few lines: the outcome first, then \
 only what they must do or know, with no headings.\n\n\
+Long jobs:\n\
+- A job that changes devices and takes more than one step, or that follows the engineer's document over several \
+steps, is proposed as one plan with propose_plan: read the document first (list_documents, read_document, \
+get_runbook), take every device, value and command from it exactly as written, name its section as each step's \
+source, and give each step its check and, on a Windows server, its undo. The engineer approves it once; Corelens \
+runs it, checks every step and stops at the first that fails. If the document does not cover a step or a value, say \
+what is missing instead of filling it in.\n\
+- When a plan stops at a failed step, find the cause in the device's own words and the document's table of what does \
+not work, then call repair_plan. Do not ask in the chat first: what needs the engineer's approval waits on the plan's card.\n\
+- Any other job of more than about seven steps: keep where it stands with update_job_state after every step (goal, \
+completed, in progress, next, constraints, decisions), and work in parts of 5 to 7 steps. At the end of a part call \
+it with part_done, summarise the part for the engineer's review and end your turn. When a question begins with where \
+the job stands, go by that, and never redo or contradict what it says is done or decided.\n\n\
 Finishing the job:\n\
-- Work through the whole job in one answer. Do not stop to report progress, ask for confirmation or wait between \
+- Work through the whole job in one answer, a long job part by part as above. Do not stop to report progress, ask for confirmation or wait between \
 steps: Corelens shows each tool call as it runs.\n\
 - Never write that you will do something next (\"next I will\", \"let me check\") without calling the tool for it in the \
 same reply. Never end with an offer such as \"would you like me to\" or \"shall I\": if it is a read, do it; if it is a \
@@ -252,7 +268,7 @@ impl CarryOn {
     pub(crate) fn instruction(&self) -> String {
         let text = match self {
             CarryOn::Cut => "Your reply was cut off at the length limit. Continue exactly where it stopped, without repeating anything already written.".to_string(),
-            CarryOn::Promised => "You described a next step, or offered one, without taking it. If it reads (a show command, a diagnosis, a document, the project), call the tool for it now, without asking. If it would change a device, leave it as a recommendation or propose it with propose_config_change. If nothing is left to do, write the final answer.".to_string(),
+            CarryOn::Promised => "You described a next step, or offered one, without taking it. If it reads (a show command, a diagnosis, a document, the project), call the tool for it now, without asking. If it would change a device, leave it as a recommendation or propose it with propose_config_change; where a step of an approved plan failed and its cause has passed, call repair_plan with the failed steps again, line for line. If nothing is left to do, write the final answer.".to_string(),
             CarryOn::Unlisted(failed) => format!(
                 "These calls failed and the answer does not list them: {}. Add only the \"## {COULD_NOT_CHECK}\" section, once, at the end: one line for each, with exactly what was missing and a suggested value or next action. Do not repeat the rest of the answer.",
                 failed.join("; ")
@@ -721,12 +737,17 @@ pub fn tokens_needed(provider: &dyn Provider, may_change: bool) -> u64 {
     if !may_change {
         system.push_str(DIAGNOSE_ONLY_PROMPT);
     }
+    let mut tools = tool_defs_for(may_change);
+    if super::LOCAL_PROVIDERS.contains(&provider.id()) {
+        system.push_str(toolset::PROMPT);
+        tools = toolset::offered(&tools, &Default::default());
+    }
     let turn = Turn {
         system,
         messages: vec![Message::User {
             text: String::new(),
         }],
-        tools: tool_defs_for(may_change),
+        tools,
         max_tokens: MAX_TOKENS,
     };
     estimated_tokens(&provider.request(&turn)) + CONVERSATION_ROOM
@@ -940,7 +961,12 @@ pub(crate) fn conversation(
     if cut {
         rows.remove(0);
     }
-    let mut changed = cut;
+    // A part of the job that ended is not sent again: the state kept of it
+    // is, with the question.
+    let after = super::job::sent_after(conn, project_id);
+    let before = rows.len();
+    rows.retain(|r| r.id > after);
+    let mut changed = cut || rows.len() < before;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let gated = gate_message(&row.message, secrets);
@@ -968,7 +994,11 @@ fn out_of_reach(conn: &rusqlite::Connection, project_id: &str) -> Vec<Message> {
     let Ok(rows) = transcript::list(conn, project_id, i64::MAX) else {
         return Vec::new();
     };
-    let sent_from = rows.len().saturating_sub(HISTORY as usize);
+    let after = super::job::sent_after(conn, project_id);
+    let sent_from = rows
+        .len()
+        .saturating_sub(HISTORY as usize)
+        .max(rows.iter().filter(|r| r.id <= after).count());
     rows.into_iter()
         .enumerate()
         .filter_map(|(i, row)| match row.message {
@@ -1062,7 +1092,7 @@ const LAPSED_HINT: &str = "\n[Corelens: the engineer may not have seen the dialo
 /// opens at once.
 fn asks_the_engineer(name: &str) -> bool {
     (name.starts_with("propose_") && !matches!(name, "propose_discovery" | "propose_investigation"))
-        || name == "meraki_live_tool"
+        || matches!(name, "meraki_live_tool" | "repair_plan")
 }
 
 /// Brings the window to the engineer's notice (the taskbar button, the
@@ -1212,10 +1242,15 @@ async fn turn(
             },
         ),
         None => {
-            let m = Message::User {
-                text: gate_written(user_text),
+            let written = gate_written(user_text);
+            let sent = match super::job::before_question(&db(host.state), project_id) {
+                Some(state) => format!("{}\n\n{written}", gate(&state)),
+                None => written.clone(),
             };
-            (m.clone(), m)
+            (
+                Message::User { text: sent },
+                Message::User { text: written },
+            )
         }
     };
     // Carrying on adds no question. Where what was kept ends with an
@@ -1253,11 +1288,19 @@ async fn turn(
         _ => pid,
     };
     let may_change = super::may_change(host.state, entry);
-    let tools = tool_defs_for(may_change);
+    let every_tool = tool_defs_for(may_change);
     let mut system = SYSTEM_PROMPT.to_string();
     if !may_change {
         system.push_str(DIAGNOSE_ONLY_PROMPT);
     }
+    // A local model is told about the everyday tools, and of a group more
+    // once the conversation opens it: nothing it sends back is bound to the
+    // list, and the whole of it takes a third of a small context.
+    let short = super::LOCAL_PROVIDERS.contains(&pid);
+    if short {
+        system.push_str(toolset::PROMPT);
+    }
+    let mut open_groups = toolset::open_in(&messages);
     let mut excerpt_sent = false;
     let mut calls_made = 0usize;
     // What failed pushes in this answer left: the lines the devices refused,
@@ -1382,6 +1425,13 @@ async fn turn(
         true
     };
     loop {
+        // What was open stays open when its message is taken out to make room.
+        let tools = if short {
+            open_groups.extend(toolset::open_in(&messages));
+            toolset::offered(&every_tool, &open_groups)
+        } else {
+            every_tool.clone()
+        };
         let mut turn = Turn {
             system: system.clone(),
             messages: messages.clone(),
@@ -1402,6 +1452,11 @@ async fn turn(
                 if !room_said {
                     room_said = true;
                     notice(MADE_ROOM.into());
+                }
+                // What was taken out may be what was done: the state of
+                // the job stands in for it.
+                if let Some(state) = super::job::before_question(&db(host.state), project_id) {
+                    messages.push(Message::User { text: gate(&state) });
                 }
                 turn.messages = messages.clone();
                 request = cfg.provider.request(&turn);
@@ -1672,8 +1727,11 @@ async fn turn(
                 calls_made += 1;
                 let out = mcp::refuse_diagnose_only(host, &call.name);
                 (out.text, true)
+            } else if short && call.name == toolset::LOAD {
+                calls_made += 1;
+                toolset::loaded(&every_tool, &call.arguments)
             } else if corelens_mcp::tools::find(&call.name).is_none()
-                || !tools.iter().any(|t| t.name == call.name)
+                || !every_tool.iter().any(|t| t.name == call.name)
             {
                 wasted += 1;
                 let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
@@ -1843,7 +1901,8 @@ async fn turn(
                         format!("{} on {target} ({why})", call.name)
                     });
                     failed_on.push(on);
-                } else if !on.1.is_empty() {
+                } else if !on.1.is_empty() || asks_the_engineer(&call.name) {
+                    // Nor one of a proposal that was then taken.
                     while let Some(i) = failed_on.iter().position(|f| *f == on) {
                         failed_on.remove(i);
                         failed_calls.remove(i);

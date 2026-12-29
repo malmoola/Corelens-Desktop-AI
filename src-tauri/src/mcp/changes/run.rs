@@ -219,6 +219,25 @@ pub(super) fn check_said(r: &checks::CheckRow) -> String {
 /// The name of the check that every pushed line took effect.
 const TOOK_EFFECT: &str = "every line took effect";
 
+/// [`held_for_comparison`], or held because no check could be planned at
+/// all for what the change touches.
+pub(super) fn held_unchecked(t: &super::Target) -> bool {
+    let took: Vec<bool> = t
+        .verification
+        .iter()
+        .filter(|v| v.command == TOOK_EFFECT)
+        .map(|v| v.ok)
+        .collect();
+    held_for_comparison(t)
+        || (t.status == TargetStatus::VerifyFailed
+            && t.confirm_by_ms.is_none()
+            && t.checks
+                .as_ref()
+                .is_some_and(|c| c.rows.is_empty() && c.regressions == 0)
+            && !took.is_empty()
+            && took.iter().all(|ok| *ok))
+}
+
 /// Whether a device was held, with no timer of its own, only because some
 /// reads are the engineer's to compare: every line took effect, every
 /// other check was compared, and nothing regressed. Keeping such a change

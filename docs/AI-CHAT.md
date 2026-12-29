@@ -161,7 +161,8 @@ secrets from what is sent, and the record of every call.
 
 The chat on **any** provider can search your own documents first: designs
 (HLD, LLD), IP plans, MOPs, runbooks, standards and vendor guides, in Word,
-Excel, PowerPoint, PDF, Markdown or text. Corelens reads them on this
+Excel, PowerPoint, PDF, Markdown, text, HTML,
+CSV, JSON or YAML. Corelens reads them on this
 computer. Nothing is uploaded or copied, and nothing is trained. What the
 model asks for is sent to the provider, through the same redaction as every
 other tool result: the sections a search finds, a document it reads, whole
@@ -248,6 +249,57 @@ dialog follows the change through its push, verification and any rollback,
 and the project's *Settings → AI in this project → Configuration changes*
 keeps the record, exported as
 Markdown or CSV. Saving the configuration is always a separate proposal.
+
+### A whole job, approved once
+
+Ask for a job your document describes ("set up admin sign-in from
+admin-sign-in.md") and the chat proposes it as one plan. The card shows
+every step in order: the device, the exact lines, what is checked and what
+the check has to show, how it is taken back, and where in your document it
+comes from. The plan is written from your document. Corelens holds no
+procedure of its own.
+
+- You type the secrets on the card, each once, and the name of any device a
+  line could cut off. A secret goes only into the lines that name it. It is
+  not kept in the record and the AI never sees it.
+- Approved, the steps run in order without asking again. The state is read
+  before each change and each step is checked. The first step that fails
+  stops the plan.
+- To put a failed step right, the AI may send a step of the plan again
+  without asking, line for line. A repair with any other line comes back to
+  the card and waits for you: one click.
+- A plan never deletes: it disables. It does not touch the local admin or
+  Administrator account or the way a device is managed, and it runs nothing
+  that opens a window on a server.
+- **Take it all back** undoes the steps, last one first: a Windows step by
+  the undo on the card, a network change by its own rollback.
+- **Save the report** writes each step with pass or fail and what it
+  answered.
+
+A plan can hand a certificate over: it makes the key and the signing request
+on a Palo Alto firewall, has your Windows authority sign it, and puts the
+signed certificate back into the firewall. The private key never leaves the
+firewall.
+
+### Long jobs
+
+A long job is done in parts of at most seven steps. After a part, a plan
+waits for your review if **Pause after each part for my review** is ticked
+on its card. Untick it to run to the end.
+
+Where the job stands is written down after every step: what is done, what is
+next, what must hold and what was decided. It is shown above the
+conversation and goes with every question, and a new part starts from it
+rather than from the old messages. **Close the job** drops it.
+
+### Windows servers
+
+Ask AI reads a Windows server over remote PowerShell (WinRM, port 5985) and
+changes it only through a plan. It uses the login saved on the device, or one
+saved for **Windows server** under Settings > Saved logins. With several, it
+asks you which. A login a server refused is not sent to it again until you
+save it anew. A discovery and a backup never offer a Windows login to a
+network device.
 
 ## 4. What it costs and what is sent
 

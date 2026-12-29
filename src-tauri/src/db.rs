@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 /// Bumped whenever the diagram document shape changes; the frontend migrates.
 pub const DOCUMENT_VERSION: i64 = 1;
 
@@ -538,6 +538,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     accepted_logins_table(conn)?;
     crate::mcp::changes::api::store::tables(conn)?;
     projects_by_workspace(conn)?;
+    crate::plan::store::tables(conn)?;
 
     apply_migrations(conn, MIGRATIONS)
 }
@@ -595,6 +596,7 @@ const MIGRATIONS: &[Migration] = &[
     (38, accepted_logins_table),
     (39, crate::mcp::changes::api::store::tables),
     (40, projects_by_workspace),
+    (41, crate::plan::store::tables),
 ];
 
 /// Schema 35: the two tables versions up to 2.31.0 kept their comparison
@@ -1224,6 +1226,8 @@ pub fn delete_project(conn: &Connection, id: &str) -> rusqlite::Result<()> {
         params![id],
     )?;
     conn.execute("DELETE FROM api_changes WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM plans WHERE project_id = ?1", params![id])?;
+    conn.execute("DELETE FROM job_state WHERE project_id = ?1", params![id])?;
     conn.execute(
         "DELETE FROM change_fingerprints WHERE project_id = ?1",
         params![id],
@@ -5817,7 +5821,7 @@ mod upgrading_from_the_version_before {
         apply_migrations(&c, MIGRATIONS).unwrap();
         assert_eq!(n(&c, has), 1);
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 40);
+        assert_eq!(SCHEMA_VERSION, 41);
         migrate(&c).unwrap();
         assert_eq!(n(&c, has), 1, "opened again: nothing changes");
     }
@@ -5934,15 +5938,15 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
     }
 
-    /// A fresh database is made at 40 with 33's to 40's shapes, and the
-    /// migrations are listed in order, 33 to 40.
+    /// A fresh database is made at 41 with the shapes of 33 to 41, and the
+    /// migrations are listed in order, 33 to 41.
     #[test]
-    fn a_fresh_database_is_at_40_with_the_use_workspace_forwarding_shadows_sweeps_baselines_accepted_logins_api_changes_and_projects_index(
+    fn a_fresh_database_is_at_41_with_the_use_workspace_forwarding_shadows_sweeps_baselines_accepted_logins_api_changes_and_projects_index(
     ) {
         let c = Connection::open_in_memory().unwrap();
         migrate(&c).unwrap();
         let n = |c: &Connection, sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
-        assert_eq!(n(&c, "SELECT version FROM schema_info"), 40);
+        assert_eq!(n(&c, "SELECT version FROM schema_info"), 41);
         assert_eq!(n(&c, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_projects_workspace'"), 1);
         assert_eq!(
             n(
@@ -5963,8 +5967,8 @@ mod upgrading_from_the_version_before {
             "in order: {versions:?}"
         );
         assert_eq!(
-            &versions[versions.len() - 8..],
-            &[33, 34, 35, 36, 37, 38, 39, 40]
+            &versions[versions.len() - 9..],
+            &[33, 34, 35, 36, 37, 38, 39, 40, 41]
         );
         assert_eq!(*versions.last().unwrap(), SCHEMA_VERSION);
     }
@@ -6342,7 +6346,10 @@ mod upgrading_from_the_version_before {
         assert_eq!(n(&c, has), 2, "a fresh database has them");
         assert_eq!(n(&c, "SELECT version FROM schema_info"), SCHEMA_VERSION);
         let versions: Vec<i64> = MIGRATIONS.iter().map(|(v, _)| *v).collect();
-        assert_eq!(&versions[versions.len() - 6..], &[35, 36, 37, 38, 39, 40]);
+        assert_eq!(
+            &versions[versions.len() - 7..],
+            &[35, 36, 37, 38, 39, 40, 41]
+        );
         c.execute_batch(
             "DROP TABLE sweep_hosts; DROP TABLE sweep_runs; UPDATE schema_info SET version = 35;",
         )

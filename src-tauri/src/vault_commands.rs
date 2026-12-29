@@ -1194,6 +1194,74 @@ pub fn ssh_credentials(state: &AppState, id: &str) -> CmdResult<Credentials> {
     })
 }
 
+/// The kind of a login saved for Windows servers. A kind of its own, so
+/// that no discovery, backup or terminal offers a domain account to a
+/// network device in turn.
+pub(crate) const WINDOWS: &str = "windows";
+
+/// What a device's own Windows login carries beside it: it is that
+/// device's, and not offered to another server.
+pub(crate) const OF_ONE_DEVICE: &str = "device";
+
+/// A saved login for a Windows server: its id, its name in the vault and
+/// its user name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsLogin {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+}
+
+/// The logins saved for Windows servers that the project may use, its
+/// workspace's among them; not one that is a single device's own.
+pub(crate) fn windows_logins(state: &AppState, project: &str) -> CmdResult<Vec<WindowsLogin>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(db::list_credentials(&conn, project)
+        .map_err(db_err)?
+        .into_iter()
+        .filter(|(_, _, kind, _, detail, _)| kind == WINDOWS && detail != OF_ONE_DEVICE)
+        .map(|(id, label, _, username, ..)| WindowsLogin {
+            id,
+            label,
+            username,
+        })
+        .collect())
+}
+
+/// Whether a user name is written as Windows writes a domain account
+/// (`DOMAIN\name`, `name@domain`).
+fn is_domain_account(username: &str) -> bool {
+    username.contains(['\\', '@'])
+}
+
+/// A saved Windows login opened.
+pub(crate) struct OpenedLogin {
+    pub username: String,
+    pub password: zeroize::Zeroizing<String>,
+    /// Changes whenever the login is saved again; says nothing of it.
+    pub version: Vec<u8>,
+}
+
+/// A saved login as Windows takes it: the name and the password. Not a
+/// command, for the same reason as `ssh_credentials`.
+pub(crate) fn windows_credentials(state: &AppState, id: &str) -> CmdResult<OpenedLogin> {
+    let guard = state.vault_key.lock().map_err(db_err)?;
+    let key = guard
+        .as_ref()
+        .ok_or_else(|| vault::VaultError::Locked.to_string())?;
+    let stored = own_login(state, id)?;
+    let key = &login_key_of(state, key, &stored)?;
+    if stored.kind != "ssh" && stored.kind != WINDOWS {
+        return Err("That saved credential is not a login with a name and a password.".into());
+    }
+    let password = zeroize::Zeroizing::new(open_secret(key, &stored.secret)?);
+    Ok(OpenedLogin {
+        username: stored.username,
+        password,
+        version: stored.secret.0,
+    })
+}
+
 /// A saved SFTP login (kind `sftp`): the server a device is told to send
 /// its configuration to under a backup over SNMP, and that Corelens then
 /// reads the file from. A kind of its own so that it is never offered to a
@@ -1510,7 +1578,11 @@ pub fn project_login_order(state: &AppState, sent: &[String], first: Option<&str
             Ok(conn) => db::list_credentials(&conn, &p)
                 .map(|rows| {
                     rows.into_iter()
-                        .filter(|(_, _, kind, ..)| kind == "ssh")
+                        // Never a domain account in turn: each network
+                        // device it is offered to is a failed login on it.
+                        .filter(|(_, _, kind, username, ..)| {
+                            kind == "ssh" && !is_domain_account(username)
+                        })
                         .map(|(id, ..)| id)
                         .collect()
                 })

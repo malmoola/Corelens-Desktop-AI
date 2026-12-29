@@ -96,7 +96,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{oneshot, Notify};
 
-pub use self::command::propose_command;
+pub use self::command::{propose_command, propose_command_as};
 #[cfg(test)]
 pub(crate) use self::decide::decide_as_operator;
 pub use self::model::{
@@ -355,6 +355,7 @@ impl ChangeHub {
             .map_err(|_| "That proposal is no longer waiting for a decision.".to_string())
     }
 
+    /// Whether a proposal waits for a decision.
     pub fn is_waiting(&self, id: &str) -> bool {
         self.waiting
             .lock()
@@ -436,6 +437,13 @@ impl Drop for Waiting<'_, '_> {
             }
         }
     }
+}
+
+/// Whether a device's change is held only because nothing of Corelens's own
+/// could be planned or compared for it: every line took effect, no check
+/// failed and no timer of the device takes it back.
+pub(crate) fn held_unchecked(t: &Target) -> bool {
+    run::held_unchecked(t)
 }
 
 /// Stores a change and tells the page.

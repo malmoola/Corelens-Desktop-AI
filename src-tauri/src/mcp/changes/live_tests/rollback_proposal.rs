@@ -640,9 +640,38 @@ fn no_tool_can_approve_confirm_keep_or_roll_back() {
     // The two that change the diagram are handed to the window by theirs:
     // a page of the project is changed there, and no device.
     assert!(body.contains("diagram::TOOLS.contains(&tool)"));
+    // A plan's steps are decided by its runner, under an approval that only
+    // the window gives: the proposal waits for it, and a repair is taken
+    // only for a plan that has it.
+    assert!(body.contains("crate::plan::TOOLS.contains(&tool)"));
+    let plan = crate::source_scan::text(include_str!("../../../plan/mod.rs"));
+    assert_eq!(
+        plan.matches("Answer::Approve(held)").count(),
+        1,
+        "one place approves a plan"
+    );
+    assert_eq!(
+        plan.matches(" decide(").count(),
+        2,
+        "the approval is defined once, and the window's command alone calls it"
+    );
+    let command = plan
+        .find("pub fn plan_decide(")
+        .expect("the window's command");
+    assert!(plan[command..].starts_with("pub fn plan_decide(\n    app: AppHandle"));
+    let repair = &plan[plan.find("async fn repair(").expect("the repair")..];
+    let held = repair
+        .find("PlanStatus::Stopped")
+        .expect("only a stopped plan");
+    let bounded = repair.find("rules::covered(").expect("held to it");
+    let runs = repair.find("go(host, hub").expect("runs it");
+    assert!(held < bounded && bounded < runs);
+    assert!(body.contains("crate::ai::job::TOOL"));
     for tool in &names {
         assert!(
             body.contains(&format!("\"{tool}\""))
+                || crate::plan::TOOLS.contains(tool)
+                || crate::ai::job::TOOL == *tool
                 || crate::mcp::meraki_tools::TOOLS.contains(tool)
                 || crate::managers::TOOLS.contains(tool)
                 || crate::mcp::diagram::TOOLS.contains(tool)

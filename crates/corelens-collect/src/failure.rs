@@ -44,6 +44,10 @@ pub const SECRET_REFUSED: &str = "enable_refused";
 /// apart from [`SECRET_REFUSED`], which is a password somebody typed.
 pub const SECRET_MISSING: &str = "enable_missing";
 
+/// A Windows computer, which a discovery sends no login to: found by what
+/// its SSH server says of itself or by the ports it listens on.
+pub const WINDOWS_HOST: &str = "windows_host";
+
 /// The key, beside an open reply's status, under which an engine says
 /// which of the words above stopped the session.
 pub const NOT_OPENED: &str = "not_opened";
@@ -59,7 +63,11 @@ pub fn of_open(opened: &Reply) -> String {
         .get(NOT_OPENED)
         .and_then(Value::as_str)
         .filter(|w| {
-            is_not_opened(w) || matches!(*w, COMMAND_TIMEOUT | SECRET_REFUSED | SECRET_MISSING)
+            is_not_opened(w)
+                || matches!(
+                    *w,
+                    COMMAND_TIMEOUT | SECRET_REFUSED | SECRET_MISSING | WINDOWS_HOST
+                )
         });
     match (said, opened.status.as_str()) {
         (Some(word), _) => word.to_string(),

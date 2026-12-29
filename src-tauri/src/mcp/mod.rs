@@ -170,6 +170,10 @@ pub enum Source {
     Diagnose {
         run: String,
     },
+    /// A plan the engineer approved, carrying out its steps.
+    Plan {
+        id: String,
+    },
 }
 
 impl Source {
@@ -179,6 +183,7 @@ impl Source {
             Source::Chat { .. } => "chat",
             Source::Operator => "operator",
             Source::Diagnose { .. } => "diagnose",
+            Source::Plan { .. } => "plan",
         }
     }
 
@@ -190,6 +195,7 @@ impl Source {
             Source::Chat { provider, model } => format!("Corelens chat ({provider}, {model})"),
             Source::Operator => "the engineer".into(),
             Source::Diagnose { run } => format!("Corelens Diagnose (fix plan of run {run})"),
+            Source::Plan { id } => format!("The approved plan {id}"),
         }
     }
 }
@@ -407,12 +413,34 @@ enum Wanted<'a> {
     },
 }
 
-fn prepare(
+/// A device of the open project found by its name, where it is dialled and
+/// what the project's devices are; no login chosen yet.
+struct Found {
+    device: project::Device,
+    address: String,
+    port: u16,
+    port_kept: bool,
+    all: Vec<project::Device>,
+}
+
+/// The device `target` names and where it is dialled, held to every rule a
+/// login is held to ([`login_for`]) but for the login itself: for a server
+/// whose login is not one of the network devices'.
+pub(crate) fn device_for(
+    state: &AppState,
+    project_id: &str,
+    target: &str,
+) -> Result<(project::Device, String), String> {
+    let f = find(state, project_id, Wanted::Named(target), 22)?;
+    Ok((f.device, f.address))
+}
+
+fn find(
     state: &AppState,
     project_id: &str,
     wanted: Wanted<'_>,
     usual: u16,
-) -> Result<Prepared, String> {
+) -> Result<Found, String> {
     // The logins below are the open project's; a device of any other is
     // given none of them.
     if open_project(state).as_deref() != Some(project_id) {
@@ -544,6 +572,28 @@ fn prepare(
             ", then ask again.",
         ));
     }
+    Ok(Found {
+        device,
+        address,
+        port,
+        port_kept,
+        all,
+    })
+}
+
+fn prepare(
+    state: &AppState,
+    project_id: &str,
+    wanted: Wanted<'_>,
+    usual: u16,
+) -> Result<Prepared, String> {
+    let Found {
+        device,
+        address,
+        port,
+        port_kept,
+        all,
+    } = find(state, project_id, wanted, usual)?;
     // The device's own login stays first. With none, the project's logins
     // are offered in their order, the one this device accepted last time,
     // in any job, ahead of the others.
@@ -593,7 +643,7 @@ fn moved_port(device: &str, address: &str, now: u16, then: u16) -> String {
     format!("{device} ({address}) is logged in to on port {now} in the project now, not on port {then}, so Corelens did not dial it. If port {then} is still this device's, set it as its SSH port in the inspector, on the Identity tab")
 }
 
-async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     let mut raw = Raw {
         result: Err(String::new()),
         device: String::new(),
@@ -799,8 +849,8 @@ pub(crate) fn needs_investigation(source: &Source) -> bool {
 
 /// Whether a call is the in-app chat's: its reads of a device run at once,
 /// and an investigation it names is a record of the work, not a permission.
-fn from_chat(source: &Source) -> bool {
-    matches!(source, Source::Chat { .. })
+pub(crate) fn from_chat(source: &Source) -> bool {
+    matches!(source, Source::Chat { .. } | Source::Plan { .. })
 }
 
 /// The investigation a call from the chat names, where it names one that
@@ -1141,9 +1191,12 @@ pub(crate) async fn execute_in(
             told_not_counted(raw, note)
         }
         Some(p) if tool == "run_show_command" => run_show(host, p, &arguments).await,
+        Some(p) if tool == "run_windows_read" => Box::pin(crate::windows::read(host, p, &arguments)).await,
         Some(p) if tool == "propose_config_change" => changes::propose(host, p, &arguments).await,
         Some(p) if tool == "propose_save_config" => changes::propose_save(host, p, &arguments).await,
         Some(p) if tool == "propose_device_command" => changes::propose_command(host, p, &arguments).await,
+        Some(p) if tool == crate::ai::job::TOOL => Raw { result: crate::ai::job::update(state, p, &arguments), device: String::new(), address: String::new(), command: String::new() },
+        Some(p) if crate::plan::TOOLS.contains(&tool) => Box::pin(crate::plan::tool(host, p, tool, &arguments)).await,
         Some(p) if tool == "propose_api_change" => changes::api::tool(host, p, &arguments).await,
         Some(p) if tool == "get_change_status" => changes::status(host, p, &arguments).await,
         Some(p) if tool == "run_diagnostic" => crate::diagnose::tool(host, p, &without_investigation(&arguments)).await,

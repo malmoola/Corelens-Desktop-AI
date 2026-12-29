@@ -102,10 +102,12 @@ async fn main() {
     let ssh = SshOptions {
         port: 22,
         connect_timeout: Duration::from_secs(8),
+        silent_wait: corelens_discover::ssh::SILENT_WAIT,
         auth_timeout: Duration::from_secs(60),
         command_timeout: Duration::from_secs(45),
         login_transcript: None,
         support_capture: None,
+        refuse_windows: false,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     };
 
