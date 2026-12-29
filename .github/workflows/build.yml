@@ -818,6 +818,16 @@ jobs:
         id: ver
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      # One an engine flagged is kept for a week, to be sent to that engine's
+      # maker as a false alarm: the job has failed and nothing is published.
+      - name: Keep an installer the scan flagged
+        if: failure() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: FLAGGED-do-not-install
+          path: target/release/bundle/nsis/*.exe
+          retention-days: 7
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}-v${{ steps.ver.outputs.version }}
