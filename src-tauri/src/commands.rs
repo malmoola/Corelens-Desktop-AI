@@ -2029,11 +2029,6 @@ pub fn set_setting(
     if key == crate::device_wait::KEY {
         crate::device_wait::apply(value.as_deref());
     }
-    // The page names the version it is once it has loaded; a version named
-    // there later is one that has had the data since.
-    if key == db::LAST_SEEN_VERSION_KEY {
-        crate::kept::page_named(&conn, value.as_deref(), env!("CARGO_PKG_VERSION"));
-    }
     Ok(())
 }
 

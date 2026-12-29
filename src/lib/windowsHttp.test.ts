@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { httpAllowed, httpServers, withHttp } from './windowsHttp';
+import { httpAllowed, httpServers, showsWindowsTransport, withHttp } from './windowsHttp';
 
 describe('the servers allowed unencrypted HTTP', () => {
   it('allows none until one is listed, and only the one listed', () => {
@@ -33,5 +33,31 @@ describe('the servers allowed unencrypted HTTP', () => {
       expect(httpServers(bad)).toEqual([]);
       expect(httpAllowed(bad, '192.0.2.10')).toBe(false);
     }
+  });
+});
+
+describe('where a device\u2019s inspector shows how a Windows server is reached', () => {
+  it('is not on a network device', () => {
+    for (const deviceType of ['access-switch', 'core-switch', 'router', 'firewall', 'access-point', 'wireless-controller', 'printer', 'generic', 'endpoint', 'rectangle']) {
+      expect(showsWindowsTransport({ deviceType, allowed: false }), deviceType).toBe(false);
+      expect(showsWindowsTransport({ deviceType, ownLoginKind: 'ssh', allowed: false }), deviceType).toBe(false);
+      expect(showsWindowsTransport({ deviceType, ownLoginKind: null, allowed: false }), deviceType).toBe(false);
+    }
+  });
+
+  it('is on a device drawn as a server of some kind', () => {
+    for (const deviceType of ['server', 'vm', 'vm-host', 'application', 'database']) {
+      expect(showsWindowsTransport({ deviceType, allowed: false }), deviceType).toBe(true);
+    }
+  });
+
+  it('is on a device whose own login is one saved for Windows, whatever it is drawn as', () => {
+    expect(showsWindowsTransport({ deviceType: 'generic', ownLoginKind: 'windows', allowed: false })).toBe(true);
+    expect(showsWindowsTransport({ deviceType: 'access-switch', ownLoginKind: 'windows', allowed: false })).toBe(true);
+  });
+
+  it('stays wherever HTTP is already allowed, so that it can be switched off', () => {
+    expect(showsWindowsTransport({ deviceType: 'access-switch', allowed: true })).toBe(true);
+    expect(showsWindowsTransport({ deviceType: 'generic', ownLoginKind: 'ssh', allowed: true })).toBe(true);
   });
 });

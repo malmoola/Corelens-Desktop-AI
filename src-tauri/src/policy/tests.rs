@@ -366,23 +366,6 @@ fn update_check_off_refuses_the_check_and_its_setting() {
     assert!(permit_setting("updateCheckOnStart", None).is_ok());
 }
 
-/// The same switch forbids going back to the version before: it asks the
-/// same address and fetches an installer as an update does.
-#[test]
-fn update_check_off_refuses_going_back_too() {
-    none();
-    assert!(permit_going_back().is_ok());
-    with(json!({ "updateCheck": "off" }));
-    let why = permit_going_back().unwrap_err();
-    assert!(
-        why.starts_with("Going back to the previous version is turned off on this computer"),
-        "{why}"
-    );
-    assert!(why.contains("updateCheck"), "names the key: {why}");
-    none();
-    assert!(permit_going_back().is_ok());
-}
-
 #[test]
 fn telnet_off_refuses_a_session_and_a_crawl_over_it() {
     none();

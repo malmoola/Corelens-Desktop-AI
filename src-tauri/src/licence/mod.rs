@@ -358,9 +358,6 @@ pub enum Action {
     /// A terminal, or any other login to one device.
     Connect,
     Export,
-    /// The copy of the data kept before this version first opened it, put
-    /// back in place of the data as it is now.
-    RestoreData,
 }
 
 impl Action {
@@ -383,7 +380,6 @@ impl Action {
             Action::Sweep => "sweep a network",
             Action::Connect => "connect to a device",
             Action::Export => "export",
-            Action::RestoreData => "put an earlier copy of the data back",
         }
     }
 }
@@ -438,10 +434,6 @@ pub struct Licensing {
     ended_at: Mutex<Option<Instant>>,
     /// How many checks running found the licence in use unreadable.
     unread: AtomicU32,
-    /// What the application is doing that ends this run, while it hands
-    /// over to an installer: nothing is permitted from then on, whatever
-    /// the licence says. `None` at every other time.
-    stopped: Mutex<Option<String>>,
 }
 
 /// The last check of this run: the wall and monotonic clocks when it was
@@ -497,36 +489,7 @@ impl Licensing {
             last: Mutex::new(None),
             ended_at: Mutex::new(None),
             unread: AtomicU32::new(0),
-            stopped: Mutex::new(None),
         }
-    }
-
-    /// From now on nothing is permitted: every door the licence guards
-    /// refuses, saying the application is `doing` (words that follow "is").
-    /// For the moments between the data being made ready for another
-    /// version and that version's installer taking over. Says whether this
-    /// call is the one that stopped them: `false` when they already were.
-    pub fn stop_writes(&self, doing: &str) -> bool {
-        let mut stopped = self.stopped.lock().unwrap_or_else(|p| p.into_inner());
-        if stopped.is_some() {
-            return false;
-        }
-        *stopped = Some(doing.to_string());
-        true
-    }
-
-    /// The doors are as the licence leaves them again: the installer did
-    /// not take over.
-    pub fn resume_writes(&self) {
-        *self.stopped.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-
-    /// What the application is doing that stopped every write, if it is.
-    pub fn writes_stopped(&self) -> Option<String> {
-        self.stopped
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone()
     }
 
     /// This build's licensing, kept in `dir`, on this computer's clock.
@@ -738,14 +701,6 @@ impl Licensing {
 
     /// [`Self::permit`], with the monotonic clock's reading given.
     pub fn permit_at(&self, action: Action, mono: Instant) -> Result<(), String> {
-        // Handing over to an installer: asked before the licence, and no
-        // save is let through as one is for a while after a licence ends.
-        if let Some(doing) = self.writes_stopped() {
-            return Err(format!(
-                "Corelens Desktop AI is {doing}, so it cannot {} now. Nothing has been removed.",
-                action.what()
-            ));
-        }
         let v = self.view();
         if !v.read_only {
             return Ok(());

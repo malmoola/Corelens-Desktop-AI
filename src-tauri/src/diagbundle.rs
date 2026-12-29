@@ -1123,13 +1123,14 @@ mod tests {
         std::fs::write(d.join("crash/core.dmp"), b"\0\0binary memory").unwrap();
         // What is in a data folder and never goes in a bundle.
         std::fs::write(d.join("corelens.db"), format!("SQLite {VAULT_CANARY}")).unwrap();
-        // The copy kept before an update, its record, and data set aside.
-        let kept = d.join(crate::kept::FOLDER);
+        // What an earlier version kept before an update: a copy of the
+        // data, its record, and data set aside.
+        let kept = d.join("before-update");
         std::fs::create_dir_all(&kept).unwrap();
         for name in [
             "data-before-9.9.9-1764806400000.db",
             "data-set-aside-from-9.9.9.db",
-            crate::kept::RECORD,
+            "kept.json",
         ] {
             std::fs::write(kept.join(name), format!("{KEPT_CANARY} {VAULT_CANARY}\n")).unwrap();
         }
@@ -1179,9 +1180,9 @@ mod tests {
         (unzip(&zip(&entries).unwrap()), left_out)
     }
 
-    /// The copy of the data kept before an update, and data set aside by
-    /// going back, hold everything the database held. Their folder is not
-    /// looked into: nothing of it is in a bundle, by name or by content,
+    /// An earlier version kept a copy of the data before an update, and
+    /// set data aside, in a folder of the data folder. Those files hold
+    /// everything the database held. The folder is not looked into: nothing of it is in a bundle, by name or by content,
     /// nor listed as left out.
     #[test]
     fn the_copy_kept_before_an_update_never_reaches_the_zip() {

@@ -9,14 +9,16 @@ import { readText } from './sourceText.fixture';
  *
  * The installers of a release are public files: release assets of the
  * public repository, fetched with no credential. Nothing secret is given to
- * a build to be compiled in, and each build is searched for a token, a
- * password and a private key before anything of it is uploaded. What makes
+ * a build to be compiled in, and each build, with the page it carries, is
+ * searched for a token, a password and a private key before anything of it
+ * is uploaded, and on a Mac before it is sent to Apple. What makes
  * a download safe to install is its signature, checked against the key in
  * the build's configuration.
  *
  * The build's workflow is held here as well: an installer a scan flagged is
- * uploaded nowhere, a pull request never runs on a self-hosted runner, and
- * no job that can run on one is given a secret.
+ * uploaded nowhere, a pull request never runs on a self-hosted runner, no
+ * job that can run on one is given a secret or keeps the workflow's token
+ * in its checkout, and that token may only read unless a job says more.
  */
 const root = fileURLToPath(new URL('../..', import.meta.url));
 // LF line ends however the checkout wrote them, so the scans below match.
@@ -24,8 +26,8 @@ const read = (p: string) => readText(join(root, p));
 
 const build = read('.github/workflows/build.yml');
 const PUBLIC = 'Ritaj-LLC/corelens-desktop-ai-public';
-// Where the installers were kept before. Put together here, so that this
-// file is not one of the places that name it.
+// Where the installers were kept before, which nothing names any more. Put
+// together here, so that this file does not name it either.
 const FORMER = ['Ritaj-LLC', ['corelens-desktop-ai', 'installers'].join('-')].join('/');
 // The names the credential had: in the build's environment and as a secret.
 const CREDENTIAL = new RegExp(['CORELENS_UPDATE', 'UPDATE_DOWNLOAD'].map((n) => `${n}_TOKEN`).join('|'));
@@ -91,9 +93,9 @@ describe('how a copy downloads its updates', () => {
   });
 
   it('compiles nothing in from the build\u2019s environment, and sends no header of its own', () => {
-    for (const file of ['src-tauri/src/updater.rs', 'src-tauri/src/goback.rs']) {
+    for (const file of ['src-tauri/src/updater.rs']) {
       const source = read(file);
-      const code = file.endsWith('updater.rs') ? source.slice(0, source.indexOf('#[cfg(test)]')) : source;
+      const code = source.slice(0, source.indexOf('#[cfg(test)]'));
       expect(code.length, file).toBeGreaterThan(1000);
       expect(code, file).not.toMatch(/option_env!|env::var|AUTHORIZATION|Bearer|\.headers\b|set_sensitive/);
       // The one thing read at build time is the build's own version.
@@ -122,7 +124,7 @@ describe('how a copy downloads its updates', () => {
     }
   });
 
-  it('names the installers at their public address, and the former place in the release script alone', () => {
+  it('names the installers at their public address, and the former place nowhere', () => {
     const program = read('scripts/update-manifest.mjs');
     expect(program).toContain(`export const PUBLIC_REPO = '${PUBLIC}';`);
     expect(program).toContain('return `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`;');
@@ -130,12 +132,11 @@ describe('how a copy downloads its updates', () => {
     const publish = read('scripts/publish-update.sh');
     expect(publish).not.toContain(PUBLIC);
     expect(publish).toContain('public="$(node "$here/scripts/update-manifest.mjs" --public-repository)"');
-    // The former place: where copies of earlier versions still download
-    // from, and what an address written by an earlier release is known by.
-    const naming = [...under('.github'), ...under('scripts'), ...under('src'), ...under('src-tauri/src'), ...under('docs'), ...under('resources/diagnose'), 'resources/hosts.json', 'README.md', 'BUILD_NOTES_WINDOWS.md', 'src-tauri/tauri.conf.json']
-      .filter((file) => statSync(join(root, file)).size < 2_000_000)
-      .filter((file) => read(file).includes(FORMER));
-    expect(naming.sort()).toEqual(['scripts/publish-update.sh', 'scripts/update-manifest.mjs']);
+    // The former place is written to by nothing and named by nothing: every
+    // copy, whichever version it is, downloads the public files.
+    const searched = [...under('.github'), ...under('scripts'), ...under('src'), ...under('src-tauri/src'), ...under('docs'), ...under('e2e'), ...under('isolation'), ...under('resources/diagnose'), 'resources/hosts.json', 'README.md', 'BUILD_NOTES_WINDOWS.md', 'src-tauri/tauri.conf.json'].filter((file) => statSync(join(root, file)).size < 2_000_000);
+    expect(searched.length).toBeGreaterThan(400);
+    expect(searched.filter((file) => read(file).includes(FORMER))).toEqual([]);
   });
 });
 
@@ -148,22 +149,24 @@ describe('the script that publishes a release\u2019s update', () => {
     expect([...found].sort((a, b) => a - b)).toEqual(found);
   };
 
-  it('puts the files in the former place and in the public one, the same way', () => {
+  it('puts the files in the public place alone, checked first', () => {
     expect(publish).toContain('set -euo pipefail');
-    expect(publish).toContain(`former="${FORMER}"`);
-    expect(publish).toContain('sha256sum --check --ignore-missing SHA256SUMS.txt');
     inOrder([
       'put_files() {',
-      // Checked before anything is put anywhere.
+      // From the source repository's own release, checked before anything is put anywhere.
+      'gh release download "v$version" -R "$source_repo" -D "$work"',
       '(cd "$work" && sha256sum --check --ignore-missing SHA256SUMS.txt)',
-      'put_files "$former" "$version" auto "${files[@]}"',
-      'put_files "$public" "$version" auto "${files[@]}"',
+      'put_files "$public" "$version" "${files[@]}"',
       // The update file names the public release's own files.
       'gh api "repos/$public/releases/tags/v$version"',
       'node "$here/scripts/update-manifest.mjs" "$work/latest.json" "$work/assets.json" "$public" > "$work/published.json"',
     ]);
-    // One way of uploading, used for every place: a file already there
-    // whole and the same is left alone, so a second run changes nothing.
+    // One place is written to, and one release is read from.
+    expect([...publish.matchAll(/\n\s*put_files ("\$\w+")/g)].map((m) => m[1])).toEqual(['"$public"']);
+    expect([...publish.matchAll(/gh release download "v\$\w+" -R ("\$\w+")/g)].map((m) => m[1]).sort()).toEqual(['"$repo"', '"$source_repo"']);
+    expect([...publish.matchAll(/\n(\w+)="[A-Za-z0-9-]+\/[A-Za-z0-9-]+"\n/g)].map((m) => m[1])).toEqual(['source_repo']);
+    // A file already there whole and the same is left alone, so a second
+    // run changes nothing.
     expect(publish.match(/gh release upload /g)?.length).toBe(1);
     expect(publish.match(/gh release create /g)?.length).toBe(1);
     const put = publish.slice(at('put_files() {'), publish.indexOf('\n}\n', at('put_files() {')));
@@ -184,46 +187,40 @@ describe('the script that publishes a release\u2019s update', () => {
     ]);
   });
 
-  it('makes the version before public, checked, before the file that names it is published', () => {
-    inOrder([
-      'git -C "$updates" pull --quiet --ff-only origin main',
-      'node "$here/scripts/update-manifest.mjs" --to-keep "$updates/corelens-desktop-ai" "$work/published.json" > "$work/to-keep.txt"',
-      // From the former place, only a finished upload with a digest to check against.
-      'there="$(asset_there "$former" "$of" "$name")"',
-      '"uploaded sha256:"*) ;;',
-      'gh release download "v$of" -R "$former" -p "$name" -D "$work/before"',
-      '[ "uploaded $sum" = "$there" ] || {',
-      'put_files "$public" "$before_version" false "${before_files[@]}"',
-      // And there, whole, with that content.
-      'there="$(asset_there "$public" "$before_version" "$name")"',
-      '[ "$there" = "uploaded $sum" ] || {',
-      'node "$here/scripts/update-manifest.mjs" --put ',
-      'push --quiet origin main',
-    ]);
+  it('writes the one file every copy asks, and nothing for the version before', () => {
+    // One program decides what is written, and is told --older as the script was.
+    const put = 'node "$here/scripts/update-manifest.mjs" --put "$updates/corelens-desktop-ai" "$work/published.json" ${older:+"$older"}';
+    inOrder(['git -C "$updates" pull --quiet --ff-only origin main', put, 'add corelens-desktop-ai/latest.json', 'commit --quiet -m "Corelens Desktop AI $version"', 'push --quiet origin HEAD:main']);
+    expect([...publish.matchAll(/git -C "\$updates" add (\S+)/g)].map((m) => m[1])).toEqual(['corelens-desktop-ai/latest.json']);
+    // What the script does, without what it says of itself.
+    const does = publish.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+    expect(does.match(/ commit /g)?.length).toBe(1);
+    expect(does.match(/ push /g)?.length).toBe(1);
+    // The script itself writes no file there, and removes none: a file an
+    // earlier release kept in that folder stays where it is.
+    expect(publish).not.toMatch(/\b(cp|mv)\b[^\n]*latest\.json/);
+    expect(publish).not.toMatch(/before\/|--to-keep|previous\.json/);
+    expect(publish).not.toMatch(/git -C "\$updates" (rm|clean|reset|checkout)\b/);
+    const program = read('scripts/update-manifest.mjs');
+    expect(program).not.toMatch(/before\/|--to-keep|previous\.json/);
+    // Nothing in the application asks for such a file.
+    expect(existsSync(join(root, 'src-tauri/src/goback.rs'))).toBe(false);
+    for (const file of under('src-tauri/src').filter((f) => f.endsWith('.rs'))) {
+      expect(read(file), file).not.toContain('corelens-desktop-ai/before');
+    }
   });
 
-  it('keeps the version before at the address in the same commit as the new one', () => {
-    // One program decides which file goes where, and is told --older as the script was.
-    const put = 'node "$here/scripts/update-manifest.mjs" --put "$updates/corelens-desktop-ai" "$work/published.json" ${older:+"$older"}';
-    expect(publish).toContain(put);
-    // The file and the folder of what came before are added after it and
-    // before the one commit and the one push.
-    inOrder([put, 'add corelens-desktop-ai/latest.json', 'add corelens-desktop-ai/before\n', 'commit --quiet -m "Corelens Desktop AI $version"', 'push --quiet origin main']);
-    expect(publish.match(/ commit /g)?.length).toBe(1);
-    expect(publish.match(/ push /g)?.length).toBe(1);
-    // The script itself writes no file there: nothing beside that program does.
-    expect(publish).not.toMatch(/\b(cp|mv)\b[^\n]*(latest\.json|before\/)/);
-    expect(publish).not.toContain('previous.json');
-    // The application asks the same folder at the same place, one file for
-    // each version, named as the program names it.
-    const goback = read('src-tauri/src/goback.rs');
-    expect(goback).toContain('pub const BEFORE_FOLDER: &str = "corelens-desktop-ai/before";');
-    expect(goback).toContain('Some(format!("https://{host}/{BEFORE_FOLDER}/{version}.json"))');
-    expect(goback).not.toContain('previous.json');
-    const program = read('scripts/update-manifest.mjs');
-    expect(program).toContain("export const BEFORE = 'before';");
-    expect(program).toContain("return `${BEFORE}/${numbers.join('.')}.json`;");
-    expect(program).not.toContain('previous.json');
+  it('pushes whenever the checkout is ahead of the address, not only after its own commit', () => {
+    const tail = publish.slice(at('add corelens-desktop-ai/latest.json'));
+    // The commit is made only when there is something to commit.
+    const committed = tail.match(/if git -C "\$updates" diff --cached --quiet; then\n[^\n]*\nelse\n([^\n]*)\nfi\n/);
+    expect(committed?.[1]).toBe('  git -C "$updates" commit --quiet -m "Corelens Desktop AI $version"');
+    // The push is decided afterwards, by what the checkout holds that the
+    // address does not: a commit whose push failed is pushed by the next run.
+    const after = tail.slice((committed?.index ?? 0) + (committed?.[0].length ?? 0));
+    expect(after).toContain('ahead="$(git -C "$updates" rev-list --count origin/main..HEAD)"\nif [ "$ahead" -gt 0 ]; then\n  git -C "$updates" push --quiet origin HEAD:main\n');
+    expect(tail.slice(0, committed?.index ?? 0)).not.toMatch(/ push /);
+    expect(committed?.[0]).not.toMatch(/ push /);
   });
 });
 
@@ -253,7 +250,9 @@ describe('what a build is searched for before it is handed on', () => {
       expect(built).toBeGreaterThan(-1);
       expect(searched).toBe(built + 1);
       const step = list[searched] ?? '';
-      expect(step).toMatch(/node scripts\/no-secrets-in-build\.mjs "?(\$built|\$app|target\/release\/corelens-desktop-ai\.exe)"?\n?/);
+      // Two things are searched: the program, and the page it carries.
+      // The program holds the page compressed, where nothing is found.
+      expect(step).toMatch(/node scripts\/no-secrets-in-build\.mjs ("\$built"|target\/universal-apple-darwin\/release\/corelens-desktop-ai|target\/release\/corelens-desktop-ai\.exe) dist$/m);
       // Nothing lets it fail without failing the job.
       expect(step).not.toMatch(/continue-on-error|\|\| true|\bif:/);
       // Each secret is named to be searched for, and is in the step's own environment.
@@ -272,11 +271,67 @@ describe('what a build is searched for before it is handed on', () => {
     });
   }
 
-  it('searches the program the Windows installer carries and everything in the Mac application', () => {
+  it('searches the program the Windows installer carries, and the page beside it', () => {
     expect(the('bundle')).toContain('built=target/release/corelens-desktop-ai\n');
     expect(the('bundle')).toContain('if [ -f "$built.exe" ]; then built="$built.exe"; fi');
-    const mac = steps(the('bundle-macos')).find((s) => s.startsWith('name: No secret in the build'))!;
-    expect(mac).toContain('app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)');
+    // The page is built into dist/ by the build itself, and that folder is
+    // what the application's configuration compiles in.
+    const conf = JSON.parse(read('src-tauri/tauri.conf.json')) as { build: { frontendDist: string; beforeBuildCommand: string } };
+    expect(conf.build.frontendDist).toBe('../dist');
+    expect(conf.build.beforeBuildCommand).toBe('npm run build');
+    // The local builds search the same two things.
+    expect(read('scripts/build-windows-local.ps1')).toContain('$page = Join-Path $root "dist"\nnode scripts/no-secrets-in-build.mjs $exe $page\nCheck "the search of the build for secrets"');
+    expect(read('scripts/build-macos-local.sh')).toContain('run node scripts/no-secrets-in-build.mjs "target/$tauri_target/release/corelens-desktop-ai" dist\n');
+  });
+
+  it('on a Mac, searches before the app is signed or sent to Apple, and the bundled application once more', () => {
+    const list = steps(the('bundle-macos'));
+    const names = list.map((s) => s.match(/^name: (.*)\n/)?.[1] ?? s.split('\n')[0]);
+    const searched = names.indexOf('No secret in the build');
+    expect(searched).toBeGreaterThan(0);
+    // What is searched was compiled and not bundled: nothing was signed,
+    // and nothing was sent to be notarized.
+    expect(list[searched - 1]).toMatch(/\n\s+run: npm run tauri build -- --target universal-apple-darwin --no-bundle\n/);
+    for (const earlier of list.slice(0, searched)) {
+      expect(earlier).not.toMatch(/tauri bundle|notarytool|stapler|tauri build(?![^\n]*--no-bundle)/);
+    }
+    // The bundler, which signs the app and has Apple notarize it, comes next.
+    const bundled = list.findIndex((s) => /tauri bundle|notarytool/.test(s));
+    expect(bundled).toBe(searched + 1);
+    const bundling = list[bundled] ?? '';
+    expect(bundling).toContain('bundle() { npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }');
+    // It is made from what was searched. The application is compiled again
+    // only where that did not work, and by then the notarization key is out
+    // of the environment: what was not searched is never sent to Apple.
+    const withoutKey = bundling.indexOf('unset APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH');
+    expect(withoutKey).toBeGreaterThan(-1);
+    const rebuilt = [...bundling.matchAll(/\n\s+build\n/g)].map((m) => m.index);
+    expect(rebuilt.length).toBe(1);
+    for (const at of rebuilt) expect(at).toBeGreaterThan(withoutKey);
+    expect(bundling.match(/tauri build/g)?.length).toBe(1);
+    // Then the application as bundled, everything in it, for the same secrets.
+    expect(names[bundled + 1]).toBe('No secret in the application');
+    const again = list[bundled + 1] ?? '';
+    expect(again).toContain('app=$(ls -d target/universal-apple-darwin/release/bundle/macos/*.app | head -1)');
+    expect(again).toContain('node scripts/no-secrets-in-build.mjs "$app"\n');
+    expect(again).not.toMatch(/continue-on-error|\|\| true|\bif:/);
+    const values = list[searched]?.match(/NO_SECRETS_VALUES: (.*)\n/)?.[1];
+    expect(values).toBeTruthy();
+    expect(again).toContain(`NO_SECRETS_VALUES: ${values}\n`);
+    for (const earlier of list.slice(0, bundled + 2)) expect(earlier).not.toMatch(/upload-artifact|gh release/);
+    // The local build keeps the same order.
+    const local = read('scripts/build-macos-local.sh');
+    const order = [
+      'run npm run tauri build -- --target "$tauri_target" ${configs[@]+"${configs[@]}"} --no-bundle\n',
+      'run node scripts/no-secrets-in-build.mjs "target/$tauri_target/release/corelens-desktop-ai" dist\n',
+      'run npm run tauri bundle -- --target "$tauri_target" ${bundle_configs[@]+"${bundle_configs[@]}"}\n',
+      'run node scripts/no-secrets-in-build.mjs "$app"\n',
+      'xcrun notarytool submit "$dmg"',
+    ].map((part) => local.indexOf(part));
+    expect(order.every((n) => n > -1)).toBe(true);
+    expect([...order].sort((x, y) => x - y)).toEqual(order);
+    // Its one full build is the one that bundles nothing.
+    expect(local.match(/run npm run tauri build\b[^\n]*/g)).toEqual(['run npm run tauri build -- --target "$tauri_target" ${configs[@]+"${configs[@]}"} --no-bundle']);
   });
 
   it('uploads no installer a scan flagged, and a detection still fails the job and names the engine', () => {
@@ -358,6 +413,34 @@ describe('the self-hosted runners', () => {
     // No secret is set for the whole workflow, which every job would be given.
     const top = build.slice(0, build.indexOf('\njobs:\n'));
     expect(top).not.toMatch(/secrets\./);
+  });
+
+  it('keep no token of the workflow: it may only read, and no checkout there holds it', () => {
+    // For the whole workflow the token reads the repository and does
+    // nothing else, whatever the repository's own default is.
+    const top = build.slice(0, build.indexOf('\njobs:\n'));
+    expect(top.match(/\npermissions:\n((?: {2}[^\n]+\n)+)/)?.[1]).toBe('  contents: read\n');
+    // Two jobs say what more they need, and one of them alone may write.
+    const own = Object.entries(all).filter(([, job]) => /\n {4}permissions:/.test(job));
+    expect(own.map(([name]) => name).sort()).toEqual(['plan', 'release']);
+    expect(the('plan')).toMatch(/\n {4}permissions:\n {6}actions: read\n {6}contents: read\n/);
+    expect(the('release')).toMatch(/\n {4}permissions:\n {6}contents: write\n(?! {6})/);
+    for (const [name, job] of Object.entries(all)) {
+      if (name !== 'release') expect(job, name).not.toMatch(/^\s+[a-z-]+: write\s*$/m);
+      expect(job, name).not.toMatch(/permissions: write-all/);
+    }
+    expect(key(the('release'), 'runs-on')).toBe('ubuntu-latest');
+    // A checkout on a runner that is kept between runs leaves no token in
+    // its git configuration.
+    for (const [name, job] of [...fixed, ...chosen]) {
+      const checkouts = steps(job).filter((s) => /^uses: actions\/checkout@/.test(s));
+      expect(checkouts.length, name).toBe(1);
+      for (const checkout of checkouts) {
+        expect(checkout, name).toMatch(/\n {8}with:\n(?: {10}[^\n]*\n)* {10}persist-credentials: false\n/);
+      }
+      // Nothing there hands the token to a step by name either.
+      expect(job, name).not.toMatch(/github\.token|GITHUB_TOKEN|GH_TOKEN/);
+    }
   });
 
   it('need no root: a job there installs nothing with sudo', () => {

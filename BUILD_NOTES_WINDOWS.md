@@ -100,8 +100,8 @@ The key never goes in the repository.
 
 Nothing secret is compiled into the application: a copy downloads its
 updates as public files and holds no credential (`docs/SIGNING.md`). After
-the build, the script searches the executable for a token, a password and a
-private key, and for the value of each secret the shell holds
+the build, the script searches the executable and the page it carries
+(`dist`) for a token, a password and a private key, and for the value of each secret the shell holds
 (`scripts/no-secrets-in-build.mjs`), as the release build does. A finding
 stops the script before the installer is scanned or named as ready, and
 says the kind and the place, never the value.

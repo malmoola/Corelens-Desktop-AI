@@ -68,12 +68,12 @@ pub struct Progress {
 /// How long a check or a download may wait on the network before it is
 /// called off. A machine on a customer's network often has no route out,
 /// and the button should say so rather than hang.
-pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a download may go without anything arriving before it is
 /// called off. Not a limit on the whole download: an installer is large
 /// and a slow line is a working one, so only silence is timed.
-pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
+const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 
 /// The waits no request of the updater's may exceed: `connect` to reach
 /// the host, and `stall` with nothing arriving once it is reached, counted
@@ -83,7 +83,7 @@ pub(crate) const DOWNLOAD_STALL: Duration = Duration::from_secs(60);
 /// have one, and without these a connection that goes silent part way (the
 /// network changed, a firewall dropped the flow without a word) is waited
 /// on for ever: no error, and a progress bar that never moves again.
-pub(crate) fn never_left_waiting(
+fn never_left_waiting(
     client: reqwest::ClientBuilder,
     connect: Duration,
     stall: Duration,
@@ -94,7 +94,7 @@ pub(crate) fn never_left_waiting(
 /// The host a check asks, as the messages name it. The address itself is
 /// `plugins.updater.endpoints` in tauri.conf.json, and a test holds the two
 /// together.
-pub(crate) const HOST: &str = "updates.ritajit.com";
+const HOST: &str = "updates.ritajit.com";
 
 /// Asks the update address whether a newer release exists. Sends exactly one request.
 #[tauri::command(async)]
@@ -200,7 +200,7 @@ pub fn explain_install(e: tauri_plugin_updater::Error) -> String {
 /// Why a request got no answer that can be used, as the end of a sentence.
 /// The library's own words, which name the whole address and say nothing a
 /// person can act on, go to the app's log.
-pub(crate) fn why_not(e: &reqwest::Error) -> &'static str {
+fn why_not(e: &reqwest::Error) -> &'static str {
     crate::ai::provider::log_failed("updates", e);
     if e.is_timeout() {
         "it did not answer in time"
@@ -215,7 +215,7 @@ pub(crate) fn why_not(e: &reqwest::Error) -> &'static str {
 
 /// The update address asked and no answer had of it, in one sentence and
 /// what to do about it.
-pub(crate) fn not_reached(host: &str, e: &reqwest::Error) -> String {
+fn not_reached(host: &str, e: &reqwest::Error) -> String {
     match why_not(e) {
         "nothing answered" => {
             format!("{host} could not be reached. Check this computer's connection and try again.")
@@ -497,7 +497,7 @@ mod tests {
 
     /// The build holds no credential for downloading an update and sends
     /// none: nothing here reads one from the build's environment, and no
-    /// request of the update check, the install or going back is given an
+    /// request of the update check or the install is given an
     /// `Authorization` header.
     #[test]
     fn no_credential_is_compiled_in_and_no_request_carries_one() {
@@ -511,10 +511,7 @@ mod tests {
         let bearer = ["Bear", "er "].concat();
         let set_by_hand = [".head", "ers"].concat();
         let secret_word = ["tok", "en"].concat();
-        for (name, source) in [
-            ("updater.rs", include_str!("updater.rs")),
-            ("goback.rs", include_str!("goback.rs")),
-        ] {
+        for (name, source) in [("updater.rs", include_str!("updater.rs"))] {
             for never in compiled_in.iter().chain([&header, &bearer, &set_by_hand]) {
                 assert!(!source.contains(never.as_str()), "{name} has {never}");
             }

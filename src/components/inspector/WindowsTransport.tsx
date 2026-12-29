@@ -3,15 +3,20 @@ import { useEffect, useState } from 'react';
 import { t } from '../../i18n';
 import { confirmInApp } from '../../lib/ask';
 import { ipc } from '../../lib/ipc';
-import { httpAllowed, withHttp } from '../../lib/windowsHttp';
+import { httpAllowed, showsWindowsTransport, withHttp } from '../../lib/windowsHttp';
+import { useStore } from '../../state/store';
 
 /**
  * How Corelens reaches this device where it is a Windows server: over
  * HTTPS with the certificate checked, unless the person allows
  * unencrypted HTTP for this one server here. The warning stands beside
  * the switch whether it is on or off, and switching it on is confirmed.
+ *
+ * Shown only on a device that may be a Windows server
+ * (`showsWindowsTransport`): one drawn as a server, one whose own login
+ * is saved for Windows, or one HTTP is already allowed for.
  */
-export function WindowsTransport({ address }: { address: string }) {
+export function WindowsTransport({ address, deviceType, credentialId }: { address: string; deviceType: string; credentialId?: string }) {
   // Undefined until the project's setting has been read.
   const [kept, setKept] = useState<{ address: string; list: string } | undefined>(undefined);
   const [problem, setProblem] = useState<string | null>(null);
@@ -23,6 +28,23 @@ export function WindowsTransport({ address }: { address: string }) {
       .catch(() => undefined);
     return () => { gone = true; };
   }, [address]);
+
+  // The kind of the device's own saved login, read again whenever the
+  // vault changes; null while it is not known (no login, a locked vault).
+  const vaultRevision = useStore((s) => s.vaultRevision);
+  const [own, setOwn] = useState<{ id: string; kind: string } | null>(null);
+  useEffect(() => {
+    let gone = false;
+    if (!credentialId) return undefined;
+    void ipc.listCredentials()
+      .then((all) => {
+        const login = all.find((c) => c.id === credentialId);
+        if (!gone && login) setOwn({ id: login.id, kind: login.kind });
+      })
+      .catch(() => undefined);
+    return () => { gone = true; };
+  }, [credentialId, vaultRevision]);
+  const ownLoginKind = credentialId && own?.id === credentialId ? own.kind : null;
 
   const read = kept?.address === address;
   const on = read && httpAllowed(kept.list, address);
@@ -40,6 +62,7 @@ export function WindowsTransport({ address }: { address: string }) {
     }
   };
 
+  if (!showsWindowsTransport({ deviceType, ownLoginKind, allowed: on })) return null;
   return (
     <details className="cv-server-transport" data-region="windows-transport">
       <summary>{t('windowsHttp.title')}</summary>

@@ -97,7 +97,7 @@ export interface SharedEntry {
 /** The backend's question whether the window may go. */
 export interface LeavingAsk {
   turn: number;
-  why: 'close' | 'quit' | 'update' | 'goBack';
+  why: 'close' | 'quit' | 'update';
 }
 
 /** Where a project brought in goes: a workspace that exists, or one to make. */
@@ -3905,99 +3905,6 @@ export interface UpdateProgress {
   total: number | null;
 }
 
-/** The copy of the data kept before a version first opened it. */
-export interface KeptCopy {
-  file: string;
-  /** The version that was about to open the data when the copy was made. */
-  openedBy: string;
-  /** The version that had the data before, where the data said. */
-  leftBy: string | null;
-  atMs: number;
-  bytes: number;
-  schema: number;
-  /** Its full path, for showing the folder it is in. */
-  path: string;
-  /** Whether it was taken as the running version first opened the data. */
-  restorable: boolean;
-  /** Why it is not put back, when it is not. */
-  whyNot: string | null;
-}
-
-/** What a start did about a going-back that had not finished, or about
- *  data set aside that was asked to be put back. */
-export interface KeptNote {
-  atMs: number;
-  what: 'dataPutBack' | 'dataAsItWas' | 'notPutBack' | 'putBackAsAsked' | 'notPutBackAsAsked';
-  /** The version that was going back, and the one it was going back to. */
-  from: string | null;
-  to: string | null;
-  /** The file of data set aside that was put back, or was to be. */
-  file: string | null;
-  /** The file the data as it was until that start is set aside in. */
-  setAside: string | null;
-  /** Why it could not be done, when it could not. */
-  why: string | null;
-}
-
-/** Data set aside when a copy was put back in its place. */
-export interface SetAsideData {
-  file: string;
-  path: string;
-  atMs: number;
-  bytes: number;
-}
-
-/** What is kept on this computer for going back to the version before. */
-export interface KeptData {
-  /** The version running now. */
-  current: string;
-  folder: string;
-  copy: KeptCopy | null;
-  /** A copy that could not be made, and why. */
-  missed: { openedBy: string; atMs: number; why: string } | null;
-  setAside: SetAsideData[];
-  /** The name the data would be set aside under by a restore now. */
-  setAsideAs: string;
-  /** The file of data set aside that becomes the data at the next start,
-   *  when one was asked for. */
-  putBack: string | null;
-  /** What the last start had to say, until it is read. */
-  note: KeptNote | null;
-  /** Why the copy cannot be put back now, when it cannot. */
-  restoreRefused: string | null;
-}
-
-/** The version before this one, as the update address offers it. */
-export interface PreviousVersion {
-  version: string;
-  notes: string | null;
-  date: string | null;
-  /** Why it cannot be given the data as it is now, when it cannot. */
-  keepRefused: string | null;
-  /** Why it cannot be given the copy from before, when it cannot. */
-  restoreRefused: string | null;
-  /** Whether that version shows and deletes what is kept here. */
-  listsWhatIsKept: boolean;
-}
-
-export interface PreviousCheck {
-  current: string;
-  /** Null when the address offers no version older than this one. */
-  previous: PreviousVersion | null;
-  /** What is kept of the data, read at the same moment. */
-  kept: KeptData;
-}
-
-/** What is done with the data when going back. */
-export type GoBackData = 'keep' | 'restore';
-
-/** A step of a going-back: the download, then what follows it. */
-export interface GoBackStep {
-  phase: 'download' | 'stop' | 'data' | 'install';
-  downloaded: number;
-  total: number | null;
-}
-
 /**
  * Which project is open, for the calls that belong to one.
  *
@@ -4592,67 +4499,6 @@ export const ipc = {
   async installUpdate(): Promise<void> {
     if (!isDesktop) throw new Error('There is no installer to update in the browser.');
     await invoke('install_update');
-  },
-  /** Asks the update address which version came before this one. One
-   *  request, sent only when the person asks. */
-  async previousVersionCheck(): Promise<PreviousCheck> {
-    if (!isDesktop) throw new Error('There is no earlier version to go back to in the browser.');
-    return invoke<PreviousCheck>('previous_version_check');
-  },
-
-  /** Goes back to `version`, the one the person was shown, with the data
-   *  kept as it is or the copy from before this version put back.
-   *  Resolves only on failure: success ends this process. */
-  async goBack(version: string, data: GoBackData): Promise<void> {
-    if (!isDesktop) throw new Error('There is no installer to go back to in the browser.');
-    await invoke('go_back', { version, data });
-  },
-
-  /** Calls off a going-back while it is still asking or downloading:
-   *  nothing has been changed by then. Refused once it is past that. */
-  goBackCancel() {
-    return invoke<void>('go_back_cancel');
-  },
-
-  /** What is kept on this computer for going back; nothing is asked of
-   *  anyone. Null in the browser, which keeps nothing. */
-  async keptData(): Promise<KeptData | null> {
-    if (!isDesktop) return null;
-    const r = await invoke<Partial<KeptData> | null>('kept_data');
-    // An answer that is not the list is no list: nothing is shown as kept.
-    return r && Array.isArray(r.setAside) ? (r as KeptData) : null;
-  },
-
-  /** Deletes the copy kept before an update, and says what is kept then. */
-  keptCopyDelete() {
-    return invoke<KeptData>('kept_copy_delete');
-  },
-
-  /** Deletes one file of data set aside, and says what is kept then. */
-  setAsideDelete(file: string) {
-    return invoke<KeptData>('set_aside_delete', { file });
-  },
-
-  /** Asks for one file of data set aside to be made the data again when
-   *  the application next starts. Nothing is changed until then. */
-  setAsidePutBack(file: string) {
-    return invoke<KeptData>('set_aside_put_back', { file });
-  },
-
-  /** Calls off what `setAsidePutBack` asked for. */
-  setAsidePutBackCancel() {
-    return invoke<KeptData>('set_aside_put_back_cancel');
-  },
-
-  /** What the last start had to say has been read. */
-  keptNoteRead() {
-    return invoke<KeptData>('kept_note_read');
-  },
-
-  async onGoBackStep(handler: (e: GoBackStep) => void): Promise<() => void> {
-    if (!isDesktop) return () => {};
-    const { listen } = await import('@tauri-apps/api/event');
-    return listen('corelens://go-back', (e) => handler(e.payload as GoBackStep));
   },
 
   /** Closes the dock's own window from the application's side, for the

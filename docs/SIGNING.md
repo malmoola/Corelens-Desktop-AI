@@ -39,27 +39,22 @@ install. The signature above is: a copy installs only what verifies against
 the public key it was built with, so a file that was changed, or one put at
 another address, is refused.
 
-- Each build is searched before anything of it is uploaded
+- Each build is searched before anything of it is uploaded, and on a Mac
+  before the app is signed or sent to Apple
   (`scripts/no-secrets-in-build.mjs`, the step *No secret in the build*):
-  for a GitHub token, a private key, a minisign secret key, the keys of
+  the program and the page it carries (`dist/`, which the program holds
+  compressed), for a GitHub token, a private key, a minisign secret key, the keys of
   the usual services, and the value of each secret the job holds. A finding
   fails the build and names the kind and the place, never the value. The
   local build scripts run the same search.
 - After the release's build has finished, `scripts/publish-update.sh X.Y.Z`
-  puts its two update files in a release of the public repository and the
-  update file, with each installer at its public address, at the update
-  address.
-- When that puts a newer version at the address, the update file that was
-  live is kept as `before/X.Y.Z.json`, X.Y.Z being the newer version, in
-  the same commit. It is what a copy of X.Y.Z asks when its person chooses
-  to go back to the previous version, so the release before stays
-  installable, signature and all. Each release has a file of its own,
-  written once and never written over: a later release, a patch of an
-  earlier line or a release put back with `--older` does not change what
-  another version goes back to. A second run for the same version changes
-  no file, and `--older` writes none under `before/`. A release whose file
-  is not there offers its copies nothing to go back to; the script says so
-  when it ends.
+  takes its two update files from the source repository's release, checks
+  them against the release's checksums, puts them in a release of the
+  public repository, and puts the update file, with each installer at its
+  public address, at the update address. That one file is written there.
+  A second run for the same version changes nothing, and pushes a commit
+  whose push did not arrive the first time. An older version than the one
+  at the address is refused unless `--older` is said.
 - The Windows installer of every release is sent to VirusTotal to be
   scanned (below), whose partners and paying users can fetch what is sent
   there. It holds nothing that is not public already.
@@ -68,24 +63,18 @@ another address, is refused.
 
 Versions up to 2.33.1 were built with a read-only token for a repository
 that is not open to the public, where the installers were kept then, and
-show it when they download from there. Those copies update to a later
+show it only when they download from there. Those copies update to a later
 version from the public address like any other, since the update file
-names it. Two things are kept for them until that token is revoked:
+names it, and nothing is put in that repository any more.
 
-- `scripts/publish-update.sh` still puts each release's two files in that
-  repository as well, so nothing that was told an address there finds it
-  empty.
-- The files under `before/` that were written by those releases still name
-  addresses there. A copy of 2.33.1 or earlier that goes back to the
-  version before it downloads with the token, and can no longer do so once
-  it is revoked; it is then given the earlier installer by hand. The file
-  kept for the first release after 2.33.1 names the public address, and
-  the script copies 2.33.1's two files into the public repository for it,
-  each checked against the SHA-256 the earlier place reports.
+What still reads it is those versions' own "Go back to the previous
+version": the file each of them asks, written when it was released and
+left at the update address as it is, names an address there. That stops
+working once the token is revoked; an earlier version is then installed
+from its installer. Later versions have no such button.
 
-Once copies have moved to a later version, the token is revoked, the
-repository secret that held it is deleted, and the first of those two is
-removed from the script.
+Once copies have moved to a later version, the token is revoked and the
+repository secret that held it is deleted.
 
 ## Authenticode, when there is a certificate
 

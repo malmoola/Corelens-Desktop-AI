@@ -16,8 +16,8 @@ the reason given:
 
 | Host | What it is for | When |
 | --- | --- | --- |
-| `updates.ritajit.com` | The update check: one request for the file that names the newest release. Going back: one request, which names the version running, for the file that names the release before it. | When you press **Check for updates**, or at start if you turned that on. Off by default. When you press **Ask for the previous version**, and again when you choose to go back to it. |
-| `github.com` and `*.githubusercontent.com` | The download of an installer, a public file the publisher keeps as a release asset on GitHub. The request carries no credential, and the installer is installed only if its signature matches the application's key. | Only when you choose to install an update the check found, or to go back to the version before. |
+| `updates.ritajit.com` | The update check: one request for the file that names the newest release. | When you press **Check for updates**, or at start if you turned that on. Off by default. |
+| `github.com` and `*.githubusercontent.com` | The download of an installer, a public file the publisher keeps as a release asset on GitHub. The request carries no credential, and the installer is installed only if its signature matches the application's key. | Only when you choose to install an update the check found. |
 | `api.anthropic.com`, `api.openai.com` | The chat, its model list and its connection test. | Only when that provider is chosen, its key is given and you have agreed to send questions there. Never while Local only is on. |
 | `api.meraki.com` | Meraki's Dashboard API. Reading is GET only. A change is sent only after you approve its proposal in the window, typing its name; a live tool (ping, cable test) runs only after you approve that one run. | Only when you start it, with your own key, inside the organisation and networks the project is limited to. |
 | `api.us.security.cisco.com`, `api.eu.security.cisco.com`, `api.apj.security.cisco.com`, `api.au.security.cisco.com`, `api.in.security.cisco.com`, `api.uae.security.cisco.com` | A cloud-delivered Firewall Management Center's API, in the region you choose. A change is sent only after you approve it. | Only when you have added one in Settings, with your own API token, and read it, diagnose with it or approve a change. |
@@ -69,43 +69,22 @@ send it yourself, by email, or delete it. A report you send can contain
 device addresses and names unless you mask them. See *When something goes
 wrong* in the user guide.
 
-**A copy that updates itself carries a read-only download pass.** The
-installers are release assets of a repository the public cannot open, so a
-release is built with a pass that can only download them. The pass is the
-same in every copy of a release and says nothing of who you are. The
-application shows it only when it downloads an installer from that
-repository, never with the update check and never to any other address. A
-build made without a pass has none, and its copies are updated by hand.
+**An update is a public, signed file.** The installers are release assets
+of the publisher's public repository on GitHub, downloaded as anybody could
+download them: the application holds no password, token or key for them,
+and none is built into a release. A download is installed only if its
+signature matches the application's key. An administrator can turn the
+update check off.
 
-**Going back to the previous version.** Asked for in Settings, and never
-done by the application itself. The version before is named by one file at
-the update address, kept for the version running and never changed by a
-later release, and is accepted only when it is older than the version
-running. The file is read with no pass, an answer that sends the request to
-another host is not followed, and any answer but the file or "no such file"
-is reported as a failure, never as "there is no earlier version". Its
-installer is fetched as an update's is, with the same pass, and
-is installed only if its signature matches the application's key and was
-made for that very version, so a changed file cannot pair that version's
-name with another installer. An administrator who turns the update check off
-turns this off. Before a new version first opens the database, one copy of
-it is kept in the data folder, readable by the same account alone. Going
-back can put that copy back, after setting the current database aside whole
-in a file beside it. A restore is recorded in the ledger of the database it
-produced, with where each chain of the ledger stood in the data set aside,
-and never moves the trial's start or the latest time seen back. Deleting the
-copy or a file set aside is recorded in the ledger too. A going-back whose
-installer never finished is undone at the next start, before the database
-is opened, only when the database's files are byte for byte what they were
-when the installer was started; that, and data set aside being made the
-data again when asked, are recorded as well.
-The copy and any file set aside hold what the database held at that time,
-saved logins in their encrypted form included, also those of a project or a
-workspace deleted since, until you delete them in Settings under
-**Updates**. A version from before this part (2.31.0 and earlier) does not
-list them: after going back to one they stay in the folder `before-update`
-of the data folder until they are deleted there. Neither is part of an
-export or of the diagnostic bundle.
+**An earlier version is installed from its installer.** The application
+does not fetch one. Versions after 2.31.0 and before 2.34.1 kept a copy of
+the database before they first opened it, and any data they set aside, in
+the folder `before-update` of the data folder, readable by the same
+account alone. This version neither makes nor reads such files and leaves that
+folder as it is. The files hold what the database held at that time, saved
+logins in their encrypted form included, also those of a project or a
+workspace deleted since, until you delete them there. They are part of no
+export and of no diagnostic bundle.
 
 ## The licence
 
@@ -160,8 +139,8 @@ of the workspace's own, itself sealed by the vault's key, so one passphrase
 opens them all. Deleting a workspace deletes its logins and that key, and the
 deleted rows are overwritten in the database; exports of the vault or of a
 project saved earlier still hold those logins, under the vault's passphrase,
-and so do the copy of the database kept before an update and any data set
-aside by going back, until you delete them.
+and so do the files an earlier version kept in the folder `before-update`
+of the data folder, until you delete them.
 Every use of a saved login is logged on this computer: which login, what for,
 on which device, when and how often, and never the secret. A workspace's
 logins have a log of their own, erased with the workspace. A user name and

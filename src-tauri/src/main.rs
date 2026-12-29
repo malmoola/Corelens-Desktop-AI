@@ -48,10 +48,8 @@ mod diagnose;
 mod discovery;
 mod endpoint_history;
 mod folder_access;
-mod goback;
 mod incident;
 mod intent;
-mod kept;
 mod leaving;
 mod library;
 mod licence;
@@ -527,62 +525,8 @@ fn main() {
     let data_dir = db::data_dir();
     applog::init(&data_dir);
     let db_path = data_dir.join(db::DB_FILE);
-    // The data as another version left it is copied whole before this
-    // version's schema steps run on it: what going back to that version
-    // can put back.
-    //
-    // First, what the last run left unfinished there: a going-back whose
-    // installer never handed the data to the earlier version has the data
-    // it set aside put back, and data set aside that was asked for is made
-    // the data again, before anything else opens it. Only by the one copy
-    // of the application running: a second start, which goes no further
-    // than bringing the first forward, leaves what the first may be in
-    // the middle of alone.
-    let unfinished = kept::alone(&data_dir)
-        .then(|| kept::at_start(&data_dir, &db_path, env!("CARGO_PKG_VERSION"), db::now_ms()))
-        .flatten();
-    let before = kept::before_opening(&data_dir, &db_path, env!("CARGO_PKG_VERSION"), db::now_ms());
     let conn = db::open(&db_path).expect("could not open the local Corelens database");
     let ledger_keys = mcp::ledger_sign::SigningKeys::keychain();
-    if let Some(note) = &unfinished {
-        if note.what == kept::What::PutBackAsAsked {
-            ledger_keys.other_data();
-        }
-        applog::warn(
-            "kept",
-            &format!(
-                "at start: {:?}{}",
-                note.what,
-                note.why
-                    .as_deref()
-                    .map(|why| format!(" ({why})"))
-                    .unwrap_or_default()
-            ),
-        );
-        kept::on_record(&conn, note, env!("CARGO_PKG_VERSION"));
-    }
-    match &before.outcome {
-        kept::Outcome::Nothing => {}
-        kept::Outcome::Kept(copy) => applog::info(
-            "kept",
-            &format!(
-                "a copy of the data was kept before this version first opened it ({} bytes, schema {})",
-                copy.bytes, copy.schema
-            ),
-        ),
-        // Not fatal: a start that refuses to happen is worse than one
-        // with nothing to go back to.
-        kept::Outcome::Missed(why) => applog::warn(
-            "kept",
-            &format!("no copy of the data was kept before this version first opened it: {why}"),
-        ),
-    }
-    if let Err(e) = kept::opened(&conn, env!("CARGO_PKG_VERSION"), before.another) {
-        applog::warn(
-            "kept",
-            &format!("which version opened the data could not be written down: {e}"),
-        );
-    }
     // Verbose AI logging, if it was on and has not yet run out.
     if let Some(until) = db::all_settings(&conn).ok().and_then(|s| {
         s.get(applog::VERBOSE_SETTING)
@@ -822,15 +766,6 @@ fn main() {
             commands::log_client_error,
             commands::log_page_note,
             updater::check_for_update,
-            goback::previous_version_check,
-            goback::go_back,
-            goback::kept_data,
-            goback::kept_copy_delete,
-            goback::set_aside_delete,
-            goback::go_back_cancel,
-            goback::set_aside_put_back,
-            goback::set_aside_put_back_cancel,
-            goback::kept_note_read,
             policy::admin_policy,
             mcp::mcp_status,
             mcp::mcp_set_enabled,

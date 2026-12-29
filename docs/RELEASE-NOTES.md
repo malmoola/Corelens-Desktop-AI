@@ -12,7 +12,9 @@ below is first available in this version.
 - **Updates are public, signed files.** An update is downloaded from the
   product's public page on GitHub, and installed only when its signature
   matches the key built into Corelens, as before. No pass is built into the
-  application any more. Check for updates and Go back work as they did.
+  application any more. Check for updates works as it did.
+- **"Go back to the previous version" is removed** from Settings > Updates.
+  To return to an older version, install its installer.
 - **A Windows server is reached over HTTPS on port 5986**, and its
   certificate is checked against the roots this computer trusts before any
   login is sent. A certificate that is untrusted, expired or made for
@@ -38,9 +40,9 @@ below is first available in this version.
   stand-in server. They have not yet been tried on a real one.
 - A server whose certificate comes from your own authority must have that
   authority trusted on this computer.
-- After the old download pass is withdrawn, version 2.33.1 and older can no
-  longer install an update or go back from inside the application: install
-  2.34.1 or later once from its installer.
+- Version 2.33.1 and older can still update from inside the application.
+  Their own "Go back" button stops working once the old download pass is
+  withdrawn.
 
 ## 2.34.0 — 2026-12-29
 

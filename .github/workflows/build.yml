@@ -72,6 +72,12 @@ on:
         type: boolean
         default: false
 
+# What the workflow's own token may do in a job that says nothing else:
+# read the repository. The job that publishes a release, and the one that
+# asks about earlier runs, each say what more they need.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -181,6 +187,10 @@ jobs:
           # A pull request is checked out as its merge into the base; the
           # parent before it is the base, so the two say what it changed.
           fetch-depth: 2
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       # Every crate's test binaries together outgrow the runner's free disk.
       # The runner's preinstalled .NET, Android and Haskell toolchains are
@@ -428,6 +438,11 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -468,6 +483,11 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
+        with:
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -522,6 +542,10 @@ jobs:
         with:
           # The base is found from main's history.
           fetch-depth: 0
+          # The workflow's token is not left in the checkout's git
+          # configuration, where every later step, and whatever stays on a
+          # runner that is kept between runs, could read it.
+          persist-credentials: false
 
       - uses: actions/setup-node@v5
         with:
@@ -768,10 +792,12 @@ jobs:
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi target/release/bundle/deb target/release/bundle/appimage
 
       # Nothing that is handed out may hold a secret. The program that was
-      # built is searched for a token, a password and a private key of any
-      # kind, and for the value of each secret this job holds; a finding
-      # names the kind and the place, never the value, and fails the job
-      # before anything is scanned, uploaded or published.
+      # built, and the page it carries (dist/, which the program holds
+      # compressed, where nothing can be found in it), are searched for a
+      # token, a password and a private key of any kind, and for the value
+      # of each secret this job holds; a finding names the kind and the
+      # place, never the value, and fails the job before anything is
+      # scanned, uploaded or published.
       - name: No secret in the build
         shell: bash
         env:
@@ -783,7 +809,7 @@ jobs:
         run: |
           built=target/release/corelens-desktop-ai
           if [ -f "$built.exe" ]; then built="$built.exe"; fi
-          node scripts/no-secrets-in-build.mjs "$built"
+          node scripts/no-secrets-in-build.mjs "$built" dist
 
       # An SBOM for what the installer carries of the application's own
       # build: the Rust executable (CycloneDX, and its embedded list audited)
@@ -901,16 +927,17 @@ jobs:
           node scripts/asset-names.mjs target/release/bundle/nsis target/release/bundle/msi
 
       # Nothing that is handed out may hold a secret. The program that was
-      # built is searched for a token, a password and a private key of any
-      # kind, and for the value of each secret this job holds; a finding
-      # names the kind and the place, never the value, and fails the job
-      # before anything is scanned, uploaded or published.
+      # built, and the page it carries (dist/), are searched for a token, a
+      # password and a private key of any kind, and for the value of each
+      # secret this job holds; a finding names the kind and the place, never
+      # the value, and fails the job before anything is scanned, uploaded or
+      # published.
       - name: No secret in the build
         shell: bash
         env:
           NO_SECRETS_VALUES: WINDOWS_CERTIFICATE_PASSWORD
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: node scripts/no-secrets-in-build.mjs target/release/corelens-desktop-ai.exe
+        run: node scripts/no-secrets-in-build.mjs target/release/corelens-desktop-ai.exe dist
 
       - name: The build's version, for the artifact name
         id: ver
@@ -997,7 +1024,33 @@ jobs:
       - name: The bridge tests on a Mac
         run: cargo test -p corelens-mcp --lib bridge
 
-      # With the minisign key configured, the build also writes the
+      # The application is compiled first, and nothing is bundled, signed or
+      # sent anywhere yet: what was compiled, and the page it carries, are
+      # searched for secrets in the next step, before the bundler signs the
+      # app and sends it to Apple to be notarized.
+      - name: Build the application
+        run: npm run tauri build -- --target universal-apple-darwin --no-bundle
+
+      # Nothing that is handed out may hold a secret, and nothing that holds
+      # one is sent to Apple either. The program that was built, and the
+      # page it carries (dist/, which the program holds compressed, where
+      # nothing can be found in it), are searched for a token, a password
+      # and a private key of any kind, and for the value of each secret this
+      # job holds; a finding names the kind and the place, never the value,
+      # and fails the job before anything is bundled, notarized, uploaded or
+      # published.
+      - name: No secret in the build
+        env:
+          NO_SECRETS_VALUES: TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,APPLE_CERTIFICATE_PASSWORD,APPLE_API_KEY_P8
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: node scripts/no-secrets-in-build.mjs target/universal-apple-darwin/release/corelens-desktop-ai dist
+
+      # The bundles are made from what was built and searched above
+      # (`tauri bundle` compiles nothing).
+      # With the minisign key configured, the bundler also writes the
       # update archive (Corelens-Desktop-AI.app.tar.gz) and its signature, which is
       # what an installed copy downloads when it updates itself. With the
       # identity and the notarization key in the environment the bundler
@@ -1037,15 +1090,18 @@ jobs:
           else
             echo "::notice title=Updater::TAURI_SIGNING_PRIVATE_KEY is not set, so no updater archive is produced"
           fi
+          bundle() { npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }
+          # Only where bundling what is built does not work, and only once
+          # the notarization key is out of the environment: built again.
           build() { npm run tauri build -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"}; }
           if [ "${CORELENS_MAC_NOTARIZE:-}" != "1" ]; then
-            build
+            bundle
           else
             log="$RUNNER_TEMP/tauri-build.log"
             : > "$log"
             # Its own process group, so that all of it can be ended.
             set -m
-            build > "$log" 2>&1 &
+            bundle > "$log" 2>&1 &
             pid=$!
             set +m
             tail -n +1 -f "$log" &
@@ -1090,7 +1146,7 @@ jobs:
               sent_hash=$(code_hash)
               # From what is already built. Should that not work, built again,
               # which is slow and known to.
-              npm run tauri bundle -- --target universal-apple-darwin ${extra[@]+"${extra[@]}"} || {
+              bundle || {
                 echo "::warning title=Build::Bundling what was already built did not work, so it is built again."
                 build
               }
@@ -1104,12 +1160,11 @@ jobs:
           fi
           node scripts/asset-names.mjs target/universal-apple-darwin/release/bundle/dmg target/universal-apple-darwin/release/bundle/macos
 
-      # Nothing that is handed out may hold a secret. The application
-      # that was built, everything in it, is searched for a token, a password and a private key of any
-      # kind, and for the value of each secret this job holds; a finding
-      # names the kind and the place, never the value, and fails the job
-      # before anything is scanned, uploaded or published.
-      - name: No secret in the build
+      # The application as it was bundled, everything in it, is searched
+      # the same way once more: what the bundler laid beside the program is
+      # handed out too. A finding fails the job before anything is uploaded
+      # or published.
+      - name: No secret in the application
         env:
           NO_SECRETS_VALUES: TAURI_SIGNING_PRIVATE_KEY,TAURI_SIGNING_PRIVATE_KEY_PASSWORD,APPLE_CERTIFICATE_PASSWORD,APPLE_API_KEY_P8
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

@@ -889,17 +889,6 @@ input[type="checkbox"]:where(:disabled), input[type="radio"]:where(:disabled) { 
 .cv-update-row { align-items: center; }
 .cv-update-problem { color: var(--down); }
 .cv-update-found { display: flex; flex-direction: column; gap: 0.46153846rem; align-items: flex-start; margin: 0.46153846rem 0 0.76923077rem; }
-/* Going back to the version before: under the update check, and what is
-   kept on this computer for it. */
-.cv-goback { margin-top: 1.23076923rem; border-top: 1px solid var(--line); padding-top: 0.30769231rem; }
-.cv-goback h3 { margin: 0.75rem 0 0.25rem; font-size: var(--text-sm); }
-.cv-goback-data { margin: 0; max-width: 60ch; border: 1px solid var(--line); border-radius: var(--radius); padding: 0.46153846rem 0.61538462rem; }
-.cv-goback-data legend { color: var(--text-dim); font-size: var(--text-sm); padding: 0 0.30769231rem; }
-.cv-goback-data .cv-help { margin: 0 0 0.46153846rem 1.69230769rem; }
-.cv-goback-kept { margin-top: 0.92307692rem; }
-.cv-goback-kept .cv-update-row { flex-wrap: wrap; color: var(--text); }
-.cv-goback-files { list-style: none; margin: 0.30769231rem 0; padding: 0; }
-.cv-goback-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.61538462rem; padding: 0.23076923rem 0; color: var(--text); overflow-wrap: anywhere; }
 .cv-ai-notice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); padding: 0.46153846rem 0.61538462rem; margin: 0.46153846rem 0; }
 .cv-ai-notice ul { list-style: none; margin: 0.46153846rem 0; padding: 0; }
 .cv-ai-notice li { display: flex; align-items: center; justify-content: space-between; gap: 0.61538462rem; padding: 0.15384615rem 0; color: var(--text); overflow-wrap: anywhere; }

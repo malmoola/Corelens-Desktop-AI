@@ -116,6 +116,19 @@ await settle(page);
 await tabNamed("Identity").click();
 await settle(page);
 check("Identity holds the form", (await insp.locator(".cv-field", { hasText: /^Display name/ }).locator("input").inputValue()) === "CORE-SW1");
+// How a Windows server is reached is a server's choice: a switch has none.
+{
+  const transport = insp.locator('[data-region="windows-transport"]');
+  check("a switch is not offered how a Windows server is reached", (await transport.count()) === 0 && !/Windows server/.test(await insp.innerText()));
+  await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "server" }));
+  await settle(page);
+  check("a device drawn as a server is, with unencrypted HTTP off", (await transport.count()) === 1 && /Windows server: how Corelens connects/i.test(await transport.locator("summary").innerText())
+    && !(await transport.locator('[data-field="windows-http"]').isChecked()),
+    `${await transport.count()} shown: ${await transport.locator("summary").innerText().catch(() => "")}`);
+  await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "access-switch" }));
+  await settle(page);
+  check("and it goes again when the device is a switch again", (await transport.count()) === 0);
+}
 await insp.locator(".cv-field", { hasText: /^Vendor/ }).locator("input").fill("Fabrikam");
 await settle(page);
 await tabNamed("Status").click();

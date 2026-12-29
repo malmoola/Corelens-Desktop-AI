@@ -196,7 +196,7 @@ describe('what Corelens says its own licence is', () => {
     const policy = read('docs/PRIVACY.md').replace(/\s+/g, ' ');
     const about = read('src/i18n/en.ts').split('\n').filter((l) => l.includes(`'about.privacy`)).join(' ');
     const said: Record<string, [RegExp, RegExp] | null> = {
-      'updates.ritajit.com': [/updates\.ritajit\.com.*previous version/, /updates\.ritajit\.com.*Ask for the previous version/],
+      'updates.ritajit.com': [/`updates\.ritajit\.com`, whether there is a newer release/, /updates\.ritajit\.com: whether there is a newer release/],
       'github.com': [/installers on GitHub/, /downloaded from GitHub/],
       '*.githubusercontent.com': [/installers on GitHub/, /downloaded from GitHub/],
       'id.cisco.com': [/`id\.cisco\.com`/, /Cisco, NIST, CISA and Palo Alto Networks/],

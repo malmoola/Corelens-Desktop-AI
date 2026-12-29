@@ -33,15 +33,15 @@
     },
     {
       "hosts": ["updates.ritajit.com"],
-      "what": "The update check: one request for the file that names the newest release and its signatures. Going back to the previous version: one request, which names the version running, for the file that names the release before it.",
-      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default); and when the person presses Ask for the previous version, and again on choosing to go back to it.",
-      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs", "src-tauri/tauri.conf.json"]
+      "what": "The update check: one request for the file that names the newest release and its signatures.",
+      "when": "Only when the person presses Check for updates, or at start when the person has turned that on (it is off by default).",
+      "files": ["src-tauri/src/updater.rs", "src-tauri/tauri.conf.json"]
     },
     {
       "hosts": ["github.com"],
       "what": "The download of an installer, a public file the publisher keeps as a release asset on GitHub. The request carries no credential. The publisher's public page is on the same host and is shown as a link, which the person's own browser opens when it is clicked.",
-      "when": "Only when the person chooses to install an update the check found, or to go back to the version before.",
-      "files": ["src-tauri/src/updater.rs", "src-tauri/src/goback.rs"]
+      "when": "Only when the person chooses to install an update the check found.",
+      "files": ["src-tauri/src/updater.rs"]
     },
     {
       "hosts": ["*.githubusercontent.com"],

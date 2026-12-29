@@ -17,7 +17,6 @@ import { MerakiSettings } from './MerakiSettings';
 import { MerakiKeySettings } from './MerakiKeySettings';
 import { ManagerSettings } from './ManagerSettings';
 import { LicenceSettings } from './LicenceSettings';
-import { GoBackSettings } from './GoBackSettings';
 import { SettingsSectionContext, settingsTabId, useSettingsSection } from './settingsSection';
 import { ipc, isDesktop, type CredentialSummary } from '../lib/ipc';
 import { useStore } from '../state/store';
@@ -290,7 +289,6 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
         </label>
         <p className="cv-help">{t('settings.updateOnStartHint')}</p>
         <p className="cv-help">{t('settings.updateReleases')}</p>
-        <GoBackSettings />
       </Section>
       <SharedSettings />
       <Section id="vault" className="cv-settings-block" data-region="machine-vault">

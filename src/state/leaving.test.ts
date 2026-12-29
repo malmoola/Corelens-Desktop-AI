@@ -84,13 +84,13 @@ describe('the window closed with a change not saved yet', () => {
     expect(kept.has(slotKey), 'saved, there is nothing to recover').toBe(false);
   });
 
-  it.each(['close', 'quit', 'update', 'goBack'] as const)('is saved the same way for %s', async (why) => {
+  it.each(['close', 'quit', 'update'] as const)('is saved the same way for %s', async (why) => {
     s().addPage('Drawn');
     await answerLeaving({ turn: 4, why });
     expect(written()).toHaveLength(1);
     expect(said).toEqual([{ turn: 4, said: 'go' }]);
     // What the window says next, and that going back says it itself.
-    expect(s().leaving).toBe(why === 'update' ? 'installing' : why === 'goBack' ? null : why);
+    expect(s().leaving).toBe(why === 'update' ? 'installing' : why);
   });
 
   it('takes what was typed or drawn during the save as well', async () => {

@@ -35,3 +35,20 @@ export function withHttp(setting: string | null | undefined, address: string, al
   const next = allowed && address.trim() !== '' ? [...others, address.trim()] : others;
   return next.length > 0 ? JSON.stringify(next) : null;
 }
+
+/** The kinds a device is drawn as that a Windows server may be. */
+const SERVER_TYPES: ReadonlySet<string> = new Set(['server', 'vm', 'vm-host', 'application', 'database']);
+
+/**
+ * Whether a device's inspector shows how a Windows server is reached.
+ *
+ * A switch, a firewall or an access point is no Windows server, and the
+ * choice has no place on it. It is shown where the device is drawn as a
+ * server of some kind, where the device's own login is one saved for
+ * Windows (`ownLoginKind`, the kind of the saved login the device names,
+ * when that is known), and always where HTTP is already allowed for the
+ * device's address, so that what was switched on can be switched off.
+ */
+export function showsWindowsTransport(device: { deviceType: string; ownLoginKind?: string | null; allowed: boolean }): boolean {
+  return device.allowed || device.ownLoginKind === 'windows' || SERVER_TYPES.has(device.deviceType);
+}
