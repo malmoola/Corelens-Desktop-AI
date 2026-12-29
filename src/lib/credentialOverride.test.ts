@@ -6,6 +6,7 @@ import {
   snmpOverrideProblem,
   sshDraft,
   isUnusedLogin,
+  offeredLogins,
   sshOverrideProblem,
 } from './credentialOverride';
 
@@ -56,6 +57,16 @@ describe('the shape the vault stores, which the backend reads back', () => {
   it('tells a login this version does not use from the kinds it saves', () => {
     expect(isUnusedLogin('windows')).toBe(true);
     for (const kind of ['ssh', 'snmp', 'sftp', 'meraki', 'api', 'panos_api']) expect(isUnusedLogin(kind), kind).toBe(false);
+  });
+
+  it('offers a picker the logins of its kind, and never one this version does not use', () => {
+    const all = ['ssh', 'windows', 'snmp', 'api', 'panos_api', 'sftp'].map((kind) => ({ id: kind, kind }));
+    const ids = (kind?: 'ssh' | 'snmp' | 'api') => offeredLogins(all, kind).map((c) => c.id);
+    // A rule of a discovery chooses among every kind.
+    expect(ids()).toEqual(['ssh', 'snmp', 'api', 'panos_api', 'sftp']);
+    expect(ids('ssh')).toEqual(['ssh']);
+    expect(ids('snmp')).toEqual(['snmp']);
+    expect(ids('api')).toEqual(['api', 'panos_api']);
   });
 
   it('keeps a login as an SSH login whatever its user name looks like', () => {

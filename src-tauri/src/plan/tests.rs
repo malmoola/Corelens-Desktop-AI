@@ -522,3 +522,79 @@ async fn a_plan_with_a_step_for_a_windows_server_is_refused_whole() {
         plan(vec![describe("x"), read("version")]).get("steps")
     ));
 }
+
+/// A step for a Windows server given as another kind is told by its lines:
+/// the plan is refused whole, in the same words, and nothing of it is sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_for_a_windows_server_under_another_kind_is_refused_whole() {
+    let d = desk().await;
+    for (kind, field) in [
+        ("command", "commands"),
+        ("config", "commands"),
+        ("check", "check"),
+    ] {
+        let mut on_server = json!({
+            "target": "SW1", "title": "Make the group", "kind": kind,
+            "check": ["show version"], "expect": ["version"], "source": "guide.md, Step 3"
+        });
+        on_server[field] = json!(["Get-Example -Name x"]);
+        let why = d
+            .call(
+                "propose_plan",
+                plan(vec![describe("E2E-FIXTURE"), on_server]),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(why, rules::NO_WINDOWS, "{kind}");
+    }
+    assert!(d.newest().is_none(), "no card was made");
+    assert!(
+        !d.dev.running().iter().any(|l| l.contains("E2E-FIXTURE")),
+        "the network step of it was not sent either"
+    );
+}
+
+/// A device drawn as a server is not for that reason a Windows one: a step
+/// of ordinary commands for it comes to the card as any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_step_for_a_device_drawn_as_a_server_is_still_proposed() {
+    let d = desk().await;
+    {
+        let conn = d.state.db.lock().unwrap();
+        let mut package = crate::db::load_project(&conn, "p1").unwrap().unwrap();
+        package.document["pages"][0]["nodes"][0]["data"]["deviceType"] = json!("server");
+        crate::db::upsert_project(&conn, &package).unwrap();
+    }
+    let step = json!({
+        "target": "SW1", "title": "Restart the service", "kind": "command",
+        "commands": ["systemctl restart example"], "check": ["show version"], "expect": ["version"],
+        "source": "guide.md, Step 4"
+    });
+    d.proposed(plan(vec![step]), false, false).await.unwrap();
+    let p = d.newest().expect("its card was made");
+    assert_eq!(p.status, PlanStatus::Denied);
+    assert_eq!(p.steps[0].step.commands, ["systemctl restart example"]);
+}
+
+/// A proposed step says nothing but what a step holds: a key of its own
+/// making, for how a step is taken back or reached or signed in, is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proposed_step_with_a_key_it_does_not_have_is_refused() {
+    let d = desk().await;
+    for (name, value) in [
+        ("undo", json!(["no description"])),
+        ("undo_note", json!("nothing uses it")),
+        ("login", json!("Another login")),
+        ("transport", json!("http")),
+    ] {
+        let mut step = describe("E2E-FIXTURE");
+        step[name] = value;
+        let refused = d.call("propose_plan", plan(vec![step])).await;
+        assert!(
+            refused.as_ref().is_err_and(|why| why.contains(name)),
+            "{name}: {refused:?}"
+        );
+    }
+    assert!(d.newest().is_none());
+    assert!(!d.dev.running().iter().any(|l| l.contains("E2E-FIXTURE")));
+}

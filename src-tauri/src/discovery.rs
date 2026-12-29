@@ -209,7 +209,7 @@ impl OfferedCredentials {
             _ => self.snmp.clone(),
         };
         for (scope, id, k) in &self.bound {
-            if (k == kind || (kind == "ssh" && k != "snmp"))
+            if bound_login_offered(k, kind)
                 && corelens_discover::bindings::scope_matches(scope, &target)
                 && !ids.contains(id)
             {
@@ -218,6 +218,14 @@ impl OfferedCredentials {
         }
         ids
     }
+}
+
+/// Whether a login bound by a rule, of kind `bound`, is offered to a device
+/// reached the `reached` way (`ssh` or `snmp`). Never one of a kind this
+/// version does not use.
+fn bound_login_offered(bound: &str, reached: &str) -> bool {
+    bound != crate::vault_commands::NOT_USED
+        && (bound == reached || (reached == "ssh" && bound != "snmp"))
 }
 
 /// The port a crawl over `transport` logs in on first, `port` being the one
@@ -275,6 +283,10 @@ fn resolve_bindings_by_id(
             continue;
         }
         let kind = crate::vault_commands::credential_kind(state, &b.credential_id)?;
+        // A login of a kind this version does not use is sent to no device.
+        if kind == crate::vault_commands::NOT_USED {
+            continue;
+        }
         let binding = match kind.as_str() {
             "snmp" => Binding {
                 scope,
@@ -4173,5 +4185,43 @@ mod remembered_login_tests {
         let seen = device.logins_offered().len();
         crawl_with_three_logins(&state, device.port).await;
         assert_eq!(device.logins_offered()[seen..], ["reader"]);
+    }
+}
+
+#[cfg(test)]
+mod logins_not_used {
+    use super::*;
+
+    #[test]
+    fn a_bound_login_is_offered_by_its_kind_and_never_one_not_used() {
+        assert!(bound_login_offered("ssh", "ssh"));
+        assert!(bound_login_offered("snmp", "snmp"));
+        assert!(!bound_login_offered("snmp", "ssh"));
+        assert!(!bound_login_offered("ssh", "snmp"));
+        for reached in ["ssh", "snmp"] {
+            assert!(!bound_login_offered("windows", reached), "{reached}");
+        }
+    }
+
+    /// A rule that names a login kept for a Windows server opens nothing:
+    /// the login is sent to no device of the run.
+    #[test]
+    fn a_rule_with_a_login_not_used_opens_nothing() {
+        let state = crate::mcp::roundtrip::app_state_as("SW1", true);
+        let rule = vec![BindingInput {
+            scope: "subnet".into(),
+            value: "192.0.2.0/24".into(),
+            credential_id: "cred-1".into(),
+        }];
+        assert_eq!(resolve_bindings_by_id(&state, &rule).unwrap().len(), 1);
+        {
+            let conn = state.db.lock().unwrap();
+            let mut kept = crate::db::credential(&conn, "p1", "cred-1")
+                .unwrap()
+                .unwrap();
+            kept.kind = crate::vault_commands::NOT_USED.into();
+            crate::db::save_credential(&conn, "p1", &kept, 2).unwrap();
+        }
+        assert!(resolve_bindings_by_id(&state, &rule).unwrap().is_empty());
     }
 }

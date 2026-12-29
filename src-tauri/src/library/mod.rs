@@ -956,7 +956,7 @@ fn runbook_text(
         }
         for c in &s.commands {
             let how = match c.kind {
-                _ if c.lines.iter().any(|l| for_a_windows_server(l)) => {
+                _ if c.lines.iter().any(|l| crate::plan::rules::for_a_windows_server(l)) => {
                     "for a Windows server, which this version does not work on: the engineer runs these by hand; send none of them and put none in a plan"
                 }
                 runbook::CmdKind::Check => "read-only: run_show_command each line",
@@ -997,25 +997,6 @@ fn runbook_text(
         None => "\nEvery step of this Part is done or skipped.".into(),
     });
     Ok(out)
-}
-
-/// Whether a line is for a Windows server: a cmdlet, or a program that only
-/// Windows has.
-fn for_a_windows_server(line: &str) -> bool {
-    let first = line.split_whitespace().next().unwrap_or_default();
-    let cmdlet = first.split_once('-').is_some_and(|(verb, noun)| {
-        verb.len() > 2
-            && verb.starts_with(|c: char| c.is_ascii_uppercase())
-            && noun.starts_with(|c: char| c.is_ascii_uppercase())
-            && [verb, noun]
-                .iter()
-                .all(|w| w.chars().all(|c| c.is_ascii_alphanumeric()))
-    });
-    cmdlet
-        || matches!(
-            first.to_ascii_lowercase().as_str(),
-            "certutil" | "certreq" | "gpupdate" | "gpresult" | "netsh" | "w32tm"
-        )
 }
 
 fn now_ms() -> i64 {
@@ -1402,27 +1383,6 @@ pub fn runbook_step_set(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A runbook's lines for a Windows server are told from a network
-    /// device's, so that none of them is sent to one.
-    #[test]
-    fn lines_for_a_windows_server_are_told_from_a_device_s() {
-        for line in [
-            "Get-Example -Name x",
-            "certutil -dump",
-            "netsh example show",
-        ] {
-            assert!(for_a_windows_server(line), "{line}");
-        }
-        for line in [
-            "show version",
-            "set address x ip-netmask 192.0.2.1",
-            "no shutdown",
-            "get system status",
-        ] {
-            assert!(!for_a_windows_server(line), "{line}");
-        }
-    }
 
     fn temp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

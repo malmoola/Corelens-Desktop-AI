@@ -125,3 +125,12 @@ export function snmpDraft(device: string, o: SnmpOverride): CredentialDraft {
 export function isUnusedLogin(kind: string): boolean {
   return kind === 'windows';
 }
+
+/**
+ * The saved logins a picker offers: those of `kind`, or with none every
+ * kind this version uses. A device's API login is either a REST login or a
+ * Palo Alto key. A login this version does not use is never among them.
+ */
+export function offeredLogins<T extends { kind: string }>(all: T[], kind?: 'ssh' | 'snmp' | 'api'): T[] {
+  return all.filter((c) => !isUnusedLogin(c.kind) && (!kind || c.kind === kind || (kind === 'api' && c.kind === 'panos_api')));
+}

@@ -279,8 +279,12 @@ procedure of its own.
   answered.
 
 A plan can make the key and the signing request for a certificate on a
-Palo Alto firewall, and put the signed certificate into the firewall. The
-private key never leaves the firewall.
+Palo Alto firewall. The request is left on the firewall, not committed, and
+is shown in the step's output for you to sign at your authority. The private
+key never leaves the firewall. A plan imports a certificate only where an
+earlier step of the same plan read it from a device, directly after the
+request. A certificate you had signed by hand cannot be given to a plan:
+import it on the firewall yourself, and commit there.
 
 ### Long jobs
 

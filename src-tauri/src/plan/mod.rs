@@ -376,6 +376,9 @@ async fn propose(
     let steps = records(host, project_id, &asked.steps, &[])
         .and_then(|made| certificate::in_one_go(&given).map(|()| made))
         .map_err(|e| {
+            if e == rules::NO_WINDOWS {
+                return e;
+            }
             format!("propose_plan: {e}. Nothing was proposed: correct it and call again.")
         })?;
     let minutes = mcp::changes::timeout_minutes(host.state);
@@ -661,7 +664,12 @@ async fn repair(
     let mut made = records(host, project_id, &a.steps, &earlier)
         .and_then(|made| certificate::in_one_go(&whole).map(|()| made))
         .and_then(|made| rules::puts_right(&p.steps[failed].step, &a.steps).map(|()| made))
-        .map_err(|e| format!("repair_plan: {e}."))?;
+        .map_err(|e| {
+            if e == rules::NO_WINDOWS {
+                return e;
+            }
+            format!("repair_plan: {e}.")
+        })?;
     for s in &mut made {
         s.repair = true;
         s.part_no = p.steps[failed].part_no;

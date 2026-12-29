@@ -698,7 +698,8 @@ pub async fn undo(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
                 Ok(act) => certificate::take_back(host, &p.project_id, &s.step.device, &act).await,
                 Err(e) => Err(e),
             },
-            _ => match rolled.get(&s.change_id) {
+            StepKind::Check => continue,
+            StepKind::Config => match rolled.get(&s.change_id) {
                 Some(ended) => ended.clone(),
                 None => {
                     let ended = roll_back(host, &s.change_id).await;

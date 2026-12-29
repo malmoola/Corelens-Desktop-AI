@@ -77,9 +77,10 @@ this version.
 - This version does not work on Windows servers. A plan whose document has
   steps for one is refused whole, and Ask AI names those steps for you to do
   by hand.
-- A plan can make a certificate request on a Palo Alto firewall and put a
-  signed certificate into it, but it cannot have the request signed. Sign it
-  at your authority by hand.
+- A plan can make a certificate request on a Palo Alto firewall and show
+  it, but it cannot have the request signed, and a certificate signed by
+  hand cannot be given to a plan. Sign it at your authority and import it on
+  the firewall yourself.
 - Behind a jump server, a Windows computer is recognised only by its SSH
   server.
 - A plan that stopped cannot be repaired once Corelens was closed, since what

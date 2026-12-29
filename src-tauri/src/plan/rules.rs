@@ -88,6 +88,34 @@ pub fn for_windows(steps: Option<&serde_json::Value>) -> bool {
         })
 }
 
+/// Whether a line is for a Windows server: a cmdlet, or a program that only
+/// Windows has.
+pub fn for_a_windows_server(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let cmdlet = first.split_once('-').is_some_and(|(verb, noun)| {
+        verb.len() > 2
+            && verb.starts_with(|c: char| c.is_ascii_uppercase())
+            && noun.starts_with(|c: char| c.is_ascii_uppercase())
+            && [verb, noun]
+                .iter()
+                .all(|w| w.chars().all(|c| c.is_ascii_alphanumeric()))
+    });
+    cmdlet
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "certutil" | "certreq" | "gpupdate" | "gpresult" | "netsh" | "w32tm"
+        )
+}
+
+/// Whether a step is one for a Windows server whatever kind it is given
+/// as: a line of it, or of its check, is one only such a server takes.
+pub fn step_for_windows(s: &Step) -> bool {
+    s.commands
+        .iter()
+        .chain(&s.check)
+        .any(|l| for_a_windows_server(l))
+}
+
 /// The most mistakes told at once.
 const MOST_TOLD: usize = 12;
 
@@ -100,6 +128,11 @@ const MOST_TOLD: usize = 12;
 pub fn check(steps: &[Step], earlier: &[Step]) -> Result<(), String> {
     if steps.is_empty() {
         return Err("a plan needs at least one step".into());
+    }
+    // Refused whole and in the same words as a step named for one: the
+    // steps for the network devices are not proposed without it.
+    if steps.iter().any(step_for_windows) {
+        return Err(NO_WINDOWS.into());
     }
     if steps.len() > MOST_STEPS {
         return Err(format!(
@@ -358,6 +391,54 @@ mod tests {
             "edit \"Allow LDAPS\"",
         ] {
             assert!(network_refusal(line, true).is_none(), "{line}");
+        }
+    }
+
+    /// A step for a Windows server is told by its lines, whatever kind it
+    /// is given as, and no line of a network device is taken for one.
+    #[test]
+    fn a_step_for_a_windows_server_is_told_by_its_lines() {
+        for line in [
+            "Get-Example -Name x",
+            "certutil -dump",
+            "netsh example show",
+        ] {
+            assert!(for_a_windows_server(line), "{line}");
+            for kind in [StepKind::Command, StepKind::Config] {
+                let s = step(kind, "SRV-1", &[line]);
+                assert_eq!(check(&[s], &[]), Err(NO_WINDOWS.to_string()), "{line}");
+            }
+            let mut read = step(StepKind::Check, "SRV-1", &[]);
+            read.check = vec![line.into()];
+            let network = step(
+                StepKind::Config,
+                "FW-1",
+                &["set address x ip-netmask 192.0.2.1"],
+            );
+            assert_eq!(check(&[network, read], &[]), Err(NO_WINDOWS.to_string()));
+        }
+        for line in [
+            "show version",
+            "show config running",
+            "show interfaces status",
+            "set address x ip-netmask 192.0.2.1",
+            "set shared admin-role fw-admins description x",
+            "set shared server-profile ldap AD-Servers base x",
+            "interface Gi1/0/24",
+            "interface Port-channel1",
+            " description E2E-FIXTURE",
+            " no shutdown",
+            "get system status",
+            "edit \"Allow-LDAPS\"",
+            "request license fetch",
+            "request certificate Fwd-Trust common-name \"Example Trust CA\" ca",
+            "import certificate Fwd-Trust from <from:signed>",
+            "username bob secret <secret-typed-at-approval:x>",
+            "snmp-server community example RO",
+            "systemctl restart example",
+            "uname -a",
+        ] {
+            assert!(!for_a_windows_server(line), "{line}");
         }
     }
 
