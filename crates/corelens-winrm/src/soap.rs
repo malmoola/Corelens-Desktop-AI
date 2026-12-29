@@ -62,6 +62,15 @@ pub fn create(url: &str) -> String {
     )
 }
 
+/// How PowerShell is started for a script. No execution policy is named:
+/// the loader is a command given on the command line and the script is
+/// read from standard input, and an execution policy governs script files
+/// and the modules a script loads, not a command (about_Execution_Policies:
+/// Restricted "permits individual commands"). The server's own policy
+/// therefore decides which modules a script may load, as its
+/// administrator set it.
+pub(crate) const ARGUMENTS: &str = "-NoProfile -NonInteractive -EncodedCommand";
+
 pub fn command(url: &str, shell: &str, encoded: &str) -> String {
     envelope(
         url,
@@ -69,7 +78,7 @@ pub fn command(url: &str, shell: &str, encoded: &str) -> String {
         Some(shell),
         // Standard input as a pipe, which ends, and not as a console.
         "<w:OptionSet><w:Option Name=\"WINRS_CONSOLEMODE_STDIN\">FALSE</w:Option><w:Option Name=\"WINRS_SKIP_CMD_SHELL\">FALSE</w:Option></w:OptionSet>",
-        &format!("<rsp:CommandLine><rsp:Command>powershell.exe</rsp:Command><rsp:Arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {encoded}</rsp:Arguments></rsp:CommandLine>"),
+        &format!("<rsp:CommandLine><rsp:Command>powershell.exe</rsp:Command><rsp:Arguments>{ARGUMENTS} {encoded}</rsp:Arguments></rsp:CommandLine>"),
     )
 }
 
@@ -205,6 +214,18 @@ mod tests {
         assert!(fault(QUIET).quiet);
         assert!(!fault("5").quiet);
         assert_eq!(fault("5").text, "Why (fault 5)");
+    }
+
+    #[test]
+    fn powershell_is_started_under_the_servers_own_execution_policy() {
+        let e = command("http://srv.example.test/wsman", "S", "QQ==");
+        assert!(
+            e.contains(
+                "<rsp:Arguments>-NoProfile -NonInteractive -EncodedCommand QQ==</rsp:Arguments>"
+            ),
+            "{e}"
+        );
+        assert!(!e.to_ascii_lowercase().contains("executionpolicy"), "{e}");
     }
 
     #[test]

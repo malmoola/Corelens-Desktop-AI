@@ -4,6 +4,11 @@
 //! Over plain HTTP a WinRM message is only ever sent sealed with the keys
 //! of this login, so neither the script nor its answer crosses the network
 //! in clear. A server that does not agree to 128-bit sealing is refused.
+//!
+//! Over HTTPS the login is bound to the connection it is made on
+//! ([`Bound`]): the third message names the server's certificate and the
+//! service asked for, inside the part the password proves, so that a login
+//! captured by one server is of no use against another.
 
 use hmac::{Hmac, Mac};
 use md4::{Digest, Md4};
@@ -47,6 +52,8 @@ const OS_VERSION: [u8; 8] = [10, 0, 0x61, 0x4a, 0, 0, 0, 15];
 const AV_EOL: u16 = 0;
 const AV_FLAGS: u16 = 6;
 const AV_TIMESTAMP: u16 = 7;
+const AV_TARGET_NAME: u16 = 9;
+const AV_CHANNEL_BINDINGS: u16 = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NtlmError {
@@ -198,6 +205,31 @@ impl Fresh {
     }
 }
 
+/// What a login is tied to, where it is made inside TLS (MS-NLMP 3.1.5.1.2:
+/// the MsvAvChannelBindings and MsvAvTargetName pairs of the third message).
+/// Built from the protocol's document, like the rest of this module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bound {
+    /// The MD5 of the channel bindings ([`bindings_hash`]).
+    pub channel: [u8; 16],
+    /// The service the login is meant for: `HTTP/<host>`.
+    pub target: String,
+}
+
+/// The hash a login carries of the channel it is made on: the MD5 of a
+/// `gss_channel_bindings_struct` that names no addresses and holds
+/// `application_data` (RFC 5929's `tls-server-end-point:` and the hash of
+/// the server's certificate).
+pub fn bindings_hash(application_data: &[u8]) -> [u8; 16] {
+    // Initiator and acceptor address types and lengths, all nought; then
+    // the data's length and the data.
+    md5(&[
+        &[0u8; 16],
+        &(application_data.len() as u32).to_le_bytes(),
+        application_data,
+    ])
+}
+
 fn ntowf(login: &str, password: &str) -> Zeroizing<[u8; 16]> {
     let (domain, name) = split_name(login);
     let mut h = Md4::new();
@@ -216,6 +248,7 @@ pub fn authenticate(
     login: &str,
     password: &str,
     fresh: &Fresh,
+    bound: Option<&Bound>,
 ) -> Result<(Vec<u8>, Seal), NtlmError> {
     let challenge = read_challenge(second)?;
     if challenge.flags & NEEDED != NEEDED {
@@ -233,15 +266,26 @@ pub fn authenticate(
     // integrity code, and says so.
     let coded = stamp.is_some();
     let mut info = Vec::new();
-    for (id, v) in challenge.info.iter().filter(|(id, _)| *id != AV_FLAGS) {
+    let mut pair = |id: u16, v: &[u8]| {
         info.extend_from_slice(&id.to_le_bytes());
         info.extend_from_slice(&(v.len() as u16).to_le_bytes());
         info.extend_from_slice(v);
+    };
+    // The server's own pairs go back as they came. The three the client
+    // writes are never taken from the server.
+    for (id, v) in challenge
+        .info
+        .iter()
+        .filter(|(id, _)| ![AV_FLAGS, AV_TARGET_NAME, AV_CHANNEL_BINDINGS].contains(id))
+    {
+        pair(*id, v);
     }
     if coded {
-        info.extend_from_slice(&AV_FLAGS.to_le_bytes());
-        info.extend_from_slice(&4u16.to_le_bytes());
-        info.extend_from_slice(&2u32.to_le_bytes());
+        pair(AV_FLAGS, &2u32.to_le_bytes());
+    }
+    if let Some(bound) = bound {
+        pair(AV_CHANNEL_BINDINGS, &bound.channel);
+        pair(AV_TARGET_NAME, &utf16(&bound.target));
     }
     info.extend_from_slice(&[0; 4]);
 
@@ -365,6 +409,123 @@ impl Seal {
     }
 }
 
+/// The server's end of a login, for the fake server the tests are run
+/// against: the challenge it sends, and what the third message proves.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) mod server {
+    use super::*;
+
+    /// A challenge that agrees to everything asked and names a domain, a
+    /// computer and, as Windows does, the time.
+    pub(crate) fn challenge(nonce: [u8; 8]) -> Vec<u8> {
+        let mut info = Vec::new();
+        let mut pair = |id: u16, v: &[u8]| {
+            info.extend_from_slice(&id.to_le_bytes());
+            info.extend_from_slice(&(v.len() as u16).to_le_bytes());
+            info.extend_from_slice(v);
+        };
+        pair(2, &utf16("EXAMPLE"));
+        pair(1, &utf16("SRV-TEST"));
+        pair(AV_TIMESTAMP, &Fresh::random().time.to_le_bytes());
+        pair(AV_EOL, &[]);
+        let mut m = SIGNATURE.to_vec();
+        m.extend_from_slice(&2u32.to_le_bytes());
+        m.extend_from_slice(&[0; 8]);
+        m.extend_from_slice(&WANTED.to_le_bytes());
+        m.extend_from_slice(&nonce);
+        m.extend_from_slice(&[0; 8]);
+        let n = (info.len() as u16).to_le_bytes();
+        m.extend_from_slice(&n);
+        m.extend_from_slice(&n);
+        m.extend_from_slice(&56u32.to_le_bytes());
+        m.extend_from_slice(&OS_VERSION);
+        m.extend_from_slice(&info);
+        m
+    }
+
+    /// What a third message that proves the password carried.
+    pub(crate) struct Proved {
+        /// The session's keys, as the server holds them.
+        pub seal: Seal,
+        /// The channel bindings' hash, where the message names one.
+        pub channel: Option<Vec<u8>>,
+        /// The service the login was meant for, where it names one.
+        pub target: Option<String>,
+        /// Whether the message's integrity code holds; none where it
+        /// carries no code.
+        pub code_holds: Option<bool>,
+    }
+
+    /// The third message checked against the password; `None` where it
+    /// does not prove it.
+    pub(crate) fn prove(
+        first: &[u8],
+        second: &[u8],
+        third: &[u8],
+        nonce: [u8; 8],
+        login: &str,
+        password: &str,
+    ) -> Option<Proved> {
+        let part = |at: usize| {
+            let n = usize::from(u16_at(third, at)?);
+            let from = u32_at(third, at + 4)? as usize;
+            third.get(from..from.checked_add(n)?)
+        };
+        if third.get(..8)? != SIGNATURE || u32_at(third, 8)? != 3 {
+            return None;
+        }
+        let (_, name) = split_name(login);
+        if part(36)? != utf16(&name) {
+            return None;
+        }
+        let nt = part(20)?;
+        let (proof, blob) = (nt.get(..16)?, nt.get(16..)?);
+        let key = ntowf(login, password);
+        if hmac_md5(&key[..], &[&nonce, blob])[..] != *proof {
+            return None;
+        }
+        let base = hmac_md5(&key[..], &[proof]);
+        let session = Rc4::new(&base).apply(part(52)?);
+
+        let (mut channel, mut target, mut coded) = (None, None, false);
+        let mut raw = blob.get(28..)?;
+        while let (Some(id), Some(n)) = (u16_at(raw, 0), u16_at(raw, 2)) {
+            let v = raw.get(4..4 + usize::from(n))?;
+            match id {
+                AV_EOL => break,
+                AV_CHANNEL_BINDINGS => channel = Some(v.to_vec()),
+                AV_TARGET_NAME => {
+                    let units: Vec<u16> = v
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_le_bytes(*c))
+                        .collect();
+                    target = Some(String::from_utf16_lossy(&units));
+                }
+                AV_FLAGS => coded = u32_at(v, 0)? & 2 != 0,
+                _ => {}
+            }
+            raw = &raw[4 + usize::from(n)..];
+        }
+        let code_holds = coded.then(|| {
+            let mut blank = third.to_vec();
+            blank[72..88].fill(0);
+            third.get(72..88) == Some(&hmac_md5(&session, &[first, second, &blank])[..])
+        });
+        let seal = Seal::new(&session);
+        Some(Proved {
+            seal: Seal {
+                out: seal.back,
+                back: seal.out,
+            },
+            channel,
+            target,
+            code_holds,
+        })
+    }
+}
+
 /// The two ends of one sealed session.
 #[cfg(test)]
 pub(crate) fn pair(session: &[u8]) -> (Seal, Seal) {
@@ -440,7 +601,8 @@ mod tests {
     #[test]
     fn the_answer_to_the_published_challenge_is_the_published_one() {
         let second = sample_challenge(&sample_info(), WANTED);
-        let (m, _) = authenticate(&negotiate(), &second, LOGIN, WORD, &sample_fresh()).unwrap();
+        let (m, _) =
+            authenticate(&negotiate(), &second, LOGIN, WORD, &sample_fresh(), None).unwrap();
         let at = |i: usize| {
             let n = usize::from(u16_at(&m, i).unwrap());
             let o = u32_at(&m, i + 4).unwrap() as usize;
@@ -468,7 +630,7 @@ mod tests {
     fn a_server_that_does_not_seal_is_refused() {
         let second = sample_challenge(&sample_info(), WANTED & !SEAL);
         assert_eq!(
-            authenticate(&negotiate(), &second, LOGIN, WORD, &sample_fresh()).err(),
+            authenticate(&negotiate(), &second, LOGIN, WORD, &sample_fresh(), None).err(),
             Some(NtlmError::NoSealing)
         );
     }
@@ -484,10 +646,83 @@ mod tests {
     }
 
     #[test]
+    fn the_channel_bindings_hash_is_md5_over_the_empty_addresses_and_the_data() {
+        // Five 32-bit fields: no initiator, no acceptor, then the length.
+        let data = b"tls-server-end-point:0123";
+        let mut whole = vec![0u8; 16];
+        whole.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        whole.extend_from_slice(data);
+        assert_eq!(bindings_hash(data), md5(&[&whole]));
+        assert_ne!(
+            bindings_hash(data),
+            bindings_hash(b"tls-server-end-point:0124")
+        );
+    }
+
+    #[test]
+    fn a_bound_login_names_the_channel_and_the_service_under_the_passwords_proof() {
+        let nonce = [9u8; 8];
+        let (first, second) = (negotiate(), server::challenge(nonce));
+        let bound = Bound {
+            channel: bindings_hash(b"tls-server-end-point:example"),
+            target: "HTTP/srv.example.test".into(),
+        };
+        let (third, _) =
+            authenticate(&first, &second, LOGIN, WORD, &sample_fresh(), Some(&bound)).unwrap();
+        let proved = server::prove(&first, &second, &third, nonce, LOGIN, WORD).unwrap();
+        assert_eq!(proved.channel.as_deref(), Some(&bound.channel[..]));
+        assert_eq!(proved.target.as_deref(), Some("HTTP/srv.example.test"));
+        assert_eq!(proved.code_holds, Some(true));
+
+        // The binding is inside what the password proves: changed on the
+        // way, the proof no longer holds.
+        let at = third.windows(16).position(|w| w == bound.channel).unwrap();
+        let mut moved = third.clone();
+        moved[at] ^= 1;
+        assert!(server::prove(&first, &second, &moved, nonce, LOGIN, WORD).is_none());
+        // And a wrong password proves nothing.
+        assert!(server::prove(&first, &second, &third, nonce, LOGIN, "not-the-password").is_none());
+
+        // Without TLS there is nothing to bind to, and nothing is named.
+        let (plain, _) = authenticate(&first, &second, LOGIN, WORD, &sample_fresh(), None).unwrap();
+        let proved = server::prove(&first, &second, &plain, nonce, LOGIN, WORD).unwrap();
+        assert_eq!((proved.channel, proved.target), (None, None));
+    }
+
+    #[test]
+    fn a_server_cannot_write_the_clients_own_pairs() {
+        // A challenge that itself carries a channel binding and a target.
+        let mut info = Vec::new();
+        for (id, v) in [
+            (AV_CHANNEL_BINDINGS, vec![7u8; 16]),
+            (AV_TARGET_NAME, utf16("HTTP/other")),
+        ] {
+            info.extend_from_slice(&id.to_le_bytes());
+            info.extend_from_slice(&(v.len() as u16).to_le_bytes());
+            info.extend_from_slice(&v);
+        }
+        info.extend_from_slice(&[0; 4]);
+        let second = sample_challenge(&info, WANTED);
+        let (third, _) =
+            authenticate(&negotiate(), &second, LOGIN, WORD, &sample_fresh(), None).unwrap();
+        assert!(!third.windows(16).any(|w| w == [7u8; 16]));
+        assert!(!third
+            .windows(utf16("HTTP/other").len())
+            .any(|w| w == utf16("HTTP/other")));
+    }
+
+    #[test]
     fn a_challenge_cut_short_is_an_error_and_not_a_panic() {
         let whole = sample_challenge(&sample_info(), WANTED);
         for n in 0..whole.len() {
-            let _ = authenticate(&negotiate(), &whole[..n], LOGIN, WORD, &sample_fresh());
+            let _ = authenticate(
+                &negotiate(),
+                &whole[..n],
+                LOGIN,
+                WORD,
+                &sample_fresh(),
+                None,
+            );
         }
     }
 }

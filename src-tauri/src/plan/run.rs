@@ -398,6 +398,16 @@ fn unnamed(line: &str) -> String {
     out
 }
 
+/// Whether step `n` goes to its server over HTTP: the card it was approved
+/// on said so, and the engineer still allows it for that server.
+fn over_http(host: &Host<'_>, p: &Plan, n: usize) -> bool {
+    let s = &p.steps[n];
+    s.transport == "http"
+        && mcp::device_for(host.state, &p.project_id, &s.step.device).is_ok_and(|(_, address)| {
+            crate::windows::http_allowed(host.state, &p.project_id, &address)
+        })
+}
+
 /// Runs `lines` on the step's Windows server, in order, each once; the
 /// first that fails ends it.
 async fn on_server(
@@ -419,6 +429,7 @@ async fn on_server(
             &script.line,
             script.secrets,
             WINDOWS_COMMAND,
+            over_http(host, p, n),
         )
         .await
         .map_err(|e| format!("`{}`: {e}", line.trim()))?;
@@ -556,6 +567,7 @@ pub async fn carry_on(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
             json!({
                 "plan": p.id, "steps": at.iter().map(|n| n + 1).collect::<Vec<_>>(),
                 "device": done.step.device, "change": done.change_id,
+                "transport": done.transport,
                 "ok": failed.is_none(), "why": failed.as_ref().map(|f| gate(host, &typed, &f.1)),
             }),
         );
@@ -608,6 +620,11 @@ async fn step(
             // Kept before anything goes: were Corelens to end now, what was
             // sent is still known to have been.
             p.steps[first].sent = true;
+            // The record says how it went, not only how it was approved
+            // to go: HTTP allowed then and since withdrawn is HTTPS.
+            if p.steps[first].transport == "http" && !over_http(host, p, first) {
+                p.steps[first].transport = "https".into();
+            }
             keep(host, hub, p);
             let said = on_server(host, p, first, &lines, typed)
                 .await

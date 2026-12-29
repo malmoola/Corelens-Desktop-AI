@@ -294,12 +294,43 @@ rather than from the old messages. **Close the job** drops it.
 
 ### Windows servers
 
-Ask AI reads a Windows server over remote PowerShell (WinRM, port 5985) and
-changes it only through a plan. It uses the login saved on the device, or one
-saved for **Windows server** under Settings > Saved logins. With several, it
-asks you which. A login a server refused is not sent to it again until you
-save it anew. A discovery and a backup never offer a Windows login to a
-network device.
+Ask AI reads a Windows server over remote PowerShell (WinRM) and changes it
+only through a plan. It uses the login saved on the device, or one saved for
+**Windows server** under Settings > Saved logins. With several, it asks you
+which. A login a server refused is not sent to it again until you save it
+anew. A discovery and a backup never offer a Windows login to a network
+device.
+
+**How it connects.** Corelens signs in over HTTPS on port 5986 and checks the
+server's certificate first: it has to be issued for the name or address the
+device has in the project, by an authority this computer trusts, and be in
+date. No setting turns that check off. If it fails, nothing is sent to the
+server, not even the start of the login, and the answer says what was wrong:
+an untrusted issuer, another name, an expired certificate, or nothing
+listening on 5986. Corelens never goes on over HTTP by itself.
+
+A server needs two things for this: a server certificate for its name from
+an authority your computers trust, and a WinRM HTTPS listener that uses it.
+Your Windows administrator sets both up, usually once for all servers.
+
+**Unencrypted HTTP, one server at a time.** Where a server has no HTTPS
+listener and its network is one you trust, open the device's inspector, then
+**Windows server: how Corelens connects**, and tick **Allow unencrypted HTTP
+for this server**. Corelens then uses port 5985 for that server only. Over
+HTTP the login and the session are not protected by a certificate, and a
+machine that answers at that address can capture the login attempt. The
+warning is shown beside the switch, on a plan's card for every step that will
+go to that server over HTTP, and under every answer read that way. The
+setting belongs to that server in that project on this computer. It is not
+part of the project file, so a project you import or share does not carry it,
+and only you can change it: Ask AI, a plan, a connected assistant and a
+document cannot.
+
+**Execution policy.** Corelens starts PowerShell on the server under the
+server's own execution policy and does not override it. If a command fails
+because that policy stopped a module from loading, the answer says so; on the
+server, `Get-ExecutionPolicy -List` shows which policy applies and where it is
+set.
 
 ## 4. What it costs and what is sent
 
