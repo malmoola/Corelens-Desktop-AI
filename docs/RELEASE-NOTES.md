@@ -48,9 +48,10 @@ your own document, approved once.
 - **A firewall that is slow to open an SSH session is waited for.** Some small
   firewalls take 10 to 30 seconds before they say anything, and Corelens gave
   up after 8 to 10. It now waits up to 45 seconds for the first answer, in
-  discovery, Ask AI, changes and the terminal.
+  discovery, Ask AI, changes and the terminal. Ask AI and changes wait up to
+  3 minutes more for the first prompt of a firewall that is overloaded.
 - **A commit on a Palo Alto firewall may take 40 minutes** instead of 15, and a
-  plan waits up to 5 minutes for a firewall that is away after its commit.
+  plan waits up to 10 minutes for a firewall that is away after its commit.
 
 **Known**
 - Behind a jump server, a Windows computer is recognised only by its SSH

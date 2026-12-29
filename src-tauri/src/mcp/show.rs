@@ -50,9 +50,14 @@ pub use chat::Reader;
 
 pub const CONNECT: Duration = Duration::from_secs(10);
 pub const COMMAND: Duration = Duration::from_secs(30);
+/// A command's whole answer: a configuration off an overloaded firewall
+/// takes longer than a command that repaints is watched for.
+const ANSWER: Duration = Duration::from_secs(300);
+/// A login taken and the first prompt after it.
+pub const PROMPT: Duration = Duration::from_secs(180);
 /// The whole call, login included. Longer than connect plus command
 /// because a login can wait on a second factor.
-pub const WHOLE: Duration = Duration::from_secs(90);
+pub const WHOLE: Duration = Duration::from_secs(600);
 /// How long a ping may take: five echo requests, each waited for up to
 /// five seconds, and a name looked up first.
 pub const PING: Duration = Duration::from_secs(40);
@@ -697,7 +702,7 @@ pub fn explain(address: &str, port: u16, e: &SshError) -> String {
         SshError::AuthTimeout { timeout, .. } => format!("Logging in to {address} did not finish within {}s; if it asks for a second factor (a Duo push), it was not approved in time.", timeout.as_secs()),
         SshError::NoPrompt { .. } => format!("{address} accepted the login but never showed a command prompt, so no command was sent."),
         SshError::CommandTimeout { last_seen, .. } if e.timed_out_logging_in() => format!("{address} accepted the login and then showed no command prompt, so no command was sent{}. A device whose management side is busy or in trouble does this, after a commit for one: sign in to it yourself to see how it is, and try again later.", last_seen.trim_end()),
-        SshError::CommandTimeout { command, .. } => format!("{address} stopped answering while running `{command}`; nothing more came within {}s. The VPN may have dropped, or the command takes too long: try a narrower one.", COMMAND.as_secs()),
+        SshError::CommandTimeout { command, .. } => format!("{address} stopped answering while running `{command}`; nothing more came within {}s. The VPN may have dropped, or the command takes too long: try a narrower one.", ANSWER.as_secs()),
         SshError::OutputTooLarge { command, .. } => format!("`{command}` produced far more output than can be returned and was abandoned. Narrow it with a pipe filter (| include …, | section …)."),
         other => format!("{address}: {other}"),
     }
@@ -707,6 +712,12 @@ pub fn explain(address: &str, port: u16, e: &SshError) -> String {
 /// no login was sent, so asking again costs none.
 pub(crate) fn nothing_answered(said: &str) -> bool {
     said.contains("does it route that subnet?") || said.contains("refused the connection on port")
+}
+
+/// Whether [`explain`] said that the login was taken and no prompt came:
+/// asking again costs no refused login either.
+pub(crate) fn no_prompt_came(said: &str) -> bool {
+    said.contains("accepted the login")
 }
 
 /// What a successful run returns, before redaction.
@@ -808,7 +819,8 @@ async fn run_as(
     let options = SshOptions {
         port,
         connect_timeout: CONNECT,
-        command_timeout: COMMAND,
+        command_timeout: ANSWER,
+        prompt_wait: Some(PROMPT),
         ..SshOptions::default()
     };
     let attempt = async {
@@ -1701,6 +1713,8 @@ mod tests {
         assert!(
             mute.contains("accepted the login")
                 && mute.contains("Please login using a valid account.")
+                && no_prompt_came(&mute)
+                && !nothing_answered(&mute)
                 && !mute.contains("VPN"),
             "{mute}"
         );

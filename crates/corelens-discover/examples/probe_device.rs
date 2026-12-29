@@ -41,6 +41,7 @@ async fn main() {
         port,
         connect_timeout: Duration::from_secs(10),
         silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        prompt_wait: None,
         auth_timeout: Duration::from_secs(90),
         command_timeout: Duration::from_secs(45),
         login_transcript: None,

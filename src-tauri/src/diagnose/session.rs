@@ -113,6 +113,7 @@ pub async fn collect(
         port,
         connect_timeout: CONNECT,
         command_timeout: COMMAND,
+        prompt_wait: Some(show::PROMPT),
         ..SshOptions::default()
     };
     progress(0, 0, "logging in");

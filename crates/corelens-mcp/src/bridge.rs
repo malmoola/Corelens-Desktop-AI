@@ -30,7 +30,7 @@ const MAX_LINE: u64 = 4 << 20;
 const HANDSHAKE: Duration = Duration::from_secs(5);
 /// Longer than any tool's own limit, so a slow device reports its own
 /// timeout rather than this one.
-pub const CALL_LIMIT: Duration = Duration::from_secs(120);
+pub const CALL_LIMIT: Duration = Duration::from_secs(620);
 /// For a tool that waits on a person (an approval): longer than the
 /// longest wait Settings allows, plus the change itself.
 pub const LONG_CALL_LIMIT: Duration = Duration::from_secs(75 * 60);

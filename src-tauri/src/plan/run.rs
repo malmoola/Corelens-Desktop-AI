@@ -68,33 +68,37 @@ pub fn reads_powershell(host: &Host<'_>, project_id: &str, steps: &[&Step], devi
 
 /// How long a device the plan has changed may take to answer again: the
 /// management side of a small firewall is away for minutes after a commit.
-const AWAY: Duration = Duration::from_secs(5 * 60);
+const AWAY: Duration = Duration::from_secs(10 * 60);
 /// Between two tries.
 const PAUSE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
+/// Whether a device is only away for now: it took the login and was too
+/// busy to show a prompt, or it answers nothing after this plan has sent it
+/// something. Neither try was a refused login.
+fn away(p: &Plan, device: &str, why: &str) -> bool {
+    let touched = || {
+        p.steps
+            .iter()
+            .any(|s| s.sent && s.step.device.trim().eq_ignore_ascii_case(device.trim()))
+    };
+    mcp::show::no_prompt_came(why) || (mcp::show::nothing_answered(why) && touched())
+}
+
 /// A read of a network device, asked again while nothing answers there,
-/// where this plan has sent that device something before.
+/// where it is [`away`].
 pub(super) async fn shown(
     host: &Host<'_>,
     p: &Plan,
     device: &str,
     args: &Value,
 ) -> Result<String, String> {
-    let touched = p
-        .steps
-        .iter()
-        .any(|s| s.sent && s.step.device.trim().eq_ignore_ascii_case(device.trim()));
     let until = tokio::time::Instant::now() + AWAY;
     loop {
         let said = Box::pin(mcp::run_show(host, &p.project_id, args))
             .await
             .result;
         match &said {
-            Err(why)
-                if touched
-                    && mcp::show::nothing_answered(why)
-                    && tokio::time::Instant::now() < until =>
-            {
+            Err(why) if away(p, device, why) && tokio::time::Instant::now() < until => {
                 tokio::time::sleep(PAUSE).await;
             }
             _ => return said,
@@ -124,6 +128,26 @@ async fn read(host: &Host<'_>, p: &Plan, s: &Step) -> Result<String, String> {
         out.push_str(&format!("> {}\n{}\n", command.trim(), said.trim_end()));
     }
     Ok(out)
+}
+
+/// What the checks of steps made as one change printed, by device, login and
+/// commands: one state, read once, since a login to a small firewall can
+/// take minutes.
+type Seen = BTreeMap<(String, String, Vec<String>), Result<String, String>>;
+
+/// [`read`], or what the same checks have printed for the same state.
+async fn read_once(host: &Host<'_>, p: &Plan, s: &Step, seen: &mut Seen) -> Result<String, String> {
+    let key = (
+        s.device.trim().to_lowercase(),
+        s.login.trim().to_string(),
+        s.check.clone(),
+    );
+    if let Some(said) = seen.get(&key) {
+        return said.clone();
+    }
+    let said = read(host, p, s).await;
+    seen.insert(key, said.clone());
+    said
 }
 
 fn plain(text: &str) -> String {
@@ -530,13 +554,16 @@ async fn step(
 ) -> Result<(), (usize, String)> {
     let first = at[0];
     if p.steps[first].recheck {
-        return check(host, p, first, typed).await.map_err(|e| (first, e));
+        return check(host, p, first, typed, &mut Seen::new())
+            .await
+            .map_err(|e| (first, e));
     }
+    let mut before = Seen::new();
     for n in at {
         if !p.steps[*n].step.check.is_empty() && p.steps[*n].step.kind != StepKind::Check {
             // The state before. What a step is about to make is not there
             // yet, and the read of it fails: that is the state before.
-            let was = match read(host, p, &p.steps[*n].step.clone()).await {
+            let was = match read_once(host, p, &p.steps[*n].step.clone(), &mut before).await {
                 Ok(printed) => printed,
                 Err(why) => format!("Not there, or not to be read: {why}"),
             };
@@ -590,9 +617,24 @@ async fn step(
                 p.steps[*n].change_id = id.clone();
             }
             keep(host, hub, p);
-            let said = as_change(host, p, at, typed, &id).await;
-            // Where no change was ever made there is none to take back.
-            let made = change(host, &id).is_ok();
+            let device = p.steps[first].step.device.clone();
+            let until = tokio::time::Instant::now() + AWAY;
+            let (said, made) = loop {
+                let said = as_change(host, p, at, typed, &id).await;
+                // Where no change was ever made nothing was sent, and there
+                // is none to take back.
+                let made = change(host, &id).is_ok();
+                match &said {
+                    Err(why)
+                        if !made
+                            && away(p, &device, why)
+                            && tokio::time::Instant::now() < until =>
+                    {
+                        tokio::time::sleep(PAUSE).await;
+                    }
+                    _ => break (said, made),
+                }
+            };
             for n in at {
                 p.steps[*n].sent = made;
             }
@@ -600,8 +642,11 @@ async fn step(
             p.steps[first].output = gate(host, typed, &said);
         }
     }
+    let mut after = Seen::new();
     for n in at {
-        check(host, p, *n, typed).await.map_err(|e| (*n, e))?;
+        check(host, p, *n, typed, &mut after)
+            .await
+            .map_err(|e| (*n, e))?;
     }
     settle(host, &p.steps[first].change_id);
     Ok(())
@@ -634,12 +679,18 @@ fn settle(host: &Host<'_>, id: &str) {
 
 /// Reads a step's check and holds it to what the document expects; keeps
 /// the certificate it prints where a later step takes it.
-async fn check(host: &Host<'_>, p: &mut Plan, n: usize, typed: &Typed) -> Result<(), String> {
+async fn check(
+    host: &Host<'_>,
+    p: &mut Plan,
+    n: usize,
+    typed: &Typed,
+    seen: &mut Seen,
+) -> Result<(), String> {
     let s = p.steps[n].step.clone();
     if s.check.is_empty() {
         return Ok(());
     }
-    let printed = read(host, p, &s).await?;
+    let printed = read_once(host, p, &s, seen).await?;
     let shown = gate(host, typed, &printed);
     let r = &mut p.steps[n];
     r.output = format!("{}{}", r.output, shown);

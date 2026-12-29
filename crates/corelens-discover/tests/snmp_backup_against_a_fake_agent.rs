@@ -65,6 +65,7 @@ fn options(
             port: 1,
             connect_timeout: Duration::from_secs(5),
             silent_wait: corelens_discover::ssh::SILENT_WAIT,
+            prompt_wait: None,
             auth_timeout: Duration::from_secs(10),
             command_timeout: Duration::from_secs(10),
             login_transcript: None,

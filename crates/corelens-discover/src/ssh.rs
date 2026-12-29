@@ -163,6 +163,11 @@ pub struct SshOptions {
     /// push waits on a person. Kept separate from `connect_timeout` for
     /// exactly that reason — one is a network fact, the other is human.
     pub auth_timeout: Duration,
+    /// How long a device that took the login may take to draw its first
+    /// prompt, where that is longer than a command may take: a firewall
+    /// whose management side is overloaded has been met taking 85 seconds.
+    /// `None` is a command's own time.
+    pub prompt_wait: Option<Duration>,
     /// How long to wait for a command's output to finish arriving.
     pub command_timeout: Duration,
     /// The most one command's output may grow to before the command is
@@ -201,6 +206,7 @@ impl Default for SshOptions {
             port: 22,
             connect_timeout: Duration::from_secs(8),
             silent_wait: SILENT_WAIT,
+            prompt_wait: None,
             auth_timeout: Duration::from_secs(90),
             command_timeout: Duration::from_secs(60),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
@@ -1875,7 +1881,11 @@ impl Device {
         // session's: the end of the answer if nothing follows it.
         let mut doubted: Option<Prompt> = None;
         let mut screen = Screen::new(PTY_ROWS, PTY_COLS);
-        let deadline = tokio::time::Instant::now() + self.options.command_timeout;
+        let whole = match (command, self.options.prompt_wait) {
+            (None, Some(login)) => login.max(self.options.command_timeout),
+            _ => self.options.command_timeout,
+        };
+        let deadline = tokio::time::Instant::now() + whole;
         // Which line a continuation was last answered for. The buffer
         // only grows, so without this a banner that stays the last line is
         // answered again on every chunk — keystrokes nobody asked for, sent to

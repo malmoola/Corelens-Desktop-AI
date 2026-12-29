@@ -104,6 +104,7 @@ async fn typing_at_a_busy_ssh_device_returns_and_goes_when_it_takes_more() {
         port,
         connect_timeout: WAIT,
         silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        prompt_wait: None,
         auth_timeout: WAIT,
         command_timeout: WAIT,
         login_transcript: None,

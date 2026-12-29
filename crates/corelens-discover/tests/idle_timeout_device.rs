@@ -159,6 +159,7 @@ async fn open(port: u16) -> Shell {
         port,
         connect_timeout: Duration::from_secs(10),
         silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        prompt_wait: None,
         auth_timeout: Duration::from_secs(10),
         command_timeout: Duration::from_secs(10),
         login_transcript: None,

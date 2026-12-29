@@ -403,10 +403,11 @@ pub(super) async fn open_login<'h>(
         port,
         connect_timeout: CONNECT,
         command_timeout: COMMAND,
+        prompt_wait: Some(show::PROMPT),
         ..SshOptions::default()
     };
     let connected = tokio::time::timeout(
-        Duration::from_millis(safety::LOGIN_MS as u64),
+        SIGN_IN,
         connect_first_accepted(&address, &logins, options, Arc::clone(&store), None),
     )
     .await;
@@ -418,7 +419,7 @@ pub(super) async fn open_login<'h>(
             return Err(format!(
                 "{} ({place}) did not finish logging in within {}s. Is the VPN still connected?",
                 device.label(),
-                safety::LOGIN_MS / 1000
+                SIGN_IN.as_secs()
             ))
         }
     };

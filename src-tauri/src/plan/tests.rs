@@ -365,6 +365,10 @@ async fn a_device_away_after_a_change_is_waited_for() {
         app: None,
     };
     let args = json!({ "target": "SW1", "command": "show version" });
+    // Before the door opens: a refusal takes two seconds on Windows.
+    p.steps[0].sent = false;
+    assert!(run::shown(&host, &p, "SW1", &args).await.is_err());
+    p.steps[0].sent = true;
     let there = d.dev.port;
     let back = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(1500)).await;
@@ -380,9 +384,6 @@ async fn a_device_away_after_a_change_is_waited_for() {
             });
         }
     });
-    p.steps[0].sent = false;
-    assert!(run::shown(&host, &p, "SW1", &args).await.is_err());
-    p.steps[0].sent = true;
     let said = run::shown(&host, &p, "sw1", &args).await;
     back.abort();
     assert!(
@@ -390,4 +391,27 @@ async fn a_device_away_after_a_change_is_waited_for() {
             .is_ok_and(|t| t.to_lowercase().contains("version")),
         "{said:?}"
     );
+}
+
+/// Steps made as one change have one state before it and one after it: the
+/// check they share is read once each time, not once for every step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_steps_of_one_change_share_is_read_once() {
+    let shared = "show interfaces status";
+    let reads = |n: usize| async move {
+        let d = desk().await;
+        let steps = (0..n)
+            .map(|_| {
+                let mut s = describe("E2E-FIXTURE");
+                s["check"] = json!([shared]);
+                s["expect"] = json!(["Gi1/0/24"]);
+                s
+            })
+            .collect();
+        d.proposed(plan(steps), true, false).await.unwrap();
+        d.dev.asked_all().iter().filter(|c| *c == shared).count()
+    };
+    let one = reads(1).await;
+    assert!(one >= 2, "before it and after it: {one}");
+    assert_eq!(reads(3).await, one);
 }
