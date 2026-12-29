@@ -73,6 +73,10 @@ your own document, approved once.
   server.
 - A plan that stopped cannot be repaired once Corelens was closed, since what
   was typed on its card is never kept. Ask for a new plan of what is left.
+- Signing in to a firewall or its VPN with an Active Directory account was set
+  up in the lab and not tried with a person's account.
+- Loading a model in LM Studio with a chosen context size was not tried
+  against LM Studio itself.
 - PAN-OS 10.2 has no command that moves a GlobalProtect client
   authentication entry; do that in its web page.
 
