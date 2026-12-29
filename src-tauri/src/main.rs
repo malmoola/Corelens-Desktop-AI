@@ -43,6 +43,7 @@ mod connected;
 mod db;
 mod device_ledger;
 mod device_port;
+mod device_wait;
 mod diagnose;
 mod discovery;
 mod endpoint_history;
@@ -679,6 +680,7 @@ fn main() {
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
                 shared::known_as(&conn);
+                device_wait::load(&conn);
             }
             // The ledger is pruned to its retention only where each anchor
             // can be signed, which needs the vault: at start it is locked,

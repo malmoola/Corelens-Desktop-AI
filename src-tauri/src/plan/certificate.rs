@@ -11,16 +11,10 @@
 //! - `import certificate NAME from <from:SAVED>` puts the signed certificate
 //!   in under the same name, reads it back and commits.
 
-use std::time::Duration;
-
 use corelens_collect::api::{panos, panos_cert, pin_id, ApiClient, ApiError, PinPolicy};
 
 use super::model::{Step, StepKind};
 use crate::mcp::{self, Host};
-
-/// How long a commit may take: a small firewall needs ten to fifteen
-/// minutes.
-const COMMIT: Duration = Duration::from_secs(40 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Act {
@@ -243,9 +237,15 @@ pub async fn carry_out(
             if !only(&now, &s.admin, name) {
                 return Err(format!("{name} is in and not committed: other changes began on the firewall meanwhile, and the commit would take them along"));
             }
-            let job = panos_cert::commit(c, k, &s.admin, &format!("Corelens {plan}"), COMMIT)
-                .await
-                .map_err(said)?;
+            let job = panos_cert::commit(
+                c,
+                k,
+                &s.admin,
+                &format!("Corelens {plan}"),
+                crate::device_wait::commit(),
+            )
+            .await
+            .map_err(said)?;
             Ok(Done {
                 told: format!("{name} is in and was read back the same. {job}"),
                 pem: there,

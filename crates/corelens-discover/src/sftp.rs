@@ -78,7 +78,7 @@ pub async fn fetch(
     let connected = crate::ssh::handshaken(
         host,
         server.port,
-        (connect_timeout, crate::ssh::SILENT_WAIT),
+        (connect_timeout, crate::ssh::sign_in_wait()),
         config,
         verifier,
     )

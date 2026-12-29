@@ -127,14 +127,7 @@ type CmdResult<T> = Result<T, String>;
 pub const TIMEOUT_SETTING: &str = "aiProposalTimeoutMinutes";
 pub const DEFAULT_TIMEOUT_MIN: i64 = 10;
 pub const MAX_TIMEOUT_MIN: i64 = 60;
-/// How long one of a change's commands may take. The whole configuration of
-/// an overloaded firewall takes minutes; under a device's timer its own
-/// allowances are shorter.
-const COMMAND: Duration = Duration::from_secs(600);
 const CONNECT: Duration = Duration::from_secs(10);
-/// A login outside a device's timer, to its first prompt. Under the timer
-/// it is [`safety::LOGIN_MS`], which the timer is sized for.
-const SIGN_IN: Duration = Duration::from_secs(300);
 
 pub const EVENT: &str = "corelens://change";
 

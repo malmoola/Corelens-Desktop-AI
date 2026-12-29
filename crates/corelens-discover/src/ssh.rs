@@ -155,18 +155,16 @@ pub struct SshOptions {
     /// exchange after it have times of their own.
     pub connect_timeout: Duration,
     /// How long a device that took the connection may stay silent before
-    /// its banner: a small firewall in FIPS mode sends it after 10 to 23
-    /// seconds, and longer while it commits. One that has begun to answer
-    /// has [`HANDSHAKE_WAIT`] more for the key exchange.
+    /// its banner; one that has begun to answer has as long again for the
+    /// key exchange, and never less than [`SIGN_IN_WAIT`].
     pub silent_wait: Duration,
     /// How long to wait for authentication to complete. Long, because a Duo
     /// push waits on a person. Kept separate from `connect_timeout` for
     /// exactly that reason — one is a network fact, the other is human.
     pub auth_timeout: Duration,
     /// How long a device that took the login may take to draw its first
-    /// prompt, where that is longer than a command may take: a firewall
-    /// whose management side is overloaded has been met taking 85 seconds.
-    /// `None` is a command's own time.
+    /// prompt, where that is longer than a command may take. `None` is a
+    /// command's own time.
     pub prompt_wait: Option<Duration>,
     /// How long to wait for a command's output to finish arriving.
     pub command_timeout: Duration,
@@ -205,8 +203,8 @@ impl Default for SshOptions {
         Self {
             port: 22,
             connect_timeout: Duration::from_secs(8),
-            silent_wait: SILENT_WAIT,
-            prompt_wait: None,
+            silent_wait: sign_in_wait(),
+            prompt_wait: Some(sign_in_wait()).filter(|w| *w > SIGN_IN_WAIT),
             auth_timeout: Duration::from_secs(90),
             command_timeout: Duration::from_secs(60),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
@@ -2963,13 +2961,23 @@ async fn open_tunnel(
     Ok(tunnel.into_stream())
 }
 
-/// How long a device that has begun to answer may take to finish the key
-/// exchange: a small firewall in FIPS mode has been met taking 32 seconds,
-/// and longer while it commits.
-pub const HANDSHAKE_WAIT: Duration = Duration::from_secs(60);
+/// How long a device may take over each part of signing in, where nobody
+/// says otherwise: its banner, the key exchange, its first prompt.
+pub const SIGN_IN_WAIT: Duration = Duration::from_secs(30);
 
-/// [`SshOptions::silent_wait`], where nobody says otherwise.
-pub const SILENT_WAIT: Duration = Duration::from_secs(45);
+/// The wait in force, in milliseconds.
+static WAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30_000);
+
+/// Sets how long every session opened from now on waits for a slow device.
+pub fn set_sign_in_wait(wait: Duration) {
+    let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    WAIT.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The wait in force ([`SIGN_IN_WAIT`] until another is set).
+pub fn sign_in_wait() -> Duration {
+    Duration::from_millis(WAIT.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// A connection that remembers whether anything has come down it.
 struct Heard {
@@ -3018,7 +3026,8 @@ impl tokio::io::AsyncWrite for Heard {
 
 /// A TCP connection to `host` within `connect` and the handshake on it: a
 /// device that has said nothing at all within `silent` is given up
-/// on, and one that has begun to answer has [`HANDSHAKE_WAIT`] more. What came of the two is the inner result; the outer
+/// on, and one that has begun to answer has as long again, and never less
+/// than [`SIGN_IN_WAIT`]. What came of the two is the inner result; the outer
 /// one is a device that did not answer in time.
 pub(crate) async fn handshaken<H>(
     host: &str,
@@ -3052,9 +3061,10 @@ where
     if !any.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(late(silent));
     }
-    timeout(HANDSHAKE_WAIT, shaking)
+    let more = silent.max(SIGN_IN_WAIT);
+    timeout(more, shaking)
         .await
-        .map_err(|_| late(silent + HANDSHAKE_WAIT))
+        .map_err(|_| late(silent + more))
 }
 
 /// One connection to `host` and its SSH banner and key exchange within

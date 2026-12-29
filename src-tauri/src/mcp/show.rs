@@ -32,6 +32,7 @@
 //! Every way a VPN connection goes wrong ends in a sentence naming the
 //! address and what to check, within the time limits below, never a hang.
 
+use crate::device_wait;
 use corelens_diagnose::report::counted;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -50,14 +51,6 @@ pub use chat::Reader;
 
 pub const CONNECT: Duration = Duration::from_secs(10);
 pub const COMMAND: Duration = Duration::from_secs(30);
-/// A command's whole answer: a configuration off an overloaded firewall
-/// takes longer than a command that repaints is watched for.
-const ANSWER: Duration = Duration::from_secs(300);
-/// A login taken and the first prompt after it.
-pub const PROMPT: Duration = Duration::from_secs(180);
-/// The whole call, login included. Longer than connect plus command
-/// because a login can wait on a second factor.
-pub const WHOLE: Duration = Duration::from_secs(600);
 /// How long a ping may take: five echo requests, each waited for up to
 /// five seconds, and a name looked up first.
 pub const PING: Duration = Duration::from_secs(40);
@@ -702,7 +695,7 @@ pub fn explain(address: &str, port: u16, e: &SshError) -> String {
         SshError::AuthTimeout { timeout, .. } => format!("Logging in to {address} did not finish within {}s; if it asks for a second factor (a Duo push), it was not approved in time.", timeout.as_secs()),
         SshError::NoPrompt { .. } => format!("{address} accepted the login but never showed a command prompt, so no command was sent."),
         SshError::CommandTimeout { last_seen, .. } if e.timed_out_logging_in() => format!("{address} accepted the login and then showed no command prompt, so no command was sent{}. A device whose management side is busy or in trouble does this, after a commit for one: sign in to it yourself to see how it is, and try again later.", last_seen.trim_end()),
-        SshError::CommandTimeout { command, .. } => format!("{address} stopped answering while running `{command}`; nothing more came within {}s. The VPN may have dropped, or the command takes too long: try a narrower one.", ANSWER.as_secs()),
+        SshError::CommandTimeout { command, .. } => format!("{address} stopped answering while running `{command}`; nothing more came within {}s. The VPN may have dropped, or the command takes too long: try a narrower one.", device_wait::answer().as_secs()),
         SshError::OutputTooLarge { command, .. } => format!("`{command}` produced far more output than can be returned and was abandoned. Narrow it with a pipe filter (| include …, | section …)."),
         other => format!("{address}: {other}"),
     }
@@ -819,8 +812,7 @@ async fn run_as(
     let options = SshOptions {
         port,
         connect_timeout: CONNECT,
-        command_timeout: ANSWER,
-        prompt_wait: Some(PROMPT),
+        command_timeout: device_wait::answer(),
         ..SshOptions::default()
     };
     let attempt = async {
@@ -911,11 +903,12 @@ async fn run_as(
         session.close().await;
         Ok::<_, String>((name, ntc, output?, split, cut))
     };
+    let whole = device_wait::whole();
     let (name, ntc, output, split, cut) =
-        tokio::time::timeout(WHOLE, attempt).await.map_err(|_| {
+        tokio::time::timeout(whole, attempt).await.map_err(|_| {
             format!(
                 "{label} ({address}) did not finish within {}s. Is the VPN still connected?",
-                WHOLE.as_secs()
+                whole.as_secs()
             )
         })??;
     let mut output = output.replace("\r\n", "\n");

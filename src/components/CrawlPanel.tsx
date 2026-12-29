@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
+import { DeviceWait } from './DeviceWait';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
@@ -1935,6 +1936,7 @@ export function CrawlPanel({
         </label>
         <button type="button" className="cv-btn" data-action="import-captures" disabled={running || collecting || !importFolder.trim()} onClick={importCaptures}>{t('collect.import')}</button>
       </div>
+      <DeviceWait disabled={running} />
       {/* The collector's retries and pacing: for large networks whose
           devices time out or throttle logins. They govern every run of the
           collector started here, and are kept with the project; the
@@ -1993,6 +1995,7 @@ export function CrawlPanel({
               <li>{t('discover.uses.diagnostic')}</li>
               <li>{t('discover.uses.push')}</li>
               <li>{t('discover.uses.pace')}</li>
+              <li>{t('discover.uses.deviceWait')}</li>
               <li>{t('discover.uses.seedRanges')}</li>
               <li>{t('discover.uses.dryRun')}</li>
             </ul>

@@ -66,39 +66,48 @@ pub fn reads_powershell(host: &Host<'_>, project_id: &str, steps: &[&Step], devi
             .is_ok_and(|(d, _)| d.field("deviceType") == "server")
 }
 
-/// How long a device the plan has changed may take to answer again: the
-/// management side of a small firewall is away for minutes after a commit.
-const AWAY: Duration = Duration::from_secs(10 * 60);
 /// Between two tries.
 const PAUSE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
+/// What a step ends with where the engineer stopped the plan before
+/// anything of it was sent.
+const STOPPED: &str = "Stopped by the engineer before the next step.";
+
 /// Whether a device is only away for now: it took the login and was too
 /// busy to show a prompt, or it answers nothing after this plan has sent it
-/// something. Neither try was a refused login.
-fn away(p: &Plan, device: &str, why: &str) -> bool {
+/// something. Only where it has one login: with several, a try can begin
+/// with one the device refuses, and trying again would lock that account.
+fn away(host: &Host<'_>, p: &Plan, device: &str, why: &str) -> bool {
     let touched = || {
         p.steps
             .iter()
             .any(|s| s.sent && s.step.device.trim().eq_ignore_ascii_case(device.trim()))
     };
-    mcp::show::no_prompt_came(why) || (mcp::show::nothing_answered(why) && touched())
+    (mcp::show::no_prompt_came(why) || (mcp::show::nothing_answered(why) && touched()))
+        && mcp::login_for(host.state, &p.project_id, device, host.ssh_port)
+            .is_ok_and(|l| l.chain.len() == 1)
 }
 
 /// A read of a network device, asked again while nothing answers there,
 /// where it is [`away`].
 pub(super) async fn shown(
     host: &Host<'_>,
+    hub: &PlanHub,
     p: &Plan,
     device: &str,
     args: &Value,
 ) -> Result<String, String> {
-    let until = tokio::time::Instant::now() + AWAY;
+    let until = tokio::time::Instant::now() + crate::device_wait::away();
     loop {
         let said = Box::pin(mcp::run_show(host, &p.project_id, args))
             .await
             .result;
         match &said {
-            Err(why) if away(p, device, why) && tokio::time::Instant::now() < until => {
+            Err(why)
+                if away(host, p, device, why)
+                    && !hub.stopping(&p.id)
+                    && tokio::time::Instant::now() < until =>
+            {
                 tokio::time::sleep(PAUSE).await;
             }
             _ => return said,
@@ -108,7 +117,7 @@ pub(super) async fn shown(
 
 /// Runs the step's checks and gives back what they printed, each under its
 /// command.
-async fn read(host: &Host<'_>, p: &Plan, s: &Step) -> Result<String, String> {
+async fn read(host: &Host<'_>, hub: &PlanHub, p: &Plan, s: &Step) -> Result<String, String> {
     let windows = on_windows(host, p, &s.device);
     let mut out = String::new();
     for command in &s.check {
@@ -121,7 +130,7 @@ async fn read(host: &Host<'_>, p: &Plan, s: &Step) -> Result<String, String> {
                 .await
                 .result
         } else {
-            shown(host, p, &s.device, &args).await
+            shown(host, hub, p, &s.device, &args).await
         };
         let said =
             said.map_err(|e| format!("the check `{}` did not answer: {e}", command.trim()))?;
@@ -136,7 +145,13 @@ async fn read(host: &Host<'_>, p: &Plan, s: &Step) -> Result<String, String> {
 type Seen = BTreeMap<(String, String, Vec<String>), Result<String, String>>;
 
 /// [`read`], or what the same checks have printed for the same state.
-async fn read_once(host: &Host<'_>, p: &Plan, s: &Step, seen: &mut Seen) -> Result<String, String> {
+async fn read_once(
+    host: &Host<'_>,
+    hub: &PlanHub,
+    p: &Plan,
+    s: &Step,
+    seen: &mut Seen,
+) -> Result<String, String> {
     let key = (
         s.device.trim().to_lowercase(),
         s.login.trim().to_string(),
@@ -145,7 +160,7 @@ async fn read_once(host: &Host<'_>, p: &Plan, s: &Step, seen: &mut Seen) -> Resu
     if let Some(said) = seen.get(&key) {
         return said.clone();
     }
-    let said = read(host, p, s).await;
+    let said = read(host, hub, p, s).await;
     seen.insert(key, said.clone());
     said
 }
@@ -490,7 +505,7 @@ pub async fn carry_on(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
         };
         if hub.stopped(&p.id) {
             p.status = PlanStatus::Stopped;
-            p.note = "Stopped by the engineer before the next step.".into();
+            p.note = STOPPED.into();
             break;
         }
         if first > 0 && p.pause && p.steps[first].part_no != p.steps[first - 1].part_no {
@@ -503,6 +518,18 @@ pub async fn carry_on(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
         set(p, &at, StepStatus::Running);
         keep(host, hub, p);
         let failed = step(host, hub, p, &at, &typed).await.err();
+        if failed.as_ref().is_some_and(|(_, why)| why == STOPPED) {
+            // Nothing of it was sent: it waits as before, and is no failure
+            // that a repair could send again without asking.
+            hub.stopped(&p.id);
+            set(p, &at, StepStatus::Pending);
+            for i in &at {
+                p.steps[*i].ended_ms = None;
+            }
+            p.status = PlanStatus::Stopped;
+            p.note = STOPPED.into();
+            break;
+        }
         match &failed {
             None => set(p, &at, StepStatus::Done),
             Some((n, why)) => {
@@ -554,7 +581,7 @@ async fn step(
 ) -> Result<(), (usize, String)> {
     let first = at[0];
     if p.steps[first].recheck {
-        return check(host, p, first, typed, &mut Seen::new())
+        return check(host, hub, p, first, typed, &mut Seen::new())
             .await
             .map_err(|e| (first, e));
     }
@@ -563,12 +590,16 @@ async fn step(
         if !p.steps[*n].step.check.is_empty() && p.steps[*n].step.kind != StepKind::Check {
             // The state before. What a step is about to make is not there
             // yet, and the read of it fails: that is the state before.
-            let was = match read_once(host, p, &p.steps[*n].step.clone(), &mut before).await {
+            let was = match read_once(host, hub, p, &p.steps[*n].step.clone(), &mut before).await {
                 Ok(printed) => printed,
                 Err(why) => format!("Not there, or not to be read: {why}"),
             };
             p.steps[*n].before = gate(host, typed, &was);
         }
+    }
+    // The reads can wait minutes for a device: a stop meanwhile holds.
+    if hub.stopping(&p.id) {
+        return Err((first, STOPPED.into()));
     }
     match p.steps[first].step.kind {
         StepKind::Check => {}
@@ -618,7 +649,7 @@ async fn step(
             }
             keep(host, hub, p);
             let device = p.steps[first].step.device.clone();
-            let until = tokio::time::Instant::now() + AWAY;
+            let until = tokio::time::Instant::now() + crate::device_wait::away();
             let (said, made) = loop {
                 let said = as_change(host, p, at, typed, &id).await;
                 // Where no change was ever made nothing was sent, and there
@@ -627,10 +658,13 @@ async fn step(
                 match &said {
                     Err(why)
                         if !made
-                            && away(p, &device, why)
+                            && away(host, p, &device, why)
                             && tokio::time::Instant::now() < until =>
                     {
                         tokio::time::sleep(PAUSE).await;
+                        if hub.stopping(&p.id) {
+                            return Err((first, STOPPED.into()));
+                        }
                     }
                     _ => break (said, made),
                 }
@@ -644,7 +678,7 @@ async fn step(
     }
     let mut after = Seen::new();
     for n in at {
-        check(host, p, *n, typed, &mut after)
+        check(host, hub, p, *n, typed, &mut after)
             .await
             .map_err(|e| (*n, e))?;
     }
@@ -681,6 +715,7 @@ fn settle(host: &Host<'_>, id: &str) {
 /// the certificate it prints where a later step takes it.
 async fn check(
     host: &Host<'_>,
+    hub: &PlanHub,
     p: &mut Plan,
     n: usize,
     typed: &Typed,
@@ -690,7 +725,7 @@ async fn check(
     if s.check.is_empty() {
         return Ok(());
     }
-    let printed = read_once(host, p, &s, seen).await?;
+    let printed = read_once(host, hub, p, &s, seen).await?;
     let shown = gate(host, typed, &printed);
     let r = &mut p.steps[n];
     r.output = format!("{}{}", r.output, shown);

@@ -3852,6 +3852,8 @@ export type StoredSettings = Partial<{
   /** Whether to ask the update address for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** How long a slow device is waited for, in seconds (`deviceWait.ts`). */
+  deviceWaitSecs: string;
   /** "1" once the welcome has been seen on this computer. */
   welcomeSeen: string;
   /** The last version whose release notes were offered; "0" for a copy

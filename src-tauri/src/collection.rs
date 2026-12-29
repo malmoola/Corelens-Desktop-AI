@@ -3724,7 +3724,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
 /// with a push factor at least 90, since the approval waits on a person, as
 /// the classic crawler waits for it.
 fn auth_wait_secs(asked: Option<u64>, second_factor: bool) -> u64 {
-    let asked = asked.unwrap_or(20);
+    // The banner, the key exchange and the first prompt have as long.
+    let asked = asked.unwrap_or(corelens_discover::ssh::sign_in_wait().as_secs());
     if second_factor { asked.max(90) } else { asked }.clamp(1, 300)
 }
 
@@ -7119,12 +7120,12 @@ mod tests {
         assert_eq!(DEVICES_DEFAULT, 500);
     }
 
-    /// A login waits 20 seconds unless the run says otherwise; behind a
+    /// A login waits half a minute unless the run says otherwise; behind a
     /// push factor at least 90, since a person approves it; never more
     /// than five minutes.
     #[test]
     fn a_push_factor_waits_for_the_person() {
-        assert_eq!(auth_wait_secs(None, false), 20);
+        assert_eq!(auth_wait_secs(None, false), 30);
         assert_eq!(auth_wait_secs(None, true), 90);
         assert_eq!(auth_wait_secs(Some(30), true), 90);
         assert_eq!(auth_wait_secs(Some(120), true), 120);

@@ -129,7 +129,7 @@ async fn main() {
     let options = SshOptions {
         port,
         connect_timeout: Duration::from_secs(15),
-        silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
         prompt_wait: None,
         auth_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(60),

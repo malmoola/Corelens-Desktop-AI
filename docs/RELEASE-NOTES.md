@@ -29,6 +29,9 @@ your own document, approved once.
 - **The context size of a local model** has a slider, up to what the model
   holds. LM Studio (0.4.0 or later) can load the model with that size from
   Corelens.
+- **Wait for a slow device** is one setting, 15 to 180 seconds and 30 unless
+  you change it, in Settings under Terminal and in Discover under Advanced.
+  Discovery, backups, the terminal and Ask AI all follow it.
 - **Documents in more formats**: HTML, CSV, JSON and YAML, and files built
   from tasks or manuals as well as numbered runbooks.
 
@@ -45,13 +48,14 @@ your own document, approved once.
 - Ollama is asked for 64K of context unless you set another size.
 
 **Fixed**
-- **A firewall that is slow to open an SSH session is waited for.** Some small
-  firewalls take 10 to 30 seconds before they say anything, and Corelens gave
-  up after 8 to 10. It now waits up to 45 seconds for the first answer, in
-  discovery, Ask AI, changes and the terminal. Ask AI and changes wait up to
-  3 minutes more for the first prompt of a firewall that is overloaded.
-- **A commit on a Palo Alto firewall may take 40 minutes** instead of 15, and a
-  plan waits up to 10 minutes for a firewall that is away after its commit.
+- **A device that is slow to sign in is waited for.** Corelens gave up when a
+  device had not finished opening its SSH session within 8 to 10 seconds. It
+  now waits 30 seconds for the first answer. An address where nothing takes
+  the connection is still given up on after 8 to 10.
+- **A device that takes the login and shows no prompt** is said to, with its
+  own last words, instead of blaming the VPN.
+- **A plan waits for a firewall that is away after its own commit**, for 2
+  minutes, and longer where the wait below is longer.
 
 **Known**
 - Behind a jump server, a Windows computer is recognised only by its SSH

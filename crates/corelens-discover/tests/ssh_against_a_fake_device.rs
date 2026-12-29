@@ -541,7 +541,7 @@ fn options(port: u16) -> SshOptions {
     SshOptions {
         port,
         connect_timeout: Duration::from_secs(10),
-        silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
         prompt_wait: None,
         auth_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(10),
@@ -1077,7 +1077,7 @@ async fn an_unreachable_device_fails_fast_rather_than_waiting_for_a_push() {
     let opts = SshOptions {
         port: held.local_addr().unwrap().port(),
         connect_timeout: Duration::from_secs(3),
-        silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
         prompt_wait: None,
         auth_timeout: Duration::from_secs(60),
         command_timeout: Duration::from_secs(10),

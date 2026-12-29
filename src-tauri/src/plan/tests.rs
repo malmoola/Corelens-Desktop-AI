@@ -367,7 +367,7 @@ async fn a_device_away_after_a_change_is_waited_for() {
     let args = json!({ "target": "SW1", "command": "show version" });
     // Before the door opens: a refusal takes two seconds on Windows.
     p.steps[0].sent = false;
-    assert!(run::shown(&host, &p, "SW1", &args).await.is_err());
+    assert!(run::shown(&host, &d.hub, &p, "SW1", &args).await.is_err());
     p.steps[0].sent = true;
     let there = d.dev.port;
     let back = tokio::spawn(async move {
@@ -384,7 +384,7 @@ async fn a_device_away_after_a_change_is_waited_for() {
             });
         }
     });
-    let said = run::shown(&host, &p, "sw1", &args).await;
+    let said = run::shown(&host, &d.hub, &p, "sw1", &args).await;
     back.abort();
     assert!(
         said.as_ref()
@@ -414,4 +414,66 @@ async fn a_check_steps_of_one_change_share_is_read_once() {
     let one = reads(1).await;
     assert!(one >= 2, "before it and after it: {one}");
     assert_eq!(reads(3).await, one);
+}
+
+/// A stop pressed while a plan waits for a device holds: nothing is sent
+/// once the device is back, and the step is as it was, no failure that a
+/// repair could send again without asking. And a device with two logins is
+/// not asked again at all, since each try could begin with a refused one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_ends_at_a_stop_and_is_never_had_with_two_logins() {
+    let d = desk().await;
+    d.proposed(plan(vec![describe("uplink")]), true, false)
+        .await
+        .unwrap();
+    let mut p = d.newest().unwrap();
+    let mut second = p.steps[0].clone();
+    second.step.commands[1] = " description E2E-FIXTURE".into();
+    second.status = StepStatus::Pending;
+    second.sent = false;
+    second.change_id.clear();
+    p.steps.push(second);
+    let port = {
+        let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        free.local_addr().unwrap().port()
+    };
+    let quiet = |_: &Activity| {};
+    let silent = |_: &mcp::changes::Change| {};
+    let host = Host {
+        state: &d.state,
+        templates: None,
+        ssh_port: port,
+        emit: &quiet,
+        changes: Some(&d.changes),
+        emit_change: &silent,
+        source: Source::Plan { id: p.id.clone() },
+        app: None,
+    };
+    let id = p.id.clone();
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        d.hub.stop.lock().unwrap().insert(id);
+    };
+    let started = std::time::Instant::now();
+    tokio::join!(run::carry_on(&host, &d.hub, &mut p), stop);
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(p.status, PlanStatus::Stopped);
+    assert!(p.note.contains("Stopped by the engineer"), "{}", p.note);
+    assert_eq!(p.steps[1].status, StepStatus::Pending);
+    assert!(!p.steps[1].sent);
+    assert!(!d.hub.stopping(&p.id), "the stop was acted on");
+
+    {
+        let conn = d.state.db.lock().unwrap();
+        let mut other = crate::db::credential(&conn, "p1", "cred-1")
+            .unwrap()
+            .unwrap();
+        other.id = "cred-2".into();
+        other.label = "Another".into();
+        crate::db::save_credential(&conn, "p1", &other, 2).unwrap();
+    }
+    let args = json!({ "target": "SW1", "command": "show version" });
+    let started = std::time::Instant::now();
+    assert!(run::shown(&host, &d.hub, &p, "SW1", &args).await.is_err());
+    assert!(started.elapsed() < Duration::from_secs(30));
 }

@@ -1729,6 +1729,14 @@ cannot read: its row then says how many replies those were and names the
 commands, and the line the run ends with counts them. What the run concludes
 is missing whatever they held.
 
+**A device that is slow to sign in.** Corelens waits 30 seconds for a device's
+first answer over SSH, and as long again for the key exchange and for its first
+prompt. That suits nearly every device. For one that is slower still, raise
+**Wait for a slow device**, under Advanced here or in Settings under Terminal:
+one choice for this computer, up to 180 seconds, that discovery, backups, the
+terminal and Ask AI all follow. An address where nothing takes the connection
+is given up on after 8 to 10 seconds whatever is chosen.
+
 **When a run ends.** The devices that could not be read are listed by
 why, each cause counted. The buttons beside the list, and beside each cause
 where there are several, put those addresses in **Seed devices** in place of

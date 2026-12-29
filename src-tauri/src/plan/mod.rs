@@ -103,6 +103,11 @@ impl PlanHub {
         self.stop.lock().is_ok_and(|mut s| s.remove(id))
     }
 
+    /// Whether a stop is asked for that nothing has acted on yet.
+    fn stopping(&self, id: &str) -> bool {
+        self.stop.lock().is_ok_and(|s| s.contains(id))
+    }
+
     fn reviewed(&self, id: &str, part: usize) -> bool {
         self.reviewed
             .lock()

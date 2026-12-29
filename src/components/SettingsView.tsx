@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { DeviceWait } from './DeviceWait';
 import { ManagedNote, PolicySummary, useAdminPolicy } from './AdminPolicy';
 import { usePolicy } from '../state/policy';
 
@@ -249,6 +250,7 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
             onChange={(e) => setTerminal({ logByDefault: e.target.checked })} />
           {t('settings.logByDefault')}
         </label>
+        <DeviceWait />
       </Section>
       <LicenceSettings />
       {/* The one host nobody typed in. Nothing is sent until the button is

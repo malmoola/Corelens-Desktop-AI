@@ -402,12 +402,13 @@ pub(super) async fn open_login<'h>(
     let options = SshOptions {
         port,
         connect_timeout: CONNECT,
-        command_timeout: COMMAND,
-        prompt_wait: Some(show::PROMPT),
+        command_timeout: crate::device_wait::command(),
         ..SshOptions::default()
     };
+    // Under a device's timer its own allowance is shorter.
+    let limit = crate::device_wait::login();
     let connected = tokio::time::timeout(
-        SIGN_IN,
+        limit,
         connect_first_accepted(&address, &logins, options, Arc::clone(&store), None),
     )
     .await;
@@ -419,7 +420,7 @@ pub(super) async fn open_login<'h>(
             return Err(format!(
                 "{} ({place}) did not finish logging in within {}s. Is the VPN still connected?",
                 device.label(),
-                SIGN_IN.as_secs()
+                limit.as_secs()
             ))
         }
     };

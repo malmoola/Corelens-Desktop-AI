@@ -18,7 +18,8 @@ fn named(part: &str) -> &str {
     let of_a_step = part
         .get(..4)
         .is_some_and(|w| w.eq_ignore_ascii_case("step"))
-        && part[4..].trim().starts_with(|c: char| c.is_ascii_digit());
+        && part[4..].contains(|c: char| c.is_ascii_digit())
+        && !part[4..].contains(char::is_alphabetic);
     if of_a_step {
         ""
     } else {
@@ -173,6 +174,8 @@ mod tests {
         // A step's own number is no part: these go in one commit.
         let numbered = steps(&[("Step 6", 1), ("step 7.", 1), ("", 1), ("Part B", 1)]);
         assert_eq!(parts(&numbered), [0, 0, 0, 1]);
-        assert_eq!(named("Steps to take"), "Steps to take");
+        for part in ["Steps to take", "Step 2: Windows server", "Step by step"] {
+            assert_eq!(named(part), part);
+        }
     }
 }

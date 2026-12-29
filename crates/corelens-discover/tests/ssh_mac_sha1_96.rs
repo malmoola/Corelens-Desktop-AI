@@ -149,7 +149,7 @@ fn options(port: u16) -> SshOptions {
     SshOptions {
         port,
         connect_timeout: Duration::from_secs(10),
-        silent_wait: corelens_discover::ssh::SILENT_WAIT,
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
         prompt_wait: None,
         auth_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(10),

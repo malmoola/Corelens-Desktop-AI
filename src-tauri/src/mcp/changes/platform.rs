@@ -1772,23 +1772,19 @@ pub(crate) async fn panos_leave(cli: &mut Cli<'_, '_>, admin: &Admin) {
     let _ = cli.run(admin.unlock()).await;
 }
 
-/// How long a PAN-OS commit is waited for. A commit is a job that can
-/// outlast the session's limit for one command on a small model.
-pub const PANOS_COMMIT: std::time::Duration = std::time::Duration::from_secs(2400);
-
 /// How the reason of a PAN-OS commit that got no answer begins: it may
 /// still be running on the device, and may yet commit what was typed.
 pub const COMMIT_UNANSWERED: &str = "no answer came to the commit";
 
 /// Commits this administrator's changes on PAN-OS. A refusal is an error
 /// as [`Cli::must`] gives it; no answer at all (the session dropped, or
-/// [`PANOS_COMMIT`] ran out) is an error beginning [`COMMIT_UNANSWERED`],
+/// [`crate::device_wait::commit`] ran out) is an error beginning [`COMMIT_UNANSWERED`],
 /// after which nothing more is sent: the commit job may still be running,
 /// and a revert or a read now would be taken against a candidate it is
 /// about to commit.
 pub(crate) async fn panos_commit(cli: &mut Cli<'_, '_>, admin: &Admin) -> Result<String, String> {
     let command = admin.commit();
-    match cli.run_within(&command, PANOS_COMMIT).await {
+    match cli.run_within(&command, crate::device_wait::commit()).await {
         Err(e) => Err(format!(
             "{COMMIT_UNANSWERED} (`{command}`: {e}); the device may still be running it and may commit what was typed, so nothing was reverted and nothing more was sent"
         )),
