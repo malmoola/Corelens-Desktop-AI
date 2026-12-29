@@ -43,7 +43,29 @@ pub fn get(conn: &Connection, id: &str) -> rusqlite::Result<Option<Change>> {
             |r| r.get(0),
         )
         .optional()?;
-    Ok(body.and_then(|b| serde_json::from_str(&b).ok()))
+    Ok(body
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .map(in_one_form))
+}
+
+/// A record an earlier version made of a PAN-OS change holds the tree the
+/// device printed: as `set` lines, as every configuration read since is, or
+/// a rollback of it would compare one form with the other. One that cannot
+/// be read so is withheld, which offers no comparison.
+fn in_one_form(mut c: Change) -> Change {
+    use super::platform::{panos_text::as_set_lines, Platform};
+    for t in c
+        .targets
+        .iter_mut()
+        .filter(|t| t.platform == Platform::PanOs)
+    {
+        for text in [&mut t.snapshot, &mut t.after] {
+            if text.lines().any(|l| l.trim() == "config {") {
+                *text = as_set_lines(text).unwrap_or_else(|_| crate::mcp::redact::WITHHELD.into());
+            }
+        }
+    }
+    c
 }
 
 /// Newest first; one project's when named.
@@ -172,4 +194,23 @@ pub fn purge_orphans(conn: &Connection) -> rusqlite::Result<usize> {
             "DELETE FROM change_fingerprints WHERE project_id NOT IN (SELECT id FROM projects)",
             [],
         )?)
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    #[test]
+    fn a_record_of_the_tree_is_read_as_lines_and_a_broken_one_is_withheld() {
+        let kind = crate::mcp::changes::Kind::Change;
+        let mut c = crate::mcp::changes::rollback::fixture(kind, "c1", "p1");
+        c.targets[0].platform = crate::mcp::changes::platform::Platform::PanOs;
+        c.targets[0].snapshot = "config {\n  shared {\n    x y;\n  }\n}\n".into();
+        c.targets[0].after = "config {\n  shared {\n    x y;\n".into();
+        let c = in_one_form(c);
+        assert_eq!(c.targets[0].snapshot, "set shared x y");
+        assert_eq!(c.targets[0].after, crate::mcp::redact::WITHHELD);
+        let again = in_one_form(c.clone());
+        assert_eq!(again.targets[0].snapshot, c.targets[0].snapshot);
+    }
 }

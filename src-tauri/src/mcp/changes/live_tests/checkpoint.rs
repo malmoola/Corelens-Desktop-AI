@@ -204,7 +204,8 @@ async fn panos_prepare(
     use corelens_discover::ssh::{Credentials, Secret, SshOptions};
     let dev = FakeDevice::start_as(FakeKind::OpenWrt).await;
     dev.answer("configure", "Entering configuration mode\n[edit]\n");
-    dev.answer("run show config list admins", "");
+    dev.answer("run show config list admins", "[edit]\n");
+    dev.answer("run show config list changes", "[edit]\n");
     dev.answer("save config to corelens-fixture-1.xml", save_answer);
     dev.answer("exit", "Exiting configuration mode\n");
     let login = Credentials {
@@ -265,6 +266,7 @@ async fn panos_saves_its_copy_before_a_push_and_leaves_configuration_mode() {
         [
             "configure",
             "run show config list admins",
+            "run show config list changes",
             "save config to corelens-fixture-1.xml",
             "exit"
         ]

@@ -30,7 +30,8 @@ your own document, approved once.
   holds. LM Studio (0.4.0 or later) can load the model with that size from
   Corelens.
 - **Wait for a slow device** is one setting, 15 to 180 seconds and 30 unless
-  you change it, in Settings under Terminal and in Discover under Advanced.
+  you change it, in the start screen's Settings
+  under Terminal and in Discover under Advanced.
   Discovery, backups, the terminal and Ask AI all follow it.
 - **Documents in more formats**: HTML, CSV, JSON and YAML, and files built
   from tasks or manuals as well as numbered runbooks.
@@ -48,14 +49,24 @@ your own document, approved once.
 - Ollama is asked for 64K of context unless you set another size.
 
 **Fixed**
+- **Changes and their rollback work on a real Palo Alto firewall.** They had
+  only been tried on a simulated one. Paging is turned off, so the whole
+  configuration is read; the tree the firewall prints and the lines its
+  comparison prints are read in one form; a rollback commits the way the
+  firewall allows after a saved file is loaded; and a file another
+  administrator loaded is never lost or committed. Met on a PA-220 with
+  PAN-OS 10.2.
 - **A device that is slow to sign in is waited for.** Corelens gave up when a
   device had not finished opening its SSH session within 8 to 10 seconds. It
   now waits 30 seconds for the first answer. An address where nothing takes
   the connection is still given up on after 8 to 10.
 - **A device that takes the login and shows no prompt** is said to, with its
   own last words, instead of blaming the VPN.
+- **An answer that says a change was proposed when none was** is caught, and
+  the model is asked to propose it. Small local models did this at times.
 - **A plan waits for a firewall that is away after its own commit**, for 2
-  minutes, and longer where the wait below is longer.
+  minutes, and longer where you choose a longer wait. A Palo Alto commit is
+  waited for at least half an hour.
 
 **Known**
 - Behind a jump server, a Windows computer is recognised only by its SSH

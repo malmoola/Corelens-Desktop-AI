@@ -1387,7 +1387,7 @@ export const en = {
   'deviceWait.label': 'Wait for a slow device',
   'deviceWait.seconds': { one: '{count} seconds', other: '{count} seconds' },
   'deviceWait.usual': { one: '{count} seconds (usual)', other: '{count} seconds (usual)' },
-  'deviceWait.hint': 'How long a device may stay silent while Corelens signs in over SSH, in discovery, backups, the terminal and Ask AI. The usual 30 seconds suits nearly every device; choose more only for one that is very slow. An address where nothing answers is still given up on after 8 to 10 seconds. One choice for this computer, also in Settings under Terminal.',
+  'deviceWait.hint': 'How long a device may stay silent while Corelens signs in over SSH, in discovery, backups, the terminal and Ask AI. The usual 30 seconds suits nearly every device; choose more only for one that is very slow. An address where nothing answers is still given up on after 8 to 10 seconds. One choice for this computer, the same in Discover under Advanced and in the start screen’s Settings under Terminal.',
   'discover.uses.deviceWait': 'Wait for a slow device, under Advanced',
   'discover.pace.seconds': { one: '{count} s', other: '{count} s' },
   'discover.pace.milliseconds': { one: '{count} ms', other: '{count} ms' },

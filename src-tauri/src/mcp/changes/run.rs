@@ -1269,7 +1269,7 @@ pub(super) async fn refused_line(
     // would be committed by whoever commits next: whose changes are pending
     // is read again.
     let left = if platform == Platform::PanOs {
-        let read = platform::panos_pending_read(cli, false).await;
+        let read = platform::panos_pending_read(cli, admin, false).await;
         change.targets[i]
             .rollback
             .extend(gate_exchanges(cli.take(), secrets));
@@ -1633,6 +1633,9 @@ async fn read_running_limited(
         None => cli.run(platform.running_command()).await?,
     };
     let _ = cli.take();
+    if platform == Platform::PanOs && platform::refused(&out).is_none() {
+        return platform::panos_text::as_set_lines(&out);
+    }
     Ok(out.replace("\r\n", "\n"))
 }
 

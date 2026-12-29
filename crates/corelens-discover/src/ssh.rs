@@ -4104,8 +4104,9 @@ pub async fn open_shell_first_accepted(
 /// `sent` what has been sent for this so far, each with its reply.
 ///
 /// This runs before anything has said what the platform is, so there are
-/// two spellings: `terminal length 0`, and `no page` when that was refused,
-/// which is what ArubaOS-Switch wants. Without it every long capture on
+/// three spellings: `terminal length 0`; `set cli pager off` when PAN-OS
+/// refused that, in words that are its own; and `no page` when another
+/// refused it, which is what ArubaOS-Switch wants. Without it every long capture on
 /// that switch was paged and answered a screen at a time. Sending the
 /// second only when the first was refused keeps a Cisco from being asked
 /// twice.
@@ -4128,6 +4129,10 @@ fn next_paging_command(
     }
     match sent {
         [] => Some("terminal length 0"),
+        // Before the general refusal: PAN-OS has a spelling of its own, and
+        // until it is sent a configuration longer than the terminal stops
+        // at its first page and waits there for a key.
+        [(_, Ok(reply))] if refusal_is_panos_s(reply) => Some("set cli pager off"),
         [(_, Ok(reply))]
             if crate::cli::command_was_rejected(reply).is_some()
                 && crate::cli::shell_without_the_program(reply).is_none()
@@ -4137,6 +4142,15 @@ fn next_paging_command(
         }
         _ => None,
     }
+}
+
+/// Whether a refusal is PAN-OS's: it names the word it does not know, as a
+/// PA-220 with 10.2 does ("Unknown command: terminal").
+fn refusal_is_panos_s(reply: &str) -> bool {
+    reply
+        .lines()
+        .take(5)
+        .any(|l| l.trim().eq_ignore_ascii_case("unknown command: terminal"))
 }
 
 /// Whether a refusal is worded as a family words it that has no `no page`:
@@ -4258,7 +4272,6 @@ mod tests {
             )
         };
         for (family, refusal) in [
-            ("PAN-OS", "Unknown command: terminal\r\nInvalid syntax."),
             ("Junos", "         ^\r\nunknown command.\r\n"),
             ("Junos", "syntax error, expecting <command>."),
             ("Comware", "% Unrecognized command found at '^' position."),
@@ -4283,6 +4296,16 @@ mod tests {
             ),
         ] {
             assert_eq!(after(refusal), None, "{family}: {refusal:?}");
+        }
+        // PAN-OS has its own, sent once.
+        let refusal = "Unknown command: terminal\r\nInvalid syntax.";
+        assert_eq!(after(refusal), Some("set cli pager off"));
+        for answer in ["", "Invalid syntax."] {
+            let both = [
+                ("terminal length 0".to_string(), Ok(refusal.to_string())),
+                ("set cli pager off".to_string(), Ok(answer.to_string())),
+            ];
+            assert_eq!(super::next_paging_command(&prompt, &both), None);
         }
         // Refusals that name no such family are still followed by it.
         for refusal in [

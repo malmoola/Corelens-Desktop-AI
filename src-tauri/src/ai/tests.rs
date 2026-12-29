@@ -5168,6 +5168,30 @@ async fn a_reply_that_only_promises_is_nudged_a_bounded_number_of_times() {
     assert_eq!(carried, chat::MAX_PROMISE_NUDGES);
 }
 
+/// A reply that says a plan was proposed, with nothing proposed, is told so
+/// instead of leaving the engineer to wait for a card.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_that_claims_a_proposal_nobody_made_is_told_so() {
+    let desk = desk().await;
+    let fake = fake_provider(
+        "text/event-stream",
+        vec![
+            anthropic_says("## Summary\nProposed as a single plan: three steps on SW1."),
+            anthropic_says("## Summary\nNothing was proposed: SW1 needs no change."),
+        ],
+    )
+    .await;
+    let p = anthropic_on(&fake);
+    desk.turn(&p, "Propose the job on SW1.", 15).await.unwrap();
+    let (carried, bodies) = carry_ons(&fake);
+    assert_eq!((carried, bodies.len()), (1, 2));
+    let events = desk.events.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| matches!(e, ChatEvent::Notice { message } if message.contains("said it had proposed"))),
+        "{events:?}"
+    );
+}
+
 /// An answer cut at its length limit is asked for the rest a bounded
 /// number of times, and says so plainly when it stays cut.
 #[tokio::test(flavor = "multi_thread")]

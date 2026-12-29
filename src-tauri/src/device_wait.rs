@@ -69,9 +69,10 @@ fn away_for(wait: Duration) -> Duration {
     secs(120, 4, wait, 600)
 }
 
-/// A PAN-OS commit.
+/// A PAN-OS commit: 16 minutes on a PA-220. Given up on, it goes on all the
+/// same and what became of it is not known, so this errs on the long side.
 fn commit_for(wait: Duration) -> Duration {
-    secs(15 * 60, 15, wait, 45 * 60)
+    secs(30 * 60, 15, wait, 45 * 60)
 }
 
 pub fn answer() -> Duration {
@@ -119,7 +120,7 @@ mod tests {
             assert!(whole_for(wait) >= wait * 3, "{wait:?}");
             assert!(away_for(wait) >= wait * 3, "{wait:?}");
             assert!(answer_for(wait) >= wait, "{wait:?}");
-            assert!(commit_for(wait) >= Duration::from_secs(900));
+            assert!(commit_for(wait) >= Duration::from_secs(1800));
             // What an assistant waits for is longer than all of it.
             assert!(whole_for(wait) < corelens_mcp::bridge::CALL_LIMIT);
         }

@@ -69,6 +69,12 @@ impl State {
         self.major().is_some_and(|m| m >= 8)
     }
 
+    /// Whether the candidate is a file that was loaded, neither committed
+    /// nor reverted since.
+    fn loaded(&self) -> bool {
+        self.pending.iter().any(|(_, e)| matches!(e, Edit::Load(_)))
+    }
+
     fn partial_revert(&self) -> bool {
         self.major().is_some_and(|m| m >= 10)
     }
@@ -129,11 +135,78 @@ fn system_info(release: &str) -> String {
     format!("hostname: PA-FIXTURE\r\nip-address: 127.0.0.1\r\nmodel: PA-220\r\nserial: 000000000000\r\nsw-version: {release}\r\n")
 }
 
+/// What a PA-220 with 10.2 says to a partial commit or revert after a load.
+const AFTER_LOAD: &str = "\r\nServer error : Partial revert is not allowed. Full system commit must be completed.\r\n[edit]\r\n";
+
+/// As a PA-220 with 10.2 refuses: a first word it does not know by its
+/// name, anything else by its last.
 fn invalid(command: &str) -> String {
-    format!(
-        "Unknown command: {}\r\nInvalid syntax.\r\n",
-        command.split_whitespace().last().unwrap_or(command)
-    )
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let first = words.first().copied().unwrap_or(command);
+    let named = match first {
+        "terminal" | "no" | "display" => first,
+        _ => words.last().copied().unwrap_or(command),
+    };
+    format!("Unknown command: {named}\r\nInvalid syntax.\r\n")
+}
+
+/// A `set` line of configuration mode with its whole path, as `show config
+/// diff` writes it.
+fn full(line: &str) -> String {
+    let rest = line.trim().trim_start_matches("set ").trim();
+    let at = match rest.split_whitespace().next().unwrap_or_default() {
+        "shared" | "mgt-config" => "",
+        "deviceconfig" | "network" => "devices localhost.localdomain ",
+        _ => "devices localhost.localdomain vsys vsys1 ",
+    };
+    format!("set config {at}{rest}")
+}
+
+/// `show config running` as the PA-220 prints it: a tree of braces with the
+/// whole path, whatever output format the session asked for.
+fn tree(lines: &[String]) -> String {
+    #[derive(Default)]
+    struct Node(Vec<(String, Node)>);
+    fn put(n: &mut Node, words: &[&str]) {
+        let Some((first, rest)) = words.split_first() else {
+            return;
+        };
+        let at = match n.0.iter().position(|(w, _)| w == first) {
+            Some(at) => at,
+            None => {
+                n.0.push((first.to_string(), Node::default()));
+                n.0.len() - 1
+            }
+        };
+        put(&mut n.0[at].1, rest);
+    }
+    fn print(n: &Node, depth: usize, out: &mut String) {
+        let pad = "  ".repeat(depth);
+        for (word, below) in &n.0 {
+            if below.0.is_empty() {
+                out.push_str(&format!("{pad}{word};\r\n"));
+            } else if below.0.iter().all(|(_, n)| n.0.is_empty()) {
+                let values: Vec<&str> = below.0.iter().map(|(w, _)| w.as_str()).collect();
+                match values.as_slice() {
+                    [one] => out.push_str(&format!("{pad}{word} {one};\r\n")),
+                    all => out.push_str(&format!("{pad}{word} [ {} ];\r\n", all.join(" "))),
+                }
+            } else {
+                out.push_str(&format!("{pad}{word} {{\r\n"));
+                print(below, depth + 1, out);
+                out.push_str(&format!("{pad}}}\r\n"));
+            }
+        }
+    }
+    let mut root = Node::default();
+    for l in lines {
+        let l = full(l);
+        let words: Vec<&str> = l.split_whitespace().skip(1).collect();
+        put(&mut root, &words);
+    }
+    let mut out = String::new();
+    print(&root, 0, &mut out);
+    out
 }
 
 /// What `show config diff` prints: each line only the candidate holds with
@@ -189,17 +262,37 @@ fn op(user: &str, s: &mut Shared, c: &str) -> String {
     match lower.as_str() {
         "show system info" => system_info(&s.pan.release),
         l if l.starts_with("set cli ") => String::new(),
-        "show config running" => s.running.iter().map(|l| format!("{l}\r\n")).collect(),
+        // A page at a time until told otherwise, and what follows the first
+        // page only when a key is pressed.
+        "show config running" if !s.asked.iter().any(|c| c == "set cli pager off") => {
+            let page = s.running.iter().take(2).map(|l| format!("{l}\r\n"));
+            page.chain(["lines 1-2 \r\n".to_string()]).collect()
+        }
+        "show config running" => tree(&s.running),
         "show config list admins" => {
             let mut names: Vec<&str> = Vec::new();
-            for (owner, _) in &s.pan.pending {
+            for (owner, e) in &s.pan.pending {
+                // A file that is loaded names nobody, as on the PA-220.
+                if matches!(e, Edit::Load(_)) {
+                    continue;
+                }
                 if !names.contains(&owner.as_str()) {
                     names.push(owner);
                 }
             }
             names.iter().map(|n| format!("{n}\r\n")).collect()
         }
-        "show config diff" => diff(&s.running, &s.pan.candidate(&s.running, None)),
+        "show config list changes" if s.pan.loaded() => "Partial operation is not allowed after a load operation. Full commit must be completed.\r\n".into(),
+        "show config list changes" => s
+            .pan
+            .pending
+            .iter()
+            .map(|(owner, _)| format!("  owner: {owner}\r\n"))
+            .collect(),
+        "show config diff" => {
+            let whole = |l: &[String]| l.iter().map(|l| full(l)).collect::<Vec<_>>();
+            diff(&whole(&s.running), &whole(&s.pan.candidate(&s.running, None)))
+        }
         "show interface all" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-interface-all.txt").replace('\n', "\r\n"),
         "show interface logical" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-interface-logical.txt").replace('\n', "\r\n"),
         "show routing interface" => include_str!("../../../../crates/corelens-sim/networks/edge-paloalto/pa-edge-1/show-routing-interface.txt").replace('\n', "\r\n"),
@@ -245,7 +338,8 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
         return "Exiting configuration mode\r\n".into();
     }
     if let Some(rest) = c.strip_prefix("run ") {
-        return op(user, s, rest.trim());
+        // As every answer in configuration mode ends.
+        return format!("{}[edit]\r\n", op(user, s, rest.trim()));
     }
     if s.refuse.iter().any(|r| c.contains(r.as_str())) {
         return invalid(c);
@@ -310,6 +404,9 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
                 s.running = s.pan.candidate(&s.running, None);
                 s.pan.pending.clear();
             } else if rest.trim_start().starts_with("partial") && s.pan.partial() {
+                if s.pan.loaded() {
+                    return AFTER_LOAD.into();
+                }
                 let Some(who) = named(rest) else {
                     return invalid(c);
                 };
@@ -328,6 +425,9 @@ pub(super) fn answer(user: &str, config: &mut bool, s: &mut Shared, command: &st
             "Candidate configuration reverted\r\n".into()
         }
         "revert" if lower.starts_with("revert config partial") && s.pan.partial_revert() => {
+            if s.pan.loaded() {
+                return AFTER_LOAD.into();
+            }
             let Some(who) = named(&lower["revert config partial".len()..]) else {
                 return invalid(c);
             };
@@ -349,6 +449,14 @@ pub(super) fn pending_elsewhere(s: &mut Shared, owner: &str, lines: &[&str]) {
         };
         s.pan.pending.push((owner.to_string(), edit));
     }
+}
+
+/// Another administrator loads a file whose configuration is the running one
+/// and `line`, and leaves it uncommitted.
+pub(super) fn loaded_elsewhere(s: &mut Shared, owner: &str, line: &str) {
+    let mut cfg = s.running.clone();
+    cfg.push(line.to_string());
+    s.pan.pending.push((owner.to_string(), Edit::Load(cfg)));
 }
 
 /// Every pending change, as `(administrator, line)`; a configuration

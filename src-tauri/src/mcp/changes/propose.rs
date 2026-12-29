@@ -485,9 +485,9 @@ pub(super) async fn open_login<'h>(
             ));
         }
     }
-    // PAN-OS prints its configuration as `set` lines in this session, the
-    // form its comparisons and the record read: a setting of the session,
-    // not of the device.
+    // Configuration mode answers in `set` lines in this session: a setting
+    // of the session, not of the device. `show config running` prints its
+    // tree all the same ([`platform::panos_text`]).
     if platform == Platform::PanOs {
         let _ = dev.run("set cli config-output-format set").await;
     }
@@ -537,6 +537,9 @@ pub(super) async fn read_running(s: &mut Session<'_>) -> Result<String, String> 
             "{} would not show its configuration: {why}",
             s.label
         ));
+    }
+    if s.platform == Platform::PanOs {
+        return platform::panos_text::as_set_lines(&out);
     }
     Ok(out.replace("\r\n", "\n"))
 }

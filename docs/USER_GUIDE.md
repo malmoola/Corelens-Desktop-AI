@@ -1732,7 +1732,8 @@ is missing whatever they held.
 **A device that is slow to sign in.** Corelens waits 30 seconds for a device's
 first answer over SSH, and as long again for the key exchange and for its first
 prompt. That suits nearly every device. For one that is slower still, raise
-**Wait for a slow device**, under Advanced here or in Settings under Terminal:
+**Wait for a slow device**, under Advanced here or in the start screen's Settings
+under Terminal:
 one choice for this computer, up to 180 seconds, that discovery, backups, the
 terminal and Ask AI all follow. An address where nothing takes the connection
 is given up on after 8 to 10 seconds whatever is chosen.

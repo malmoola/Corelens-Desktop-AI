@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     commit_comment, eos, fortios_open_blocks, refused, Admin, Cli, Exchange, Platform,
-    PANOS_PENDING, XR_NEWEST,
+    PANOS_CHANGES, PANOS_DIFF, PANOS_PENDING, XR_NEWEST,
 };
 
 /// What a line of the push is.
@@ -110,6 +110,11 @@ pub fn typed(
             out.push(line(Mode, admin.lock(id)));
             out.push(line(Mode, "configure"));
             out.push(line(Read, format!("run {PANOS_PENDING}")));
+            if admin.partial {
+                out.push(line(Read, format!("run {PANOS_CHANGES}")));
+            } else {
+                out.push(line(Read, format!("run {PANOS_DIFF}")));
+            }
             lines(&mut out, str::trim);
             out.push(line(Commit, admin.commit()));
             out.push(line(Mode, "exit"));

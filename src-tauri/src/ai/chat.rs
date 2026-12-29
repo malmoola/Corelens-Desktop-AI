@@ -251,6 +251,9 @@ pub(crate) enum CarryOn {
     Cut,
     /// The reply said what it would do next, or offered to, and stopped.
     Promised,
+    /// The reply says something waits for the engineer's approval, and
+    /// nothing was proposed.
+    NotProposed,
     /// The answer does not list the calls that failed.
     Unlisted(Vec<String>),
     /// The reply had nothing in it: no text and no call.
@@ -269,6 +272,7 @@ impl CarryOn {
         let text = match self {
             CarryOn::Cut => "Your reply was cut off at the length limit. Continue exactly where it stopped, without repeating anything already written.".to_string(),
             CarryOn::Promised => "You described a next step, or offered one, without taking it. If it reads (a show command, a diagnosis, a document, the project), call the tool for it now, without asking. If it would change a device, leave it as a recommendation or propose it with propose_config_change; where a step of an approved plan failed and its cause has passed, call repair_plan with the failed steps again, line for line. If nothing is left to do, write the final answer.".to_string(),
+            CarryOn::NotProposed => "Your reply says a plan or a change was proposed, and none was: no propose tool was called, so the engineer has no card and nothing waits for approval. Call the tool now (propose_plan for a job of several steps, propose_config_change for one change) with exactly what you described. If you only spoke of one from before, write the final answer and say so.".to_string(),
             CarryOn::Unlisted(failed) => format!(
                 "These calls failed and the answer does not list them: {}. Add only the \"## {COULD_NOT_CHECK}\" section, once, at the end: one line for each, with exactly what was missing and a suggested value or next action. Do not repeat the rest of the answer.",
                 failed.join("; ")
@@ -287,6 +291,9 @@ impl CarryOn {
             CarryOn::Promised => {
                 "The assistant stopped before the step it described; Corelens asked it to carry on."
             }
+            CarryOn::NotProposed => {
+                "The assistant said it had proposed a change and had not; Corelens asked it to do it."
+            }
             CarryOn::Unlisted(_) => {
                 "The answer did not list the checks that failed; Corelens asked for that list."
             }
@@ -299,6 +306,35 @@ impl CarryOn {
             CarryOn::Resumed => "Carrying on from where the answer stopped.",
         }
     }
+}
+
+/// Whether a reply says that it proposed a plan or a change, or that one
+/// waits for an approval. Read only where nothing was proposed in the turn:
+/// a small model has been met writing the plan out as its answer, and the
+/// engineer waits for a card that never comes.
+pub(crate) fn says_it_proposed(text: &str) -> bool {
+    const SAID: [&str; 12] = [
+        "proposed as a",
+        "proposed as one",
+        "proposed the plan",
+        "proposed the change",
+        "proposed a plan",
+        "proposed a change",
+        "plan proposed",
+        "plan has been proposed",
+        "change has been proposed",
+        "waiting for your approval",
+        "awaiting your approval",
+        "ready for your approval",
+    ];
+    const NOT: [&str; 6] = ["nothing", "not ", "n't ", "no ", "never", "earlier"];
+    let lower = text
+        .to_lowercase()
+        .replace(['*', '_', '`', '#'], "")
+        .replace('\u{2019}', "'");
+    lower
+        .split(['\n', '.', ';'])
+        .any(|s| SAID.iter().any(|w| s.contains(w)) && !NOT.iter().any(|w| s.contains(w)))
 }
 
 /// Whether a reply that called no tool ends by saying what it will do next
@@ -1358,6 +1394,8 @@ async fn turn(
     // How often this turn was asked to carry on, and why the last time.
     let mut continuations = 0usize;
     let mut promise_nudges = 0usize;
+    // Whether anything was put before the engineer in this turn.
+    let mut put_forward = false;
     let mut listed_asked = false;
     let mut empty_asked = false;
     let mut window_asked = false;
@@ -1675,6 +1713,14 @@ async fn turn(
             {
                 promise_nudges += 1;
                 Some(CarryOn::Promised)
+            } else if over_limit == 0
+                && may_change
+                && !put_forward
+                && promise_nudges < MAX_PROMISE_NUDGES
+                && says_it_proposed(&result.text)
+            {
+                promise_nudges += 1;
+                Some(CarryOn::NotProposed)
             } else if !listed_asked
                 && !failed_calls.is_empty()
                 && !answer.trim().is_empty()
@@ -1889,6 +1935,7 @@ async fn turn(
                 };
                 let (target, _) = describe(call);
                 let on = (call.name.clone(), target.trim().to_lowercase());
+                put_forward |= !out.is_error && asks_the_engineer(&call.name);
                 if out.is_error {
                     let why = sent
                         .lines()
@@ -2778,6 +2825,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_claims_a_proposal_is_told_from_one_that_does_not() {
+        for claims in [
+            "## Summary\nProposed as a single plan in Corelens: three steps on FW-1.",
+            "I have **proposed the change** on SW1. You will see the lines on the card.",
+            "The plan is ready for your approval.",
+        ] {
+            assert!(says_it_proposed(claims), "{claims}");
+        }
+        for none in [
+            "Nothing was proposed as a change: SW1 is fine.",
+            "I have not proposed a change.",
+            "## Proposed fix\nReplace the cable.",
+            "The plan proposed earlier finished.",
+            "",
+        ] {
+            assert!(!says_it_proposed(none), "{none}");
+        }
+    }
+
+    #[test]
     fn the_list_of_what_could_not_be_checked_is_found_by_its_heading() {
         assert!(lists_what_could_not_be_checked(
             "## Summary\nx\n\n## Could not check\n- Nothing"
@@ -2795,6 +2862,7 @@ mod tests {
         for c in [
             CarryOn::Cut,
             CarryOn::Promised,
+            CarryOn::NotProposed,
             CarryOn::Unlisted(vec!["run_show_command on SW2 (refused)".into()]),
         ] {
             assert!(c.instruction().starts_with(CARRY_ON), "{c:?}");
