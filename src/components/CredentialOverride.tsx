@@ -99,7 +99,7 @@ export function CredentialOverride({
     }
     setBusy(true);
     setProblem(null);
-    const draft = kind === 'ssh' ? sshDraft(device, ssh, scope === 'project') : kind === 'sftp' ? sftpDraft(device, ssh) : snmpDraft(device, snmp);
+    const draft = kind === 'ssh' ? sshDraft(device, ssh) : kind === 'sftp' ? sftpDraft(device, ssh) : snmpDraft(device, snmp);
     // Replacing keeps the same record so anything else pointing at it follows;
     // a new one gets a new id.
     void ipc

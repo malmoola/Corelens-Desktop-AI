@@ -12,8 +12,6 @@ pub enum StepKind {
     Config,
     /// Commands that act on a network device and are not configuration.
     Command,
-    /// PowerShell that changes a Windows server.
-    Windows,
     /// A signing request out of a Palo Alto firewall, or the signed
     /// certificate into it ([`super::certificate`]).
     Certificate,
@@ -42,22 +40,12 @@ pub struct Step {
     /// Texts the check has to print for the step to have worked.
     #[serde(default)]
     pub expect: Vec<String>,
-    /// What takes the step back on a Windows server, exact lines. A
-    /// network device is put back by its own rollback.
-    #[serde(default)]
-    pub undo: Vec<String>,
-    /// Why there is nothing to take back, where `undo` is empty.
-    #[serde(default)]
-    pub undo_note: String,
     /// The document and section the step comes from.
     pub source: String,
     /// The name a certificate or a certificate request in the check's
     /// output is kept under, for a later step.
     #[serde(default)]
     pub save_as: String,
-    /// The saved Windows login to use, where the engineer said which.
-    #[serde(default)]
-    pub login: String,
 }
 
 /// What the assistant proposes.
@@ -99,12 +87,6 @@ pub struct StepRecord {
     /// What could cut the device off, by line, as the card shows it.
     #[serde(default)]
     pub warnings: Vec<crate::mcp::changes::risk::HardBlock>,
-    /// How a step for a Windows server reaches it: `https`, or `http`
-    /// where the engineer allowed that for the server; empty for a
-    /// network device. Written from the project's settings when the plan
-    /// is recorded, and never read from a proposal.
-    #[serde(default)]
-    pub transport: String,
     /// Whether anything of it was sent: what was not is not taken back.
     #[serde(default)]
     pub sent: bool,

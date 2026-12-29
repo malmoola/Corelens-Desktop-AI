@@ -72,7 +72,6 @@ mod timetravel;
 mod updater;
 mod vault_commands;
 mod whatif;
-mod windows;
 mod workspace_settings;
 mod workspace_transfer;
 mod workspaces;

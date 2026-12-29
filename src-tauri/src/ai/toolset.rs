@@ -271,8 +271,8 @@ mod tests {
         assert!(!has(&open, LOAD), "and nothing left to load");
     }
 
-    /// The short list holds what following a document on a firewall and a
-    /// Windows server takes, and is a fraction of the whole.
+    /// The short list holds what following a document on a firewall takes,
+    /// and is a fraction of the whole.
     #[test]
     fn the_short_list_does_the_everyday_work_and_is_short() {
         let all = tool_defs_for(true);
@@ -283,7 +283,6 @@ mod tests {
         for t in [
             "list_devices",
             "run_show_command",
-            "run_windows_read",
             "read_document",
             "get_runbook",
             "propose_config_change",

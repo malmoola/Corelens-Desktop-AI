@@ -388,7 +388,6 @@ impl Action {
 /// others only read what the project already holds.
 pub const DEVICE_TOOLS: &[&str] = &[
     "run_show_command",
-    "run_windows_read",
     "run_diagnostic",
     "propose_plan",
     "repair_plan",

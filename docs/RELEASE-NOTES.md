@@ -2,72 +2,25 @@
 
 Newest first.
 
-## 2.34.1 — 2026-12-29
+## 2.34.2 — 2026-12-29
 
-The application carries no shared secret, and a Windows server is reached
-over HTTPS. Version 2.34.0 was not released; everything listed under it
-below is first available in this version.
-
-**Changed**
-- **Updates are public, signed files.** An update is downloaded from the
-  product's public page on GitHub, and installed only when its signature
-  matches the key built into Corelens, as before. No pass is built into the
-  application any more. Check for updates works as it did.
-- **"Go back to the previous version" is removed** from Settings > Updates.
-  To return to an older version, install its installer.
-- **A Windows server is reached over HTTPS on port 5986**, and its
-  certificate is checked against the roots this computer trusts before any
-  login is sent. A certificate that is untrusted, expired or made for
-  another name is refused, and Corelens says which.
-- **Plain HTTP only where you allow it.** In a server's inspector, "Allow
-  unencrypted HTTP for this server" is off until you switch it on. Corelens
-  warns there, on the approval card and in every result that the login and
-  the session are not protected by a certificate. HTTPS that fails never
-  falls back to HTTP by itself.
-- **Remote PowerShell runs under the server's own execution policy.**
-  Corelens no longer asks the server to bypass it. Where the policy stops a
-  module from loading, Corelens says so and what to check.
-
-**Security**
-- A release build is searched for tokens, passwords and private keys, and
-  fails if it holds one.
-- A login over HTTPS is bound to the server's certificate, so it cannot be
-  passed on to another server.
-
-**Known**
-- HTTPS to a Windows server, and running without the execution policy
-  bypass, were built from Microsoft's documentation and tested against a
-  stand-in server. They have not yet been tried on a real one.
-- A server whose certificate comes from your own authority must have that
-  authority trusted on this computer.
-- Version 2.33.1 and older can still update from inside the application.
-  Their own "Go back" button stops working once the old download pass is
-  withdrawn.
-
-## 2.34.0 — 2026-12-29
-
-Ask AI carries out a whole job on your firewalls and Windows servers from
-your own document, approved once.
+Ask AI carries out a whole job on your firewalls from your own document,
+approved once. Versions 2.34.0 and 2.34.1 were not released. This version
+carries their work, except working on Windows servers, which is not part of
+this version.
 
 **Added**
 - **One approval for a whole job.** Ask AI turns your document into a plan
-  over several devices. The card shows every line, check and undo and where
-  in your document it comes from. Approved, it runs without asking again and
-  stops at the first step that fails. A repair with any new line comes back
-  for your approval.
-- **Take it all back.** One button undoes a plan, last step first. Commands
-  that cannot be undone are marked.
-- **Windows servers.** Ask AI reads a Windows server over remote PowerShell
-  and changes it through a plan: groups, accounts, group policy, signing a
-  certificate.
-- **Certificates between a Palo Alto firewall and your Windows authority.** A
-  plan makes the request on the firewall, has it signed and puts the
-  certificate back. The private key stays on the firewall.
+  over several network devices. The card shows every line and check and
+  where in your document it comes from. Approved, it runs without asking
+  again and stops at the first step that fails. A repair with any new line
+  comes back for your approval.
+- **Take it all back.** One button undoes a plan, last step first, by
+  rolling each change back on its device. Commands that cannot be undone
+  are marked.
 - **Long jobs keep their thread.** Where a job stands is written down after
   every step and shown above the chat. Work runs in parts of at most seven
   steps, with a pause for your review if you want one.
-- **A login type for Windows servers** in Saved logins. It is never offered
-  to a network device.
 - **The context size of a local model** has a slider, up to what the model
   holds. LM Studio (0.4.0 or later) can load the model with that size from
   Corelens.
@@ -79,6 +32,12 @@ your own document, approved once.
   from tasks or manuals as well as numbered runbooks.
 
 **Changed**
+- **Updates are public, signed files.** An update is downloaded from the
+  product's public page on GitHub, and installed only when its signature
+  matches the key built into Corelens, as before. No pass is built into the
+  application any more. Check for updates works as it did.
+- **"Go back to the previous version" is removed** from Settings > Updates.
+  To return to an older version, install its installer.
 - **Discovery stays inside the subnets you list.** With none listed and
   Discover everything not ticked, only the addresses you start from are
   logged in to.
@@ -110,7 +69,17 @@ your own document, approved once.
   minutes, and longer where you choose a longer wait. A Palo Alto commit is
   waited for at least half an hour.
 
+**Security**
+- A release build is searched for tokens, passwords and private keys, and
+  fails if it holds one.
+
 **Known**
+- This version does not work on Windows servers. A plan whose document has
+  steps for one is refused whole, and Ask AI names those steps for you to do
+  by hand.
+- A plan can make a certificate request on a Palo Alto firewall and put a
+  signed certificate into it, but it cannot have the request signed. Sign it
+  at your authority by hand.
 - Behind a jump server, a Windows computer is recognised only by its SSH
   server.
 - A plan that stopped cannot be repaired once Corelens was closed, since what
@@ -121,6 +90,9 @@ your own document, approved once.
   against LM Studio itself.
 - PAN-OS 10.2 has no command that moves a GlobalProtect client
   authentication entry; do that in its web page.
+- Version 2.33.1 and older can still update from inside the application.
+  Their own "Go back" button stops working once the old download pass is
+  withdrawn.
 
 ## 2.33.1 — 2026-12-28
 

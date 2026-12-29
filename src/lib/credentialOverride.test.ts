@@ -5,6 +5,7 @@ import {
   snmpDraft,
   snmpOverrideProblem,
   sshDraft,
+  isUnusedLogin,
   sshOverrideProblem,
 } from './credentialOverride';
 
@@ -52,12 +53,18 @@ describe('the shape the vault stores, which the backend reads back', () => {
       });
   });
 
-  it('keeps the domain account of one device as the Windows login of that device, and that of a project as it was', () => {
+  it('tells a login this version does not use from the kinds it saves', () => {
+    expect(isUnusedLogin('windows')).toBe(true);
+    for (const kind of ['ssh', 'snmp', 'sftp', 'meraki', 'api', 'panos_api']) expect(isUnusedLogin(kind), kind).toBe(false);
+  });
+
+  it('keeps a login as an SSH login whatever its user name looks like', () => {
     const own = { username: 'EXAMPLE\\reader', password: 'not-a-real-password', enable: '' };
-    expect(sshDraft('srv1', own)).toMatchObject({ kind: 'windows', detail: 'device' });
-    expect(sshDraft('srv1', { ...own, username: 'reader@example.test' }).kind).toBe('windows');
-    expect(sshDraft('This project', own, true).kind).toBe('ssh');
-    expect(sshDraft('edge-fw', { ...own, username: 'netadmin' }).kind).toBe('ssh');
+    for (const username of ['EXAMPLE\\reader', 'reader@example.test', 'netadmin']) {
+      const draft = sshDraft('edge-fw', { ...own, username });
+      expect(draft.kind, username).toBe('ssh');
+      expect(draft.detail, username).toBeUndefined();
+    }
   });
 
   it('leaves the enable password out rather than storing an empty one', () => {

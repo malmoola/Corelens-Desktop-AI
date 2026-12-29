@@ -15,7 +15,6 @@
 
 pub mod certificate;
 pub mod fill;
-pub mod line;
 pub mod model;
 pub mod parts;
 pub mod rules;
@@ -213,30 +212,15 @@ fn records(
     rules::check(steps, earlier)?;
     let secrets = mcp::vault_secrets(host.state);
     let numbers = parts::parts(steps);
-    let all: Vec<&Step> = steps.iter().collect();
     let mut out = Vec::with_capacity(steps.len());
     let mut wrong = Vec::new();
     let mut one = |n: usize, s: &Step| -> Result<(), String> {
         let at = |why: String| format!("step {} ({}): {why}", n + 1, s.title.trim());
         let (device, address) = mcp::device_for(host.state, project_id, &s.device).map_err(at)?;
-        if s.kind == StepKind::Windows {
-            crate::windows::server_for(
-                host,
-                project_id,
-                &s.device,
-                Some(s.login.trim()).filter(|l| !l.is_empty()),
-            )
-            .map_err(at)?;
-        }
         // A check is read after the change is made, which is late to learn
         // that Corelens does not send it.
-        let powershell = run::reads_powershell(host, project_id, &all, &s.device);
         for c in &s.check {
-            let refused = if powershell {
-                crate::windows::reads::check(c).err()
-            } else {
-                mcp::show::chat::precheck(&mcp::show::chat::written_out(c)).err()
-            };
+            let refused = mcp::show::chat::precheck(&mcp::show::chat::written_out(c)).err();
             if let Some(why) = refused {
                 return Err(at(format!(
                     "the check `{}` is not one Corelens reads with: {why}",
@@ -244,15 +228,7 @@ fn records(
                 )));
             }
         }
-        // The card says how a step reaches a Windows server, and warns
-        // where that is without a certificate.
-        let to_server = s.kind == StepKind::Windows || (powershell && !s.check.is_empty());
-        let transport = if to_server {
-            crate::windows::transport_name(host.state, project_id, &address).to_string()
-        } else {
-            String::new()
-        };
-        let lines: Vec<&String> = s.commands.iter().chain(&s.undo).chain(&s.check).collect();
+        let lines: Vec<&String> = s.commands.iter().chain(&s.check).collect();
         let shown = redact::gate_lines(&lines, &secrets);
         if let Some((line, _)) = lines
             .iter()
@@ -281,7 +257,6 @@ fn records(
             status: StepStatus::Pending,
             part_no: numbers[n],
             warnings,
-            transport,
             recheck: false,
             sent: false,
             repair: false,
@@ -389,6 +364,9 @@ async fn propose(
             "A plan is proposed from the chat in Corelens. Over the bridge, propose each change with propose_config_change."
                 .into(),
         );
+    }
+    if rules::for_windows(arguments.get("steps")) {
+        return Err(rules::NO_WINDOWS.into());
     }
     let asked: Proposal = tools::args("propose_plan", arguments)?;
     if asked.title.trim().is_empty() || asked.reason.trim().is_empty() {
@@ -638,6 +616,9 @@ async fn repair(
     crate::policy::permit_changes()?;
     if !mcp::from_chat(&host.source) {
         return Err("A plan is repaired from the chat in Corelens.".into());
+    }
+    if rules::for_windows(arguments.get("steps")) {
+        return Err(rules::NO_WINDOWS.into());
     }
     let a: RepairArgs = tools::args("repair_plan", arguments)?;
     let mut p = load(host.state, &a.plan_id)?;
@@ -1008,8 +989,8 @@ pub fn plan_stop(app: AppHandle, id: String) -> CmdResult<()> {
     Ok(())
 }
 
-/// Takes a plan back, pressed on its card: its Windows steps by their
-/// undo, its network steps by the rollback of their change. Never refused
+/// Takes a plan back, pressed on its card: its steps by the rollback of
+/// their change. Never refused
 /// for the licence: it puts back what was applied.
 #[tauri::command(async)]
 pub fn plan_undo(app: AppHandle, id: String) -> CmdResult<()> {
