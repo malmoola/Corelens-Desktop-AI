@@ -616,6 +616,7 @@ fn who(source: &Source) -> String {
         Source::Chat { provider, model } => format!("The chat in Corelens ({provider}, {model})"),
         Source::Operator => "The engineer".into(),
         Source::Diagnose { run } => format!("Diagnosis {run}"),
+        Source::Plan { id } => format!("Plan {id}"),
     }
 }
 

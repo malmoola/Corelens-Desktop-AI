@@ -17,7 +17,14 @@ pub enum Block {
 }
 
 /// The kinds of file read, by extension.
-pub const KINDS: &[&str] = &["docx", "xlsx", "pptx", "pdf", "md", "markdown", "txt"];
+pub const KINDS: &[&str] = &[
+    "docx", "xlsx", "pptx", "pdf", "md", "markdown", "txt", "html", "htm", "csv", "tsv", "json",
+    "yaml", "yml",
+];
+
+/// The kinds as a person is told them.
+pub const KINDS_SAID: &str =
+    "Word, Excel, PowerPoint, PDF, Markdown, text, web pages (HTML), CSV, JSON and YAML";
 
 /// The largest file read. A design document with screenshots can be large;
 /// past this it is listed as too big rather than read.
@@ -48,9 +55,39 @@ pub fn from_bytes(kind: &str, bytes: &[u8]) -> Result<Vec<Block>, String> {
         "xlsx" => xlsx(bytes),
         "pptx" => pptx(bytes),
         "pdf" => pdf(bytes),
-        "md" | "markdown" => Ok(markdown(&String::from_utf8_lossy(bytes))),
-        _ => Ok(text(&String::from_utf8_lossy(bytes))),
+        "md" | "markdown" => Ok(markdown(&decoded(bytes))),
+        "html" | "htm" => Ok(super::web::html(&decoded(bytes))),
+        "csv" => Ok(super::web::csv(&decoded(bytes), None)),
+        "tsv" => Ok(super::web::csv(&decoded(bytes), Some('\t'))),
+        "json" | "yaml" | "yml" => Ok(as_written(&decoded(bytes))),
+        _ => Ok(text(&decoded(bytes))),
     }
+}
+
+/// A text file's text: UTF-8, or the UTF-16 some Windows programs save,
+/// told by the mark at its start.
+fn decoded(bytes: &[u8]) -> String {
+    let wide = |bytes: &[u8], read: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|b| read(*b)).collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => wide(rest, u16::from_le_bytes),
+        [0xfe, 0xff, rest @ ..] => wide(rest, u16::from_be_bytes),
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// A data file: every line as it is written.
+fn as_written(src: &str) -> Vec<Block> {
+    src.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| Block::Para {
+            text: l.trim_end().to_string(),
+            mono: true,
+        })
+        .collect()
 }
 
 type Archive<'a> = zip::ZipArchive<std::io::Cursor<&'a [u8]>>;
@@ -545,115 +582,227 @@ fn looks_like_heading(l: &str) -> bool {
     }
 }
 
-/// Markdown: `#` headings, fenced and indented code, pipe tables.
+/// The cells of a table's row: a bar after a backslash or inside code is
+/// part of its cell.
+fn cells(row: &str) -> Vec<String> {
+    let t = row.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let mut out = vec![String::new()];
+    let mut code = false;
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        let cell = out.last_mut().expect("there is always a cell");
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                chars.next();
+                cell.push('|');
+            }
+            '`' => {
+                code = !code;
+                cell.push(c);
+            }
+            '|' if !code => out.push(String::new()),
+            _ => cell.push(c),
+        }
+    }
+    let mut out: Vec<String> = out.iter().map(|c| c.trim().to_string()).collect();
+    if out.len() > 1 && out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+    out
+}
+
+/// The row of dashes under a table's header.
+fn is_rule(row: &str) -> bool {
+    row.contains('|')
+        && row.contains('-')
+        && cells(row)
+            .iter()
+            .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
+}
+
+/// What a Markdown reader holds while it goes down the lines.
+#[derive(Default)]
+struct Reading {
+    out: Vec<Block>,
+    para: String,
+    /// The paragraph is a list's item, so a rule under it is no underline.
+    item: bool,
+    table: Vec<Vec<String>>,
+}
+
+impl Reading {
+    fn flush(&mut self) {
+        let text = self.para.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            self.out.push(Block::Para { text, mono: false });
+        }
+        self.para.clear();
+        self.item = false;
+        if !self.table.is_empty() {
+            self.out.push(Block::Table {
+                rows: std::mem::take(&mut self.table),
+            });
+        }
+    }
+
+    fn command(&mut self, text: &str) {
+        self.flush();
+        self.out.push(Block::Para {
+            text: text.trim_end().to_string(),
+            mono: true,
+        });
+    }
+
+    fn heading(&mut self, level: u8, text: &str) {
+        self.flush();
+        self.out.push(Block::Heading {
+            level,
+            text: text.trim().to_string(),
+        });
+    }
+}
+
+/// A list item's text, its bullet taken off; a numbered item keeps its
+/// number, which is how a step is known.
+fn list_item(t: &str) -> Option<&str> {
+    ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|b| t.strip_prefix(b))
+        .or_else(|| super::runbook::step_line(t).map(|_| t))
+}
+
+/// Markdown: `#` and underlined headings, fenced and indented code, tables
+/// with or without their outer bars, lists, quotes, and the block of
+/// `name: value` lines some files start with.
 pub fn markdown(src: &str) -> Vec<Block> {
-    let mut out = Vec::new();
-    let mut fence = false;
-    let mut para = String::new();
-    let mut table: Vec<Vec<String>> = Vec::new();
-    let flush = |para: &mut String, table: &mut Vec<Vec<String>>, out: &mut Vec<Block>| {
-        if !para.trim().is_empty() {
-            out.push(Block::Para {
-                text: para.split_whitespace().collect::<Vec<_>>().join(" "),
-                mono: false,
-            });
+    let lines: Vec<&str> = src.lines().collect();
+    let mut r = Reading::default();
+    let mut at = 0;
+    if lines.first().is_some_and(|l| l.trim_end() == "---") {
+        let end = lines
+            .iter()
+            .take(80)
+            .skip(1)
+            .position(|l| matches!(l.trim_end(), "---" | "..."));
+        if let Some(n) = end.filter(|n| lines[1..=*n].iter().any(|l| l.contains(':'))) {
+            for l in &lines[1..=n] {
+                r.para = (*l).to_string();
+                r.flush();
+            }
+            at = n + 2;
         }
-        para.clear();
-        if !table.is_empty() {
-            out.push(Block::Table {
-                rows: std::mem::take(table),
-            });
-        }
-    };
-    for line in src.lines() {
-        let t = line.trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            flush(&mut para, &mut table, &mut out);
-            fence = !fence;
-            continue;
-        }
-        if fence {
-            if !t.is_empty() {
-                out.push(Block::Para {
-                    text: line.trim_end().to_string(),
-                    mono: true,
-                });
+    }
+    // The fence open now: its mark, and how far it is set in.
+    let mut fence: Option<(String, usize)> = None;
+    let mut in_list = false;
+    let mut in_table = false;
+    while at < lines.len() {
+        let raw = lines[at];
+        at += 1;
+        if let Some((mark, inset)) = &fence {
+            let t = raw.trim();
+            if t.starts_with(mark.as_str()) && t.chars().all(|c| mark.starts_with(c)) {
+                fence = None;
+            } else if !t.is_empty() {
+                let lead = raw.len() - raw.trim_start_matches(' ').len();
+                r.command(&raw[lead.min(*inset)..]);
             }
             continue;
         }
+        let mut line = raw;
+        while let Some(rest) = line.trim_start().strip_prefix('>') {
+            line = rest.strip_prefix(' ').unwrap_or(rest);
+        }
+        let t = line.trim();
+        let mark: String = t
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '`' | '~'))
+            .map(|c| t.chars().take_while(|x| *x == c).collect())
+            .unwrap_or_default();
+        if mark.len() >= 3 && !t[mark.len()..].contains('`') {
+            r.flush();
+            fence = Some((mark, line.len() - line.trim_start().len()));
+            continue;
+        }
         if t.is_empty() {
-            flush(&mut para, &mut table, &mut out);
+            r.flush();
+            in_table = false;
             continue;
         }
         let hashes = t.chars().take_while(|c| *c == '#').count();
         if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
-            flush(&mut para, &mut table, &mut out);
-            out.push(Block::Heading {
-                level: hashes as u8,
-                text: t[hashes..].trim().trim_end_matches('#').trim().to_string(),
-            });
+            r.heading(hashes as u8, t[hashes..].trim().trim_end_matches('#'));
+            in_list = false;
             continue;
         }
-        if t.starts_with('|') && t.ends_with('|') && t.len() > 1 {
-            if !para.trim().is_empty() {
-                let p = std::mem::take(&mut para);
-                out.push(Block::Para {
-                    text: p.split_whitespace().collect::<Vec<_>>().join(" "),
-                    mono: false,
-                });
-            }
-            let cells: Vec<String> = t[1..t.len() - 1]
-                .split('|')
-                .map(|c| c.trim().to_string())
-                .collect();
-            if !cells
-                .iter()
-                .all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':' | ' ')))
-            {
-                table.push(cells);
+        let ruled = |c: char| t.len() >= 3 && t.chars().all(|x| x == c);
+        if ruled('=') || ruled('-') || ruled('*') || ruled('_') {
+            if !r.para.trim().is_empty() && !r.item && (ruled('=') || ruled('-')) {
+                let text = std::mem::take(&mut r.para);
+                r.heading(if ruled('=') { 1 } else { 2 }, &text);
+                in_list = false;
+            } else {
+                r.flush();
             }
             continue;
         }
-        if line.starts_with("    ") || line.starts_with('\t') {
-            flush(&mut para, &mut table, &mut out);
-            out.push(Block::Para {
-                text: line
-                    .trim_start_matches('\t')
-                    .strip_prefix("    ")
-                    .unwrap_or(line)
-                    .trim_end()
-                    .to_string(),
-                mono: true,
-            });
+        let barred = t.starts_with('|') && t.len() > 1 && t[1..].contains('|');
+        let starts_table = t.contains('|') && lines.get(at).is_some_and(|n| is_rule(n));
+        if barred || starts_table || (in_table && t.contains('|')) {
+            if !r.para.trim().is_empty() {
+                r.flush();
+            }
+            in_table = true;
+            if !is_rule(t) {
+                r.table.push(cells(t));
+            }
             continue;
         }
-        // A list item or a numbered step starts a paragraph of its own.
-        let starts_item =
-            t.starts_with("- ") || t.starts_with("* ") || super::runbook::step_line(t).is_some();
-        if starts_item {
-            flush(&mut para, &mut table, &mut out);
-            para.push_str(t.trim_start_matches("- ").trim_start_matches("* "));
+        in_table = false;
+        let inset = line.starts_with("    ") || line.starts_with('\t');
+        // Set in: more of a list's item, or an item under it; else code.
+        let listed = in_list && (list_item(t).is_some() || !r.para.trim().is_empty());
+        if inset && !listed {
+            let code = line
+                .strip_prefix('\t')
+                .or_else(|| line.strip_prefix("    "))
+                .unwrap_or(line);
+            r.command(code);
             continue;
+        }
+        if let Some(text) = list_item(t) {
+            r.flush();
+            r.para.push_str(text);
+            r.item = true;
+            in_list = true;
+            continue;
+        }
+        if !inset && r.para.trim().is_empty() {
+            in_list = false;
         }
         if t.starts_with('`') && t.ends_with('`') && t.len() > 2 && !t[1..t.len() - 1].contains('`')
         {
-            flush(&mut para, &mut table, &mut out);
-            out.push(Block::Para {
-                text: t[1..t.len() - 1].to_string(),
-                mono: true,
-            });
+            r.command(&t[1..t.len() - 1]);
             continue;
         }
-        para.push(' ');
-        para.push_str(t);
+        r.para.push(' ');
+        r.para.push_str(t);
     }
-    flush(&mut para, &mut table, &mut out);
-    out
+    r.flush();
+    r.out
 }
 
 /// Plain text: paragraphs between blank lines, numbered-heading lines kept
-/// as headings.
+/// as headings. One written as Markdown is read as Markdown.
 pub fn text(src: &str) -> Vec<Block> {
+    let marked = |l: &&str| l.starts_with("## ") || l.starts_with("### ");
+    if src.lines().any(|l| l.trim_start().starts_with("```"))
+        || src.lines().filter(marked).count() >= 2
+    {
+        return markdown(src);
+    }
     text_with_headings(src)
 }
 

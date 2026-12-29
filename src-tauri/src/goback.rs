@@ -405,7 +405,8 @@ fn work_now(app: &AppHandle) -> Vec<String> {
         &jobs,
         app.state::<crate::diagnose::DiagnoseHub>().is_running(),
         app.state::<crate::mcp::changes::ChangeHub>().pushing_now(),
-        app.state::<crate::mcp::changes::api::ApiHub>().busy_now(),
+        app.state::<crate::mcp::changes::api::ApiHub>().busy_now()
+            + app.state::<crate::plan::PlanHub>().busy_now(),
         app.state::<crate::ai::AiState>().answering().len(),
     )
 }

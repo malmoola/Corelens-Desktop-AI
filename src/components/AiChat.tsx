@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 
+import { JobStateNote } from './JobStateNote';
 import { t } from '../i18n';
 import { applyEvent, canCarryOn, costNote, diagnosisIdOf, groundingLine, isChatShortcut, itemsFromHistory, lacksKey, saysNoKey, tokens, withoutUnsent, withoutWaiting, type ChatItem, type KeyedProvider, type Table } from '../lib/aiChat';
 import { agreeToSend, agreementFor } from '../lib/aiConsent';
@@ -738,6 +739,7 @@ export function AiChat({ room }: { room: number }) {
           }}
         />
       )}
+      <JobStateNote changed={items.length} />
       <div
         className="cv-ai-chat-body"
         ref={body}

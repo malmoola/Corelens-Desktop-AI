@@ -20,6 +20,7 @@ members = [
     "crates/corelens-meraki",
     "crates/corelens-ise",
     "crates/corelens-wire",
+    "crates/corelens-winrm",
     "crates/corelens-formats",
     "crates/corelens-catalog",
     "crates/corelens-collect",

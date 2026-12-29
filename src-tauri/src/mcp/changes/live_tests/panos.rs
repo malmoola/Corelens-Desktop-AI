@@ -257,13 +257,14 @@ async fn panos_a_rollback_loads_the_saved_file_and_commits_only_this_login_s_cha
         .iter()
         .position(|a| *a == format!("load config from corelens-{}.xml", c.id))
         .unwrap_or_else(|| panic!("{asked:?}"));
+    // The one after the load; one before it reads that nothing is pending.
     let preview = asked
         .iter()
-        .position(|a| a == "run show config diff")
+        .rposition(|a| a == "run show config diff")
         .unwrap_or_else(|| panic!("{asked:?}"));
     let commit = asked
         .iter()
-        .position(|a| a == "commit partial admin reader")
+        .position(|a| a == "commit")
         .unwrap_or_else(|| panic!("{asked:?}"));
     assert!(load < preview && preview < commit, "{asked:?}");
     assert!(lab.dev.candidate_pending().is_empty());
@@ -335,9 +336,7 @@ async fn panos_a_rollback_whose_comparison_shows_more_commits_nothing() {
         "{asked:?}"
     );
     assert!(
-        asked
-            .iter()
-            .any(|a| a == "revert config partial admin reader"),
+        asked.iter().any(|a| a == "revert config"),
         "the load is reverted: {asked:?}"
     );
     assert!(!asked.iter().any(|a| a.starts_with("commit")), "{asked:?}");
@@ -385,7 +384,7 @@ async fn panos_a_rollback_whose_revert_of_the_loaded_file_fails_keeps_the_lock_a
         c.targets[0].message
     );
     lab.dev.edit_running(OTHERS);
-    lab.dev.refuse("revert config partial");
+    lab.dev.refuse("revert config");
     let changed = lab.dev.running();
     let mark = lab.dev.asked().len();
     let back = lab.rollback(&c.id, 0).await;
@@ -568,4 +567,43 @@ async fn panos_a_commit_without_an_answer_is_not_recorded_as_nothing_committed()
         !asked[commit..].iter().any(|a| a.starts_with("revert")),
         "{asked:?}"
     );
+}
+
+// A saved file another administrator loaded names nobody in the list of
+// whose changes are pending: a load, a whole commit or a whole revert of
+// ours would lose or commit theirs, so nothing is typed and nothing loaded.
+#[tokio::test(flavor = "multi_thread")]
+async fn panos_a_file_another_administrator_loaded_is_neither_lost_nor_committed() {
+    for release in ["10.2.4", "9.1.0"] {
+        let lab = lab_as(FakeKind::PanOs).await;
+        lab.dev.panos_release(release);
+        let (_, c) = lab.propose_and(comment_on_spare("LAB-PORT"), all).await;
+        assert_eq!(
+            c.targets[0].status,
+            TargetStatus::Verified,
+            "{release}: {}",
+            c.targets[0].message
+        );
+        lab.dev.loaded_elsewhere(OTHER_ADMIN, OTHERS);
+        let (running, theirs) = (lab.dev.running(), lab.dev.candidate_pending());
+        let mark = lab.dev.asked().len();
+        let back = lab.rollback(&c.id, 0).await;
+        let asked = lab.asked_since(mark);
+        assert_eq!(
+            back.targets[0].status,
+            TargetStatus::RollbackFailed,
+            "{release}: {asked:?}"
+        );
+        let (_, pushed) = lab.propose_and(comment_on_spare("LAB-TWO"), all).await;
+        assert_ne!(pushed.targets[0].status, TargetStatus::Verified);
+        assert!(
+            !asked.iter().any(|a| a.starts_with("load ")
+                || a.starts_with("commit")
+                || a.starts_with("revert ")),
+            "{release}: {asked:?}"
+        );
+        assert_eq!(lab.dev.running(), running, "{release}");
+        assert_eq!(lab.dev.candidate_pending(), theirs, "{release}");
+        assert_eq!(lab.dev.locks(), (None, None), "{release}");
+    }
 }

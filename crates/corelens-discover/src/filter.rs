@@ -50,9 +50,25 @@ pub struct DiscoveryFilter {
     /// only public ranges the crawl may enter. Off, the subnets are a
     /// boundary — nothing outside them is dialled.
     pub follow_anywhere: bool,
+    /// Nothing is followed: no subnet was listed and "Discover everything"
+    /// was not ticked, so the person named no more than the seeds. What the
+    /// seeds say of their neighbours is drawn. Set by [`Self::bounded`].
+    pub seeds_only: bool,
 }
 
+/// Why a neighbour of a seed is not followed under
+/// [`DiscoveryFilter::seeds_only`], in both crawlers' words.
+pub const NO_BOUNDARY_GIVEN: &str =
+    "no subnet is listed and Discover everything is not ticked, so only the addresses given are logged in to";
+
 impl DiscoveryFilter {
+    /// The filter as a person's own run is held to it: with no subnet
+    /// listed, leaving the seeds takes the "Discover everything" tick.
+    pub fn bounded(mut self) -> Self {
+        self.seeds_only = self.subnets.is_empty() && !self.follow_anywhere;
+        self
+    }
+
     /// A filter that lets everything through, for "show me what is out there".
     pub fn permissive() -> Self {
         Self::default()
@@ -129,6 +145,9 @@ impl DiscoveryFilter {
         // A device with no address cannot be crawled whatever the filter says.
         if n.addresses.is_empty() {
             return Some("it advertised no address to dial".into());
+        }
+        if self.seeds_only {
+            return Some(NO_BOUNDARY_GIVEN.into());
         }
         // The subnet list is a boundary: a neighbour with no address inside
         // it is drawn from what its neighbour said and never dialled, so a
@@ -446,6 +465,31 @@ mod tests {
             .map(|n| n.short_name.clone())
             .collect();
         assert_eq!(kept, vec!["CORE-1", "EDGE-RTR"]);
+    }
+
+    /// With no subnet listed, a run leaves its seeds only where the person
+    /// ticked "Discover everything".
+    #[test]
+    fn with_no_subnet_listed_nothing_is_followed_unless_asked() {
+        let switch = &estate()[0];
+        let f = DiscoveryFilter::default().bounded();
+        assert_eq!(
+            f.why_not_crawled(switch).as_deref(),
+            Some(NO_BOUNDARY_GIVEN)
+        );
+        assert!(f.matches(switch), "it is still drawn");
+        let asked = DiscoveryFilter {
+            follow_anywhere: true,
+            ..Default::default()
+        }
+        .bounded();
+        assert!(asked.should_crawl(switch));
+        let listed = DiscoveryFilter {
+            subnets: vec![parse_cidr("10.0.0.0/8").unwrap()],
+            ..Default::default()
+        }
+        .bounded();
+        assert!(listed.should_crawl(switch));
     }
 
     #[test]

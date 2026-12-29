@@ -45,6 +45,12 @@ if ($a.data.attributes.status -ne "completed") { Fail "analysis of $($file.Name)
 $s = $a.data.attributes.stats
 $link = "https://www.virustotal.com/gui/file/$sha"
 if (($s.malicious + $s.suspicious) -gt 0) {
+  # Which engine and what it calls it: what a false alarm is reported with.
+  $named = @($a.data.attributes.results.PSObject.Properties |
+    ForEach-Object { $_.Value } |
+    Where-Object { $_.category -in "malicious", "suspicious" } |
+    ForEach-Object { "$($_.engine_name): $($_.result)" }) -join "; "
+  Write-Host "::error title=VirusTotal::flagged by $named"
   Fail "$($file.Name): $($s.malicious) malicious, $($s.suspicious) suspicious of $($s.malicious + $s.suspicious + $s.undetected + $s.harmless) engines — $link"
 }
 Write-Host "::notice title=VirusTotal::$($file.Name) clean: $($s.undetected) undetected, $($s.harmless) harmless, 0 detections. SHA-256 $sha — $link"

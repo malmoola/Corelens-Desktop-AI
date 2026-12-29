@@ -3,7 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { t } from '../i18n';
 import { activityInvestigation, activityOutcomeKey } from '../lib/aiActivity';
-import { ipc, isDesktop, type AiContextCheck, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus } from '../lib/ipc';
+import { contextStops, inK, nearestStop } from '../lib/contextStops';
+import { ipc, isDesktop, type AiContextCheck, type AiModel, type AiProviderId, type AiSettingsDto, type AppLogInfo, type Change, type LibraryStatusDto, type McpActivity, type McpClientId, type McpStatus, type Plan } from '../lib/ipc';
 import { fileStamp, saveExport, slug } from '../lib/exports';
 import { SavedTo } from './ShowInFolder';
 import { agreeToAssistants, agreeToSend, agreementFor, isThisComputer } from '../lib/aiConsent';
@@ -613,6 +614,8 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
   // said its model is loaded with, read only when Refresh models is pressed.
   const [contextCheck, setContextCheck] = useState<Partial<Record<AiProviderId, AiContextCheck>>>({});
   const [contextRead, setContextRead] = useState<AiContextCheck | null>(null);
+  // LM Studio is loading the model, which takes minutes.
+  const [loading, setLoading] = useState(false);
   // Sent here for this part alone (the chat, which has no key to ask with):
   // it is further down than the section's top.
   const part = useRef<HTMLDivElement>(null);
@@ -656,12 +659,28 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
     if (p === 'local') setContextRead(await ipc.aiContextCheck('local', true));
   });
   const contextPart = (p: 'ollama' | 'local', chosen: string) => {
-    const value = settings.contextTokens?.[p] ?? 32768;
+    const value = settings.contextTokens?.[p] ?? (p === 'ollama' ? 65536 : 32768);
     const check = contextCheck[p];
     const read = p === 'local' && contextRead && contextRead.model === chosen && contextRead.loaded != null ? contextRead : null;
     const fix = read ? read.fix : check?.fix ?? '';
+    const max = read?.max ?? (models[p] ?? []).find((m) => m.id === chosen)?.maxContext ?? null;
+    const stops = contextStops(max);
     return (
       <>
+        <label className="cv-field">
+          <span>{t('aiSettings.contextSlider', { size: inK(value) })}</span>
+          <input
+            type="range"
+            min={0}
+            max={stops.length - 1}
+            step={1}
+            value={nearestStop(stops, value)}
+            aria-valuetext={inK(value)}
+            data-field={`ai-context-slider-${p}`}
+            onChange={(e) => void set(`aiContext.${p}`, String(stops[Number(e.target.value)] ?? value))}
+          />
+          <span className="cv-help">{t('aiSettings.contextStops', { least: inK(stops[0]!), most: inK(stops[stops.length - 1]!) })}</span>
+        </label>
         <TypedSetting
           key={p}
           ai={ai}
@@ -675,6 +694,17 @@ function ProvidersSection({ ai, listed: models, setListed: setModels }: { ai: Ai
           step={1024}
         />
         <p className="cv-help">{t(p === 'ollama' ? 'aiSettings.contextHintOllama' : 'aiSettings.contextHintLocal')}</p>
+        {p === 'local' && (
+          <div className="cv-row">
+            <button type="button" className="cv-btn cv-btn-small" data-action="ai-context-load" disabled={!settings.chatEnabled || !chosen.trim() || loading} title={t('aiSettings.contextLoadHint')}
+              onClick={() => {
+                setLoading(true);
+                void run(async () => setContextRead(await ipc.aiContextLoad())).finally(() => setLoading(false));
+              }}>
+              {loading ? t('aiSettings.contextLoading') : t('aiSettings.contextLoad', { size: inK(value) })}
+            </button>
+          </div>
+        )}
         {read && (
           <p className="cv-help" data-hint={`ai-context-loaded-${p}`}>
             {read.max != null ? t('aiSettings.contextLoadedMax', { n: read.loaded ?? 0, max: read.max }) : t('aiSettings.contextLoaded', { n: read.loaded ?? 0 })}
@@ -889,9 +919,11 @@ function ChangeHistory() {
   const live = useStore((s) => s.aiChanges);
   const openApproval = useStore((s) => s.openApproval);
   const [list, setList] = useState<Change[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
     void ipc.changeList(200).then(setList).catch((e: unknown) => setProblem(problemText(e)));
+    void ipc.planList(100).then((p) => setPlans(p ?? [])).catch((e: unknown) => setProblem(problemText(e)));
   }, [live]);
   const [written, setWritten] = useState<string | null>(null);
   const exportFolder = useStore((s) => s.settings.exportFolder);
@@ -914,6 +946,17 @@ function ChangeHistory() {
         <button type="button" className="cv-btn cv-btn-small" data-action="changes-export-csv" disabled={list.length === 0} onClick={() => void exportAs('csv')}>{t('changes.exportCsv')}</button>
       </div>
       <SavedTo path={written} />
+      {plans.length > 0 && (
+        <ul className="cv-ai-activity" data-region="plans-list">
+          {plans.map((p) => (
+            <li key={p.id} data-plan={p.id} data-status={p.status}>
+              <button type="button" className="cv-link-btn" onClick={() => useStore.setState({ planOpen: p.id })}>
+                <span className="cv-mono">{times.when(p.createdMs)}</span> · {t('plan.inHistory', { title: p.title, count: p.steps.length })} · {t(`plan.status.${p.status}`)}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {list.length === 0 ? (
         <p className="cv-help" data-hint="changes-none">{t('changes.none')}</p>
       ) : (

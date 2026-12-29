@@ -2043,6 +2043,10 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-last-request summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
 /* The approval dialog. */
 .cv-change-dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2); margin: 0; }
+/* Every word that will be sent is in sight before it is approved: a line
+   too long for the card goes on below, never off its edge. */
+.cv-plan-step pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: var(--space-1) 0; }
+.cv-plan-steps { list-style: none; margin: 0; padding: 0; }
 .cv-change-dialog { max-width: 60rem; max-height: calc(100vh - 3.6rem); overflow: auto; }
 .cv-change-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
 .cv-change-clock { color: var(--warning); font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }

@@ -9,6 +9,10 @@
 pub mod extract;
 pub mod runbook;
 pub mod search;
+#[cfg(test)]
+mod structure_tests;
+mod tasks;
+mod web;
 
 use corelens_diagnose::report::counted;
 use std::collections::HashMap;
@@ -216,7 +220,10 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// and is read where it is, as a folder's documents are.
 pub fn attach(conn: &Connection, project_id: &str, path: &Path) -> Result<(), String> {
     if !path.is_file() || extract::kind_of(path).is_none() {
-        return Err("Corelens reads Word, Excel, PowerPoint, PDF, Markdown and text files: choose one of those.".into());
+        return Err(format!(
+            "Corelens reads {}: choose one of those.",
+            extract::KINDS_SAID
+        ));
     }
     let mut paths = attached(conn, project_id);
     if paths.iter().any(|p| same_file(Path::new(p), path)) {
@@ -572,7 +579,7 @@ fn find_doc<'a>(docs: &'a [Doc], asked: &str, runbooks_only: bool) -> Result<&'a
     let what = if runbooks_only { "runbook" } else { "document" };
     if pool.is_empty() {
         return Err(if runbooks_only {
-            "None of the documents is a runbook: a runbook has Part headings (Part A, Phase 2, Window 1) with numbered steps under them.".into()
+            "None of the documents is a runbook: a runbook has headings that name its work (Part A, Phase 2, Task: ..., Procedure: ...) with steps or commands under them. The documents can still be searched and read.".into()
         } else {
             no_folder()
         });
@@ -648,7 +655,10 @@ fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &
         out.push_str(&format!("Attached in the chat: {}.\n", f.attached.len()));
     }
     if docs.is_empty() {
-        out.push_str("No documents in them that Corelens reads (Word, Excel, PowerPoint, PDF, Markdown, text).\n");
+        out.push_str(&format!(
+            "No documents in them that Corelens reads ({}).\n",
+            extract::KINDS_SAID
+        ));
         return out;
     }
     out.push_str(&format!(
@@ -855,7 +865,7 @@ fn runbook_text(
             return Ok(if docs.is_empty() {
                 no_folder()
             } else {
-                "None of the documents is a runbook: a runbook has Part headings (Part A, Phase 2, Window 1) with numbered steps under them.".into()
+                "None of the documents is a runbook: a runbook has headings that name its work (Part A, Phase 2, Task: ..., Procedure: ...) with steps or commands under them. The documents can still be searched and read.".into()
             });
         }
         let mut out = String::from("The runbooks in the engineer's documents:\n");
@@ -946,6 +956,16 @@ fn runbook_text(
         }
         for c in &s.commands {
             let how = match c.kind {
+                _ if c.lines.iter().any(|l| is_powershell(l)) => {
+                    if c.lines
+                        .iter()
+                        .all(|l| crate::windows::reads::check(l).is_ok())
+                    {
+                        "PowerShell that only reads: run_windows_read each line"
+                    } else {
+                        "PowerShell for a Windows server: a step of kind windows in propose_plan, with these lines as written"
+                    }
+                }
                 runbook::CmdKind::Check => "read-only: run_show_command each line",
                 runbook::CmdKind::Config => "configuration: propose_config_change with these lines as written",
                 runbook::CmdKind::Exec => "exec, not configuration: propose_device_command with these lines as written (a save is propose_save_config)",
@@ -969,11 +989,40 @@ fn runbook_text(
                 .join("\n")
         ));
     }
+    if !p.trouble.is_empty() {
+        out.push_str(&format!(
+            "\nWhen a step fails, the document says:\n{}\n",
+            p.trouble
+                .iter()
+                .map(|l| format!("  {l}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
     out.push_str(&match next_step(p, &prog) {
-        Some(s) => format!("\nNext: {} {}.", s.id, s.title),
+        Some(s) => format!("\nNext: {} {}. Where the engineer asked for more than one step that changes something, propose them all as one plan (propose_plan) rather than one by one.", s.id, s.title),
         None => "\nEvery step of this Part is done or skipped.".into(),
     });
     Ok(out)
+}
+
+/// Whether a line is for a Windows server: a cmdlet, or a program that only
+/// Windows has.
+fn is_powershell(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let cmdlet = first.split_once('-').is_some_and(|(verb, noun)| {
+        verb.len() > 2
+            && verb.starts_with(|c: char| c.is_ascii_uppercase())
+            && noun.starts_with(|c: char| c.is_ascii_uppercase())
+            && [verb, noun]
+                .iter()
+                .all(|w| w.chars().all(|c| c.is_ascii_alphanumeric()))
+    });
+    cmdlet
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "certutil" | "certreq" | "gpupdate" | "gpresult" | "netsh" | "w32tm"
+        )
 }
 
 fn now_ms() -> i64 {

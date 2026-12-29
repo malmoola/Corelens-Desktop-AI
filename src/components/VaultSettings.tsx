@@ -104,7 +104,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   // Adding a credential.
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
-  const [kind, setKind] = useState<'ssh' | 'snmp' | 'meraki' | 'api' | 'panos_api'>('ssh');
+  const [kind, setKind] = useState<'ssh' | 'windows' | 'snmp' | 'meraki' | 'api' | 'panos_api'>('ssh');
   // A device's API login of either kind: a port, no second secret.
   const isApi = kind === 'api' || kind === 'panos_api';
   const [username, setUsername] = useState('');
@@ -415,8 +415,11 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               <label className="cv-field cv-field-narrow">
                 <span>{t('vaultSettings.for')}</span>
                 <select className="cv-input" value={kind}
-                  onChange={(e) => setKind(e.target.value as 'ssh' | 'snmp' | 'meraki' | 'api' | 'panos_api')}>
+                  onChange={(e) => setKind(e.target.value as typeof kind)}>
                   <option value="ssh">{t('vaultSettings.ssh')}</option>
+                  {/* Offered to Windows servers only: no discovery or
+                      backup tries it on a network device. */}
+                  <option value="windows">{t('vaultSettings.windows')}</option>
                   <option value="snmp">{t('vaultSettings.snmp')}</option>
                   {/* A Dashboard API key is a secret like any other,
                       so it is sealed by the same vault rather than getting a
@@ -432,7 +435,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               </label>
               {kind !== 'meraki' && kind !== 'panos_api' && (
                 <label className="cv-field cv-field-narrow">
-                  <span>{kind === 'snmp' ? 'v3 user (blank for v2c)' : kind === 'api' ? t('vaultSettings.apiUser') : 'Username'}</span>
+                  <span>{kind === 'snmp' ? 'v3 user (blank for v2c)' : kind === 'api' ? t('vaultSettings.apiUser') : kind === 'windows' ? t('vaultSettings.windowsUser') : 'Username'}</span>
                   <input className="cv-input" value={username} autoComplete="off"
                     onChange={(e) => setUsername(e.target.value)} />
                 </label>
@@ -449,7 +452,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                     data-field="api-port" onChange={(e) => setApiPort(e.target.value.replace(/[^0-9]/g, '').slice(0, 5))} />
                 </label>
               )}
-              {kind !== 'meraki' && !isApi && (
+              {(kind === 'ssh' || kind === 'snmp') && (
                 <label className="cv-field cv-field-narrow">
                   <span>{kind === 'snmp' ? 'Privacy password' : 'Enable password'}</span>
                   <input className="cv-input" type="password" value={secondSecret} autoComplete="off"

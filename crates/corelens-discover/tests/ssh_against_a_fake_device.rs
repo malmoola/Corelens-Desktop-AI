@@ -289,6 +289,16 @@ impl server::Handler for FakeDevice {
             )?;
             return Ok(());
         }
+        // A firewall whose management side is overloaded: the login is
+        // taken and the prompt comes late.
+        if self.hostname.starts_with("FW-BUSY") {
+            let (handle, prompt) = (session.handle(), format!("\r\n{}#", self.hostname));
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let _ = handle.data(channel, prompt.into_bytes()).await;
+            });
+            return Ok(());
+        }
         // A device draws its prompt as soon as the shell is up. That is the
         // only signal the client gets that login finished.
         session.data(channel, format!("\r\n{}#", self.hostname).into_bytes())?;
@@ -531,10 +541,13 @@ fn options(port: u16) -> SshOptions {
     SshOptions {
         port,
         connect_timeout: Duration::from_secs(10),
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+        prompt_wait: None,
         auth_timeout: Duration::from_secs(20),
         command_timeout: Duration::from_secs(10),
         login_transcript: None,
         support_capture: None,
+        refuse_windows: false,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     }
 }
@@ -994,6 +1007,64 @@ async fn a_host_key_is_remembered_and_a_change_is_refused() {
     );
 }
 
+/// A small firewall in FIPS mode takes the connection at once and then half
+/// a minute over its banner and the key exchange: the time for a connection
+/// is not the time for that.
+#[tokio::test]
+async fn a_device_slow_over_the_key_exchange_is_waited_for() {
+    let addr = start_device(AuthStyle::PasswordOnly, "FW-1").await;
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        // Its banner comes late, and what it is asked reaches it later.
+        let (from, _) = door.accept().await.unwrap();
+        let to = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (mut asked, mut answered) = from.into_split();
+        let (mut says, mut hears) = to.into_split();
+        let back = async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::io::copy(&mut says, &mut answered).await
+        };
+        let there = async {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            tokio::io::copy(&mut asked, &mut hears).await
+        };
+        let _ = tokio::join!(back, there);
+    });
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let mut opts = options(port);
+    opts.connect_timeout = Duration::from_secs(1);
+    let device = Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None)
+        .await
+        .expect("it answers, only late");
+    assert_eq!(device.hostname(), "FW-1");
+    device.close().await;
+}
+
+/// The first prompt has a time of its own where a caller gives it one: an
+/// overloaded firewall takes the login and draws it a minute and more later,
+/// while a command is still given up on sooner.
+#[tokio::test]
+async fn a_first_prompt_that_comes_late_is_waited_for_where_asked() {
+    let connect = |prompt_wait: Option<Duration>| async move {
+        let addr = start_device(AuthStyle::PasswordOnly, "FW-BUSY").await;
+        let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+        let mut opts = options(port_of(&addr));
+        opts.command_timeout = Duration::from_secs(1);
+        opts.prompt_wait = prompt_wait;
+        Device::connect("127.0.0.1", &creds("correct-horse"), opts, store, None).await
+    };
+    let Err(e) = connect(None).await else {
+        panic!("a command's time is too short for it");
+    };
+    assert!(e.timed_out_logging_in(), "{e}");
+    let device = connect(Some(Duration::from_secs(20)))
+        .await
+        .expect("its prompt comes");
+    assert_eq!(device.hostname(), "FW-BUSY");
+    device.close().await;
+}
+
 #[tokio::test]
 async fn an_unreachable_device_fails_fast_rather_than_waiting_for_a_push() {
     // The connect deadline is short on purpose: a crawl must keep moving past
@@ -1006,10 +1077,13 @@ async fn an_unreachable_device_fails_fast_rather_than_waiting_for_a_push() {
     let opts = SshOptions {
         port: held.local_addr().unwrap().port(),
         connect_timeout: Duration::from_secs(3),
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+        prompt_wait: None,
         auth_timeout: Duration::from_secs(60),
         command_timeout: Duration::from_secs(10),
         login_transcript: None,
         support_capture: None,
+        refuse_windows: false,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     };
 

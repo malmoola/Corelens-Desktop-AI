@@ -628,6 +628,8 @@ pub enum FailureKind {
     /// command's output, with no prompt in sight. A `terminal monitor` left
     /// on, or a log that never pages.
     OutputTooLarge,
+    /// A Windows computer, which a discovery sends no login to.
+    WindowsHost,
     /// Anything else, including a protocol error.
     Other,
 }
@@ -672,6 +674,10 @@ impl FailureKind {
             FailureKind::OutputTooLarge => {
                 "It kept sending with no prompt in sight, so the command was abandoned. Check for \
                  `terminal monitor` or a debug left running on the device."
+            }
+            FailureKind::WindowsHost => {
+                "A Windows computer. A discovery sends no login to one, whatever is ticked under \
+                 Log in to."
             }
             FailureKind::Other => "See the message for what the device said.",
         }
@@ -754,6 +760,7 @@ async fn classify_failure(error: &crate::ssh::SshError, address: &str) -> Failur
         // Only a session engine's handshake says this; a crawl's own
         // session keeps the protocol's error, which is the arm above.
         SshError::KeyExchange { .. } => FailureKind::Other,
+        SshError::WindowsHost { .. } => FailureKind::WindowsHost,
         // Only a session engine's handshake bounds these; the device
         // answered on the port and then went quiet.
         SshError::Unanswered { .. } => FailureKind::ReachableNoSsh,
@@ -1093,6 +1100,9 @@ fn gateway_decision<'a>(
             hops + 1,
             options.max_hops
         )));
+    }
+    if options.filter.seeds_only {
+        return Err(Some(crate::filter::NO_BOUNDARY_GIVEN.into()));
     }
     if !options.filter.allows_address(hop) {
         return Err(Some(
@@ -2426,7 +2436,8 @@ fn ssh_answered(address: &str, error: &SshError) -> bool {
         | SshError::ClosedMidCommand { .. }
         | SshError::OutputTooLarge { .. }
         | SshError::StillAnswering { .. }
-        | SshError::KeyExchange { .. } => true,
+        | SshError::KeyExchange { .. }
+        | SshError::WindowsHost { .. } => true,
         SshError::Hop { host, reason, .. } => {
             host == address
                 && [
@@ -2554,6 +2565,7 @@ impl VisitJob {
         let transcript: Arc<std::sync::Mutex<Vec<u8>>> = Arc::default();
         let mut options = (*self.options).clone();
         options.ssh.login_transcript = Some(Arc::clone(&transcript));
+        options.ssh.refuse_windows = true;
         let options = &options;
         let mut attempt = 0u32;
         let error = loop {
@@ -3008,6 +3020,19 @@ async fn visit(
     serialise: Arc<std::sync::atomic::AtomicBool>,
     answered: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<Visit, SshError> {
+    // An address nothing has said to be a network device may be a Windows
+    // computer: asked before anything is sent, telnet's login included.
+    if known.is_none_or(|n| !n.class.is_infrastructure()) {
+        if let Some(why) =
+            crate::windowshost::listens_as_windows(address, crate::windowshost::LOOK).await
+        {
+            answered.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(SshError::WindowsHost {
+                host: address.to_string(),
+                why,
+            });
+        }
+    }
     let (tx, mut rx) = mpsc::channel::<SshProgress>(32);
     let forward = events.clone();
     let flag = Arc::clone(&serialise);

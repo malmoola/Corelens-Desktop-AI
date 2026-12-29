@@ -47,6 +47,7 @@ import { Leaving } from './components/Leaving';
 import { StatusLine } from './components/StatusLine';
 import { ChangeApproval } from './components/ChangeApproval';
 import { ApiChangeApproval } from './components/ApiChangeApproval';
+import { PlanCard } from './components/PlanCard';
 import { InvestigationApproval } from './components/Investigations';
 import { DiagramRequests } from './components/DiagramRequests';
 import { DiscoveryApproval } from './components/DiscoveryApproval';
@@ -441,6 +442,7 @@ export default function App() {
         <ErrorBoundary what="The AI chat"><AiChat room={dockRoom({ w: vw, rem })} /></ErrorBoundary>
         <ErrorBoundary what="The change approval"><ChangeApproval /></ErrorBoundary>
         <ErrorBoundary what="The API change approval"><ApiChangeApproval /></ErrorBoundary>
+        <ErrorBoundary what="The plan's card"><PlanCard /></ErrorBoundary>
         <ErrorBoundary what="The investigation approval"><InvestigationApproval /></ErrorBoundary>
         <ErrorBoundary what="The discovery approval"><DiscoveryApproval /></ErrorBoundary>
         <ErrorBoundary what="The assistant's drawing"><DiagramRequests /></ErrorBoundary>

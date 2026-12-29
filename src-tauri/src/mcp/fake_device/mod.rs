@@ -1703,6 +1703,12 @@ impl FakeDevice {
         panos::pending_elsewhere(&mut self.shared.lock().unwrap(), owner, lines);
     }
 
+    /// PAN-OS: another administrator loads a saved file into the candidate
+    /// and leaves it there.
+    pub fn loaded_elsewhere(&self, owner: &str, line: &str) {
+        panos::loaded_elsewhere(&mut self.shared.lock().unwrap(), owner, line);
+    }
+
     /// PAN-OS: every change pending in the candidate, as `(administrator,
     /// line)`.
     pub fn candidate_pending(&self) -> Vec<(String, String)> {

@@ -534,9 +534,11 @@ fn lines_of(m: Mechanism, t: &Target, reverse: &Option<Vec<String>>) -> Vec<Stri
             "request config-lock add comment \"corelens <rollback>\"".to_string(),
             "configure".into(),
             format!("run {}", platform::PANOS_PENDING),
+            format!("run {}", platform::PANOS_CHANGES),
+            format!("run {}", platform::PANOS_DIFF),
             format!("load config from {file}"),
             format!("run {}", platform::PANOS_DIFF),
-            "commit partial admin <login>".into(),
+            platform::Admin::WHOLE_COMMIT.into(),
             "exit".into(),
             "request config-lock remove".into(),
         ],
@@ -579,7 +581,7 @@ fn plan_words(m: Mechanism, t: &Target) -> String {
     match (m, t.platform) {
         (Mechanism::ReverseLines, Platform::FortiOs) => format!("A counter-change: the lines listed are typed in a configuration transaction of their own and committed, only while the blocks the change touched still read as they did after it; if they have moved since, nothing is typed and a rollback is proposed again from what they hold then. If the device refuses a line, the transaction is aborted and nothing is committed. No reboot and no revision restore. {only}"),
         (Mechanism::ReverseLines, _) => format!("The lines listed are typed in configuration mode, and only while the device holds what they were worked out from; if it has moved since, nothing is typed and a rollback is proposed again from what it holds then. {only}"),
-        (_, Platform::PanOs) => format!("A commit lock and the configuration lock are taken, so that nobody else commits or types into the candidate meanwhile, and whose changes are pending in the candidate is read: loading the file replaces the whole candidate, so nothing is loaded while any administrator, this login included, has pending changes. The file saved before the change is loaded, `{}` is read, and the candidate is committed for this login only (<login> is the login Corelens uses) if that shows nothing beyond the diff here; otherwise this login's candidate is reverted, nothing is committed, and a new proposal says what else would be undone. If the loaded file cannot be reverted, both locks are kept, so that nobody commits it, and the record says how to clear it. {only}", platform::PANOS_DIFF),
+        (_, Platform::PanOs) => format!("A commit lock and the configuration lock are taken, so that nobody else commits or types into the candidate meanwhile, and whose changes are pending in the candidate is read: loading the file replaces the whole candidate, so nothing is loaded while any administrator, this login included, has pending changes. The file saved before the change is loaded, `{}` is read, and the candidate is committed if that shows nothing beyond the diff here; otherwise the candidate is reverted, nothing is committed, and a new proposal says what else would be undone. If the loaded file cannot be reverted, both locks are kept, so that nobody commits it, and the record says how to clear it. {only}", platform::PANOS_DIFF),
         (Mechanism::AbortSession, _) => {
             let preview = platform::preview_command(t.platform, t.checkpoint.as_ref().unwrap_or(&Checkpoint::None)).unwrap_or_default();
             format!("First `{preview}` is read, then `{}`: the session is aborted only if the diff shows nothing beyond the diff here and the one session waiting on the commit timer is this change's own; otherwise nothing is sent and a new proposal says what else would be undone. {only}", platform::eos::SESSIONS)
@@ -1722,7 +1724,7 @@ async fn restore(
                 .into_iter()
                 .zip(admin.whole_candidate_unlocks(false).into_iter().rev())
             {
-                if let Err(e) = cli.must(&lock).await {
+                if let Err(e) = platform::panos_done(cli, &lock, platform::LOCKED).await {
                     for unlock in taken.into_iter().rev() {
                         let _ = cli.run(unlock).await;
                     }
@@ -1739,7 +1741,7 @@ async fn restore(
                 }
                 return Step::Failed(e);
             }
-            match platform::panos_pending_read(cli, true).await {
+            match platform::panos_pending_read(cli, admin, true).await {
                 Ok(names) if names.is_empty() => {}
                 Ok(names) => {
                     panos_rollback_leave(cli, admin, false).await;
@@ -1754,7 +1756,14 @@ async fn restore(
                     return Step::Failed(format!("{e}; nothing was loaded"));
                 }
             }
-            if let Err(e) = cli.must(&format!("load config from {file}")).await {
+            // And that the candidate is the running configuration: the load
+            // replaces it, and what follows commits or reverts it whole.
+            if let Err(e) = platform::panos_untouched(cli).await {
+                panos_rollback_leave(cli, admin, false).await;
+                return Step::Failed(format!("{e}; nothing was loaded"));
+            }
+            let load = format!("load config from {file}");
+            if let Err(e) = platform::panos_done(cli, &load, "config loaded from").await {
                 return match panos_unload(cli, admin, &file, secrets).await {
                     Ok(()) => {
                         panos_rollback_leave(cli, admin, false).await;
@@ -1778,6 +1787,19 @@ async fn restore(
                     };
                 }
             };
+            if platform::preview_lines(platform, &preview).is_empty() {
+                let why = format!(
+                    "`{}` after loading {file} shows no difference that can be read, so what a commit would undo is not known",
+                    platform::PANOS_DIFF
+                );
+                return match panos_unload(cli, admin, &file, secrets).await {
+                    Ok(()) => {
+                        panos_rollback_leave(cli, admin, false).await;
+                        Step::Failed(format!("{why}, and nothing was committed"))
+                    }
+                    Err(left) => Step::Failed(format!("{why}, so nothing was committed; {left}")),
+                };
+            }
             let extra = beyond(&preview, platform, false, c, pt, raw, secrets);
             if !extra.is_empty() {
                 let why = format!(
@@ -1793,7 +1815,7 @@ async fn restore(
                     Err(left) => Step::Failed(format!("{why}, so nothing was committed; {left}")),
                 };
             }
-            if let Err(e) = platform::panos_commit(cli, admin).await {
+            if let Err(e) = platform::panos_commit(cli, platform::Admin::WHOLE_COMMIT).await {
                 if e.starts_with(platform::COMMIT_UNANSWERED) {
                     return Step::Failed(e);
                 }
@@ -1913,11 +1935,19 @@ async fn panos_unload(
     file: &str,
     secrets: &redact::Secrets,
 ) -> Result<(), String> {
-    let revert = admin.revert();
-    let reverted = cli.must(&revert).await;
-    let pending = platform::panos_pending_read(cli, true).await;
+    let revert = platform::Admin::WHOLE_REVERT;
+    let reverted = cli.must(revert).await;
+    let mut pending = platform::panos_pending_read(cli, admin, true).await;
+    if reverted.is_ok() && pending.is_ok() && !admin.partial {
+        // No list there says a file is still loaded: the comparison does.
+        if let Err(e) = platform::panos_untouched(cli).await {
+            pending = Err(e);
+        }
+    }
     let why = match (&reverted, &pending) {
-        (_, Ok(names)) if !names.iter().any(|n| n == &admin.name) => return Ok(()),
+        // Both: a file that is loaded names nobody in that list, so an empty
+        // one says nothing of a revert that was refused.
+        (Ok(_), Ok(names)) if !names.iter().any(|n| n == &admin.name) => return Ok(()),
         (Err(e), _) => format!(
             "`{revert}` did not take it back out ({})",
             gate_line(e, secrets)

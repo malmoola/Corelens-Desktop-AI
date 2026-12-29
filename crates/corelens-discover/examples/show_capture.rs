@@ -80,10 +80,13 @@ async fn main() {
         ssh: SshOptions {
             port,
             connect_timeout: Duration::from_secs(10),
+            silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+            prompt_wait: None,
             auth_timeout: Duration::from_secs(60),
             command_timeout: Duration::from_secs(60),
             login_transcript: None,
             support_capture: None,
+            refuse_windows: false,
             max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
         },
         second_factor: false,

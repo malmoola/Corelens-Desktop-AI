@@ -43,6 +43,7 @@ mod connected;
 mod db;
 mod device_ledger;
 mod device_port;
+mod device_wait;
 mod diagnose;
 mod discovery;
 mod endpoint_history;
@@ -62,6 +63,7 @@ mod meraki;
 mod meraki_scope;
 mod migrate;
 mod neighbours;
+mod plan;
 mod policy;
 mod query;
 mod samples;
@@ -72,6 +74,7 @@ mod timetravel;
 mod updater;
 mod vault_commands;
 mod whatif;
+mod windows;
 mod workspace_settings;
 mod workspace_transfer;
 mod workspaces;
@@ -446,6 +449,9 @@ fn after_the_last_process(conn: &rusqlite::Connection) {
             &format!("could not close interrupted API changes: {e}"),
         ),
     }
+    if let Err(e) = plan::store::close_interrupted(conn) {
+        applog::warn("plan", &format!("could not close interrupted plans: {e}"));
+    }
     match db::mark_abandoned_runs(conn) {
         Ok(0) => {}
         Ok(n) => applog::info(
@@ -648,6 +654,7 @@ fn main() {
         .manage(mcp::McpState::default())
         .manage(mcp::changes::ChangeHub::default())
         .manage(mcp::changes::api::ApiHub::default())
+        .manage(plan::PlanHub::default())
         .manage(diagnose::DiagnoseHub::default())
         .manage(ai::AiState::default())
         .manage(AppState {
@@ -673,6 +680,7 @@ fn main() {
             if let Ok(conn) = app.state::<AppState>().db.lock() {
                 after_the_last_process(&conn);
                 shared::known_as(&conn);
+                device_wait::load(&conn);
             }
             // The ledger is pruned to its retention only where each anchor
             // can be signed, which needs the vault: at start it is locked,
@@ -855,6 +863,7 @@ fn main() {
             ai::ai_models,
             ai::ai_test_connection,
             ai::ai_context_check,
+            ai::ai_context_load,
             ai::ai_chat_history,
             ai::ai_chat_clear,
             ai::ai_chat_export,
@@ -887,6 +896,13 @@ fn main() {
             mcp::changes::api::api_change_decide,
             mcp::changes::api::api_change_rollback,
             mcp::changes::api::api_change_preflight,
+            plan::plan_list,
+            plan::plan_decide,
+            plan::plan_continue,
+            plan::plan_stop,
+            plan::plan_undo,
+            ai::job::job_state_get,
+            ai::job::job_state_clear,
             mcp::changes::api::proposal_download,
             diagnose::diagnose_start,
             diagnose::meraki::diagnose_meraki_start,

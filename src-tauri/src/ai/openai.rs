@@ -602,6 +602,54 @@ pub fn lmstudio_models_url(base: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Where LM Studio loads a model, and where it unloads one (its REST API
+/// from 0.4.0 on, checked 2026-12-28).
+pub fn lmstudio_load_urls(base: &str) -> Option<(String, String)> {
+    let list = lmstudio_models_url(base)?;
+    Some((format!("{list}/load"), format!("{list}/unload")))
+}
+
+/// The ids of `model`'s loaded instances in LM Studio's list, each with the
+/// context it was loaded with. Empty where the list does not name it.
+pub fn lmstudio_instances(v: &Value, model: &str) -> Vec<(String, Option<u64>)> {
+    let model = model.trim();
+    v["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|m| {
+            let instances = m["loaded_instances"].as_array()?;
+            let is_it = m["key"].as_str() == Some(model)
+                || instances.iter().any(|i| i["id"].as_str() == Some(model));
+            is_it.then(|| {
+                instances
+                    .iter()
+                    .filter_map(|i| {
+                        Some((
+                            i["id"].as_str()?.to_string(),
+                            i["config"]["context_length"].as_u64(),
+                        ))
+                    })
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// The key LM Studio loads `model` by: a model may be chosen by the id of
+/// a loaded instance. `None` where its list does not name the model.
+pub fn lmstudio_key(v: &Value, model: &str) -> Option<String> {
+    let model = model.trim();
+    v["models"].as_array()?.iter().find_map(|m| {
+        let key = m["key"].as_str()?;
+        let is_it = key == model
+            || m["loaded_instances"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|i| i["id"].as_str() == Some(model)));
+        is_it.then(|| key.to_string())
+    })
+}
+
 /// What LM Studio says of `model`: the context it is loaded with, and the
 /// most the model can hold. As documented (checked 2026-12-17): `models[]`
 /// with `key`, `max_context_length` and `loaded_instances[]`, each with its

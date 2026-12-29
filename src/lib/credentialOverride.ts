@@ -37,7 +37,7 @@ export interface SnmpOverride {
 /** What `ipc.saveCredential` is given, minus the id. */
 export interface CredentialDraft {
   label: string;
-  kind: 'ssh' | 'snmp' | 'sftp';
+  kind: 'ssh' | 'snmp' | 'sftp' | 'windows';
   username: string;
   secret: string;
   secondSecret?: string;
@@ -80,13 +80,23 @@ export function snmpOverrideProblem(o: SnmpOverride): string | null {
   return null;
 }
 
-export function sshDraft(device: string, o: SshOverride): CredentialDraft {
+/**
+ * One device's own login, or with `project` one for all of them.
+ *
+ * A device's own domain account (`DOMAIN\\name`, `name@domain`) is kept as a
+ * Windows login of that device alone: it still opens that device's sessions,
+ * and no discovery offers it to the network devices in turn, where each try
+ * would count towards locking the account.
+ */
+export function sshDraft(device: string, o: SshOverride, project = false): CredentialDraft {
+  const domain = !project && /[\\@]/.test(o.username);
   return {
     label: overrideLabel('ssh', device, o.username),
-    kind: 'ssh',
+    kind: domain ? 'windows' : 'ssh',
     username: o.username.trim(),
     secret: o.password,
     secondSecret: o.enable || undefined,
+    ...(domain ? { detail: 'device' } : {}),
   };
 }
 

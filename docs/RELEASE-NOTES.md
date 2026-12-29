@@ -2,6 +2,84 @@
 
 Newest first.
 
+## 2.34.0 — 2026-12-29
+
+Ask AI carries out a whole job on your firewalls and Windows servers from
+your own document, approved once.
+
+**Added**
+- **One approval for a whole job.** Ask AI turns your document into a plan
+  over several devices. The card shows every line, check and undo and where
+  in your document it comes from. Approved, it runs without asking again and
+  stops at the first step that fails. A repair with any new line comes back
+  for your approval.
+- **Take it all back.** One button undoes a plan, last step first. Commands
+  that cannot be undone are marked.
+- **Windows servers.** Ask AI reads a Windows server over remote PowerShell
+  and changes it through a plan: groups, accounts, group policy, signing a
+  certificate.
+- **Certificates between a Palo Alto firewall and your Windows authority.** A
+  plan makes the request on the firewall, has it signed and puts the
+  certificate back. The private key stays on the firewall.
+- **Long jobs keep their thread.** Where a job stands is written down after
+  every step and shown above the chat. Work runs in parts of at most seven
+  steps, with a pause for your review if you want one.
+- **A login type for Windows servers** in Saved logins. It is never offered
+  to a network device.
+- **The context size of a local model** has a slider, up to what the model
+  holds. LM Studio (0.4.0 or later) can load the model with that size from
+  Corelens.
+- **Wait for a slow device** is one setting, 15 to 180 seconds and 30 unless
+  you change it, in the start screen's Settings
+  under Terminal and in Discover under Advanced.
+  Discovery, backups, the terminal and Ask AI all follow it.
+- **Documents in more formats**: HTML, CSV, JSON and YAML, and files built
+  from tasks or manuals as well as numbered runbooks.
+
+**Changed**
+- **Discovery stays inside the subnets you list.** With none listed and
+  Discover everything not ticked, only the addresses you start from are
+  logged in to.
+- **Discovery sends no login to a Windows computer**, whatever is ticked.
+- **A saved login written as DOMAIN\name or name@domain is no longer tried on
+  every device in turn.** Choose it as the run's login, or save it on the
+  device.
+- **A local model is told about the everyday tools first** and adds the
+  others when it needs them, which leaves it more room.
+- Ollama is asked for 64K of context unless you set another size.
+
+**Fixed**
+- **Changes and their rollback work on a real Palo Alto firewall.** They had
+  only been tried on a simulated one. Paging is turned off, so the whole
+  configuration is read; the tree the firewall prints and the lines its
+  comparison prints are read in one form; a rollback commits the way the
+  firewall allows after a saved file is loaded; and a file another
+  administrator loaded is never lost or committed. Met on a PA-220 with
+  PAN-OS 10.2.
+- **A device that is slow to sign in is waited for.** Corelens gave up when a
+  device had not finished opening its SSH session within 8 to 10 seconds. It
+  now waits 30 seconds for the first answer. An address where nothing takes
+  the connection is still given up on after 8 to 10.
+- **A device that takes the login and shows no prompt** is said to, with its
+  own last words, instead of blaming the VPN.
+- **An answer that says a change was proposed when none was** is caught, and
+  the model is asked to propose it. Small local models did this at times.
+- **A plan waits for a firewall that is away after its own commit**, for 2
+  minutes, and longer where you choose a longer wait. A Palo Alto commit is
+  waited for at least half an hour.
+
+**Known**
+- Behind a jump server, a Windows computer is recognised only by its SSH
+  server.
+- A plan that stopped cannot be repaired once Corelens was closed, since what
+  was typed on its card is never kept. Ask for a new plan of what is left.
+- Signing in to a firewall or its VPN with an Active Directory account was set
+  up in the lab and not tried with a person's account.
+- Loading a model in LM Studio with a chosen context size was not tried
+  against LM Studio itself.
+- PAN-OS 10.2 has no command that moves a GlobalProtect client
+  authentication entry; do that in its web page.
+
 ## 2.33.1 — 2026-12-28
 
 Diagnose network reads a Palo Alto firewall's routes correctly.

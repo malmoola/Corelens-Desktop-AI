@@ -591,5 +591,5 @@ fn every_example_the_tool_and_the_prompt_give_is_a_form_a_platform_takes() {
 fn a_probe_s_limit_covers_its_waits_and_fits_the_whole_call() {
     let waits = Duration::from_secs(u64::from(PROBE_MAX_COUNT * PROBE_MAX_WAIT_S));
     assert!(PING > waits, "{PING:?} for {waits:?} of waiting");
-    assert!(TRACEROUTE >= PING && TRACEROUTE + CONNECT < WHOLE);
+    assert!(TRACEROUTE >= PING && TRACEROUTE + CONNECT < crate::device_wait::whole());
 }

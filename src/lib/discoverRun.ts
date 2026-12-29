@@ -106,6 +106,8 @@ export function reasonFor(code: string): string {
       return t('discover.failure.loginTimeout');
     case 'no_prompt':
       return t('discover.failure.noPrompt');
+    case 'windows_host':
+      return t('discover.failure.windowsHost');
     case 'error':
       return t('discover.failure.notOpened');
     case 'connection':
@@ -129,7 +131,7 @@ export function reasonFor(code: string): string {
 
 /** The failures of a device that never took a connection: whatever its log
  *  ends with, the device itself said nothing. */
-const NEVER_ANSWERED = new Set(['no_answer', 'name_unknown', 'connection_refused']);
+const NEVER_ANSWERED = new Set(['no_answer', 'name_unknown', 'connection_refused', 'windows_host']);
 
 /**
  * What a failed device's log last says, to go beside why it failed, or null

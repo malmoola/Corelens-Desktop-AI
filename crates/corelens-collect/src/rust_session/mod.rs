@@ -781,6 +781,7 @@ fn not_opened(e: &SshError) -> Option<&'static str> {
         }
         // No route to it, or the system's own wait ran out: nothing answered.
         SshError::Connect { .. } => Some(crate::failure::NO_ANSWER),
+        SshError::WindowsHost { .. } => Some(crate::failure::WINDOWS_HOST),
         _ => None,
     }
 }
@@ -2629,6 +2630,7 @@ impl RustSession {
             port,
             connect_timeout: Duration::from_millis(connect_ms.max(1000)),
             auth_timeout: Duration::from_millis(auth_ms.max(1000)),
+            refuse_windows: true,
             ..Default::default()
         };
         let mut extra: HashMap<String, Value> = HashMap::new();

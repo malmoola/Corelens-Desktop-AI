@@ -176,7 +176,8 @@ function heldParent(changes: Record<string, Change>, c: Change): Change | null {
  *  later does not open again until something new is proposed about it. */
 export function nextToOpen(changes: Record<string, Change>, dismissed: ReadonlySet<string> = new Set()): string | null {
   const first = Object.values(changes)
-    .filter((c) => c.status === 'pending' && c.source !== 'diagnose' && !dismissed.has(c.id))
+    // A plan's steps are decided under the plan's own card.
+    .filter((c) => c.status === 'pending' && c.source !== 'diagnose' && c.source !== 'plan' && heldParent(changes, c)?.source !== 'plan' && !dismissed.has(c.id))
     .sort((a, b) => a.createdMs - b.createdMs)[0];
   if (!first) return null;
   return heldParent(changes, first)?.id ?? first.id;

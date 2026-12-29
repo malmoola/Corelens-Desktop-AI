@@ -402,11 +402,13 @@ pub(super) async fn open_login<'h>(
     let options = SshOptions {
         port,
         connect_timeout: CONNECT,
-        command_timeout: COMMAND,
+        command_timeout: crate::device_wait::command(),
         ..SshOptions::default()
     };
+    // Under a device's timer its own allowance is shorter.
+    let limit = crate::device_wait::login();
     let connected = tokio::time::timeout(
-        Duration::from_millis(safety::LOGIN_MS as u64),
+        limit,
         connect_first_accepted(&address, &logins, options, Arc::clone(&store), None),
     )
     .await;
@@ -418,7 +420,7 @@ pub(super) async fn open_login<'h>(
             return Err(format!(
                 "{} ({place}) did not finish logging in within {}s. Is the VPN still connected?",
                 device.label(),
-                safety::LOGIN_MS / 1000
+                limit.as_secs()
             ))
         }
     };
@@ -483,9 +485,9 @@ pub(super) async fn open_login<'h>(
             ));
         }
     }
-    // PAN-OS prints its configuration as `set` lines in this session, the
-    // form its comparisons and the record read: a setting of the session,
-    // not of the device.
+    // Configuration mode answers in `set` lines in this session: a setting
+    // of the session, not of the device. `show config running` prints its
+    // tree all the same ([`platform::panos_text`]).
     if platform == Platform::PanOs {
         let _ = dev.run("set cli config-output-format set").await;
     }
@@ -535,6 +537,9 @@ pub(super) async fn read_running(s: &mut Session<'_>) -> Result<String, String> 
             "{} would not show its configuration: {why}",
             s.label
         ));
+    }
+    if s.platform == Platform::PanOs {
+        return platform::panos_text::as_set_lines(&out);
     }
     Ok(out.replace("\r\n", "\n"))
 }

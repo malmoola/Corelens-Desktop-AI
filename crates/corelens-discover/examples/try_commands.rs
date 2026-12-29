@@ -53,6 +53,8 @@ async fn main() {
 
     let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
     let options = SshOptions {
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+        prompt_wait: None,
         port,
         // CV_CONNECT: seconds to wait for the banner; a PAN-OS management plane took 15.
         connect_timeout: Duration::from_secs(
@@ -71,6 +73,7 @@ async fn main() {
         ),
         login_transcript: None,
         support_capture: None,
+        refuse_windows: false,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     };
     let credentials = Credentials {

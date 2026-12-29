@@ -219,6 +219,25 @@ pub(super) fn check_said(r: &checks::CheckRow) -> String {
 /// The name of the check that every pushed line took effect.
 const TOOK_EFFECT: &str = "every line took effect";
 
+/// [`held_for_comparison`], or held because no check could be planned at
+/// all for what the change touches.
+pub(super) fn held_unchecked(t: &super::Target) -> bool {
+    let took: Vec<bool> = t
+        .verification
+        .iter()
+        .filter(|v| v.command == TOOK_EFFECT)
+        .map(|v| v.ok)
+        .collect();
+    held_for_comparison(t)
+        || (t.status == TargetStatus::VerifyFailed
+            && t.confirm_by_ms.is_none()
+            && t.checks
+                .as_ref()
+                .is_some_and(|c| c.rows.is_empty() && c.regressions == 0)
+            && !took.is_empty()
+            && took.iter().all(|ok| *ok))
+}
+
 /// Whether a device was held, with no timer of its own, only because some
 /// reads are the engineer's to compare: every line took effect, every
 /// other check was compared, and nothing regressed. Keeping such a change
@@ -1250,7 +1269,7 @@ pub(super) async fn refused_line(
     // would be committed by whoever commits next: whose changes are pending
     // is read again.
     let left = if platform == Platform::PanOs {
-        let read = platform::panos_pending_read(cli, false).await;
+        let read = platform::panos_pending_read(cli, admin, false).await;
         change.targets[i]
             .rollback
             .extend(gate_exchanges(cli.take(), secrets));
@@ -1614,6 +1633,9 @@ async fn read_running_limited(
         None => cli.run(platform.running_command()).await?,
     };
     let _ = cli.take();
+    if platform == Platform::PanOs && platform::refused(&out).is_none() {
+        return platform::panos_text::as_set_lines(&out);
+    }
     Ok(out.replace("\r\n", "\n"))
 }
 

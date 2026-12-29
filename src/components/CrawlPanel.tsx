@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { dockOwnerWindow } from '../lib/dockWindow';
 import { t } from '../i18n';
+import { DeviceWait } from './DeviceWait';
 import { EmptyState } from './EmptyState';
 import { useRovingTabindex } from './useRovingTabindex';
 import { pickedByRole, roleCounts } from '../lib/deviceRoles';
@@ -1380,7 +1381,7 @@ export function CrawlPanel({
           ? 'Neighbours of the kinds ticked below are followed wherever they are; the subnets above only add public ranges.'
           : subnets.length
             ? 'Nothing outside the subnets above is logged in to. A neighbour outside is drawn from what its neighbour said and left alone.'
-            : 'No subnets listed, so the crawl has no boundary. List one to stay on a site, or tick this to say so on purpose.'}
+            : 'No subnets listed, so only the addresses you start from are logged in to; their neighbours are drawn. List a subnet to follow them inside it, or tick this to follow them everywhere.'}
       </span>
 
       {/* Chosen before the run, because a connection attempt to a phone or a
@@ -1935,6 +1936,7 @@ export function CrawlPanel({
         </label>
         <button type="button" className="cv-btn" data-action="import-captures" disabled={running || collecting || !importFolder.trim()} onClick={importCaptures}>{t('collect.import')}</button>
       </div>
+      <DeviceWait disabled={running} />
       {/* The collector's retries and pacing: for large networks whose
           devices time out or throttle logins. They govern every run of the
           collector started here, and are kept with the project; the
@@ -1993,6 +1995,7 @@ export function CrawlPanel({
               <li>{t('discover.uses.diagnostic')}</li>
               <li>{t('discover.uses.push')}</li>
               <li>{t('discover.uses.pace')}</li>
+              <li>{t('discover.uses.deviceWait')}</li>
               <li>{t('discover.uses.seedRanges')}</li>
               <li>{t('discover.uses.dryRun')}</li>
             </ul>

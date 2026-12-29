@@ -1128,10 +1128,13 @@ fn options(port: u16) -> CrawlOptions {
         ssh: SshOptions {
             port,
             connect_timeout: Duration::from_secs(5),
+            silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+            prompt_wait: None,
             auth_timeout: Duration::from_secs(10),
             command_timeout: Duration::from_secs(10),
             login_transcript: None,
             support_capture: None,
+            refuse_windows: false,
             max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
         },
         ..Default::default()
@@ -1793,6 +1796,7 @@ async fn silent_listener(ip: &str) -> (u16, Arc<std::sync::atomic::AtomicUsize>)
 fn quick(port: u16) -> CrawlOptions {
     let mut o = options(port);
     o.ssh.connect_timeout = Duration::from_millis(300);
+    o.ssh.silent_wait = Duration::from_millis(300);
     o
 }
 
@@ -2178,6 +2182,7 @@ async fn devices_are_visited_side_by_side() {
         async move {
             let mut opts = quick(port);
             opts.ssh.connect_timeout = connect_timeout;
+            opts.ssh.silent_wait = connect_timeout;
             opts.retries = 0;
             opts.concurrency = concurrency;
             let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));

@@ -1632,6 +1632,7 @@ fn logged(e: &SshError) -> String {
             format!("{what} was not answered within {}s", wait.as_secs())
         }
         SshError::Hop { .. } => "the way through another device did not land".into(),
+        SshError::WindowsHost { .. } => "a Windows computer; no login was sent".into(),
         SshError::KeyExchange { again, .. } => format!(
             "the key exchange did not complete{}",
             if *again {
@@ -1691,7 +1692,8 @@ fn failed_at(e: &SshError) -> Option<&str> {
         | SshError::NoPrompt { host }
         | SshError::Protocol { host, .. }
         | SshError::Unanswered { host, .. }
-        | SshError::KeyExchange { host, .. } => Some(host),
+        | SshError::KeyExchange { host, .. }
+        | SshError::WindowsHost { host, .. } => Some(host),
         _ => None,
     }
 }

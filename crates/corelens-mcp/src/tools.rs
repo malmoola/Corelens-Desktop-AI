@@ -145,6 +145,101 @@ fn show() -> Value {
     })
 }
 
+fn windows_read() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "target": target_arg(),
+            "command": { "type": "string", "minLength": 1, "description": "One PowerShell pipeline that only reads, for example: Get-ADGroupMember 'Firewall-Admins' | Select-Object SamAccountName" },
+            "login": { "type": "string", "description": "Name of a saved Windows login, only when the engineer said which" }
+        },
+        "required": ["target", "command"],
+        "additionalProperties": false
+    })
+}
+
+/// The steps of a plan, or of a repair.
+fn plan_steps() -> Value {
+    let lines = json!({ "type": "array", "items": { "type": "string" } });
+    json!({
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "properties": {
+                "target": { "type": "string" },
+                "title": { "type": "string" },
+                "part": { "type": "string" },
+                "kind": { "type": "string", "enum": ["config", "command", "windows", "certificate", "check"] },
+                "commands": lines,
+                "check": lines,
+                "expect": lines,
+                "undo": lines,
+                "undo_note": { "type": "string" },
+                "source": { "type": "string" },
+                "save_as": { "type": "string" },
+                "login": { "type": "string" }
+            },
+            "required": ["target", "title", "kind", "source"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn plan() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "minLength": 1 },
+            "reason": { "type": "string", "minLength": 1 },
+            "constraints": { "type": "array", "items": { "type": "string" }, "description": "What must hold for the whole job" },
+            "steps": plan_steps()
+        },
+        "required": ["title", "reason", "steps"],
+        "additionalProperties": false
+    })
+}
+
+fn plan_repair() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "plan_id": { "type": "string" },
+            "why": { "type": "string", "description": "The cause, and what shows it" },
+            "steps": plan_steps()
+        },
+        "required": ["plan_id", "why", "steps"],
+        "additionalProperties": false
+    })
+}
+
+fn plan_id() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "plan_id": { "type": "string" } },
+        "additionalProperties": false
+    })
+}
+
+fn job_state() -> Value {
+    let list = json!({ "type": "array", "items": { "type": "string" } });
+    json!({
+        "type": "object",
+        "properties": {
+            "goal": { "type": "string", "minLength": 1, "description": "The same words in every call of one job" },
+            "completed": list,
+            "in_progress": list,
+            "next": list,
+            "constraints": list,
+            "decisions": list,
+            "part_done": { "type": "boolean" },
+            "job_done": { "type": "boolean" }
+        },
+        "required": ["goal"],
+        "additionalProperties": false
+    })
+}
+
 fn investigation() -> Value {
     json!({
         "type": "object",
@@ -532,7 +627,7 @@ fn propose_discovery() -> Value {
             "credential": { "type": "string", "description": "a saved SSH login's label; none: the project's first saved login; not for sweep" },
             "max_hops": { "type": "integer", "minimum": 0, "maximum": 6 },
             "max_devices": { "type": "integer", "minimum": 1, "maximum": 500 },
-            "within": { "type": "array", "items": { "type": "string" }, "description": "subnets a follow stays inside" },
+            "within": { "type": "array", "items": { "type": "string" }, "description": "subnets a follow stays inside; without one only the targets are logged in to" },
             "why": { "type": "string" }
         },
         "required": ["engine", "targets", "why"],
@@ -933,6 +1028,36 @@ pub const TOOLS: &[Tool] = &[
         schema: show,
     },
     Tool {
+        name: "run_windows_read",
+        title: "Run a read-only command on a Windows server",
+        description: "Signs in to a Windows server of the project over remote PowerShell (WinRM, port 5985) with the login saved on that device or the one saved for Windows servers, and runs one PowerShell command that only reads. Taken: Get- cmdlets for Active Directory, group policy, certificates, NPS, DNS, DHCP, network, services, processes and events (Get-ADGroupMember, Get-ADUser, Get-GPO, Get-NpsRadiusClient, Get-WinEvent, Get-Service and the like), Resolve-DnsName, Test-NetConnection, and to shape the answer Select-Object, Where-Object, Sort-Object, Group-Object, Measure-Object, Format-List, Format-Table; also certutil -dump, -store, -verify, -catemplates, -getreg, -view, netsh nps show, w32tm /query, gpresult /r, whoami. One pipeline, on one line, text in single quotes, no variable but $_, no assignment, no method call. Anything that changes the server is refused.",
+        open_world: true,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: windows_read,
+    },
+    Tool {
+        name: "propose_plan",
+        title: "Propose a whole job as one plan",
+        description: "Proposes every step of a job over one or more devices for one approval, written from the engineer's document. Each step: target (the device), title, kind, commands (exact, one per entry), check (commands that only read), expect (texts the check must print), source (document and section), part (as the document names it). kind config: configuration lines of a network device, without configure or commit, with check and expect; command: commands that act on a network device and are no configuration; windows: PowerShell on a Windows server, with check and with undo or undo_note; certificate, on a Palo Alto firewall, one line: request certificate NAME common-name \"TEXT\" [ca], with save_as for the request, or import certificate NAME from <from:SAVED>, which commits (no other step on that firewall between the two); check: reads only. A secret is <secret-typed-at-approval:NAME>, the same NAME wherever the same secret goes, typed by the engineer on the card. A certificate or request that a step's check prints is kept with save_as NAME and written to a file on a Windows server later with Set-Content FILE -Value <from:NAME>. A windows command is one pipeline of full cmdlet names with the values written out: no variable, no second command, no alias. Refused: deletes (disable instead), the local admin or Administrator account, the way the device is managed, anything that opens a window. After the approval the steps run in order without asking; the first that fails stops it.",
+        open_world: true,
+        changes: true,
+        long_running: true,
+        records: false,
+        schema: plan,
+    },
+    Tool {
+        name: "repair_plan",
+        title: "Put a failed step of a plan right",
+        description: "For a plan stopped at a failed step: the steps that put it right, the corrected command of the failed step among them. A step of the plan sent again line for line runs at once; one with any other line waits on the plan's card for the engineer. They run before the failed step's check is read again and the plan goes on. At most 5 steps in one plan.",
+        open_world: true,
+        changes: true,
+        long_running: true,
+        records: false,
+        schema: plan_repair,
+    },
+    Tool {
         name: "propose_config_change",
         title: "Propose a configuration change",
         description: "Proposes configuration commands for one device of the open project (target and commands), or for several (batch). Corelens reads the running configuration (Junos, IOS XR: tries the lines in the candidate, discarded), shows every line it will type, the diff and the risk; a high-risk device (interfaces shut, routing, access lists, spanning tree, trunks, and every hard-risk line: reload, erase, the management interface or VLAN, the default route, AAA, VTY lines, keys, users) needs the device's name typed as well. Waits until the engineer approves or denies (10 minutes, then it counts as denied). On approval Corelens snapshots the configuration, pushes the commands with the platform's own rollback ready (configure replace, checkpoint, commit confirmed), checks every line took effect, runs verify_commands, and stops a batch at the first failure; a failed verification can be rolled back in one click. The configuration is not saved: that is propose_save_config, a separate approval. Give commands in configuration-mode syntax for the device's platform, one per entry, sub-mode lines indented under the line that opens them; never include configure terminal, end, commit or write memory. Supported: Cisco IOS/IOS-XE, IOS XR, NX-OS, Aruba AOS-CX, Junos, FortiOS, PAN-OS, Arista EOS, Cisco ASA (single-context mode, not a standby unit). Never write a password, key, pre-shared key or community string into a line, and never the mark <removed-by-corelens>: such a line is refused. Write <secret-typed-at-approval> where its value goes, and the engineer types the value in the approval dialog; it is never shown to you. If the call ends before a decision (a client's own time limit), call get_change_status with the change id.",
@@ -981,6 +1106,26 @@ pub const TOOLS: &[Tool] = &[
         long_running: true,
         records: false,
         schema: change_status,
+    },
+    Tool {
+        name: "get_plan",
+        title: "Where a plan stands",
+        description: "Where a plan stands: steps done, under way, failed with what the device printed, and still to do, its constraints and decisions. Without plan_id, the newest.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: false,
+        schema: plan_id,
+    },
+    Tool {
+        name: "update_job_state",
+        title: "Write down where a long job stands",
+        description: "Keeps where a long job stands, apart from the conversation; it is sent with every later question. Call it after every step. completed, constraints and decisions add to what is kept; in_progress and next replace it. part_done closes a part of 5 to 7 steps for the engineer's review; job_done ends the job. A plan keeps its own.",
+        open_world: false,
+        changes: false,
+        long_running: false,
+        records: true,
+        schema: job_state,
     },
     Tool {
         name: "run_diagnostic",
@@ -1526,6 +1671,7 @@ mod tests {
                 "get_topology",
                 "get_config",
                 "run_show_command",
+                "run_windows_read",
                 "propose_config_change",
                 "propose_save_config",
                 "propose_device_command",
@@ -1562,6 +1708,8 @@ mod tests {
         // vendor API) ask for a change, and say so; every other tool but the
         // runbook record and the report reads and says that.
         let changing = [
+            "propose_plan",
+            "repair_plan",
             "propose_config_change",
             "propose_save_config",
             "propose_device_command",
@@ -1570,6 +1718,7 @@ mod tests {
         for t in list().as_array().unwrap() {
             let changes = changing.contains(&t["name"].as_str().unwrap());
             let records = [
+                "update_job_state",
                 "record_step",
                 "write_report",
                 "export_connected_devices",
@@ -1604,6 +1753,7 @@ mod tests {
                 .map(|t| t.name)
                 .collect::<Vec<_>>(),
             [
+                "update_job_state",
                 "record_step",
                 "write_report",
                 "export_connected_devices",
@@ -1620,6 +1770,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "run_show_command",
+                "run_windows_read",
+                "propose_plan",
+                "repair_plan",
                 "propose_config_change",
                 "propose_save_config",
                 "propose_device_command",
@@ -1659,6 +1812,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "propose_investigation",
+                "propose_plan",
+                "repair_plan",
                 "propose_config_change",
                 "propose_save_config",
                 "propose_device_command",
@@ -1747,6 +1902,10 @@ mod tests {
     // held to and one example of each platform's form.
     // +1_900: propose_device_command, for what acts on a device without
     // being configuration, with what it refuses and what it answers.
+    // +1_700: run_windows_read, with the commands it takes and how one is
+    // written so that it is taken.
+    // +6_000: a job as one plan, its repair, where it stands, and the state of
+    // a long job.
     const LIST_BUDGET: usize = 28_072
         + 8 * 1024
         + 1_236
@@ -1758,7 +1917,9 @@ mod tests {
         + 300
         + 6_700
         + 1_100
-        + 1_900;
+        + 1_900
+        + 1_700
+        + 6_000;
 
     #[test]
     fn the_list_stays_within_its_budget() {

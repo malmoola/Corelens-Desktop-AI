@@ -197,7 +197,7 @@ fn the_data_is_left_as_it_is_only_for_a_version_that_can_run_on_it() {
     // brings the step. Then this number follows.
     assert_eq!(
         db::SCHEMA_VERSION,
-        40,
+        41,
         "a schema step was added: decide whether {OLDEST_THAT_RUNS_ON_THIS_DATA} can still run on the data"
     );
 }

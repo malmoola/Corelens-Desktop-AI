@@ -103,10 +103,13 @@ async fn typing_at_a_busy_ssh_device_returns_and_goes_when_it_takes_more() {
     let options = SshOptions {
         port,
         connect_timeout: WAIT,
+        silent_wait: corelens_discover::ssh::SIGN_IN_WAIT,
+        prompt_wait: None,
         auth_timeout: WAIT,
         command_timeout: WAIT,
         login_transcript: None,
         support_capture: None,
+        refuse_windows: false,
         max_output_bytes: corelens_discover::ssh::DEFAULT_MAX_OUTPUT_BYTES,
     };
     let store = Arc::new(Mutex::new(HostKeyStore::new()));

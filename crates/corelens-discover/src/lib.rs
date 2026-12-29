@@ -109,6 +109,7 @@ pub mod vlans;
 pub mod vrftables;
 pub mod vyatta;
 pub mod walkfile;
+pub mod windowshost;
 pub mod wlc;
 
 pub use backup::{backup_path, is_inside, safe_component, BackupKind, BackupPathError};

@@ -187,7 +187,7 @@ pub fn net(platform: Platform) -> SafetyNet {
             s("the configuration saved to a named file, `save config to corelens-<id>.xml`, once `show config list admins` shows this login has no pending changes of its own; a commit lock (a configuration lock before PAN-OS 10.0) held while the lines are typed"),
             None,
             None,
-            s("under the commit and configuration locks, the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed for this login only (`commit partial admin <login>`), only while no administrator has pending changes, since loading replaces the whole candidate"),
+            s("under the commit and configuration locks, the saved file loaded (`load config from corelens-<id>.xml`), previewed with `show config diff`, and committed (`commit`: a release takes no partial commit after a load), only while no administrator has pending changes, since loading replaces the whole candidate"),
             s("persistent: a commit of this login's changes only (`commit partial admin <login>`); other administrators' pending changes are not committed"),
             s("only this login's candidate changes are reverted (`revert config partial admin <login>`); other administrators' pending changes stay as they were"),
         ),

@@ -67,6 +67,7 @@ pub async fn fetch(
         store,
         rejection: Arc::clone(&rejection),
         negotiated: Default::default(),
+        windows: None,
     };
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(Duration::from_secs(120)),
@@ -74,15 +75,17 @@ pub async fn fetch(
         ..Default::default()
     });
 
-    let connect = client::connect(config, (host, server.port), verifier);
-    let mut handle = match timeout(connect_timeout, connect).await {
-        Err(_) => {
-            return Err(SftpError::Ssh(SshError::ConnectTimeout {
-                host: host.to_string(),
-                timeout: connect_timeout,
-            }))
-        }
-        Ok(Err(e)) => {
+    let connected = crate::ssh::handshaken(
+        host,
+        server.port,
+        (connect_timeout, crate::ssh::sign_in_wait()),
+        config,
+        verifier,
+    )
+    .await
+    .map_err(SftpError::Ssh)?;
+    let mut handle = match connected {
+        Err(e) => {
             if let Some(why) = rejection.lock().unwrap().take() {
                 return Err(SftpError::Ssh(SshError::HostKeyChanged(why)));
             }
@@ -91,7 +94,7 @@ pub async fn fetch(
                 source: e,
             }));
         }
-        Ok(Ok(h)) => h,
+        Ok(h) => h,
     };
 
     let credentials = Credentials {

@@ -24,7 +24,7 @@ pub const TOOL_MODELS: &str = "qwen3, llama3.1, mistral-small3.1 or gpt-oss";
 /// Ollama's own default is a few thousand tokens, which the system prompt
 /// and the tool list alone exceed; it then drops the start of the request
 /// without saying so.
-pub const DEFAULT_NUM_CTX: u32 = 32_768;
+pub const DEFAULT_NUM_CTX: u32 = 65_536;
 
 /// The smallest and largest context length the setting accepts.
 pub const MIN_NUM_CTX: u32 = 2_048;
@@ -265,7 +265,17 @@ pub fn models_from(v: &Value) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// Whether `/api/show` says the model calls tools.
+/// The most context a model can hold, from what Ollama says of it
+/// (`model_info`, under the name of the model's own architecture).
+pub fn most_context(show: &Value) -> Option<u64> {
+    show["model_info"]
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.ends_with(".context_length"))
+        .and_then(|(_, v)| v.as_u64())
+}
+
+/// Whether the model calls tools, as Ollama's own listing says.
 pub fn calls_tools(show: &Value) -> Option<bool> {
     show["capabilities"]
         .as_array()

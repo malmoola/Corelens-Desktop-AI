@@ -1253,8 +1253,11 @@ stays on that site. A seed you typed is always dialled. Tick **Discover
 everything** to map an estate instead: every neighbour of a kind ticked
 under Log in to is then followed wherever its private address is, and the
 subnets you list only add public ranges the crawl may enter. With no
-subnets listed the crawl has no boundary either way, and the dry run says
-so. A public address is never logged in to unless a subnet you list names
+subnets listed and that box not ticked, only the addresses you start from are
+logged in to, and their neighbours are drawn. A Windows computer is sent no
+login at all, whatever is ticked under Log in to: an address nothing has
+identified yet is first looked at for the ports only Windows listens on, and
+an SSH server that says it runs on Windows is left before the login. A public address is never logged in to unless a subnet you list names
 it or it is one of the seeds, so a public range in the list is permission
 rather than a boundary; its row says so, and so does the dry run. The
 permission is for a neighbour there. Under the collector, an address there
@@ -1725,6 +1728,15 @@ it again to list them all. A device may answer a command with a reply Corelens
 cannot read: its row then says how many replies those were and names the
 commands, and the line the run ends with counts them. What the run concludes
 is missing whatever they held.
+
+**A device that is slow to sign in.** Corelens waits 30 seconds for a device's
+first answer over SSH, and as long again for the key exchange and for its first
+prompt. That suits nearly every device. For one that is slower still, raise
+**Wait for a slow device**, under Advanced here or in the start screen's Settings
+under Terminal:
+one choice for this computer, up to 180 seconds, that discovery, backups, the
+terminal and Ask AI all follow. An address where nothing takes the connection
+is given up on after 8 to 10 seconds whatever is chosen.
 
 **When a run ends.** The devices that could not be read are listed by
 why, each cause counted. The buttons beside the list, and beside each cause
@@ -3792,6 +3804,18 @@ are all held to it.
 - While it is on, only Ollama and the local AI server can be chosen, and
   neither address can be set to another machine.
 
+### Context size of a local model
+
+The slider under Ollama and under the local AI server sets how many tokens
+the model holds at once, up to what the model can: 64K is a good start, and
+256K fits long documents where the graphics card has the memory. Any other
+number can be typed below it. Ollama is asked for that size with every
+question. For LM Studio (0.4.0 or later) press the Load in LM Studio button: it
+loads the model again with that size, and as it was if the size does not fit.
+
+A local model is told about the everyday tools first. It adds the others
+(Meraki, FMC, ISE, the diagram, discovery, reports) when the work needs them.
+
 ### A local AI server
 
 **Local AI server (OpenAI-compatible)** under **AI providers** is any AI
@@ -4021,7 +4045,8 @@ and changed**.
 
 The chat, on any provider, can search your own documents before it
 answers: designs, IP plans, MOPs, runbooks, standards and vendor guides, in
-Word, Excel, PowerPoint, PDF, Markdown or text. Corelens reads them on this
+Word, Excel, PowerPoint, PDF, Markdown, text, HTML,
+CSV, JSON or YAML. Corelens reads them on this
 computer and never writes to their folders. Nothing is uploaded or copied
 anywhere by Corelens, and nothing is trained. What the model asks for (the
 sections a search finds, a document it reads, the documents' names) is sent
@@ -4048,7 +4073,12 @@ read and why. A scanned PDF has no text to read.
 
 **Runbooks.** A document is a runbook when it has Part headings, such as
 "Part A", "Phase 2" or "Window 1", with numbered steps under them, and
-commands set in a fixed-width font or a code block. **Runbooks**, the page
+commands set in a fixed-width font or a code block. It is also one
+when its steps are headings ("Step 5. Save a snapshot") under the procedure
+they belong to, or when its headings name the work ("Task: make the group",
+"Procedure", "How to replace a switch"). Sections such as "The values used",
+"If it does not work" and "Going back" are shown with the work they belong
+to, and commands after "Undo:" are never run as part of the step. **Runbooks**, the page
 button in the chat panel, lists each runbook's Parts and how far each has
 got. **Start** and **Continue** ask the chat to run that Part, and you can
 also type it, as in "start Window 1 Part A". The chat then works one step

@@ -1,0 +1,28 @@
+[package]
+name = "corelens-winrm"
+version = "0.1.0"
+authors = ["Ritaj LLC"]
+edition = "2021"
+rust-version = "1.90"
+description = "A Windows server's remote PowerShell over WinRM: an NTLMv2 login whose messages are sealed, one script at a time, secrets kept off the command line. Knows nothing of what a script does."
+license = "LicenseRef-Ritaj-Commercial"
+# Proprietary: never published to crates.io.
+publish = false
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.2"
+hmac = "0.12"
+md-5 = "0.10"
+# NTLM's password hash is MD4 by definition. The release of the same
+# `digest` the other two hashes here use.
+md4 = "0.10"
+roxmltree = "0.20"
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["net", "io-util", "time"] }
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["net", "io-util", "time", "macros", "rt-multi-thread"] }

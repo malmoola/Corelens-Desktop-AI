@@ -52,6 +52,14 @@ describe('the shape the vault stores, which the backend reads back', () => {
       });
   });
 
+  it('keeps the domain account of one device as the Windows login of that device, and that of a project as it was', () => {
+    const own = { username: 'EXAMPLE\\reader', password: 'not-a-real-password', enable: '' };
+    expect(sshDraft('srv1', own)).toMatchObject({ kind: 'windows', detail: 'device' });
+    expect(sshDraft('srv1', { ...own, username: 'reader@example.test' }).kind).toBe('windows');
+    expect(sshDraft('This project', own, true).kind).toBe('ssh');
+    expect(sshDraft('edge-fw', { ...own, username: 'netadmin' }).kind).toBe('ssh');
+  });
+
   it('leaves the enable password out rather than storing an empty one', () => {
     expect(sshDraft('edge-fw', { username: 'netadmin', password: 'not-a-real-password', enable: '' }).secondSecret)
       .toBeUndefined();

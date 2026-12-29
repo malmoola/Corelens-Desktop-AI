@@ -150,13 +150,22 @@ pub struct Bastion {
 #[derive(Clone, Debug)]
 pub struct SshOptions {
     pub port: u16,
-    /// How long to wait for a TCP connection and key exchange. Short: an
-    /// unreachable device should fail fast so a crawl keeps moving.
+    /// How long to wait for a TCP connection. Short: an unreachable device
+    /// should fail fast so a crawl keeps moving. The banner and the key
+    /// exchange after it have times of their own.
     pub connect_timeout: Duration,
+    /// How long a device that took the connection may stay silent before
+    /// its banner; one that has begun to answer has as long again for the
+    /// key exchange, and never less than [`SIGN_IN_WAIT`].
+    pub silent_wait: Duration,
     /// How long to wait for authentication to complete. Long, because a Duo
     /// push waits on a person. Kept separate from `connect_timeout` for
     /// exactly that reason — one is a network fact, the other is human.
     pub auth_timeout: Duration,
+    /// How long a device that took the login may take to draw its first
+    /// prompt, where that is longer than a command may take. `None` is a
+    /// command's own time.
+    pub prompt_wait: Option<Duration>,
     /// How long to wait for a command's output to finish arriving.
     pub command_timeout: Duration,
     /// The most one command's output may grow to before the command is
@@ -182,6 +191,11 @@ pub struct SshOptions {
     /// secrets are redacted there; the boundary above still holds for the
     /// debug log, which never sees any of this.
     pub support_capture: Option<Arc<crate::support::SupportCapture>>,
+    /// Send no login to an SSH server that says it runs on Windows
+    /// ([`crate::windowshost`]): the session ends as
+    /// [`SshError::WindowsHost`]. For a discovery; a person's own session
+    /// goes where the person says.
+    pub refuse_windows: bool,
 }
 
 impl Default for SshOptions {
@@ -189,11 +203,14 @@ impl Default for SshOptions {
         Self {
             port: 22,
             connect_timeout: Duration::from_secs(8),
+            silent_wait: sign_in_wait(),
+            prompt_wait: Some(sign_in_wait()).filter(|w| *w > SIGN_IN_WAIT),
             auth_timeout: Duration::from_secs(90),
             command_timeout: Duration::from_secs(60),
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             login_transcript: None,
             support_capture: None,
+            refuse_windows: false,
         }
     }
 }
@@ -395,6 +412,10 @@ pub enum SshError {
         said_again(.again)
     )]
     KeyExchange { host: String, again: bool },
+    /// A Windows computer, which a discovery does not log in to
+    /// ([`crate::windowshost`]). `why`: what says it is one.
+    #[error("{host} is a Windows computer ({why}); a discovery does not log in to one, so no login was sent")]
+    WindowsHost { host: String, why: &'static str },
 }
 
 /// Whether an I/O error is the system's resolver saying it found no
@@ -517,6 +538,9 @@ pub(crate) struct Verifier {
     pub(crate) rejection: Arc<std::sync::Mutex<Option<String>>>,
     /// The algorithms the key exchange agreed on, once it has.
     pub(crate) negotiated: Arc<std::sync::Mutex<Option<Negotiated>>>,
+    /// Set where a server that says it runs on Windows is to be refused,
+    /// and true once one was.
+    pub(crate) windows: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 /// The algorithms one SSH key exchange agreed on: names only, nothing
@@ -589,8 +613,15 @@ impl client::Handler for Verifier {
         &mut self,
         _shared_secret: Option<&[u8]>,
         names: &russh::Names,
-        _session: &mut client::Session,
+        session: &mut client::Session,
     ) -> Result<(), Self::Error> {
+        // Before any login: the connection ends here.
+        if let Some(refused) = &self.windows {
+            if crate::windowshost::says_windows(session.remote_sshid()) {
+                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Err(russh::Error::UnknownKey);
+            }
+        }
         if let Ok(mut n) = self.negotiated.lock() {
             *n = Some(Negotiated::of(names));
         }
@@ -1220,6 +1251,7 @@ impl Device {
         let rejection = Arc::new(std::sync::Mutex::new(None));
         let jump_store = Arc::clone(&store);
         let negotiated: Arc<std::sync::Mutex<Option<Negotiated>>> = Default::default();
+        let windows = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // One for each connection made: the handshake takes it.
         let verifier = || Verifier {
             host: host.to_string(),
@@ -1227,6 +1259,7 @@ impl Device {
             store: Arc::clone(&store),
             rejection: Arc::clone(&rejection),
             negotiated: Arc::clone(&negotiated),
+            windows: options.refuse_windows.then(|| Arc::clone(&windows)),
         };
 
         // An engine's session offers the older algorithms only where a
@@ -1255,20 +1288,14 @@ impl Device {
         let mut jump = None;
         let connected = match (through, handshake) {
             (None, None) => {
-                match timeout(
-                    options.connect_timeout,
-                    client::connect(config, (host, options.port), verifier()),
+                handshaken(
+                    host,
+                    options.port,
+                    (options.connect_timeout, options.silent_wait),
+                    config,
+                    verifier(),
                 )
-                .await
-                {
-                    Err(_) => {
-                        return Err(SshError::ConnectTimeout {
-                            host: host.to_string(),
-                            timeout: options.connect_timeout,
-                        })
-                    }
-                    Ok(r) => r,
-                }
+                .await?
             }
             _ => {
                 // The TCP connection within the connect timeout; the banner
@@ -1342,6 +1369,13 @@ impl Device {
             }
         };
         let mut handle = match connected {
+            Err(_) if windows.load(std::sync::atomic::Ordering::SeqCst) => {
+                ssh_answered();
+                return Err(SshError::WindowsHost {
+                    host: host.to_string(),
+                    why: "its SSH server says so",
+                });
+            }
             Err(e) => {
                 // A refused key surfaces from russh as a generic handshake
                 // failure, so the specific reason is carried out of the
@@ -1845,7 +1879,11 @@ impl Device {
         // session's: the end of the answer if nothing follows it.
         let mut doubted: Option<Prompt> = None;
         let mut screen = Screen::new(PTY_ROWS, PTY_COLS);
-        let deadline = tokio::time::Instant::now() + self.options.command_timeout;
+        let whole = match (command, self.options.prompt_wait) {
+            (None, Some(login)) => login.max(self.options.command_timeout),
+            _ => self.options.command_timeout,
+        };
+        let deadline = tokio::time::Instant::now() + whole;
         // Which line a continuation was last answered for. The buffer
         // only grows, so without this a banner that stays the last line is
         // answered again on every chunk — keystrokes nobody asked for, sent to
@@ -2545,6 +2583,7 @@ impl Shell {
             store,
             rejection: Arc::clone(&rejection),
             negotiated: Default::default(),
+            windows: None,
         };
 
         // A person leaves a session open while they think. Five minutes of
@@ -2563,21 +2602,21 @@ impl Shell {
             host: host.to_string(),
         });
 
-        let connect = client::connect(config, (host, options.port), verifier);
-        let mut handle = match timeout(options.connect_timeout, connect).await {
-            Err(_) => {
-                return Err(SshError::ConnectTimeout {
-                    host: host.to_string(),
-                    timeout: options.connect_timeout,
-                })
-            }
-            Ok(Err(e)) => {
+        let connect = handshaken(
+            host,
+            options.port,
+            (options.connect_timeout, options.silent_wait),
+            config,
+            verifier,
+        );
+        let mut handle = match connect.await? {
+            Err(e) => {
                 if let Some(why) = rejection.lock().unwrap().take() {
                     return Err(SshError::HostKeyChanged(why));
                 }
                 return Err(not_connected(host, options.port, e));
             }
-            Ok(Ok(h)) => h,
+            Ok(h) => h,
         };
 
         say(SshProgress::Authenticating {
@@ -2804,6 +2843,7 @@ async fn open_jump(
         store,
         rejection: Arc::clone(&rejection),
         negotiated: Default::default(),
+        windows: None,
     };
     let stream = match timeout(
         options.connect_timeout,
@@ -2919,6 +2959,112 @@ async fn open_tunnel(
         options.port,
     );
     Ok(tunnel.into_stream())
+}
+
+/// How long a device may take over each part of signing in, where nobody
+/// says otherwise: its banner, the key exchange, its first prompt.
+pub const SIGN_IN_WAIT: Duration = Duration::from_secs(30);
+
+/// The wait in force, in milliseconds.
+static WAIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(30_000);
+
+/// Sets how long every session opened from now on waits for a slow device.
+pub fn set_sign_in_wait(wait: Duration) {
+    let ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    WAIT.store(ms, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The wait in force ([`SIGN_IN_WAIT`] until another is set).
+pub fn sign_in_wait() -> Duration {
+    Duration::from_millis(WAIT.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A connection that remembers whether anything has come down it.
+struct Heard {
+    stream: tokio::net::TcpStream,
+    any: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl tokio::io::AsyncRead for Heard {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let done = std::pin::Pin::new(&mut self.stream).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            self.any.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        done
+    }
+}
+
+impl tokio::io::AsyncWrite for Heard {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.stream).poll_write(cx, data)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// A TCP connection to `host` within `connect` and the handshake on it: a
+/// device that has said nothing at all within `silent` is given up
+/// on, and one that has begun to answer has as long again, and never less
+/// than [`SIGN_IN_WAIT`]. What came of the two is the inner result; the outer
+/// one is a device that did not answer in time.
+pub(crate) async fn handshaken<H>(
+    host: &str,
+    port: u16,
+    (connect, silent): (Duration, Duration),
+    config: Arc<client::Config>,
+    verifier: H,
+) -> Result<Result<client::Handle<H>, russh::Error>, SshError>
+where
+    H: client::Handler<Error = russh::Error> + Send + 'static,
+{
+    let late = |timeout| SshError::ConnectTimeout {
+        host: host.to_string(),
+        timeout,
+    };
+    let stream = match timeout(connect, tokio::net::TcpStream::connect((host, port))).await {
+        Err(_) => return Err(late(connect)),
+        Ok(Err(e)) => return Ok(Err(russh::Error::IO(e))),
+        Ok(Ok(s)) => s,
+    };
+    let _ = stream.set_nodelay(true);
+    let any = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heard = Heard {
+        stream,
+        any: Arc::clone(&any),
+    };
+    let mut shaking = Box::pin(client::connect_stream(config, heard, verifier));
+    if let Ok(done) = timeout(silent, &mut shaking).await {
+        return Ok(done);
+    }
+    if !any.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(late(silent));
+    }
+    let more = silent.max(SIGN_IN_WAIT);
+    timeout(more, shaking)
+        .await
+        .map_err(|_| late(silent + more))
 }
 
 /// One connection to `host` and its SSH banner and key exchange within
@@ -3958,8 +4104,9 @@ pub async fn open_shell_first_accepted(
 /// `sent` what has been sent for this so far, each with its reply.
 ///
 /// This runs before anything has said what the platform is, so there are
-/// two spellings: `terminal length 0`, and `no page` when that was refused,
-/// which is what ArubaOS-Switch wants. Without it every long capture on
+/// three spellings: `terminal length 0`; `set cli pager off` when PAN-OS
+/// refused that, in words that are its own; and `no page` when another
+/// refused it, which is what ArubaOS-Switch wants. Without it every long capture on
 /// that switch was paged and answered a screen at a time. Sending the
 /// second only when the first was refused keeps a Cisco from being asked
 /// twice.
@@ -3982,6 +4129,10 @@ fn next_paging_command(
     }
     match sent {
         [] => Some("terminal length 0"),
+        // Before the general refusal: PAN-OS has a spelling of its own, and
+        // until it is sent a configuration longer than the terminal stops
+        // at its first page and waits there for a key.
+        [(_, Ok(reply))] if refusal_is_panos_s(reply) => Some("set cli pager off"),
         [(_, Ok(reply))]
             if crate::cli::command_was_rejected(reply).is_some()
                 && crate::cli::shell_without_the_program(reply).is_none()
@@ -3991,6 +4142,15 @@ fn next_paging_command(
         }
         _ => None,
     }
+}
+
+/// Whether a refusal is PAN-OS's: it names the word it does not know, as a
+/// PA-220 with 10.2 does ("Unknown command: terminal").
+fn refusal_is_panos_s(reply: &str) -> bool {
+    reply
+        .lines()
+        .take(5)
+        .any(|l| l.trim().eq_ignore_ascii_case("unknown command: terminal"))
 }
 
 /// Whether a refusal is worded as a family words it that has no `no page`:
@@ -4112,7 +4272,6 @@ mod tests {
             )
         };
         for (family, refusal) in [
-            ("PAN-OS", "Unknown command: terminal\r\nInvalid syntax."),
             ("Junos", "         ^\r\nunknown command.\r\n"),
             ("Junos", "syntax error, expecting <command>."),
             ("Comware", "% Unrecognized command found at '^' position."),
@@ -4137,6 +4296,16 @@ mod tests {
             ),
         ] {
             assert_eq!(after(refusal), None, "{family}: {refusal:?}");
+        }
+        // PAN-OS has its own, sent once.
+        let refusal = "Unknown command: terminal\r\nInvalid syntax.";
+        assert_eq!(after(refusal), Some("set cli pager off"));
+        for answer in ["", "Invalid syntax."] {
+            let both = [
+                ("terminal length 0".to_string(), Ok(refusal.to_string())),
+                ("set cli pager off".to_string(), Ok(answer.to_string())),
+            ];
+            assert_eq!(super::next_paging_command(&prompt, &both), None);
         }
         // Refusals that name no such family are still followed by it.
         for refusal in [

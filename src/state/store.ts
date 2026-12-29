@@ -1127,6 +1127,8 @@ interface Store {
   aiChanges: Record<string, ConfigChange>;
   applyAiChange: (c: ConfigChange) => void;
   approvalOpen: string | null;
+  /** The plan whose card is asked for, by its id. */
+  planOpen: string | null;
   openApproval: (id: string | null) => void;
   /** The proposals of the fix plan on screen, in the plan's order: what a
    *  review of it goes through, whichever proposal was made first. */
@@ -1882,6 +1884,7 @@ const LEFT_WITH_THE_PROJECT = () => ({
   aiChatAsk: null,
   aiChanges: {},
   approvalOpen: null,
+  planOpen: null,
   planOrder: [],
   investigations: NO_INVESTIGATIONS,
   // A save refused in this project is this project's question.
@@ -3037,6 +3040,7 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
   aiChatBeside: 0,
   aiChanges: {},
   approvalOpen: null,
+  planOpen: null,
   planOrder: [],
   investigations: NO_INVESTIGATIONS,
   diagnoseOpen: false,

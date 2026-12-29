@@ -1835,7 +1835,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 63] = [
+pub(crate) const SETTABLE: [&str; 64] = [
     "backupFolder",
     "exportFolder",
     // The company folder every engineer's machine sees, where
@@ -1980,6 +1980,8 @@ pub(crate) const SETTABLE: [&str; 63] = [
     // `0`) and over NetBIOS/mDNS (off unless `1`).
     crate::connected::DNS_KEY,
     crate::connected::LOCAL_NAMES_KEY,
+    // How long a slow device is waited for while signing in; seconds.
+    crate::device_wait::KEY,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.
@@ -2018,6 +2020,9 @@ pub fn set_setting(
         return db::set_project_setting(&conn, &id, &key, value.as_deref()).map_err(db_err);
     }
     db::set_setting(&conn, &key, value.as_deref()).map_err(db_err)?;
+    if key == crate::device_wait::KEY {
+        crate::device_wait::apply(value.as_deref());
+    }
     // The page names the version it is once it has loaded; a version named
     // there later is one that has had the data since.
     if key == db::LAST_SEEN_VERSION_KEY {

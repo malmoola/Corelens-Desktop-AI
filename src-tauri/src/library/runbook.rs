@@ -64,6 +64,9 @@ pub struct Part {
     pub intro: Vec<String>,
     pub steps: Vec<Step>,
     pub rollback: Vec<String>,
+    /// What the document says to do when a step fails: its troubleshooting
+    /// section for this piece of work.
+    pub trouble: Vec<String>,
 }
 
 impl Part {
@@ -94,7 +97,7 @@ pub struct Runbook {
 
 /// "4.2 Part A – …" → "Part A – …": a section number in front is not
 /// part of the name.
-fn without_section_number(text: &str) -> &str {
+pub(super) fn without_section_number(text: &str) -> &str {
     let t = text.trim();
     match t.split_once(char::is_whitespace) {
         Some((first, rest))
@@ -281,7 +284,7 @@ pub fn devices_of(title: &str) -> Vec<String> {
     out
 }
 
-fn classify(lines: &[String]) -> CmdKind {
+pub(super) fn classify(lines: &[String]) -> CmdKind {
     let first = lines
         .iter()
         .map(|l| l.trim().to_ascii_lowercase())
@@ -313,24 +316,24 @@ fn classify(lines: &[String]) -> CmdKind {
     }
 }
 
-fn table_lines(rows: &[Vec<String>]) -> Vec<String> {
+pub(super) fn table_lines(rows: &[Vec<String>]) -> Vec<String> {
     rows.iter().map(|r| r.join(" | ")).collect()
 }
 
 /// A Part's own blocks, before its steps are read.
-struct RawPart {
-    id: String,
-    group: String,
-    title: String,
-    blocks: Vec<Block>,
+pub(super) struct RawPart {
+    pub(super) id: String,
+    pub(super) group: String,
+    pub(super) title: String,
+    pub(super) blocks: Vec<Block>,
     /// Which heading above it this is under, counted.
-    parent: usize,
+    pub(super) parent: usize,
 }
 
 /// The steps of one Part. Numbered lines are steps; a Part with none,
 /// written as a device line and its commands ("CORE-1 and CORE-2:" then
 /// the block) pair after pair, has a step for each pair, numbered from 1.
-fn steps_of(raw: RawPart) -> Part {
+pub(super) fn steps_of(raw: RawPart) -> Part {
     let numbered = raw
         .blocks
         .iter()
@@ -342,6 +345,7 @@ fn steps_of(raw: RawPart) -> Part {
         intro: Vec::new(),
         steps: Vec::new(),
         rollback: Vec::new(),
+        trouble: Vec::new(),
     };
     let mut buf: Vec<String> = Vec::new();
     let flush = |part: &mut Part, buf: &mut Vec<String>| {
@@ -411,9 +415,17 @@ fn steps_of(raw: RawPart) -> Part {
     part
 }
 
-/// The runbook in these blocks, when they hold one: at least one Part
-/// heading with steps under it.
+/// The runbook in these blocks, when they hold one: Parts with their
+/// steps, or, in a document written another way, its procedures and tasks
+/// ([`super::tasks`]).
 pub fn read(blocks: &[Block], fallback_title: &str) -> Option<Runbook> {
+    super::tasks::by_step_headings(blocks, fallback_title)
+        .or_else(|| in_parts(blocks, fallback_title))
+        .or_else(|| super::tasks::by_task_headings(blocks, fallback_title))
+}
+
+/// At least one Part heading with steps under it.
+fn in_parts(blocks: &[Block], fallback_title: &str) -> Option<Runbook> {
     let is_part =
         |text: &str| part_heading(text).is_some_and(|(w, _, _)| !w.eq_ignore_ascii_case("step"));
     // Parts are the deepest heading level that has Part-like headings; a
@@ -576,6 +588,19 @@ impl Runbook {
                 ))
             }
             _ => {}
+        }
+        // "Part A" of "Procedure: Admin sign-in: Part A. Ready to start": a
+        // title that holds the words asked for, as words, where one alone
+        // does.
+        let held: Vec<&Part> = self
+            .parts
+            .iter()
+            .filter(|p| {
+                format!(" {} ", norm(&p.label()).replace('.', " ")).contains(&format!(" {a_core} "))
+            })
+            .collect();
+        if let ([one], true) = (held.as_slice(), a_core.starts_with("part ")) {
+            return Ok(one);
         }
         // "Part Z" names a Part by its letter: no Part has it, so words of
         // the titles are not tried.

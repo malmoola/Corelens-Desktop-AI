@@ -458,13 +458,23 @@ const NO_WAY_BACK: &str = "None: a command that was sent cannot be taken back. W
 
 /// `propose_device_command`.
 pub async fn propose_command(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+    propose_command_as(host, project_id, arguments, new_id()).await
+}
+
+/// [`propose_command`] under an id the caller chose.
+pub async fn propose_command_as(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+    id: String,
+) -> Raw {
     let mut raw = Raw {
         result: Err(String::new()),
         device: String::new(),
         address: String::new(),
         command: String::new(),
     };
-    raw.result = propose_command_inner(host, project_id, arguments, &mut raw).await;
+    raw.result = propose_command_inner(host, project_id, arguments, &mut raw, id).await;
     raw
 }
 
@@ -473,6 +483,7 @@ pub(super) async fn propose_command_inner(
     project_id: &str,
     arguments: &Value,
     raw: &mut Raw,
+    id: String,
 ) -> Result<String, String> {
     crate::policy::permit_changes()?;
     let hub = host
@@ -516,7 +527,6 @@ pub(super) async fn propose_command_inner(
         login.port,
         None,
     )?;
-    let id = new_id();
     let proposer = host.source.describe();
     ledger::note_logged(
         host.state,

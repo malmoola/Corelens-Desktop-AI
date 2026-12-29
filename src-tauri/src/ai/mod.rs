@@ -16,6 +16,7 @@ pub mod copilot;
 pub mod export;
 pub mod grounded;
 pub mod grounding;
+pub mod job;
 pub mod keys;
 pub mod ollama;
 pub mod openai;
@@ -24,6 +25,7 @@ pub mod provider;
 pub mod snowflake;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod toolset;
 pub mod transcript;
 pub mod window;
 
@@ -105,7 +107,13 @@ pub(crate) fn context_in(s: &HashMap<String, String>, provider: &str) -> u32 {
     s.get(&format!("{CONTEXT_PREFIX}{provider}"))
         .and_then(|v| v.trim().parse::<u32>().ok())
         .filter(|n| (ollama::MIN_NUM_CTX..=ollama::MAX_NUM_CTX).contains(n))
-        .unwrap_or(ollama::DEFAULT_NUM_CTX)
+        .unwrap_or(match provider {
+            // What Corelens asks Ollama for with every request.
+            "ollama" => ollama::DEFAULT_NUM_CTX,
+            // What another server was loaded with, where nothing says: no
+            // more than is likely.
+            _ => 32_768,
+        })
 }
 
 /// Whether personal identifiers (the user names 802.1X and RADIUS print,
@@ -1224,6 +1232,10 @@ pub struct ModelInfo {
     pub tools: Option<bool>,
     /// Whether its name marks a model Ollama runs in its own cloud.
     pub cloud: bool,
+    /// The most context it can hold, in tokens, where the provider says
+    /// (Ollama).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_context: Option<u64>,
 }
 
 async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo>, String> {
@@ -1253,6 +1265,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                     label,
                     tools: Some(true),
                     cloud: false,
+                    max_context: None,
                 })
                 .collect())
         }
@@ -1283,6 +1296,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                     label,
                     tools: None,
                     cloud: false,
+                    max_context: None,
                 })
                 .collect())
         }
@@ -1311,6 +1325,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 .map(|id| ModelInfo {
                     tools: Some(snowflake::calls_tools(&id)),
                     cloud: false,
+                    max_context: None,
                     label: String::new(),
                     id,
                 })
@@ -1337,6 +1352,7 @@ async fn list_models(settings: &AiSettings, which: &str) -> Result<Vec<ModelInfo
                 .ok();
                 out.push(ModelInfo {
                     tools: show.as_ref().and_then(ollama::calls_tools),
+                    max_context: show.as_ref().and_then(ollama::most_context),
                     cloud: ollama::is_cloud_model(&id),
                     label: size,
                     id,
@@ -1524,6 +1540,108 @@ pub async fn ai_context_check(
     context_check(&settings, &provider, loaded, max)
 }
 
+/// How long LM Studio may take to load a model: tens of gigabytes from a
+/// disk.
+const LOADING: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// Has LM Studio load the local AI server's chosen model with the context
+/// length set here, in place of the copy it has loaded, when the engineer
+/// presses Load. Answers with what it is then loaded with.
+#[tauri::command]
+pub async fn ai_context_load(state: State<'_, AppState>) -> CmdResult<ContextCheck> {
+    crate::policy::permit_provider("local")?;
+    let settings = current(state.inner());
+    let key = keys::read("local")?.unwrap_or_default();
+    let (loaded, max) = load_with_context(&settings, key).await?;
+    context_check(&settings, "local", loaded, max)
+}
+
+/// [`ai_context_load`] with the server's key given.
+pub(crate) async fn load_with_context(
+    settings: &AiSettings,
+    key: zeroize::Zeroizing<String>,
+) -> Result<(Option<u64>, Option<u64>), String> {
+    if !settings.chat_enabled {
+        return Err("AI chat in Corelens is off. Switch it on in Settings → AI first.".into());
+    }
+    if let Some(why) = not_local(settings, "local") {
+        return Err(why);
+    }
+    let model = settings.models.get("local").cloned().unwrap_or_default();
+    if model.trim().is_empty() {
+        return Err("Choose the model first, beside the chat's provider.".into());
+    }
+    let wanted = u64::from(
+        settings
+            .context_tokens
+            .get("local")
+            .copied()
+            .unwrap_or(ollama::DEFAULT_NUM_CTX),
+    );
+    let not_lm = || {
+        "This server does not load models when asked, which LM Studio 0.4.0 and later does. Load the model with that context in the server itself.".to_string()
+    };
+    let list_url = openai::lmstudio_models_url(&settings.local_base_url).ok_or_else(not_lm)?;
+    let (load, unload) = openai::lmstudio_load_urls(&settings.local_base_url).ok_or_else(not_lm)?;
+    let o = openai::OpenAi {
+        id: "local",
+        key,
+        model: String::new(),
+        base: settings.local_base_url.clone(),
+        style: openai::Style::Chat,
+    };
+    let headers = o.headers();
+    let list = provider::get(&o, &list_url, &headers)
+        .await
+        .map_err(|_| not_lm())?;
+    let key = openai::lmstudio_key(&list, &model)
+        .ok_or_else(|| format!("LM Studio does not list a model called {model}."))?;
+    let (_, max) = openai::lmstudio_context(&list, &model);
+    if let Some(max) = max.filter(|m| wanted > *m) {
+        return Err(format!(
+            "{model} holds at most {max} tokens. Set {max} or less."
+        ));
+    }
+    let had = openai::lmstudio_instances(&list, &model);
+    if had.len() == 1 && had[0].1 == Some(wanted) {
+        return Ok((Some(wanted), max));
+    }
+    // The copy loaded now makes room for the new one: two of them rarely
+    // fit in the memory of one graphics card.
+    for (id, _) in &had {
+        provider::post_json(
+            &o,
+            &unload,
+            &headers,
+            &serde_json::json!({ "instance_id": id }),
+        )
+        .await
+        .map_err(|e| format!("LM Studio did not unload {id}: {e}"))?;
+    }
+    let ask = |context: u64| serde_json::json!({ "model": key, "context_length": context, "echo_load_config": true });
+    match provider::post_json_within(&o, &load, &headers, &ask(wanted), LOADING).await {
+        Ok(v) => Ok((
+            v["load_config"]["context_length"].as_u64().or(Some(wanted)),
+            max,
+        )),
+        Err(e) => {
+            // As it was, so that the chat still has its model.
+            let back = match had.first().and_then(|(_, c)| *c) {
+                None => String::new(),
+                Some(before) => {
+                    match provider::post_json_within(&o, &load, &headers, &ask(before), LOADING)
+                        .await
+                    {
+                        Ok(_) => format!(" It is loaded with {before} tokens again."),
+                        Err(_) => " It is not loaded now: load it in LM Studio.".into(),
+                    }
+                }
+            };
+            Err(format!("LM Studio did not load {model} with {wanted} tokens, most often for want of memory: {e}.{back}"))
+        }
+    }
+}
+
 /// The provider's models, asked for when the engineer presses Refresh.
 #[tauri::command]
 pub async fn ai_models(state: State<'_, AppState>, provider: String) -> CmdResult<Vec<ModelInfo>> {
@@ -1698,6 +1816,13 @@ pub fn ai_chat_clear(state: State<'_, AppState>, all_projects: bool) -> CmdResul
         Some(open_project(&state).ok_or("Open a project first.")?)
     };
     let conn = state.db.lock().map_err(db_err)?;
+    // The state of the job goes with the conversation it was kept for.
+    match &project {
+        Some(p) => job::clear(&conn, p).map_err(db_err)?,
+        None => {
+            conn.execute("DELETE FROM job_state", []).map_err(db_err)?;
+        }
+    }
     transcript::clear(&conn, project.as_deref()).map_err(db_err)
 }
 

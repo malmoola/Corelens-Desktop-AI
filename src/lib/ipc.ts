@@ -1265,6 +1265,60 @@ export interface ApiDeployCheck { id: string; shown: string; named: string | nul
 /** A body field that waits for a secret the engineer types at approval. */
 export interface ApiSecretSlot { step: number; pointer: string; field: string }
 /** A secret typed for one slot: sent with the approval only. */
+/** A step of a plan and what became of it. The assistant's own fields are
+ *  named as its tool names them. */
+export interface PlanStep {
+  target: string;
+  title: string;
+  part?: string;
+  kind: 'config' | 'command' | 'windows' | 'certificate' | 'check';
+  commands: string[];
+  check: string[];
+  expect: string[];
+  undo: string[];
+  undo_note: string;
+  source: string;
+  login?: string;
+  save_as?: string;
+  /** Whether anything of it was sent. */
+  sent: boolean;
+  status: 'pending' | 'running' | 'done' | 'failed' | 'notRun' | 'undone' | 'undoFailed';
+  partNo: number;
+  warnings: { command: string; risk: string }[];
+  repair: boolean;
+  before: string;
+  output: string;
+  message: string;
+  changeId: string;
+}
+export interface PlanSlot { name: string; steps: number[]; label: string }
+export interface Plan {
+  id: string;
+  projectId: string;
+  proposer: string;
+  title: string;
+  reason: string;
+  status: 'pending' | 'denied' | 'timedOut' | 'running' | 'review' | 'stopped' | 'repair' | 'done' | 'interrupted' | 'takenBack';
+  createdMs: number;
+  deadlineMs: number;
+  steps: PlanStep[];
+  constraints: string[];
+  decisions: string[];
+  pause: boolean;
+  slots: PlanSlot[];
+  note: string;
+}
+/** Where the job a project's chat is on stands. */
+export interface ChatJob {
+  goal: string;
+  completed: string[];
+  inProgress: string[];
+  next: string[];
+  constraints: string[];
+  decisions: string[];
+  done: boolean;
+  part: number;
+}
 export interface ApiSecretValue { step: number; pointer: string; value: string }
 export interface ApiChange {
   id: string;
@@ -1304,7 +1358,7 @@ export interface Change {
   projectId: string | null;
   /** A rollback or a keep is a proposal of its own about one device of an earlier change (`parent`). */
   kind: 'change' | 'save' | 'rollback' | 'keep' | 'command';
-  source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'corelens';
+  source: 'mcp' | 'chat' | 'operator' | 'diagnose' | 'plan' | 'corelens';
   proposer: string;
   reason: string;
   createdMs: number;
@@ -1631,6 +1685,8 @@ export interface AiModel {
   tools: boolean | null;
   /** The name marks a model Ollama runs in its own cloud. */
   cloud?: boolean;
+  /** The most context it can hold, in tokens, where the provider says. */
+  maxContext?: number;
 }
 export interface AiUsage {
   /** Every prompt token, the provider's cache included. */
@@ -3088,6 +3144,8 @@ export type FailureKind =
   | 'host-key-changed'
   | 'command-timed-out'
   | 'output-too-large'
+  /** A Windows computer: a discovery sends no login to one. */
+  | 'windows-host'
   | 'other';
 
 export type CrawlFailure = {
@@ -3794,6 +3852,8 @@ export type StoredSettings = Partial<{
   /** Whether to ask the update address for a newer release when the app starts: "1"
    *  when switched on, absent otherwise. Off until somebody turns it on. */
   updateCheckOnStart: string;
+  /** How long a slow device is waited for, in seconds (`deviceWait.ts`). */
+  deviceWaitSecs: string;
   /** "1" once the welcome has been seen on this computer. */
   welcomeSeen: string;
   /** The last version whose release notes were offered; "0" for a copy
@@ -4723,6 +4783,37 @@ export const ipc = {
   async proposalDownload(id: string, format: 'md' | 'pdf'): Promise<Uint8Array> {
     return new Uint8Array(await invoke<number[]>('proposal_download', { id, format }));
   },
+  // Plans: a whole job over several devices, decided once and only here.
+  async planList(limit = 20): Promise<Plan[]> {
+    if (!isDesktop) return [];
+    return invoke<Plan[]>('plan_list', { limit });
+  },
+  planDecide(id: string, approve: boolean, typed: string[], values: { name: string; value: string }[], pause: boolean, note: string | null = null, approver: string | null = null) {
+    return invoke<Plan>('plan_decide', { id, approve, typed, values, pause, note, ...(approver ? { approver } : {}) });
+  },
+  /** Goes on with the next part after the review of the one that ended. */
+  planContinue(id: string, note: string | null) {
+    return invoke<void>('plan_continue', { id, note });
+  },
+  planStop(id: string) {
+    return invoke<void>('plan_stop', { id });
+  },
+  /** Takes back what the plan did, last step first. */
+  planUndo(id: string) {
+    return invoke<void>('plan_undo', { id });
+  },
+  async onPlan(handler: (p: Plan) => void): Promise<() => void> {
+    if (!isDesktop) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('corelens://plan', (e) => handler(e.payload as Plan));
+  },
+  async jobState(): Promise<ChatJob | null> {
+    if (!isDesktop) return null;
+    return invoke<ChatJob | null>('job_state_get');
+  },
+  jobStateClear() {
+    return invoke<void>('job_state_clear');
+  },
   async onApiChange(handler: (c: ApiChange) => void): Promise<() => void> {
     if (!isDesktop) return () => {};
     const { listen } = await import('@tauri-apps/api/event');
@@ -4961,6 +5052,10 @@ export const ipc = {
    *  is loaded with (a model list, nothing of a question). */
   aiContextCheck(provider: AiProviderId, read: boolean) {
     return invoke<AiContextCheck>('ai_context_check', { provider, read });
+  },
+  /** Has LM Studio load the chosen model with the context length set. */
+  aiContextLoad() {
+    return invoke<AiContextCheck>('ai_context_load');
   },
   async aiChatHistory(limit = 500): Promise<AiChatHistory> {
     if (!isDesktop) return { rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false, notes: [], streaming: '', waiting: null };

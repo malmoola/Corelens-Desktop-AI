@@ -863,7 +863,7 @@ check("cleared, none of them is kept", await page.evaluate(() => !["scanOsHint",
   check("a stopped run collected again is not compared, and says why", (await page.evaluate(() => window.__calls.filter((c) => c.cmd === "run_diff").length)) === diffsBefore);
 
   // A run that had no boundary, collected again in a project that lists
-  // subnets: the form shows none and says there is no boundary, and that is
+  // subnets: the form shows none and says that only its start is logged in to, and that is
   // what is sent.
   {
     await page.evaluate(() => { window.__cvStore.getState().setDiscoverRun(null); window.__cvStore.getState().setCollectionRun({ busy: false, again: null }); });
@@ -880,7 +880,7 @@ check("cleared, none of them is kept", await page.evaluate(() => !["scanOsHint",
     await runRow("col-open").locator('.cv-timeline-run[aria-pressed="true"]').waitFor();
     await againButton.click();
     await settle(page);
-    check("a run with no boundary is shown with none, in a project that lists subnets", (await limitsShown()).length === 0 && /the crawl has no boundary/.test(await boundary()) && (await hopsBox.inputValue()) === "5", `${JSON.stringify(await formShows())} ${await boundary()}`);
+    check("a run with no boundary is shown with none, in a project that lists subnets", (await limitsShown()).length === 0 && /only the addresses you start from/.test(await boundary()) && (await hopsBox.inputValue()) === "5", `${JSON.stringify(await formShows())} ${await boundary()}`);
     await userBox.fill("reader");
     await settle(page);
     const before = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);

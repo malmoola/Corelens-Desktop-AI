@@ -202,7 +202,7 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
     await chip("Servers").click();
     const everything = step("seeds").locator('[data-region="follow-anywhere"] input');
     const note = () => step("seeds").locator('[data-region="follow-anywhere-note"]').textContent();
-    check(`${which}: Discover everything sits under the subnets, off by default`, (await everything.count()) === 1 && !(await everything.isChecked()) && !(await everything.isDisabled()) && /no boundary|outside/.test(await note()), await note());
+    check(`${which}: Discover everything sits under the subnets, off by default`, (await everything.count()) === 1 && !(await everything.isChecked()) && !(await everything.isDisabled()) && /only the addresses you start from|outside/.test(await note()), await note());
     await everything.check();
     await settle(page);
     check(`${which}: ticked, the note says neighbours are followed wherever they are`, (await everything.isChecked()) && /wherever they are/.test(await note()), await note());
@@ -308,6 +308,20 @@ check("which the store remembers as open", (await st(() => window.__cvStore.getS
   check("with the collector chosen they carry no engine tag", (await pace.locator("[data-engine-tag]").count()) === 0);
   check("the retry's help says a refused login is never sent again with the same credential",
     /never sent again with the same credential/.test((await pace.locator('label:has([data-field="pace-session-retries"])').getAttribute("title")) ?? ""));
+  {
+    // One choice for the computer, kept as a preference and not with the run.
+    const wait = form.locator('[data-field="device-wait"]');
+    check("a slow device is waited for half a minute unless another wait is chosen", (await wait.count()) === 1 && (await wait.inputValue()) === "30");
+    await wait.selectOption("120");
+    await settle(page);
+    const kept = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "deviceWaitSecs").map((c) => c.args.value));
+    check("the wait chosen is kept as this computer's", JSON.stringify(kept) === '["120"]' && (await wait.inputValue()) === "120", JSON.stringify(kept));
+    await wait.selectOption("30");
+    await settle(page);
+    const back = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "set_setting" && c.args?.key === "deviceWaitSecs").map((c) => c.args.value));
+    check("the usual wait is kept as nothing", back.length === 2 && back[1] === null, JSON.stringify(back));
+    check("both engines are said to use it", /Wait for a slow device/.test(await engineNote.locator('[data-engine-list="both"]').textContent()));
+  }
   check("the list of what only the collector uses names them", /Retries and pacing under Advanced/.test(await engineNote.locator('[data-engine-list="collector"]').textContent()));
   {
     const startsBefore = await page.evaluate(() => window.__calls.filter((c) => c.cmd === "start_collection").length);
