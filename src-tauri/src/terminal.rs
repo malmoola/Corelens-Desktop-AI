@@ -265,6 +265,22 @@ impl Sessions {
             })
             .unwrap_or(0)
     }
+
+    /// Tells every session to end and waits, no longer than `within`, for
+    /// them to have ended: a shell on a Windows server is ended on the
+    /// server by a message of its own, and one that is only dropped stays
+    /// there until the server gives it up. Says how many were still open.
+    pub async fn end_all(&self, within: Duration) -> usize {
+        let open = || self.0.lock().map(|m| m.len()).unwrap_or(0);
+        if self.close_all() == 0 {
+            return 0;
+        }
+        let until = tokio::time::Instant::now() + within;
+        while open() > 0 && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        open()
+    }
 }
 
 /// Why a session that was closed here ended.
@@ -4355,6 +4371,65 @@ mod closing_tests {
             NOT_TAKING
         );
         assert_eq!(before.elapsed(), TELL_WAIT);
+    }
+
+    /// A PowerShell session on a Windows server is ended on the server
+    /// before the application goes: dropped, its shell stayed there until
+    /// the server gave it up.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_every_session_ends_a_windows_shell_on_its_server() {
+        use corelens_winrm::fake::{Fake, Says};
+        // Nobody's login: the fake server knows it and nothing else does.
+        let (login, word) = ("EXAMPLE\\reader", "not-a-real-password");
+        let server = Fake::http(login, word, Says::ok("")).await;
+        let session = corelens_winrm::Session::connect(
+            "127.0.0.1",
+            server.port,
+            &corelens_winrm::Transport::Http,
+            login,
+            word,
+        )
+        .await
+        .unwrap();
+        let typed = corelens_winrm::typed::Typed::start(session.shell().await.unwrap());
+        let all = Arc::new(Sessions::default());
+        let (to_device, instructions) = mpsc::channel(64);
+        let (close, closing) = watch::channel(false);
+        let queued = Arc::new(AtomicUsize::new(0));
+        all.insert(
+            "windows-1".into(),
+            Session {
+                to_device,
+                close,
+                typed: Arc::new(Typed::new(Waiting::default())),
+                address: "192.0.2.10".into(),
+                device: None,
+                tail: Arc::new(Mutex::new(Tail::new())),
+                project: None,
+            },
+        )
+        .unwrap();
+        let running = Running {
+            id: "windows-1".into(),
+            instructions,
+            closing,
+            queued,
+            tail: Arc::new(Mutex::new(Tail::new())),
+            every: None,
+            awake: corelens_discover::awake::KeepAwake::new(false),
+            over: Over::of("windows"),
+            ended_at: "192.0.2.10".into(),
+        };
+        let registry = Arc::clone(&all);
+        tokio::spawn(async move {
+            run_line(Line::Windows(Box::new(typed)), running, |_| {}).await;
+            registry.remove("windows-1");
+        });
+        assert_eq!(server.seen().deleted, 0);
+        assert_eq!(all.end_all(Duration::from_secs(20)).await, 0);
+        assert_eq!(server.seen().deleted, 1);
+        // With nothing open there is nothing to wait for.
+        assert_eq!(all.end_all(Duration::from_secs(20)).await, 0);
     }
 
     /// What is typed at a device that takes nothing is refused past the

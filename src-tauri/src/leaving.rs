@@ -29,6 +29,9 @@ type CmdResult<T> = Result<T, String>;
 /// Asks the page whether the window may go: an [`Ask`].
 pub const EVENT: &str = "corelens://leaving";
 
+/// How long the terminal's sessions are given to end before the window goes.
+const SESSIONS_END: Duration = Duration::from_secs(5);
+
 /// How long a page with unsaved work is given to say anything at all. Its
 /// own limit for a save is five seconds, after which it asks the person and
 /// says that it is asking.
@@ -291,6 +294,15 @@ pub fn leave(app: &AppHandle, why: Why) {
         // Checking stops before the process ends.
         let engine = std::sync::Arc::clone(&app.state::<AppState>().engine);
         let _ = tokio::time::timeout(CHECKS_STOP, engine.stop()).await;
+        // The terminal's sessions are ended where they are, not dropped.
+        let sessions = std::sync::Arc::clone(&app.state::<AppState>().sessions);
+        let left = sessions.end_all(SESSIONS_END).await;
+        if left > 0 {
+            crate::applog::warn(
+                "window",
+                &format!("{left} terminal session(s) had not ended when the window went"),
+            );
+        }
         match app.get_webview_window(crate::MAIN_WINDOW) {
             // Its going takes the dock's window with it, and with the last
             // window the application ends.

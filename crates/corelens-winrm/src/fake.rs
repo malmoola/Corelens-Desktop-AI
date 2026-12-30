@@ -70,6 +70,8 @@ pub struct Seen {
     /// sent Ctrl+C.
     pub typed: Vec<String>,
     pub interrupts: usize,
+    /// The shells that were ended by their Delete message.
+    pub deleted: usize,
     /// Envelopes that arrived readable by anyone on the way.
     pub in_clear: usize,
     /// Set by [`Fake::lose_environment`].
@@ -600,6 +602,9 @@ fn answer(envelope: &str, account: &Account, seen: &Mutex<Seen>, stdin: &mut Std
             "<rsp:CommandResponse><rsp:CommandId>COMMAND-1</rsp:CommandId></rsp:CommandResponse>"
                 .into(),
         )
+    } else if does("/Delete") {
+        seen.lock().unwrap().deleted += 1;
+        within(String::new())
     } else if does("/Signal") {
         if envelope.contains("/signal/ctrl_c") {
             seen.lock().unwrap().interrupts += 1;

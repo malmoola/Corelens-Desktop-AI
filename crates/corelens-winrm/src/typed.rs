@@ -554,7 +554,10 @@ mod tests {
         assert_eq!(server.seen().typed, ["hostname"]);
         // PowerShell was started by its fixed words, with no script.
         assert_eq!(server.seen().command_lines, ["-NoLogo -NoProfile"]);
+        // Closing it ends the shell on the server.
+        assert_eq!(server.seen().deleted, 0);
         t.close().await;
+        assert_eq!(server.seen().deleted, 1);
     }
 
     #[tokio::test]
