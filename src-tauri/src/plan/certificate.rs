@@ -373,19 +373,18 @@ mod tests {
             part: String::new(),
             check: Vec::new(),
             expect: Vec::new(),
+            undo: Vec::new(),
+            undo_note: String::new(),
             source: String::new(),
             save_as: String::new(),
+            login: String::new(),
         };
         let ask = on(
             "FW-1",
             StepKind::Certificate,
             "request certificate A common-name \"a\"",
         );
-        let sign = on(
-            "FW-2",
-            StepKind::Config,
-            "set address y ip-netmask 192.0.2.2",
-        );
+        let sign = on("DC-1", StepKind::Windows, "certreq -submit");
         let put = on(
             "fw-1",
             StepKind::Certificate,

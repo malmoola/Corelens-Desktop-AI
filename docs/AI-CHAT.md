@@ -123,6 +123,40 @@ a `do` prefix, `terminal` settings, and configuration mode in any vendor's
 form. A paging setting such as `terminal length 0` is answered without
 being sent: Corelens turns paging off itself in every session.
 
+**When a device does not take a command.** The commands Corelens carries
+(its catalogs, the diagnosis's playbooks) are where the model starts, not a
+limit on what it reads. A command the device answers with a refusal
+(`% Invalid input detected at '^' marker.`, `Unknown command`, `Invalid
+syntax`, `syntax error`, `command parse error`, an incomplete or ambiguous
+command, a shell's `not found`) comes back to the model as a failed call,
+not as output: the device's own lines (at most 8 lines and 600
+characters), the word its `^` marker stands under, the platform and
+release Corelens read from the device, and what to do next. A login that
+may not run the command is said as that, and the model is not sent looking
+for other forms. The wordings are recognised in one place for every path
+that reads a device; an answer longer than 12 lines is never taken for a
+refusal, and a filter on the command (`| include ...`) no longer hides
+one.
+
+The model then works out the form the device takes and runs it. It can ask
+the device's own help: a read command cut short and ending in `?`
+(`show ip ?`) returns what may follow, and `?` alone the device's list of
+commands. The help key leaves the words before it typed and the end of the
+line runs them, so the device adds that the command is incomplete; the
+result says so. A line whose first word does not read is refused with the
+`?` as without it. OpenWrt's shell has no such help and keeps its fixed
+list. An assistant over the AI bridge keeps its lists; `?` alone is the
+chat's only.
+
+It ends: a line a device refused is not sent to that device again in the
+same answer; after 4 refusals in a row on one device the model is told to
+stop trying forms and report what it tried and what the device answered to
+each; after 8 nothing more is sent to that device in that answer. A command
+the device takes starts the count again.
+
+The help forms come from each vendor's command reference and have been run
+against Corelens's simulated devices only, not yet against hardware.
+
 **Only with your approval.** Anything that changes a device or a
 controller. The model can only propose it: the approval dialog shows the
 exact lines for each device, and not one of them is sent until you approve
@@ -250,6 +284,15 @@ and the project's *Settings → AI in this project → Configuration changes*
 keeps the record, exported as
 Markdown or CSV. Saving the configuration is always a separate proposal.
 
+When a device refuses a line of an approved change, the push stops there
+and what was typed before it is taken out again, as the dialog says. The
+model is told which line, the device's own words and the state the device
+is in, and that it may propose the change again with that line corrected
+or left out. That is a new proposal with its own approval dialog showing
+every line: nothing is sent again or altered without it. A line a device
+refused in an answer is not proposed again unchanged in that answer, and
+after three failed changes in one answer no more are proposed.
+
 ### A whole job, approved once
 
 Ask for a job your document describes ("set up admin sign-in from
@@ -268,23 +311,18 @@ procedure of its own.
 - To put a failed step right, the AI may send a step of the plan again
   without asking, line for line. A repair with any other line comes back to
   the card and waits for you: one click.
-- A plan never deletes: it disables. It does not touch the local admin
-  account or the way a device is managed.
-- A plan is for network devices. This version does not work on Windows
-  servers: a plan that holds a step for one is refused whole, and the chat
-  names those steps for you to do by hand.
-- **Take it all back** undoes the steps, last one first, each by the
-  rollback of its change.
+- A plan never deletes: it disables. It does not touch the local admin or
+  Administrator account or the way a device is managed, and it runs nothing
+  that opens a window on a server.
+- **Take it all back** undoes the steps, last one first: a Windows step by
+  the undo on the card, a network change by its own rollback.
 - **Save the report** writes each step with pass or fail and what it
   answered.
 
-A plan can make the key and the signing request for a certificate on a
-Palo Alto firewall. The request is left on the firewall, not committed, and
-is shown in the step's output for you to sign at your authority. The private
-key never leaves the firewall. A plan imports a certificate only where an
-earlier step of the same plan read it from a device, directly after the
-request. A certificate you had signed by hand cannot be given to a plan:
-import it on the firewall yourself, and commit there.
+A plan can hand a certificate over: it makes the key and the signing request
+on a Palo Alto firewall, has your Windows authority sign it, and puts the
+signed certificate back into the firewall. The private key never leaves the
+firewall.
 
 ### Long jobs
 
@@ -296,6 +334,74 @@ Where the job stands is written down after every step: what is done, what is
 next, what must hold and what was decided. It is shown above the
 conversation and goes with every question, and a new part starts from it
 rather than from the old messages. **Close the job** drops it.
+
+### Windows servers
+
+Ask AI reads a Windows server over remote PowerShell (WinRM) and changes it
+only through a plan. It uses the login saved on the device where **This is
+a Windows server's login** is ticked for it, or one saved for **Windows
+server** under Settings > Saved logins; a device's SSH login is never sent
+to it as a Windows login, however its username is written. With several, it
+asks you which. A login a server refused is not sent to it again until you
+save it anew or Corelens is started again: which logins were refused is
+remembered only while the application is open. A discovery and a backup
+never offer a Windows login to a network device.
+
+**How it connects.** Corelens signs in over HTTPS on port 5986 and checks the
+server's certificate first: it has to be issued for the name or address the
+device has in the project, by an authority this computer trusts, and be in
+date. No setting turns that check off. If it fails, nothing is sent to the
+server, not even the start of the login, and the answer says what was wrong:
+an untrusted issuer, another name, an expired certificate, or nothing
+listening on 5986. Corelens never goes on over HTTP by itself.
+
+A server needs two things for this: a server certificate for its name from
+an authority your computers trust, and a WinRM HTTPS listener that uses it.
+Your Windows administrator sets both up, usually once for all servers.
+
+**Unencrypted HTTP, one server at a time.** Where a server has no HTTPS
+listener and its network is one you trust, open the device's inspector, then
+**Windows server: how Corelens connects**, and tick **Allow unencrypted HTTP
+for this server**. Corelens then uses port 5985 for that server only. Over
+HTTP the login and the session are not protected by a certificate, and a
+machine that answers at that address can capture the login attempt. The
+warning is shown beside the switch, on a plan's card for every step that will
+go to that server over HTTP, and under every answer read that way. The
+setting belongs to that server in that project on this computer. It is not
+part of the project file, so a project you import or share does not carry it,
+and only you can change it: Ask AI, a plan, a connected assistant and a
+document cannot.
+
+**Open it for the work, close it after.** Where a server does not take HTTPS
+on port 5986 yet, the same place in the inspector shows two blocks of
+commands written for that server and this computer. The first turns HTTPS
+access on: a WinRM listener for HTTPS on a server-authentication certificate
+the server already holds, and a firewall rule for TCP 5986 that lets in this
+computer's address alone. The second turns it off again: the same listener
+and the same rule, removed. The server's administrator runs them on the
+server; Corelens runs neither. A server with no suitable certificate needs
+one from your organisation's certificate authority first. When a plan on a
+Windows server has ended, its card reminds you to turn the access off if it
+was opened for that work.
+
+**How a command reaches PowerShell.** Corelens starts `powershell.exe
+-NoProfile -NonInteractive -Command -` in the server's remote shell. That
+command line is the same for every command. The command itself is sent as
+plain text to PowerShell's standard input, so it is never part of a command
+line. A secret you typed for it is not part of that text and is on no
+command line: it is given to the server as an environment variable of the
+remote shell, inside the encrypted session, and a line before the command
+reads it into a SecureString and removes the variable from PowerShell
+before the command's first line. The remote shell that carried it is
+deleted when the command ends. If a secret did not arrive, nothing of the
+command is run and the answer says so. A secret is one line: one with a
+line break in it is refused. This was checked against a real server.
+
+**Execution policy.** Corelens starts PowerShell on the server under the
+server's own execution policy and does not override it. If a command fails
+because that policy stopped a module from loading, the answer says so; on the
+server, `Get-ExecutionPolicy -List` shows which policy applies and where it is
+set.
 
 ## 4. What it costs and what is sent
 
@@ -336,7 +442,11 @@ site, a device or a path, and the model runs `run_diagnostic`, Corelens's
 own read-only sweep, at once, with no approval (section 2a), before it
 says anything. It then explains from the
 report, citing its evidence, may run a few more show commands to confirm
-what the report leaves open, and says when there is not enough data. The
+what the report leaves open, and says when there is not enough data. Where
+a device refused a command of the playbook, *What could not be checked*
+names the command and the line the device answered with; the check counts
+as not made, and the model is told to make the same read itself in the form
+that device takes. The
 fix plan arrives as proposals in the approval dialog, one per step, as it
 does from the Diagnose button (`docs/DIAGNOSE.md`); the chat points to them
 rather than proposing them again. *Ask AI to explain* on a report opens the

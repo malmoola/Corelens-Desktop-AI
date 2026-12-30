@@ -122,7 +122,10 @@ const GROUPS: &[Group] = &[
 /// Said to a local model after the instructions every AI is given.
 pub const PROMPT: &str = "\n\nYour tools: you are told about the everyday ones. The instructions above name others; \
 they are in groups, and load_tools adds a group for the rest of the conversation. Call it when the work needs a tool \
-you do not see, then call that tool. Never tell the engineer a tool is missing.";
+you do not see, then call that tool. Never tell the engineer a tool is missing.\n\
+A command a device refuses is not the end: read the device's words in the result, ask the device with the command cut \
+short and ending in `?`, and send the form it takes; never the same line twice, at most three other forms, then say \
+what you tried and what the device answered.";
 
 fn in_a_group(tool: &str) -> bool {
     GROUPS.iter().any(|g| g.tools.contains(&tool))
@@ -271,8 +274,8 @@ mod tests {
         assert!(!has(&open, LOAD), "and nothing left to load");
     }
 
-    /// The short list holds what following a document on a firewall takes,
-    /// and is a fraction of the whole.
+    /// The short list holds what following a document on a firewall and a
+    /// Windows server takes, and is a fraction of the whole.
     #[test]
     fn the_short_list_does_the_everyday_work_and_is_short() {
         let all = tool_defs_for(true);
@@ -283,6 +286,7 @@ mod tests {
         for t in [
             "list_devices",
             "run_show_command",
+            "run_windows_read",
             "read_document",
             "get_runbook",
             "propose_config_change",

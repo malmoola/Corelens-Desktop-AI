@@ -3,19 +3,26 @@
 //! The engineer approves the exact lines, so these rules are not what makes
 //! a change right. They keep out what must never be on a card to be
 //! approved by mistake: a delete, the account that is the way back in, the
-//! way the device is managed, and anything whose text does not show what
-//! it sets. And they hold what the assistant writes *after*
+//! remote management the server is reached over, anything that opens a
+//! window on the server and waits for ever, and anything whose text does
+//! not show what will run. And they hold what the assistant writes *after*
 //! the approval to what was approved.
 
 use std::collections::BTreeSet;
 
 use crate::mcp::changes::secret_lines::SLOT;
 
+use super::line;
 use super::model::{Step, StepKind};
 
 /// The most steps one plan holds, and the most repairs one approval covers.
 pub const MOST_STEPS: usize = 60;
 pub const MOST_REPAIRS: usize = 5;
+
+/// Why a PowerShell line is not one a plan may hold, or `None`.
+pub fn windows_refusal(text: &str) -> Option<String> {
+    line::commands(text).err()
+}
 
 /// Why a line for a network device is not one a plan may hold: a delete, the
 /// local admin account, the way the device is managed. What else it can do
@@ -71,23 +78,6 @@ pub fn network_refusal(text: &str, in_table: bool) -> Option<String> {
         .then(|| "it touches the way the device is managed: the engineer does that by hand".into())
 }
 
-/// What a plan with a step for a Windows server is answered.
-pub const NO_WINDOWS: &str = "This version of Corelens does not work on Windows servers, and this plan has a step for one. Nothing was proposed. Tell the engineer that those steps are done by hand, and propose the steps for the network devices as a plan of their own if the engineer wants that.";
-
-/// Whether the steps as they were given, before they are read, hold one for
-/// a Windows server: such a plan is refused whole, never run without it.
-pub fn for_windows(steps: Option<&serde_json::Value>) -> bool {
-    steps
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|all| {
-            all.iter().any(|s| {
-                s.get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|k| k.trim().eq_ignore_ascii_case("windows"))
-            })
-        })
-}
-
 /// Whether a line is for a Windows server: a cmdlet, or a program that only
 /// Windows has.
 pub fn for_a_windows_server(line: &str) -> bool {
@@ -107,13 +97,16 @@ pub fn for_a_windows_server(line: &str) -> bool {
         )
 }
 
-/// Whether a step is one for a Windows server whatever kind it is given
-/// as: a line of it, or of its check, is one only such a server takes.
-pub fn step_for_windows(s: &Step) -> bool {
-    s.commands
-        .iter()
-        .chain(&s.check)
-        .any(|l| for_a_windows_server(l))
+/// Why a step given as `kind` may not hold `line`, where the line is one
+/// only a Windows server takes: a step of another kind is typed into a
+/// network device over SSH, and such a line never is.
+pub fn misplaced(kind: StepKind, line: &str) -> Option<String> {
+    (kind != StepKind::Windows && for_a_windows_server(line)).then(|| {
+        format!(
+            "`{}` is for a Windows server, and a step of this kind is typed into a network device: give it as a step of kind windows, for the server",
+            line.trim()
+        )
+    })
 }
 
 /// The most mistakes told at once.
@@ -128,11 +121,6 @@ const MOST_TOLD: usize = 12;
 pub fn check(steps: &[Step], earlier: &[Step]) -> Result<(), String> {
     if steps.is_empty() {
         return Err("a plan needs at least one step".into());
-    }
-    // Refused whole and in the same words as a step named for one: the
-    // steps for the network devices are not proposed without it.
-    if steps.iter().any(step_for_windows) {
-        return Err(NO_WINDOWS.into());
     }
     if steps.len() > MOST_STEPS {
         return Err(format!(
@@ -207,11 +195,27 @@ fn check_step<'a>(n: usize, s: &'a Step, saved: &mut BTreeSet<&'a str>) -> Resul
     } else if s.commands.iter().all(|c| c.trim().is_empty()) {
         return Err(at("it has no commands".into()));
     }
-    if s.commands.iter().any(|c| c.contains('\n')) {
+    if s.commands.iter().chain(&s.undo).any(|c| c.contains('\n')) {
         return Err(at("give one command per entry, each on one line".into()));
     }
     match s.kind {
+        StepKind::Windows => {
+            for c in s.commands.iter().chain(&s.undo) {
+                if let Some(why) = windows_refusal(c) {
+                    return Err(at(format!("`{}` was refused: {why}", c.trim())));
+                }
+            }
+            if s.check.is_empty() {
+                return Err(at("give check, a command that reads what it changes: it is read before the step and after it".into()));
+            }
+            if s.undo.is_empty() && s.undo_note.trim().is_empty() {
+                return Err(at("say how it is taken back: undo with the exact commands, or undo_note with why there is nothing to take back".into()));
+            }
+        }
         StepKind::Config | StepKind::Command => {
+            if let Some(why) = s.commands.iter().find_map(|c| misplaced(s.kind, c)) {
+                return Err(at(why));
+            }
             if s.kind == StepKind::Config
                 && (s.check.is_empty() || s.expect.iter().all(|e| e.trim().is_empty()))
             {
@@ -238,6 +242,9 @@ fn check_step<'a>(n: usize, s: &'a Step, saved: &mut BTreeSet<&'a str>) -> Resul
             if asks == s.save_as.trim().is_empty() {
                 return Err(at("a step that makes a request keeps it with save_as, for the authority to sign; one that imports keeps nothing".into()));
             }
+            if !s.undo.is_empty() {
+                return Err(at("a certificate step has no undo of its own: a request not committed is dropped, and a certificate stays, unused".into()));
+            }
         }
         StepKind::Check => {}
     }
@@ -248,9 +255,13 @@ fn check_step<'a>(n: usize, s: &'a Step, saved: &mut BTreeSet<&'a str>) -> Resul
     {
         return Err(at("name each secret, <secret-typed-at-approval:NAME>: the same name wherever the same secret goes".into()));
     }
-    if s.check.iter().any(|c| !secrets(c).is_empty()) {
+    if s.undo
+        .iter()
+        .chain(&s.check)
+        .any(|c| !secrets(c).is_empty())
+    {
         return Err(at(
-            "a secret is typed for the step's own lines, not for its check".into(),
+            "a secret is typed for the step's own lines, not for its check or its undo".into(),
         ));
     }
     if matches!(s.kind, StepKind::Config | StepKind::Command)
@@ -258,7 +269,7 @@ fn check_step<'a>(n: usize, s: &'a Step, saved: &mut BTreeSet<&'a str>) -> Resul
     {
         return Err(at("a firewall takes a certificate in a step of kind certificate: import certificate NAME from <from:SAVED>".into()));
     }
-    for c in &s.commands {
+    for c in s.commands.iter().chain(&s.undo) {
         for name in handed(c) {
             if !saved.contains(name) {
                 return Err(at(format!(
@@ -314,7 +325,7 @@ pub fn secrets(line: &str) -> Vec<&str> {
 
 /// Whether a repair written after the approval is covered by it: it only
 /// reads, or it is a step of the plan again, line for line, on the same
-/// device.
+/// device and with the same login.
 ///
 /// The engineer saw the plan and would not see the repair before it runs. A
 /// line that differs in a word can mean something else altogether, and no
@@ -335,13 +346,18 @@ pub fn covered(approved: &[Step], repair: &Step) -> bool {
     if !name.is_empty() && approved.iter().any(|s| s.save_as.trim() == name) {
         return false;
     }
-    let mut on = approved
-        .iter()
-        .filter(|s| s.device.eq_ignore_ascii_case(&repair.device));
+    let mut on = approved.iter().filter(|s| {
+        s.device.eq_ignore_ascii_case(&repair.device)
+            && s.login.trim().eq_ignore_ascii_case(repair.login.trim())
+    });
     if repair.kind == StepKind::Check {
         return on.next().is_some();
     }
-    on.any(|s| s.kind == repair.kind && same(&s.commands, &repair.commands))
+    on.any(|s| {
+        s.kind == repair.kind
+            && same(&s.commands, &repair.commands)
+            && (repair.undo.is_empty() || same(&s.undo, &repair.undo))
+    })
 }
 
 #[cfg(test)]
@@ -356,17 +372,123 @@ mod tests {
             kind,
             commands: commands.iter().map(|c| c.to_string()).collect(),
             check: match kind {
+                StepKind::Windows => vec!["Get-ADUser alice".into()],
                 StepKind::Config => vec!["show config running".into()],
                 _ => Vec::new(),
             },
             expect: vec!["a text".into()],
+            undo: Vec::new(),
+            undo_note: "nothing uses it yet".into(),
             source: "guide.md, Step 1".into(),
             save_as: String::new(),
+            login: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_work_of_the_job_is_taken() {
+        for line in [
+            r#"New-ADGroup -Name "Firewall-Admins" -GroupScope Global -Path "OU=Groups,DC=example,DC=net""#,
+            "New-ADUser -Name svc-ldap -AccountPassword <secret-typed-at-approval:ldap> -Enabled $true",
+            r#"Add-ADGroupMember "Firewall-Admins" -Members alice"#,
+            r#"Remove-ADGroupMember "Firewall-Admins" -Members alice -Confirm:$false"#,
+            "Disable-ADAccount alice",
+            r#"certreq -submit -config "DC-1.example.net\EXAMPLE-CA" -attrib "CertificateTemplate:SubCA" C:\pki\fw.csr C:\pki\fw.cer"#,
+            "New-NpsRadiusClient -Name FW-1 -Address 192.0.2.10 -SharedSecret <secret-typed-at-approval:radius>",
+            r#"New-GPLink -Name "Trust the firewall" -Target "DC=example,DC=net""#,
+            "gpupdate /force",
+            "Get-ADGroupMember G | ForEach-Object { Remove-ADGroupMember G -Members $_ -Confirm:$false }",
+            "Set-ADUser svc -UserPrincipalName svc@example.net",
+            "Get-ADUser alice | Disable-ADAccount",
+            "New-Item -ItemType Directory -Path C:\\pki",
+            "New-ADGroup -Name G -GroupScope Global -Description 'Sign in as administrator'",
+            "certutil -ca.cert ca.der",
+            "certutil -encode ca.der ca.cer",
+            "netsh nps add crp name=\"x\" conditiondata=\"^Palo Alto$\"",
+            "Set-Content C:\\pki\\fw.csr -Value <from:csr>",
+            r#"netsh nps add np name = "Firewall admins" state = "enable""#,
+        ] {
+            assert_eq!(windows_refusal(line), None, "{line}");
         }
     }
 
     #[test]
     fn what_must_never_be_approved_by_mistake_is_refused() {
+        for line in [
+            "Remove-ADUser alice",
+            "ActiveDirectory\\Remove-ADUser alice",
+            "Get-ADUser -Filter * | Remove-ADObject",
+            "Get-ADUser -Filter * | Disable-ADAccount",
+            "Get-ADUser Administrator | Disable-ADAccount",
+            "Get-LocalUser Administrator | Set-LocalUser -Description x",
+            "Set-ADUser -Identity 'CN=Administrator,CN=Users,DC=example,DC=net' -Enabled $false",
+            "Get-Service WinRM | Restart-Service",
+            "Set-Item WSMan:\\localhost\\Service\\Auth\\Negotiate $false",
+            "Set-NetFirewallProfile -DefaultInboundAction Block",
+            "Disable-NetAdapter Ethernet",
+            "C:\\temp\\x.ps1",
+            ".\\x.ps1",
+            "&('Rem'+'ove-ADUser') alice",
+            "&  $x",
+            "start notepad",
+            "curl http://192.0.2.9/x",
+            "iwmi x",
+            "Get-Item f | % Delete",
+            "Get-ADUser alice | ForEach-Object Delete",
+            "clc x",
+            "rp x y",
+            "Set-ADGroup G -Description x; net localgroup administrators x /add",
+            "Set-ADUser svc -Description <secret-typed-at-approval:ldap>",
+            "Write-Output <secret-typed-at-approval:ldap>",
+            "New-ADUser svc -AccountPassword 'x<secret-typed-at-approval:ldap>'",
+            "Set-Content C:\\x.ps1 -Value 'x'",
+            "certutil -encode a.der C:\\x.ps1",
+            "New-ADUser svc -Description \"$env:X\"",
+            "New-ADUser svc -Description \"$(whoami)\"",
+            "New-Service x -BinaryPathName y",
+            "Register-ScheduledTask x",
+            "New-Object Net.WebClient",
+            "Set-ADUser (Set-ADUser alice -Enabled $false)",
+            "Get-ADUser alice | Where-Object { Disable-ADAccount bob }",
+            "Get-ADUser alice",
+            "Set-ADUser svc -Enabled (Get-ADUser svc | Where-Object { iex -Command 'x' })",
+            "Set-ADUser svc -Enabled (Get-ADUser svc | Where-Object { iex -eq 'x' })",
+            "Get-ADUser alice | Where-Object { Name -eq 'x' } | Disable-ADAccount",
+            "Disable-ADAccount -Identity (Get-ADUser -Filter 'Name -like \"Admin*r\"')",
+            "Disable-ADAccount (Get-ADUser -Filter { Name -like 'Admin*r' })",
+            "Get-ADGroupMember 'Domain Admins' | Disable-ADAccount",
+            "(Get-ADGroup 'Domain Admins' -Properties Members).Members | Disable-ADAccount",
+            "Get-ADGroup 'Domain Admins' | Disable-ADAccount",
+            "Get-LocalUser Administrato? | Disable-LocalUser",
+            "Set-Content C:\\a.txt, C:\\x.ps1 -Value y",
+            "Set-Content -Pat C:\\x.ps1 -Value 'a.txt'",
+            "Install-WindowsFeature NPAS -Restart",
+            "Set-GPRegistryValue -Name G -Key 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -ValueName x -Type String -Value y",
+            "rm C:\\pki -Recurse",
+            "dsrm \"CN=alice,DC=example,DC=net\"",
+            "Remove-GPO -Name x",
+            "net user alice /delete",
+            "certutil -delstore My 1234",
+            "Set-ADAccountPassword Administrator -Reset",
+            "Disable-LocalUser -Name \"Administrator\"",
+            "Set-ADUser krbtgt -Enabled $false",
+            "Disable-PSRemoting -Force",
+            "Stop-Service WinRM",
+            "Restart-Computer",
+            "Invoke-Expression $x",
+            "powershell -EncodedCommand AAAA",
+            "& $cmd",
+            "Re`move-ADUser alice",
+            "Read-Host 'go?'",
+            "certreq -submit C:\\pki\\fw.csr",
+            "certutil -config - -ping",
+            "Invoke-WebRequest http://192.0.2.9/x.ps1",
+            "[IO.File]::Delete('C:\\pki\\fw.cer')",
+            "(Get-ADObject x).Delete()",
+            "",
+        ] {
+            assert!(windows_refusal(line).is_some(), "{line}");
+        }
         assert!(network_refusal("delete shared admin-role x", false).is_some());
         assert!(network_refusal("set shared admin-role x", false).is_none());
         for line in [
@@ -395,27 +517,23 @@ mod tests {
     }
 
     /// A step for a Windows server is told by its lines, whatever kind it
-    /// is given as, and no line of a network device is taken for one.
+    /// is given as: under another kind it is refused, never typed into a
+    /// network device. No line of a network device is taken for one.
     #[test]
-    fn a_step_for_a_windows_server_is_told_by_its_lines() {
+    fn a_step_for_a_windows_server_under_another_kind_is_refused() {
         for line in [
             "Get-Example -Name x",
+            "Disable-ADAccount alice",
             "certutil -dump",
             "netsh example show",
         ] {
             assert!(for_a_windows_server(line), "{line}");
             for kind in [StepKind::Command, StepKind::Config] {
                 let s = step(kind, "SRV-1", &[line]);
-                assert_eq!(check(&[s], &[]), Err(NO_WINDOWS.to_string()), "{line}");
+                let why = check(&[s], &[]).unwrap_err();
+                assert!(why.contains("is for a Windows server"), "{line}: {why}");
             }
-            let mut read = step(StepKind::Check, "SRV-1", &[]);
-            read.check = vec![line.into()];
-            let network = step(
-                StepKind::Config,
-                "FW-1",
-                &["set address x ip-netmask 192.0.2.1"],
-            );
-            assert_eq!(check(&[network, read], &[]), Err(NO_WINDOWS.to_string()));
+            assert_eq!(misplaced(StepKind::Windows, line), None);
         }
         for line in [
             "show version",
@@ -444,22 +562,18 @@ mod tests {
 
     #[test]
     fn a_plan_is_checked_step_by_step() {
-        let good = step(
-            StepKind::Config,
-            "FW-1",
-            &["set address x ip-netmask 192.0.2.1"],
-        );
+        let good = step(StepKind::Windows, "DC-1", &["Disable-ADAccount alice"]);
         assert_eq!(check(std::slice::from_ref(&good), &[]), Ok(()));
         assert!(check(&[], &[]).is_err());
-        let mut no_check = good.clone();
-        no_check.check.clear();
-        assert!(check(&[no_check.clone()], &[])
+        let mut no_undo = good.clone();
+        no_undo.undo_note.clear();
+        assert!(check(&[no_undo.clone()], &[])
             .unwrap_err()
-            .contains("give check"));
+            .contains("taken back"));
         // Every step's mistake at once.
-        let mut second = no_check.clone();
+        let mut second = no_undo.clone();
         second.title = "Another".into();
-        let both = check(&[no_check, second], &[]).unwrap_err();
+        let both = check(&[no_undo, second], &[]).unwrap_err();
         assert!(
             both.contains("step 1") && both.contains("step 2 (Another)"),
             "{both}"
@@ -468,14 +582,13 @@ mod tests {
         no_source.source = " ".into();
         assert!(check(&[no_source], &[]).unwrap_err().contains("source"));
         // A certificate is used after the step that saves it, not before.
-        let mut uses = step(
-            StepKind::Certificate,
-            "FW-1",
-            &["import certificate A from <from:signed>"],
+        let uses = step(
+            StepKind::Windows,
+            "DC-1",
+            &["Set-Content C:\\pki\\fw.csr -Value <from:signed>"],
         );
-        uses.check.clear();
-        let mut saves = step(StepKind::Check, "FW-2", &[]);
-        saves.check = vec!["show config running".into()];
+        let mut saves = step(StepKind::Check, "DC-1", &[]);
+        saves.check = vec!["Get-Content C:\\pki\\fw.cer".into()];
         saves.save_as = "signed".into();
         assert!(check(&[uses.clone(), saves.clone()], &[])
             .unwrap_err()
@@ -498,7 +611,7 @@ mod tests {
     /// again as it was, or a read. One word else is a new approval.
     #[test]
     fn a_repair_is_covered_only_line_for_line() {
-        let add = "set shared admin-role fw-admins description x";
+        let add = "Add-ADGroupMember Firewall-Admins -Members alice";
         let ports = [
             "interface Gi1/0/1",
             "shutdown",
@@ -506,25 +619,31 @@ mod tests {
             "description uplink",
         ];
         let approved = [
-            step(StepKind::Config, "FW-1", &[add]),
+            step(StepKind::Windows, "DC-1", &[add]),
             step(StepKind::Config, "RTR-1", &ports),
         ];
-        let fw = |l: &str| step(StepKind::Config, "FW-1", &[l]);
-        assert!(covered(&approved, &fw(add)));
+        let win = |l: &str| step(StepKind::Windows, "DC-1", &[l]);
+        assert!(covered(&approved, &win(add)));
         assert!(covered(&approved, &step(StepKind::Config, "rtr-1", &ports)));
-        assert!(covered(&approved, &step(StepKind::Check, "FW-1", &[])));
+        assert!(covered(&approved, &step(StepKind::Check, "DC-1", &[])));
+        let mut other_login = win(add);
+        other_login.login = "Domain admin".into();
+        let mut other_undo = win(add);
+        other_undo.undo = vec!["Disable-ADAccount bob".into()];
         for no in [
-            fw("set shared admin-role superuser description x"),
-            fw("set shared admin-role fw-admins description y"),
-            fw("set shared admin-role fw-admins description x y"),
-            step(StepKind::Config, "FW-2", &[add]),
+            win("Add-ADGroupMember 'Domain Admins' -Members alice"),
+            win("Add-ADGroupMember Firewall-Admins -Members mallory"),
+            win("Add-ADGroupMember Firewall-Admins -Members alice, mallory"),
+            step(StepKind::Windows, "DC-2", &[add]),
             step(
                 StepKind::Config,
                 "RTR-1",
                 &["interface Gi1/0/2", "shutdown"],
             ),
             step(StepKind::Command, "RTR-1", &ports),
-            step(StepKind::Check, "FW-9", &[]),
+            step(StepKind::Check, "DC-9", &[]),
+            other_login,
+            other_undo,
         ] {
             assert!(!covered(&approved, &no), "{no:?}");
         }
@@ -562,8 +681,11 @@ mod tests {
         vague.expect = vec!["A".into()];
         assert_eq!(puts_right(&vague, std::slice::from_ref(&look)), Ok(()));
         // What an earlier step kept is there for a repair.
-        let mut uses = put.clone();
-        uses.check.clear();
+        let uses = step(
+            StepKind::Windows,
+            "DC-1",
+            &["Set-Content C:\\pki\\fw.csr -Value <from:signed>"],
+        );
         let mut kept = look.clone();
         kept.save_as = "signed".into();
         assert!(check(std::slice::from_ref(&uses), &[]).is_err());

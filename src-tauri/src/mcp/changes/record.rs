@@ -898,6 +898,9 @@ pub fn summary(c: &Change) -> String {
             out.push_str(
                 "\n  Report these as they are; do not guess at what the device holds beyond them.",
             );
+            if c.kind == Kind::Change && t.status == TargetStatus::PushFailed {
+                out.push_str(CORRECTED_GOES_TO_A_NEW_APPROVAL);
+            }
         }
         // What a command that acts printed is what it was sent for.
         if c.kind == Kind::Command && t.status == TargetStatus::CommandSent {
@@ -997,6 +1000,10 @@ pub fn describe_target(s: TargetStatus) -> &'static str {
         TargetStatus::Interrupted => "interrupted when Corelens closed",
     }
 }
+
+/// What a model is told after a push a device refused: what it may do next,
+/// and that nothing of it happens without the engineer.
+pub const CORRECTED_GOES_TO_A_NEW_APPROVAL: &str = "\n  Nothing is sent again by itself. Where the device's words show how the refused line is written on this platform and version (read the device, or the engineer's documents, to be sure), propose the change again with that line corrected or left out: it goes to the engineer as a new approval that shows every line, and only their approval sends it.";
 
 /// What a device holds after an outcome that did not go as planned, in
 /// plain words; none where the outcome says it already.

@@ -129,7 +129,7 @@
       "why": "Named in the instructions for creating a Cisco API client: the person opens it in a browser; the application never contacts it."
     },
     {
-      "hosts": ["schemas.openxmlformats.org", "schemas.microsoft.com", "www.w3.org", "purl.org", "xml.juniper.net", "schema.tauri.app", "json-schema.org"],
+      "hosts": ["schemas.openxmlformats.org", "schemas.microsoft.com", "schemas.dmtf.org", "schemas.xmlsoap.org", "www.w3.org", "purl.org", "xml.juniper.net", "schema.tauri.app", "json-schema.org"],
       "why": "Namespaces and schema identifiers inside documents, XML replies and configuration files. They name a format; nothing is fetched from them."
     },
     {

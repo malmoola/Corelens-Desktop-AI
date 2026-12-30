@@ -16,6 +16,7 @@ use crate::mcp::fake_device::{FakeDevice, COMMUNITY, ENABLE_SECRET, PASSWORD};
 use crate::mcp::{redact, Activity, Host, Source};
 
 mod probes;
+mod refused_commands;
 mod staying_power;
 
 /// A provider that answers request N with `replies[N]` (the last one

@@ -141,6 +141,26 @@ pub(crate) fn app_state_as(label: &str, unlocked: bool) -> AppState {
     }
 }
 
+/// Saves a login for Windows servers in `state`'s project, with the
+/// fixture's name and password: the one a Windows server of the project is
+/// then signed in to with.
+pub(crate) fn save_windows_login(state: &AppState) {
+    let key = state.vault_key.lock().unwrap();
+    let sealed =
+        corelens_discover::vault::seal(key.as_ref().expect("the vault is open"), PASSWORD).unwrap();
+    let login = db::StoredCredential {
+        id: "cred-windows".into(),
+        label: "server reader".into(),
+        kind: crate::vault_commands::WINDOWS.into(),
+        username: "reader".into(),
+        secret: (sealed.nonce, sealed.ciphertext),
+        extra: None,
+        detail: String::new(),
+        workspace_key: None,
+    };
+    db::save_credential(&state.db.lock().unwrap(), "p1", &login, 1).unwrap();
+}
+
 /// The window's end of the bridge, with the fake switch's port to dial,
 /// the hub proposals wait in, and every change it told the page about.
 pub(super) struct Window {

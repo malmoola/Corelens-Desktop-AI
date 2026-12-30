@@ -45,6 +45,53 @@ pub struct UpdateCheck {
     pub current: String,
     /// The newer release, when there is one.
     pub available: Option<Available>,
+    /// A newer release that has no build for this platform yet: nothing
+    /// to install, and no failure either.
+    pub not_here: Option<NotHere>,
+}
+
+/// A newer release published without a build for the platform this copy
+/// runs on.
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotHere {
+    /// Its version, where the release said one.
+    pub version: Option<String>,
+    /// This platform, as a person calls it.
+    pub platform: String,
+}
+
+/// The platform this copy runs on, as the page names it.
+const PLATFORM: &str = if cfg!(target_os = "windows") {
+    "Windows"
+} else if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "Linux"
+};
+
+/// Whether a check ended because the newest release, which is newer than
+/// this copy, names no build for this platform. That is how a release
+/// published for some platforms only reads from one of the others.
+fn no_build_for_this_platform(e: &tauri_plugin_updater::Error) -> bool {
+    use tauri_plugin_updater::Error as E;
+    matches!(e, E::TargetNotFound(_) | E::TargetsNotFound(_))
+}
+
+/// The newest release's version where it is newer than this copy, kept
+/// while the check compares the two.
+type Newer = std::sync::Arc<Mutex<Option<String>>>;
+
+/// Whether `release` is newer than `current`, as the updater decides it
+/// by itself; a newer one's version is kept in `newer`.
+fn is_newer(current: &semver::Version, release: &semver::Version, newer: &Newer) -> bool {
+    let is = release > current;
+    if is {
+        if let Ok(mut kept) = newer.lock() {
+            *kept = Some(release.to_string());
+        }
+    }
+    is
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -114,14 +161,36 @@ pub async fn check_for_update(
     // refusal would then be said in a window nobody can see, with the
     // application still running out of sight. The process ends the moment
     // the installer has started, and the window with it.
+    let newer = Newer::default();
+    let seen = newer.clone();
     let updater = app
         .updater_builder()
         .timeout(NETWORK_TIMEOUT)
         .on_before_exit(|| {})
         .configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))
+        .version_comparator(move |current, release| is_newer(&current, &release.version, &seen))
         .build()
         .map_err(explain)?;
-    let found = updater.check().await.map_err(explain)?;
+    let found = match updater.check().await {
+        Ok(found) => found,
+        // A newer release with no build for this platform is not a failed
+        // check: there is nothing to install yet, and that is said.
+        Err(e) if no_build_for_this_platform(&e) => {
+            *pending
+                .0
+                .lock()
+                .map_err(|_| "the update's state was poisoned")? = None;
+            return Ok(UpdateCheck {
+                current,
+                available: None,
+                not_here: Some(NotHere {
+                    version: newer.lock().ok().and_then(|v| v.clone()),
+                    platform: PLATFORM.into(),
+                }),
+            });
+        }
+        Err(e) => return Err(explain(e)),
+    };
     let available = found.as_ref().map(|u| Available {
         version: u.version.clone(),
         notes: u.body.clone().filter(|b| !b.trim().is_empty()),
@@ -132,7 +201,11 @@ pub async fn check_for_update(
         .0
         .lock()
         .map_err(|_| "the update's state was poisoned")? = found;
-    Ok(UpdateCheck { current, available })
+    Ok(UpdateCheck {
+        current,
+        available,
+        not_here: None,
+    })
 }
 
 /// Why an update that had arrived was not installed.
@@ -611,6 +684,7 @@ mod tests {
                 notes: Some("Fixes.".into()),
                 date: None,
             }),
+            not_here: None,
         };
         let json = serde_json::to_value(&found).unwrap();
         assert_eq!(json["current"], "2.9.0");
@@ -620,8 +694,62 @@ mod tests {
         let none = UpdateCheck {
             current: "2.9.0".into(),
             available: None,
+            not_here: None,
         };
         assert!(serde_json::to_value(&none).unwrap()["available"].is_null());
+        assert!(json["notHere"].is_null());
+        let elsewhere = UpdateCheck {
+            current: "2.9.0".into(),
+            available: None,
+            not_here: Some(NotHere {
+                version: Some("2.9.1".into()),
+                platform: "Windows".into(),
+            }),
+        };
+        let json = serde_json::to_value(&elsewhere).unwrap();
+        assert_eq!(json["notHere"]["version"], "2.9.1");
+        assert_eq!(json["notHere"]["platform"], "Windows");
+        assert!(json["available"].is_null());
+    }
+
+    /// A release newer than this copy that names no build for this
+    /// platform is told apart from every failure of a check, and its
+    /// version is kept to be said; one that is not newer keeps nothing.
+    #[test]
+    fn a_newer_release_without_this_platform_is_no_failed_check() {
+        assert!(no_build_for_this_platform(&E::TargetNotFound(
+            "windows-x86_64".into()
+        )));
+        assert!(no_build_for_this_platform(&E::TargetsNotFound(vec![
+            "windows-x86_64-nsis".into(),
+            "windows-x86_64".into()
+        ])));
+        for other in [
+            E::ReleaseNotFound,
+            E::Network("x".into()),
+            E::SignatureUtf8("x".into()),
+            E::AuthenticationFailed,
+        ] {
+            assert!(!no_build_for_this_platform(&other), "{other}");
+        }
+        let version = |v: &str| semver::Version::parse(v).unwrap();
+        let newer = Newer::default();
+        assert!(!is_newer(&version("2.35.0"), &version("2.35.0"), &newer));
+        assert!(!is_newer(&version("2.35.0"), &version("2.34.2"), &newer));
+        assert_eq!(*newer.lock().unwrap(), None);
+        assert!(is_newer(&version("2.35.0"), &version("2.36.0"), &newer));
+        assert_eq!(newer.lock().unwrap().as_deref(), Some("2.36.0"));
+        // The check answers with it and does not end in an error.
+        let source = include_str!("updater.rs");
+        let rest = &source[source
+            .find("pub async fn check_for_update(\n    app: AppHandle")
+            .expect("the check")..];
+        let check = &rest[..rest.find("\n}\n").expect("the end of the command")];
+        assert!(
+            check.contains("Err(e) if no_build_for_this_platform(&e) => {"),
+            "{check}"
+        );
+        assert!(["Windows", "macOS", "Linux"].contains(&PLATFORM));
     }
 
     /// Every TLS client in the app — the HTTPS probe, the Meraki client,

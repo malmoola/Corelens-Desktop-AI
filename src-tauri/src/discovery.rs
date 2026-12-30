@@ -221,10 +221,10 @@ impl OfferedCredentials {
 }
 
 /// Whether a login bound by a rule, of kind `bound`, is offered to a device
-/// reached the `reached` way (`ssh` or `snmp`). Never one of a kind this
-/// version does not use.
+/// reached the `reached` way (`ssh` or `snmp`). Never one saved for
+/// Windows servers: a domain account is offered to no network device.
 fn bound_login_offered(bound: &str, reached: &str) -> bool {
-    bound != crate::vault_commands::NOT_USED
+    bound != crate::vault_commands::WINDOWS
         && (bound == reached || (reached == "ssh" && bound != "snmp"))
 }
 
@@ -283,8 +283,8 @@ fn resolve_bindings_by_id(
             continue;
         }
         let kind = crate::vault_commands::credential_kind(state, &b.credential_id)?;
-        // A login of a kind this version does not use is sent to no device.
-        if kind == crate::vault_commands::NOT_USED {
+        // A login saved for Windows servers is sent to no device of a run.
+        if kind == crate::vault_commands::WINDOWS {
             continue;
         }
         let binding = match kind.as_str() {
@@ -4189,11 +4189,11 @@ mod remembered_login_tests {
 }
 
 #[cfg(test)]
-mod logins_not_used {
+mod logins_for_windows_servers {
     use super::*;
 
     #[test]
-    fn a_bound_login_is_offered_by_its_kind_and_never_one_not_used() {
+    fn a_bound_login_is_offered_by_its_kind_and_never_one_for_windows_servers() {
         assert!(bound_login_offered("ssh", "ssh"));
         assert!(bound_login_offered("snmp", "snmp"));
         assert!(!bound_login_offered("snmp", "ssh"));
@@ -4203,10 +4203,10 @@ mod logins_not_used {
         }
     }
 
-    /// A rule that names a login kept for a Windows server opens nothing:
+    /// A rule that names a login saved for Windows servers opens nothing:
     /// the login is sent to no device of the run.
     #[test]
-    fn a_rule_with_a_login_not_used_opens_nothing() {
+    fn a_rule_with_a_login_for_windows_servers_opens_nothing() {
         let state = crate::mcp::roundtrip::app_state_as("SW1", true);
         let rule = vec![BindingInput {
             scope: "subnet".into(),
@@ -4219,7 +4219,7 @@ mod logins_not_used {
             let mut kept = crate::db::credential(&conn, "p1", "cred-1")
                 .unwrap()
                 .unwrap();
-            kept.kind = crate::vault_commands::NOT_USED.into();
+            kept.kind = crate::vault_commands::WINDOWS.into();
             crate::db::save_credential(&conn, "p1", &kept, 2).unwrap();
         }
         assert!(resolve_bindings_by_id(&state, &rule).unwrap().is_empty());

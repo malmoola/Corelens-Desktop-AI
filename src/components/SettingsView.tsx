@@ -159,6 +159,9 @@ export function AppSettingsView({ at }: { at?: string } = {}) {
       case 'checking': return t('settings.updateChecking');
       case 'latest': return t('settings.updateLatest', { version: update.current ?? '' });
       case 'available': return t('settings.updateAvailable', { version: update.version ?? '', current: update.current ?? '' });
+      case 'notHere': return update.version
+        ? t('settings.updateNotHere', { version: update.version, platform: update.platform ?? '', current: update.current ?? '' })
+        : t('settings.updateNotHereUnnamed', { platform: update.platform ?? '', current: update.current ?? '' });
       case 'installing': {
         const mb = (n: number) => `${(n / 1_048_576).toFixed(1)} MB`;
         const done = update.total ? `${mb(update.downloaded)} of ${mb(update.total)}` : mb(update.downloaded);

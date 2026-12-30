@@ -1,6 +1,6 @@
 [package]
 name = "corelens-desktop-ai"
-version = "2.34.2"
+version = "2.35.0"
 description = "Corelens Desktop AI — local-first network diagram designer with live connectivity validation"
 authors = ["Ritaj LLC"]
 edition = "2021"
@@ -30,6 +30,8 @@ corelens-impact = { path = "../crates/corelens-impact" }
 corelens-policy = { path = "../crates/corelens-policy" }
 corelens-mcp = { path = "../crates/corelens-mcp" }
 corelens-diagnose = { path = "../crates/corelens-diagnose" }
+# A Windows server's remote PowerShell.
+corelens-winrm = { path = "../crates/corelens-winrm" }
 corelens-advisories = { path = "../crates/corelens-advisories" }
 corelens-endpoints = { path = "../crates/corelens-endpoints" }
 corelens-query = { path = "../crates/corelens-query" }
@@ -162,6 +164,9 @@ tokio = { version = "1", features = ["test-util"] }
 rusqlite = { version = "0.41", features = ["bundled", "backup", "hooks"] }
 # The policy tests read managed preferences plists, as on a Mac.
 plist = "1"
+# The fake WinRM server the Windows tests sign in to, over HTTP and over
+# HTTPS with a certificate made at run time.
+corelens-winrm = { path = "../crates/corelens-winrm", features = ["fake"] }
 # Signs the licences the licence tests check, with keys made at run time.
 corelens-licence = { path = "../crates/corelens-licence", features = ["issue"] }
 # The simulated networks Diagnose is scored against.

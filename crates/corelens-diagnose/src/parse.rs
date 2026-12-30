@@ -49,6 +49,9 @@ pub fn templates(dir: &Path) -> Option<&'static Templates> {
 /// login use it. The second is looked for only where little else was said: a
 /// log holds the same words about somebody else.
 pub fn refused(output: &str) -> bool {
+    if corelens_catalog::refusal::of(output).is_some() {
+        return true;
+    }
     let l = output.to_ascii_lowercase();
     l.contains("% invalid input")
         || l.contains("% incomplete command")
@@ -63,6 +66,27 @@ pub fn refused(output: &str) -> bool {
             && ["authorization failed", "permission denied"]
                 .iter()
                 .any(|w| l.contains(w)))
+}
+
+/// Why a check on a device was not made, where the device refused its
+/// command: the command, and the line the device answered with, so that
+/// whoever reads the report can run the form this device takes.
+pub fn refused_saying(command: &str, output: &str) -> String {
+    let said = corelens_catalog::refusal::of(output)
+        .map(|r| r.line)
+        .or_else(|| {
+            output
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && *l != "^")
+                .map(|l| l.chars().take(200).collect())
+        })
+        .unwrap_or_default();
+    if said.is_empty() {
+        format!("the device refused `{command}`")
+    } else {
+        format!("the device refused `{command}`, answering: {said}")
+    }
 }
 
 fn captures(re: &Regex, line: &str) -> Option<Row> {
@@ -229,6 +253,31 @@ pub fn minutes(s: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refusal is reported with the device's own line, whichever vendor's.
+    #[test]
+    fn a_refusal_is_reported_with_what_the_device_answered() {
+        for (said, line) in [
+            (
+                "                 ^\n% Invalid input detected at '^' marker.\n",
+                "% Invalid input detected at '^' marker.",
+            ),
+            ("Unknown command: shwo\n", "Unknown command: shwo"),
+            ("Invalid syntax.\n", "Invalid syntax."),
+            (
+                "command parse error before 'neighbours'\nCommand fail. Return code -61\n",
+                "command parse error before 'neighbours'",
+            ),
+            ("         ^\nunknown command.\n", "unknown command."),
+        ] {
+            assert!(refused(said), "{said:?}");
+            assert_eq!(
+                refused_saying("show lldp neighbours", said),
+                format!("the device refused `show lldp neighbours`, answering: {line}")
+            );
+        }
+        assert_eq!(refused_saying("show x", ""), "the device refused `show x`");
+    }
 
     #[test]
     fn a_command_the_login_may_not_use_is_refused_and_a_log_that_says_so_is_not() {

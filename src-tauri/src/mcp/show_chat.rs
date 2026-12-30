@@ -13,6 +13,14 @@
 //! Branches whose commands a verb does not tell apart are held to their
 //! reads by name.
 //! A few reads that hold such a word are named in [`named_read`].
+//!
+//! A device's own help is a read as well: a command that reads, cut short
+//! and ending in `?`, lists what may follow it, and `?` by itself lists the
+//! commands. The help key leaves the words before it typed, and the line's
+//! end then runs them: they are the start of a command that only reads, so
+//! the device answers that it is incomplete and nothing else happens. A
+//! line whose first word does not read is refused with or without the `?`.
+//! Built from each vendor's command reference; none has met a device.
 
 use std::sync::OnceLock;
 
@@ -290,8 +298,34 @@ pub fn written_out(command: &str) -> String {
     }
 }
 
+/// The whole of a line that asks a device what its commands are: the help
+/// key by itself, which a network device answers with a list and leaves
+/// nothing typed after. Only for the chat, and never on a shell, where `?`
+/// is a file-name pattern ([`super::openwrt`] has its own list).
+pub fn only_asks_for_help(command: &str) -> bool {
+    command.trim() == "?"
+}
+
+/// Why a line with the help key anywhere but at its very end is refused:
+/// the device answers the `?` where it stands, and what is typed after it
+/// joins the words before it and runs, as a word no list was shown.
+fn help_key(command: &str) -> Option<String> {
+    allowlist::help_key_misplaced(command).map(|_| {
+        format!(
+            "`{}` was refused: a `?` asks the device's help at the place it stands, and what follows it is then typed on and run as another command than the one checked. It is taken only as the last character of the line, by itself or after a space, with no `|` in the line (`show ip ?`).",
+            command.trim()
+        )
+    })
+}
+
 /// [`super::precheck`] for the chat: before anything is dialled.
 pub fn precheck(command: &str) -> Result<(), String> {
+    if only_asks_for_help(command) && super::not_text(command).is_none() {
+        return Ok(());
+    }
+    if let Some(why) = help_key(command) {
+        return Err(why);
+    }
     let lower = command.trim().to_lowercase();
     if super::not_text(command).is_none() && !command.contains(';') {
         // What follows a pipe is still held to the filters.
@@ -326,6 +360,12 @@ pub fn allows(f: Family, command: &str) -> Result<(), String> {
     let lower = command.trim().to_lowercase();
     let first = lower.split_whitespace().next().unwrap_or("");
     let named = named_read(&lower);
+    if only_asks_for_help(command) {
+        return Ok(());
+    }
+    if let Some(why) = help_key(command) {
+        return Err(why);
+    }
     match f {
         Family::FortiOs if named && first != "dir" => Ok(()),
         Family::FortiOs if first == "diagnose" => match acts(&lower) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { t } from '../i18n';
 import {
+  looksLikeDomainAccount,
   sftpDraft,
   snmpDraft,
   snmpOverrideProblem,
@@ -89,6 +90,10 @@ export function CredentialOverride({
   }, [refresh, vaultRevision]);
 
   const held = credentialId ? saved?.find((c) => c.id === credentialId) : undefined;
+  // Whether this is a Windows server's login is the person's to say. The
+  // tick starts where the username points and is theirs once touched.
+  const offersWindows = kind === 'ssh' && scope === 'device';
+  const asWindows = offersWindows && (ssh.windows ?? looksLikeDomainAccount(ssh.username));
   const problemNow = kind === 'snmp' ? snmpOverrideProblem(snmp) : sshOverrideProblem(ssh);
 
   /** Put the secret in the vault under this device's name and keep its id. */
@@ -99,7 +104,7 @@ export function CredentialOverride({
     }
     setBusy(true);
     setProblem(null);
-    const draft = kind === 'ssh' ? sshDraft(device, ssh) : kind === 'sftp' ? sftpDraft(device, ssh) : snmpDraft(device, snmp);
+    const draft = kind === 'ssh' ? sshDraft(device, { ...ssh, windows: asWindows }, scope === 'project') : kind === 'sftp' ? sftpDraft(device, ssh) : snmpDraft(device, snmp);
     // Replacing keeps the same record so anything else pointing at it follows;
     // a new one gets a new id.
     void ipc
@@ -191,6 +196,13 @@ export function CredentialOverride({
             <span>{t('cred.enable')}</span>
             <input className="cv-input" type="password" value={ssh.enable ?? ''} autoComplete="new-password"
               disabled={disabled || busy} onChange={(e) => setSsh({ ...ssh, enable: e.target.value })} />
+          </label>
+        )}
+        {offersWindows && (
+          <label className="cv-check" title={t('cred.windowsHint')}>
+            <input type="checkbox" data-field="cred-windows" checked={asWindows} disabled={disabled || busy}
+              onChange={(e) => setSsh({ ...ssh, windows: e.target.checked })} />
+            {t('cred.windows')}
           </label>
         )}
       </>

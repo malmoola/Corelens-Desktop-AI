@@ -20,6 +20,19 @@ export interface SshOverride {
   password: string;
   /** The enable/second password, where a device wants one. */
   enable?: string;
+  /** Whether the person said this is a Windows server's login. Never
+   *  worked out from the username when the login is saved. */
+  windows?: boolean;
+}
+
+/**
+ * Whether a username is written as Windows writes a domain account
+ * (`DOMAIN\name`, `name@domain`). Only what the form's Windows tick starts
+ * at: a firewall's or a Linux server's login can be written the same way,
+ * so the person's own choice is what is saved.
+ */
+export function looksLikeDomainAccount(username: string): boolean {
+  return /[\\@]/.test(username);
 }
 
 export interface SnmpOverride {
@@ -37,7 +50,7 @@ export interface SnmpOverride {
 /** What `ipc.saveCredential` is given, minus the id. */
 export interface CredentialDraft {
   label: string;
-  kind: 'ssh' | 'snmp' | 'sftp';
+  kind: 'ssh' | 'snmp' | 'sftp' | 'windows';
   username: string;
   secret: string;
   secondSecret?: string;
@@ -80,13 +93,24 @@ export function snmpOverrideProblem(o: SnmpOverride): string | null {
   return null;
 }
 
-export function sshDraft(device: string, o: SshOverride): CredentialDraft {
+/**
+ * One device's own login, or with `project` one for all of them.
+ *
+ * A device's own login that the person marked as a Windows server's
+ * (`o.windows`) is kept as a Windows login of that device alone: it still
+ * opens that device's sessions, and no discovery offers it to the network
+ * devices in turn, where each try would count towards locking the account.
+ * How the username is written decides nothing here.
+ */
+export function sshDraft(device: string, o: SshOverride, project = false): CredentialDraft {
+  const domain = !project && o.windows === true;
   return {
     label: overrideLabel('ssh', device, o.username),
-    kind: 'ssh',
+    kind: domain ? 'windows' : 'ssh',
     username: o.username.trim(),
     secret: o.password,
     secondSecret: o.enable || undefined,
+    ...(domain ? { detail: 'device' } : {}),
   };
 }
 
@@ -115,22 +139,4 @@ export function snmpDraft(device: string, o: SnmpOverride): CredentialDraft {
     secondSecret: privacy ? o.privacyPassword || undefined : undefined,
     detail: `${o.auth || 'sha'}|${privacy}`,
   };
-}
-
-/**
- * Whether a saved login is of a kind this version does not use: one saved
- * for a Windows server by a version that worked on them. It is listed so
- * that it can be deleted, and is neither chosen nor saved again.
- */
-export function isUnusedLogin(kind: string): boolean {
-  return kind === 'windows';
-}
-
-/**
- * The saved logins a picker offers: those of `kind`, or with none every
- * kind this version uses. A device's API login is either a REST login or a
- * Palo Alto key. A login this version does not use is never among them.
- */
-export function offeredLogins<T extends { kind: string }>(all: T[], kind?: 'ssh' | 'snmp' | 'api'): T[] {
-  return all.filter((c) => !isUnusedLogin(c.kind) && (!kind || c.kind === kind || (kind === 'api' && c.kind === 'panos_api')));
 }

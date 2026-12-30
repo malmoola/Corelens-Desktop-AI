@@ -351,6 +351,13 @@ export function allowlistVerdict(command) {
   if (trimmed.includes(';')) return 'carries a ";"';
   // What a shell would run as a second command, or write to a file.
   if (SHELL.some((op) => trimmed.includes(op))) return 'carries a shell operator';
+  // A device answers "?" with its help where it stands and runs what is
+  // typed after it joined to what came before: only as the last character,
+  // by itself or after a space, with no filter beside it.
+  const help = trimmed.indexOf('?');
+  if (help !== -1 && (help !== trimmed.length - 1 || (help > 0 && trimmed[help - 1] !== ' ') || trimmed.includes('|'))) {
+    return 'carries a "?" that is not its last character after a space';
+  }
   const literal = LITERALS.some((l) => trimmed.startsWith(l));
   if (!literal && !VERB.test(trimmed)) return 'first word is not a read verb';
   const words = trimmed.split(/\s+/);

@@ -400,7 +400,7 @@ pub fn evaluate(
             let why = if spec.optional {
                 format!("this device does not have `{}`", out.command)
             } else {
-                format!("the device refused `{}`", out.command)
+                parse::refused_saying(&out.command, text)
             };
             eval.unread.insert(out.command.clone(), why.clone());
             unread.insert(spec.id.clone(), why);

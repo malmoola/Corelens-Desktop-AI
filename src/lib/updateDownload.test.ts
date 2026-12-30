@@ -354,6 +354,52 @@ describe('what a build is searched for before it is handed on', () => {
     expect(script).toContain('Write-Host "::error title=VirusTotal::flagged by $named"');
     expect(script).toMatch(/\$_\.engine_name/);
   });
+
+  it('publishes the Mac version alone when the scan, and nothing but the scan, failed the Windows build', () => {
+    const bundle = the('bundle');
+    const release = the('release');
+    // A detection has an exit code of its own, which no other failure of
+    // the scan has.
+    const script = read('.github/actions/virustotal/scan.ps1');
+    expect(script).toContain('function Fail([string]$m) { Write-Host "::error title=VirusTotal::$m"; exit 1 }');
+    expect(script.match(/exit 3\b/g)).toHaveLength(1);
+    const detection = script.slice(script.indexOf('if (($s.malicious + $s.suspicious) -gt 0) {'));
+    expect(detection.slice(0, detection.indexOf('\n}\n'))).toMatch(/\n {2}exit 3$/);
+    // The scan step says so, and it is the one step of the whole workflow
+    // that can: only on that code, and the job still fails right after.
+    const scan = steps(bundle).find((s) => s.startsWith('name: VirusTotal'))!;
+    expect(scan).toContain('\n        id: scan\n');
+    expect(scan).toContain('if ($LASTEXITCODE -eq 3) { "flagged=true" >> $env:GITHUB_OUTPUT }\n            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }');
+    expect(build.match(/flagged=/g)).toHaveLength(1);
+    expect(bundle).toContain('\n    outputs:\n      flagged: ${{ steps.scan.outputs.flagged }}\n');
+    expect(steps(bundle).filter((s) => /\n {8}id: scan\n/.test(s))).toHaveLength(1);
+    // Nothing lets a step or a job fail without failing: not here, and
+    // not in the job that publishes.
+    const code = (job: string) => job.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    for (const job of [bundle, the('bundle-macos'), release]) expect(code(job)).not.toMatch(/continue-on-error/);
+    // The release runs after a whole success, or after a Windows failure
+    // that the scan step marked; the Mac build must have succeeded either
+    // way, and a failure not marked publishes nothing.
+    expect(key(release, 'needs')).toBe('[bundle, bundle-macos]');
+    expect(key(release, 'if')).toBe("${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.bundle-macos.result == 'success' && (needs.bundle.result == 'success' || (needs.bundle.result == 'failure' && needs.bundle.outputs.flagged == 'true')) }}");
+    // The Windows files are fetched only from a Windows build that
+    // succeeded, and the release is written without them otherwise.
+    const list = steps(release);
+    const windows = list.filter((s) => /corelens-windows-v/.test(s));
+    expect(windows).toHaveLength(1);
+    expect(windows[0]).toContain("if: steps.ver.outputs.exists == 'false' && needs.bundle.result == 'success'\n");
+    const written = list.find((s) => s.startsWith('name: Write latest.json and the notes'))!;
+    expect(written).toContain("--out release ${{ needs.bundle.result != 'success' && '--without-windows' || '' }} >");
+    // What that writes: no Windows platform, and the line the notes begin with.
+    const manifest = read('scripts/release-manifest.mjs');
+    expect(manifest).toContain("export const NO_WINDOWS = 'The Windows installer of this version is not available.");
+    expect(manifest).toContain("const withoutWindows = process.argv.includes('--without-windows');");
+    // No step of the release reaches for a Windows installer another way.
+    for (const step of list) {
+      if (step === windows[0]) continue;
+      expect(step).not.toMatch(/setup\.exe|dl\/windows|download-artifact[^\n]*\n[^]*corelens-windows/);
+    }
+  });
 });
 
 describe('the self-hosted runners', () => {

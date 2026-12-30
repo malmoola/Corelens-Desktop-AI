@@ -27,6 +27,7 @@ pub mod snowflake;
 pub(crate) mod tests;
 pub mod toolset;
 pub mod transcript;
+pub mod tried;
 pub mod window;
 
 use std::collections::HashMap;

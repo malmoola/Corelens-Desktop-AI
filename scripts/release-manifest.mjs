@@ -18,13 +18,19 @@
  * one per line.
  * Fails when an installer or its signature is missing: a release the app
  * cannot verify is worse than none.
+ *
+ * `--without-windows` writes a release that has no Windows installer: the
+ * update file then names the Mac alone, so a copy on Windows is offered
+ * nothing, and the notes say so first. It refuses to run where a Windows
+ * installer is among the artifacts: a release said to have none publishes
+ * none.
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 /** The artifacts a release needs, by their names. */
-export function pickArtifacts(names) {
+export function pickArtifacts(names, { withoutWindows = false } = {}) {
   const one = (test) => names.filter(test);
   const windows = one((n) => /-setup\.exe$/i.test(n));
   const windowsSig = one((n) => /-setup\.exe\.sig$/i.test(n));
@@ -32,8 +38,15 @@ export function pickArtifacts(names) {
   const macSig = one((n) => /\.app\.tar\.gz\.sig$/i.test(n));
   const dmg = one((n) => /\.dmg$/i.test(n));
   const missing = [];
-  if (windows.length !== 1) missing.push('the Windows installer (*-setup.exe)');
-  if (windowsSig.length !== 1) missing.push('the Windows installer\'s signature (*-setup.exe.sig)');
+  if (withoutWindows) {
+    // Nothing of a Windows build may ride along with a release that has none.
+    if (windows.length + windowsSig.length > 0) {
+      throw new Error(`a release without a Windows installer was asked for, and one is among its files: ${[...windows, ...windowsSig].join(', ')}`);
+    }
+  } else {
+    if (windows.length !== 1) missing.push('the Windows installer (*-setup.exe)');
+    if (windowsSig.length !== 1) missing.push('the Windows installer\'s signature (*-setup.exe.sig)');
+  }
   if (mac.length !== 1) missing.push('the macOS update archive (*.app.tar.gz)');
   if (macSig.length !== 1) missing.push('the macOS archive\'s signature (*.app.tar.gz.sig)');
   if (dmg.length !== 1) missing.push('the macOS disk image (*.dmg)');
@@ -44,7 +57,7 @@ export function pickArtifacts(names) {
   // A build job's own SHA256SUMS.txt covers that job's installer alone and
   // is not attached: the release gets one written over all of them.
   const extras = one((n) => /\.cdx\.json$|\.crt$|\.cer$/i.test(n));
-  return { windows: windows[0], windowsSig: windowsSig[0], mac: mac[0], macSig: macSig[0], dmg: dmg[0], extras };
+  return { windows: windows[0] ?? null, windowsSig: windowsSig[0] ?? null, mac: mac[0], macSig: macSig[0], dmg: dmg[0], extras };
 }
 
 /** `SHA256SUMS.txt`: a line per file, in the form `sha256sum -c` reads. */
@@ -52,7 +65,17 @@ export function checksums(files) {
   return files.map(({ name, bytes }) => `${createHash('sha256').update(bytes).digest('hex')}  ${name}\n`).join('');
 }
 
-/** `latest.json`, as tauri-plugin-updater reads it. */
+/** What the notes of a release without a Windows installer say first. */
+export const NO_WINDOWS = 'The Windows installer of this version is not available. This release is for macOS; a copy on Windows stays on the version it has.';
+
+/** The notes as the release shows them: with that line first where the
+ *  release has no Windows installer. */
+export function releaseNotes(notes, { withoutWindows = false } = {}) {
+  return withoutWindows ? `**${NO_WINDOWS}**\n\n${notes}` : notes;
+}
+
+/** `latest.json`, as tauri-plugin-updater reads it. It lists the platforms
+ *  the release has files for and no other. */
 export function manifest({ version, repo, picked, signatures, notes, date }) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`not a release version: ${version}`);
   const url = (name) => `https://github.com/${repo}/releases/download/v${version}/${encodeURIComponent(name)}`;
@@ -62,7 +85,7 @@ export function manifest({ version, repo, picked, signatures, notes, date }) {
     notes,
     pub_date: date,
     platforms: {
-      'windows-x86_64': { signature: signatures.windows, url: url(picked.windows) },
+      ...(picked.windows ? { 'windows-x86_64': { signature: signatures.windows, url: url(picked.windows) } } : {}),
       'darwin-aarch64': mac,
       'darwin-x86_64': { ...mac },
     },
@@ -108,24 +131,26 @@ if (process.argv[1] && basename(process.argv[1]) === 'release-manifest.mjs') {
   const artifacts = arg('artifacts');
   const repo = arg('repo');
   const out = arg('out');
+  const withoutWindows = process.argv.includes('--without-windows');
   const paths = walk(artifacts);
   const byName = new Map(paths.map((p) => [basename(p), p]));
-  const picked = pickArtifacts([...byName.keys()]);
+  const picked = pickArtifacts([...byName.keys()], { withoutWindows });
   const read = (name) => readFileSync(byName.get(name), 'utf8').trim();
-  const signatures = { windows: read(picked.windowsSig), mac: read(picked.macSig) };
+  const signatures = { windows: picked.windowsSig ? read(picked.windowsSig) : null, mac: read(picked.macSig) };
   const notes = notesFor(readFileSync(new URL('../docs/RELEASE-NOTES.md', import.meta.url), 'utf8'), version);
   const json = manifest({ version, repo, picked, signatures, notes, date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') });
   if (!existsSync(out)) mkdirSync(out, { recursive: true });
   writeFileSync(join(out, 'latest.json'), JSON.stringify(json, null, 2) + '\n');
-  writeFileSync(join(out, 'notes.md'), notes);
+  writeFileSync(join(out, 'notes.md'), releaseNotes(notes, { withoutWindows }));
   // Everything a person downloads and runs, in one file to check against.
   writeFileSync(
     join(out, 'SHA256SUMS.txt'),
-    checksums([picked.windows, picked.dmg, picked.mac].map((name) => ({ name, bytes: readFileSync(byName.get(name)) }))),
+    checksums([picked.windows, picked.dmg, picked.mac].filter(Boolean).map((name) => ({ name, bytes: readFileSync(byName.get(name)) }))),
   );
-  console.error(`windows signature signed: ${trustedComment(signatures.windows)}`);
+  if (signatures.windows) console.error(`windows signature signed: ${trustedComment(signatures.windows)}`);
+  else console.error('no Windows installer in this release');
   console.error(`macOS signature signed:   ${trustedComment(signatures.mac)}`);
-  for (const name of [picked.windows, picked.windowsSig, picked.dmg, picked.mac, picked.macSig, ...picked.extras]) {
+  for (const name of [picked.windows, picked.windowsSig, picked.dmg, picked.mac, picked.macSig, ...picked.extras].filter(Boolean)) {
     console.log(byName.get(name));
   }
   console.log(join(out, 'SHA256SUMS.txt'));

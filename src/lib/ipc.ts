@@ -1271,17 +1271,23 @@ export interface PlanStep {
   target: string;
   title: string;
   part?: string;
-  kind: 'config' | 'command' | 'certificate' | 'check';
+  kind: 'config' | 'command' | 'windows' | 'certificate' | 'check';
   commands: string[];
   check: string[];
   expect: string[];
+  undo: string[];
+  undo_note: string;
   source: string;
+  login?: string;
   save_as?: string;
   /** Whether anything of it was sent. */
   sent: boolean;
   status: 'pending' | 'running' | 'done' | 'failed' | 'notRun' | 'undone' | 'undoFailed';
   partNo: number;
   warnings: { command: string; risk: string }[];
+  /** How a step for a Windows server reaches it; empty for a network
+   *  device. Absent in a plan recorded before it was kept. */
+  transport?: 'https' | 'http' | '';
   repair: boolean;
   before: string;
   output: string;
@@ -3827,6 +3833,9 @@ export type StoredSettings = Partial<{
   manualLinks: string;
   /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
   knownEndpoints: string;
+  /** The Windows servers that may be reached over unencrypted HTTP, as a
+   *  JSON list of addresses (`windowsHttp.ts`); the project's. */
+  windowsHttpServers: string;
   /** Connected devices: "0" when names are not looked up in DNS (they are by default). */
   connectedDnsNames: string;
   /** Connected devices: "1" when names are also asked over NetBIOS/mDNS. */
@@ -3888,6 +3897,8 @@ export interface UpdateCheck {
   current: string;
   /** The newer release, when there is one. */
   available: { version: string; notes: string | null; date: string | null } | null;
+  /** A newer release that has no build for this platform yet. */
+  notHere?: { version: string | null; platform: string } | null;
 }
 
 /** How far a download has got, for the bar. */

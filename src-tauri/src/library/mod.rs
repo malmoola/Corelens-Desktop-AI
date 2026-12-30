@@ -957,7 +957,14 @@ fn runbook_text(
         for c in &s.commands {
             let how = match c.kind {
                 _ if c.lines.iter().any(|l| crate::plan::rules::for_a_windows_server(l)) => {
-                    "for a Windows server, which this version does not work on: the engineer runs these by hand; send none of them and put none in a plan"
+                    if c.lines
+                        .iter()
+                        .all(|l| crate::windows::reads::check(l).is_ok())
+                    {
+                        "PowerShell that only reads: run_windows_read each line"
+                    } else {
+                        "PowerShell for a Windows server: a step of kind windows in propose_plan, with these lines as written"
+                    }
                 }
                 runbook::CmdKind::Check => "read-only: run_show_command each line",
                 runbook::CmdKind::Config => "configuration: propose_config_change with these lines as written",
