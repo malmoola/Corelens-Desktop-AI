@@ -5392,6 +5392,14 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('A console session');
     return invoke<ConsolePorts>('console_ports');
   },
+  /** Opens a PowerShell session on a Windows server drawn in the open
+   *  project, with the Windows login saved for it; the session is typed
+   *  into, logged and closed like any other in the terminal. No login
+   *  crosses here: the device's id says which server. */
+  windowsOpen(deviceId: string, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {
+    if (!isDesktop) throw new BackendUnavailable('A PowerShell session');
+    return invoke<string>('windows_open', { deviceId, ...(keep ?? {}) });
+  },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */
   consoleOpen(port: string, baud: number, deviceId?: string, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {

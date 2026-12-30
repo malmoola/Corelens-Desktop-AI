@@ -51,7 +51,8 @@ import { usePageViews } from './usePageViews';
 import { sameItems, sameMap, sameSet, useSteady } from '../lib/useSteady';
 import { activePage, withPage } from '../lib/pages';
 import { ManagedNote, useAdminPolicy } from './AdminPolicy';
-import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openSshMany, openTelnet, sshTheseLabel } from './sshActions';
+import { drawnAsServer } from '../lib/windowsHttp';
+import { getDeviceInfo, openConsole, openSsh, openSshElsewhere, openSshMany, openTelnet, openWindows, sshTheseLabel } from './sshActions';
 import { jumpCandidates } from '../lib/sshLaunch';
 import { isDesktop } from '../lib/ipc';
 import { selectionLacksAddress, selectionTargets } from '../lib/backupTargets';
@@ -1068,6 +1069,10 @@ export function Canvas() {
               disabled: telnetOff,
               note: <ManagedNote policyKey="telnet" />,
             }]
+          : []),
+        // PowerShell on a Windows server, for a device drawn as a server.
+        ...(node && isADevice && isDesktop && drawnAsServer((node.data as DeviceNodeData).deviceType)
+          ? [{ label: t('windows.connect'), onSelect: () => void openWindows(nodeId, node.data as DeviceNodeData) }]
           : []),
         // The cable in its console port. The port is found, not asked for.
         ...(node && isADevice && isDesktop

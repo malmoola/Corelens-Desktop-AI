@@ -735,11 +735,68 @@ pub async fn telnet_open(
     )
 }
 
-/// A live command line: an SSH shell or a telnet session, read from and
-/// typed into the same way.
+/// Opens a PowerShell session on a Windows server of the project and
+/// returns the id of the session.
+///
+/// The server is a device of the open project, signed in to as Ask AI
+/// signs in to it: with the Windows login saved on the device, or the one
+/// saved for Windows servers, once; over HTTPS with the server's
+/// certificate checked, or over HTTP where the person allowed that for
+/// this server, which the session says on its screen. No login is typed
+/// here and none of a network device is offered. The session is the
+/// terminal's like any other: typed into with `ssh_send`, logged with
+/// `ssh_log_start` and closed with `ssh_close`. The server's remote shell
+/// has no console, so a line is edited here and sent when Enter is
+/// pressed.
+#[tauri::command]
+pub async fn windows_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+    keepalive_seconds: Option<u64>,
+    keep_awake: Option<bool>,
+) -> CmdResult<String> {
+    crate::licence::permit(&state, crate::licence::Action::Connect)?;
+    state.limiter.allow(crate::ratelimit::Job::SshSession)?;
+    let epoch = crate::commands::project_epoch();
+    let project = crate::commands::open_project(&state)
+        .ok_or("Open the project the server is drawn in first.")?;
+    let server = crate::windows::server_of(&state, &project, &device_id, None)?;
+    let _ = app.emit(
+        "corelens://ssh",
+        SessionEvent::Progress {
+            address: server.address.clone(),
+            stage: "connecting".into(),
+        },
+    );
+    let typed = crate::windows::typed(&state, &project, &server).await?;
+    if left_meanwhile(epoch, crate::commands::project_epoch()) {
+        typed.close().await;
+        return Err(
+            "The project was closed before the login finished, so the session was closed.".into(),
+        );
+    }
+    let device = project_device(&state, Some(&device_id));
+    start_session(
+        &app,
+        &state,
+        "windows",
+        Line::Windows(Box::new(typed)),
+        Who {
+            address: server.address,
+            device,
+        },
+        keepalive_seconds,
+        keep_awake,
+    )
+}
+
+/// A live command line: an SSH shell, a telnet session or PowerShell on a
+/// Windows server, read from and typed into the same way.
 enum Line {
     Ssh(Shell),
     Telnet(TelnetShell),
+    Windows(Box<corelens_winrm::typed::Typed>),
 }
 
 impl Line {
@@ -747,6 +804,7 @@ impl Line {
         match self {
             Line::Ssh(s) => s.read().await,
             Line::Telnet(t) => t.read().await,
+            Line::Windows(w) => w.read().await,
         }
     }
 
@@ -754,6 +812,12 @@ impl Line {
         match self {
             Line::Ssh(s) => s.send(bytes).await,
             Line::Telnet(t) => t.send(bytes).await,
+            // Shown at once and sent a line at a time; a session that has
+            // ended says so where it is read.
+            Line::Windows(w) => {
+                w.send(bytes);
+                Ok(())
+            }
         }
     }
 
@@ -762,6 +826,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.waiting(),
             Line::Telnet(t) => t.waiting(),
+            // Nothing waits here: a line goes when it is complete.
+            Line::Windows(_) => Waiting::default(),
         }
     }
 
@@ -769,6 +835,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.resize(cols, rows).await,
             Line::Telnet(t) => t.resize(cols, rows).await,
+            // The remote shell has no window to be told the size of.
+            Line::Windows(_) => Ok(()),
         }
     }
 
@@ -779,6 +847,8 @@ impl Line {
         match self {
             Line::Ssh(s) => s.stay_awake(awake).await,
             Line::Telnet(t) => t.stay_awake(awake).await,
+            // It is heard all the time, which is what keeps it up.
+            Line::Windows(_) => Ok(true),
         }
     }
 
@@ -786,6 +856,7 @@ impl Line {
         match self {
             Line::Ssh(s) => s.close().await,
             Line::Telnet(t) => t.close().await,
+            Line::Windows(w) => w.close().await,
         }
     }
 }

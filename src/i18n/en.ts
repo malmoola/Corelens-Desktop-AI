@@ -3586,6 +3586,12 @@ export const en = {
 
   // The terminal's own controls.
   'ssh.external': 'SSH in an external terminal',
+  'windows.connect': 'PowerShell on this Windows server',
+  'windows.opening': 'Signing in to {name} for a PowerShell session…',
+  'windows.opened': 'PowerShell on {name}. A line is sent when you press Enter; a program that draws on the whole screen does not work here.',
+  'windows.tab': '{name} · PowerShell',
+  'windows.open': 'Open a PowerShell session',
+  'windows.openHint': 'In the terminal, with the Windows login saved for this server. You type the commands yourself: nothing is approved or checked by Corelens, as in any terminal session.',
   'telnet.connect': 'Telnet to this device',
   'telnet.opening': 'Connecting to {name} over telnet…',
   'telnet.opened': 'Telnet to {name}. Everything typed, the password among it, crosses the network unencrypted.',

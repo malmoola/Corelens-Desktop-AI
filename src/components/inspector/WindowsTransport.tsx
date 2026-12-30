@@ -21,7 +21,7 @@ import { useStore } from '../../state/store';
  * (`showsWindowsTransport`): one drawn as a server, one whose own login
  * is saved for Windows, or one HTTP is already allowed for.
  */
-export function WindowsTransport({ address, deviceType, credentialId }: { address: string; deviceType: string; credentialId?: string }) {
+export function WindowsTransport({ address, deviceType, credentialId, onOpen }: { address: string; deviceType: string; credentialId?: string; onOpen?: () => void }) {
   // Undefined until the project's setting has been read.
   const [kept, setKept] = useState<{ address: string; list: string } | undefined>(undefined);
   const [problem, setProblem] = useState<string | null>(null);
@@ -81,6 +81,12 @@ export function WindowsTransport({ address, deviceType, credentialId }: { addres
       {!address && <p className="cv-help">{t('windowsHttp.noAddress')}</p>}
       {problem && <p className="cv-help cv-update-problem" role="alert">{problem}</p>}
       <AccessCommands address={address} />
+      {onOpen && (
+        <>
+          <button type="button" className="cv-btn" data-action="windows-open" disabled={!address} onClick={onOpen}>{t('windows.open')}</button>
+          <p className="cv-help">{t('windows.openHint')}</p>
+        </>
+      )}
     </details>
   );
 }

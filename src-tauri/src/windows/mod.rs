@@ -206,19 +206,29 @@ pub(crate) fn server_for(
     target: &str,
     login: Option<&str>,
 ) -> Result<Server, String> {
-    let (device, address) = mcp::device_for(host.state, project_id, target)?;
+    server_of(host.state, project_id, target, login)
+}
+
+/// As [`server_for`], for the window's own use.
+pub(crate) fn server_of(
+    state: &AppState,
+    project_id: &str,
+    target: &str,
+    login: Option<&str>,
+) -> Result<Server, String> {
+    let (device, address) = mcp::device_for(state, project_id, target)?;
     // The device's own login where it is one for a Windows server. Its
     // SSH login is never sent to it as a Windows login.
     let own = Some(device.field("sshCredentialId")).filter(|id| {
         !id.is_empty()
-            && crate::vault_commands::credential_kind(host.state, id)
+            && crate::vault_commands::credential_kind(state, id)
                 .is_ok_and(|kind| kind == crate::vault_commands::WINDOWS)
     });
-    let saved = crate::vault_commands::windows_logins(host.state, project_id)?;
+    let saved = crate::vault_commands::windows_logins(state, project_id)?;
     Ok(Server {
         login: choose(device.label(), own, login, &saved)?,
         name: project::called(&device, &address),
-        http: http_allowed(host.state, project_id, &address),
+        http: http_allowed(state, project_id, &address),
         address,
     })
 }
@@ -287,6 +297,28 @@ pub(crate) async fn open(
         }
     }
     opened.map_err(|e| explain(&server.name, &e, http))
+}
+
+/// A PowerShell session on `server` for the person to type into, in the
+/// terminal: signed in to as a read is, over HTTPS, or over HTTP where
+/// the person allowed it for that server, which the session then says on
+/// its screen.
+pub(crate) async fn typed(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+) -> Result<corelens_winrm::typed::Typed, String> {
+    let http = server.http;
+    let session = open(state, project_id, server, "PowerShell session", http).await?;
+    let shell = session
+        .shell()
+        .await
+        .map_err(|e| explain(&server.name, &e, http))?;
+    let typed = corelens_winrm::typed::Typed::start(shell);
+    if http {
+        typed.say(&HTTP_WARNING.replace("{server}", &server.name));
+    }
+    Ok(typed)
 }
 
 /// `said` with the warning under it, where the server was reached over

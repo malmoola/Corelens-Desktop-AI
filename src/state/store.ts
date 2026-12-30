@@ -278,6 +278,9 @@ export interface SshTab {
   /** A telnet session rather than SSH: reopened over telnet, with the
    *  same saved login or, where it had none, none. */
   telnet?: boolean;
+  /** PowerShell on a Windows server rather than SSH: reopened the same
+   *  way, with the Windows login saved for the server. */
+  windows?: boolean;
   /** The port it was opened to, where one was typed in the Connect form
    *  or the device keeps one of its own. */
   port?: number;
