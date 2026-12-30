@@ -33,6 +33,16 @@ export function secretLabel(slot: PlanSlot): string {
   return t('plan.secretFor', { count: slot.steps.length, name: slot.name, steps: slot.steps.join(', ') });
 }
 
+/**
+ * Whether the card reminds the engineer to close what was opened for the
+ * work: the plan had a step for a Windows server and has ended, done,
+ * stopped or taken back.
+ */
+export function remindsToCloseAccess(plan: Plan): boolean {
+  return ['done', 'stopped', 'takenBack', 'interrupted'].includes(plan.status)
+    && plan.steps.some((s) => s.transport === 'https' || s.transport === 'http');
+}
+
 const FENCE = '```';
 
 /** The plan and what became of it, as Markdown: pass or fail for each step. */
@@ -46,6 +56,8 @@ export function planReport(plan: Plan): string {
   if (plan.decisions.length) lines.push('', `## ${t('plan.decisions')}`, ...plan.decisions.map((d) => `- ${d}`));
   plan.steps.forEach((s, i) => {
     lines.push('', `## ${i + 1}. ${s.target}: ${s.title}`, t('plan.source', { source: s.source }));
+    if (s.transport === 'https') lines.push(t('plan.transport.https'));
+    if (s.transport === 'http') lines.push(t('plan.transport.http', { device: s.target }));
     const block = (title: string, text: string) => {
       if (text.trim()) lines.push('', title, '', FENCE, text.trimEnd(), FENCE);
     };

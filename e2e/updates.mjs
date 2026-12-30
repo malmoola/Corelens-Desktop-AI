@@ -74,6 +74,7 @@ const start = async () => {
         if (cmd === "check_for_update") {
           if (window.__found === "refused") return Promise.reject("updates.ritajit.com could not be reached. Check this computer's connection and try again.");
           if (window.__found === "none") return Promise.resolve({ current: "2.9.0", available: null });
+          if (window.__found === "not-here") return Promise.resolve({ current: "2.9.0", available: null, notHere: { version: "2.9.1", platform: "Windows" } });
           return Promise.resolve({ current: "2.9.0", available: { version: "2.9.1", notes: "**Fixes**\n- An invented fix.", date: "2026-10-20T09:00:00Z" } });
         }
         if (cmd === "install_update") {
@@ -144,6 +145,17 @@ const helpInk = await inkOf(updates.locator("p.cv-help").first());
 check("in the colour of a failure, not of the help beside it", (await inkOf(updates.locator('[data-hint="updates"]'))) !== helpInk);
 check("and the button can be pressed again", await updates.locator('[data-action="check-updates"]').isEnabled());
 
+// ------------------------------------------------- the button: a newer release, not for this platform
+await setFound("not-here");
+await updates.locator('[data-action="check-updates"]').click();
+await settle(page);
+check("a newer release with no build for this platform is said plainly, and is no failure",
+  /Corelens 2\.9\.1 has been released, but is not available for Windows yet\. You have 2\.9\.0/.test(await updates.locator('[data-hint="updates"]').innerText())
+  && !/Could not check/.test(await updates.locator('[data-hint="updates"]').innerText())
+  && (await inkOf(updates.locator('[data-hint="updates"]'))) === helpInk,
+  await updates.locator('[data-hint="updates"]').innerText());
+check("with nothing to install, and nothing announced in the top bar", (await updates.locator('[data-action="install-update"]').count()) === 0 && (await page.locator('[data-action="update-available"]').count()) === 0);
+
 // ------------------------------------------------- the button: a newer release
 await setFound("newer");
 await updates.locator('[data-action="check-updates"]').click();
@@ -154,7 +166,7 @@ check("its date is shown", /Published 2026-10-20/.test(await found.innerText()),
 await found.locator("summary", { hasText: "What changed" }).click();
 check("its notes open on request", /An invented fix/.test(await found.innerText()));
 check("and the install button says it restarts", (await found.locator('[data-action="install-update"]').innerText()).includes("Install and restart"));
-check("every check was one request; nothing else was sent", (await sent("check_for_update")) === 3 && (await sent("install_update")) === 0);
+check("every check was one request; nothing else was sent", (await sent("check_for_update")) === 4 && (await sent("install_update")) === 0);
 // Inside a project, the top bar carries it; pressing it saves and closes
 // the project and opens the start screen's Settings at the update.
 await page.locator('[data-action="app-settings"]').click();

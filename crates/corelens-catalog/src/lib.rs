@@ -16,6 +16,7 @@ pub mod allowlist;
 pub mod gate;
 pub mod load;
 pub mod plan;
+pub mod refusal;
 pub mod schema;
 pub mod textfsm;
 

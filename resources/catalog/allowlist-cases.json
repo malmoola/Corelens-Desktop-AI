@@ -455,5 +455,15 @@
   { "command": "traceroute 192.0.2.1 && reload", "verdict": "carries a shell operator" },
   { "command": "ping 192.0.2.1 repeat 5\nreload", "verdict": "carries a newline" },
   { "command": "ping 192.0.2.1 repeat 5 | append flash:x", "verdict": "pipe target \"append\" is not a filter" },
-  { "command": "traceroute 192.0.2.1 numeric | redirect flash:x", "verdict": "pipe target \"redirect\" is not a filter" }
+  { "command": "traceroute 192.0.2.1 numeric | redirect flash:x", "verdict": "pipe target \"redirect\" is not a filter" },
+  { "command": "show ip ?", "verdict": "ok" },
+  { "command": "diagnose sys ?", "verdict": "ok" },
+  { "command": "diagnose sys ki?ll 11 123", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ip? route", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ip?", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ? ip route", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ip ? | include x", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show running-config | include a?b", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ip ??", "verdict": "carries a \"?\" that is not its last character after a space" },
+  { "command": "show ip ? ?", "verdict": "carries a \"?\" that is not its last character after a space" }
 ]

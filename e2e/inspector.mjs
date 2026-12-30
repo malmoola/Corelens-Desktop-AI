@@ -116,16 +116,32 @@ await settle(page);
 await tabNamed("Identity").click();
 await settle(page);
 check("Identity holds the form", (await insp.locator(".cv-field", { hasText: /^Display name/ }).locator("input").inputValue()) === "CORE-SW1");
-// Nothing is offered for a Windows server, on a switch or on a device
-// drawn as a server.
+// How a Windows server is reached is a server's choice: a switch has none.
 {
-  const offered = async () => (await insp.locator('[data-region="windows-transport"]').count()) > 0 || /Windows server/.test(await insp.innerText());
-  check("a switch is offered nothing for a Windows server", !(await offered()));
+  const transport = insp.locator('[data-region="windows-transport"]');
+  check("a switch is not offered how a Windows server is reached", (await transport.count()) === 0 && !/Windows server/.test(await insp.innerText()));
   await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "server" }));
   await settle(page);
-  check("and neither is a device drawn as a server", !(await offered()));
+  check("a device drawn as a server is, with unencrypted HTTP off", (await transport.count()) === 1 && /Windows server: how Corelens connects/i.test(await transport.locator("summary").innerText())
+    && !(await transport.locator('[data-field="windows-http"]').isChecked()),
+    `${await transport.count()} shown: ${await transport.locator("summary").innerText().catch(() => "")}`);
+  // The commands that open the server for the work and close it again:
+  // written once this computer's address is known, for it alone.
+  await transport.locator("summary").click();
+  await settle(page);
+  const access = transport.locator('[data-region="windows-access"]');
+  check("the commands to open and close it wait for this computer's address", (await access.count()) === 1 && (await access.locator('[data-field="windows-access-on"]').count()) === 0
+    && (await access.locator('[data-hint="windows-access-missing"]').count()) === 1, await access.innerText().catch(() => ""));
+  await access.locator('[data-field="windows-access-from"]').fill("192.0.2.99");
+  await settle(page);
+  const on = await access.locator('[data-field="windows-access-on"]').innerText().catch(() => "");
+  const off = await access.locator('[data-field="windows-access-off"]').innerText().catch(() => "");
+  check("to turn it on: a listener for HTTPS and a rule for this computer alone", /New-WSManInstance/.test(on) && /-LocalPort 5986 -RemoteAddress 192\.0\.2\.99 /.test(on) && /-Name 'Corelens-WinRM-HTTPS-In'/.test(on), on);
+  check("to turn it off: the same listener and the same rule", /Remove-WSManInstance/.test(off) && /Remove-NetFirewallRule -Name 'Corelens-WinRM-HTTPS-In'/.test(off), off);
+  check("and it says who runs them", /run on the server/.test(await access.innerText()) && /Corelens runs none of them/.test(await access.innerText()));
   await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "access-switch" }));
   await settle(page);
+  check("and it goes again when the device is a switch again", (await transport.count()) === 0);
 }
 await insp.locator(".cv-field", { hasText: /^Vendor/ }).locator("input").fill("Fabrikam");
 await settle(page);

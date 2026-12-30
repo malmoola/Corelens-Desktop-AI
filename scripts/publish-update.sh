@@ -22,6 +22,11 @@
 #      and publishes it at the update address. That one file is written
 #      there: anything else in its folder is left as it is.
 #
+# A release that has no Windows installer (its update file names no
+# Windows platform) is published for the Mac alone: the Mac archive is the
+# one file put in the public repository, and the update file written
+# names what it was given and nothing more.
+#
 # Run a second time for the same version it changes nothing: a file that
 # is already there, whole and the same, is left as it is, and a commit
 # made by a run whose push did not arrive is pushed. It refuses to put an
@@ -101,7 +106,16 @@ gh release download "v$version" -R "$source_repo" -D "$work" \
 (cd "$work" && sha256sum --check --ignore-missing SHA256SUMS.txt)
 said="$(said_by "$work/latest.json")"
 [ "$said" = "$version" ] || { echo "the release's update file says '$said', not $version" >&2; exit 1; }
-files=("$work"/*_x64-setup.exe "$work/Corelens-Desktop-AI.app.tar.gz")
+# The platforms the release's own update file names decide which files an
+# update installs: a Windows installer is put only where it is named.
+platforms="$(node -e 'const m = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(Object.keys(m.platforms ?? {}).join(" "));' "$work/latest.json")"
+case " $platforms " in
+  *" windows-x86_64 "*) files=("$work"/*_x64-setup.exe "$work/Corelens-Desktop-AI.app.tar.gz") ;;
+  *" darwin-aarch64 "*)
+    echo "v$version has no Windows installer: it is published for the Mac alone"
+    files=("$work/Corelens-Desktop-AI.app.tar.gz") ;;
+  *) echo "the release's update file names no platform an update installs: '$platforms'" >&2; exit 1 ;;
+esac
 for file in "${files[@]}"; do
   [ -s "$file" ] || { echo "the release has no $(basename "$file")" >&2; exit 1; }
 done

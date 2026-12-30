@@ -56,12 +56,16 @@ function fileOf(address) {
 
 /**
  * `manifest` with every platform's installer at its public address in
- * `repo`'s release of that version. Refuses a platform whose installer is
+ * `repo`'s release of that version. The platforms are the ones the file
+ * was given with: a release without a Windows installer stays without one. Refuses a platform whose installer is
  * not among that release's assets, and two assets of one name: an update
  * that points nowhere is worse than none.
  */
 export function withInstallers(manifest, assets, repo = PUBLIC_REPO) {
   if (!manifest || typeof manifest.version !== 'string' || !manifest.platforms) throw new Error('not an update file');
+  // A release names the platforms it has files for, which need not be all
+  // of them; one that names none offers nothing to anybody.
+  if (Object.keys(manifest.platforms).length === 0) throw new Error('the update file names no platform');
   const platforms = {};
   for (const [platform, entry] of Object.entries(manifest.platforms)) {
     const name = fileOf(entry.url);

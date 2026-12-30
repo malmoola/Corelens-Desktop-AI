@@ -2440,7 +2440,7 @@ pub fn all_settings(
 ///
 /// Everything a backup run is shaped by: where it writes, what it names the
 /// files, which commands it sends, which checks it applies.
-pub const PROJECT_KEYS: [&str; 46] = [
+pub const PROJECT_KEYS: [&str; 47] = [
     // The engineer's word about each connected device, by MAC.
     "connectedDeviceNotes",
     // Where this customer's work is written.
@@ -2519,6 +2519,10 @@ pub const PROJECT_KEYS: [&str; 46] = [
     // The devices that belong on this estate's network, by MAC or maker
     // prefix: another customer's network has its own.
     "knownEndpoints",
+    // The Windows servers of this estate that may be reached over
+    // unencrypted HTTP, by address: allowed for one server of one
+    // project, never for an address that happens to recur in another.
+    "windowsHttpServers",
 ];
 
 /// Whether a key belongs to a project rather than to this computer.

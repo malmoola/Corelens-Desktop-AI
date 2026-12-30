@@ -2,6 +2,75 @@
 
 Newest first.
 
+## 2.35.0 — 2026-12-30
+
+Ask AI works on Windows servers, beside your network devices.
+
+**Added**
+- **Working on Windows servers.** Ask AI reads a Windows server (a domain
+  controller, a certificate authority, NPS) over remote PowerShell (WinRM)
+  without asking, and changes it only as a step of a plan whose card shows
+  every line. Nothing is deleted and no administrator account is touched.
+  Save the login under Settings > Saved logins as **Windows server**, or on
+  the device with **This is a Windows server's login** ticked. A device's
+  SSH login is never sent to it as a Windows login.
+- **HTTPS first.** A server is reached on port 5986 and its certificate is
+  checked before anything is sent: issued for the device's name, by an
+  authority this computer trusts, and in date. If that fails, Corelens says
+  why and stops. It never switches to HTTP by itself.
+- **Unencrypted HTTP, one server at a time.** For a server with no HTTPS
+  listener on a network you trust, tick **Allow unencrypted HTTP for this
+  server** in the device's inspector. The warning is shown beside the
+  switch, on the plan's card and under every answer read that way.
+- **Open it for the work, close it after.** The device's inspector shows two
+  blocks of commands for the server's administrator, written for that server
+  and this computer: one turns HTTPS access on for this computer's address
+  alone, the other turns it off again. Corelens runs neither. A plan on a
+  Windows server reminds you to turn the access off when it has ended.
+- **A newer version that is not out for your platform yet** is said so by
+  Check for updates, in place of an error.
+
+**Changed**
+- **Ask AI does not stop at a command a device refuses.** When a device
+  answers that a command is invalid, incomplete or ambiguous, the read is
+  shown as failed with the device's own words and its platform and version.
+  Ask AI works out the form that device takes and runs it, and tells you
+  which forms it tried when none is taken. Within one answer it never sends
+  a device a line that device already refused, and stops after a few forms.
+- **Ask AI can ask a device for its own help**: a read command ending in
+  `?`, or `?` alone for the list of commands. A line that changes a device
+  is refused with the `?` as without it.
+- **Diagnose names what a device answered** when it refused a command of a
+  check, under What could not be checked, and Ask AI then makes that read
+  in the form the device takes.
+- **After a device refuses a line of an approved change**, Ask AI is told
+  it may propose a corrected change. It comes back to you as a new
+  approval; nothing is sent again without one.
+
+**Fixed**
+- A command with a filter (`| include`) that the device refused came back
+  as empty output instead of the device's refusal.
+
+**Known**
+- Working on Windows servers has been checked against one real server
+  (Windows PowerShell 5.1, over HTTPS): the login, how PowerShell reads a
+  command from its standard input, and how a secret is given. The commands
+  that open and close a server have not met a real server yet.
+- A read on a Windows server that gives a filter in braces
+  (`-Filter { Name -like 'x*' }`) is refused; the same filter in quotes
+  (`-Filter 'Name -like "x*"'`) is read.
+- A secret typed for a step on a Windows server is not part of the text
+  PowerShell runs and is on no command line. It is given to the server as
+  an environment variable of the remote shell, inside the encrypted
+  session; a line before your command reads it into a SecureString and
+  removes the variable from PowerShell before your command's first line,
+  and the remote shell that carried it is deleted when the command ends.
+  If a secret did not arrive, nothing of the command is run. A secret is
+  one line: one with a line break in it is refused.
+- If the Windows installer of a version is not available, the release is
+  published for macOS alone, and a copy on Windows stays on the version it
+  has.
+
 ## 2.34.2 — 2026-12-29
 
 Ask AI carries out a whole job on your firewalls from your own document,

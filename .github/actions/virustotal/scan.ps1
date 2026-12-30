@@ -5,6 +5,10 @@
 #
 # Uploads through the v3 API (a large-file upload URL above 32 MB), waits
 # for the analysis, and fails when any engine says malicious or suspicious.
+# A detection ends it with exit code 3, and nothing else does: every other
+# failure (the upload, the analysis, the answer) is exit code 1. The
+# workflow reads that code to tell a flagged installer from a scan that
+# could not be made.
 # The installer carries the Visio converter's PEs inside it; VirusTotal
 # unpacks NSIS installers and scans what is inside. With no API key, it says so
 # and does nothing, like the signing step.
@@ -51,6 +55,7 @@ if (($s.malicious + $s.suspicious) -gt 0) {
     Where-Object { $_.category -in "malicious", "suspicious" } |
     ForEach-Object { "$($_.engine_name): $($_.result)" }) -join "; "
   Write-Host "::error title=VirusTotal::flagged by $named"
-  Fail "$($file.Name): $($s.malicious) malicious, $($s.suspicious) suspicious of $($s.malicious + $s.suspicious + $s.undetected + $s.harmless) engines — $link"
+  Write-Host "::error title=VirusTotal::$($file.Name): $($s.malicious) malicious, $($s.suspicious) suspicious of $($s.malicious + $s.suspicious + $s.undetected + $s.harmless) engines — $link"
+  exit 3
 }
 Write-Host "::notice title=VirusTotal::$($file.Name) clean: $($s.undetected) undetected, $($s.harmless) harmless, 0 detections. SHA-256 $sha — $link"

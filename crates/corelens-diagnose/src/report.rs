@@ -1030,8 +1030,20 @@ pub fn for_model(project: &str, r: &Report) -> String {
 pub fn for_model_now(project: &str, r: &Report, steps: &StepsNow) -> String {
     let mut s = markdown_now(project, r, steps);
     s.push_str("\nEverything above came from read-only commands; each finding's \"Read from\" names every device's command and when it was answered, which is what to cite. Each plan step marked \"proposed\" is a pending proposal in Corelens: only the engineer's click there runs it. To confirm a hypothesis, run_show_command; to propose a fix tied to a root cause above, propose_config_change with the root cause in reason. If the evidence does not support a conclusion, say there is not enough data.\n");
+    if r.not_checked
+        .iter()
+        .any(|n| !n.absent && n.why.starts_with(REFUSED))
+    {
+        s.push_str(REFUSED_IS_NOT_A_PASS);
+    }
     s
 }
+
+/// How the reason of a check begins where its device refused the command.
+const REFUSED: &str = "the device refused `";
+
+/// What a model is told where a device refused a command of the playbook.
+pub const REFUSED_IS_NOT_A_PASS: &str = "Where a device refused a command above, that check was not made, which is not a pass: the form the playbook carries is not one that device takes. Make the same read on that device yourself with run_show_command, in the form its platform and version take (the command cut short and ending in `?` lists what the device takes), and judge the check from what it prints.\n";
 
 #[cfg(test)]
 mod tests {
@@ -1525,6 +1537,37 @@ mod tests {
         );
         assert!(!md.contains("l3.bgp_down"), "{md}");
         assert!(!summary(&r).iter().any(|l| l.contains("could not run")));
+    }
+
+    /// A check whose command a device refused is said with the device's
+    /// answer, and a model is told the read is still its to make.
+    #[test]
+    fn a_refused_command_is_reported_and_left_to_be_read_another_way() {
+        let mut r = report();
+        assert!(!for_model("Example", &r).contains(REFUSED_IS_NOT_A_PASS));
+        let why = crate::parse::refused_saying(
+            "show lldp neighbors detail",
+            "                        ^\n% Invalid input detected at '^' marker.\n",
+        );
+        r.not_checked = vec![NotChecked {
+            device: "SW1".into(),
+            check: "l2.lldp".into(),
+            title: "Neighbours differ from the diagram".into(),
+            why,
+            absent: false,
+        }];
+        let said = for_model("Example", &r);
+        assert!(
+            said.contains("the device refused `show lldp neighbors detail`, answering: % Invalid input detected at '^' marker. (SW1)"),
+            "{said}"
+        );
+        assert!(said.contains(REFUSED_IS_NOT_A_PASS), "{said}");
+        // What a person exports names no tool.
+        assert!(!markdown("Example", &r).contains("run_show_command"));
+        // A feature the device does not have is nothing to read again.
+        r.not_checked[0].absent = true;
+        r.not_checked[0].why = "this device does not have `show ip bgp summary`".into();
+        assert!(!for_model("Example", &r).contains(REFUSED_IS_NOT_A_PASS));
     }
 
     fn finding(

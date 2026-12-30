@@ -6,7 +6,6 @@ import { deviceLogins } from '../state/chromeSelectors';
 import { useStore } from '../state/store';
 import { NO_VAULT, useVaultState, VaultPassphraseForm, vaultState } from './VaultGate';
 import { t } from '../i18n';
-import { offeredLogins } from '../lib/credentialOverride';
 
 /**
  * Choose a saved credential, or type one for this run.
@@ -461,7 +460,8 @@ export function SavedCredentialSelect({
   useEffect(() => {
     void ipc
       .listCredentials()
-      .then((all) => setSaved(offeredLogins(all, kind)))
+      // A device's API login is either kind: a REST login or a Palo Alto key.
+      .then((all) => setSaved(kind ? all.filter((c) => c.kind === kind || (kind === 'api' && c.kind === 'panos_api')) : all))
       .catch(() => setSaved([]));
   }, [kind, vaultRevision]);
   const missing = value && saved && !saved.some((c) => c.id === value);

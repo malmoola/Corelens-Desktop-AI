@@ -535,6 +535,46 @@ async fn a_refused_line_stops_the_push_rolls_back_what_was_entered_and_the_batch
     );
 }
 
+/// What comes back after a device refused a line: the line, the device's
+/// own words, and that a corrected change is a new approval. Nothing was
+/// sent again in the meantime.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_line_comes_back_with_the_device_s_words_and_a_corrected_change_is_a_new_approval(
+) {
+    let lab = lab().await;
+    lab.dev.refuse("description BAD");
+    let args = json!({ "target": "SW1", "commands": ["interface Gi1/0/1", " description BAD"], "reason": "test", "verify_commands": [] });
+    let (outcome, c) = lab.propose_and(args, all).await;
+    assert_eq!(c.targets[0].status, TargetStatus::PushFailed);
+    let said = &outcome.text;
+    assert!(said.contains("description BAD` was refused"), "{said}");
+    assert!(
+        said.contains("% Invalid input detected at '^' marker."),
+        "{said}"
+    );
+    assert!(
+        said.contains(super::record::CORRECTED_GOES_TO_A_NEW_APPROVAL),
+        "{said}"
+    );
+    let typed = lab
+        .dev
+        .asked()
+        .iter()
+        .filter(|a| a.contains("description BAD"))
+        .count();
+    assert_eq!(typed, 1, "the refused line was typed once and not again");
+    // A change that went through says nothing of the kind.
+    let (outcome, c) = lab.propose_and(description_on_spare(), all).await;
+    assert_eq!(c.status, ChangeStatus::Done, "{}", outcome.text);
+    assert!(
+        !outcome
+            .text
+            .contains(super::record::CORRECTED_GOES_TO_A_NEW_APPROVAL),
+        "{}",
+        outcome.text
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hard_block_needs_the_device_name_typed_and_says_why() {
     let lab = lab().await;

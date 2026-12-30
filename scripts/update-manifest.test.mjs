@@ -55,6 +55,18 @@ describe('the update file once the installers are where the update can fetch the
     expect(() => withInstallers(manifest, [...assets, { name: 'Example.app.tar.gz', id: 103 }], REPO)).toThrow(/2 assets named/);
   });
 
+  it('lists only the platforms the release has, and refuses one that has none', () => {
+    const { 'windows-x86_64': _windows, ...mac } = manifest.platforms;
+    const macOnly = { ...manifest, platforms: mac };
+    // The Mac archive alone is among the assets: that is enough.
+    const out = withInstallers(macOnly, [assets[1]], REPO);
+    expect(Object.keys(out.platforms).sort()).toEqual(['darwin-aarch64', 'darwin-x86_64']);
+    expect(JSON.stringify(out)).not.toMatch(/windows|setup\.exe/);
+    // An installer lying among the assets is not put into the file.
+    expect(Object.keys(withInstallers(macOnly, assets, REPO).platforms).sort()).toEqual(['darwin-aarch64', 'darwin-x86_64']);
+    expect(() => withInstallers({ ...manifest, platforms: {} }, assets, REPO)).toThrow(/names no platform/);
+  });
+
   it('refuses an installer with no signature, and a file that is not an update file', () => {
     const unsigned = { ...manifest, platforms: { 'windows-x86_64': { signature: '', url: manifest.platforms['windows-x86_64'].url } } };
     expect(() => withInstallers(unsigned, assets, REPO)).toThrow(/no signature/);

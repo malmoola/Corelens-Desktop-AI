@@ -355,11 +355,6 @@ pub fn save_credential(
 /// owner and removed from the old in one transaction, so it is never in
 /// both and never in neither.
 fn save(state: &AppState, open: Option<String>, credential: SaveCredential) -> CmdResult<String> {
-    if credential.kind == NOT_USED {
-        return Err(
-            "This version does not work on Windows servers, so it saves no login for one.".into(),
-        );
-    }
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard
         .as_ref()
@@ -1199,39 +1194,84 @@ pub fn ssh_credentials(state: &AppState, id: &str) -> CmdResult<Credentials> {
     })
 }
 
-/// The kind a login for a Windows server was saved under by a version that
-/// worked on them. This version saves none and offers none to a device: one
-/// that a vault still holds is listed, so that it can be deleted.
-pub(crate) const NOT_USED: &str = "windows";
+/// The kind of a login saved for Windows servers. A kind of its own, so
+/// that no discovery, backup or terminal offers a domain account to a
+/// network device in turn.
+pub(crate) const WINDOWS: &str = "windows";
 
-/// Whether a user name is written as a domain account
+/// What a device's own Windows login carries beside it: it is that
+/// device's, and not offered to another server.
+pub(crate) const OF_ONE_DEVICE: &str = "device";
+
+/// A saved login for a Windows server: its id, its name in the vault and
+/// its user name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowsLogin {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+}
+
+/// The logins saved for Windows servers that the project may use, its
+/// workspace's among them; not one that is a single device's own.
+pub(crate) fn windows_logins(state: &AppState, project: &str) -> CmdResult<Vec<WindowsLogin>> {
+    let conn = state.db.lock().map_err(db_err)?;
+    Ok(db::list_credentials(&conn, project)
+        .map_err(db_err)?
+        .into_iter()
+        .filter(|(_, _, kind, _, detail, _)| kind == WINDOWS && detail != OF_ONE_DEVICE)
+        .map(|(id, label, _, username, ..)| WindowsLogin {
+            id,
+            label,
+            username,
+        })
+        .collect())
+}
+
+/// Whether a user name is written as Windows writes a domain account
 /// (`DOMAIN\name`, `name@domain`).
 fn is_domain_account(username: &str) -> bool {
     username.contains(['\\', '@'])
 }
 
-/// A saved login opened: the name and the password.
+/// A saved Windows login opened.
 pub(crate) struct OpenedLogin {
     pub username: String,
     pub password: zeroize::Zeroizing<String>,
+    /// Changes whenever the login is saved again; says nothing of it.
+    pub version: Vec<u8>,
 }
 
-/// A saved login of a name and a password, for a device's own API. Not a
-/// command, for the same reason as `ssh_credentials`.
+/// A saved login as Windows takes it: the name and the password. Only one
+/// saved for Windows servers: a network device's SSH login is never sent
+/// to a server as a Windows login. Not a command, for the same reason as
+/// `ssh_credentials`.
+pub(crate) fn windows_credentials(state: &AppState, id: &str) -> CmdResult<OpenedLogin> {
+    opened_login(state, id, &[WINDOWS])
+}
+
+/// A saved login of a name and a password, for a device's own API. Never
+/// one saved for Windows servers: that is opened for a Windows server
+/// alone.
 pub(crate) fn password_login(state: &AppState, id: &str) -> CmdResult<OpenedLogin> {
+    opened_login(state, id, &["ssh"])
+}
+
+fn opened_login(state: &AppState, id: &str, kinds: &[&str]) -> CmdResult<OpenedLogin> {
     let guard = state.vault_key.lock().map_err(db_err)?;
     let key = guard
         .as_ref()
         .ok_or_else(|| vault::VaultError::Locked.to_string())?;
     let stored = own_login(state, id)?;
     let key = &login_key_of(state, key, &stored)?;
-    if stored.kind != "ssh" {
+    if !kinds.contains(&stored.kind.as_str()) {
         return Err("That saved credential is not a login with a name and a password.".into());
     }
     let password = zeroize::Zeroizing::new(open_secret(key, &stored.secret)?);
     Ok(OpenedLogin {
         username: stored.username,
         password,
+        version: stored.secret.0,
     })
 }
 
@@ -3205,50 +3245,28 @@ mod tests {
         (state, a, b)
     }
 
-    /// A vault that holds a login for a Windows server, saved by a version
-    /// that worked on them, opens as before: the login is listed, is not
-    /// opened for a device's API, cannot be saved again, and can be deleted.
+    /// A login saved for Windows servers is opened for a Windows server
+    /// and never for a network device's own API.
     #[test]
-    fn a_login_for_a_windows_server_is_listed_and_deletable_and_never_saved() {
+    fn a_login_for_windows_servers_is_not_opened_for_a_devices_api() {
         let (state, _a, _b) = two_customers();
-        let id = super::save(
+        let server = super::save(
             &state,
             Some("pa1".into()),
-            login(None, "ssh", "fixture-server-secret", Some(false)),
+            login(None, "windows", "fixture-server-secret", Some(false)),
         )
         .unwrap();
-        let other = super::save(
+        let switch = super::save(
             &state,
             Some("pa1".into()),
             login(None, "ssh", "fixture-switch-secret", Some(false)),
         )
         .unwrap();
-        {
-            let conn = state.db.lock().unwrap();
-            let mut kept = crate::db::credential(&conn, "pa1", &id).unwrap().unwrap();
-            kept.kind = super::NOT_USED.into();
-            crate::db::save_credential(&conn, "pa1", &kept, 1).unwrap();
-        }
-        let listed = super::list(&state, Some("pa1".into())).unwrap();
-        assert_eq!(listed.len(), 2, "the vault opens with it");
-        assert!(listed.iter().any(|l| l.id == id && l.kind == "windows"));
-        assert!(super::password_login(&state, &id).is_err());
-        assert!(super::password_login(&state, &other).is_ok());
-        // Not saved: neither a new one nor this one again.
-        for again in [None, Some(id.as_str())] {
-            let why = super::save(
-                &state,
-                Some("pa1".into()),
-                login(again, "windows", "fixture-server-secret", Some(false)),
-            )
-            .unwrap_err();
-            assert!(why.contains("does not work on Windows servers"), "{why}");
-        }
-        assert_eq!(super::list(&state, Some("pa1".into())).unwrap().len(), 2);
-        super::delete(&state, Some("pa1".into()), &id).unwrap();
-        let left = super::list(&state, Some("pa1".into())).unwrap();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].id, other);
+        assert!(super::password_login(&state, &server).is_err());
+        assert!(super::password_login(&state, &switch).is_ok());
+        assert!(super::windows_credentials(&state, &server).is_ok());
+        // Nor is a network device's login opened for a Windows server.
+        assert!(super::windows_credentials(&state, &switch).is_err());
     }
 
     #[test]

@@ -534,7 +534,11 @@ export interface AppSettings {
 /** Where a check for a newer release has got to. One per window; the
  *  Settings screen shows it and the top bar says when one is waiting. */
 export interface UpdateState {
-  state: 'idle' | 'checking' | 'latest' | 'available' | 'installing' | 'problem';
+  /** `notHere`: a newer release exists and has no build for this
+   *  platform yet, so there is nothing to install. */
+  state: 'idle' | 'checking' | 'latest' | 'available' | 'notHere' | 'installing' | 'problem';
+  /** The platform a newer release is not built for yet, as a person calls it. */
+  platform?: string | null;
   /** The version running now, as the backend reported it. */
   current: string | null;
   /** The newer release, once found. */
@@ -7325,8 +7329,9 @@ export const useStore = create<Store>(viewOnlyGuard((set, get) => ({
           ...UPDATE_IDLE,
           automatic,
           current: found.current,
-          state: found.available ? 'available' : 'latest',
-          version: found.available?.version ?? null,
+          state: found.available ? 'available' : found.notHere ? 'notHere' : 'latest',
+          version: found.available?.version ?? found.notHere?.version ?? null,
+          platform: found.notHere?.platform ?? null,
           notes: found.available?.notes ?? null,
           date: found.available?.date ?? null,
         },

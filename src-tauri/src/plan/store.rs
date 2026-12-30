@@ -127,8 +127,7 @@ mod tests {
             .unwrap()
     }
 
-    /// A firewall plan as a build that also knew other steps kept it: each
-    /// step with keys this version has no use for.
+    /// A firewall plan as an earlier build kept it.
     const EARLIER: &str = r#"{"id":"plan-old","projectId":"p1","proposer":"chat","title":"Example job","reason":"asked for","status":"done","createdMs":1,"deadlineMs":2,"steps":[{"target":"FW-1","title":"Make the profile","kind":"config","commands":["set a 1"],"check":["show config running"],"expect":["a"],"undo":[],"undo_note":"","login":"","source":"guide.md, Step 1","status":"done","partNo":0,"warnings":[],"transport":"","sent":true,"repair":false,"before":"","output":"","message":"","changeId":"c1"}],"constraints":[],"decisions":[],"pause":false,"slots":[],"note":""}"#;
 
     #[test]
@@ -151,7 +150,7 @@ mod tests {
         tables(&conn).unwrap();
         let other = EARLIER
             .replace("plan-old", "plan-other")
-            .replace(r#""kind":"config""#, r#""kind":"windows""#);
+            .replace(r#""kind":"config""#, r#""kind":"another-kind""#);
         assert!(serde_json::from_str::<Plan>(&other).is_err());
         kept(&conn, "plan-other", "running", &other);
         kept(

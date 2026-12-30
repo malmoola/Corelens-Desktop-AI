@@ -150,8 +150,11 @@ mod tests {
                     commands: Vec::new(),
                     check: vec!["show version".into()],
                     expect: Vec::new(),
+                    undo: Vec::new(),
+                    undo_note: String::new(),
                     source: "guide.md".into(),
                     save_as: String::new(),
+                    login: String::new(),
                 })
             })
             .collect()
@@ -171,7 +174,7 @@ mod tests {
         // A step's own number is no part: these go in one commit.
         let numbered = steps(&[("Step 6", 1), ("step 7.", 1), ("", 1), ("Part B", 1)]);
         assert_eq!(parts(&numbered), [0, 0, 0, 1]);
-        for part in ["Steps to take", "Step 2: The firewall", "Step by step"] {
+        for part in ["Steps to take", "Step 2: Windows server", "Step by step"] {
             assert_eq!(named(part), part);
         }
     }

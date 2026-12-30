@@ -284,3 +284,36 @@ async fn the_chat_s_diagnose_reaches_the_firewall_and_an_acting_one_does_not() {
         .is_err());
     assert!(!dev.asked().iter().any(|c| c.contains("del 1")));
 }
+
+/// The help key inside a line: the device answers it where it stands, and
+/// what is typed after it joins the words before it and runs. `ki?ll` is a
+/// word no list knows, and `kill` is what the device is left with.
+#[test]
+fn a_help_key_anywhere_but_at_the_very_end_is_refused() {
+    for command in [
+        "diagnose sys ki?ll 11 123",
+        "diagnose sys ?kill 11 123",
+        "diagnose sys session ? clear",
+        "diagnose sys session ?clear",
+        "diag sys ki? ll 11",
+        "show ip? route",
+        "show ip?",
+        "show ? ip route",
+        "show ip ? | include x",
+        "show running-config | include a?b",
+        "show ip ??",
+        "get system ? status",
+    ] {
+        for f in [Family::FortiOs, Family::CiscoIos, Family::Junos] {
+            assert!(chat_takes(f, command).is_err(), "{command}");
+            assert!(allows(f, command).is_err(), "{command}");
+        }
+        assert!(super::precheck(command).is_err(), "{command}");
+        assert!(super::super::precheck(command).is_err(), "{command}");
+        assert!(!allowlist::verdict(command).is_ok(), "{command}");
+    }
+    // At the very end, after a space, it is the device's help as before.
+    assert!(chat_takes(Family::FortiOs, "diagnose sys ?").is_ok());
+    assert!(chat_takes(Family::CiscoIos, "show ip ?").is_ok());
+    assert!(chat_takes(Family::CiscoIos, "?").is_ok());
+}

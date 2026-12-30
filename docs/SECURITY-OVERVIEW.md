@@ -77,7 +77,7 @@ signature matches the application's key. An administrator can turn the
 update check off.
 
 **An earlier version is installed from its installer.** The application
-does not fetch one. Versions after 2.31.0 and before 2.34.2 kept a copy of
+does not fetch one. Versions after 2.31.0 and before 2.34.1 kept a copy of
 the database before they first opened it, and any data they set aside, in
 the folder `before-update` of the data folder, readable by the same
 account alone. This version neither makes nor reads such files and leaves that
@@ -149,6 +149,39 @@ are used to open that one session and are kept nowhere, not in the vault, the
 project, this log or any other, and the password is taken out of the form as
 it is sent. Because it is not in the vault, such a password is not among the
 values the redaction finds by value.
+
+**Windows servers.** A Windows server is signed in to over WinRM on HTTPS
+(port 5986). The server's certificate is checked against the authorities the
+computer trusts and against the name or address connected to, and there is no
+setting that turns the check off. Nothing is sent to a server that fails it.
+The login (NTLMv2) is made inside TLS and is bound to the server's certificate
+and to the service's name, so a login captured by one server cannot be passed
+on to another. A failure over HTTPS is reported and is never followed by a try
+over HTTP. Unencrypted HTTP (port 5985) is used only for a server a person
+allowed it for, by address, in the device's inspector; the setting is kept
+per project on this computer, outside the project file, and no assistant,
+plan, tool or document can change it. Over HTTP the messages are sealed with
+the login's own keys, but no certificate proves who answers: a machine at that
+address can capture the login attempt. The window says so beside the switch,
+on the approval card of every plan step that will go that way, and under every
+answer read that way, and the log of the login's use and the plan's record say
+which way was used. PowerShell is started in the server's remote shell by
+one fixed command line (`powershell.exe -NoProfile -NonInteractive -Command
+-`), and a command is sent as plain text on its standard input, never on a
+command line. A secret is not part of that text and is on no command line
+either: it is given to the server as an environment variable of the remote
+shell, in the message that opens the shell, inside the encrypted session.
+A line before the command reads it into a SecureString, without handing it
+to a cmdlet, and removes the variable from PowerShell before the command's
+first line; the remote shell that carried it is deleted when the command
+ends. If the variable did not arrive, PowerShell is ended before the
+command and nothing of it is run. A secret is one line, and one holding a
+line break or a control character is refused before anything is sent. This
+was checked against a real server. PowerShell on the server runs under the server's own execution policy,
+which Corelens does not override. The commands the inspector offers for
+opening a server's HTTPS access and closing it again are text for the
+server's administrator; Corelens runs none of them. This part is built from
+Microsoft's protocol documents and PowerShell's documentation.
 
 **Local only** keeps every question on this computer. It holds for a project
 when this computer's switch or the switch of the project's workspace is on.

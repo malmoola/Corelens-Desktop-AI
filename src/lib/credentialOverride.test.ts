@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  looksLikeDomainAccount,
   overrideLabel,
   snmpDraft,
   snmpOverrideProblem,
   sshDraft,
-  isUnusedLogin,
-  offeredLogins,
   sshOverrideProblem,
 } from './credentialOverride';
 
@@ -54,28 +53,26 @@ describe('the shape the vault stores, which the backend reads back', () => {
       });
   });
 
-  it('tells a login this version does not use from the kinds it saves', () => {
-    expect(isUnusedLogin('windows')).toBe(true);
-    for (const kind of ['ssh', 'snmp', 'sftp', 'meraki', 'api', 'panos_api']) expect(isUnusedLogin(kind), kind).toBe(false);
+  it('keeps a login the person marked as a Windows server\'s as the Windows login of that device, and that of a project as it was', () => {
+    const own = { username: 'EXAMPLE\\reader', password: 'not-a-real-password', enable: '', windows: true };
+    expect(sshDraft('srv1', own)).toMatchObject({ kind: 'windows', detail: 'device' });
+    expect(sshDraft('srv1', { ...own, username: 'reader@example.test' }).kind).toBe('windows');
+    expect(sshDraft('srv1', { ...own, username: 'reader' }).kind).toBe('windows');
+    expect(sshDraft('This project', own, true).kind).toBe('ssh');
+    expect(sshDraft('edge-fw', { ...own, username: 'netadmin', windows: false }).kind).toBe('ssh');
   });
 
-  it('offers a picker the logins of its kind, and never one this version does not use', () => {
-    const all = ['ssh', 'windows', 'snmp', 'api', 'panos_api', 'sftp'].map((kind) => ({ id: kind, kind }));
-    const ids = (kind?: 'ssh' | 'snmp' | 'api') => offeredLogins(all, kind).map((c) => c.id);
-    // A rule of a discovery chooses among every kind.
-    expect(ids()).toEqual(['ssh', 'snmp', 'api', 'panos_api', 'sftp']);
-    expect(ids('ssh')).toEqual(['ssh']);
-    expect(ids('snmp')).toEqual(['snmp']);
-    expect(ids('api')).toEqual(['api', 'panos_api']);
-  });
-
-  it('keeps a login as an SSH login whatever its user name looks like', () => {
-    const own = { username: 'EXAMPLE\\reader', password: 'not-a-real-password', enable: '' };
-    for (const username of ['EXAMPLE\\reader', 'reader@example.test', 'netadmin']) {
-      const draft = sshDraft('edge-fw', { ...own, username });
-      expect(draft.kind, username).toBe('ssh');
-      expect(draft.detail, username).toBeUndefined();
+  it('never takes a login for a Windows one from how its username is written', () => {
+    // A firewall's or a Linux server's login in a directory is written the same way.
+    for (const username of ['admin@example.test', 'EXAMPLE\\netadmin']) {
+      const typed = { username, password: 'not-a-real-password', enable: '' };
+      expect(sshDraft('edge-fw', typed).kind).toBe('ssh');
+      expect(sshDraft('edge-fw', typed)).not.toHaveProperty('detail');
+      expect(sshDraft('edge-fw', { ...typed, windows: false }).kind).toBe('ssh');
+      // It is only where the form's tick starts.
+      expect(looksLikeDomainAccount(username)).toBe(true);
     }
+    expect(looksLikeDomainAccount('netadmin')).toBe(false);
   });
 
   it('leaves the enable password out rather than storing an empty one', () => {

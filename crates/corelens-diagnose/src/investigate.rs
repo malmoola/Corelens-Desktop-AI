@@ -343,7 +343,7 @@ fn output_state(
                 if spec.optional {
                     DevState::NotApplicable(format!("this device does not have `{}`", o.command))
                 } else {
-                    DevState::Unanswerable(format!("the device refused `{}`", o.command))
+                    DevState::Unanswerable(parse::refused_saying(&o.command, t))
                 }
             }
             Some(_) => DevState::Unanswerable(
@@ -398,7 +398,7 @@ fn drift_state(ctx: &Ctx<'_>, check: &str, pb: &Playbook, d: &DeviceInput) -> De
                 return DevState::Unanswerable(error.clone().unwrap_or_else(|| "no answer".into()))
             }
             Some((Some(t), _)) if parse::refused(t) => {
-                return DevState::Unanswerable(format!("the device refused `{}`", spec.command))
+                return DevState::Unanswerable(parse::refused_saying(&spec.command, t))
             }
             Some(_) => {}
         }

@@ -5,7 +5,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { assetName } from './asset-names.mjs';
-import { checksums, manifest, notesFor, pickArtifacts, trustedComment } from './release-manifest.mjs';
+import { checksums, manifest, NO_WINDOWS, notesFor, pickArtifacts, releaseNotes, trustedComment } from './release-manifest.mjs';
 
 const NAMES = [
   'Corelens-Desktop-AI_2.9.0_x64-setup.exe',
@@ -44,6 +44,25 @@ describe('pickArtifacts', () => {
     expect(() => pickArtifacts(NAMES.filter((n) => !n.endsWith('.sig')))).toThrow(/signature/);
     expect(() => pickArtifacts(NAMES.filter((n) => !n.endsWith('.dmg')))).toThrow(/disk image/);
     expect(() => pickArtifacts([...NAMES, 'Corelens-Desktop-AI_2.9.1_x64-setup.exe'])).toThrow(/Windows installer/);
+  });
+
+  it('takes a release without a Windows installer only when told, and then with none among its files', () => {
+    const macOnly = NAMES.filter((n) => !/-setup\.exe/.test(n));
+    expect(() => pickArtifacts(macOnly)).toThrow(/Windows installer/);
+    const picked = pickArtifacts(macOnly, { withoutWindows: true });
+    expect([picked.windows, picked.windowsSig]).toEqual([null, null]);
+    expect(picked.mac).toBe('Corelens-Desktop-AI.app.tar.gz');
+    // A Windows installer is never published by a release said to have none.
+    expect(() => pickArtifacts(NAMES, { withoutWindows: true })).toThrow(/one is among its files: Corelens-Desktop-AI_2\.9\.0_x64-setup\.exe/);
+    expect(() => pickArtifacts([...macOnly, 'Corelens-Desktop-AI_2.9.0_x64-setup.exe.sig'], { withoutWindows: true })).toThrow(/among its files/);
+    // The Mac files are needed as ever.
+    expect(() => pickArtifacts(macOnly.filter((n) => !n.endsWith('.dmg')), { withoutWindows: true })).toThrow(/disk image/);
+    const json = manifest({ version: '2.9.0', repo: 'owner/name', picked, signatures: { windows: null, mac: 'm' }, notes: 'n', date: 'd' });
+    expect(Object.keys(json.platforms)).toEqual(['darwin-aarch64', 'darwin-x86_64']);
+    expect(JSON.stringify(json)).not.toMatch(/windows|setup\.exe|null/);
+    expect(releaseNotes('What changed.\n', { withoutWindows: true })).toBe(`**${NO_WINDOWS}**\n\nWhat changed.\n`);
+    expect(NO_WINDOWS).toMatch(/^The Windows installer of this version is not available\./);
+    expect(releaseNotes('What changed.\n')).toBe('What changed.\n');
   });
 
   // The bundler names files after the product, which has a space; GitHub
@@ -165,5 +184,23 @@ describe('checksums', () => {
     expect(sums).toBe(`${sha('windows installer')}  App_x64-setup.exe\n${sha('disk image')}  App_universal.dmg\n${sha('update archive')}  App.app.tar.gz\n`);
     expect(printed).toContain(join(out, 'SHA256SUMS.txt'));
     expect(printed.filter((p) => p.endsWith('SHA256SUMS.txt'))).toHaveLength(1);
+    expect(readFileSync(join(out, 'notes.md'), 'utf8')).not.toContain(NO_WINDOWS);
+
+    // The same release with no Windows installer: refused while the
+    // installer is among the files, and written for the Mac alone once
+    // it is not.
+    const program = fileURLToPath(new URL('./release-manifest.mjs', import.meta.url));
+    const without = (to) => execFileSync(process.execPath, [program, '--version', version, '--artifacts', dl, '--repo', 'owner/name', '--out', to, '--without-windows'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    expect(() => without(join(dir, 'refused'))).toThrow(/among its files/);
+    rmSync(join(dl, 'windows'), { recursive: true });
+    const macOut = join(dir, 'mac-only');
+    const listed = without(macOut).trim().split('\n');
+    expect(listed.some((p) => /setup\.exe/.test(p))).toBe(false);
+    expect(listed).toContain(join(dl, 'mac', 'App_universal.dmg'));
+    const latest = JSON.parse(readFileSync(join(macOut, 'latest.json'), 'utf8'));
+    expect(Object.keys(latest.platforms)).toEqual(['darwin-aarch64', 'darwin-x86_64']);
+    expect(latest.version).toBe(version);
+    expect(readFileSync(join(macOut, 'notes.md'), 'utf8').startsWith(`**${NO_WINDOWS}**\n\n`)).toBe(true);
+    expect(readFileSync(join(macOut, 'SHA256SUMS.txt'), 'utf8')).toBe(`${sha('disk image')}  App_universal.dmg\n${sha('update archive')}  App.app.tar.gz\n`);
   });
 });

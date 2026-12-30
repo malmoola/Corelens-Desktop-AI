@@ -768,6 +768,21 @@ impl Verdict {
     }
 }
 
+/// Why a line holding the help key is not taken, where it is not. A
+/// network device answers `?` with its help the moment it is typed and
+/// leaves the words before it on the line; what comes after is typed on
+/// after them and run. `sys ki?ll 11` is checked as the word `ki?ll` and
+/// run as `kill`. So `?` is taken in one place only: as the last character
+/// of the line, by itself or after a space, with no filter beside it.
+pub fn help_key_misplaced(command: &str) -> Option<&'static str> {
+    let line = command.trim();
+    let at = line.find('?')?;
+    let last = at + 1 == line.len();
+    let apart = at == 0 || line[..at].ends_with(' ');
+    (!last || !apart || line.contains('|'))
+        .then_some("carries a \"?\" that is not its last character after a space")
+}
+
 /// The allowlist verdict for one command line.
 pub fn verdict(command: &str) -> Verdict {
     if command.contains('\r') || command.contains('\n') {
@@ -784,6 +799,9 @@ pub fn verdict(command: &str) -> Verdict {
     // What a shell would run as a second command, or write to a file.
     if SHELL.iter().any(|op| trimmed.contains(op)) {
         return Verdict::Refused("carries a shell operator".into());
+    }
+    if let Some(why) = help_key_misplaced(trimmed) {
+        return Verdict::Refused(why.into());
     }
     let literal = LITERALS.iter().any(|l| trimmed.starts_with(l));
     if !literal && !verb().is_match(trimmed) {

@@ -4,7 +4,7 @@ import { t } from '../i18n';
 import { confirmInApp } from '../lib/ask';
 import { ipc, type Plan, type PlanStep } from '../lib/ipc';
 import { keepKeyboardIn } from '../lib/keptKeyboard';
-import { namesToType, partsOf, planReport, secretLabel } from '../lib/plan';
+import { namesToType, partsOf, planReport, remindsToCloseAccess, secretLabel } from '../lib/plan';
 import { saveExport } from '../lib/exports';
 import { useStore } from '../state/store';
 import { ApproverField } from './AdminPolicy';
@@ -98,11 +98,17 @@ function StepView({ step, n, open }: { step: PlanStep; n: number; open: boolean 
         {step.warnings.map((w, i) => (
           <p key={i} className="cv-help cv-update-problem" data-hint="plan-warning">{t('plan.warning', { command: w.command, risk: w.risk })}</p>
         ))}
+        {step.transport === 'https' && <p className="cv-help" data-field="plan-transport">{t('plan.transport.https')}</p>}
+        {step.transport === 'http' && <p className="cv-help cv-update-problem" role="alert" data-field="plan-transport" data-hint="plan-http-warning">{t('plan.transport.http', { device: step.target })}</p>}
         <Lines title={t('plan.check')} lines={step.check} field="plan-check" />
         {step.expect.length > 0 && <p className="cv-help">{t('plan.expect', { texts: step.expect.join(' · ') })}</p>}
+        {step.kind === 'windows' && (step.undo.length > 0
+          ? <Lines title={t('plan.undo')} lines={step.undo} field="plan-undo" />
+          : <p className="cv-help">{t('plan.noUndo', { why: step.undo_note })}</p>)}
         {step.kind === 'config' && <p className="cv-help">{t('plan.undoChange')}</p>}
         {step.kind === 'certificate' && <p className="cv-help">{t('plan.undoCertificate')}</p>}
         {step.kind === 'command' && <p className="cv-help">{t('plan.undoCommand')}</p>}
+        {step.login && <p className="cv-help" data-field="plan-login">{t('plan.login', { name: step.login })}</p>}
         {step.save_as && <p className="cv-help" data-field="plan-save-as">{t('plan.saveAs', { name: step.save_as })}</p>}
         <p className="cv-help">{t('plan.source', { source: step.source })}</p>
         {step.message && <p className={step.status === 'failed' || step.status === 'undoFailed' ? 'cv-help cv-update-problem' : 'cv-help'} data-field="plan-message">{step.message}</p>}
@@ -186,6 +192,7 @@ function Dialog({ plan, onClose, onUpdate }: { plan: Plan; onClose: () => void; 
           {t(`plan.status.${plan.status}`)} {!pending && t('plan.progress', { done, total: plan.steps.length })}
         </p>
         {plan.note && <p className="cv-help" data-field="plan-note">{plan.note}</p>}
+        {remindsToCloseAccess(plan) && <p className="cv-help" data-hint="plan-close-access">{t('plan.closeAccess')}</p>}
         {pending && <p className="cv-help">{t(repair ? 'plan.repairLead' : 'plan.lead')}</p>}
         {plan.constraints.length > 0 && (
           <div data-region="plan-constraints"><h3>{t('plan.constraints')}</h3><ul>{plan.constraints.map((c, i) => <li key={i}>{c}</li>)}</ul></div>

@@ -5,8 +5,9 @@
 //! under the plan's approval: its snapshot, checks, rollback and record are
 //! the ones every change has. It is let through only where the lines the
 //! change would type are the plan's own, and nothing about them could cut
-//! the device off that the card did not show. The first step that fails
-//! stops the plan.
+//! the device off that the card did not show. A Windows step reads its
+//! check, runs its lines, and reads its check again. The first step that
+//! fails stops the plan.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -22,6 +23,9 @@ use crate::mcp::changes::secret_lines::SLOT;
 use crate::mcp::changes::{self, Change, SlotValue, TargetStatus};
 use crate::mcp::{self, ledger, redact, Host, Source};
 use crate::vault_commands::db_err;
+
+/// How long one command of a Windows step may take.
+const WINDOWS_COMMAND: Duration = Duration::from_secs(600);
 
 pub type Typed = BTreeMap<String, Zeroizing<String>>;
 
@@ -45,6 +49,27 @@ pub fn slots(steps: &[&Step]) -> Vec<Slot> {
         }
     }
     out
+}
+
+/// Whether the reads of a step on `device` are PowerShell: a step of the
+/// plan changes it as a Windows server, or the login saved on it is one
+/// for Windows servers. How a device is drawn says nothing of it: a server
+/// reached over SSH is drawn the same.
+fn on_windows(p: &Plan, device: &str, line: &str) -> bool {
+    let steps: Vec<&Step> = p.steps.iter().map(|s| &s.step).collect();
+    reads_powershell(&steps, device, line)
+}
+
+/// [`on_windows`] for steps that are no plan yet: a check `line` for
+/// `device` is PowerShell where a step of the plan changes that device as
+/// a Windows server, or where the line itself is one only a Windows server
+/// takes. Neither how the device is drawn nor how its login is written
+/// says so: a Linux server and a firewall can have a domain account.
+pub fn reads_powershell(steps: &[&Step], device: &str, line: &str) -> bool {
+    steps
+        .iter()
+        .any(|s| s.kind == StepKind::Windows && s.device.trim().eq_ignore_ascii_case(device.trim()))
+        || rules::for_a_windows_server(line)
 }
 
 /// Between two tries.
@@ -101,19 +126,28 @@ pub(super) async fn shown(
 async fn read(host: &Host<'_>, hub: &PlanHub, p: &Plan, s: &Step) -> Result<String, String> {
     let mut out = String::new();
     for command in &s.check {
-        let args = json!({ "target": s.device, "command": command });
-        let said = shown(host, hub, p, &s.device, &args)
-            .await
-            .map_err(|e| format!("the check `{}` did not answer: {e}", command.trim()))?;
+        let mut args = json!({ "target": s.device, "command": command });
+        let said = if on_windows(p, &s.device, command) {
+            if !s.login.trim().is_empty() {
+                args["login"] = json!(s.login.trim());
+            }
+            crate::windows::read(host, &p.project_id, &args)
+                .await
+                .result
+        } else {
+            shown(host, hub, p, &s.device, &args).await
+        };
+        let said =
+            said.map_err(|e| format!("the check `{}` did not answer: {e}", command.trim()))?;
         out.push_str(&format!("> {}\n{}\n", command.trim(), said.trim_end()));
     }
     Ok(out)
 }
 
-/// What the checks of steps made as one change printed, by device and
+/// What the checks of steps made as one change printed, by device, login and
 /// commands: one state, read once, since a login to a small firewall can
 /// take minutes.
-type Seen = BTreeMap<(String, Vec<String>), Result<String, String>>;
+type Seen = BTreeMap<(String, String, Vec<String>), Result<String, String>>;
 
 /// [`read`], or what the same checks have printed for the same state.
 async fn read_once(
@@ -123,7 +157,11 @@ async fn read_once(
     s: &Step,
     seen: &mut Seen,
 ) -> Result<String, String> {
-    let key = (s.device.trim().to_lowercase(), s.check.clone());
+    let key = (
+        s.device.trim().to_lowercase(),
+        s.login.trim().to_string(),
+        s.check.clone(),
+    );
     if let Some(said) = seen.get(&key) {
         return said.clone();
     }
@@ -365,8 +403,88 @@ fn unnamed(line: &str) -> String {
     out
 }
 
+/// Whether step `n` goes to its server over HTTP: the card it was approved
+/// on said so, and the engineer still allows it for that server.
+fn over_http(host: &Host<'_>, p: &Plan, n: usize) -> bool {
+    let s = &p.steps[n];
+    s.transport == "http"
+        && mcp::device_for(host.state, &p.project_id, &s.step.device).is_ok_and(|(_, address)| {
+            crate::windows::http_allowed(host.state, &p.project_id, &address)
+        })
+}
+
+/// What it takes to reach a step's Windows server, taken out of the plan
+/// so that the plan can be written to while the server is talked to.
+struct Reach {
+    project_id: String,
+    device: String,
+    login: String,
+    http: bool,
+    certificates: BTreeMap<String, String>,
+}
+
+impl Reach {
+    fn of(host: &Host<'_>, p: &Plan, n: usize) -> Reach {
+        let s = &p.steps[n].step;
+        Reach {
+            project_id: p.project_id.clone(),
+            device: s.device.clone(),
+            login: s.login.trim().to_string(),
+            http: over_http(host, p, n),
+            certificates: p.certificates.clone(),
+        }
+    }
+}
+
+/// Runs `lines` on the step's Windows server, in order, each once; the
+/// first that fails ends it. `sent` is told `true` when the server has
+/// taken the login for a line, before the line goes, and `false` after
+/// that where no line of these was run at all.
+async fn on_server(
+    host: &Host<'_>,
+    there: &Reach,
+    lines: &[String],
+    typed: &Typed,
+    sent: &mut (dyn FnMut(bool) + Send),
+) -> Result<String, String> {
+    let mut out = String::new();
+    // Whether a line before this one ran: what did is not unsaid by one
+    // after it that did not.
+    let mut ran_one = false;
+    for line in lines {
+        let script = fill::powershell(line, typed, &there.certificates)?;
+        let (mut signed_in, mut never_ran) = (false, false);
+        let said = crate::windows::change(
+            host,
+            &there.project_id,
+            &there.device,
+            Some(there.login.as_str()).filter(|l| !l.is_empty()),
+            &script.line,
+            script.secrets,
+            WINDOWS_COMMAND,
+            there.http,
+            &mut |reached| {
+                if reached {
+                    signed_in = true;
+                    sent(true);
+                } else {
+                    never_ran = true;
+                    if !ran_one {
+                        sent(false);
+                    }
+                }
+            },
+        )
+        .await;
+        ran_one |= signed_in && !never_ran;
+        let said = said.map_err(|e| format!("`{}`: {e}", line.trim()))?;
+        out.push_str(&format!("> {}\n{}\n", line.trim(), said.trim_end()));
+    }
+    Ok(out)
+}
+
 /// `text` with every secret out of it: the vault's, and those typed for
-/// this plan, which a device can print back.
+/// this plan, which a device or a server can print back.
 fn gate(host: &Host<'_>, typed: &Typed, text: &str) -> String {
     let vault = mcp::vault_secrets(host.state);
     let all = redact::Secrets::new(
@@ -494,6 +612,7 @@ pub async fn carry_on(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
             json!({
                 "plan": p.id, "steps": at.iter().map(|n| n + 1).collect::<Vec<_>>(),
                 "device": done.step.device, "change": done.change_id,
+                "transport": done.transport,
                 "ok": failed.is_none(), "why": failed.as_ref().map(|f| gate(host, &typed, &f.1)),
             }),
         );
@@ -541,6 +660,28 @@ async fn step(
     }
     match p.steps[first].step.kind {
         StepKind::Check => {}
+        StepKind::Windows => {
+            let lines = p.steps[first].step.commands.clone();
+            // The record says how it went, not only how it was approved
+            // to go: HTTP allowed then and since withdrawn is HTTPS.
+            if p.steps[first].transport == "http" && !over_http(host, p, first) {
+                p.steps[first].transport = "https".into();
+            }
+            keep(host, hub, p);
+            // Sent once the server has taken the login, and kept then,
+            // before the line goes: were Corelens to end now, what was
+            // sent is still known to have been. A step whose server was
+            // never signed in to, or whose line PowerShell never came to,
+            // was not sent, and there is nothing of it to take back.
+            let there = Reach::of(host, p, first);
+            let said = on_server(host, &there, &lines, typed, &mut |sent| {
+                p.steps[first].sent = sent;
+                keep(host, hub, p);
+            })
+            .await
+            .map_err(|e| (first, e))?;
+            p.steps[first].output = gate(host, typed, &said);
+        }
         StepKind::Certificate => {
             let s = p.steps[first].step.clone();
             let act = certificate::read(&s.commands[0]).map_err(|e| (first, e))?;
@@ -674,8 +815,8 @@ async fn check(
     Ok(())
 }
 
-/// Takes back what a plan did, last step first: a step by the rollback of
-/// its change. Only what was sent, and
+/// Takes back what a plan did, last step first: a Windows step by its undo,
+/// a network step by the rollback of its change. Only what was sent, and
 /// again what could not be taken back before. Goes on past one that cannot
 /// be, and says which.
 pub async fn undo(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
@@ -693,6 +834,18 @@ pub async fn undo(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
             continue;
         }
         let outcome = match s.step.kind {
+            StepKind::Windows if s.step.undo.is_empty() => {
+                Ok(format!("left as it is: {}", s.step.undo_note.trim()))
+            }
+            StepKind::Windows => on_server(
+                host,
+                &Reach::of(host, p, n),
+                &s.step.undo,
+                &Typed::new(),
+                &mut |_| {},
+            )
+            .await
+            .map(|_| String::new()),
             StepKind::Command => Ok("a command that was sent cannot be taken back".into()),
             StepKind::Certificate => match certificate::read(&s.step.commands[0]) {
                 Ok(act) => certificate::take_back(host, &p.project_id, &s.step.device, &act).await,
@@ -802,8 +955,8 @@ mod tests {
 
     #[test]
     fn an_answer_is_held_to_what_is_expected_and_the_command_is_no_answer() {
-        let printed = "> show admin-role 'Firewall-Admins'\nRole Category :   Security\n";
-        assert!(missing(&["role category : security".into()], printed).is_empty());
+        let printed = "> Get-ADGroup 'Firewall-Admins'\nGroupCategory :   Security\n";
+        assert!(missing(&["groupcategory : security".into()], printed).is_empty());
         assert_eq!(
             missing(&["Firewall-Admins".into()], printed),
             ["Firewall-Admins"]

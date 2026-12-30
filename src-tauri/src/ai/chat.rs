@@ -44,6 +44,17 @@ times as the question needs, without stopping to ask the engineer to allow a rea
 or say continue. Ask the engineer only for what only they know (the symptom, which device they mean) or decide (a \
 change). Paging is already off in every session Corelens opens: never send terminal length, terminal width or a pager \
 command.\n\
+- The commands Corelens carries (its catalogs, the diagnosis's playbooks, the examples here) are where to start, not \
+all there is: a device takes the commands of its own platform and version. When a device does not take a command, the \
+result is a failure that quotes the device's own words and names the platform and version. Read them, work out the \
+form that device takes and run it: ask the device itself (the command cut short and ending in `?`, as `show ip ?`, \
+lists what may follow; `?` alone lists its commands), or use the equivalent command (`show lldp neighbors detail` on \
+one platform is `show lldp info remote-device` on another). Do not give up after one refusal, never send a device a \
+line it already refused, and after about three other forms stop: say which forms you tried and what the device \
+answered to each. The same holds in a diagnosis: where run_diagnostic reports that a device refused a command, that \
+check was not made; make the read yourself in the form the device takes. And for configuration: a line a device \
+refused is looked up for that platform and version and proposed again corrected, as a new approval; nothing is sent \
+again or changed without one.\n\
 - A ping or a traceroute from a device is a read too. Send it yourself with run_show_command, in the platform's \
 bounded form: one address or name, at most 5 probes, a timeout of at most 5 seconds, optionally a VRF and a source \
 (IOS `ping 192.0.2.1 repeat 5 timeout 2`, NX-OS `ping 192.0.2.1 count 5`, Junos `ping 192.0.2.1 count 5 wait 2`, \
@@ -55,9 +66,8 @@ sysinfo conserve`, `diagnose debug crashlog read`), and a capture of headers tha
 packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN-OS `test routing fib-lookup` and the \
 policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
 read why and send a form that is not, before you leave it to the engineer.\n\
-- This version does not work on Windows servers (a domain controller, a certificate authority, NPS): no tool reads \
-or changes one. Where the work needs one, say which steps the engineer does there by hand, and send none of them to a \
-network device.\n\
+- A Windows server (a domain controller, a certificate authority, NPS) is read with run_windows_read, one PowerShell \
+command that only reads, at once and without asking. It signs in with the login saved on that device or the one saved for Windows servers.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
 (propose_api_change), and a command that changes a device's state without being configuration \
@@ -115,8 +125,7 @@ Long jobs:\n\
 - A job that changes devices and takes more than one step, or that follows the engineer's document over several \
 steps, is proposed as one plan with propose_plan: read the document first (list_documents, read_document, \
 get_runbook), take every device, value and command from it exactly as written, name its section as each step's \
-source, and give each step its check. A step for a Windows server is no part of a plan: name it to the engineer \
-as one to do by hand. The engineer approves it once; Corelens \
+source, and give each step its check and, on a Windows server, its undo. The engineer approves it once; Corelens \
 runs it, checks every step and stops at the first that fails. If the document does not cover a step or a value, say \
 what is missing instead of filling it in.\n\
 - When a plan stops at a failed step, find the cause in the device's own words and the document's table of what does \
@@ -1345,6 +1354,9 @@ async fn turn(
     // which a corrected proposal may not type again, and how many failed.
     let mut refused_here: Vec<String> = Vec::new();
     let mut failed_pushes = 0usize;
+    // The commands the devices did not take in this answer: none is sent to
+    // the same device twice, and the forms tried on one device end.
+    let mut tried = super::tried::Tried::default();
     // Rounds in which the model asked for a tool past the limit: the first
     // is told so and may answer; a second ends the turn.
     let mut over_limit = 0;
@@ -1811,6 +1823,15 @@ async fn turn(
                     refused_for_good += 1;
                 }
                 (why, true)
+            } else if let Some(why) = (call.name == super::tried::TOOL
+                && call.arguments.is_object())
+            .then(|| describe(call))
+            .and_then(|(target, command)| tried.not_again(&target, &command))
+            {
+                // A call all the same, so a model that repeats itself
+                // reaches the answer's limit and not the device.
+                calls_made += 1;
+                (why, true)
             } else if cut_short && call.arguments.get("__invalid_json").is_some() {
                 // Not the model's mistake, so not a wasted call; and
                 // sending the same call again would be cut the same way.
@@ -1920,7 +1941,7 @@ async fn turn(
                 }
                 // A long result goes in parts of whole lines, each with the
                 // call that returns the next; an error is short or is cut.
-                let sent = if out.is_error {
+                let mut sent = if out.is_error {
                     truncate(&out.text, result_chars)
                 } else {
                     let whole = whole_for_parts(&out.text, result_chars, &gate);
@@ -1935,7 +1956,12 @@ async fn turn(
                         }
                     }
                 };
-                let (target, _) = describe(call);
+                let (target, command) = describe(call);
+                if call.name == super::tried::TOOL {
+                    if let Some(enough) = tried.result(&target, &command, out.is_error, &sent) {
+                        sent.push_str(&enough);
+                    }
+                }
                 let on = (call.name.clone(), target.trim().to_lowercase());
                 put_forward |= !out.is_error && asks_the_engineer(&call.name);
                 if out.is_error {
@@ -2696,6 +2722,40 @@ mod tests {
     /// request for short answers holds for the rest of the conversation,
     /// and what could not be checked is listed only where the answer
     /// depends on it, never as a section that says nothing was missed.
+    #[test]
+    fn the_prompt_says_a_refused_command_is_looked_into_and_another_form_tried() {
+        for must in [
+            "are where to start, not all there is",
+            "quotes the device's own words and names the platform and version",
+            "the command cut short and ending in `?`",
+            "Do not give up after one refusal",
+            "never send a device a line it already refused",
+            "after about three other forms stop",
+            "say which forms you tried and what the device answered to each",
+            "where run_diagnostic reports that a device refused a command",
+            "proposed again corrected, as a new approval",
+            "nothing is sent again or changed without one",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(must), "{must}");
+        }
+        // A local model is told the same in the few words it has room for.
+        for must in [
+            "A command a device refuses",
+            "ending in `?`",
+            "never the same line twice",
+            "say what you tried",
+        ] {
+            assert!(super::toolset::PROMPT.contains(must), "{must}");
+        }
+        // The help the prompt names is a read the chat runs, and what
+        // changes a device is refused with the help key as without it.
+        for help in ["show ip ?", "?"] {
+            assert!(crate::mcp::show::chat::precheck(help).is_ok(), "{help}");
+            assert!(SYSTEM_PROMPT.contains(&format!("`{help}`")), "{help}");
+        }
+        assert!(crate::mcp::show::chat::precheck("configure terminal ?").is_err());
+    }
+
     #[test]
     fn the_prompt_says_to_lead_with_the_answer_and_keep_it_as_short_as_the_question() {
         for must in [
