@@ -624,12 +624,16 @@ fn answer(envelope: &str, account: &Account, seen: &Mutex<Seen>, stdin: &mut Std
                 if stdin.left {
                     continue;
                 }
-                stdin.wrote.extend_from_slice(format!("{line}\r\n").as_bytes());
+                stdin
+                    .wrote
+                    .extend_from_slice(format!("{line}\r\n").as_bytes());
                 if line == "exit" {
                     stdin.left = true;
                 } else {
                     if !line.is_empty() {
-                        stdin.wrote.extend_from_slice(format!("ran: {line}\r\n").as_bytes());
+                        stdin
+                            .wrote
+                            .extend_from_slice(format!("ran: {line}\r\n").as_bytes());
                     }
                     stdin.wrote.extend_from_slice(PROMPT.as_bytes());
                 }

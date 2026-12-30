@@ -299,6 +299,41 @@ pub(crate) async fn open(
     opened.map_err(|e| explain(&server.name, &e, http))
 }
 
+/// What is said to an assistant about a server, said to the person at
+/// the window instead: the assistant is told what the engineer can do,
+/// and the person is the engineer.
+const FOR_PERSON: [(&str, &str); 5] = [
+    (
+        "the engineer can allow unencrypted HTTP for this one server on the device, in its inspector, and ask again.",
+        "you can allow unencrypted HTTP for this one server on the device, in its inspector, and open the session again.",
+    ),
+    (
+        "The engineer checks the login saved on the device: ",
+        "Check the login saved on the device: ",
+    ),
+    (
+        "The engineer saves it again with the right password first.",
+        "Save it again with the right password first.",
+    ),
+    ("The engineer adds one under ", "Add one under "),
+    (
+        "Ask the engineer which is for ",
+        "Save the right one on the device itself, in its inspector, with This is a Windows server's login ticked; that is the one used for ",
+    ),
+];
+
+/// A refusal of this module in the words for the person at the window.
+pub(crate) fn for_person(said: String) -> String {
+    let mut said = FOR_PERSON
+        .iter()
+        .fold(said, |said, (from, to)| said.replace(from, to));
+    // What only an assistant can do next.
+    if let Some(at) = said.find(", then call again with it as login.") {
+        said.replace_range(at..at + ", then call again with it as login.".len(), ".");
+    }
+    said
+}
+
 /// A PowerShell session on `server` for the person to type into, in the
 /// terminal: signed in to as a read is, over HTTPS, or over HTTP where
 /// the person allowed it for that server, which the session then says on
@@ -491,6 +526,37 @@ async fn read_inner(
 
 #[cfg(test)]
 mod tests {
+    /// Every refusal a person can meet when opening a session from the
+    /// terminal speaks to them, not about them.
+    #[test]
+    fn a_refusal_shown_in_the_window_speaks_to_the_person() {
+        let logins = |n: usize| -> Vec<WindowsLogin> {
+            (0..n)
+                .map(|i| WindowsLogin {
+                    id: format!("id-{i}"),
+                    label: format!("Servers {i}"),
+                    username: format!("EXAMPLE\\reader{i}"),
+                })
+                .collect()
+        };
+        let said = [
+            explain("SRV-A", &WinRmError::Unreachable("srv-a.example".into(), 5986), false),
+            explain("SRV-A", &WinRmError::Tls("srv-a.example".into(), 5986, "x".into()), false),
+            explain("SRV-A", &WinRmError::LoginRefused, true),
+            "This login was refused earlier, so it was not sent to SRV-A: another try counts towards locking the account. The engineer saves it again with the right password first.".to_string(),
+            choose("SRV-A", None, None, &logins(0)).unwrap_err(),
+            choose("SRV-A", None, None, &logins(2)).unwrap_err(),
+        ];
+        for text in said {
+            assert!(text.contains("ngineer"), "{text}");
+            let person = for_person(text);
+            assert!(
+                !person.contains("ngineer") && !person.contains("call again"),
+                "{person}"
+            );
+        }
+    }
+
     use super::*;
 
     fn out(code: Option<i32>, stdout: &str, stderr: &str, ended: Option<Ended>) -> Output {

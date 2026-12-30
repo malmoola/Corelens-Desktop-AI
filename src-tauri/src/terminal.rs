@@ -777,7 +777,8 @@ pub async fn windows_open(
     let epoch = crate::commands::project_epoch();
     let project = crate::commands::open_project(&state)
         .ok_or("Open the project the server is drawn in first.")?;
-    let server = crate::windows::server_of(&state, &project, &device_id, None)?;
+    let server = crate::windows::server_of(&state, &project, &device_id, None)
+        .map_err(crate::windows::for_person)?;
     let _ = app.emit(
         "corelens://ssh",
         SessionEvent::Progress {
@@ -785,7 +786,9 @@ pub async fn windows_open(
             stage: "connecting".into(),
         },
     );
-    let typed = crate::windows::typed(&state, &project, &server).await?;
+    let typed = crate::windows::typed(&state, &project, &server)
+        .await
+        .map_err(crate::windows::for_person)?;
     if left_meanwhile(epoch, crate::commands::project_epoch()) {
         typed.close().await;
         return Err(

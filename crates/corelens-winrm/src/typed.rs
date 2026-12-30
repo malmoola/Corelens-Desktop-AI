@@ -220,9 +220,8 @@ impl Echoes {
         let mut shown = Vec::with_capacity(out.len());
         let mut from = 0;
         while let Some(next) = self.0.front() {
-            let found = (from..=out.len().saturating_sub(next.len())).find(|&i| {
-                out[i..].starts_with(next) && (i == 0 || out[..i].ends_with(b"> "))
-            });
+            let found = (from..=out.len().saturating_sub(next.len()))
+                .find(|&i| out[i..].starts_with(next) && (i == 0 || out[..i].ends_with(b"> ")));
             let Some(i) = found.filter(|_| out.len() >= next.len()) else {
                 break;
             };
@@ -304,9 +303,8 @@ impl Typed {
                             let _ = say.send(Some(out));
                         }
                         if let Some(code) = heard.ended {
-                            let _ = say.send(Some(note(&format!(
-                                "PowerShell ended (exit code {code})."
-                            ))));
+                            let _ = say
+                                .send(Some(note(&format!("PowerShell ended (exit code {code})."))));
                             break None;
                         }
                         // A server that holds no read open is not asked
@@ -421,7 +419,10 @@ mod tests {
         assert_eq!(typed(&mut k, b"ab\x7f").0, "ab\x08 \x08");
         // Nothing left to take: nothing is shown.
         assert_eq!(typed(&mut k, b"\x7f\x7f").0, "\x08 \x08");
-        assert_eq!(typed(&mut k, b"xyz\x15").0, "xyz\x08 \x08\x08 \x08\x08 \x08");
+        assert_eq!(
+            typed(&mut k, b"xyz\x15").0,
+            "xyz\x08 \x08\x08 \x08\x08 \x08"
+        );
         assert_eq!(typed(&mut k, b"ok\r").1, vec![Asked::Line("ok".into())]);
     }
 
@@ -473,7 +474,10 @@ mod tests {
         assert_eq!(typed(&mut k, &e[..1]), (String::new(), vec![]));
         assert_eq!(typed(&mut k, &e[1..]).0, "\u{e9}");
         // Bytes that are no letter are left out.
-        assert_eq!(typed(&mut k, b"a\xffb\r").1, vec![Asked::Line("\u{e9}ab".into())]);
+        assert_eq!(
+            typed(&mut k, b"a\xffb\r").1,
+            vec![Asked::Line("\u{e9}ab".into())]
+        );
     }
 
     #[test]
@@ -511,7 +515,10 @@ mod tests {
         e.sent("}");
         e.sent("");
         assert_eq!(e.without(b"}\r\n>> "), b">> ");
-        assert_eq!(e.without(b"\r\ninside\r\nPS C:\\> "), b"inside\r\nPS C:\\> ");
+        assert_eq!(
+            e.without(b"\r\ninside\r\nPS C:\\> "),
+            b"inside\r\nPS C:\\> "
+        );
     }
 
     use crate::fake::{Fake, Says};

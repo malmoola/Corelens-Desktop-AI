@@ -67,7 +67,11 @@ async fn main() {
         }
     };
     let began = Instant::now();
-    let steps: Vec<String> = std::io::stdin().lock().lines().map_while(Result::ok).collect();
+    let steps: Vec<String> = std::io::stdin()
+        .lock()
+        .lines()
+        .map_while(Result::ok)
+        .collect();
     let mut alive = true;
     for step in steps {
         if !alive {
