@@ -145,19 +145,6 @@ fn show() -> Value {
     })
 }
 
-fn windows_read() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "target": target_arg(),
-            "command": { "type": "string", "minLength": 1, "description": "One PowerShell pipeline that only reads, for example: Get-ADGroupMember 'Firewall-Admins' | Select-Object SamAccountName" },
-            "login": { "type": "string", "description": "Name of a saved Windows login, only when the engineer said which" }
-        },
-        "required": ["target", "command"],
-        "additionalProperties": false
-    })
-}
-
 /// The steps of a plan, or of a repair.
 fn plan_steps() -> Value {
     let lines = json!({ "type": "array", "items": { "type": "string" } });
@@ -170,15 +157,12 @@ fn plan_steps() -> Value {
                 "target": { "type": "string" },
                 "title": { "type": "string" },
                 "part": { "type": "string" },
-                "kind": { "type": "string", "enum": ["config", "command", "windows", "certificate", "check"] },
+                "kind": { "type": "string", "enum": ["config", "command", "certificate", "check"] },
                 "commands": lines,
                 "check": lines,
                 "expect": lines,
-                "undo": lines,
-                "undo_note": { "type": "string" },
                 "source": { "type": "string" },
-                "save_as": { "type": "string" },
-                "login": { "type": "string" }
+                "save_as": { "type": "string" }
             },
             "required": ["target", "title", "kind", "source"],
             "additionalProperties": false
@@ -1028,19 +1012,9 @@ pub const TOOLS: &[Tool] = &[
         schema: show,
     },
     Tool {
-        name: "run_windows_read",
-        title: "Run a read-only command on a Windows server",
-        description: "Signs in to a Windows server of the project over remote PowerShell (WinRM) with the login saved on that device or the one saved for Windows servers, and runs one PowerShell command that only reads. It goes over HTTPS on port 5986 with the server's certificate checked, and never falls back to HTTP. Only the engineer can allow HTTP for one server, in its inspector; no tool argument does. An answer fetched over HTTP ends with a warning: pass it on. Taken: Get- cmdlets for Active Directory, group policy, certificates, NPS, DNS, DHCP, network, services, processes and events (Get-ADGroupMember, Get-ADUser, Get-GPO, Get-NpsRadiusClient, Get-WinEvent, Get-Service and the like), Resolve-DnsName, Test-NetConnection, and to shape the answer Select-Object, Where-Object, Sort-Object, Group-Object, Measure-Object, Format-List, Format-Table; also certutil -dump, -store, -verify, -catemplates, -getreg, -view, netsh nps show, w32tm /query, gpresult /r, whoami. One pipeline, on one line, text in single quotes, no variable but $_, no assignment, no method call. Anything that changes the server is refused.",
-        open_world: true,
-        changes: false,
-        long_running: false,
-        records: false,
-        schema: windows_read,
-    },
-    Tool {
         name: "propose_plan",
         title: "Propose a whole job as one plan",
-        description: "Proposes every step of a job over one or more devices for one approval, written from the engineer's document. Each step: target (the device), title, kind, commands (exact, one per entry), check (commands that only read), expect (texts the check must print), source (document and section), part (as the document names it). kind config: configuration lines of a network device, without configure or commit, with check and expect; command: commands that act on a network device and are no configuration; windows: PowerShell on a Windows server, with check and with undo or undo_note; certificate, on a Palo Alto firewall, one line: request certificate NAME common-name \"TEXT\" [ca], with save_as for the request, or import certificate NAME from <from:SAVED>, which commits (no other step on that firewall between the two); check: reads only. A secret is <secret-typed-at-approval:NAME>, the same NAME wherever the same secret goes, typed by the engineer on the card. A certificate or request that a step's check prints is kept with save_as NAME and written to a file on a Windows server later with Set-Content FILE -Value <from:NAME>. A windows command is one pipeline of full cmdlet names with the values written out: no variable, no second command, no alias. Refused: deletes (disable instead), the local admin or Administrator account, the way the device is managed, anything that opens a window. After the approval the steps run in order without asking; the first that fails stops it.",
+        description: "Proposes every step of a job over one or more devices for one approval, written from the engineer's document. Each step: target (the device), title, kind, commands (exact, one per entry), check (commands that only read), expect (texts the check must print), source (document and section), part (as the document names it). kind config: configuration lines of a network device, without configure or commit, with check and expect; command: commands that act on a network device and are no configuration; certificate, on a Palo Alto firewall, one line: request certificate NAME common-name \"TEXT\" [ca], with save_as for the request, or import certificate NAME from <from:SAVED>, which commits (no other step on that firewall between the two); check: reads only. A secret is <secret-typed-at-approval:NAME>, the same NAME wherever the same secret goes, typed by the engineer on the card. The import takes only a certificate that an earlier step's check printed, kept there with save_as NAME; one signed by hand cannot be given to a plan, so where the document has the request signed outside the plan, propose the request alone and leave the import to the engineer. Refused: deletes (disable instead), the local admin account, the way the device is managed. A step for a Windows server is not taken, under any kind: this version does not work on Windows servers, and a plan that holds one is refused whole. After the approval the steps run in order without asking; the first that fails stops it.",
         open_world: true,
         changes: true,
         long_running: true,
@@ -1671,7 +1645,6 @@ mod tests {
                 "get_topology",
                 "get_config",
                 "run_show_command",
-                "run_windows_read",
                 "propose_config_change",
                 "propose_save_config",
                 "propose_device_command",
@@ -1770,7 +1743,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "run_show_command",
-                "run_windows_read",
                 "propose_plan",
                 "repair_plan",
                 "propose_config_change",
@@ -1902,8 +1874,6 @@ mod tests {
     // held to and one example of each platform's form.
     // +1_900: propose_device_command, for what acts on a device without
     // being configuration, with what it refuses and what it answers.
-    // +1_700: run_windows_read, with the commands it takes and how one is
-    // written so that it is taken.
     // +6_000: a job as one plan, its repair, where it stands, and the state of
     // a long job.
     const LIST_BUDGET: usize = 28_072
@@ -1918,7 +1888,6 @@ mod tests {
         + 6_700
         + 1_100
         + 1_900
-        + 1_700
         + 6_000;
 
     #[test]

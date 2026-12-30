@@ -9,6 +9,7 @@ import { t } from '../i18n';
 import { confirmInApp } from '../lib/ask';
 import { UNASSIGNED, workspaceOf } from '../lib/workspaces';
 import { problemText } from '../lib/problem';
+import { isUnusedLogin } from '../lib/credentialOverride';
 import { vaultWaitingFor } from '../lib/vaultPassphrase';
 import { useSectionShown } from './settingsSection';
 
@@ -104,7 +105,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
   // Adding a credential.
   const [adding, setAdding] = useState(false);
   const [label, setLabel] = useState('');
-  const [kind, setKind] = useState<'ssh' | 'windows' | 'snmp' | 'meraki' | 'api' | 'panos_api'>('ssh');
+  const [kind, setKind] = useState<'ssh' | 'snmp' | 'meraki' | 'api' | 'panos_api'>('ssh');
   // A device's API login of either kind: a port, no second secret.
   const isApi = kind === 'api' || kind === 'panos_api';
   const [username, setUsername] = useState('');
@@ -417,9 +418,6 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                 <select className="cv-input" value={kind}
                   onChange={(e) => setKind(e.target.value as typeof kind)}>
                   <option value="ssh">{t('vaultSettings.ssh')}</option>
-                  {/* Offered to Windows servers only: no discovery or
-                      backup tries it on a network device. */}
-                  <option value="windows">{t('vaultSettings.windows')}</option>
                   <option value="snmp">{t('vaultSettings.snmp')}</option>
                   {/* A Dashboard API key is a secret like any other,
                       so it is sealed by the same vault rather than getting a
@@ -435,7 +433,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
               </label>
               {kind !== 'meraki' && kind !== 'panos_api' && (
                 <label className="cv-field cv-field-narrow">
-                  <span>{kind === 'snmp' ? 'v3 user (blank for v2c)' : kind === 'api' ? t('vaultSettings.apiUser') : kind === 'windows' ? t('vaultSettings.windowsUser') : 'Username'}</span>
+                  <span>{kind === 'snmp' ? 'v3 user (blank for v2c)' : kind === 'api' ? t('vaultSettings.apiUser') : 'Username'}</span>
                   <input className="cv-input" value={username} autoComplete="off"
                     onChange={(e) => setUsername(e.target.value)} />
                 </label>
@@ -564,7 +562,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                 {credentials.map((c) => (
                   <tr key={c.id}>
                     <td>{c.label}</td>
-                    <td>{c.kind === 'panos_api' ? t('vaultSettings.panosApiKind') : c.kind.toUpperCase()}</td>
+                    <td data-kind={c.kind}>{c.kind === 'panos_api' ? t('vaultSettings.panosApiKind') : isUnusedLogin(c.kind) ? t('vaultSettings.notUsed') : c.kind.toUpperCase()}</td>
                     <td className="cv-mono">{c.username || '—'}</td>
                     {workspace && (
                       <td data-owner={c.forWorkspace ? 'workspace' : 'project'}>
@@ -572,7 +570,8 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                       </td>
                     )}
                     <td>
-                      <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
+                      {/* A login this version does not use is only deleted. */}
+                      {!isUnusedLogin(c.kind) && <button type="button" className="cv-btn cv-btn-small" data-action="replace-credential"
                         onClick={() => {
                           setMessage(null);
                           setEditing(c);
@@ -586,7 +585,7 @@ export function VaultSettings({ scope }: { scope: 'machine' | 'project' }) {
                           setAdding(true);
                         }}>
                         {t('vaultSettings.replace')}
-                      </button>{' '}
+                      </button>}{' '}
                       <button type="button" className="cv-btn cv-btn-small" data-action="delete-credential"
                         onClick={() => void deleteLogin(c)}>
                         {t('vaultSettings.delete')}

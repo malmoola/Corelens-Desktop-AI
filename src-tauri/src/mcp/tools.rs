@@ -351,19 +351,10 @@ fn list_devices(ctx: &Ctx, filter: Option<&str>, page: usize) -> String {
     }
     // "No login of its own" is not "cannot be logged in to": say which.
     if shown.iter().any(|d| !d.has_login()) {
-        // A Windows server is not one of the devices these are tried on.
-        let windows = if shown
-            .iter()
-            .any(|d| !d.has_login() && d.field("deviceType") == "server")
-        {
-            " A Windows server is read with run_windows_read and the login saved for Windows servers."
-        } else {
-            ""
-        };
         out.push_str(&match project_logins(ctx) {
-            0 => format!("A device with no login of its own cannot be logged in to: the project keeps no SSH login.{windows}\n"),
-            1 => format!("A device with no login of its own is tried with the SSH login the project keeps.{windows}\n"),
-            n => format!("A device with no login of its own is tried with the {n} SSH logins the project keeps.{windows}\n"),
+            0 => "A device with no login of its own cannot be logged in to: the project keeps no SSH login.\n".to_string(),
+            1 => "A device with no login of its own is tried with the SSH login the project keeps.\n".to_string(),
+            n => format!("A device with no login of its own is tried with the {n} SSH logins the project keeps.\n"),
         });
     }
     out

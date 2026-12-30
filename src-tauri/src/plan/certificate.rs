@@ -99,7 +99,7 @@ async fn sign_in(host: &Host<'_>, project_id: &str, device: &str) -> Result<Sess
         .first()
         .map(|(id, _)| id.clone())
         .ok_or("no login is saved for the firewall")?;
-    let opened = crate::vault_commands::windows_credentials(host.state, &id)?;
+    let opened = crate::vault_commands::password_login(host.state, &id)?;
     let store = crate::discovery::load_host_keys(host.state)?;
     let (place, port) = pin_id(&login.address);
     let known = store.lock().ok().and_then(|k| k.known(&place, port));
@@ -373,18 +373,19 @@ mod tests {
             part: String::new(),
             check: Vec::new(),
             expect: Vec::new(),
-            undo: Vec::new(),
-            undo_note: String::new(),
             source: String::new(),
             save_as: String::new(),
-            login: String::new(),
         };
         let ask = on(
             "FW-1",
             StepKind::Certificate,
             "request certificate A common-name \"a\"",
         );
-        let sign = on("DC-1", StepKind::Windows, "certreq -submit");
+        let sign = on(
+            "FW-2",
+            StepKind::Config,
+            "set address y ip-netmask 192.0.2.2",
+        );
         let put = on(
             "fw-1",
             StepKind::Certificate,

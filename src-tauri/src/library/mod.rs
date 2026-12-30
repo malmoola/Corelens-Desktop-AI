@@ -956,15 +956,8 @@ fn runbook_text(
         }
         for c in &s.commands {
             let how = match c.kind {
-                _ if c.lines.iter().any(|l| is_powershell(l)) => {
-                    if c.lines
-                        .iter()
-                        .all(|l| crate::windows::reads::check(l).is_ok())
-                    {
-                        "PowerShell that only reads: run_windows_read each line"
-                    } else {
-                        "PowerShell for a Windows server: a step of kind windows in propose_plan, with these lines as written"
-                    }
+                _ if c.lines.iter().any(|l| crate::plan::rules::for_a_windows_server(l)) => {
+                    "for a Windows server, which this version does not work on: the engineer runs these by hand; send none of them and put none in a plan"
                 }
                 runbook::CmdKind::Check => "read-only: run_show_command each line",
                 runbook::CmdKind::Config => "configuration: propose_config_change with these lines as written",
@@ -1004,25 +997,6 @@ fn runbook_text(
         None => "\nEvery step of this Part is done or skipped.".into(),
     });
     Ok(out)
-}
-
-/// Whether a line is for a Windows server: a cmdlet, or a program that only
-/// Windows has.
-fn is_powershell(line: &str) -> bool {
-    let first = line.split_whitespace().next().unwrap_or_default();
-    let cmdlet = first.split_once('-').is_some_and(|(verb, noun)| {
-        verb.len() > 2
-            && verb.starts_with(|c: char| c.is_ascii_uppercase())
-            && noun.starts_with(|c: char| c.is_ascii_uppercase())
-            && [verb, noun]
-                .iter()
-                .all(|w| w.chars().all(|c| c.is_ascii_alphanumeric()))
-    });
-    cmdlet
-        || matches!(
-            first.to_ascii_lowercase().as_str(),
-            "certutil" | "certreq" | "gpupdate" | "gpresult" | "netsh" | "w32tm"
-        )
 }
 
 fn now_ms() -> i64 {

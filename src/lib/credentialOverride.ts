@@ -37,7 +37,7 @@ export interface SnmpOverride {
 /** What `ipc.saveCredential` is given, minus the id. */
 export interface CredentialDraft {
   label: string;
-  kind: 'ssh' | 'snmp' | 'sftp' | 'windows';
+  kind: 'ssh' | 'snmp' | 'sftp';
   username: string;
   secret: string;
   secondSecret?: string;
@@ -80,23 +80,13 @@ export function snmpOverrideProblem(o: SnmpOverride): string | null {
   return null;
 }
 
-/**
- * One device's own login, or with `project` one for all of them.
- *
- * A device's own domain account (`DOMAIN\\name`, `name@domain`) is kept as a
- * Windows login of that device alone: it still opens that device's sessions,
- * and no discovery offers it to the network devices in turn, where each try
- * would count towards locking the account.
- */
-export function sshDraft(device: string, o: SshOverride, project = false): CredentialDraft {
-  const domain = !project && /[\\@]/.test(o.username);
+export function sshDraft(device: string, o: SshOverride): CredentialDraft {
   return {
     label: overrideLabel('ssh', device, o.username),
-    kind: domain ? 'windows' : 'ssh',
+    kind: 'ssh',
     username: o.username.trim(),
     secret: o.password,
     secondSecret: o.enable || undefined,
-    ...(domain ? { detail: 'device' } : {}),
   };
 }
 
@@ -125,4 +115,22 @@ export function snmpDraft(device: string, o: SnmpOverride): CredentialDraft {
     secondSecret: privacy ? o.privacyPassword || undefined : undefined,
     detail: `${o.auth || 'sha'}|${privacy}`,
   };
+}
+
+/**
+ * Whether a saved login is of a kind this version does not use: one saved
+ * for a Windows server by a version that worked on them. It is listed so
+ * that it can be deleted, and is neither chosen nor saved again.
+ */
+export function isUnusedLogin(kind: string): boolean {
+  return kind === 'windows';
+}
+
+/**
+ * The saved logins a picker offers: those of `kind`, or with none every
+ * kind this version uses. A device's API login is either a REST login or a
+ * Palo Alto key. A login this version does not use is never among them.
+ */
+export function offeredLogins<T extends { kind: string }>(all: T[], kind?: 'ssh' | 'snmp' | 'api'): T[] {
+  return all.filter((c) => !isUnusedLogin(c.kind) && (!kind || c.kind === kind || (kind === 'api' && c.kind === 'panos_api')));
 }

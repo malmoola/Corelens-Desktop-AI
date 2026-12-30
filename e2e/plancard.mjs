@@ -30,7 +30,7 @@ const project = {
 const step = (over) => ({
   target: "FW-1", title: "Make the profile", part: "Part A. The firewall", kind: "config",
   commands: ["set shared server-profile ldap AD bind-password <secret-typed-at-approval:ldap>"], check: ["show config running"], expect: ["AD"],
-  undo: [], undo_note: "", source: "guide.md, Step 1", sent: false, status: "pending", partNo: 0, warnings: [], repair: false, before: "", output: "", message: "", changeId: "", ...over,
+  source: "guide.md, Step 1", sent: false, status: "pending", partNo: 0, warnings: [], repair: false, before: "", output: "", message: "", changeId: "", ...over,
 });
 const plan = (over = {}) => ({
   id: "plan-1", projectId: "p1", proposer: "Corelens chat (local, example)", title: "Admin sign-in", reason: "asked for", status: "pending",
@@ -38,7 +38,7 @@ const plan = (over = {}) => ({
   slots: [{ name: "ldap", steps: [1], label: "bind-password" }], note: "",
   steps: [
     step({ warnings: [{ command: "set x", risk: "Changes who may sign in." }] }),
-    step({ target: "DC-1", title: "Make the group", part: "Part B. The directory", partNo: 1, kind: "windows", commands: [`New-ADGroup -Name Firewall-Admins -GroupScope Global -Description "${"a long text ".repeat(20)}"`], check: ["Get-ADGroup Firewall-Admins"], undo: [], undo_note: "Nothing uses it yet", source: "guide.md, Step 2" }),
+    step({ target: "FW-2", title: "Make the role", part: "Part B. The second firewall", partNo: 1, kind: "config", commands: [`set shared admin-role Firewall-Admins description "${"a long text ".repeat(20)}"`], check: ["show config running | match Firewall-Admins"], source: "guide.md, Step 2" }),
   ],
   ...over,
 });
@@ -95,7 +95,7 @@ await settle(page);
 check("a plan that arrives opens its card", (await card.count()) === 1 && (await card.getAttribute("data-status")) === "pending");
 const shown = await text();
 check("every step is on it with its device, lines, check, source and way back",
-  ["1. FW-1: Make the profile", "2. DC-1: Make the group", "bind-password <secret-typed-at-approval:ldap>", "New-ADGroup -Name Firewall-Admins", "Get-ADGroup Firewall-Admins", "guide.md, Step 2", "Nothing uses it yet", "Keep the local admin", "Changes who may sign in."].every((x) => shown.includes(x)), shown);
+  ["1. FW-1: Make the profile", "2. FW-2: Make the role", "bind-password <secret-typed-at-approval:ldap>", "set shared admin-role Firewall-Admins", "show config running | match Firewall-Admins", "guide.md, Step 2", "Taken back by rolling this change back on the device.", "Keep the local admin", "Changes who may sign in."].every((x) => shown.includes(x)), shown);
 check("and no line of it runs off the card", await card.evaluate((c) => [...c.querySelectorAll("pre")].every((p) => p.scrollWidth <= p.clientWidth + 1) && c.scrollWidth <= c.clientWidth + 1));
 check("in the parts it is run in", (await card.locator("section[data-part]").count()) === 2 && /part 1 of 2: part a/i.test(shown));
 check("Approve waits", await approve.isDisabled());
@@ -130,7 +130,7 @@ check("Continue sends the note", JSON.stringify((await sent("plan_continue")).ma
 // ------------------------------------------------- a failed step, put away and back
 const bad = plan({ status: "stopped", slots: [] });
 bad.steps[0] = { ...bad.steps[0], status: "done", sent: true };
-bad.steps[1] = { ...bad.steps[1], status: "failed", message: "Access is denied", output: "> New-ADGroup" };
+bad.steps[1] = { ...bad.steps[1], status: "failed", message: "Access is denied", output: "> set shared admin-role" };
 await page.keyboard.press("Escape");
 await settle(page);
 check("Escape puts the card away and decides nothing", (await card.count()) === 0 && (await sent("plan_decide")).length === 1);
@@ -140,10 +140,10 @@ check("a failed step opens it again, with why", (await card.count()) === 1 && /A
 check("and offers to have the AI put it right", (await card.locator('[data-action="plan-ask-repair"]').count()) === 1);
 // ------------------------------------------------- a repair with new lines
 const fix = plan({ status: "repair", slots: [] });
-fix.steps = [{ ...fix.steps[0], status: "done", sent: true }, step({ target: "DC-1", title: "Make it again", kind: "windows", partNo: 1, repair: true, commands: ["New-ADGroup -Name Firewall-Admins -GroupScope DomainLocal"], undo_note: "x" }), { ...fix.steps[1], status: "failed" }];
+fix.steps = [{ ...fix.steps[0], status: "done", sent: true }, step({ target: "FW-2", title: "Make it again", kind: "config", partNo: 1, repair: true, commands: ["set shared admin-role Firewall-Admins description again"] }), { ...fix.steps[1], status: "failed" }];
 await emit("corelens://plan", fix);
 await settle(page);
-check("a repair with lines not approved comes back to the card", (await card.getAttribute("data-status")) === "repair" && /Approve this repair\?/.test(await text()) && /GroupScope DomainLocal/.test(await text()));
+check("a repair with lines not approved comes back to the card", (await card.getAttribute("data-status")) === "repair" && /Approve this repair\?/.test(await text()) && /Firewall-Admins description again/.test(await text()));
 check("and asks for no name typed for the plan before", (await card.locator('[data-field="plan-name"]').count()) === 0 && !(await approve.isDisabled()));
 await approve.click();
 await settle(page);

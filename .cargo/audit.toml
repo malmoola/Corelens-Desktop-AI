@@ -20,4 +20,15 @@ ignore = [
   # nothing). Keep the 5.x at 5.19.1 or later; remove this when 4.x leaves the
   # lock file.
   "RUSTSEC-2026-0724",
+  # RUSTSEC-2026-0740 (`zbus`) and RUSTSEC-2026-0741 (`zvariant`): one D-Bus
+  # message can cut a program off from the bus or use up its memory (Linux
+  # only, availability only). The ones compiled in are the patched 5.19.2 and
+  # 5.15.2. The lock file also lists zbus 4.4.0 and zvariant 4.2.0, which have
+  # no fixed release: they belong to the same optional `keyring` store as
+  # above and are never compiled (`cargo tree --workspace --all-features
+  # --target all -i zbus@4.4.0`, and the same for `zvariant@4.2.0`, print
+  # nothing). Keep the 5.x ones at those versions or later; remove these when
+  # 4.x leaves the lock file.
+  "RUSTSEC-2026-0740",
+  "RUSTSEC-2026-0741",
 ]

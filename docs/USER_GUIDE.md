@@ -3466,7 +3466,7 @@ nothing is announced, and this page says why if you look. Untick it and
 Corelens goes back to contacting nobody.
 
 To return to an earlier version, install that version's installer over
-this one. Versions after 2.31.0 and before 2.34.1 kept a copy of your data
+this one. Versions after 2.31.0 and before 2.34.2 kept a copy of your data
 before they first opened it, and any data they set aside, in the folder
 `before-update` of Corelens's data folder. This version neither makes nor reads such files,
 and leaves that folder as it is: the files hold everything your data held at
@@ -3586,20 +3586,6 @@ way: the dialog shows the exact commands, and one that can restart, erase
 or interrupt needs the device's name typed. Corelens cannot take a command
 back once it is sent. It answers yes where the device asks to confirm an
 approved command, and no where it asks to save the configuration first.
-
-A Windows server is read over remote PowerShell (WinRM), over HTTPS on
-port 5986 with the server's certificate checked: issued for the device's name
-or address, by an authority this computer trusts, and in date. If the check
-fails, nothing is sent and the answer says why; Corelens does not switch to
-HTTP by itself. A server needs a certificate for its name and a WinRM HTTPS
-listener that uses it. Where a server has neither and you trust its network,
-tick **Allow unencrypted HTTP for this server** in the device's inspector,
-under **Windows server: how Corelens connects**. Over HTTP (port 5985) the
-login and the session are not protected by a certificate, and a machine that
-answers at that address can capture the login attempt, so the warning is
-shown beside the switch, on a plan's card and under every answer read that
-way. Only you can change that switch, and it is kept for that one server in
-that project on this computer.
 
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,
