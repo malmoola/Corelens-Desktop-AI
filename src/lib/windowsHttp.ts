@@ -39,6 +39,12 @@ export function withHttp(setting: string | null | undefined, address: string, al
 /** The kinds a device is drawn as that a Windows server may be. */
 const SERVER_TYPES: ReadonlySet<string> = new Set(['server', 'vm', 'vm-host', 'application', 'database']);
 
+/** Whether a device is drawn as a server of some kind, which a Windows
+ *  server is; a switch or a firewall is not. */
+export function drawnAsServer(deviceType: string): boolean {
+  return SERVER_TYPES.has(deviceType);
+}
+
 /**
  * Whether a device's inspector shows how a Windows server is reached.
  *

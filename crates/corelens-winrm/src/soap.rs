@@ -19,6 +19,19 @@ fn esc(s: &str) -> String {
 }
 
 fn envelope(url: &str, action: &str, shell: Option<&str>, options: &str, body: &str) -> String {
+    envelope_within(url, action, shell, options, body, "PT20S")
+}
+
+/// An envelope whose operation the server may hold open for `within`, an
+/// XML duration, before it answers that nothing happened.
+fn envelope_within(
+    url: &str,
+    action: &str,
+    shell: Option<&str>,
+    options: &str,
+    body: &str,
+    within: &str,
+) -> String {
     let selector = shell
         .map(|s| {
             format!(
@@ -39,7 +52,7 @@ fn envelope(url: &str, action: &str, shell: Option<&str>, options: &str, body: &
             "<a:MessageID>uuid:{id}</a:MessageID>",
             "<w:Locale s:mustUnderstand=\"false\" xml:lang=\"en-US\"/>",
             "<p:DataLocale s:mustUnderstand=\"false\" xml:lang=\"en-US\"/>",
-            "<w:OperationTimeout>PT20S</w:OperationTimeout>",
+            "<w:OperationTimeout>{within}</w:OperationTimeout>",
             "<w:ResourceURI s:mustUnderstand=\"true\">{cmd}</w:ResourceURI>",
             "<a:Action s:mustUnderstand=\"true\">{action}</a:Action>{selector}{options}",
             "</s:Header><s:Body>{body}</s:Body></s:Envelope>"
@@ -52,6 +65,7 @@ fn envelope(url: &str, action: &str, shell: Option<&str>, options: &str, body: &
         selector = selector,
         options = options,
         body = body,
+        within = within,
     )
 }
 
@@ -157,6 +171,51 @@ pub fn receive(url: &str, shell: &str, command: &str) -> String {
         "",
         &format!(
             "<rsp:Receive><rsp:DesiredStream CommandId=\"{}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
+            esc(command)
+        ),
+    )
+}
+
+/// How PowerShell is started to be typed into: no profile, and no
+/// `-Command`, so that it reads its standard input as a person's lines,
+/// writes its prompt and takes a statement over several lines. Checked
+/// against a server with `examples/try_shell.rs`.
+pub(crate) const TYPED_ARGUMENTS: &str = "-NoLogo -NoProfile";
+
+pub fn typed_command(url: &str, shell: &str) -> String {
+    envelope(
+        url,
+        &format!("{SHELL}/Command"),
+        Some(shell),
+        "<w:OptionSet><w:Option Name=\"WINRS_CONSOLEMODE_STDIN\">FALSE</w:Option><w:Option Name=\"WINRS_SKIP_CMD_SHELL\">FALSE</w:Option></w:OptionSet>",
+        &format!("<rsp:CommandLine><rsp:Command>{PROGRAM}</rsp:Command><rsp:Arguments>{TYPED_ARGUMENTS}</rsp:Arguments></rsp:CommandLine>"),
+    )
+}
+
+/// A read the server answers within `millis` where nothing was written.
+pub fn receive_within(url: &str, shell: &str, command: &str, millis: u64) -> String {
+    envelope_within(
+        url,
+        &format!("{SHELL}/Receive"),
+        Some(shell),
+        "",
+        &format!(
+            "<rsp:Receive><rsp:DesiredStream CommandId=\"{}\">stdout stderr</rsp:DesiredStream></rsp:Receive>",
+            esc(command)
+        ),
+        &format!("PT{}.{:03}S", millis / 1000, millis % 1000),
+    )
+}
+
+/// Ctrl+C for what the command is running (MS-WSMV 3.1.4.12).
+pub fn interrupt(url: &str, shell: &str, command: &str) -> String {
+    envelope(
+        url,
+        &format!("{SHELL}/Signal"),
+        Some(shell),
+        "",
+        &format!(
+            "<rsp:Signal CommandId=\"{}\"><rsp:Code>{SHELL}/signal/ctrl_c</rsp:Code></rsp:Signal>",
             esc(command)
         ),
     )

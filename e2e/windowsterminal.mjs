@@ -1,0 +1,161 @@
+// A PowerShell session on a Windows server in the terminal, against a
+// stubbed backend that records what the page sends: the menu entry is on a
+// device drawn as a server and not on a switch; it asks for the session by
+// the device's id and nothing else, so no login crosses from the page; the
+// tab says what it is; the inspector's button opens one too; and an ended
+// session is opened again the same way.
+// Invented names and documentation-range addresses only.
+import { chromium, settle, until } from "./harness.mjs";
+
+const URL = process.env.CV_URL ?? "http://localhost:5173/";
+const NOW = 1756000000000;
+
+let failures = 0;
+const check = (name, ok, detail = "") => {
+  if (ok) console.log(`ok   ${name}`);
+  else { failures++; console.log(`FAIL ${name}${detail ? `  ${detail}` : ""}`); }
+};
+
+const device = (id, label, deviceType, address, x) => ({
+  id, type: "device", position: { x, y: 200 },
+  data: {
+    label, hostname: label, deviceType, tags: [],
+    addresses: [{ id: `${id}-a`, label: "Mgmt", address, isPrimary: true }],
+    locked: false, maintenance: false, showDetails: true,
+  },
+});
+
+const project = {
+  meta: { id: "p1", name: "Servers", customer: "", site: "", ticket: "", engineer: "", description: "", createdAt: NOW, updatedAt: NOW, archived: false },
+  documentVersion: 1,
+  document: {
+    nodes: [
+      device("sw", "EDGE-A", "access-switch", "192.0.2.1", 100),
+      device("srv", "SRV-A", "server", "192.0.2.20", 420),
+    ],
+    edges: [], probes: [], canvas: {}, credentialDefaults: {},
+  },
+};
+
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 1700, height: 1200 } });
+await page.addInitScript(({ p }) => {
+  const listeners = {}, callbacks = {};
+  let next = 1, sessions = 0;
+  window.__calls = [];
+  window.__say = (event, payload) => {
+    for (const l of listeners[event] ?? []) callbacks[l.handler]?.({ event, id: l.eventId, payload });
+  };
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback(cb) { const id = next++; callbacks[id] = cb; return id; },
+    invoke(cmd, args = {}) {
+      if (cmd === "plugin:event|listen") {
+        const eventId = next++;
+        (listeners[args.event] ??= []).push({ eventId, handler: args.handler });
+        return Promise.resolve(eventId);
+      }
+      if (cmd === "plugin:event|unlisten") {
+        listeners[args.event] = (listeners[args.event] ?? []).filter((l) => l.eventId !== args.eventId);
+        return Promise.resolve();
+      }
+      window.__calls.push({ cmd, args: JSON.parse(JSON.stringify(args)) });
+      const meta = { id: p.meta.id, name: p.meta.name, customer: "", site: "", ticket: "", engineer: "", description: "", created_at: p.meta.createdAt, updated_at: p.meta.updatedAt, archived: false };
+      if (cmd === "list_projects") return Promise.resolve([meta]);
+      if (cmd === "load_project") return Promise.resolve({ meta, document_version: 1, document: p.document });
+      if (cmd === "save_project") return Promise.resolve();
+      if (cmd === "get_settings") return Promise.resolve({ welcomeSeen: "1" });
+      if (cmd === "vault_status") return Promise.resolve({ exists: true, unlocked: true, credentials: 1, minimumPassphrase: 12, keptInKeychain: true });
+      if (cmd === "list_credentials") return Promise.resolve([{ id: "cred-w", label: "Servers", kind: "windows", username: "EXAMPLE\\reader", detail: "", hasSecondSecret: false }]);
+      if (cmd === "windows_open") return Promise.resolve(`windows-${++sessions}`);
+      if (cmd === "app_info") return Promise.resolve({ version: "2.35.0", dataDir: "/nowhere", documentVersion: 1 });
+      if (cmd === "mcp_status") return Promise.resolve({ enabled: false, listening: false, error: null, executable: "x", setups: [] });
+      if (cmd === "ai_settings") return Promise.resolve({ chatEnabled: false, agreed: false, provider: "anthropic", models: { anthropic: "x", openai: "x", ollama: "x" }, keys: { anthropic: false, openai: false } });
+      if (cmd === "ai_chat_history") return Promise.resolve({ rows: [], session: { inputTokens: 0, outputTokens: 0 }, running: false });
+      if (cmd === "ssh_send" || cmd === "ssh_resize" || cmd === "ssh_close" || cmd === "ssh_keepalive") return Promise.resolve();
+      return Promise.resolve([]);
+    },
+  };
+}, { p: project });
+page.on("pageerror", (e) => console.log("PAGE EXCEPTION:", String(e).slice(0, 300)));
+
+await page.goto(URL, { waitUntil: "networkidle" });
+await settle(page);
+await page.locator(".cv-project-open").first().click();
+await settle(page);
+
+const calls = (cmd) => page.evaluate((c) => window.__calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
+const ENTRY = "PowerShell on this Windows server";
+// A device's Connect menu, opened by the pointer.
+const connectMenu = async (id) => {
+  await page.keyboard.press("Escape");
+  await page.locator(`.react-flow__node[data-id="${id}"]`).click({ button: "right" });
+  await settle(page);
+  await page.locator(".cv-menu > button.has-submenu", { hasText: "Connect" }).hover();
+  await settle(page);
+  return page.locator(".cv-context-menu button, .cv-menu button", { hasText: ENTRY });
+};
+
+check("a switch's Connect menu has no PowerShell entry", (await (await connectMenu("sw")).count()) === 0);
+{
+  const entry = await connectMenu("srv");
+  check("a server's Connect menu has it", (await entry.count()) === 1);
+  await entry.first().click();
+  await settle(page);
+}
+{
+  const asked = await calls("windows_open");
+  check("it asks for the session by the device's id, and sends no login or address",
+    asked.length === 1 && asked[0].deviceId === "srv" && !("login" in asked[0]) && !("credentialId" in asked[0]) && !("address" in asked[0]), JSON.stringify(asked));
+}
+await until(() => page.locator(".xterm").count(), (n) => n > 0);
+{
+  const tabs = await page.evaluate(() => window.__cvStore.getState().sshSessions.map((s) => [s.label, s.status, !!s.windows, s.nodeId]));
+  check("its tab says it is PowerShell on that server", tabs.length === 1 && tabs[0][0] === "SRV-A · PowerShell" && tabs[0][1] === "open" && tabs[0][2] && tabs[0][3] === "srv", JSON.stringify(tabs));
+  check("the tab is on show in the terminal", (await page.locator("body", { hasText: "SRV-A · PowerShell" }).count()) > 0);
+}
+
+// What the server writes is shown; what is typed goes to the session.
+await page.evaluate(() => window.__say("corelens://ssh", { kind: "data", id: "windows-1", bytes: btoa("PS C:\\> ") }));
+await settle(page);
+check("what PowerShell writes is on the screen", /PS C:\\>/.test(await page.locator(".xterm-rows").first().innerText()));
+await page.locator(".xterm").first().click();
+await page.keyboard.type("x");
+await settle(page);
+check("a key typed goes to that session", (await calls("ssh_send")).some((c) => c.id === "windows-1"), JSON.stringify(await calls("ssh_send")));
+
+// Ended, then opened again from its own tab: the same way, in the same tab.
+await page.evaluate(() => window.__say("corelens://ssh", { kind: "closed", id: "windows-1", reason: "The device closed the session." }));
+await settle(page);
+await page.locator(".xterm").first().click();
+await page.keyboard.press("Enter");
+await until(async () => (await calls("windows_open")).length, (n) => n === 2);
+{
+  const asked = await calls("windows_open");
+  const tabs = await page.evaluate(() => window.__cvStore.getState().sshSessions.map((s) => [s.id, s.status, !!s.windows]));
+  check("an ended session is opened again as a PowerShell session, in its own tab",
+    asked.length === 2 && asked[1].deviceId === "srv" && tabs.length === 1 && tabs[0][0] === "windows-2" && tabs[0][1] === "open" && tabs[0][2], JSON.stringify([asked, tabs]));
+}
+
+// The inspector's button, under how Corelens connects to a Windows server.
+await page.keyboard.press("Escape");
+await page.locator('.react-flow__node[data-id="srv"]').click();
+await settle(page);
+{
+  let button = page.locator('[data-action="windows-open"]');
+  for (const tab of ["Identity", "Status", "Ports", "Checks", "Notes"]) {
+    if (await button.count()) break;
+    await page.locator('.cv-inspector-tabs button[role="tab"]', { hasText: new RegExp(`^${tab}$`) }).click();
+    await settle(page);
+  }
+  check("the server's inspector has the button", (await button.count()) === 1);
+  await page.evaluate(() => { document.querySelector('[data-region="windows-transport"]').open = true; });
+  await settle(page);
+  await button.click();
+  await until(async () => (await calls("windows_open")).length, (n) => n === 3);
+  check("it opens a session on that server", (await calls("windows_open")).at(-1)?.deviceId === "srv");
+}
+
+await browser.close();
+console.log(failures ? `\n${failures} failed` : "\nall passed");
+process.exit(failures ? 1 : 0);

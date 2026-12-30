@@ -4,7 +4,7 @@ import { DEFAULTS, chipInk, deviceColor, statusMark } from '../../theme';
 import { foldsNow, useRuntimeSlowly, useStore, type InspectorTab, type TopoNode } from '../../state/store';
 import { DevicePorts } from './DevicePorts';
 import { WindowsTransport } from './WindowsTransport';
-import { openSsh, openSshMany, sshTheseLabel } from '../sshActions';
+import { openSsh, openSshMany, openWindows, sshTheseLabel } from '../sshActions';
 import { deviceContext, devicesContext } from '../../lib/aiChat';
 import { devicesAmong, diagnoseNames } from '../../lib/selectionActions';
 import { isDesktop } from '../../lib/ipc';
@@ -1951,7 +1951,8 @@ function NodeInspector({ nodeId }: { nodeId: string }) {
         <CredentialOverride kind="snmp" device={deviceLabel} credentialId={d.snmpCredentialId}
           onChange={(id) => update(nodeId, { snmpCredentialId: id })} />
       </details>
-      <WindowsTransport address={primaryAddress(d)} deviceType={d.deviceType} credentialId={d.sshCredentialId} />
+      <WindowsTransport address={primaryAddress(d)} deviceType={d.deviceType} credentialId={d.sshCredentialId}
+        onOpen={isDesktop ? () => void openWindows(nodeId, d) : undefined} />
       {d.inventory && <InventorySection inventory={d.inventory} uptimeWhy={whySays(d.evidence, 'uptime')} readInPart={d.readInPart} />}
       {/* Commands this device gets on top of the Backups tab's global
           list. Only commands that read are ever run; anything else is refused

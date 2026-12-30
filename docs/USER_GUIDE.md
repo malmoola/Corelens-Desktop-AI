@@ -3629,6 +3629,24 @@ own name needs one from your organisation's certificate authority first.
 When a plan on a Windows server has ended, its card reminds you to turn the
 access off again.
 
+You can also type into a Windows server yourself. Right-click a device drawn
+as a server and choose **Connect** → **PowerShell on this Windows server**,
+or press **Open a PowerShell session** in the device's inspector under
+**Windows server: how Corelens connects**. A tab opens in the terminal beside
+the SSH sessions. It signs in the way Ask AI does: with the Windows login
+saved for that server and no other, once, over HTTPS with the certificate
+checked, or over HTTP only where you allowed that for this server, which the
+session then says on its screen. The device has to be in the saved project.
+
+This is PowerShell on the server's remote shell, not a full console. A line
+is sent when you press Enter and its answer follows within about a second.
+Backspace, Ctrl+U and the up and down arrows work on the line you are typing;
+Ctrl+C stops what is running. A statement over several lines is run by an
+empty line, as PowerShell asks with `>>`. A program that draws on the whole
+screen does not work here, and what you type in answer to a question is shown
+as you type it. What you type is yours: Corelens checks and approves nothing
+in a terminal session, here as over SSH. `exit` ends the session.
+
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,
 and the list shows it as "open (Ask AI's own record; no approval was
