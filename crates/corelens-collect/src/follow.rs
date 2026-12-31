@@ -676,6 +676,12 @@ impl Frontier {
         }
     }
 
+    /// Whether this run logs in to devices of `class`: ticked under "Log
+    /// in to", or an infrastructure kind where nothing was ticked.
+    pub fn logs_into(&self, class: DeviceClass) -> bool {
+        not_logged_into(&self.limits.login_classes, class).is_none()
+    }
+
     /// Whether what was collected says `host` is a device this run logs
     /// in to: a collected device names it as its neighbour or as a
     /// route's next hop and nothing describes it as another kind, or a
@@ -1496,6 +1502,24 @@ mod tests {
             follow_anywhere: false,
             targets_only: false,
         }
+    }
+
+    /// Servers are logged in to only where they are ticked: not by a run
+    /// that ticked nothing, nor by one that ticked other kinds.
+    #[test]
+    fn a_run_logs_in_to_servers_only_where_they_are_ticked() {
+        use corelens_discover::types::DeviceClass;
+        let frontier = |classes: Vec<DeviceClass>| {
+            let mut l = limits(2, 10, None);
+            l.login_classes = classes;
+            Frontier::new(&["192.0.2.7".into()], l)
+        };
+        assert!(!frontier(Vec::new()).logs_into(DeviceClass::Server));
+        assert!(frontier(Vec::new()).logs_into(DeviceClass::Switch));
+        let unclassified = frontier(vec![DeviceClass::Switch, DeviceClass::Unknown]);
+        assert!(!unclassified.logs_into(DeviceClass::Server));
+        assert!(unclassified.logs_into(DeviceClass::Unknown));
+        assert!(frontier(vec![DeviceClass::Server]).logs_into(DeviceClass::Server));
     }
 
     /// A neighbour of a kind not ticked is listed, not followed.

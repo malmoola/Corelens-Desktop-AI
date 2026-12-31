@@ -1,4 +1,4 @@
-//! Windows servers: signed in to over WinRM, read freely, changed only
+//! Windows servers: signed in to over SSH, read freely, changed only
 //! through the approval card.
 //!
 //! A server is any device of the project. It is signed in to with the
@@ -9,17 +9,18 @@
 //! domain that does not know it counts towards locking the account. The
 //! logins of network devices are never offered.
 //!
-//! A server is reached over HTTPS on port 5986, its certificate checked
-//! against the authorities this computer trusts. Where that does not work
-//! the sign-in fails and says why: nothing here goes on over HTTP by
-//! itself. HTTP on port 5985 is used only for a server the person allowed
-//! it for, by its address, in the project's own settings
-//! ([`HTTP_SERVERS`]). That list is written by the window's settings
-//! command and by nothing else: no tool, plan or step has an argument for
-//! it, and it is not part of the project's document, so neither a drawing
-//! nor an imported project can carry it.
+//! A server is reached through its own OpenSSH service, on port 22 or
+//! the port the device keeps in the project, its host key checked against
+//! the keys the project remembers before the login is sent, as for every
+//! other device: a key met for the first time is remembered, and a server
+//! whose key is not the one remembered is not signed in to. Each command
+//! is run by a PowerShell started for it ([`session`]).
 
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod reads;
+mod script;
+pub(crate) mod session;
 #[cfg(test)]
 mod transport_tests;
 
@@ -27,9 +28,9 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use corelens_winrm::{Ended, Output, Session, Transport, WinRmError};
 use serde::Deserialize;
 use serde_json::Value;
+use session::{Ended, Failed, Output, Session, Stop, Stopper};
 
 use crate::commands::AppState;
 use crate::mcp::{self, from_chat, project, tools, Host, Raw};
@@ -37,6 +38,9 @@ use crate::vault_commands::WindowsLogin;
 
 /// How long one read may take on a server.
 const READ: Duration = Duration::from_secs(90);
+
+/// How a server is reached, as a plan's card and its record say it.
+pub const OVER: &str = "ssh";
 
 /// The tools here.
 pub const READ_TOOL: &str = "run_windows_read";
@@ -49,100 +53,49 @@ struct ReadArgs {
     login: Option<String>,
 }
 
-/// The project setting that lists the addresses of the servers the person
-/// allowed unencrypted HTTP for, as one JSON list. Addresses only.
-pub const HTTP_SERVERS: &str = "windowsHttpServers";
-
-/// What is said wherever a server is reached over HTTP.
-pub(crate) const HTTP_WARNING: &str = "Unencrypted HTTP: {server} was reached over HTTP on port 5985, which was allowed for this server in its settings. The login and the session were not protected by a certificate: a machine that answers at that address can capture the login attempt. Use it only on a network you trust.";
-
-/// Whether the person allowed HTTP for the server at `address`. Anything
-/// that cannot be read is a no.
-pub(crate) fn http_allowed(state: &AppState, project_id: &str, address: &str) -> bool {
-    let Ok(conn) = state.db.lock() else {
-        return false;
-    };
-    let listed = crate::db::project_settings(&conn, project_id)
-        .ok()
-        .and_then(|all| all.get(HTTP_SERVERS).cloned())
-        .and_then(|list| serde_json::from_str::<Vec<String>>(&list).ok())
-        .unwrap_or_default();
-    let address = address.trim();
-    !address.is_empty()
-        && listed
-            .iter()
-            .any(|a| a.trim().eq_ignore_ascii_case(address))
-}
-
-/// `https` or `http`: how a server at `address` would be reached now.
-pub(crate) fn transport_name(state: &AppState, project_id: &str, address: &str) -> &'static str {
-    if http_allowed(state, project_id, address) {
-        "http"
-    } else {
-        "https"
-    }
-}
-
-/// A server a call names: where it is, the id of the login for it, and
-/// whether the person allowed HTTP for it.
+/// A server a call names: where it is, the port its SSH service answers
+/// on, and the id of the login for it.
 pub(crate) struct Server {
     pub name: String,
     pub address: String,
+    pub port: u16,
     pub login: String,
-    pub http: bool,
 }
 
-/// Where the tests' own server listens, and the authority it is trusted
-/// by, for one test's application state. The application has no such
-/// thing: it dials 5986 and 5985 and trusts what this computer trusts.
+/// Where the tests' own server listens, for one test's application
+/// state. The application has no such thing: it dials the port the
+/// device keeps, or 22.
 #[cfg(test)]
 pub(crate) mod seam {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    #[derive(Clone, Default)]
-    pub(crate) struct Dial {
-        pub https: u16,
-        pub http: u16,
-        pub authority: Option<Vec<u8>>,
-    }
-
-    static DIAL: Mutex<Option<HashMap<usize, Dial>>> = Mutex::new(None);
+    static DIAL: Mutex<Option<HashMap<usize, u16>>> = Mutex::new(None);
 
     fn key(state: &crate::commands::AppState) -> usize {
         std::ptr::from_ref(state) as usize
     }
 
     /// For `state`, which must stay where it is from here on.
-    pub(crate) fn set(state: &crate::commands::AppState, dial: Dial) {
+    pub(crate) fn set(state: &crate::commands::AppState, port: u16) {
         DIAL.lock()
             .unwrap()
             .get_or_insert_with(HashMap::new)
-            .insert(key(state), dial);
+            .insert(key(state), port);
     }
 
-    pub(super) fn of(state: &crate::commands::AppState) -> Option<Dial> {
-        DIAL.lock().unwrap().as_ref()?.get(&key(state)).cloned()
+    pub(super) fn of(state: &crate::commands::AppState) -> Option<u16> {
+        DIAL.lock().unwrap().as_ref()?.get(&key(state)).copied()
     }
 }
 
-/// The port and the transport a server is dialled with.
-fn dialled(_state: &AppState, http: bool) -> (u16, Transport) {
+/// The port a server is dialled on.
+fn dialled(_state: &AppState, server: &Server) -> u16 {
     #[cfg(test)]
-    if let Some(d) = seam::of(_state) {
-        return if http {
-            (d.http, Transport::Http)
-        } else {
-            let trust = corelens_winrm::Trust::system_and(d.authority.into_iter().collect());
-            (d.https, Transport::Https(trust))
-        };
+    if let Some(port) = seam::of(_state) {
+        return port;
     }
-    let transport = if http {
-        Transport::Http
-    } else {
-        Transport::https()
-    };
-    (transport.port(), transport)
+    server.port
 }
 
 /// Which login a server is signed in to with: the one asked for by its
@@ -228,7 +181,9 @@ pub(crate) fn server_of(
     Ok(Server {
         login: choose(device.label(), own, login, &saved)?,
         name: project::called(&device, &address),
-        http: http_allowed(state, project_id, &address),
+        port: crate::device_port::own(&device.data, crate::device_port::Over::Ssh)
+            .filter(|p| *p != 0)
+            .unwrap_or(22),
         address,
     })
 }
@@ -243,19 +198,13 @@ static REFUSED: Mutex<Option<Refused>> = Mutex::new(None);
 /// being sent to the next.
 static SIGNING_IN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Signs in to `server`, once: over HTTPS, or over HTTP where `http` says
-/// so, which a caller only does for a server the person allowed it for.
-/// The one is never tried after the other.
-pub(crate) async fn open(
+/// The login `server` is signed in to with, unless it was refused before:
+/// one sign-in at a time is the caller's, by [`SIGNING_IN`].
+fn login_for(
     state: &AppState,
-    project_id: &str,
     server: &Server,
-    purpose: &str,
-    http: bool,
-) -> Result<Session, String> {
-    let http = http && server.http;
+) -> Result<(crate::vault_commands::OpenedLogin, (String, Vec<u8>)), String> {
     let login = crate::vault_commands::windows_credentials(state, &server.login)?;
-    let _one = SIGNING_IN.lock().await;
     let this = (server.login.clone(), login.version.clone());
     let refused_before = REFUSED
         .lock()
@@ -268,45 +217,103 @@ pub(crate) async fn open(
             server.name
         ));
     }
-    let (port, transport) = dialled(state, http);
+    Ok((login, this))
+}
+
+/// Keeps a login a server refused, so that it is not sent again.
+fn refused(this: (String, Vec<u8>)) {
+    if let Ok(mut r) = REFUSED.lock() {
+        r.get_or_insert_with(Default::default).insert(this);
+    }
+}
+
+/// Signs in to `server`, once.
+pub(crate) async fn open(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+    purpose: &str,
+) -> Result<Session, String> {
+    let _one = SIGNING_IN.lock().await;
+    let (login, this) = login_for(state, server)?;
+    let port = dialled(state, server);
+    let store = crate::discovery::load_host_keys(state)?;
     crate::vault_commands::note_use(
         state,
         Some(project_id),
         &server.login,
-        &format!(
-            "{purpose} ({})",
-            if http {
-                "over HTTP, not encrypted"
-            } else {
-                "over HTTPS"
-            }
-        ),
-        &server.address,
+        &format!("{purpose} (over SSH)"),
+        &crate::device_port::place(&server.address, port),
     );
     let opened = Session::connect(
         &server.address,
-        port,
-        &transport,
+        crate::device_port::ssh_options(port),
         &login.username,
         &login.password,
+        std::sync::Arc::clone(&store),
     )
     .await;
-    if matches!(opened, Err(WinRmError::LoginRefused)) {
-        if let Ok(mut r) = REFUSED.lock() {
-            r.get_or_insert_with(Default::default).insert(this);
+    // A key met for the first time is remembered, as for any device.
+    crate::discovery::persist_host_keys_to(state, &store);
+    if opened.as_ref().is_err_and(Failed::login_refused) {
+        refused(this);
+    }
+    opened.map_err(|e| explain(server, port, &e))
+}
+
+/// A session on `server` for the person to type into, in the terminal:
+/// signed in to as a read is, with the same login and once, and given a
+/// terminal of `cols` by `rows`.
+pub(crate) async fn shell(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+    cols: u32,
+    rows: u32,
+) -> Result<corelens_discover::ssh::Shell, String> {
+    let _one = SIGNING_IN.lock().await;
+    let (login, this) = login_for(state, server)?;
+    let port = dialled(state, server);
+    let store = crate::discovery::load_host_keys(state)?;
+    crate::vault_commands::note_use(
+        state,
+        Some(project_id),
+        &server.login,
+        "Terminal session on a Windows server (over SSH)",
+        &crate::device_port::place(&server.address, port),
+    );
+    let credentials = corelens_discover::ssh::Credentials {
+        username: login.username.clone(),
+        password: corelens_discover::ssh::Secret::new(login.password.as_str()),
+        enable_password: None,
+    };
+    let opened = corelens_discover::ssh::open_shell_first_accepted(
+        &server.address,
+        &[credentials],
+        crate::device_port::ssh_options(port),
+        std::sync::Arc::clone(&store),
+        cols,
+        rows,
+        None,
+    )
+    .await;
+    crate::discovery::persist_host_keys_to(state, &store);
+    match opened {
+        Ok((shell, _)) => Ok(shell),
+        Err(e) => {
+            let failed = Failed::Ssh(e);
+            if failed.login_refused() {
+                refused(this);
+            }
+            Err(explain(server, port, &failed))
         }
     }
-    opened.map_err(|e| explain(&server.name, &e, http))
 }
 
 /// What is said to an assistant about a server, said to the person at
 /// the window instead: the assistant is told what the engineer can do,
 /// and the person is the engineer.
-const FOR_PERSON: [(&str, &str); 5] = [
-    (
-        "the engineer can allow unencrypted HTTP for this one server on the device, in its inspector, and ask again.",
-        "you can allow unencrypted HTTP for this one server on the device, in its inspector, and open the session again.",
-    ),
+const FOR_PERSON: [(&str, &str); 4] = [
     (
         "The engineer checks the login saved on the device: ",
         "Check the login saved on the device: ",
@@ -334,64 +341,49 @@ pub(crate) fn for_person(said: String) -> String {
     said
 }
 
-/// A PowerShell session on `server` for the person to type into, in the
-/// terminal: signed in to as a read is, over HTTPS, or over HTTP where
-/// the person allowed it for that server, which the session then says on
-/// its screen.
-pub(crate) async fn typed(
-    state: &AppState,
-    project_id: &str,
-    server: &Server,
-) -> Result<corelens_winrm::typed::Typed, String> {
-    let http = server.http;
-    let session = open(state, project_id, server, "PowerShell session", http).await?;
-    let shell = session
-        .shell()
-        .await
-        .map_err(|e| explain(&server.name, &e, http))?;
-    let typed = corelens_winrm::typed::Typed::start(shell);
-    if http {
-        typed.say(&HTTP_WARNING.replace("{server}", &server.name));
-    }
-    Ok(typed)
-}
-
-/// `said` with the warning under it, where the server was reached over
-/// HTTP: whoever reads the answer reads how it was fetched.
-fn warned(said: Result<String, String>, server: &Server, http: bool) -> Result<String, String> {
-    if !http {
-        return said;
-    }
-    let under = |text: String| {
-        format!(
-            "{text}\n\n{}",
-            HTTP_WARNING.replace("{server}", &server.name)
-        )
-    };
-    said.map(under).map_err(under)
-}
-
 /// What a script's failure means where the server's execution policy
 /// caused it, in plain words.
 const POLICY_STOPPED: &str = "The server's PowerShell execution policy stopped a script file or a module from loading. Corelens starts PowerShell under the server's own policy and does not override it. On that server, Get-ExecutionPolicy -List shows which policy applies and where it is set; its administrator decides whether that module may load.";
 
-/// What is said where HTTPS did not work: HTTP is not tried by itself.
-const NO_FALLBACK: &str = " Corelens did not try HTTP instead. If this server is on a network you trust, the engineer can allow unencrypted HTTP for this one server on the device, in its inspector, and ask again.";
+/// What a server needs before it can be signed in to, said where nothing
+/// answered there.
+const NEEDS_SSH: &str = " A Windows server is reached through its own OpenSSH Server: the feature installed, the sshd service running, and port 22 open to this computer. How to use Corelens says how to switch it on, under Windows servers.";
 
 /// Why a server could not be signed in to or asked, with what to do.
-fn explain(name: &str, e: &WinRmError, http: bool) -> String {
-    let https = |why: &str| format!(" HTTPS on port 5986 did not work: {why}{NO_FALLBACK}");
-    let then = match e {
-        WinRmError::Unreachable(..) if !http => https("nothing answered there. The server needs a WinRM HTTPS listener with a certificate issued for its name."),
-        WinRmError::Certificate { .. } => https("the server's certificate did not pass this computer's check. It has to be issued for the name or address the device has in the project, by an authority this computer trusts, and be in date."),
-        WinRmError::Tls(..) => https("no secure connection could be made. The server needs a WinRM HTTPS listener with a certificate issued for its name."),
-        WinRmError::Unreachable(..) => " On the server, Enable-PSRemoting turns it on.".to_string(),
-        WinRmError::LoginRefused => " The engineer checks the login saved on the device: DOMAIN\\name or name@domain, and its password.".to_string(),
-        WinRmError::NoNegotiate(_) | WinRmError::Ntlm(_) => " The server's policy for WinRM decides which logins it takes.".to_string(),
-        _ => String::new(),
-    };
-    format!("{name}: {e}.{then}")
+fn explain(server: &Server, port: u16, e: &Failed) -> String {
+    let name = &server.name;
+    match e {
+        Failed::Ssh(ssh) if e.login_refused() => {
+            let _ = ssh;
+            format!("{name}: the server refused this login. It was tried once and not again, so that the account is not locked. The engineer checks the login saved on the device: DOMAIN\\name or name@domain, and its password.")
+        }
+        // Nothing was refused: the password was never sent.
+        Failed::Ssh(corelens_discover::ssh::SshError::NoPasswordLogin { offered, .. }) => {
+            format!("{name}: this server does not accept a password login. Its SSH service offers {offered} only, so the password was not sent, and nothing was counted against the account. Corelens signs in to a Windows server with a password: on the server, PasswordAuthentication in sshd_config says whether one is taken.")
+        }
+        Failed::Ssh(ssh) => {
+            let said = crate::mcp::show::explain(&server.address, port, ssh);
+            if crate::mcp::show::nothing_answered(&said) {
+                format!("{name}: {said}{NEEDS_SSH}")
+            } else {
+                format!("{name}: {said}")
+            }
+        }
+        other => format!("{name}: {other}."),
+    }
 }
+
+/// What is said where a script that was ended may still be running.
+const LEFT_RUNNING: &str = " Corelens could not confirm that it ended on the server: it may still be running there. On the server, Get-Process powershell lists what is.";
+
+/// What is said where the connection went under a script and it is now
+/// known to be gone from the server, and where it is not.
+const LOST_ENDED: &str = " Corelens signed in again and ended it there: it is no longer running on the server. What it had done by then stays done.";
+const LOST_UNKNOWN: &str = " Corelens could not end it on the server or confirm that it ended: it may still be running there, or have run to its end. On the server, Get-Process powershell lists what is running; check what the command was to do before it is sent again.";
+
+/// What is said of a script that ended by itself having written more
+/// than is read.
+const CUT: &str = "(The command ran to its end. It wrote more than Corelens reads, so only its beginning is here.)";
 
 /// What a command wrote, as the assistant is given it.
 pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
@@ -401,11 +393,28 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
     let err = err.trim();
     match (out.ended, out.code) {
         (Some(Ended::TooLong), _) => Err(format!(
-            "The command was still running after {} seconds, so Corelens ended it on the server. What it had written:\n{text}",
-            limit.as_secs()
+            "The command was still running after {} seconds, so Corelens ended it on the server.{} What it had written:\n{text}",
+            limit.as_secs(),
+            if out.left_running { LEFT_RUNNING } else { "" }
         )),
         (Some(Ended::TooMuch), _) => Err(format!(
-            "The command wrote more than Corelens reads, so it was ended. Ask for less: fewer rows with Select-Object -First, or fewer columns. Its beginning:\n{}",
+            "The command wrote more than Corelens reads, so it was ended.{} Ask for less: fewer rows with Select-Object -First, or fewer columns. Its beginning:\n{}",
+            if out.left_running { LEFT_RUNNING } else { "" },
+            text.chars().take(4_000).collect::<String>()
+        )),
+        (Some(Ended::Lost), _) => Err(format!(
+            "The connection to the server was lost while the command was running, before it said how it ended.{} What it had written:\n{text}",
+            if out.left_running { LOST_UNKNOWN } else { LOST_ENDED }
+        )),
+        (Some(Ended::Stopped), _) if !out.started && !out.left_running => {
+            Err("The command was given up on before it was sent: nothing of it ran on the server.".into())
+        }
+        (Some(Ended::Stopped), _) => Err(format!(
+            "The command was given up on while it was running, so Corelens ended it on the server.{} What it had written:\n{text}",
+            if out.left_running { LEFT_RUNNING } else { "" }
+        )),
+        (None, Some(0)) if out.cut => Ok(format!(
+            "{}\n{CUT}",
             text.chars().take(4_000).collect::<String>()
         )),
         (None, Some(0)) if text.is_empty() && err.is_empty() => {
@@ -432,62 +441,192 @@ pub(crate) fn told(out: &Output, limit: Duration) -> Result<String, String> {
     }
 }
 
+/// What is said where a server's SSH port is no longer the one a plan was
+/// approved for.
+fn another_port(server: &Server, approved: u16) -> String {
+    format!(
+        "{}: nothing was sent. The plan was approved for this server's SSH port {approved}, and the device now keeps port {}. Propose the plan again and approve the new card.",
+        server.name, server.port
+    )
+}
+
 /// Runs one line of an approved plan on a server, with the secrets it
-/// reads beside it. The caller holds it to what was approved, and that
-/// includes the way there: `http` is whether the approved card said the
-/// step goes over HTTP. Where it did not, the step goes over HTTPS even
-/// if HTTP has been allowed for the server since.
+/// reads beside it. The caller holds it to what was approved; `port` is
+/// the server's SSH port the approval's card showed, and the line goes to
+/// that port or is not sent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn change(
     host: &Host<'_>,
     project_id: &str,
     device: &str,
     login: Option<&str>,
+    port: u16,
     line: &str,
     secrets: Vec<(String, zeroize::Zeroizing<String>)>,
     limit: Duration,
-    http: bool,
     reached: &mut (dyn FnMut(bool) + Send),
 ) -> Result<String, String> {
     crate::policy::permit_changes()?;
     crate::licence::permit(host.state, crate::licence::Action::Change)?;
     let server = server_for(host, project_id, device, login)?;
-    let http = http && server.http;
-    let mut s = open(host.state, project_id, &server, "Approved plan", http).await?;
+    if server.port != port {
+        return Err(another_port(&server, port));
+    }
+    let s = open(host.state, project_id, &server, "Approved plan").await?;
     // Signed in: from here the line may run, and that is kept before it
     // is sent.
     reached(true);
     for (_, value) in &secrets {
         crate::applog::remember_secret(value);
     }
-    let secrets: Vec<corelens_winrm::Secret> = secrets
+    let secrets: Vec<session::Secret> = secrets
         .into_iter()
-        .map(|(name, value)| corelens_winrm::Secret { name, value })
+        .map(|(name, value)| session::Secret { name, value })
         .collect();
-    let out = s.run(line, &secrets, limit).await;
-    // Refused before it was sent, or ended by PowerShell without the
-    // script having started: nothing of the line was run after all.
+    let out = carried(s, line.to_string(), secrets, limit).await;
+    let port = dialled(host.state, &server);
+    // Refused before it was sent, or ended by PowerShell itself (its exit
+    // status came) without the script having started: nothing of the line
+    // was run after all. Anything less sure is not said to be so: a
+    // script given up on, or lost with its connection, may have run.
     let never_ran = match &out {
-        Err(WinRmError::Script(_)) => true,
-        Ok(out) => !out.started && out.ended.is_none(),
+        Err(Failed::Script(_) | Failed::Shell(_) | Failed::NotReady(_)) => true,
+        Ok(out) => !out.started && out.ended.is_none() && out.code.is_some(),
         Err(_) => false,
     };
     if never_ran {
         reached(false);
     }
-    let out = out.map_err(|e| explain(&server.name, &e, http))?;
-    warned(told(&out, limit), &server, http)
+    let out = out.map_err(|e| explain(&server, port, &e))?;
+    told(&out, limit)
+}
+
+/// The scripts running on servers now, each with the way to give it up.
+static CARRIED: Mutex<Vec<(u64, std::sync::Arc<Stopper>, Whose)>> = Mutex::new(Vec::new());
+
+/// Whose a running script is. The application's are all its own; a
+/// test's are those begun on its own thread, so that one test giving up
+/// "every" script leaves another test's alone.
+type Whose = u64;
+
+#[cfg(not(test))]
+fn whose() -> Whose {
+    0
+}
+
+#[cfg(test)]
+fn whose() -> Whose {
+    thread_local! {
+        static MINE: u64 = NEXT_CARRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    MINE.with(|mine| *mine)
+}
+static NEXT_CARRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Takes a script off the list of those running when its task ends,
+/// however it ends.
+struct Listed(u64);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        if let Ok(mut all) = CARRIED.lock() {
+            all.retain(|(id, _, _)| *id != self.0);
+        }
+    }
+}
+
+/// Gives a script up when whoever waited for it stops waiting before it
+/// has ended: the chat's Stop drops the turn that asked for it.
+struct Waited(Option<std::sync::Arc<Stopper>>);
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        if let Some(stopper) = self.0.take() {
+            stopper.stop();
+        }
+    }
+}
+
+/// Runs `script` on the server `s` is signed in to and closes `s`. The
+/// script is carried by a task of its own, so that it is seen to its end
+/// whatever becomes of the caller: where the caller is dropped while it
+/// runs, the script is ended on the server by that task, and is not left
+/// running there with nothing waiting for it.
+async fn carried(
+    mut s: Session,
+    script: String,
+    secrets: Vec<session::Secret>,
+    limit: Duration,
+) -> Result<Output, Failed> {
+    let (stopper, mut stop) = Stop::pair();
+    let stopper = std::sync::Arc::new(stopper);
+    let id = NEXT_CARRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut all) = CARRIED.lock() {
+        all.push((id, std::sync::Arc::clone(&stopper), whose()));
+    }
+    let (done, ended) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _listed = Listed(id);
+        let out = s.run(&script, &secrets, limit, &mut stop).await;
+        s.close().await;
+        let _ = done.send(out);
+    });
+    let mut waited = Waited(Some(stopper));
+    let out = ended.await;
+    waited.0 = None;
+    // The task ended without saying how: what became of the script is
+    // not known, and is not said to be.
+    out.unwrap_or_else(|_| {
+        Ok(Output {
+            ended: Some(Ended::Lost),
+            left_running: true,
+            ..Output::default()
+        })
+    })
+}
+
+/// Gives up every script running on a server and waits, no longer than
+/// `within`, for each to be ended there: before the application goes,
+/// which would otherwise leave them running. How many had not ended.
+pub async fn end_all(within: Duration) -> usize {
+    let mine = whose();
+    let left = || {
+        CARRIED
+            .lock()
+            .map_or(0, |all| all.iter().filter(|(_, _, w)| *w == mine).count())
+    };
+    if let Ok(all) = CARRIED.lock() {
+        for (_, stopper, _) in all.iter().filter(|(_, _, w)| *w == mine) {
+            stopper.stop();
+        }
+    }
+    let until = tokio::time::Instant::now() + within;
+    while left() > 0 && tokio::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    left()
 }
 
 /// `run_windows_read`.
 pub async fn read(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
+    read_at(host, project_id, arguments, None).await
+}
+
+/// [`read`] for a check of an approved plan: it goes to the server's SSH
+/// port the approval's card showed, `port`, or is not sent.
+pub async fn read_at(
+    host: &Host<'_>,
+    project_id: &str,
+    arguments: &Value,
+    port: Option<u16>,
+) -> Raw {
     let mut raw = Raw {
         result: Err(String::new()),
         device: String::new(),
         address: String::new(),
         command: String::new(),
     };
-    raw.result = read_inner(host, project_id, arguments, &mut raw).await;
+    raw.result = read_inner(host, project_id, arguments, port, &mut raw).await;
     raw
 }
 
@@ -495,6 +634,7 @@ async fn read_inner(
     host: &Host<'_>,
     project_id: &str,
     arguments: &Value,
+    approved: Option<u16>,
     raw: &mut Raw,
 ) -> Result<String, String> {
     if !from_chat(&host.source) {
@@ -509,19 +649,20 @@ async fn read_inner(
     let server = server_for(host, project_id, &args.target, args.login.as_deref())?;
     raw.device = server.name.clone();
     raw.address = server.address.clone();
-    let mut s = open(
+    if let Some(approved) = approved.filter(|p| *p != server.port) {
+        return Err(another_port(&server, approved));
+    }
+    let s = open(
         host.state,
         project_id,
         &server,
         "Ask AI: read-only Windows command",
-        server.http,
     )
     .await?;
-    let out = s
-        .run(command, &[], READ)
-        .await
-        .map_err(|e| explain(&server.name, &e, server.http))?;
-    warned(told(&out, READ), &server, server.http)
+    let out = carried(s, command.to_string(), Vec::new(), READ).await;
+    let port = dialled(host.state, &server);
+    let out = out.map_err(|e| explain(&server, port, &e))?;
+    told(&out, READ)
 }
 
 #[cfg(test)]
@@ -539,10 +680,17 @@ mod tests {
                 })
                 .collect()
         };
+        let server = Server {
+            name: "SRV-A".into(),
+            address: "192.0.2.10".into(),
+            port: 22,
+            login: "id-0".into(),
+        };
+        let refused = Failed::Ssh(corelens_discover::ssh::SshError::AuthFailed {
+            host: "192.0.2.10".into(),
+        });
         let said = [
-            explain("SRV-A", &WinRmError::Unreachable("srv-a.example".into(), 5986), false),
-            explain("SRV-A", &WinRmError::Tls("srv-a.example".into(), 5986, "x".into()), false),
-            explain("SRV-A", &WinRmError::LoginRefused, true),
+            explain(&server, 22, &refused),
             "This login was refused earlier, so it was not sent to SRV-A: another try counts towards locking the account. The engineer saves it again with the right password first.".to_string(),
             choose("SRV-A", None, None, &logins(0)).unwrap_err(),
             choose("SRV-A", None, None, &logins(2)).unwrap_err(),
@@ -566,6 +714,8 @@ mod tests {
             code,
             ended,
             started: true,
+            left_running: false,
+            cut: false,
         }
     }
 
@@ -606,5 +756,36 @@ mod tests {
         assert!(long.contains("90 seconds") && long.contains("half"));
         let secret = t(&out(Some(0), "SharedSecret : not-a-real-value", "", None)).unwrap();
         assert!(!secret.contains("not-a-real"));
+        // A script that could not be ended on the server is said to be
+        // one that may still run there.
+        let mut left = out(None, "half", "", Some(Ended::TooLong));
+        assert!(!t(&left).unwrap_err().contains("may still be running"));
+        left.left_running = true;
+        assert!(t(&left).unwrap_err().contains("may still be running"));
+        // A connection lost under a script is said, with what became of
+        // the script: ended on the server, or not known.
+        let mut lost = out(None, "half", "", Some(Ended::Lost));
+        let said = t(&lost).unwrap_err();
+        assert!(
+            said.contains("connection to the server was lost")
+                && said.contains("no longer running on the server")
+                && said.contains("half"),
+            "{said}"
+        );
+        lost.left_running = true;
+        let said = t(&lost).unwrap_err();
+        assert!(
+            said.contains("may still be running") && said.contains("or have run to its end"),
+            "{said}"
+        );
+        // One that ended by itself is a command that ran, however much it
+        // wrote.
+        let mut much = out(Some(0), "beginning", "", None);
+        much.cut = true;
+        let said = t(&much).unwrap();
+        assert!(
+            said.contains("beginning") && said.contains("ran to its end"),
+            "{said}"
+        );
     }
 }

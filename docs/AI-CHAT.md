@@ -337,71 +337,73 @@ rather than from the old messages. **Close the job** drops it.
 
 ### Windows servers
 
-Ask AI reads a Windows server over remote PowerShell (WinRM) and changes it
-only through a plan. It uses the login saved on the device where **This is
-a Windows server's login** is ticked for it, or one saved for **Windows
-server** under Settings > Saved logins; a device's SSH login is never sent
-to it as a Windows login, however its username is written. With several, it
-asks you which. A login a server refused is not sent to it again until you
-save it anew or Corelens is started again: which logins were refused is
-remembered only while the application is open. A discovery and a backup
-never offer a Windows login to a network device.
+Ask AI reads a Windows server over SSH and changes it only through a plan.
+It uses the login saved on the device where **This is a Windows server's
+login** is ticked for it, or one saved for **Windows server** under
+Settings > Saved logins; a device's SSH login is never sent to it as a
+Windows login, however its username is written. With several, it asks you
+which. A login a server refused is not sent to it again until you save it
+anew or Corelens is started again: which logins were refused is remembered
+only while the application is open. A discovery and a backup never offer a
+Windows login to a network device.
 
-**How it connects.** Corelens signs in over HTTPS on port 5986 and checks the
-server's certificate first: it has to be issued for the name or address the
-device has in the project, by an authority this computer trusts, and be in
-date. No setting turns that check off. If it fails, nothing is sent to the
-server, not even the start of the login, and the answer says what was wrong:
-an untrusted issuer, another name, an expired certificate, or nothing
-listening on 5986. Corelens never goes on over HTTP by itself.
+**How it connects.** Corelens signs in through the server's own OpenSSH
+service, on the device's SSH port: 22 unless you set another on the device.
+The server's host key is checked before the login is sent, as for any
+device: it is remembered the first time, and a server that later shows
+another key is sent nothing. There is no other way in and no setting that
+chooses one. Where SSH is not switched on, nothing is sent and the answer
+says so.
 
-A server needs two things for this: a server certificate for its name from
-an authority your computers trust, and a WinRM HTTPS listener that uses it.
-Your Windows administrator sets both up, usually once for all servers.
+**Switching SSH on, and off again.** The user guide's section **Windows
+servers: switching SSH on** (Help > How to use Corelens) gives the server's
+administrator the commands for both, what is left behind, and what to check.
+Corelens runs none of them. When a plan on a Windows server has ended, its
+card reminds you to switch SSH off again if it was switched on for that work
+alone.
 
-**Unencrypted HTTP, one server at a time.** Where a server has no HTTPS
-listener and its network is one you trust, open the device's inspector, then
-**Windows server: how Corelens connects**, and tick **Allow unencrypted HTTP
-for this server**. Corelens then uses port 5985 for that server only. Over
-HTTP the login and the session are not protected by a certificate, and a
-machine that answers at that address can capture the login attempt. The
-warning is shown beside the switch, on a plan's card for every step that will
-go to that server over HTTP, and under every answer read that way. The
-setting belongs to that server in that project on this computer. It is not
-part of the project file, so a project you import or share does not carry it,
-and only you can change it: Ask AI, a plan, a connected assistant and a
-document cannot.
+**On a plan's card.** Every step for a Windows server says that it goes to
+that server over SSH, beside the exact lines, before you approve. The record
+of the step says the same.
 
-**Open it for the work, close it after.** Where a server does not take HTTPS
-on port 5986 yet, the same place in the inspector shows two blocks of
-commands written for that server and this computer. The first turns HTTPS
-access on: a WinRM listener for HTTPS on a server-authentication certificate
-the server already holds, and a firewall rule for TCP 5986 that lets in this
-computer's address alone. The second turns it off again: the same listener
-and the same rule, removed. The server's administrator runs them on the
-server; Corelens runs neither. A server with no suitable certificate needs
-one from your organisation's certificate authority first. When a plan on a
-Windows server has ended, its card reminds you to turn the access off if it
-was opened for that work.
+**How a command reaches PowerShell.** Corelens opens no terminal on the
+server. It starts `powershell.exe -NoProfile -NonInteractive -Command -`,
+and that command line is the same for every command. The command itself is
+sent as plain text to PowerShell's standard input, so it is never part of a
+command line. What it writes and its error text come back apart, with its
+own exit code. A secret you typed for it is not part of that text and is on
+no command line: it is handed to the server inside the SSH session before
+the command, a line before the command reads it into a SecureString, and it
+is removed from the PowerShell that runs the command before the command's
+first line, so the command and what it starts do not find it. The
+PowerShell that started that one keeps it in its own environment until the
+command has ended, where an administrator of the server could read it for
+that long. If a secret did not arrive,
+nothing of the command is run and the answer says so. A secret is one line:
+one with a line break in it is refused. Corelens asks the server once per
+sign-in which shell answers SSH there: it knows PowerShell and `cmd.exe`,
+and starts PowerShell through either so that the command is read as UTF-8.
+Behind any other shell only a command in plain ASCII with no secret is sent;
+a step with a secret, or a command with other letters, is refused. Both
+forms were checked against a real server.
 
-**How a command reaches PowerShell.** Corelens starts `powershell.exe
--NoProfile -NonInteractive -Command -` in the server's remote shell. That
-command line is the same for every command. The command itself is sent as
-plain text to PowerShell's standard input, so it is never part of a command
-line. A secret you typed for it is not part of that text and is on no
-command line: it is given to the server as an environment variable of the
-remote shell, inside the encrypted session, and a line before the command
-reads it into a SecureString and removes the variable from PowerShell
-before the command's first line. The remote shell that carried it is
-deleted when the command ends. If a secret did not arrive, nothing of the
-command is run and the answer says so. A secret is one line: one with a
-line break in it is refused. This was checked against a real server.
+**A command that does not end.** A command that runs past its time limit, or
+writes more than Corelens keeps, is ended on the server by its process
+number. The answer says that it was ended, or that it may still be running
+where it could not be. The same happens when the connection is lost while a
+command runs: Corelens signs in again and ends it, and the answer says so.
+A read you stop with Stop, or that is running when you close Corelens, is
+ended on the server too.
 
 **Execution policy.** Corelens starts PowerShell on the server under the
 server's own execution policy and does not override it. If a command fails
 because that policy stopped a module from loading, the answer says so; on the
 server, `Get-ExecutionPolicy -List` shows which policy applies and where it is
 set.
+
+**In the terminal.** A device drawn as a server has **Connect** > **SSH to
+this Windows server**: an ordinary SSH session, signed in to with the same
+Windows login, once. No login of a network device is offered to the server.
 
 ## 4. What it costs and what is sent
 

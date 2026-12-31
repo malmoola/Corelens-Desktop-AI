@@ -279,7 +279,7 @@
     terminal_clipboard_text: [],
     terminal_excerpt: ["id", "fromLine", "toLine"],
     ssh_test_credential: ["address", "credentialId", "port"],
-    windows_open: ["deviceId", "keepaliveSeconds", "keepAwake"],
+    server_open: ["deviceId", "cols", "rows", "keepaliveSeconds", "keepAwake"],
     telnet_open: ["address", "credentialId", "login", "port", "cols", "rows", "keepaliveSeconds", "keepAwake", "deviceId"],
     start_backup: ["input", "credentials", "stamp", "projectId"],
     start_crawl: ["input", "credentials", "fallbackCredentials"],

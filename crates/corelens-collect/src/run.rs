@@ -287,6 +287,41 @@ pub(crate) async fn open_by_policy<S: CollectorSession>(
     Ok(opened)
 }
 
+/// The answer for a target whose SSH server's version line says it is a
+/// server: read from here with nothing sent, on the port a direct SSH
+/// login would go to (22 where the run uses telnet alone). `None` where
+/// the line does not say so, or none came.
+async fn held_as_server(session: &str, target: &Target, run: &mut DeviceRun) -> Option<Reply> {
+    use corelens_discover::windowshost::{answers_as_server, LOOK};
+    let port = match target.transport {
+        Transport::Telnet => 22,
+        _ => target
+            .transport
+            .login_ports(target.port)
+            .first()
+            .copied()
+            .unwrap_or(target.port),
+    };
+    let why = answers_as_server(&target.host, port, LOOK * 3).await?;
+    run.log.push(format!(
+        "{} is a server ({why}); Servers is not ticked under Log in to, so no login was sent",
+        target.host
+    ));
+    let mut extra = std::collections::HashMap::new();
+    extra.insert(
+        crate::failure::NOT_OPENED.to_string(),
+        Value::String(crate::failure::SERVER_HOST.into()),
+    );
+    Some(Reply {
+        id: Value::Null,
+        status: "unsupported".into(),
+        session: Some(session.into()),
+        error: Some(format!("{} is a server: {why}", target.host)),
+        extra,
+        ..Default::default()
+    })
+}
+
 /// `open_by_policy`, tried again while the login timed out, up to
 /// `RunOptions::session_retries` more times with the waits of
 /// `pace::backoff`. Only a timeout is tried again: a login the device
@@ -497,6 +532,13 @@ async fn open_each_way<S: CollectorSession>(
                 .unwrap_or_else(|| through.status.clone()),
             target.host
         ));
+    }
+    // Whatever led here, the login that follows is this machine's own to
+    // the address: a server is found out first and sent none.
+    if options.asks_server_before_direct && !target.via.is_empty() {
+        if let Some(held) = held_as_server(session, target, run).await {
+            return Ok(held);
+        }
     }
     if target.transport == Transport::Telnet {
         run.log.push(format!(
@@ -1069,6 +1111,14 @@ pub struct RunOptions {
     /// and the capability probes are asked as on any run, since the plan's
     /// gates read their answers. `None`: the whole plan.
     pub only: Option<fn(&Step) -> bool>,
+    /// This run does not log in to servers and nothing says this address
+    /// is a network device: where it is reached through other devices and
+    /// would next be logged in to straight from here (the hop did not
+    /// land, or the run uses telnet, which no hop carries), its SSH
+    /// server's version line is read first, with nothing sent, and a
+    /// server is sent no login. An address dialled from here from the
+    /// start is asked before the run, by the caller.
+    pub asks_server_before_direct: bool,
 }
 
 /// Dials `host:port` within `timeout` and says whether it answered.
@@ -1139,6 +1189,7 @@ impl Default for RunOptions {
             pace: crate::pace::Pace::default(),
             keeps_capture: false,
             only: None,
+            asks_server_before_direct: false,
         }
     }
 }

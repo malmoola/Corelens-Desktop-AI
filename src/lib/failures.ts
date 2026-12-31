@@ -56,6 +56,8 @@ export function failureAdvice(kind: FailureKind | undefined): string {
       return 'It answered, then stopped responding part way through.';
     case 'windows-host':
       return t('crawl.failure.windowsAdvice');
+    case 'server-host':
+      return t('crawl.failure.serverAdvice');
     case 'output-too-large':
       return 'It kept sending with no prompt in sight, so the command was abandoned. Check for `terminal monitor` or a debug left running on the device.';
     default:
@@ -88,6 +90,8 @@ export function failureHeading(kind: FailureKind | undefined): string {
       return 'Stopped part way through';
     case 'windows-host':
       return t('crawl.how.windowsHost');
+    case 'server-host':
+      return t('crawl.how.serverHost');
     case 'output-too-large':
       return 'Would not stop sending';
     default:

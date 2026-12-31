@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use super::model::{Plan, PlanStatus, Slot, Step, StepKind, StepStatus};
+use super::model::{Plan, PlanStatus, Slot, Step, StepKind, StepRecord, StepStatus};
 use super::{certificate, fill, keep, rules, PlanHub};
 use crate::mcp::changes::decide::Extras;
 use crate::mcp::changes::rollback;
@@ -121,6 +121,41 @@ pub(super) async fn shown(
     }
 }
 
+/// The SSH port the plan's approval holds a step for the Windows server
+/// `device` to: the one its card showed. A plan recorded before servers
+/// were reached over SSH names another way in on its steps, and one
+/// recorded since names the port: a step that was approved for anything
+/// else is not sent over SSH on the strength of that approval.
+fn approved_way(p: &Plan, device: &str) -> Result<u16, String> {
+    let to_server = |r: &&StepRecord| {
+        r.step.device.trim().eq_ignore_ascii_case(device.trim())
+            && (r.step.kind == StepKind::Windows || !r.transport.is_empty())
+    };
+    let mut port = None;
+    for r in p.steps.iter().filter(to_server) {
+        if r.transport != crate::windows::OVER {
+            return Err(format!(
+                "Nothing was sent to {}. This plan was approved for another way of reaching the server ({}), and Corelens now reaches a Windows server over SSH: the approval does not cover that. Propose the plan again and approve the new card.",
+                device.trim(),
+                if r.transport.is_empty() { "none was recorded" } else { r.transport.as_str() }
+            ));
+        }
+        if r.ssh_port == 0 || port.is_some_and(|p| p != r.ssh_port) {
+            return Err(format!(
+                "Nothing was sent to {}. This plan's card did not show one SSH port for the server, so its approval does not say where its steps go. Propose the plan again and approve the new card.",
+                device.trim()
+            ));
+        }
+        port = Some(r.ssh_port);
+    }
+    port.ok_or_else(|| {
+        format!(
+            "Nothing was sent to {}. No step of this plan was approved as one for a Windows server. Propose the plan again and approve the new card.",
+            device.trim()
+        )
+    })
+}
+
 /// Runs the step's checks and gives back what they printed, each under its
 /// command.
 async fn read(host: &Host<'_>, hub: &PlanHub, p: &Plan, s: &Step) -> Result<String, String> {
@@ -131,9 +166,14 @@ async fn read(host: &Host<'_>, hub: &PlanHub, p: &Plan, s: &Step) -> Result<Stri
             if !s.login.trim().is_empty() {
                 args["login"] = json!(s.login.trim());
             }
-            crate::windows::read(host, &p.project_id, &args)
-                .await
-                .result
+            match approved_way(p, &s.device) {
+                Ok(port) => {
+                    crate::windows::read_at(host, &p.project_id, &args, Some(port))
+                        .await
+                        .result
+                }
+                Err(why) => Err(why),
+            }
         } else {
             shown(host, hub, p, &s.device, &args).await
         };
@@ -403,35 +443,27 @@ fn unnamed(line: &str) -> String {
     out
 }
 
-/// Whether step `n` goes to its server over HTTP: the card it was approved
-/// on said so, and the engineer still allows it for that server.
-fn over_http(host: &Host<'_>, p: &Plan, n: usize) -> bool {
-    let s = &p.steps[n];
-    s.transport == "http"
-        && mcp::device_for(host.state, &p.project_id, &s.step.device).is_ok_and(|(_, address)| {
-            crate::windows::http_allowed(host.state, &p.project_id, &address)
-        })
-}
-
 /// What it takes to reach a step's Windows server, taken out of the plan
 /// so that the plan can be written to while the server is talked to.
 struct Reach {
     project_id: String,
     device: String,
     login: String,
-    http: bool,
     certificates: BTreeMap<String, String>,
+    /// The SSH port the approval holds the step to, or why it holds it to
+    /// none.
+    port: Result<u16, String>,
 }
 
 impl Reach {
-    fn of(host: &Host<'_>, p: &Plan, n: usize) -> Reach {
+    fn of(p: &Plan, n: usize) -> Reach {
         let s = &p.steps[n].step;
         Reach {
             project_id: p.project_id.clone(),
             device: s.device.clone(),
             login: s.login.trim().to_string(),
-            http: over_http(host, p, n),
             certificates: p.certificates.clone(),
+            port: approved_way(p, &s.device),
         }
     }
 }
@@ -448,6 +480,14 @@ async fn on_server(
     sent: &mut (dyn FnMut(bool) + Send),
 ) -> Result<String, String> {
     let mut out = String::new();
+    // Approved for another way in, or for another port: nothing is sent.
+    let port = match &there.port {
+        Ok(port) => *port,
+        Err(why) => {
+            sent(false);
+            return Err(why.clone());
+        }
+    };
     // Whether a line before this one ran: what did is not unsaid by one
     // after it that did not.
     let mut ran_one = false;
@@ -459,10 +499,10 @@ async fn on_server(
             &there.project_id,
             &there.device,
             Some(there.login.as_str()).filter(|l| !l.is_empty()),
+            port,
             &script.line,
             script.secrets,
             WINDOWS_COMMAND,
-            there.http,
             &mut |reached| {
                 if reached {
                     signed_in = true;
@@ -662,18 +702,13 @@ async fn step(
         StepKind::Check => {}
         StepKind::Windows => {
             let lines = p.steps[first].step.commands.clone();
-            // The record says how it went, not only how it was approved
-            // to go: HTTP allowed then and since withdrawn is HTTPS.
-            if p.steps[first].transport == "http" && !over_http(host, p, first) {
-                p.steps[first].transport = "https".into();
-            }
             keep(host, hub, p);
             // Sent once the server has taken the login, and kept then,
             // before the line goes: were Corelens to end now, what was
             // sent is still known to have been. A step whose server was
             // never signed in to, or whose line PowerShell never came to,
             // was not sent, and there is nothing of it to take back.
-            let there = Reach::of(host, p, first);
+            let there = Reach::of(p, first);
             let said = on_server(host, &there, &lines, typed, &mut |sent| {
                 p.steps[first].sent = sent;
                 keep(host, hub, p);
@@ -839,7 +874,7 @@ pub async fn undo(host: &Host<'_>, hub: &PlanHub, p: &mut Plan) {
             }
             StepKind::Windows => on_server(
                 host,
-                &Reach::of(host, p, n),
+                &Reach::of(p, n),
                 &s.step.undo,
                 &Typed::new(),
                 &mut |_| {},

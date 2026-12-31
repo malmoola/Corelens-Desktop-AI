@@ -100,6 +100,16 @@ impl DiscoveryFilter {
         true
     }
 
+    /// Whether this run logs in to devices of `class`: ticked under "Log
+    /// in to", or an infrastructure kind where nothing was ticked.
+    pub fn logs_into(&self, class: DeviceClass) -> bool {
+        if self.crawl_classes.is_empty() {
+            DeviceClass::INFRASTRUCTURE.contains(&class)
+        } else {
+            self.crawl_classes.contains(&class)
+        }
+    }
+
     /// Whether the crawler may connect to this device and ask it for its
     /// neighbours.
     ///

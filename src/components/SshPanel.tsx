@@ -59,7 +59,7 @@ async function reconnect(held: Held) {
   // the Connect form comes back with where it went filled in, for the
   // login to be typed again. Nothing is sent from here. (Over telnet it
   // opens again below with the device asking on the screen.)
-  if (tab.typed && !tab.telnet && !tab.console && !tab.windows) {
+  if (tab.typed && !tab.telnet && !tab.console && !tab.server) {
     useStore.getState().requestTerminalConnect({
       address: tab.address,
       ...(tab.nodeId ? { nodeId: tab.nodeId } : {}),
@@ -67,7 +67,7 @@ async function reconnect(held: Held) {
     });
     return;
   }
-  if (!tab.credentialId && !tab.console && !tab.telnet && !(tab.windows && tab.nodeId)) return;
+  if (!tab.credentialId && !tab.console && !tab.telnet && !(tab.server && tab.nodeId)) return;
   held.reconnecting = true;
   // The port typed for it, else the one its device keeps now: a port put
   // right on the device is the one a session opened again dials.
@@ -83,8 +83,8 @@ async function reconnect(held: Held) {
     // was opened from again.
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
-      : tab.windows && tab.nodeId
-      ? await ipc.windowsOpen(tab.nodeId, { keepaliveSeconds, keepAwake })
+      : tab.server && tab.nodeId
+      ? await ipc.serverOpen(tab.nodeId, { cols: held.term.cols, rows: held.term.rows }, { keepaliveSeconds, keepAwake })
       : tab.telnet
       ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, port)
       : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId, undefined, tab.via?.port);
@@ -100,7 +100,7 @@ async function reconnect(held: Held) {
     reopenIn(tab.id, id);
     if (port !== tab.port) useStore.setState((s) => ({ sshSessions: s.sshSessions.map((x) => (x.id === id ? { ...x, port } : x)) }));
     // The strip said it was connecting; over telnet it says what telnet is.
-    useStore.getState().setStatusMessage(tab.telnet ? t('telnet.opened', { name: tab.device ?? tab.label }) : tab.windows ? t('windows.opened', { name: tab.device ?? tab.label }) : null);
+    useStore.getState().setStatusMessage(tab.telnet ? t('telnet.opened', { name: tab.device ?? tab.label }) : null);
     // The transcript goes on with the session: when every session is
     // logged, and when this one was being logged by hand as it ended. It is
     // asked for as it was the first time, with the device's site, so that a
@@ -242,19 +242,11 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
   const listPorts = () => {
     void ipc.consolePorts().then((found) => setPorts(found.ports)).catch(() => undefined);
   };
-  const consoleBar = isDesktop ? (
-    <div className="cv-ssh-console" data-region="console">
-      <button type="button" className="cv-btn cv-btn-small" title={t('console.openHint')}
-        onClick={() => {
-          void openConsole(port).then((found) => {
-            if (!found) return;
-            setPorts(found);
-            // A port that has gone is not kept as the choice.
-            if (port && !found.some((p) => p.name === port)) setPort('');
-          });
-        }}>
-        {t('console.open')}
-      </button>
+  // The console's own controls: the port and the speed it will use, then
+  // the button that opens it. `stacked` is the empty tab's form, with each
+  // label over its field; otherwise it is a group of the toolbar.
+  const consoleBar = (stacked: boolean) => isDesktop ? (
+    <div className={`cv-ssh-console${stacked ? ' is-stacked' : ' cv-ssh-group'}`} data-region="console">
       <label className="cv-field cv-field-narrow" title={t('console.portHint')}>
         <span>{t('console.port')}</span>
         {/* Listed when it is reached for, so a cable plugged in a moment
@@ -276,6 +268,17 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
           ))}
         </select>
       </label>
+      <button type="button" className={`cv-btn cv-btn-small${stacked ? ' cv-btn-start' : ''}`} title={t('console.openHint')}
+        onClick={() => {
+          void openConsole(port).then((found) => {
+            if (!found) return;
+            setPorts(found);
+            // A port that has gone is not kept as the choice.
+            if (port && !found.some((p) => p.name === port)) setPort('');
+          });
+        }}>
+        {t('console.open')}
+      </button>
     </div>
   ) : null;
 
@@ -441,135 +444,159 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
   };
 
+  // The toolbar under the tabs, in two rows. First what is done with the
+  // sessions: open another, look through this one, send to several, ask
+  // the assistant. Then how every session looks and behaves: the letters,
+  // the clipboard, the log and the line kept awake.
   const controls = (
     <div className="cv-ssh-controls">
-      <label className="cv-field cv-field-narrow">
-        <span>{t('ssh.font')}</span>
-        <select className="cv-input" value={terminal.fontFamily}
-          onChange={(e) => setTerminal({ fontFamily: e.target.value })}>
-          {FONTS.map((f) => (
-            <option key={f.label} value={f.value}>{f.value ? f.label : t('ssh.systemFont')}</option>
-          ))}
-        </select>
-      </label>
-      <label className="cv-field cv-field-narrow cv-ssh-size">
-        <span>{t('ssh.size')}</span>
-        {/* Taken as typed, and put in range when the field is left: read
-            at each keystroke, the 1 of 14 became 8. */}
-        <NumberField className="cv-input" type="number" min={8} max={32} value={terminal.fontSize} data-field="ssh-size"
-          onCommit={(size) => { if (size !== null) setTerminal({ fontSize: size }); }} />
-      </label>
-      <label className="cv-check cv-check-inline" title={t('ssh.colourHint')}>
-        <input type="checkbox" checked={terminal.colourise}
-          onChange={(e) => setTerminal({ colourise: e.target.checked })} />
-        {t('ssh.colour')}
-      </label>
-      {/* Both off until asked for, and each says why in its tooltip. */}
-      <label className="cv-check cv-check-inline" title={t('ssh.copyOnSelectHint')}>
-        <input type="checkbox" checked={terminal.copyOnSelect}
-          onChange={(e) => setTerminal({ copyOnSelect: e.target.checked })} />
-        {t('ssh.copyOnSelect')}
-      </label>
-      <label className="cv-check cv-check-inline" title={t('ssh.pasteOnRightHint')}>
-        <input type="checkbox" checked={terminal.pasteOnRight}
-          onChange={(e) => setTerminal({ pasteOnRight: e.target.checked })} />
-        {t('ssh.pasteOnRight')}
-      </label>
-      <label className="cv-check cv-check-inline" title={t('ssh.logHint')}>
-        <input type="checkbox" checked={Boolean(current?.logPath)} disabled={!current}
-          onChange={() => current && toggleLog(current)} />
-        {t('ssh.log')}
-      </label>
-      {/* A console has no connection to keep up, but its device's idle
-          timeout logs it out all the same: both kinds keep the line awake. */}
-      <label className="cv-field cv-field-narrow cv-ssh-size" title={t(kind === 'console' ? 'console.keepaliveHint' : 'ssh.keepaliveHint')}>
-        <span>{t('ssh.keepalive')}</span>
-        {/* Taken when the field is left or Enter is pressed, never while it
-            is typed: each number taken is sent to every open session, and
-            120 typed was 1 second and then 12 on the way. */}
-        <NumberField className="cv-input" type="number" min={0} max={3600} live={false} value={terminal.keepaliveSeconds}
-          data-field="ssh-keepalive"
-          onCommit={(seconds) => {
-            if (seconds === null) return;
-            setTerminal({ keepaliveSeconds: seconds });
-            // Every open session follows, not just the next one opened.
-            for (const tab of useStore.getState().sshSessions) {
-              if (tab.status === 'open') void ipc.sshKeepalive(tab.id, seconds, terminal.keepAwake).catch(() => undefined);
-            }
-          }} />
-      </label>
-      <label className="cv-check cv-check-inline" title={t('ssh.keepAwakeHint')}>
-        <input type="checkbox" data-setting="keep-awake" checked={terminal.keepAwake}
-          onChange={(e) => {
-            const keepAwake = e.target.checked;
-            setTerminal({ keepAwake });
-            for (const tab of useStore.getState().sshSessions) {
-              if (tab.status === 'open') void ipc.sshKeepalive(tab.id, terminal.keepaliveSeconds, keepAwake).catch(() => undefined);
-            }
-          }} />
-        {t('ssh.keepAwake')}
-      </label>
-      {/* Only where there is a line to hold: a console session, still open. */}
-      {current?.console && (
-        <button type="button" className="cv-btn cv-btn-small" title={t('console.breakHint')}
-          disabled={current.status !== 'open'}
-          onClick={() => {
-            setProblem(null);
-            void ipc.consoleBreak(current.id)
-              .then(() => setNote(t('console.breakSent', { port: current.address })))
-              .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
-          }}>
-          {t('console.break')}
-        </button>
-      )}
-      {isDesktop && current && (
-        <span className="cv-ssh-copilot" data-region="ssh-copilot">
-          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-selection"
-            disabled={current.status !== 'open'} title={t('copilot.explainSelectionHint')}
-            onClick={() => void askCopilot('selection')}>
-            {t('copilot.explainSelection')}
+      <div className="cv-ssh-bar cv-ssh-actions">
+        {kind === 'console' && consoleBar(false)}
+        <span className="cv-ssh-group">
+          {kind === 'ssh' && isDesktop && (
+            <button type="button" className="cv-btn cv-btn-small" data-action="connect-toggle" aria-expanded={connectOpen}
+              title={t('ssh.connect.hint')} onClick={() => setConnectOpen((was) => !was)}>
+              {t('ssh.connect.open')}
+            </button>
+          )}
+          <button type="button" className="cv-btn cv-btn-small" onClick={() => setFindOpen((was) => !was)}
+            disabled={!current} aria-expanded={findOpen}>
+            {t('ssh.find')}
           </button>
-          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-screen"
-            disabled={current.status !== 'open'} title={t('copilot.explainScreenHint')}
-            onClick={() => void askCopilot('screen')}>
-            {t('copilot.explainScreen')}
+          {/* Sending to several. The button opens a form; the form does
+              not send. */}
+          <button type="button" className="cv-btn cv-btn-small" disabled={open.length === 0}
+            title={open.length === 0 ? t('ssh.sendNoneOpen') : t('ssh.sendToManyHint')}
+            onClick={() => { setSending(true); setTargets(new Set()); setConfirming(false); setNote(null); }}>
+            {t('ssh.sendToMany')}
           </button>
-          <button type="button" className="cv-btn cv-btn-small" data-action="copilot-suggest-next"
-            disabled={current.status !== 'open'} title={t('copilot.suggestNextHint')}
-            onClick={() => void askCopilot('next')}>
-            {t('copilot.suggestNext')}
-          </button>
+          {/* Only where there is a line to hold: a console session, still open. */}
+          {current?.console && (
+            <button type="button" className="cv-btn cv-btn-small" title={t('console.breakHint')}
+              disabled={current.status !== 'open'}
+              onClick={() => {
+                setProblem(null);
+                void ipc.consoleBreak(current.id)
+                  .then(() => setNote(t('console.breakSent', { port: current.address })))
+                  .catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+              }}>
+              {t('console.break')}
+            </button>
+          )}
         </span>
-      )}
-      {kind === 'ssh' && isDesktop && (
-        <button type="button" className="cv-btn cv-btn-small" data-action="connect-toggle" aria-expanded={connectOpen}
-          title={t('ssh.connect.hint')} onClick={() => setConnectOpen((was) => !was)}>
-          {t('ssh.connect.open')}
-        </button>
-      )}
-      <button type="button" className="cv-btn cv-btn-small" onClick={() => setFindOpen((was) => !was)}
-        disabled={!current} aria-expanded={findOpen}>
-        {t('ssh.find')}
-      </button>
-      {/* Sending to several. The button opens a form; the form does
-          not send. */}
-      <button type="button" className="cv-btn cv-btn-small" disabled={open.length === 0}
-        title={open.length === 0 ? t('ssh.sendNoneOpen') : t('ssh.sendToManyHint')}
-        onClick={() => { setSending(true); setTargets(new Set()); setConfirming(false); setNote(null); }}>
-        {t('ssh.sendToMany')}
-      </button>
+        {isDesktop && current && (
+          <span className="cv-ssh-copilot cv-ssh-group" data-region="ssh-copilot">
+            <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-selection"
+              disabled={current.status !== 'open'} title={t('copilot.explainSelectionHint')}
+              onClick={() => void askCopilot('selection')}>
+              {t('copilot.explainSelection')}
+            </button>
+            <button type="button" className="cv-btn cv-btn-small" data-action="copilot-explain-screen"
+              disabled={current.status !== 'open'} title={t('copilot.explainScreenHint')}
+              onClick={() => void askCopilot('screen')}>
+              {t('copilot.explainScreen')}
+            </button>
+            <button type="button" className="cv-btn cv-btn-small" data-action="copilot-suggest-next"
+              disabled={current.status !== 'open'} title={t('copilot.suggestNextHint')}
+              onClick={() => void askCopilot('next')}>
+              {t('copilot.suggestNext')}
+            </button>
+          </span>
+        )}
+      </div>
+      <div className="cv-ssh-bar cv-ssh-options">
+        <span className="cv-ssh-group">
+          <label className="cv-field cv-field-narrow">
+            <span>{t('ssh.font')}</span>
+            <select className="cv-input" value={terminal.fontFamily}
+              onChange={(e) => setTerminal({ fontFamily: e.target.value })}>
+              {FONTS.map((f) => (
+                <option key={f.label} value={f.value}>{f.value ? f.label : t('ssh.systemFont')}</option>
+              ))}
+            </select>
+          </label>
+          <label className="cv-field cv-field-narrow cv-ssh-size">
+            <span>{t('ssh.size')}</span>
+            {/* Taken as typed, and put in range when the field is left: read
+                at each keystroke, the 1 of 14 became 8. */}
+            <NumberField className="cv-input" type="number" min={8} max={32} value={terminal.fontSize} data-field="ssh-size"
+              onCommit={(size) => { if (size !== null) setTerminal({ fontSize: size }); }} />
+          </label>
+          <label className="cv-check cv-check-inline" title={t('ssh.colourHint')}>
+            <input type="checkbox" checked={terminal.colourise}
+              onChange={(e) => setTerminal({ colourise: e.target.checked })} />
+            {t('ssh.colour')}
+          </label>
+        </span>
+        <span className="cv-ssh-group">
+          {/* Both off until asked for, and each says why in its tooltip. */}
+          <label className="cv-check cv-check-inline" title={t('ssh.copyOnSelectHint')}>
+            <input type="checkbox" checked={terminal.copyOnSelect}
+              onChange={(e) => setTerminal({ copyOnSelect: e.target.checked })} />
+            {t('ssh.copyOnSelect')}
+          </label>
+          <label className="cv-check cv-check-inline" title={t('ssh.pasteOnRightHint')}>
+            <input type="checkbox" checked={terminal.pasteOnRight}
+              onChange={(e) => setTerminal({ pasteOnRight: e.target.checked })} />
+            {t('ssh.pasteOnRight')}
+          </label>
+        </span>
+        <span className="cv-ssh-group">
+          <label className="cv-check cv-check-inline" title={t('ssh.logHint')}>
+            <input type="checkbox" checked={Boolean(current?.logPath)} disabled={!current}
+              onChange={() => current && toggleLog(current)} />
+            {t('ssh.log')}
+          </label>
+          {/* A console has no connection to keep up, but its device's idle
+              timeout logs it out all the same: both kinds keep the line awake. */}
+          <label className="cv-field cv-field-narrow cv-ssh-size" title={t(kind === 'console' ? 'console.keepaliveHint' : 'ssh.keepaliveHint')}>
+            <span>{t('ssh.keepalive')}</span>
+            {/* Taken when the field is left or Enter is pressed, never while it
+                is typed: each number taken is sent to every open session, and
+                120 typed was 1 second and then 12 on the way. */}
+            <NumberField className="cv-input" type="number" min={0} max={3600} live={false} value={terminal.keepaliveSeconds}
+              data-field="ssh-keepalive"
+              onCommit={(seconds) => {
+                if (seconds === null) return;
+                setTerminal({ keepaliveSeconds: seconds });
+                // Every open session follows, not just the next one opened.
+                for (const tab of useStore.getState().sshSessions) {
+                  if (tab.status === 'open') void ipc.sshKeepalive(tab.id, seconds, terminal.keepAwake).catch(() => undefined);
+                }
+              }} />
+          </label>
+          <label className="cv-check cv-check-inline" title={t('ssh.keepAwakeHint')}>
+            <input type="checkbox" data-setting="keep-awake" checked={terminal.keepAwake}
+              onChange={(e) => {
+                const keepAwake = e.target.checked;
+                setTerminal({ keepAwake });
+                for (const tab of useStore.getState().sshSessions) {
+                  if (tab.status === 'open') void ipc.sshKeepalive(tab.id, terminal.keepaliveSeconds, keepAwake).catch(() => undefined);
+                }
+              }} />
+            {t('ssh.keepAwake')}
+          </label>
+        </span>
+      </div>
     </div>
   );
 
+  // With no session: one block that says what opens one, and the form
+  // that does. Nothing else is drawn; there is no session to say anything of.
   if (tabs.length === 0) {
     return (
       <div className="cv-ssh cv-ssh-empty">
-        <p className="cv-help">{t(kind === 'console' ? 'console.empty' : 'ssh.empty')}</p>
-        {kind === 'console' && consoleBar}
-        {connectForm}
-        <div className="cv-ssh-foot" data-region="ssh-foot">
-          <span className="cv-ssh-foot-name">{t('ssh.noSession')}</span>
-        </div>
+        <section className="cv-ssh-start" data-region="ssh-start">
+          <div className="cv-ssh-start-head">
+            <ChromeIcon name={kind === 'console' ? 'link' : 'terminal'} size={22} className="cv-ssh-start-glyph" />
+            <div>
+              <p className="cv-ssh-start-title">{t(kind === 'console' ? 'console.emptyTitle' : 'ssh.emptyTitle')}</p>
+              <p className="cv-ssh-start-line">{t(kind === 'console' ? 'console.empty' : 'ssh.empty')}</p>
+            </div>
+          </div>
+          {kind === 'console' && consoleBar(true)}
+          {connectForm}
+        </section>
       </div>
     );
   }
@@ -636,7 +663,6 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
         ))}
       </div>
       {controls}
-      {kind === 'console' && consoleBar}
       {connectOpen && connectForm}
       {findOpen && (
         <div className="cv-ssh-find">
@@ -730,7 +756,9 @@ export function SshPanel({ kind = 'ssh' }: { kind?: 'ssh' | 'console' }) {
       {/* The terminal's own footer: which session, whether it is logging,
           and when it last answered a keepalive. */}
       <div className="cv-ssh-foot" data-region="ssh-foot">
+        {current && <span className={`cv-ssh-foot-state${current.status === 'closed' ? ' is-closed' : ''}`} aria-hidden="true" />}
         <span className="cv-ssh-foot-name" title={current?.label}>{current ? current.label : t('ssh.noSession')}</span>
+        {current && !current.label.includes(current.address) && <span className="cv-ssh-foot-address cv-mono">{current.address}</span>}
         {/* The folder of the device and the file; the whole path on hover.
             The file's name gives way before the time beside it does. */}
         {current?.logPath && (

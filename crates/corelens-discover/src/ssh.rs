@@ -332,6 +332,11 @@ pub enum SshError {
     HostKeyChanged(String),
     #[error("{host} rejected the credentials")]
     AuthFailed { host: String },
+    /// The server takes no login by password: it named the ways it does
+    /// take, a password and questions to answer were not among them, and
+    /// nothing of the login was sent to it.
+    #[error("{host} does not accept a password login: its SSH server offers {offered} only, so the password was not sent")]
+    NoPasswordLogin { host: String, offered: String },
     /// The login was taken; the enable password was not, and nothing of the
     /// device could be read without it.
     #[error("{host} took the login and refused the enable password")]
@@ -416,6 +421,13 @@ pub enum SshError {
     /// ([`crate::windowshost`]). `why`: what says it is one.
     #[error("{host} is a Windows computer ({why}); a discovery does not log in to one, so no login was sent")]
     WindowsHost { host: String, why: &'static str },
+    /// A server, which a discovery logs in to only where Servers is ticked
+    /// under "Log in to" ([`crate::windowshost::answers_as_server`]).
+    /// `why`: what says it is one.
+    #[error(
+        "{host} is a server ({why}); Servers is not ticked under Log in to, so no login was sent"
+    )]
+    ServerHost { host: String, why: String },
 }
 
 /// Whether an I/O error is the system's resolver saying it found no
@@ -1206,24 +1218,28 @@ impl Device {
         self.negotiated.as_ref()
     }
 
-    /// `connect`, for a capture, for a person or bare. A session that is
-    /// going to be handed to somebody at a keyboard (`Login::Person`) is not
-    /// closed for being quiet — a person leaves a session open while they
-    /// think — and asks for the terminal type a terminal emulator draws, as
-    /// [`Shell::open`] does.
+    /// Connects, checks the host key against `store` before any credential
+    /// is sent, and authenticates. No channel is opened: what the
+    /// connection is used for is the caller's.
     #[allow(clippy::too_many_arguments)] // one connection, every part of it
-    async fn connect_as(
+    async fn authenticated(
         host: &str,
         credentials: &Credentials,
-        options: SshOptions,
+        options: &SshOptions,
         store: Arc<std::sync::Mutex<HostKeyStore>>,
-        progress: Option<mpsc::Sender<SshProgress>>,
-        login: Login,
+        progress: &Option<mpsc::Sender<SshProgress>>,
+        for_person: bool,
         handshake: Option<&Handshake>,
         through: Option<&Bastion>,
         answered: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<Self, SshError> {
-        let for_person = login == Login::Person;
+    ) -> Result<
+        (
+            client::Handle<Verifier>,
+            Option<client::Handle<Verifier>>,
+            Option<Negotiated>,
+        ),
+        SshError,
+    > {
         // The device's own SSH server answered: said once, and true of
         // everything that goes wrong after it.
         let ssh_answered = || {
@@ -1306,7 +1322,7 @@ impl Device {
                     jump = Some(
                         open_jump(
                             host,
-                            &options,
+                            options,
                             bastion,
                             jump_store,
                             Arc::clone(&config),
@@ -1317,7 +1333,7 @@ impl Device {
                     );
                 }
                 let tunnel = jump.as_ref().zip(through.map(|b| b.host.as_str()));
-                let first = key_exchange(host, &options, tunnel, config, verifier(), wait).await?;
+                let first = key_exchange(host, options, tunnel, config, verifier(), wait).await?;
                 match first {
                     // The key exchange started and did not complete, and
                     // not for a host key that was refused. Where a person
@@ -1346,7 +1362,7 @@ impl Device {
                         );
                         let config = config_of(without_group_exchange(preferred));
                         let second =
-                            key_exchange(host, &options, tunnel, config, verifier(), wait).await;
+                            key_exchange(host, options, tunnel, config, verifier(), wait).await;
                         match second {
                             Ok(Ok(handle)) => Ok(handle),
                             _ => {
@@ -1428,6 +1444,44 @@ impl Device {
         if let Some(n) = &negotiated {
             crate::say!(crate::debuglog::Area::Ssh, "{host}: {n}");
         }
+        Ok((handle, jump, negotiated))
+    }
+
+    /// `connect`, for a capture, for a person or bare. A session that is
+    /// going to be handed to somebody at a keyboard (`Login::Person`) is not
+    /// closed for being quiet — a person leaves a session open while they
+    /// think — and asks for the terminal type a terminal emulator draws, as
+    /// [`Shell::open`] does.
+    #[allow(clippy::too_many_arguments)] // one connection, every part of it
+    async fn connect_as(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+        progress: Option<mpsc::Sender<SshProgress>>,
+        login: Login,
+        handshake: Option<&Handshake>,
+        through: Option<&Bastion>,
+        answered: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Self, SshError> {
+        let for_person = login == Login::Person;
+        let (handle, jump, negotiated) = Self::authenticated(
+            host,
+            credentials,
+            &options,
+            store,
+            &progress,
+            for_person,
+            handshake,
+            through,
+            answered,
+        )
+        .await?;
+        let say = |p: SshProgress| {
+            if let Some(tx) = &progress {
+                let _ = tx.try_send(p);
+            }
+        };
 
         let open = handle.channel_open_session();
         let opened = match handshake {
@@ -2787,6 +2841,160 @@ impl Shell {
     }
 }
 
+/// A connection to a server that takes no terminal and no shell: each
+/// command is run on a channel of its own ([`Remote::start`]), its input
+/// written to it and what it writes read as two streams.
+///
+/// For a server whose commands are whole programs with their own input,
+/// where a terminal would only add its echo and its line editing. The
+/// host key is checked against the store before any credential is sent,
+/// as for every other session here.
+pub struct Remote {
+    host: String,
+    handle: client::Handle<Verifier>,
+}
+
+/// What a command on a [`Remote`] did next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wrote {
+    /// On its standard output.
+    Out(Vec<u8>),
+    /// On its standard error.
+    Err(Vec<u8>),
+    /// It ended, with this exit status.
+    Exit(u32),
+    /// The server closed the channel: nothing more comes.
+    Closed,
+    /// Nothing within the wait.
+    Quiet,
+}
+
+/// One command running on a [`Remote`].
+pub struct Running {
+    host: String,
+    channel: russh::Channel<client::Msg>,
+}
+
+impl Remote {
+    /// Connects and authenticates, and opens nothing.
+    pub async fn connect(
+        host: &str,
+        credentials: &Credentials,
+        options: SshOptions,
+        store: Arc<std::sync::Mutex<HostKeyStore>>,
+    ) -> Result<Self, SshError> {
+        let (handle, _, _) = Device::authenticated(
+            host,
+            credentials,
+            &options,
+            store,
+            &None,
+            false,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        Ok(Remote {
+            host: host.to_string(),
+            handle,
+        })
+    }
+
+    /// Starts `command` on a channel of its own, with no terminal. The
+    /// server hands the line to the account's shell; nothing of it is
+    /// quoted or changed here.
+    pub async fn start(&self, command: &str) -> Result<Running, SshError> {
+        let protocol = |e: russh::Error| SshError::Protocol {
+            host: self.host.clone(),
+            source: e,
+        };
+        let unanswered = |what: &'static str| SshError::Unanswered {
+            host: self.host.clone(),
+            what,
+            wait: WRITE_WAIT,
+        };
+        let channel = timeout(WRITE_WAIT, self.handle.channel_open_session())
+            .await
+            .map_err(|_| unanswered("the request for a session channel"))?
+            .map_err(protocol)?;
+        timeout(WRITE_WAIT, channel.exec(false, command))
+            .await
+            .map_err(|_| unanswered("the request to run a command"))?
+            .map_err(protocol)?;
+        Ok(Running {
+            host: self.host.clone(),
+            channel,
+        })
+    }
+
+    /// Whether the connection is still there.
+    pub fn is_open(&self) -> bool {
+        !self.handle.is_closed()
+    }
+
+    pub async fn close(self) {
+        let _ = timeout(
+            CLOSE_WAIT,
+            self.handle
+                .disconnect(Disconnect::ByApplication, "", "English"),
+        )
+        .await;
+    }
+}
+
+impl Running {
+    /// Writes to the command's standard input.
+    pub async fn write(&mut self, bytes: &[u8]) -> Result<(), SshError> {
+        match timeout(WRITE_WAIT, self.channel.data(bytes)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(SshError::Protocol {
+                host: self.host.clone(),
+                source: e,
+            }),
+            Err(_) => Err(SshError::Unanswered {
+                host: self.host.clone(),
+                what: "what was written to the command",
+                wait: WRITE_WAIT,
+            }),
+        }
+    }
+
+    /// Ends the command's standard input.
+    pub async fn end_input(&mut self) -> Result<(), SshError> {
+        self.channel.eof().await.map_err(|e| SshError::Protocol {
+            host: self.host.clone(),
+            source: e,
+        })
+    }
+
+    /// What the command does next, waiting no longer than `wait`.
+    pub async fn next(&mut self, wait: Duration) -> Wrote {
+        loop {
+            match timeout(wait, self.channel.wait()).await {
+                Err(_) => return Wrote::Quiet,
+                Ok(None) | Ok(Some(ChannelMsg::Close)) => return Wrote::Closed,
+                Ok(Some(ChannelMsg::Data { data })) => return Wrote::Out(data.to_vec()),
+                Ok(Some(ChannelMsg::ExtendedData { data, ext: 1 })) => {
+                    return Wrote::Err(data.to_vec())
+                }
+                Ok(Some(ChannelMsg::ExitStatus { exit_status })) => {
+                    return Wrote::Exit(exit_status)
+                }
+                // End of its output, a window change, an answer to a
+                // request: the close that follows is what ends the read.
+                Ok(Some(_)) => {}
+            }
+        }
+    }
+
+    /// Closes the channel. A server may leave the program running: what
+    /// has to end is ended by the caller before this.
+    pub async fn close(self) {
+        let _ = timeout(CLOSE_WAIT, self.channel.close()).await;
+    }
+}
+
 /// Ends a session: end of input on its channel, the connection closed, and
 /// the jump server's connection after it when the session ran through one.
 /// A device that stopped answering would hold these until the operating
@@ -3233,6 +3441,24 @@ fn keyboard_interactive_follows(remaining: &russh::MethodSet, partial: bool) -> 
         && (partial || !remaining.contains(&russh::MethodKind::Password))
 }
 
+/// Whether a server that listed the ways it takes a login left out both
+/// that carry a password: the password method and keyboard-interactive.
+/// A server that listed nothing has said nothing, and is asked.
+fn takes_no_password(advertised: &russh::MethodSet) -> bool {
+    !advertised.is_empty()
+        && !advertised.contains(&russh::MethodKind::Password)
+        && !advertised.contains(&russh::MethodKind::KeyboardInteractive)
+}
+
+/// The methods a server listed, as it names them.
+fn methods_named(advertised: &russh::MethodSet) -> String {
+    advertised
+        .iter()
+        .map(String::from)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// Ask, then answer: a `none` query learns the advertised methods, then
 /// password and keyboard-interactive are tried in the order the server can
 /// survive. Both exist because devices differ about which one they offer for
@@ -3295,6 +3521,16 @@ async fn authenticate_answering(
                 }
             }
         }
+    }
+
+    // A server that says which ways it takes, and names neither a
+    // password nor questions to answer, is not sent a login it has said
+    // it will not read; one that names nothing is still asked.
+    if !password_submitted && takes_no_password(&advertised) {
+        return Err(SshError::NoPasswordLogin {
+            host: host.to_string(),
+            offered: methods_named(&advertised),
+        });
     }
 
     let mut response = handle

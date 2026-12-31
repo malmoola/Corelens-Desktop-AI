@@ -116,32 +116,23 @@ await settle(page);
 await tabNamed("Identity").click();
 await settle(page);
 check("Identity holds the form", (await insp.locator(".cv-field", { hasText: /^Display name/ }).locator("input").inputValue()) === "CORE-SW1");
-// How a Windows server is reached is a server's choice: a switch has none.
+// How a Windows server is reached is said on a server: a switch has none of it.
 {
-  const transport = insp.locator('[data-region="windows-transport"]');
-  check("a switch is not offered how a Windows server is reached", (await transport.count()) === 0 && !/Windows server/.test(await insp.innerText()));
+  const server = insp.locator('[data-region="windows-server"]');
+  check("a switch is not told how a Windows server is reached", (await server.count()) === 0 && !/Windows server/.test(await insp.innerText()));
   await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "server" }));
   await settle(page);
-  check("a device drawn as a server is, with unencrypted HTTP off", (await transport.count()) === 1 && /Windows server: how Corelens connects/i.test(await transport.locator("summary").innerText())
-    && !(await transport.locator('[data-field="windows-http"]').isChecked()),
-    `${await transport.count()} shown: ${await transport.locator("summary").innerText().catch(() => "")}`);
-  // The commands that open the server for the work and close it again:
-  // written once this computer's address is known, for it alone.
-  await transport.locator("summary").click();
+  check("a device drawn as a server is", (await server.count()) === 1 && /Windows server: how Corelens connects/i.test(await server.locator("summary").innerText()),
+    `${await server.count()} shown: ${await server.locator("summary").innerText().catch(() => "")}`);
+  await server.locator("summary").click();
   await settle(page);
-  const access = transport.locator('[data-region="windows-access"]');
-  check("the commands to open and close it wait for this computer's address", (await access.count()) === 1 && (await access.locator('[data-field="windows-access-on"]').count()) === 0
-    && (await access.locator('[data-hint="windows-access-missing"]').count()) === 1, await access.innerText().catch(() => ""));
-  await access.locator('[data-field="windows-access-from"]').fill("192.0.2.99");
-  await settle(page);
-  const on = await access.locator('[data-field="windows-access-on"]').innerText().catch(() => "");
-  const off = await access.locator('[data-field="windows-access-off"]').innerText().catch(() => "");
-  check("to turn it on: a listener for HTTPS and a rule for this computer alone", /New-WSManInstance/.test(on) && /-LocalPort 5986 -RemoteAddress 192\.0\.2\.99 /.test(on) && /-Name 'Corelens-WinRM-HTTPS-In'/.test(on), on);
-  check("to turn it off: the same listener and the same rule", /Remove-WSManInstance/.test(off) && /Remove-NetFirewallRule -Name 'Corelens-WinRM-HTTPS-In'/.test(off), off);
-  check("and it says who runs them", /run on the server/.test(await access.innerText()) && /Corelens runs none of them/.test(await access.innerText()));
+  const said = await server.innerText();
+  check("it goes over SSH, with the server's host key checked, and no other way", /over SSH/.test(said) && /OpenSSH/.test(said) && /host key/.test(said) && /no other way in/.test(said), said);
+  check("it names where switching SSH on and off is written, and who runs that", /How to use Corelens/.test(said) && /Windows servers: switching SSH on/.test(said) && /Corelens runs none of them/.test(said), said);
+  check("nothing is left to choose about how it is reached", (await server.locator("input").count()) === 0, said);
   await st(() => window.__cvStore.getState().updateNodeData("n1", { deviceType: "access-switch" }));
   await settle(page);
-  check("and it goes again when the device is a switch again", (await transport.count()) === 0);
+  check("and it goes again when the device is a switch again", (await server.count()) === 0);
 }
 await insp.locator(".cv-field", { hasText: /^Vendor/ }).locator("input").fill("Fabrikam");
 await settle(page);

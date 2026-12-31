@@ -98,8 +98,7 @@ function StepView({ step, n, open }: { step: PlanStep; n: number; open: boolean 
         {step.warnings.map((w, i) => (
           <p key={i} className="cv-help cv-update-problem" data-hint="plan-warning">{t('plan.warning', { command: w.command, risk: w.risk })}</p>
         ))}
-        {step.transport === 'https' && <p className="cv-help" data-field="plan-transport">{t('plan.transport.https')}</p>}
-        {step.transport === 'http' && <p className="cv-help cv-update-problem" role="alert" data-field="plan-transport" data-hint="plan-http-warning">{t('plan.transport.http', { device: step.target })}</p>}
+        {step.transport === 'ssh' && <p className="cv-help" data-field="plan-transport">{t('plan.transport.ssh', { device: step.target, port: step.sshPort ?? 22 })}</p>}
         <Lines title={t('plan.check')} lines={step.check} field="plan-check" />
         {step.expect.length > 0 && <p className="cv-help">{t('plan.expect', { texts: step.expect.join(' · ') })}</p>}
         {step.kind === 'windows' && (step.undo.length > 0

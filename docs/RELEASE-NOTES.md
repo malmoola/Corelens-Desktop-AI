@@ -2,6 +2,57 @@
 
 Newest first.
 
+## 2.36.1 — 2026-12-31
+
+Windows servers are reached over SSH. For Windows and macOS.
+
+**Changed**
+- **A Windows server is worked on over SSH, through its own OpenSSH
+  Server.** Ask AI's read-only commands, an approved plan's steps and the
+  terminal all sign in over SSH with the Windows login saved for that
+  server, and run in the server's PowerShell as before. The server's host
+  key is remembered and checked before the login is sent, as a switch's is.
+  A secret a plan step needs is handed to PowerShell apart from the script
+  and the command line, and is gone from the environment before the
+  script's first line.
+- **The server needs OpenSSH Server switched on.** *How to use Corelens*
+  has a new section, **Windows servers: switching SSH on**, with each
+  command to switch it on, how to test it, and each command to take it
+  back to the default.
+- **A Windows server opens in the terminal as an ordinary SSH session**: a
+  full terminal, with the arrow keys, Tab completion and programs that draw
+  on the screen. The entry in a server's **Connect** menu and the button in
+  its inspector stay.
+- **A command that runs past its time is ended on the server**, and
+  Corelens confirms nothing of it is left running.
+- **A discovery sends no login to a server unless Servers is ticked under
+  Log in to.** A Windows computer was already left alone; a server whose
+  SSH greeting names a server system (Ubuntu, Raspbian) now is too, even
+  when it was found as Unclassified. It is still drawn, with the reason. A
+  server that does not name its system cannot be told from a network device
+  before a login: untick **Unclassified** to leave those alone as well.
+- **The SSH and Console tabs are reorganised.** With no session open, one
+  block says so above the Connect form, whose fields stand on an even grid.
+  With sessions open, the toolbar is two rows, what you do and how it
+  looks, and the footer names the session and its address. The Console tab
+  follows the same layout.
+
+**Removed**
+- **Working on Windows servers over WinRM**, with its HTTPS and HTTP
+  settings and the PowerShell tab 2.36.0 added. A project's setting that
+  allowed HTTP for a server is no longer read. 2.36.0 was released for
+  macOS only; a Windows copy updates from 2.34.2 to this version.
+
+**Known**
+- Corelens was run against a real server both ways: with SSH landing in
+  Windows PowerShell, which the new section sets up, and in the old
+  command prompt, the default where that step was skipped. Behind any
+  other shell only a plain read without a secret is sent.
+- A plan approved in an earlier version for a Windows server is not run:
+  propose and approve it again.
+- A plan step that would change the server's SSH service is refused, so a
+  plan cannot cut off the way it arrives.
+
 ## 2.36.0 — 2026-12-30
 
 A Windows server can be typed into from the terminal.

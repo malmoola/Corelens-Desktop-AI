@@ -161,72 +161,81 @@ export function SshConnect({ onDone }: { onDone?: () => void }) {
       .finally(() => setBusy(false));
   };
 
+  // One grid of four columns in two rows: where the session goes (the
+  // address, the protocol, the port), then who logs in (a saved login, or a
+  // user name and password typed here). Each label is over its field and
+  // the labels of a row are level; what is said under a field hangs below
+  // it and moves nothing. The button has the line under the fields.
   return (
-    <form className="cv-discover-form cv-ssh-connect" data-region="ssh-connect"
+    <form className="cv-ssh-connect" data-region="ssh-connect"
       onSubmit={(e) => { e.preventDefault(); connect(); }}>
-      <label className="cv-field">
-        <span>{t('ssh.connect.address')}</span>
-        <input className="cv-input cv-mono" data-field="connect-address" value={address} spellCheck={false} autoComplete="off"
-          placeholder={t('ssh.connect.addressPlaceholder')} aria-invalid={problem !== null} list={offers.length ? listId : undefined}
-          onChange={(e) => { setAddress(e.target.value); setProblem(null); }} />
-        {offers.length > 0 && (
-          <datalist id={listId} data-region="connect-offers">
-            {offers.map((o) => <option key={o.address} value={o.address} label={o.label} />)}
-          </datalist>
-        )}
-      </label>
-      <label className="cv-field cv-field-narrow">
-        <span>{t('ssh.connect.protocol')}</span>
-        <select className="cv-input" data-field="connect-protocol" value={overTelnet ? 'telnet' : 'ssh'}
-          onChange={(e) => { setTelnet(e.target.value === 'telnet'); setProblem(null); }}>
-          <option value="ssh">{t('ssh.connect.ssh')}</option>
-          <option value="telnet" disabled={telnetOff}>{t('ssh.connect.telnet')}</option>
-        </select>
-        <ManagedNote policyKey="telnet" />
-      </label>
-      <label className="cv-field cv-field-narrow cv-ssh-size">
-        <span>{t('ssh.connect.port')}</span>
-        <input className="cv-input" data-field="connect-port" inputMode="numeric" value={port}
-          placeholder={String(emptyPort)} onChange={(e) => { setPort(e.target.value); setProblem(null); }} />
-      </label>
-      <label className="cv-field cv-field-narrow">
-        <span>{t('ssh.connect.user')}</span>
-        <input ref={userField} className="cv-input" data-field="connect-user" value={username} spellCheck={false}
-          autoComplete="off" autoCapitalize="off" autoCorrect="off"
-          onChange={(e) => {
-            setUsername(e.target.value);
-            // One source: a login being typed is not also a saved one.
-            if (e.target.value) setCredentialId(undefined);
-            setProblem(null);
-          }} />
-      </label>
-      <label className="cv-field cv-field-narrow">
-        <span>{t('ssh.connect.password')}</span>
-        <input className="cv-input" type="password" data-field="connect-password" value={password} spellCheck={false}
-          autoComplete="off" autoCapitalize="off" autoCorrect="off"
-          onChange={(e) => {
-            setPassword(e.target.value);
-            if (e.target.value) setCredentialId(undefined);
-            setProblem(null);
-          }} />
-      </label>
-      <label className="cv-field cv-field-narrow">
-        <span>{t('ssh.connect.login')}</span>
-        <SavedCredentialSelect kind="ssh" triesAll={!overTelnet} label={t('ssh.connect.login')} value={credentialId}
-          onChange={(id) => {
-            setCredentialId(id);
-            // And a saved login chosen takes away what was typed.
-            if (id) {
-              setUsername('');
-              setPassword('');
-            }
-            setProblem(null);
-          }} />
-      </label>
-      <button type="submit" className="cv-btn cv-btn-small cv-btn-start" data-action="connect-open" disabled={busy}>
-        {busy ? t('ssh.connect.connecting') : t('ssh.connect.go')}
-      </button>
-      <p className="cv-help" data-hint="connect-typed">{t('ssh.connect.typedNote')}</p>
+      <div className="cv-ssh-connect-grid">
+        <label className="cv-field cv-ssh-connect-wide">
+          <span>{t('ssh.connect.address')}</span>
+          <input className="cv-input cv-mono" data-field="connect-address" value={address} spellCheck={false} autoComplete="off"
+            placeholder={t('ssh.connect.addressPlaceholder')} aria-invalid={problem !== null} list={offers.length ? listId : undefined}
+            onChange={(e) => { setAddress(e.target.value); setProblem(null); }} />
+          {offers.length > 0 && (
+            <datalist id={listId} data-region="connect-offers">
+              {offers.map((o) => <option key={o.address} value={o.address} label={o.label} />)}
+            </datalist>
+          )}
+        </label>
+        <label className="cv-field cv-ssh-connect-cell">
+          <span>{t('ssh.connect.protocol')}</span>
+          <select className="cv-input" data-field="connect-protocol" value={overTelnet ? 'telnet' : 'ssh'}
+            onChange={(e) => { setTelnet(e.target.value === 'telnet'); setProblem(null); }}>
+            <option value="ssh">{t('ssh.connect.ssh')}</option>
+            <option value="telnet" disabled={telnetOff}>{t('ssh.connect.telnet')}</option>
+          </select>
+          <ManagedNote policyKey="telnet" />
+        </label>
+        <label className="cv-field cv-ssh-connect-cell">
+          <span>{t('ssh.connect.port')}</span>
+          <input className="cv-input" data-field="connect-port" inputMode="numeric" value={port}
+            placeholder={String(emptyPort)} onChange={(e) => { setPort(e.target.value); setProblem(null); }} />
+        </label>
+        <label className="cv-field cv-ssh-connect-wide">
+          <span>{t('ssh.connect.login')}</span>
+          <SavedCredentialSelect kind="ssh" triesAll={!overTelnet} label={t('ssh.connect.login')} value={credentialId}
+            onChange={(id) => {
+              setCredentialId(id);
+              // And a saved login chosen takes away what was typed.
+              if (id) {
+                setUsername('');
+                setPassword('');
+              }
+              setProblem(null);
+            }} />
+        </label>
+        <label className="cv-field cv-ssh-connect-cell">
+          <span>{t('ssh.connect.user')}</span>
+          <input ref={userField} className="cv-input" data-field="connect-user" value={username} spellCheck={false}
+            autoComplete="off" autoCapitalize="off" autoCorrect="off"
+            onChange={(e) => {
+              setUsername(e.target.value);
+              // One source: a login being typed is not also a saved one.
+              if (e.target.value) setCredentialId(undefined);
+              setProblem(null);
+            }} />
+        </label>
+        <label className="cv-field cv-ssh-connect-cell">
+          <span>{t('ssh.connect.password')}</span>
+          <input className="cv-input" type="password" data-field="connect-password" value={password} spellCheck={false}
+            autoComplete="off" autoCapitalize="off" autoCorrect="off"
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (e.target.value) setCredentialId(undefined);
+              setProblem(null);
+            }} />
+        </label>
+      </div>
+      <div className="cv-ssh-connect-go">
+        <button type="submit" className="cv-btn cv-btn-small cv-btn-start" data-action="connect-open" disabled={busy}>
+          {busy ? t('ssh.connect.connecting') : t('ssh.connect.go')}
+        </button>
+        <p className="cv-help" data-hint="connect-typed">{t('ssh.connect.typedNote')}</p>
+      </div>
       {overTelnet && <p className="cv-help cv-transport-warning" data-hint="connect-telnet">{t('ssh.connect.telnetWarning')}</p>}
       {problem && <p className="cv-problem" role="alert">{problem}</p>}
     </form>

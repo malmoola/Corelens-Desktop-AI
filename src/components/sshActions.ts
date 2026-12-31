@@ -24,14 +24,14 @@ import type { DeviceNodeData } from '../types/domain';
  * live one of the same name.
  */
 function showOpened(tab: SshTab) {
-  const ended = endedTabFor({ address: tab.address, port: tab.port, telnet: tab.telnet, windows: tab.windows, via: tab.via?.address });
+  const ended = endedTabFor({ address: tab.address, port: tab.port, telnet: tab.telnet, server: tab.server, via: tab.via?.address });
   if (!ended) {
     useStore.getState().openSshTab(tab);
     return;
   }
   const { id, ...opened } = tab;
   // What the ended session was opened as goes with it.
-  const none = { nodeId: undefined, credentialId: undefined, typed: undefined, via: undefined, port: undefined, portTyped: undefined, telnet: undefined, windows: undefined, device: undefined };
+  const none = { nodeId: undefined, credentialId: undefined, typed: undefined, via: undefined, port: undefined, portTyped: undefined, telnet: undefined, server: undefined, device: undefined };
   reopenIn(ended.id, id, { ...none, ...opened });
 }
 
@@ -166,16 +166,15 @@ export async function openSshMany(devices: readonly PickedDevice[]) {
 }
 
 /**
- * Opens a PowerShell session on a Windows server in the panel, beside the
- * SSH ones.
+ * Opens an SSH session on a Windows server in the panel.
  *
  * The server is the drawn device, signed in to with the Windows login
- * saved for it and never with a network device's; which login, and
- * whether over HTTPS or the HTTP allowed for that server, is decided
- * where the logins are kept, as it is for Ask AI. The device has to be in
- * the saved project: that is where the server is looked up.
+ * saved for it and never with a network device's; which login and which
+ * port is decided where the logins are kept, as it is for Ask AI. The
+ * device has to be in the saved project: that is where the server is
+ * looked up.
  */
-export async function openWindows(nodeId: string, data: DeviceNodeData) {
+export async function openServer(nodeId: string, data: DeviceNodeData) {
   const store = useStore.getState();
   const address = sshAddress(data);
   if (!address) {
@@ -183,19 +182,19 @@ export async function openWindows(nodeId: string, data: DeviceNodeData) {
     return;
   }
   const name = sshLabel(data);
-  store.setStatusMessage(t('windows.opening', { name }));
+  store.setStatusMessage(t('windowsServer.opening', { name }));
   store.requestPanelTab('ssh');
   try {
     const { keepaliveSeconds, keepAwake, logByDefault } = store.settings.terminal;
     const project = store.meta?.id;
-    const id = await ipc.windowsOpen(nodeId, { keepaliveSeconds, keepAwake });
+    const id = await ipc.serverOpen(nodeId, undefined, { keepaliveSeconds, keepAwake });
     if (useStore.getState().meta?.id !== project) {
       dispose(id);
       await ipc.sshClose(id).catch(() => undefined);
       return;
     }
-    showOpened({ id, address, label: t('windows.tab', { name }), device: name, nodeId, status: 'open', windows: true });
-    useStore.getState().setStatusMessage(t('windows.opened', { name }));
+    showOpened({ id, address, label: name, device: name, nodeId, status: 'open', server: true });
+    useStore.getState().setStatusMessage(null);
     const folder = useStore.getState().settings.backupFolder;
     if (logByDefault && folder) {
       await startSessionLog(id, { folder, device: name, address, site: data.site ?? '' })

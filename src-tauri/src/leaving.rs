@@ -303,6 +303,15 @@ pub fn leave(app: &AppHandle, why: Why) {
                 &format!("{left} terminal session(s) had not ended when the window went"),
             );
         }
+        // A script still running on a Windows server is ended there: its
+        // server would keep it running with nothing waiting for it.
+        let left = crate::windows::end_all(SESSIONS_END).await;
+        if left > 0 {
+            crate::applog::warn(
+                "window",
+                &format!("{left} script(s) on a Windows server had not been ended there when the window went"),
+            );
+        }
         match app.get_webview_window(crate::MAIN_WINDOW) {
             // Its going takes the dock's window with it, and with the last
             // window the application ends.

@@ -25,18 +25,17 @@ describe('a plan on its card', () => {
 
   it('says in the report how a Windows step reached its server', () => {
     const text = planReport(plan([
-      step({ target: 'DC-1', kind: 'windows', transport: 'http' }),
-      step({ target: 'DC-2', kind: 'windows', transport: 'https' }),
+      step({ target: 'DC-1', kind: 'windows', transport: 'ssh' }),
+      step({ target: 'DC-2', kind: 'windows', transport: 'ssh' }),
       step({}),
     ]));
-    expect(text).toContain('Goes to DC-1 over unencrypted HTTP (port 5985)');
-    expect(text).toContain('can capture the login attempt');
-    expect(text.match(/over HTTPS \(port 5986\)/g)).toHaveLength(1);
-    expect(text.match(/unencrypted HTTP/g)).toHaveLength(1);
+    expect(text).toContain('Goes to DC-1 over SSH');
+    expect(text).toContain('Goes to DC-2 over SSH');
+    expect(text.match(/over SSH/g)).toHaveLength(2);
   });
 
   it('reminds to close a Windows server once its plan has ended, and only then', () => {
-    const onServer = [step({ target: 'DC-1', kind: 'windows', transport: 'https' }), step({})];
+    const onServer = [step({ target: 'DC-1', kind: 'windows', transport: 'ssh' }), step({})];
     for (const status of ['done', 'stopped', 'takenBack', 'interrupted'] as const) {
       expect(remindsToCloseAccess({ ...plan(onServer), status }), status).toBe(true);
       expect(remindsToCloseAccess({ ...plan([step({})]), status }), status).toBe(false);

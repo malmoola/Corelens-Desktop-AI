@@ -150,38 +150,47 @@ project, this log or any other, and the password is taken out of the form as
 it is sent. Because it is not in the vault, such a password is not among the
 values the redaction finds by value.
 
-**Windows servers.** A Windows server is signed in to over WinRM on HTTPS
-(port 5986). The server's certificate is checked against the authorities the
-computer trusts and against the name or address connected to, and there is no
-setting that turns the check off. Nothing is sent to a server that fails it.
-The login (NTLMv2) is made inside TLS and is bound to the server's certificate
-and to the service's name, so a login captured by one server cannot be passed
-on to another. A failure over HTTPS is reported and is never followed by a try
-over HTTP. Unencrypted HTTP (port 5985) is used only for a server a person
-allowed it for, by address, in the device's inspector; the setting is kept
-per project on this computer, outside the project file, and no assistant,
-plan, tool or document can change it. Over HTTP the messages are sealed with
-the login's own keys, but no certificate proves who answers: a machine at that
-address can capture the login attempt. The window says so beside the switch,
-on the approval card of every plan step that will go that way, and under every
-answer read that way, and the log of the login's use and the plan's record say
-which way was used. PowerShell is started in the server's remote shell by
-one fixed command line (`powershell.exe -NoProfile -NonInteractive -Command
--`), and a command is sent as plain text on its standard input, never on a
-command line. A secret is not part of that text and is on no command line
-either: it is given to the server as an environment variable of the remote
-shell, in the message that opens the shell, inside the encrypted session.
-A line before the command reads it into a SecureString, without handing it
-to a cmdlet, and removes the variable from PowerShell before the command's
-first line; the remote shell that carried it is deleted when the command
-ends. If the variable did not arrive, PowerShell is ended before the
-command and nothing of it is run. A secret is one line, and one holding a
-line break or a control character is refused before anything is sent. This
-was checked against a real server. PowerShell on the server runs under the server's own execution policy,
-which Corelens does not override. The commands the inspector offers for
-opening a server's HTTPS access and closing it again are text for the
-server's administrator; Corelens runs none of them. This part is built from
-Microsoft's protocol documents and PowerShell's documentation.
+**Windows servers.** A Windows server is signed in to over SSH, through the
+server's own OpenSSH service, on the device's SSH port (22 unless another is
+set on the device). The session is the same SSH client Corelens uses for
+network devices: the server's host key is checked before any login is sent,
+remembered the first time it is seen, and a server that later shows another
+key is sent nothing. There is no second transport and no setting that
+chooses one, so no assistant, plan, tool or document can change how a server
+is reached. The login is the one saved for Windows servers, a kind of its
+own: it is never offered to a network device, a network device's login is
+never offered to a server, it is sent once, and one a server refused is not
+sent again while the application is open. The log of the login's use and a
+plan's record say that it went over SSH, and the approval card of every plan
+step for a server says so before it is approved. For a read or a plan's step
+no terminal is opened: PowerShell is started by one fixed command line
+(`powershell.exe -NoProfile -NonInteractive -Command -`), and a command is
+sent as plain text on its standard input, never on a command line. A secret
+is not part of that text and is on no command line either: it is handed to
+the server inside the encrypted session before the command, a line before
+the command reads it into a SecureString, without handing it to a cmdlet,
+and it is removed from the environment of the PowerShell that runs the
+command before the command's first line, so the command and what it starts
+do not find it there. The PowerShell that started that one, which read the
+secret from the session, keeps it in its own environment until the command
+has ended: for that long an administrator of the server, or the same
+account, could read it from that process. If it did not arrive, PowerShell is ended before the command and
+nothing of it is run. A secret is one line, and one holding a line break or
+a control character is refused before anything is sent. Handing a secret
+over, and having a command read as UTF-8, depends on the shell that answers
+SSH on the server: PowerShell and `cmd.exe` are known, and behind any other
+a step with a secret or a command outside plain ASCII is refused.
+A command that outlasts its time limit or writes more than is kept is ended
+on the server by its process number, and the answer says whether that
+worked. The same is done where the connection is lost while a command runs
+(Corelens signs in again to end it), where Stop in Ask AI gives a read up,
+and where the application is closed while one runs. A plan's step is sent
+only to the SSH port its approval card showed. This was checked against a real server with PowerShell as its
+SSH shell and with `cmd.exe` as its SSH shell. PowerShell
+on the server runs under the server's own execution policy, which Corelens
+does not override. Switching the server's SSH service on and off is the
+server administrator's work, described in the user guide; Corelens runs none
+of it, and a plan is refused a line that touches that service.
 
 **Local only** keeps every question on this computer. It holds for a project
 when this computer's switch or the switch of the project's workspace is on.

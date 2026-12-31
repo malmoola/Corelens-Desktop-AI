@@ -119,10 +119,11 @@ check("a change the plan makes opens no dialog of its own", (await page.locator(
 // ------------------------------------------------- the review of a part
 const one = plan({ status: "review", pause: true, slots: [] });
 one.steps[0] = { ...one.steps[0], status: "done", output: "> show config running\nAD" };
-one.steps[1] = { ...one.steps[1], transport: "https" };
+one.steps[1] = { ...one.steps[1], transport: "ssh", sshPort: 2222 };
 await emit("corelens://plan", one);
 await settle(page);
 check("a part that ends waits for a review", /This part is done and checked/.test(await text()) && /1 of 2 steps passed/.test(await text()));
+check("a step for a Windows server says on the card that it goes over SSH", /Goes to DC-1 over SSH, port 2222, and to no other port/.test(await card.locator('[data-field="plan-transport"]').first().textContent().catch(() => "")), await card.locator('[data-field="plan-transport"]').count());
 check("a plan still under way does not ask for the server to be closed", (await card.locator('[data-hint="plan-close-access"]').count()) === 0);
 await card.locator('[data-field="plan-review-note"]').fill("looks right");
 await card.locator('[data-action="plan-continue"]').click();
@@ -132,7 +133,7 @@ check("Continue sends the note", JSON.stringify((await sent("plan_continue")).ma
 // ------------------------------------------------- a failed step, put away and back
 const bad = plan({ status: "stopped", slots: [] });
 bad.steps[0] = { ...bad.steps[0], status: "done", sent: true };
-bad.steps[1] = { ...bad.steps[1], status: "failed", message: "Access is denied", output: "> New-ADGroup", transport: "https" };
+bad.steps[1] = { ...bad.steps[1], status: "failed", message: "Access is denied", output: "> New-ADGroup", transport: "ssh" };
 await page.keyboard.press("Escape");
 await settle(page);
 check("Escape puts the card away and decides nothing", (await card.count()) === 0 && (await sent("plan_decide")).length === 1);
@@ -140,7 +141,7 @@ await emit("corelens://plan", bad);
 await settle(page);
 check("a failed step opens it again, with why", (await card.count()) === 1 && /Access is denied/.test(await text()));
 check("and offers to have the AI put it right", (await card.locator('[data-action="plan-ask-repair"]').count()) === 1);
-check("a plan on a Windows server that has ended reminds to turn the access off again", (await card.locator('[data-hint="plan-close-access"]').count()) === 1 && /turn it off again now/.test(await card.locator('[data-hint="plan-close-access"]').innerText()));
+check("a plan on a Windows server that has ended reminds to turn the access off again", (await card.locator('[data-hint="plan-close-access"]').count()) === 1 && /switch it off again now/.test(await card.locator('[data-hint="plan-close-access"]').innerText()));
 // ------------------------------------------------- a repair with new lines
 const fix = plan({ status: "repair", slots: [] });
 fix.steps = [{ ...fix.steps[0], status: "done", sent: true }, step({ target: "DC-1", title: "Make it again", kind: "windows", partNo: 1, repair: true, commands: ["New-ADGroup -Name Firewall-Admins -GroupScope DomainLocal"], undo_note: "x" }), { ...fix.steps[1], status: "failed" }];

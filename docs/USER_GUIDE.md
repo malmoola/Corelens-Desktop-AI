@@ -1257,7 +1257,14 @@ subnets listed and that box not ticked, only the addresses you start from are
 logged in to, and their neighbours are drawn. A Windows computer is sent no
 login at all, whatever is ticked under Log in to: an address nothing has
 identified yet is first looked at for the ports only Windows listens on, and
-an SSH server that says it runs on Windows is left before the login. A public address is never logged in to unless a subnet you list names
+an SSH server that says it runs on Windows is left before the login. Any
+other server is logged in to only where **Servers** is ticked: with it
+unticked, an address nothing has identified yet is first asked what its SSH
+server is, with nothing sent to it, and one that names a server's operating
+system (Ubuntu, Raspbian) is listed as a server that was not logged in to. A
+server whose SSH server names no operating system cannot be told from a
+network device that way; untick **Unclassified** as well to be sure nothing
+undescribed is tried. A seed you typed is still dialled. A public address is never logged in to unless a subnet you list names
 it or it is one of the seeds, so a public range in the list is permission
 rather than a boundary; its row says so, and so does the dry run. The
 permission is for a neighbour there. Under the collector, an address there
@@ -3604,53 +3611,277 @@ or interrupt needs the device's name typed. Corelens cannot take a command
 back once it is sent. It answers yes where the device asks to confirm an
 approved command, and no where it asks to save the configuration first.
 
-A Windows server is read over remote PowerShell (WinRM), over HTTPS on
-port 5986 with the server's certificate checked: issued for the device's name
-or address, by an authority this computer trusts, and in date. If the check
-fails, nothing is sent and the answer says why; Corelens does not switch to
-HTTP by itself. A server needs a certificate for its name and a WinRM HTTPS
-listener that uses it. Where a server has neither and you trust its network,
-tick **Allow unencrypted HTTP for this server** in the device's inspector,
-under **Windows server: how Corelens connects**. Over HTTP (port 5985) the
-login and the session are not protected by a certificate, and a machine that
-answers at that address can capture the login attempt, so the warning is
-shown beside the switch, on a plan's card and under every answer read that
-way. Only you can change that switch, and it is kept for that one server in
-that project on this computer.
+A Windows server is read over SSH, through the server's own OpenSSH
+service, with the login saved for Windows servers. Corelens goes to the
+device's SSH port, 22 unless you set another on the device, and checks the
+server's host key as it does for any device: the key is remembered the first
+time, and a server that later shows another key is sent no login. There is
+no other way in and nothing to choose: where SSH is not switched on, nothing
+is sent and the answer says so. The section "Windows servers: switching SSH
+on", below, says how the server's administrator switches it on and off
+again.
 
-Under the same heading the inspector shows two blocks of commands, written
-for that server and this computer, to open the server for the work and close
-it after. The first makes a WinRM listener for HTTPS on a certificate the
-server already holds and a firewall rule for TCP 5986 that lets in this
-computer's address alone; the second removes that listener and that rule.
-The server's administrator runs them on the server, in PowerShell. Corelens
-runs neither. A server with no certificate for server authentication in its
-own name needs one from your organisation's certificate authority first.
-When a plan on a Windows server has ended, its card reminds you to turn the
-access off again.
+The device's inspector says the same under **Windows server: how Corelens
+connects**, on a device drawn as a server or one whose own login is a
+Windows login. When a plan on a Windows server has ended, its card reminds
+you to switch SSH off again if it was switched on for that work alone.
 
 You can also type into a Windows server yourself. Right-click a device drawn
-as a server and choose **Connect** → **PowerShell on this Windows server**,
-or press **Open a PowerShell session** in the device's inspector under
-**Windows server: how Corelens connects**. A tab opens in the terminal beside
-the SSH sessions. It signs in the way Ask AI does: with the Windows login
-saved for that server and no other, once, over HTTPS with the certificate
-checked, or over HTTP only where you allowed that for this server, which the
-session then says on its screen. The device has to be in the saved project.
-
-This is PowerShell on the server's remote shell, not a full console. A line
-is sent when you press Enter and its answer follows within about a second.
-Backspace, Ctrl+U and the up and down arrows work on the line you are typing;
-Ctrl+C stops what is running. A statement over several lines is run by an
-empty line, as PowerShell asks with `>>`. A program that draws on the whole
-screen does not work here, and what you type in answer to a question is shown
-as you type it. What you type is yours: Corelens checks and approves nothing
-in a terminal session, here as over SSH. `exit` ends the session.
+as a server and choose **Connect** → **SSH to this Windows server**, or
+press **Open a session in the terminal** in the device's inspector under
+**Windows server: how Corelens connects**. A tab opens in the terminal like
+any other SSH session. It signs in the way Ask AI does: with the Windows
+login saved for that server and no other, once, with the host key checked
+first. No login of a network device is offered to the server, and a login
+saved for Windows servers is not offered to a network device. The device has
+to be in the saved project. What you type is yours: Corelens checks and
+approves nothing in a terminal session. `exit` ends the session.
 
 Ask AI may open an investigation to keep the work on one problem together.
 There it is a record, not a permission: it opens at once, nobody is asked,
 and the list shows it as "open (Ask AI's own record; no approval was
 needed)". An incident report can be written from it.
+
+## Windows servers: switching SSH on
+
+Corelens reaches a Windows server over SSH and no other way: Ask AI's reads,
+an approved plan's steps and the terminal's session all go through the
+server's own OpenSSH service. This section is for the server's
+administrator. Every command here is run on the server by a person. Corelens
+runs none of them.
+
+### What the server needs
+
+- Windows Server 2019 or later. OpenSSH Server is an optional feature of
+  Windows there; on Windows Server 2025 it is already installed and only
+  switched off.
+- Windows PowerShell 5.1, which those versions have.
+- TCP port 22 open from the computer Corelens runs on to the server. If the
+  server listens on another port, set that port on the device in Corelens.
+- An account that may sign in to the server. See **Which account to use**
+  at the end of this section.
+
+### Switch it on
+
+Do this on the server itself, in PowerShell opened as Administrator: press
+Start, type `powershell`, right-click **Windows PowerShell** and choose
+**Run as administrator**. A remote session, or a window that was not opened
+that way, answers "Access is denied" to the first command. To check the
+window you are in:
+
+```
+([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+```
+
+It answers `True` in a window that may go on.
+
+1. Install OpenSSH Server.
+
+```
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+```
+
+2. Start the service, and have it start with Windows.
+
+```
+Start-Service sshd
+```
+
+```
+Set-Service -Name sshd -StartupType Automatic
+```
+
+3. Check the firewall rule. Installing the feature normally makes it.
+
+```
+Get-NetFirewallRule -Name *OpenSSH-Server* | Select-Object Name, Enabled, Direction, Action
+```
+
+   Only if that shows no rule, make one:
+
+```
+New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22
+```
+
+4. Make PowerShell the shell an SSH session starts in.
+
+```
+New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -PropertyType String -Force
+```
+
+5. Check the result.
+
+```
+Get-Service sshd | Select-Object Status, StartType
+```
+
+```
+Get-WindowsCapability -Online -Name OpenSSH.Server* | Select-Object Name, State
+```
+
+   The first answers `Running` and `Automatic`, the second `Installed`.
+
+### Test it from another computer
+
+From any computer with an SSH client, with a domain account written with
+two backslashes so that the shell passes one on:
+
+```
+ssh EXAMPLE\\name@server.example.net
+```
+
+An administrator's session over SSH is already elevated: there is nothing to
+tick in Corelens for that. Three ways to see it, in that session:
+
+```
+([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+```
+
+answers `True`;
+
+```
+whoami /groups | findstr /i "High Mandatory Administrators"
+```
+
+shows `High Mandatory Level`; and a command only an administrator may run,
+such as this one, answers instead of saying "Access is denied":
+
+```
+Get-WindowsCapability -Online -Name OpenSSH.Server*
+```
+
+### Switch it off again
+
+On the server, in PowerShell opened as Administrator as above.
+
+1. Remove the shell setting.
+
+```
+Remove-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell
+```
+
+2. Stop the service.
+
+```
+Stop-Service sshd
+```
+
+3. Remove OpenSSH Server.
+
+```
+Remove-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+```
+
+4. Check the firewall rule, and remove it if it is still there.
+
+```
+Get-NetFirewallRule -Name *OpenSSH-Server*
+```
+
+```
+Remove-NetFirewallRule -Name OpenSSH-Server-In-TCP
+```
+
+**What is left behind.** The folder `C:\ProgramData\ssh` stays, with the
+server's host keys, its configuration and its logs. To remove that too:
+
+```
+Remove-Item -Recurse -Force C:\ProgramData\ssh
+```
+
+Windows may ask for a restart to finish removing the feature.
+
+**On Windows Server 2025** OpenSSH Server is part of Windows and is not
+removed. In place of step 3, switch the service off:
+
+```
+Set-Service -Name sshd -StartupType Disabled
+```
+
+**To keep it installed but off**, do steps 1 and 2 only, then:
+
+```
+Set-Service -Name sshd -StartupType Manual
+```
+
+### Confirm it is gone
+
+```
+Get-WindowsCapability -Online -Name OpenSSH.Server* | Select-Object Name, State
+```
+
+shows `NotPresent`;
+
+```
+Get-Service sshd
+```
+
+says there is no such service; and from another Windows computer
+
+```
+Test-NetConnection server.example.net -Port 22
+```
+
+fails.
+
+### What trips people up
+
+- **The install cannot find its files.** The feature is fetched from Windows
+  Update. A server that has no way to Windows Update, or is held to an
+  internal update server, needs the Features on Demand media for its version
+  of Windows as the source.
+- **Keys for administrators are kept elsewhere.** Corelens signs in with a
+  password. If you also use SSH keys, the keys of an account in the
+  Administrators group are read from
+  `C:\ProgramData\ssh\administrators_authorized_keys`, not from the
+  account's own folder.
+- **How the user name is written.** `EXAMPLE\name` or `name@example.net`. In
+  Corelens, save it that way as a **Windows server** login. On a command
+  line, the backslash is doubled, as in the test above.
+- **It is a new listening service.** Port 22 on a server is something a
+  security team wants to know about. Ask before you switch it on where
+  changes are approved, and limit the firewall rule to the addresses that
+  need it.
+
+### Which account to use
+
+Use an account made for this work, with only the rights the work needs,
+rather than a domain administrator. A read needs the right to read what is
+asked for; a plan's step needs the rights of that step and no more. Corelens
+sends the login to the server it is saved for, once, and does not try it
+again after the server refused it until you save it anew.
+
+### How a command reaches PowerShell
+
+Corelens opens no terminal on the server for Ask AI or a plan. It starts
+`powershell.exe -NoProfile -NonInteractive -Command -` and sends the command
+as plain text to PowerShell's standard input, so the command is never part
+of a command line. What the command writes and its error text come back
+apart, with its own exit code. A command that runs past its time limit, or
+writes more than Corelens keeps, is ended on the server, and the answer says
+so, or says that it may still be running where it could not be ended.
+
+A secret you typed for a plan's step is not part of that text and is on no
+command line: it is handed to the server inside the SSH session before the
+command, read into a SecureString, and removed from the PowerShell that
+runs the command before the command's first line, so the command and what
+it starts do not find it. The PowerShell that started that one keeps it in
+its own environment until the command has ended, where an administrator of
+the server could read it for that long. If a secret did not arrive, nothing of the command is run and the
+answer says so. A secret is one line: one with a line break in it is
+refused.
+
+Corelens asks the server once per sign-in which shell answers SSH there. It
+knows PowerShell (step 4 above) and `cmd.exe`, the default where step 4 was
+not done, and starts PowerShell through either so that the command is read
+as UTF-8. Behind any other shell only a command in plain ASCII with no
+secret is sent; a step with a secret, or a command with other letters, is
+refused and nothing is sent.
+
+Corelens starts PowerShell under the server's own execution policy and does
+not override it. If a command fails because that policy stopped a module
+from loading, the answer says so; on the server,
+`Get-ExecutionPolicy -List` shows which policy applies and where it is set.
 
 ## Investigations: how an assistant connected through MCP reaches a device
 

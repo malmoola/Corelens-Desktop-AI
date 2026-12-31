@@ -219,14 +219,17 @@ fn records(
     let mut one = |n: usize, s: &Step| -> Result<(), String> {
         let at = |why: String| format!("step {} ({}): {why}", n + 1, s.title.trim());
         let (device, address) = mcp::device_for(host.state, project_id, &s.device).map_err(at)?;
+        // The SSH port of the server a step goes to, where it goes to one.
+        let mut ssh_port = 0;
         if s.kind == StepKind::Windows {
-            crate::windows::server_for(
+            ssh_port = crate::windows::server_for(
                 host,
                 project_id,
                 &s.device,
                 Some(s.login.trim()).filter(|l| !l.is_empty()),
             )
-            .map_err(at)?;
+            .map_err(at)?
+            .port;
         }
         // A check is read after the change is made, which is late to learn
         // that Corelens does not send it.
@@ -238,7 +241,7 @@ fn records(
             // which needs a login saved for one: without it the plan is
             // refused here and not at the check.
             if powershell && !to_server {
-                crate::windows::server_for(
+                ssh_port = crate::windows::server_for(
                     host,
                     project_id,
                     &s.device,
@@ -250,7 +253,8 @@ fn records(
                         c.trim(),
                         s.device.trim()
                     ))
-                })?;
+                })?
+                .port;
             }
             to_server |= powershell;
             let refused = if powershell {
@@ -265,10 +269,9 @@ fn records(
                 )));
             }
         }
-        // The card says how a step reaches a Windows server, and warns
-        // where that is without a certificate.
+        // The card says how a step reaches a Windows server.
         let transport = if to_server {
-            crate::windows::transport_name(host.state, project_id, &address).to_string()
+            crate::windows::OVER.to_string()
         } else {
             String::new()
         };
@@ -302,6 +305,7 @@ fn records(
             part_no: numbers[n],
             warnings,
             transport,
+            ssh_port,
             recheck: false,
             sent: false,
             repair: false,

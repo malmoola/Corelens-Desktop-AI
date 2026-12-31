@@ -395,6 +395,10 @@ h1, h2, h3, h4, h5, h6 { line-height: 1.25; }
 /* The path gives way, never the time beside it nor the device's name, which
    is cut only where it is a long one. */
 .cv-ssh-foot-name { color: var(--text-dim); font-weight: 600; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+/* Whether the session in front is open, as its tab says it, and where it is. */
+.cv-ssh-foot-state { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--healthy); margin-right: -0.30769231rem; }
+.cv-ssh-foot-state.is-closed { background: var(--text-faint); }
+.cv-ssh-foot-address { flex: none; }
 .cv-ssh-foot-log { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cv-ssh-foot-alive { margin-left: auto; flex: none; }
 .cv-nav {
@@ -3083,7 +3087,21 @@ tr[data-picked="yes"] td { background: var(--hover); }
 /* Open shells, one tab each, in the bottom panel. Chrome colours —
    the terminal's own palette is handed to xterm from these same tokens. */
 .cv-ssh { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.cv-ssh-empty { padding: 0.92307692rem; }
+/* With no session: one block, set in from the panel's edge, that says what
+   opens a session over the form that does. It is as wide as it needs and no
+   wider, so on a wide dock the form does not run across the window, and it
+   is the block's own width, not the window's, that folds the form. */
+.cv-ssh-empty { padding: 1.23076923rem; overflow: auto; }
+.cv-ssh-start {
+  container-type: inline-size; width: 100%; max-width: 52rem;
+  display: flex; flex-direction: column; gap: 0.92307692rem;
+  padding: 1.07692308rem 1.23076923rem 1.23076923rem;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2);
+}
+.cv-ssh-start-head { display: flex; align-items: flex-start; gap: 0.76923077rem; }
+.cv-ssh-start-glyph { flex: none; color: var(--text-faint); margin-top: 0.15384615rem; }
+.cv-ssh-start-title { margin: 0; font-size: var(--text-lg); font-weight: 600; color: var(--text); }
+.cv-ssh-start-line { margin: 0.15384615rem 0 0; font-size: var(--text-sm); color: var(--text-dim); max-width: 70ch; }
 .cv-ssh-tabs { flex: 0 0 auto; padding: 0.30769231rem 0.61538462rem 0; gap: 0.15384615rem; flex-wrap: wrap; }
 .cv-ssh-tab { display: inline-flex; align-items: stretch; }
 /* A tab on its way to a new place, and the place it would take. */
@@ -3098,17 +3116,34 @@ tr[data-picked="yes"] td { background: var(--hover); }
   padding: 0 0.46153846rem; font-size: var(--text-lg); line-height: 1;
 }
 .cv-ssh-close:hover { color: var(--down); }
-/* The console's own row: the button, and the port and speed it will use. */
-.cv-ssh-console {
-  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.61538462rem;
-  padding: 0.30769231rem 0.61538462rem;
-}
+/* The console's own controls: the port and the speed it will use, then the
+   button that opens it. In the empty tab each label is over its field and
+   the button is level with the fields; in the toolbar it is one group. */
 .cv-ssh-console select { min-width: 7rem; max-width: 22rem; }
+.cv-ssh-console.is-stacked { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.76923077rem; }
+.cv-ssh-console.is-stacked .cv-field { flex: 0 0 auto; min-width: 0; margin-bottom: 0; }
+.cv-ssh-console.is-stacked > .cv-btn { min-height: 2.46153846rem; padding-inline: 1.23076923rem; font-size: var(--text-md); font-weight: 600; }
+/* The toolbar under the tabs: two rows, each a line of groups. What is done
+   with the sessions, then how they look and behave. A group stays together
+   while there is room and its groups are further apart than its controls,
+   which is what tells them apart; a row that has no room wraps by group. */
 .cv-ssh-controls {
-  flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.76923077rem;
-  padding: 0.30769231rem 0.61538462rem 0.46153846rem; border-bottom: 1px solid var(--line);
+  flex: 0 0 auto; display: flex; flex-direction: column; gap: 0.38461538rem;
+  padding: 0.46153846rem 0.61538462rem; border-bottom: 1px solid var(--line);
 }
-.cv-ssh-controls .cv-field { margin-bottom: 0; flex: 0 0 auto; }
+.cv-ssh-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.38461538rem 1.38461538rem; }
+.cv-ssh-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.38461538rem 0.61538462rem; min-width: 0; }
+.cv-ssh-actions .cv-ssh-group { gap: var(--space-1); }
+/* In the toolbar a label stands before its field, on the field's line: a
+   row of controls is then one line high, and every word in it is level. */
+.cv-ssh-bar .cv-field { flex: 0 0 auto; flex-direction: row; align-items: center; gap: 0.46153846rem; min-width: 0; margin-bottom: 0; }
+.cv-ssh-bar .cv-field > span { white-space: nowrap; }
+.cv-ssh-bar .cv-field > select.cv-input { width: auto; min-width: 0; max-width: 16rem; }
+.cv-ssh-bar .cv-input { padding-block: 0.23076923rem; min-height: 2.15384615rem; }
+/* How the sessions look and behave is set once and left: said smaller and
+   dimmer than what is done with them. */
+.cv-ssh-options { font-size: var(--text-sm); color: var(--text-dim); }
+.cv-ssh-options .cv-check-inline { font-size: var(--text-sm); color: var(--text-dim); }
 /* Ask the assistant about the terminal: three buttons kept together. */
 .cv-ssh-copilot { display: inline-flex; gap: var(--space-1); flex-wrap: wrap; }
 .cv-ssh-size .cv-input { width: 5.5em; min-width: 0; }
@@ -3128,9 +3163,30 @@ tr[data-picked="yes"] td { background: var(--hover); }
 /* A problem in the Connect form, and the question before sending to several. */
 /* Under the tabs' own controls it stands in as they do; an empty panel has
    that room round it already. */
-.cv-ssh > .cv-ssh-connect { flex: 0 0 auto; padding: 0.46153846rem 0.61538462rem; border-bottom: 1px solid var(--line); }
-.cv-ssh-empty > .cv-ssh-connect { padding: 0; border-bottom: 0; }
-.cv-ssh-connect .cv-problem { flex: 1 0 100%; margin: 0; color: var(--down); }
+.cv-ssh > .cv-ssh-connect { flex: 0 0 auto; padding: 0.61538462rem 0.61538462rem 0.76923077rem; border-bottom: 1px solid var(--line); container-type: inline-size; }
+/* The Connect form: four columns in two rows, where the session goes over
+   who logs in, so the address is over the saved login and the protocol and
+   port over the user name and password. Every label is over its field and
+   starts at the top of its cell; what is said under a field hangs below
+   it. Where the form is narrow the two wide fields take a row each. */
+.cv-ssh-connect { display: flex; flex-direction: column; gap: 0.76923077rem; }
+.cv-ssh-connect-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start;
+  gap: 0.76923077rem 0.76923077rem; max-width: 49rem;
+}
+.cv-ssh-connect-grid > .cv-field { flex: none; min-width: 0; margin-bottom: 0; }
+.cv-ssh-connect-wide { grid-column: span 2; }
+.cv-ssh-connect-grid select.cv-input { width: 100%; }
+.cv-ssh-connect-grid .cv-cred-others { font-size: var(--text-xs); line-height: 1.4; }
+@container (max-width: 34rem) {
+  .cv-ssh-connect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* The button, and beside it what becomes of a login typed here. */
+.cv-ssh-connect-go { display: flex; flex-wrap: wrap; align-items: center; gap: 0.46153846rem 0.92307692rem; }
+.cv-ssh-connect-go > .cv-btn { min-height: 2.46153846rem; padding-inline: 1.23076923rem; font-size: var(--text-md); font-weight: 600; }
+.cv-ssh-connect-go > .cv-help { margin: 0; flex: 1 1 18rem; }
+.cv-ssh-connect > .cv-help { margin: 0; }
+.cv-ssh-connect .cv-problem { margin: 0; color: var(--down); }
 .cv-ssh-send .cv-problem { margin: 0; color: var(--warning); }
 /* How many matches, and which one is selected. */
 .cv-ssh-find-said { color: var(--text-dim); font-size: var(--text-sm); }
@@ -3167,12 +3223,8 @@ tr[data-picked="yes"] td { background: var(--hover); }
   cursor: pointer; padding: 0.46153846rem 0.69230769rem; font-size: var(--text-xs); color: var(--text-dim);
   text-transform: uppercase; letter-spacing: 0.06em; font-weight: 600;}
 .cv-cred-overrides > summary:hover, .cv-server-transport > summary:hover { color: var(--text); }
-/* How a Windows server is reached: the switch and its warning, inset as
-   the login above it is. */
+/* How a Windows server is reached, inset as the login above it is. */
 .cv-server-transport > :not(summary) { margin: 0.46153846rem 0.69230769rem; }
-/* The commands for the server's administrator: long lines wrap, whole. */
-.cv-access-commands { white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text; }
-[data-region="windows-access"] > * { margin: 0.46153846rem 0; }
 .cv-cred-override {
   display: flex; flex-direction: column; gap: 0.46153846rem;
   padding: 0.61538462rem 0.69230769rem; border-top: 1px solid var(--line); background: var(--bg-raised);

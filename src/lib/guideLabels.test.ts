@@ -127,6 +127,42 @@ describe('the labels the guide names', () => {
     expect(found('log')).toContain('When something goes wrong');
   });
 
+  // How SSH is switched on for a Windows server, and off again, is a
+  // section of its own that Help lists and finds, with each command whole.
+  it('gives the commands that switch SSH on for a Windows server, and off again', () => {
+    const title = 'Windows servers: switching SSH on';
+    const found = (q: string) => searchHelp(sections, q).map((s) => s.title);
+    expect(byTitle.has(title)).toBe(true);
+    for (const q of [title, 'OpenSSH', 'sshd', 'Run as administrator']) expect(found(q), q).toContain(title);
+    const code = byTitle.get(title)!.blocks.flatMap((b) => (b.kind === 'code' ? b.lines : []));
+    for (const command of [
+      'Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0',
+      'Start-Service sshd',
+      'Set-Service -Name sshd -StartupType Automatic',
+      'Get-NetFirewallRule -Name *OpenSSH-Server* | Select-Object Name, Enabled, Direction, Action',
+      'New-NetFirewallRule -Name OpenSSH-Server-In-TCP -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22',
+      'New-ItemProperty -Path "HKLM:\\SOFTWARE\\OpenSSH" -Name DefaultShell -Value "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -PropertyType String -Force',
+      'Get-Service sshd | Select-Object Status, StartType',
+      'Get-WindowsCapability -Online -Name OpenSSH.Server* | Select-Object Name, State',
+      '([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+      'whoami /groups | findstr /i "High Mandatory Administrators"',
+      'ssh EXAMPLE\\\\name@server.example.net',
+      'Remove-ItemProperty -Path "HKLM:\\SOFTWARE\\OpenSSH" -Name DefaultShell',
+      'Stop-Service sshd',
+      'Remove-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0',
+      'Remove-NetFirewallRule -Name OpenSSH-Server-In-TCP',
+      'Remove-Item -Recurse -Force C:\\ProgramData\\ssh',
+      'Set-Service -Name sshd -StartupType Disabled',
+      'Set-Service -Name sshd -StartupType Manual',
+      'Test-NetConnection server.example.net -Port 22',
+    ]) {
+      expect(code, command).toContain(command);
+    }
+    // The inspector and a plan's card send the person to it by its title.
+    expect(en['windowsServer.guide']).toContain(title);
+    expect(en['plan.closeAccess']).toContain(title);
+  });
+
   it('says that local only stops the bridge, in the guide and in Settings', () => {
     const text = guide.replace(/\s+/g, ' ');
     expect(text).toMatch(/It also turns the AI bridge off/);

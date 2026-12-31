@@ -1835,7 +1835,7 @@ pub fn get_settings(
 }
 
 /// The preferences the page may store.
-pub(crate) const SETTABLE: [&str; 65] = [
+pub(crate) const SETTABLE: [&str; 64] = [
     "backupFolder",
     "exportFolder",
     // The company folder every engineer's machine sees, where
@@ -1982,12 +1982,6 @@ pub(crate) const SETTABLE: [&str; 65] = [
     crate::connected::LOCAL_NAMES_KEY,
     // How long a slow device is waited for while signing in; seconds.
     crate::device_wait::KEY,
-    // The Windows servers of a project that may be reached over
-    // unencrypted HTTP, as one JSON list of addresses. Per project and
-    // kept on this computer, so a project brought from elsewhere never
-    // arrives with it. Written from the device's inspector only: no tool
-    // of the assistant's stores a setting.
-    crate::windows::HTTP_SERVERS,
 ];
 
 /// Stores a preference, or clears it when `value` is absent or empty.
