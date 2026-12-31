@@ -584,62 +584,40 @@ async fn a_proposal_cannot_say_how_a_server_is_reached() {
         assert!(refused.is_err(), "{name}: {refused:?}");
     }
     assert!(d.newest().is_none());
-    assert!(!crate::windows::http_allowed(&d.state, "p1", "127.0.0.1"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_windows_step_says_how_it_goes_on_its_card_and_in_its_record() {
-    use corelens_winrm::fake::{Fake, Says, Shows};
+    use crate::windows::fake::{Fake, Says};
     let login = ("reader", crate::mcp::fake_device::PASSWORD);
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
-    let https = Fake::https(login.0, login.1, Says::ok("alice\r\n"), Shows::Valid).await;
-    let http = Fake::http(login.0, login.1, Says::ok("alice\r\n")).await;
-    crate::windows::seam::set(
-        &d.state,
-        crate::windows::seam::Dial {
-            https: https.port,
-            http: http.port,
-            authority: https.authority.clone(),
-        },
-    );
+    let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
+    crate::windows::seam::set(&d.state, server.port);
 
-    // As a server is reached unless the engineer said otherwise: HTTPS.
+    // A step for a server says it goes over SSH, before it is approved.
     let _ = d.proposed(plan(vec![on_server()]), false, false).await;
     let denied = d.newest().unwrap();
-    assert_eq!(denied.steps[0].transport, "https");
+    assert_eq!(denied.steps[0].transport, "ssh");
+    // And on which port of the server, which the run is then held to.
+    assert_eq!(denied.steps[0].ssh_port, 22);
+    assert_eq!(server.seen().connections, 0);
     // A network device's step names none.
     let _ = d.proposed(plan(vec![read("version")]), false, false).await;
     assert_eq!(d.newest().unwrap().steps[0].transport, "");
-    assert_eq!(http.seen().connections, 0);
 
-    // Allowed for this server in the project's settings: the card says
-    // HTTP before it is approved, and the step then goes that way.
-    crate::db::set_project_setting(
-        &d.state.db.lock().unwrap(),
-        "p1",
-        crate::windows::HTTP_SERVERS,
-        Some(r#"["127.0.0.1"]"#),
-    )
-    .unwrap();
     let told = d
         .proposed(plan(vec![on_server()]), true, false)
         .await
         .unwrap();
     let p = d.newest().unwrap();
     assert_eq!(p.status, PlanStatus::Done, "{told}");
-    assert_eq!(p.steps[0].transport, "http");
-    assert!(
-        p.steps[0].output.contains("Unencrypted HTTP: "),
-        "{}",
-        p.steps[0].output
-    );
-    assert!(http
+    assert_eq!(p.steps[0].transport, "ssh");
+    assert!(server
         .seen()
         .scripts
         .iter()
         .any(|s| s == "Disable-ADAccount alice"));
-    assert_eq!(https.seen().logins, 0);
     // The record of the step says how it went.
     let conn = d.state.db.lock().unwrap();
     let kept = ledger::records(&conn, &ledger::project_chain("p1")).unwrap();
@@ -648,7 +626,7 @@ async fn a_windows_step_says_how_it_goes_on_its_card_and_in_its_record() {
         .rev()
         .find(|(_, kind, _, _)| kind == "plan.step")
         .unwrap();
-    assert_eq!(step.3["transport"], json!("http"));
+    assert_eq!(step.3["transport"], json!("ssh"));
 }
 
 /// A port nothing listens on.
@@ -658,6 +636,75 @@ fn closed() -> u16 {
         .local_addr()
         .unwrap()
         .port()
+}
+
+/// A plan approved before servers were reached over SSH names another way
+/// in on its steps, and one approved since names the server's SSH port.
+/// Neither approval is stretched: a step approved for another way in, or
+/// for another port than the server now keeps, is not sent over SSH, and
+/// says that the plan has to be proposed and approved again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_approved_for_another_way_in_or_another_port_is_not_sent() {
+    use crate::windows::fake::{Fake, Says};
+    let login = ("reader", crate::mcp::fake_device::PASSWORD);
+    let d = desk().await;
+    crate::mcp::roundtrip::save_windows_login(&d.state);
+    let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
+    crate::windows::seam::set(&d.state, server.port);
+    let told = d
+        .proposed(plan(vec![on_server()]), true, false)
+        .await
+        .unwrap();
+    let p = d.newest().unwrap();
+    assert_eq!(p.status, PlanStatus::Done, "{told}");
+    assert_eq!(
+        (p.steps[0].transport.as_str(), p.steps[0].ssh_port),
+        ("ssh", 22)
+    );
+    let quiet = |_: &Activity| {};
+    let silent = |_: &mcp::changes::Change| {};
+    let host = Host {
+        state: &d.state,
+        templates: None,
+        ssh_port: d.dev.port,
+        emit: &quiet,
+        changes: Some(&d.changes),
+        emit_change: &silent,
+        source: Source::Plan { id: p.id.clone() },
+        app: None,
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let before = server.seen();
+    for (transport, port, says) in [
+        ("https", 22, "another way of reaching the server (https)"),
+        ("http", 22, "another way of reaching the server (http)"),
+        ("", 22, "another way of reaching the server"),
+        ("ssh", 2222, "SSH port 2222"),
+        ("ssh", 0, "did not show one SSH port"),
+    ] {
+        let mut approved = p.clone();
+        approved.steps[0].transport = transport.into();
+        approved.steps[0].ssh_port = port;
+        run::undo(&host, &d.hub, &mut approved).await;
+        let step = &approved.steps[0];
+        assert_eq!(step.status, StepStatus::UndoFailed, "{transport} {port}");
+        assert!(
+            step.message.contains(says) && step.message.contains("Propose the plan again"),
+            "{transport} {port}: {}",
+            step.message
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let after = server.seen();
+    assert_eq!(
+        (after.connections, after.logins, after.scripts.len()),
+        (before.connections, before.logins, before.scripts.len()),
+        "nothing was sent"
+    );
+    // As it was approved, it is taken back.
+    let mut approved = p.clone();
+    run::undo(&host, &d.hub, &mut approved).await;
+    assert_eq!(approved.steps[0].status, StepStatus::Undone);
 }
 
 /// A device's own login kept as a Windows one, which a login written
@@ -689,19 +736,12 @@ async fn a_login_kept_as_a_windows_one_does_not_make_a_device_a_windows_server()
 /// it; nothing of it is typed into a network device.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_only_a_windows_server_takes_goes_to_it_as_one() {
-    use corelens_winrm::fake::{Fake, Says, Shows};
+    use crate::windows::fake::{Fake, Says};
     let login = ("reader", crate::mcp::fake_device::PASSWORD);
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
-    let https = Fake::https(login.0, login.1, Says::ok("alice\r\n"), Shows::Valid).await;
-    crate::windows::seam::set(
-        &d.state,
-        crate::windows::seam::Dial {
-            https: https.port,
-            http: closed(),
-            authority: https.authority.clone(),
-        },
-    );
+    let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
+    crate::windows::seam::set(&d.state, server.port);
     let step = json!({
         "target": "SW1", "title": "Read the account", "kind": "check",
         "check": ["Get-ADUser alice"], "expect": ["alice"], "source": "guide.md, Step 2"
@@ -709,8 +749,12 @@ async fn a_read_only_a_windows_server_takes_goes_to_it_as_one() {
     let told = d.proposed(plan(vec![step]), true, false).await.unwrap();
     let p = d.newest().unwrap();
     assert_eq!(p.status, PlanStatus::Done, "{told}");
-    assert_eq!(p.steps[0].transport, "https");
-    assert!(https.seen().scripts.iter().any(|s| s == "Get-ADUser alice"));
+    assert_eq!(p.steps[0].transport, "ssh");
+    assert!(server
+        .seen()
+        .scripts
+        .iter()
+        .any(|s| s == "Get-ADUser alice"));
     assert!(!d.dev.asked().iter().any(|l| l.contains("Get-ADUser")));
 }
 
@@ -719,19 +763,12 @@ async fn a_read_only_a_windows_server_takes_goes_to_it_as_one() {
 /// may have been disabled before the plan.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
-    use corelens_winrm::fake::{Fake, Says, Shows};
+    use crate::windows::fake::{Fake, Says};
     let login = ("reader", crate::mcp::fake_device::PASSWORD);
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     // Nothing listens where the server should be.
-    crate::windows::seam::set(
-        &d.state,
-        crate::windows::seam::Dial {
-            https: closed(),
-            http: closed(),
-            authority: None,
-        },
-    );
+    crate::windows::seam::set(&d.state, closed());
     let _ = d.proposed(plan(vec![on_server()]), true, false).await;
     let mut p = d.newest().unwrap();
     assert_eq!(
@@ -743,15 +780,8 @@ async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
     assert!(!p.steps[0].sent, "nothing of it reached the server");
 
     // The server is there again when the plan is taken back.
-    let https = Fake::https(login.0, login.1, Says::ok(""), Shows::Valid).await;
-    crate::windows::seam::set(
-        &d.state,
-        crate::windows::seam::Dial {
-            https: https.port,
-            http: closed(),
-            authority: https.authority.clone(),
-        },
-    );
+    let server = Fake::start(login.0, login.1, Says::ok("")).await;
+    crate::windows::seam::set(&d.state, server.port);
     let quiet = |_: &Activity| {};
     let silent = |_: &mcp::changes::Change| {};
     let host = Host {
@@ -766,7 +796,7 @@ async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
     };
     run::undo(&host, &d.hub, &mut p).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let seen = https.seen();
+    let seen = server.seen();
     assert!(seen.scripts.is_empty(), "{:?}", seen.scripts);
     assert_eq!(seen.logins, 0);
 }
@@ -774,19 +804,12 @@ async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
 /// One that ran is sent, and its undo is run when the plan is taken back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_undo_of_a_windows_step_that_ran_is_run() {
-    use corelens_winrm::fake::{Fake, Says, Shows};
+    use crate::windows::fake::{Fake, Says};
     let login = ("reader", crate::mcp::fake_device::PASSWORD);
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
-    let https = Fake::https(login.0, login.1, Says::ok("alice\r\n"), Shows::Valid).await;
-    crate::windows::seam::set(
-        &d.state,
-        crate::windows::seam::Dial {
-            https: https.port,
-            http: closed(),
-            authority: https.authority.clone(),
-        },
-    );
+    let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
+    crate::windows::seam::set(&d.state, server.port);
     let told = d
         .proposed(plan(vec![on_server()]), true, false)
         .await
@@ -807,7 +830,7 @@ async fn the_undo_of_a_windows_step_that_ran_is_run() {
         app: None,
     };
     run::undo(&host, &d.hub, &mut p).await;
-    assert!(https
+    assert!(server
         .seen()
         .scripts
         .iter()

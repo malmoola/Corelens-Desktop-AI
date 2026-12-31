@@ -1195,7 +1195,7 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
         ),
         (
             "terminal.rs",
-            "pub async fn windows_open(",
+            "pub async fn server_open(",
             "Action::Connect",
         ),
         ("terminal.rs", "pub fn ssh_external(", "Action::Connect"),

@@ -2246,6 +2246,124 @@ async fn a_login_refused_through_a_hop_is_not_offered_again_directly() {
     }
 }
 
+/// Something on the loopback that says `first` when a connection opens,
+/// the way an SSH server sends its version line; with it, the count of
+/// bytes sent to it.
+async fn saying(first: &'static [u8]) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&sent);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let counted = Arc::clone(&counted);
+            tokio::spawn(async move {
+                let _ = stream.write_all(first).await;
+                let mut buf = [0u8; 256];
+                while let Ok(n) = stream.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    counted.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    (port, sent)
+}
+
+/// An address reached through another device is logged in to straight
+/// from here when the hop does not land, and over telnet no hop is tried
+/// at all. Where the run does not log in to servers, that direct login is
+/// not sent to what its SSH server's version line says is a server:
+/// nothing is sent to it, and the run says why.
+#[tokio::test]
+async fn a_server_behind_a_hop_that_did_not_land_is_sent_no_direct_login() {
+    use corelens_collect::run::{hop_command, Transport};
+    let catalogs = load_dir(&repo().join("resources/catalog")).unwrap();
+    let (port, sent) = saying(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n").await;
+    let target = |transport| Target {
+        host: "127.0.0.1".into(),
+        port,
+        os_hint: Some("cisco_ios".into()),
+        role_override: None,
+        known_host_key: None,
+        transport,
+        via: vec![ViaHop {
+            host: "192.0.2.66".into(),
+            port: 22,
+            known_host_key: None,
+            hop_command: hop_command("cisco_ios", "reader", "127.0.0.1").unwrap(),
+            jump_login: None,
+        }],
+    };
+    let asks = RunOptions {
+        asks_server_before_direct: true,
+        ..RunOptions::default()
+    };
+    // The hop is tried, does not land, and the direct session is not opened.
+    let device = scripted(&catalyst_script(), "[]");
+    let mut session = device.session();
+    let run = collect_device(
+        &mut session,
+        &catalogs,
+        &target(Transport::Ssh),
+        &auth(),
+        &asks,
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("server_host"), "{:?}", run.log);
+    let opens = |d: &Scripted| d.requests().iter().filter(|r| r.as_str() == "open").count();
+    assert_eq!(opens(&device), 1, "{:?}", device.requests());
+    assert!(
+        run.log.iter().any(|l| l.contains("the hop did not land"))
+            && run.log.iter().any(|l| l.contains("is a server")
+                && l.contains("Ubuntu")
+                && l.contains("Servers is not ticked")),
+        "{:?}",
+        run.log
+    );
+    // Over telnet no hop is tried and nothing is opened at all.
+    let device = scripted(&catalyst_script(), "[]");
+    let mut session = device.session();
+    let run = collect_device(
+        &mut session,
+        &catalogs,
+        &target(Transport::Telnet),
+        &auth(),
+        &asks,
+        &Quiet,
+    )
+    .await;
+    assert_eq!(run.failure.as_deref(), Some("server_host"), "{:?}", run.log);
+    assert_eq!(opens(&device), 0, "{:?}", device.requests());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        sent.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing was sent to the server"
+    );
+
+    // A run that logs in to servers goes on to the direct session as before.
+    let device = scripted(&catalyst_script(), "[]");
+    let mut session = device.session();
+    let run = collect_device(
+        &mut session,
+        &catalogs,
+        &target(Transport::Ssh),
+        &auth(),
+        &RunOptions::default(),
+        &Quiet,
+    )
+    .await;
+    assert_ne!(run.failure.as_deref(), Some("server_host"), "{:?}", run.log);
+    assert_eq!(opens(&device), 2, "{:?}", device.requests());
+}
+
 #[test]
 fn the_hop_command_is_spelled_for_the_device_it_runs_on() {
     use corelens_collect::run::hop_command;

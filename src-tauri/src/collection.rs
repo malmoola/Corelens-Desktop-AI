@@ -1307,6 +1307,51 @@ fn direct_reads(target: &Target, run: &DeviceRun, catalogs: &[Catalog]) -> (bool
     )
 }
 
+/// The account of a server this run does not log in to, which was sent
+/// nothing.
+fn server_host_run(host: &str, why: &str) -> DeviceRun {
+    DeviceRun {
+        host: host.to_string(),
+        failure: Some(corelens_collect::failure::SERVER_HOST.into()),
+        log: vec![format!(
+            "{host} is a server ({why}); Servers is not ticked under Log in to, so no login was sent"
+        )],
+        ..Default::default()
+    }
+}
+
+/// Whether an address is asked what its SSH server is before it is sent a
+/// login this machine sends it itself: nothing says it is a network
+/// device (`unknown`), this run does not log in to servers, and the
+/// person did not name it. One dialled from here is asked before the
+/// run; one reached through other devices is asked where the run would
+/// next log in to it directly ([`RunOptions::asks_server_before_direct`]).
+fn asks_whether_a_server(unknown: bool, origin: Origin, logs_into_servers: bool) -> bool {
+    unknown && !logs_into_servers && origin != Origin::Named
+}
+
+/// The account of `host` where its SSH server's version line says it is a
+/// server: nothing was sent to it. `None` where the line does not say so,
+/// or none came, and the run goes on to it as to any address.
+async fn held_as_server(
+    host: &str,
+    transport: corelens_collect::run::Transport,
+    port: u16,
+) -> Option<DeviceRun> {
+    use corelens_discover::windowshost::{answers_as_server, LOOK};
+    let why = answers_as_server(host, ssh_port_to_ask(transport, port), LOOK * 3).await?;
+    Some(server_host_run(host, &why))
+}
+
+/// The port a server's SSH version line is read on before a login: the one
+/// the run's SSH logins go to, or 22 where the run uses telnet alone.
+fn ssh_port_to_ask(transport: corelens_collect::run::Transport, port: u16) -> u16 {
+    match transport {
+        corelens_collect::run::Transport::Telnet => 22,
+        _ => first_login_port(transport, port),
+    }
+}
+
 /// The account of a Windows computer, which was sent nothing.
 fn windows_host_run(host: &str, why: &str) -> DeviceRun {
     DeviceRun {
@@ -1468,6 +1513,8 @@ mod snmp_fallback_tests {
     use corelens_collect::run::Quiet;
     use corelens_discover::snmp_collect::SnmpTable;
     use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     /// A run given an API login reads a FortiGate's policy and objects over
     /// REST and does not ask them over SSH as well; a run without one asks
@@ -1557,6 +1604,106 @@ mod snmp_fallback_tests {
         );
     }
 
+    /// With Servers not ticked, an address nothing describes is asked what
+    /// its SSH server is before a login this machine sends it; one the
+    /// person named and one a collected device describes as a network
+    /// device are not. How it is reached does not decide it: one reached
+    /// through other devices is asked before the direct login that follows
+    /// a hop that did not land.
+    #[test]
+    fn an_undescribed_address_is_asked_whether_it_is_a_server_only_where_servers_is_unticked() {
+        for origin in [Origin::Swept, Origin::Followed] {
+            assert!(asks_whether_a_server(true, origin, false), "{origin:?}");
+            assert!(
+                !asks_whether_a_server(true, origin, true),
+                "Servers is ticked"
+            );
+            assert!(
+                !asks_whether_a_server(false, origin, false),
+                "a network device"
+            );
+        }
+        assert!(
+            !asks_whether_a_server(true, Origin::Named, false),
+            "the person named it"
+        );
+        // The run is told to ask where a job is reached through devices,
+        // and the job itself is asked beforehand only where it is dialled
+        // from here.
+        let source = include_str!("collection.rs");
+        assert!(source.contains(
+            "asks_server_before_direct: job.ask_server\n                    && !asked.remembered_os.contains_key(host),"
+        ));
+        assert!(source.contains("if job.ask_server\n                && job.target.via.is_empty()"));
+    }
+
+    /// Something on the loopback that says `first` when a connection opens;
+    /// with it, the count of bytes sent to it.
+    async fn saying(first: &'static [u8]) -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&sent);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let counted = Arc::clone(&counted);
+                tokio::spawn(async move {
+                    let _ = stream.write_all(first).await;
+                    let mut buf = [0u8; 256];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        counted.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        (port, sent)
+    }
+
+    /// A server is held before anything is sent to it, with an account that
+    /// says why; a network device's version line holds nothing.
+    #[tokio::test]
+    async fn a_server_is_held_before_a_login_by_what_its_ssh_server_says() {
+        use corelens_collect::run::Transport;
+        let (port, sent) = saying(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n").await;
+        for transport in [Transport::Ssh, Transport::SshThenTelnet] {
+            let run = held_as_server("127.0.0.1", transport, port)
+                .await
+                .expect("a server");
+            assert_eq!(
+                run.failure.as_deref(),
+                Some(corelens_collect::failure::SERVER_HOST)
+            );
+            assert!(
+                run.log[0].contains("Servers is not ticked") && run.log[0].contains("Ubuntu"),
+                "{}",
+                run.log[0]
+            );
+            assert!(run.os.is_none() && run.plan.is_none());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        for device in [
+            &b"SSH-2.0-OpenSSH_8.4p1 Debian-5\r\n"[..],
+            b"SSH-2.0-Cisco-1.25\r\n",
+        ] {
+            let (port, _) = saying(device).await;
+            assert!(held_as_server("127.0.0.1", Transport::Ssh, port)
+                .await
+                .is_none());
+        }
+        // A run that uses telnet alone asks the SSH port, 22, and not the
+        // port its logins go to.
+        assert_eq!(ssh_port_to_ask(Transport::Telnet, 2323), 22);
+        assert_eq!(ssh_port_to_ask(Transport::Ssh, 2222), 2222);
+    }
+
     #[test]
     fn only_a_session_that_could_not_open_falls_back() {
         let r = |f: Option<&str>, os: Option<&str>| DeviceRun {
@@ -1583,6 +1730,10 @@ mod snmp_fallback_tests {
         assert!(
             !snmp_eligible(&windows_host_run("192.0.2.9", "it says so")),
             "a Windows computer is sent no SNMP login either"
+        );
+        assert!(
+            !snmp_eligible(&server_host_run("192.0.2.9", "it says so")),
+            "nor is a server this run does not log in to"
         );
         assert!(!snmp_eligible(&r(None, Some("cisco_ios"))));
         assert!(!snmp_eligible(&r(Some("unrecognised"), None)), "SSH worked");
@@ -2329,6 +2480,11 @@ struct CollectJob {
     /// Nothing collected, and no run before this one, says what it is: it
     /// may be a Windows computer, and is looked at before it is sent a login.
     unknown: bool,
+    /// It may be a server, and this run logs in to none: its SSH server's
+    /// version line is read before it is sent a login. Never for a target
+    /// the person named, nor for one reached through another device, whose
+    /// address cannot be asked from here.
+    ask_server: bool,
     /// The device, and the devices its session goes through, held while
     /// it is collected.
     hold: corelens_collect::follow::Hold,
@@ -2615,6 +2771,12 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
         // answers on it here would be another computer.
         let unknown = !self.frontier.class_of(&host).is_infrastructure()
             && !target.via.first().is_some_and(|v| v.is_jump_server());
+        let ask_server = asks_whether_a_server(
+            unknown,
+            origin,
+            self.frontier
+                .logs_into(corelens_discover::types::DeviceClass::Server),
+        );
         self.flying += 1;
         Next::Job(CollectJob {
             host,
@@ -2627,6 +2789,7 @@ impl corelens_collect::pool::Coordinator for Collecting<'_> {
             origin,
             identified,
             unknown,
+            ask_server,
             hold,
         })
     }
@@ -3255,6 +3418,8 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                     job.origin,
                     asked.remembered_os.contains_key(host),
                 ),
+                asks_server_before_direct: job.ask_server
+                    && !asked.remembered_os.contains_key(host),
                 ..asked.clone()
             };
             let options = &own_options;
@@ -3263,6 +3428,25 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                 use corelens_discover::windowshost::{listens_as_windows, LOOK};
                 if let Some(why) = listens_as_windows(host, LOOK).await {
                     let run = windows_host_run(host, why);
+                    return (
+                        slot,
+                        Collected {
+                            job,
+                            run: Some(run),
+                            lost: false,
+                            cut: false,
+                        },
+                    );
+                }
+            }
+            // The same for a server where Servers is not ticked: what its
+            // SSH server says first, read with nothing sent.
+            if job.ask_server
+                && job.target.via.is_empty()
+                && !asked.remembered_os.contains_key(host)
+            {
+                let held = held_as_server(host, job.target.transport, job.target.port).await;
+                if let Some(run) = held {
                     return (
                         slot,
                         Collected {
@@ -4166,6 +4350,8 @@ fn begin_collection(
         pace: run_pace(&input),
         keeps_capture: diagnostic.is_some(),
         only: None,
+        // Said per device, where the run sends it.
+        asks_server_before_direct: false,
     };
     // Following neighbours, when asked; otherwise the targets alone.
     let following = input.follow.is_some();

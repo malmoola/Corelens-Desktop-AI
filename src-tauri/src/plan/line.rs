@@ -840,10 +840,15 @@ fn together(all: &[Command]) -> Result<(), String> {
         {
             return Err("it makes a program run at every sign-in".into());
         }
+        if low.contains("sshd") || low.contains("openssh") {
+            return Err(
+                "it touches the server's SSH service, which Corelens reaches the server over"
+                    .into(),
+            );
+        }
         if low.contains("winrm") || low.contains("wsman") {
             return Err(
-                "it touches Windows remote management, which Corelens reaches the server over"
-                    .into(),
+                "it touches Windows remote management, another way in to the server".into(),
             );
         }
     }

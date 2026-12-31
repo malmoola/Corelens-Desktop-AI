@@ -40,7 +40,7 @@ export function secretLabel(slot: PlanSlot): string {
  */
 export function remindsToCloseAccess(plan: Plan): boolean {
   return ['done', 'stopped', 'takenBack', 'interrupted'].includes(plan.status)
-    && plan.steps.some((s) => s.transport === 'https' || s.transport === 'http');
+    && plan.steps.some((s) => s.transport === 'ssh');
 }
 
 const FENCE = '```';
@@ -56,8 +56,7 @@ export function planReport(plan: Plan): string {
   if (plan.decisions.length) lines.push('', `## ${t('plan.decisions')}`, ...plan.decisions.map((d) => `- ${d}`));
   plan.steps.forEach((s, i) => {
     lines.push('', `## ${i + 1}. ${s.target}: ${s.title}`, t('plan.source', { source: s.source }));
-    if (s.transport === 'https') lines.push(t('plan.transport.https'));
-    if (s.transport === 'http') lines.push(t('plan.transport.http', { device: s.target }));
+    if (s.transport === 'ssh') lines.push(t('plan.transport.ssh', { device: s.target }));
     const block = (title: string, text: string) => {
       if (text.trim()) lines.push('', title, '', FENCE, text.trimEnd(), FENCE);
     };

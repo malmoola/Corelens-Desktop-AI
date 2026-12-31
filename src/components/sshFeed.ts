@@ -336,12 +336,12 @@ export function reopenIn(tabId: string, newId: string, opened?: Parameters<Retur
  * port, protocol and way through, not a console. The one in front where it
  * is one of them, else the newest.
  */
-export function endedTabFor(where: { address: string; port?: number; telnet?: boolean; windows?: boolean; via?: string }): SshTab | undefined {
+export function endedTabFor(where: { address: string; port?: number; telnet?: boolean; server?: boolean; via?: string }): SshTab | undefined {
   const { sshSessions, sshActive } = useStore.getState();
   const same = sshSessions.filter((tab) =>
     tab.status === 'closed' && !tab.console && !terminals.get(tab.id)?.reconnecting &&
     tab.address === where.address && (tab.port ?? null) === (where.port ?? null) &&
-    Boolean(tab.telnet) === Boolean(where.telnet) && Boolean(tab.windows) === Boolean(where.windows) && (tab.via?.address ?? null) === (where.via ?? null));
+    Boolean(tab.telnet) === Boolean(where.telnet) && Boolean(tab.server) === Boolean(where.server) && (tab.via?.address ?? null) === (where.via ?? null));
   return same.find((tab) => tab.id === sshActive) ?? same[same.length - 1];
 }
 

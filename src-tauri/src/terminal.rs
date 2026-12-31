@@ -267,9 +267,9 @@ impl Sessions {
     }
 
     /// Tells every session to end and waits, no longer than `within`, for
-    /// them to have ended: a shell on a Windows server is ended on the
-    /// server by a message of its own, and one that is only dropped stays
-    /// there until the server gives it up. Says how many were still open.
+    /// them to have ended: a session ends by telling the device so, and
+    /// one that is only dropped stays open there until the device gives
+    /// it up. Says how many were still open.
     pub async fn end_all(&self, within: Duration) -> usize {
         let open = || self.0.lock().map(|m| m.len()).unwrap_or(0);
         if self.close_all() == 0 {
@@ -466,6 +466,31 @@ pub async fn ssh_open(
     keep_awake: Option<bool>,
     device_id: Option<String>,
 ) -> CmdResult<String> {
+    // A login saved for Windows servers goes to a server of the project
+    // and to nothing else: alone, once, the way `server_open` sends it,
+    // and no login of a network device follows it.
+    if let (Some(id), None) = (credential_id.as_deref(), login.as_ref()) {
+        if crate::vault_commands::credential_kind(&state, id)
+            .is_ok_and(|kind| kind == crate::vault_commands::WINDOWS)
+        {
+            let Some(device_id) = device_id else {
+                return Err(SERVER_LOGIN_ELSEWHERE.into());
+            };
+            if via.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                return Err("A Windows server is signed in to directly, not through a neighbour: its login is sent to the server alone.".into());
+            }
+            return server_open(
+                app,
+                state,
+                device_id,
+                cols,
+                rows,
+                keepalive_seconds,
+                keep_awake,
+            )
+            .await;
+        }
+    }
     crate::licence::permit(&state, crate::licence::Action::Connect)?;
     state.limiter.allow(crate::ratelimit::Job::SshSession)?;
     // Which project this login is for: one closed before the login lands
@@ -751,24 +776,26 @@ pub async fn telnet_open(
     )
 }
 
-/// Opens a PowerShell session on a Windows server of the project and
+/// Said where a login saved for Windows servers is chosen for an address
+/// that is no device of the project.
+const SERVER_LOGIN_ELSEWHERE: &str = "That login is saved for Windows servers, so it is sent only to a server drawn in the project: open the session from the server's own Connect menu.";
+
+/// Opens a session on a Windows server of the project, over SSH, and
 /// returns the id of the session.
 ///
 /// The server is a device of the open project, signed in to as Ask AI
-/// signs in to it: with the Windows login saved on the device, or the one
-/// saved for Windows servers, once; over HTTPS with the server's
-/// certificate checked, or over HTTP where the person allowed that for
-/// this server, which the session says on its screen. No login is typed
-/// here and none of a network device is offered. The session is the
-/// terminal's like any other: typed into with `ssh_send`, logged with
-/// `ssh_log_start` and closed with `ssh_close`. The server's remote shell
-/// has no console, so a line is edited here and sent when Enter is
-/// pressed.
+/// signs in to it: through its own SSH service, with the Windows login
+/// saved on the device, or the one saved for Windows servers, once, its
+/// host key checked first. No login is typed here, none of a network
+/// device is offered, and no other login follows one the server refused.
+/// The session is the terminal's like any other SSH session.
 #[tauri::command]
-pub async fn windows_open(
+pub async fn server_open(
     app: AppHandle,
     state: State<'_, AppState>,
     device_id: String,
+    cols: Option<u32>,
+    rows: Option<u32>,
     keepalive_seconds: Option<u64>,
     keep_awake: Option<bool>,
 ) -> CmdResult<String> {
@@ -786,11 +813,17 @@ pub async fn windows_open(
             stage: "connecting".into(),
         },
     );
-    let typed = crate::windows::typed(&state, &project, &server)
-        .await
-        .map_err(crate::windows::for_person)?;
+    let shell = crate::windows::shell(
+        &state,
+        &project,
+        &server,
+        cols.unwrap_or(120),
+        rows.unwrap_or(30),
+    )
+    .await
+    .map_err(crate::windows::for_person)?;
     if left_meanwhile(epoch, crate::commands::project_epoch()) {
-        typed.close().await;
+        shell.close().await;
         return Err(
             "The project was closed before the login finished, so the session was closed.".into(),
         );
@@ -799,8 +832,8 @@ pub async fn windows_open(
     start_session(
         &app,
         &state,
-        "windows",
-        Line::Windows(Box::new(typed)),
+        "ssh",
+        Line::Ssh(shell),
         Who {
             address: server.address,
             device,
@@ -810,12 +843,11 @@ pub async fn windows_open(
     )
 }
 
-/// A live command line: an SSH shell, a telnet session or PowerShell on a
-/// Windows server, read from and typed into the same way.
+/// A live command line: an SSH shell or a telnet session, read from and
+/// typed into the same way.
 enum Line {
     Ssh(Shell),
     Telnet(TelnetShell),
-    Windows(Box<corelens_winrm::typed::Typed>),
 }
 
 impl Line {
@@ -823,7 +855,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.read().await,
             Line::Telnet(t) => t.read().await,
-            Line::Windows(w) => w.read().await,
         }
     }
 
@@ -831,12 +862,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.send(bytes).await,
             Line::Telnet(t) => t.send(bytes).await,
-            // Shown at once and sent a line at a time; a session that has
-            // ended says so where it is read.
-            Line::Windows(w) => {
-                w.send(bytes);
-                Ok(())
-            }
         }
     }
 
@@ -845,8 +870,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.waiting(),
             Line::Telnet(t) => t.waiting(),
-            // Nothing waits here: a line goes when it is complete.
-            Line::Windows(_) => Waiting::default(),
         }
     }
 
@@ -854,8 +877,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.resize(cols, rows).await,
             Line::Telnet(t) => t.resize(cols, rows).await,
-            // The remote shell has no window to be told the size of.
-            Line::Windows(_) => Ok(()),
         }
     }
 
@@ -866,8 +887,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.stay_awake(awake).await,
             Line::Telnet(t) => t.stay_awake(awake).await,
-            // It is heard all the time, which is what keeps it up.
-            Line::Windows(_) => Ok(true),
         }
     }
 
@@ -875,7 +894,6 @@ impl Line {
         match self {
             Line::Ssh(s) => s.close().await,
             Line::Telnet(t) => t.close().await,
-            Line::Windows(w) => w.close().await,
         }
     }
 }
@@ -1690,6 +1708,9 @@ fn logged(e: &SshError) -> String {
         }
         SshError::HostKeyChanged(_) => "the host key is not the one remembered".into(),
         SshError::AuthFailed { .. } => "the login was refused".into(),
+        SshError::NoPasswordLogin { offered, .. } => {
+            format!("no password login is taken (offered: {offered}); none was sent")
+        }
         SshError::EnableRefused { .. } => "the enable password was refused".into(),
         SshError::EnableMissing { .. } => {
             "an enable password was asked for and none was given".into()
@@ -1723,6 +1744,9 @@ fn logged(e: &SshError) -> String {
         }
         SshError::Hop { .. } => "the way through another device did not land".into(),
         SshError::WindowsHost { .. } => "a Windows computer; no login was sent".into(),
+        SshError::ServerHost { .. } => {
+            "a server, and Servers is not ticked; no login was sent".into()
+        }
         SshError::KeyExchange { again, .. } => format!(
             "the key exchange did not complete{}",
             if *again {
@@ -1778,12 +1802,14 @@ fn failed_at(e: &SshError) -> Option<&str> {
         SshError::Connect { host, .. }
         | SshError::ConnectTimeout { host, .. }
         | SshError::AuthFailed { host }
+        | SshError::NoPasswordLogin { host, .. }
         | SshError::AuthTimeout { host, .. }
         | SshError::NoPrompt { host }
         | SshError::Protocol { host, .. }
         | SshError::Unanswered { host, .. }
         | SshError::KeyExchange { host, .. }
-        | SshError::WindowsHost { host, .. } => Some(host),
+        | SshError::WindowsHost { host, .. }
+        | SshError::ServerHost { host, .. } => Some(host),
         _ => None,
     }
 }
@@ -4376,31 +4402,16 @@ mod closing_tests {
         assert_eq!(before.elapsed(), TELL_WAIT);
     }
 
-    /// A PowerShell session on a Windows server is ended on the server
-    /// before the application goes: dropped, its shell stayed there until
-    /// the server gave it up.
+    /// Every session is told to end and waited for before the
+    /// application goes: one that is only dropped stays open on its
+    /// device until the device gives it up.
     #[tokio::test(flavor = "multi_thread")]
-    async fn ending_every_session_ends_a_windows_shell_on_its_server() {
-        use corelens_winrm::fake::{Fake, Says};
-        // Nobody's login: the fake server knows it and nothing else does.
-        let (login, word) = ("EXAMPLE\\reader", "not-a-real-password");
-        let server = Fake::http(login, word, Says::ok("")).await;
-        let session = corelens_winrm::Session::connect(
-            "127.0.0.1",
-            server.port,
-            &corelens_winrm::Transport::Http,
-            login,
-            word,
-        )
-        .await
-        .unwrap();
-        let typed = corelens_winrm::typed::Typed::start(session.shell().await.unwrap());
+    async fn ending_every_session_waits_until_each_has_ended() {
         let all = Arc::new(Sessions::default());
-        let (to_device, instructions) = mpsc::channel(64);
-        let (close, closing) = watch::channel(false);
-        let queued = Arc::new(AtomicUsize::new(0));
+        let (to_device, _instructions) = mpsc::channel(64);
+        let (close, mut closing) = watch::channel(false);
         all.insert(
-            "windows-1".into(),
+            "ssh-1".into(),
             Session {
                 to_device,
                 close,
@@ -4412,27 +4423,43 @@ mod closing_tests {
             },
         )
         .unwrap();
-        let running = Running {
-            id: "windows-1".into(),
-            instructions,
-            closing,
-            queued,
-            tail: Arc::new(Mutex::new(Tail::new())),
-            every: None,
-            awake: corelens_discover::awake::KeepAwake::new(false),
-            over: Over::of("windows"),
-            ended_at: "192.0.2.10".into(),
-        };
+        // The session's own task: told to close, it takes a moment to
+        // tell its device, and only then is it gone from the registry.
         let registry = Arc::clone(&all);
+        let ended = Arc::new(AtomicUsize::new(0));
+        let said = Arc::clone(&ended);
         tokio::spawn(async move {
-            run_line(Line::Windows(Box::new(typed)), running, |_| {}).await;
-            registry.remove("windows-1");
+            while !*closing.borrow() {
+                if closing.changed().await.is_err() {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            said.fetch_add(1, Ordering::SeqCst);
+            registry.remove("ssh-1");
         });
-        assert_eq!(server.seen().deleted, 0);
+        assert_eq!(ended.load(Ordering::SeqCst), 0);
         assert_eq!(all.end_all(Duration::from_secs(20)).await, 0);
-        assert_eq!(server.seen().deleted, 1);
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
         // With nothing open there is nothing to wait for.
         assert_eq!(all.end_all(Duration::from_secs(20)).await, 0);
+        // One that does not end in time is counted, not waited on for ever.
+        let (to_device, _instructions) = mpsc::channel(64);
+        let (close, _closing) = watch::channel(false);
+        all.insert(
+            "ssh-2".into(),
+            Session {
+                to_device,
+                close,
+                typed: Arc::new(Typed::new(Waiting::default())),
+                address: "192.0.2.11".into(),
+                device: None,
+                tail: Arc::new(Mutex::new(Tail::new())),
+                project: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(all.end_all(Duration::from_millis(200)).await, 1);
     }
 
     /// What is typed at a device that takes nothing is refused past the

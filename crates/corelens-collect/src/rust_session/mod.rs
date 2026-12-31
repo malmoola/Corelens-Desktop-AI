@@ -782,6 +782,7 @@ fn not_opened(e: &SshError) -> Option<&'static str> {
         // No route to it, or the system's own wait ran out: nothing answered.
         SshError::Connect { .. } => Some(crate::failure::NO_ANSWER),
         SshError::WindowsHost { .. } => Some(crate::failure::WINDOWS_HOST),
+        SshError::ServerHost { .. } => Some(crate::failure::SERVER_HOST),
         _ => None,
     }
 }
@@ -790,7 +791,9 @@ fn not_opened(e: &SshError) -> Option<&'static str> {
 fn ssh_failure(e: SshError) -> (&'static str, String) {
     match e {
         SshError::HostKeyChanged(why) => ("host_key", format!("{why} Nothing was sent.")),
-        e @ SshError::AuthFailed { .. } => ("auth", e.to_string()),
+        e @ (SshError::AuthFailed { .. } | SshError::NoPasswordLogin { .. }) => {
+            ("auth", e.to_string())
+        }
         e @ (SshError::ConnectTimeout { .. }
         | SshError::AuthTimeout { .. }
         | SshError::Unanswered { .. }) => ("timeout", e.to_string()),

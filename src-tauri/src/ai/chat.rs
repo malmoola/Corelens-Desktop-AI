@@ -67,7 +67,7 @@ packet any 'host 192.0.2.1' 4 20`, level 1 or 4, a count of at most 100); on PAN
 policy matches; on ASA `packet-tracer input`; `dir` on Cisco and Arista. Write words out in full. If one is refused, \
 read why and send a form that is not, before you leave it to the engineer.\n\
 - A Windows server (a domain controller, a certificate authority, NPS) is read with run_windows_read, one PowerShell \
-command that only reads, at once and without asking. It signs in with the login saved on that device or the one saved for Windows servers.\n\
+command that only reads, at once and without asking. It signs in over SSH with the login saved on that device or the one saved for Windows servers.\n\
 - Only what changes a device waits for the engineer, who is shown the exact lines before anything is sent: \
 configuration (propose_config_change), saving it (propose_save_config), a change on a controller \
 (propose_api_change), and a command that changes a device's state without being configuration \

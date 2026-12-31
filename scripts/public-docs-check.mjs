@@ -57,6 +57,10 @@ const ALLOWED_HOSTS = [
   /^security\.paloaltonetworks\.com$/,
   // Application identifiers and extended-attribute names, not hosts.
   /^com\.(?:ritajit|apple)(?:\.[a-z0-9.-]+)?$/,
+  // Windows' own names in the commands a guide gives for a server: its
+  // types and one of its optional features, not hosts.
+  /^security\.principal\.windows(?:principal|identity|builtinrole)$/,
+  /^openssh\.server$/,
 ];
 
 const NOT_A_HOST_SUFFIX = new Set([
@@ -90,7 +94,9 @@ export function checkText(name, text) {
   const lines = text.split('\n');
   lines.forEach((line, i) => {
     const at = (what) => problems.push(`${name}:${i + 1}: ${what}`);
-    for (const m of line.matchAll(/(?<![\w.])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.]*\d)(?:\/\d{1,2})?/g)) {
+    // After a tilde it is the version in a Windows feature's name
+    // (OpenSSH.Server~~~~0.0.1.0), not an address.
+    for (const m of line.matchAll(/(?<![\w.~])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.]*\d)(?:\/\d{1,2})?/g)) {
       if (!ipv4Allowed(m[1])) at(`address ${m[0]} is not a documentation address`);
     }
     for (const m of line.matchAll(/(?<![\w:])((?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}|(?:[0-9a-fA-F]{1,4}:)+:[0-9a-fA-F]*|::1)(?![\w:])/g)) {

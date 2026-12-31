@@ -48,6 +48,10 @@ pub const SECRET_MISSING: &str = "enable_missing";
 /// its SSH server says of itself or by the ports it listens on.
 pub const WINDOWS_HOST: &str = "windows_host";
 
+/// A server, which a discovery sends no login to unless Servers is ticked
+/// under "Log in to": found by what its SSH server says of itself.
+pub const SERVER_HOST: &str = "server_host";
+
 /// The key, beside an open reply's status, under which an engine says
 /// which of the words above stopped the session.
 pub const NOT_OPENED: &str = "not_opened";
@@ -66,7 +70,7 @@ pub fn of_open(opened: &Reply) -> String {
             is_not_opened(w)
                 || matches!(
                     *w,
-                    COMMAND_TIMEOUT | SECRET_REFUSED | SECRET_MISSING | WINDOWS_HOST
+                    COMMAND_TIMEOUT | SECRET_REFUSED | SECRET_MISSING | WINDOWS_HOST | SERVER_HOST
                 )
         });
     match (said, opened.status.as_str()) {

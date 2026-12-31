@@ -1,4 +1,5 @@
-//! Telling a Windows computer from a network device before a login is sent.
+//! Telling a Windows computer, or another server, from a network device
+//! before a login is sent.
 //!
 //! A discovery offers the project's network logins to addresses nobody has
 //! described yet: a route's next hop, what answered a scan of a subnet, a
@@ -17,6 +18,12 @@
 //!   says nothing: Samba
 //!   and xrdp run on anything, and a firewall may forward one of them to a
 //!   computer behind it.
+//!
+//! A server that is not Windows is a different matter: it is logged in to
+//! where Servers is ticked under "Log in to", and only then. Before a login
+//! the one thing that can say so of an address nothing has described is the
+//! same version line, where it names an operating system servers run
+//! ([`says_server`], [`answers_as_server`]).
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -41,6 +48,68 @@ pub fn says_windows(version: &[u8]) -> bool {
     ["for_windows", "winsshd", "bitvise"]
         .iter()
         .any(|w| said.contains(w))
+}
+
+/// The operating system an SSH server's version line (`SSH-2.0-…`) names,
+/// where it is one that general-purpose servers run and no network device
+/// this application reads does; `None` for every other line.
+///
+/// Deliberately short. Most network devices run OpenSSH, and many are built
+/// on Debian, so `OpenSSH_9.6` or `Debian-5` says nothing of what answered.
+/// A server whose line carries no such name (most other Linux distributions
+/// send none) cannot be told from a network device before a login.
+pub fn says_server(version: &[u8]) -> Option<&'static str> {
+    let said = String::from_utf8_lossy(version).to_ascii_lowercase();
+    [("ubuntu", "Ubuntu"), ("raspbian", "Raspbian")]
+        .iter()
+        .find(|(word, _)| said.contains(word))
+        .map(|(_, name)| *name)
+}
+
+/// The most of a version line that is read, and of what may come before it.
+const VERSION_MOST: usize = 4096;
+
+/// The version line the SSH server at `host:port` sends when a connection
+/// opens, without its line end; `None` where nothing is listening, or
+/// nothing that begins `SSH-` arrived in `wait`. Nothing is sent: the
+/// connection is closed as soon as the line is read, before the key
+/// exchange and so before any login could be offered.
+pub async fn ssh_version(host: &str, port: u16, wait: Duration) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let read = async {
+        let mut stream = tokio::net::TcpStream::connect((host.trim(), port))
+            .await
+            .ok()?;
+        let mut got: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            // Lines before the version line are allowed, and skipped.
+            while let Some(end) = got.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = got.drain(..=end).collect();
+                let line = line.strip_suffix(b"\n").unwrap_or(&line);
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                if line.starts_with(b"SSH-") {
+                    return Some(line.to_vec());
+                }
+            }
+            if got.len() > VERSION_MOST {
+                return None;
+            }
+            match stream.read(&mut buf).await {
+                Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                _ => return None,
+            }
+        }
+    };
+    tokio::time::timeout(wait, read).await.ok().flatten()
+}
+
+/// Why the computer at `host` is taken for a server and not a network
+/// device, from the version line its SSH server sends first
+/// ([`says_server`]); `None` where the line does not say, or none came.
+pub async fn answers_as_server(host: &str, port: u16, wait: Duration) -> Option<String> {
+    let line = ssh_version(host, port, wait).await?;
+    says_server(&line).map(|os| format!("its SSH server says it runs on {os}"))
 }
 
 /// What the open ports say, or `None` where they do not say Windows.
@@ -129,6 +198,98 @@ mod tests {
         assert!(read(&[SMB]).is_none());
         assert!(read(&[RDP]).is_none());
         assert!(read(&[]).is_none());
+    }
+
+    #[test]
+    fn a_server_operating_system_is_named_only_where_the_line_names_one() {
+        assert_eq!(
+            says_server(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"),
+            Some("Ubuntu")
+        );
+        assert_eq!(
+            says_server(b"SSH-2.0-OpenSSH_7.9p1 Raspbian-10+deb10u2"),
+            Some("Raspbian")
+        );
+        // Network devices: plain OpenSSH, Debian underneath, or their own.
+        for device in [
+            "SSH-2.0-Cisco-1.25",
+            "SSH-2.0-OpenSSH_8.4p1 Debian-5",
+            "SSH-2.0-OpenSSH_9.6",
+            "SSH-2.0-OpenSSH_7.5 FreeBSD-20170903",
+            "SSH-2.0-ROSSSH",
+            "SSH-2.0-OpenSSH_for_Windows_9.5",
+            "",
+        ] {
+            assert_eq!(says_server(device.as_bytes()), None, "{device}");
+        }
+    }
+
+    /// Something on the loopback that sends `first` when a connection
+    /// opens and counts every byte sent to it.
+    async fn says_first(
+        first: &'static [u8],
+    ) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&sent);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let counted = std::sync::Arc::clone(&counted);
+                tokio::spawn(async move {
+                    let _ = stream.write_all(first).await;
+                    let mut buf = [0u8; 256];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        counted.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        (port, sent)
+    }
+
+    #[tokio::test]
+    async fn the_version_line_is_read_and_nothing_is_sent() {
+        let wait = Duration::from_secs(2);
+        let (port, sent) = says_first(b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n").await;
+        assert_eq!(
+            ssh_version("127.0.0.1", port, wait).await.as_deref(),
+            Some(&b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"[..])
+        );
+        assert_eq!(
+            answers_as_server("127.0.0.1", port, wait).await.as_deref(),
+            Some("its SSH server says it runs on Ubuntu")
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Lines before it are skipped; a switch's line names no server.
+        let (port, _) = says_first(b"Authorised use only\r\nSSH-2.0-Cisco-1.25\n").await;
+        assert_eq!(
+            ssh_version("127.0.0.1", port, wait).await.as_deref(),
+            Some(&b"SSH-2.0-Cisco-1.25"[..])
+        );
+        assert_eq!(answers_as_server("127.0.0.1", port, wait).await, None);
+
+        // Something that is not SSH, and nothing at all.
+        let (port, _) = says_first(b"login: ").await;
+        assert_eq!(
+            ssh_version("127.0.0.1", port, Duration::from_millis(300)).await,
+            None
+        );
+        let closed = {
+            let l = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert_eq!(ssh_version("127.0.0.1", closed, wait).await, None);
     }
 
     #[tokio::test]

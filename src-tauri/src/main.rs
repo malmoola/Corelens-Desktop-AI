@@ -887,7 +887,7 @@ fn main() {
             commands::ipc_refused,
             terminal::ssh_open,
             terminal::telnet_open,
-            terminal::windows_open,
+            terminal::server_open,
             terminal::console_ports,
             terminal::console_open,
             terminal::console_break,

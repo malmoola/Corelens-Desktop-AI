@@ -1287,7 +1287,10 @@ export interface PlanStep {
   warnings: { command: string; risk: string }[];
   /** How a step for a Windows server reaches it; empty for a network
    *  device. Absent in a plan recorded before it was kept. */
-  transport?: 'https' | 'http' | '';
+  transport?: 'ssh' | '';
+  /** The SSH port of the Windows server the step goes to, which the run
+   *  is held to; 0 or absent for a network device. */
+  sshPort?: number;
   repair: boolean;
   before: string;
   output: string;
@@ -3149,6 +3152,8 @@ export type FailureKind =
   | 'output-too-large'
   /** A Windows computer: a discovery sends no login to one. */
   | 'windows-host'
+  /** A server: a discovery sends a login to one only where Servers is ticked. */
+  | 'server-host'
   | 'other';
 
 export type CrawlFailure = {
@@ -3833,9 +3838,6 @@ export type StoredSettings = Partial<{
   manualLinks: string;
   /** The devices that belong on the network, by MAC or maker prefix, as a JSON list of `{ value, note }`; the project's. */
   knownEndpoints: string;
-  /** The Windows servers that may be reached over unencrypted HTTP, as a
-   *  JSON list of addresses (`windowsHttp.ts`); the project's. */
-  windowsHttpServers: string;
   /** Connected devices: "0" when names are not looked up in DNS (they are by default). */
   connectedDnsNames: string;
   /** Connected devices: "1" when names are also asked over NetBIOS/mDNS. */
@@ -5392,13 +5394,13 @@ export const ipc = {
     if (!isDesktop) throw new BackendUnavailable('A console session');
     return invoke<ConsolePorts>('console_ports');
   },
-  /** Opens a PowerShell session on a Windows server drawn in the open
-   *  project, with the Windows login saved for it; the session is typed
-   *  into, logged and closed like any other in the terminal. No login
-   *  crosses here: the device's id says which server. */
-  windowsOpen(deviceId: string, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {
-    if (!isDesktop) throw new BackendUnavailable('A PowerShell session');
-    return invoke<string>('windows_open', { deviceId, ...(keep ?? {}) });
+  /** Opens an SSH session on a Windows server drawn in the open project,
+   *  with the Windows login saved for it; the session is typed into,
+   *  logged and closed like any other in the terminal. No login crosses
+   *  here: the device's id says which server. */
+  serverOpen(deviceId: string, size?: { cols: number; rows: number }, keep?: { keepaliveSeconds: number; keepAwake: boolean }) {
+    if (!isDesktop) throw new BackendUnavailable('A session on a Windows server');
+    return invoke<string>('server_open', { deviceId, ...(size ?? {}), ...(keep ?? {}) });
   },
   /** Opens a serial console; the session is typed into, logged and closed
    *  like any other in the terminal. 8N1 with no flow control unless told. */

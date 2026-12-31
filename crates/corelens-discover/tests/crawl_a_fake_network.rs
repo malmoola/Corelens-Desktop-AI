@@ -458,6 +458,41 @@ impl Network {
         panic!("no port was free on every one of {live:?} and {refusing:?}");
     }
 
+    /// Starts, on `ip`, something that says `first` when a connection
+    /// opens and never anything more, the way an SSH server sends its
+    /// version line. Returns the count of bytes sent to it.
+    async fn start_saying(
+        &self,
+        ip: &str,
+        first: &'static [u8],
+    ) -> Arc<std::sync::atomic::AtomicUsize> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = self
+            .listeners
+            .lock()
+            .unwrap()
+            .remove(ip)
+            .unwrap_or_else(|| panic!("{ip} is not one of this network's"));
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&sent);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let counted = Arc::clone(&counted);
+                tokio::spawn(async move {
+                    let _ = stream.write_all(first).await;
+                    let mut buf = [0u8; 1024];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                        counted.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        sent
+    }
+
     /// Starts a switch on `ip`, one of the addresses the network was made on.
     async fn start(&self, ip: &str, mut switch: FakeSwitch) {
         let listener = self
@@ -2000,6 +2035,148 @@ async fn a_gateway_only_a_route_named_gets_one_connection_try() {
         .filter(|e| matches!(e, CrawlEvent::Retrying { .. }))
         .count();
     assert_eq!(retries, 0, "one try");
+}
+
+/// A switch with one CDP neighbour at `neighbour` that says nothing of what
+/// it is, and at that address something whose SSH version line is `line`.
+/// Returns the crawl's result under `classes` ticked, and how many bytes
+/// were sent to the neighbour.
+async fn crawl_past_a_neighbour_saying(
+    name: &str,
+    neighbour: &str,
+    line: &'static [u8],
+    classes: Vec<DeviceClass>,
+) -> (corelens_discover::crawl::CrawlResult, usize) {
+    crawl_past_a_neighbour_reached(name, neighbour, line, classes, None).await
+}
+
+/// [`crawl_past_a_neighbour_saying`], with how the run reaches what a
+/// device found where that is not straight from here.
+async fn crawl_past_a_neighbour_reached(
+    name: &str,
+    neighbour: &str,
+    line: &'static [u8],
+    classes: Vec<DeviceClass>,
+    reach: Option<corelens_discover::crawl::ReachMode>,
+) -> (corelens_discover::crawl::CrawlResult, usize) {
+    let net = Network::on(&["127.0.0.1", neighbour], &[]).await;
+    net.start(
+        "127.0.0.1",
+        FakeSwitch {
+            port: 0,
+            flavour: Flavour::Cisco,
+            hostname: name.into(),
+            cdp: format!(
+                "-------------------------\r\n\
+                 Device ID: undescribed\r\n\
+                 Entry address(es):\r\n  IP address: {neighbour}\r\n\
+                 Platform: generic,  Capabilities: \r\n\
+                 Interface: GigabitEthernet1/0/1,  Port ID (outgoing port): eth0\r\n\
+                 Holdtime : 137 sec\r\n\r\n"
+            ),
+            lldp: String::new(),
+            loopback: "10.255.0.1".into(),
+            arp: String::new(),
+            macs: String::new(),
+        },
+    )
+    .await;
+    let sent = net.start_saying(neighbour, line).await;
+    let store = Arc::new(std::sync::Mutex::new(HostKeyStore::new()));
+    let (tx, _rx) = mpsc::channel(1024);
+    let mut o = quick(net.port);
+    o.filter.crawl_classes = classes;
+    if let Some(reach) = reach {
+        o.reach = reach;
+    }
+    // What answers there never goes on with a session: one short try.
+    o.retries = 0;
+    o.per_host_timeout = Duration::from_secs(3);
+    let result = crawl("127.0.0.1", creds(), o, store, tx, CancellationToken::new()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (result, sent.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The same holds where the run reaches a neighbour through the device
+/// that found it and falls back to a session of its own when that hop does
+/// not land: before that direct session, the server is found out and
+/// nothing is sent to it from here.
+#[tokio::test]
+async fn an_undescribed_server_is_sent_nothing_when_a_hop_falls_back_to_a_direct_session() {
+    use corelens_discover::crawl::FailureKind;
+    let (result, sent) = crawl_past_a_neighbour_reached(
+        "HOP-BY-A-SERVER",
+        "127.0.0.12",
+        b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n",
+        all_but_servers(),
+        Some(corelens_discover::crawl::ReachMode::ThroughParentThenDirect),
+    )
+    .await;
+    assert_eq!(sent, 0, "nothing was sent to the server");
+    let failed: Vec<_> = result
+        .failures
+        .iter()
+        .map(|f| (f.address.as_str(), f.kind))
+        .collect();
+    assert_eq!(failed, [("127.0.0.12", FailureKind::ServerHost)]);
+    device(&result, "HOP-BY-A-SERVER");
+}
+
+/// The kinds a run logs in to with Unclassified ticked and Servers not.
+fn all_but_servers() -> Vec<DeviceClass> {
+    let mut classes = DeviceClass::INFRASTRUCTURE.to_vec();
+    classes.push(DeviceClass::Unknown);
+    classes
+}
+
+/// A neighbour that says nothing of what it is, is a server by what its SSH
+/// server says first. With Unclassified ticked under "Log in to" and
+/// Servers not, nothing at all is sent to it, not the start of an SSH
+/// session and so no login, and the run says why.
+#[tokio::test]
+async fn an_undescribed_server_is_sent_nothing_unless_servers_is_ticked() {
+    use corelens_discover::crawl::FailureKind;
+    const UBUNTU: &[u8] = b"SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6\r\n";
+    let (result, sent) =
+        crawl_past_a_neighbour_saying("BY-A-SERVER", "127.0.0.9", UBUNTU, all_but_servers()).await;
+    assert_eq!(sent, 0, "nothing was sent to the server");
+    let failed: Vec<_> = result
+        .failures
+        .iter()
+        .map(|f| (f.address.as_str(), f.kind))
+        .collect();
+    assert_eq!(failed, [("127.0.0.9", FailureKind::ServerHost)]);
+    let said = &result.failures[0].reason;
+    assert!(
+        said.contains("Servers is not ticked") && said.contains("Ubuntu"),
+        "{said}"
+    );
+    device(&result, "BY-A-SERVER");
+
+    // With Servers ticked as well it is dialled as any other address is.
+    let mut with_servers = all_but_servers();
+    with_servers.push(DeviceClass::Server);
+    let (result, sent) =
+        crawl_past_a_neighbour_saying("BY-A-SERVER-2", "127.0.0.10", UBUNTU, with_servers).await;
+    assert!(sent > 0, "an SSH session was begun");
+    assert!(result
+        .failures
+        .iter()
+        .all(|f| f.kind != FailureKind::ServerHost));
+
+    // A network device's line holds nothing back.
+    let (result, sent) = crawl_past_a_neighbour_saying(
+        "BY-A-SWITCH",
+        "127.0.0.11",
+        b"SSH-2.0-OpenSSH_8.4p1 Debian-5\r\n",
+        all_but_servers(),
+    )
+    .await;
+    assert!(sent > 0, "an SSH session was begun");
+    assert!(result
+        .failures
+        .iter()
+        .all(|f| f.kind != FailureKind::ServerHost));
 }
 
 /// The gateway of a switch is often an address its routers share (HSRP,

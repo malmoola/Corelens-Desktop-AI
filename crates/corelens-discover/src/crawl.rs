@@ -630,6 +630,9 @@ pub enum FailureKind {
     OutputTooLarge,
     /// A Windows computer, which a discovery sends no login to.
     WindowsHost,
+    /// A server, which this discovery sends no login to: Servers is not
+    /// ticked under "Log in to".
+    ServerHost,
     /// Anything else, including a protocol error.
     Other,
 }
@@ -677,6 +680,10 @@ impl FailureKind {
             }
             FailureKind::WindowsHost => {
                 "A Windows computer. A discovery sends no login to one, whatever is ticked under \
+                 Log in to."
+            }
+            FailureKind::ServerHost => {
+                "A server. A discovery sends a login to one only where Servers is ticked under \
                  Log in to."
             }
             FailureKind::Other => "See the message for what the device said.",
@@ -728,7 +735,9 @@ impl CrawlFailure {
 async fn classify_failure(error: &crate::ssh::SshError, address: &str) -> FailureKind {
     use crate::ssh::SshError;
     match error {
-        SshError::AuthFailed { .. } => FailureKind::AuthRejected,
+        // Shown as a login that was not taken: the account of the run says
+        // in the error's own words that no password was sent.
+        SshError::AuthFailed { .. } | SshError::NoPasswordLogin { .. } => FailureKind::AuthRejected,
         SshError::EnableRefused { .. } => FailureKind::EnableRefused,
         SshError::EnableMissing { .. } => FailureKind::EnableMissing,
         SshError::AuthTimeout { .. } => FailureKind::AuthTimedOut,
@@ -761,6 +770,7 @@ async fn classify_failure(error: &crate::ssh::SshError, address: &str) -> Failur
         // session keeps the protocol's error, which is the arm above.
         SshError::KeyExchange { .. } => FailureKind::Other,
         SshError::WindowsHost { .. } => FailureKind::WindowsHost,
+        SshError::ServerHost { .. } => FailureKind::ServerHost,
         // Only a session engine's handshake bounds these; the device
         // answered on the port and then went quiet.
         SshError::Unanswered { .. } => FailureKind::ReachableNoSsh,
@@ -1370,6 +1380,9 @@ pub async fn crawl_from(
                 origin,
                 identified,
                 route_only,
+                ask_server: origin != Origin::Named
+                    && known.as_ref().is_none_or(|n| !n.class.is_infrastructure())
+                    && !options.filter.logs_into(DeviceClass::Server),
             };
             let index = dispatched;
             dispatched += 1;
@@ -2340,6 +2353,10 @@ struct VisitJob {
     /// Set once this device's own SSH server has answered, and kept across
     /// every login and every retry of the visit.
     ssh_answered: Arc<std::sync::atomic::AtomicBool>,
+    /// It may be a server, and this run logs in to none: its SSH server's
+    /// version line is read before any login. Never for a target the person
+    /// named, nor for one reached through another device.
+    ask_server: bool,
     /// How the address came to be dialled.
     origin: Origin,
     /// Whether a neighbour described what is there as a network device.
@@ -2428,6 +2445,7 @@ fn ssh_answered(address: &str, error: &SshError) -> bool {
     match error {
         SshError::HostKeyChanged(_)
         | SshError::AuthFailed { .. }
+        | SshError::NoPasswordLogin { .. }
         | SshError::EnableRefused { .. }
         | SshError::EnableMissing { .. }
         | SshError::AuthTimeout { .. }
@@ -2437,7 +2455,8 @@ fn ssh_answered(address: &str, error: &SshError) -> bool {
         | SshError::OutputTooLarge { .. }
         | SshError::StillAnswering { .. }
         | SshError::KeyExchange { .. }
-        | SshError::WindowsHost { .. } => true,
+        | SshError::WindowsHost { .. }
+        | SshError::ServerHost { .. } => true,
         SshError::Hop { host, reason, .. } => {
             host == address
                 && [
@@ -2583,6 +2602,7 @@ impl VisitJob {
                     Arc::clone(&self.auth_gate),
                     Arc::clone(&self.serialise),
                     Arc::clone(&self.ssh_answered),
+                    self.ask_server,
                 )),
             )
             .await;
@@ -3005,6 +3025,27 @@ pub fn device_from_snmp(
     })
 }
 
+/// The refusal for `address` where its SSH server's version line says it
+/// is a server: read with nothing sent to it, before a login this machine
+/// would send it itself. `None` where the line does not say so.
+async fn held_as_server(
+    address: &str,
+    options: &CrawlOptions,
+    answered: &std::sync::atomic::AtomicBool,
+) -> Option<SshError> {
+    let port = match options.transport {
+        Transport::Telnet => 22,
+        _ => options.ssh.port,
+    };
+    let why =
+        crate::windowshost::answers_as_server(address, port, crate::windowshost::LOOK * 3).await?;
+    answered.store(true, std::sync::atomic::Ordering::Relaxed);
+    Some(SshError::ServerHost {
+        host: address.to_string(),
+        why,
+    })
+}
+
 /// Logs into one device and asks it everything worth asking.
 #[allow(clippy::too_many_arguments)]
 async fn visit(
@@ -3019,6 +3060,7 @@ async fn visit(
     auth_gate: Arc<Mutex<()>>,
     serialise: Arc<std::sync::atomic::AtomicBool>,
     answered: Arc<std::sync::atomic::AtomicBool>,
+    ask_server: bool,
 ) -> Result<Visit, SshError> {
     // An address nothing has said to be a network device may be a Windows
     // computer: asked before anything is sent, telnet's login included.
@@ -3031,6 +3073,20 @@ async fn visit(
                 host: address.to_string(),
                 why,
             });
+        }
+    }
+    // The same for a server where Servers is not ticked: what its SSH
+    // server says first, read with nothing sent.
+    // Asked before any login this machine sends it itself: at once where
+    // it is dialled from here, and where it is first tried through the
+    // devices that found it, before the direct session that follows a hop
+    // that did not land.
+    let hops_first = options.reach.hops_through_devices()
+        && !chain.is_empty()
+        && options.transport != Transport::Telnet;
+    if ask_server && !hops_first {
+        if let Some(e) = held_as_server(address, options, &answered).await {
+            return Err(e);
         }
     }
     let (tx, mut rx) = mpsc::channel::<SshProgress>(32);
@@ -3113,6 +3169,13 @@ async fn visit(
                         answered.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     if options.reach == ReachMode::ThroughParentThenDirect {
+                        if ask_server {
+                            if let Some(server) = held_as_server(address, options, &answered).await
+                            {
+                                pump.abort();
+                                return Err(server);
+                            }
+                        }
                         crate::say!(
                             crate::debuglog::Area::Crawl,
                             "{address}: the hop did not land ({e}); reaching it directly"
