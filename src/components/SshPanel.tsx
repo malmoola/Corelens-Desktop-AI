@@ -59,7 +59,7 @@ async function reconnect(held: Held) {
   // the Connect form comes back with where it went filled in, for the
   // login to be typed again. Nothing is sent from here. (Over telnet it
   // opens again below with the device asking on the screen.)
-  if (tab.typed && !tab.telnet && !tab.console) {
+  if (tab.typed && !tab.telnet && !tab.console && !tab.windows) {
     useStore.getState().requestTerminalConnect({
       address: tab.address,
       ...(tab.nodeId ? { nodeId: tab.nodeId } : {}),
@@ -67,7 +67,7 @@ async function reconnect(held: Held) {
     });
     return;
   }
-  if (!tab.credentialId && !tab.console && !tab.telnet) return;
+  if (!tab.credentialId && !tab.console && !tab.telnet && !(tab.windows && tab.nodeId)) return;
   held.reconnecting = true;
   // The port typed for it, else the one its device keeps now: a port put
   // right on the device is the one a session opened again dials.
@@ -83,6 +83,8 @@ async function reconnect(held: Held) {
     // was opened from again.
     const id = tab.console
       ? await ipc.consoleOpen(tab.console.port, tab.console.baud, tab.nodeId, { keepaliveSeconds, keepAwake })
+      : tab.windows && tab.nodeId
+      ? await ipc.windowsOpen(tab.nodeId, { keepaliveSeconds, keepAwake })
       : tab.telnet
       ? await ipc.telnetOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, keepaliveSeconds, keepAwake, tab.nodeId, port)
       : await ipc.sshOpen(tab.address, tab.credentialId, { cols: held.term.cols, rows: held.term.rows }, port, keepaliveSeconds, tab.via?.address, keepAwake, tab.nodeId, undefined, tab.via?.port);
@@ -98,7 +100,7 @@ async function reconnect(held: Held) {
     reopenIn(tab.id, id);
     if (port !== tab.port) useStore.setState((s) => ({ sshSessions: s.sshSessions.map((x) => (x.id === id ? { ...x, port } : x)) }));
     // The strip said it was connecting; over telnet it says what telnet is.
-    useStore.getState().setStatusMessage(tab.telnet ? t('telnet.opened', { name: tab.device ?? tab.label }) : null);
+    useStore.getState().setStatusMessage(tab.telnet ? t('telnet.opened', { name: tab.device ?? tab.label }) : tab.windows ? t('windows.opened', { name: tab.device ?? tab.label }) : null);
     // The transcript goes on with the session: when every session is
     // logged, and when this one was being logged by hand as it ended. It is
     // asked for as it was the first time, with the device's site, so that a

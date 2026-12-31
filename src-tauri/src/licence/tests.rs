@@ -1193,6 +1193,11 @@ fn each_action_is_gated_where_it_starts_and_the_rest_never_are() {
             "pub async fn console_open(",
             "Action::Connect",
         ),
+        (
+            "terminal.rs",
+            "pub async fn windows_open(",
+            "Action::Connect",
+        ),
         ("terminal.rs", "pub fn ssh_external(", "Action::Connect"),
         (
             "terminal.rs",

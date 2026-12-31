@@ -40,6 +40,10 @@
 //! and a script that outlasts its limit is ended on the server, its
 //! process with it.
 //!
+//! [`Session::shell`] starts PowerShell to be typed into instead, a line
+//! at a time, by one plain command line of its own; [`typed`] is that
+//! session as a terminal's window holds it.
+//!
 //! How PowerShell reads commands from standard input was taken from its
 //! documentation and then checked against a server with
 //! `examples/try_script.rs`, as was a secret given through the shell's
@@ -51,6 +55,7 @@ mod input;
 pub mod ntlm;
 mod soap;
 pub mod tls;
+pub mod typed;
 
 use std::time::Duration;
 
@@ -646,6 +651,122 @@ impl Session {
                 }
             }
         })
+    }
+}
+
+/// What a typed-into PowerShell wrote since it was last heard.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Heard {
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+    /// Its exit code, once it has ended.
+    pub ended: Option<i32>,
+}
+
+/// PowerShell on a server, typed into a line at a time and heard as it
+/// writes: a person's own session, as `winrs` gives one. It holds the
+/// session's one connection, so it is asked one thing at a time.
+pub struct Shell {
+    session: Session,
+    url: String,
+    shell: String,
+    command: String,
+}
+
+impl Session {
+    /// Starts PowerShell to be typed into: one plain command line, the
+    /// same for every session, its standard input a pipe.
+    pub async fn shell(mut self) -> Result<Shell, WinRmError> {
+        let url = self.url();
+        let shell = self
+            .must(&soap::create(&url, &[]))
+            .await?
+            .shell
+            .ok_or_else(|| WinRmError::Answer("it names no shell".into()))?;
+        let started = self
+            .must(&soap::typed_command(&url, &shell))
+            .await
+            .and_then(|r| {
+                r.command
+                    .ok_or_else(|| WinRmError::Answer("it names no command".into()))
+            });
+        match started {
+            Ok(command) => Ok(Shell {
+                session: self,
+                url,
+                shell,
+                command,
+            }),
+            Err(e) => {
+                let _ = timeout(ENDING, self.ask(&soap::delete(&url, &shell))).await;
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Shell {
+    /// Whether the session is inside TLS.
+    pub fn secure(&self) -> bool {
+        self.session.secure()
+    }
+
+    /// Gives PowerShell `typed` on its standard input.
+    pub async fn send(&mut self, typed: &[u8]) -> Result<(), WinRmError> {
+        for p in typed.chunks(PIECE) {
+            let e = Zeroizing::new(soap::send(
+                &self.url,
+                &self.shell,
+                &self.command,
+                &B64.encode(p),
+                false,
+            ));
+            self.session.must(&e).await?;
+        }
+        Ok(())
+    }
+
+    /// What it wrote, waiting at most `wait` on the server for something
+    /// to be written.
+    pub async fn hear(&mut self, wait: Duration) -> Result<Heard, WinRmError> {
+        let millis = wait.as_millis().clamp(100, 20_000) as u64;
+        let e = soap::receive_within(&self.url, &self.shell, &self.command, millis);
+        let r = self.session.ask(&e).await?;
+        let mut heard = Heard::default();
+        match &r.fault {
+            Some(f) if f.quiet => {}
+            Some(f) => return Err(WinRmError::Refused(f.text.clone())),
+            None => {
+                for (err, piece) in &r.streams {
+                    let bytes = B64
+                        .decode(piece)
+                        .map_err(|_| WinRmError::Answer("its output".into()))?;
+                    if *err {
+                        heard.err.extend_from_slice(&bytes);
+                    } else {
+                        heard.out.extend_from_slice(&bytes);
+                    }
+                }
+            }
+        }
+        if r.done {
+            heard.ended = Some(r.code.unwrap_or(0));
+        }
+        Ok(heard)
+    }
+
+    /// Ctrl+C: what PowerShell is running is asked to stop.
+    pub async fn interrupt(&mut self) -> Result<(), WinRmError> {
+        let e = soap::interrupt(&self.url, &self.shell, &self.command);
+        self.session.must(&e).await.map(|_| ())
+    }
+
+    /// Ends PowerShell and the shell it ran in, whatever it was doing.
+    pub async fn close(mut self) {
+        let end = soap::terminate(&self.url, &self.shell, &self.command);
+        let _ = timeout(ENDING, self.session.ask(&end)).await;
+        let gone = soap::delete(&self.url, &self.shell);
+        let _ = timeout(ENDING, self.session.ask(&gone)).await;
     }
 }
 

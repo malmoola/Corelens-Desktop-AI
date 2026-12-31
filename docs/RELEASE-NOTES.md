@@ -2,6 +2,40 @@
 
 Newest first.
 
+## 2.36.0 — 2026-12-30
+
+A Windows server can be typed into from the terminal.
+
+**Added**
+- **A PowerShell session on a Windows server, in the terminal.** Right-click
+  a device drawn as a server and choose **Connect** > **PowerShell on this
+  Windows server**, or press **Open a PowerShell session** in the device's
+  inspector under **Windows server: how Corelens connects**. A tab opens
+  beside the SSH sessions. It signs in as Ask AI does: with the Windows
+  login saved for that server and no other, once, over HTTPS with the
+  certificate checked, or over HTTP only where you allowed that for this
+  server, which the session says on its screen.
+- **How it is typed into.** A line is sent when you press Enter. Backspace,
+  Ctrl+U and the up and down arrows work on the line, Ctrl+C stops what is
+  running, a statement over several lines is run by an empty line, and
+  `exit` ends the session. An ended session opens again from its own tab.
+
+**Changed**
+- **The terminal's sessions are ended before Corelens closes.** A session
+  left open when the application was closed is now ended on its device or
+  server, not dropped.
+
+**Known**
+- The PowerShell session is the server's remote shell, not a full console:
+  an answer follows within about a second of Enter, a program that draws on
+  the whole screen does not work, the left and right arrows do nothing, and
+  what you type in answer to a question is shown as you type it.
+- Corelens checks and approves nothing typed in a terminal session, here as
+  over SSH.
+- It has been checked against one real server over HTTP. Over HTTPS it has
+  been checked as far as refusing a certificate this computer does not
+  trust.
+
 ## 2.35.0 — 2026-12-30
 
 Ask AI works on Windows servers, beside your network devices.

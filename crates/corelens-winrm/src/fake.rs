@@ -66,6 +66,12 @@ pub struct Seen {
     /// the stream.
     pub sends: usize,
     pub ends: usize,
+    /// The lines a typed-into PowerShell was given, and the times it was
+    /// sent Ctrl+C.
+    pub typed: Vec<String>,
+    pub interrupts: usize,
+    /// The shells that were ended by their Delete message.
+    pub deleted: usize,
     /// Envelopes that arrived readable by anyone on the way.
     pub in_clear: usize,
     /// Set by [`Fake::lose_environment`].
@@ -536,7 +542,15 @@ struct Stdin {
     bytes: Vec<u8>,
     ended: bool,
     ran: bool,
+    /// PowerShell was started to be typed into; what it has written and
+    /// nobody has read yet, and whether `exit` ended it.
+    typed: bool,
+    wrote: Vec<u8>,
+    left: bool,
 }
+
+/// The prompt of the typed-into PowerShell here.
+const PROMPT: &str = "PS C:\\> ";
 
 /// The answer to one WS-Management message.
 fn answer(envelope: &str, account: &Account, seen: &Mutex<Seen>, stdin: &mut Stdin) -> String {
@@ -577,14 +591,67 @@ fn answer(envelope: &str, account: &Account, seen: &Mutex<Seen>, stdin: &mut Std
             .and_then(|n| n.text())
             .unwrap_or_default();
         seen.lock().unwrap().command_lines.push(line.to_string());
+        let typed = line == crate::soap::TYPED_ARGUMENTS;
         *stdin = Stdin {
             env: std::mem::take(&mut stdin.env),
+            typed,
+            wrote: if typed { PROMPT.into() } else { Vec::new() },
             ..Stdin::default()
         };
         within(
             "<rsp:CommandResponse><rsp:CommandId>COMMAND-1</rsp:CommandId></rsp:CommandResponse>"
                 .into(),
         )
+    } else if does("/Delete") {
+        seen.lock().unwrap().deleted += 1;
+        within(String::new())
+    } else if does("/Signal") {
+        if envelope.contains("/signal/ctrl_c") {
+            seen.lock().unwrap().interrupts += 1;
+        }
+        within("<rsp:SignalResponse/>".into())
+    } else if does("/Send") && stdin.typed {
+        // A line is written back as it is read, run, and followed by the
+        // prompt, as PowerShell does with its input a pipe.
+        if let Some(piece) = named("Stream") {
+            let bytes = B64
+                .decode(piece.text().unwrap_or_default().trim())
+                .unwrap_or_default();
+            stdin.bytes.extend_from_slice(&bytes);
+            while let Some(end) = stdin.bytes.windows(2).position(|w| w == b"\r\n") {
+                let line = String::from_utf8_lossy(&stdin.bytes[..end]).into_owned();
+                stdin.bytes.drain(..end + 2);
+                if stdin.left {
+                    continue;
+                }
+                stdin
+                    .wrote
+                    .extend_from_slice(format!("{line}\r\n").as_bytes());
+                if line == "exit" {
+                    stdin.left = true;
+                } else {
+                    if !line.is_empty() {
+                        stdin
+                            .wrote
+                            .extend_from_slice(format!("ran: {line}\r\n").as_bytes());
+                    }
+                    stdin.wrote.extend_from_slice(PROMPT.as_bytes());
+                }
+                seen.lock().unwrap().typed.push(line);
+            }
+        }
+        within("<rsp:SendResponse/>".into())
+    } else if does("/Receive") && stdin.typed {
+        let wrote = std::mem::take(&mut stdin.wrote);
+        let state = if stdin.left {
+            format!("<rsp:CommandState CommandId=\"COMMAND-1\" State=\"{SHELL}/CommandState/Done\"><rsp:ExitCode>0</rsp:ExitCode></rsp:CommandState>")
+        } else {
+            format!("<rsp:CommandState CommandId=\"COMMAND-1\" State=\"{SHELL}/CommandState/Running\"/>")
+        };
+        within(format!(
+            "<rsp:ReceiveResponse><rsp:Stream Name=\"stdout\" CommandId=\"COMMAND-1\">{}</rsp:Stream>{state}</rsp:ReceiveResponse>",
+            B64.encode(&wrote)
+        ))
     } else if does("/Send") {
         if let Some(piece) = named("Stream").filter(|_| !stdin.ended) {
             // The pieces are joined as bytes: one can end inside a letter.
