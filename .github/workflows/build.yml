@@ -58,6 +58,15 @@ on:
         description: Build the macOS universal .dmg and nothing else
         type: boolean
         default: false
+      # For a false-alarm report to the engine's vendor, which needs the
+      # file itself: on this run by hand, an installer the scan flagged is
+      # kept for seven days under a name that says it is not a release.
+      # The job fails as it always does and nothing is published. A tag's
+      # build never keeps one.
+      keep_for_review:
+        description: Keep an installer the scan flagged, for a false-alarm report (never published)
+        type: boolean
+        default: false
       # The browser harnesses (e2e/), on the self-hosted runner only.
       # Nothing else runs: no checks, no Windows leg, no installer.
       harnesses:
@@ -875,11 +884,28 @@ jobs:
             "$((Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower())  $($exe.Name)" | Out-File -Append -Encoding ascii target/release/bundle/nsis/SHA256SUMS.txt
           }
 
+      # The one exception to the note below, and never on a tag: a run by
+      # hand that asked for it keeps the installer its scan flagged, with
+      # its updater signature, so that the file can be sent to the engine's
+      # vendor as a false alarm. The job has still failed; no release reads
+      # this name.
+      - name: Keep the flagged installer for a false-alarm report
+        if: ${{ failure() && steps.scan.outputs.flagged == 'true' && github.event_name == 'workflow_dispatch' && inputs.keep_for_review }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: corelens-windows-for-review-${{ github.run_id }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.sig
+            target/release/bundle/nsis/sbom/*.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: The build's version, for the artifact name
         id: ver
         shell: bash
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      # An installer an engine flagged is not uploaded anywhere: the job has
+      # An installer an engine flagged is uploaded nowhere else: the job has
       # failed, nothing is published, and the file ends with the runner.
       - uses: actions/upload-artifact@v7
         with:

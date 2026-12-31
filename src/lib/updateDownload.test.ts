@@ -16,7 +16,8 @@ import { readText } from './sourceText.fixture';
  * the build's configuration.
  *
  * The build's workflow is held here as well: an installer a scan flagged is
- * uploaded nowhere, a pull request never runs on a self-hosted runner, no
+ * uploaded nowhere (but kept for a false-alarm report when a run by hand asks),
+ * a pull request never runs on a self-hosted runner, no
  * job that can run on one is given a secret or keeps the workflow's token
  * in its checkout, and that token may only read unless a job says more.
  */
@@ -338,13 +339,29 @@ describe('what a build is searched for before it is handed on', () => {
     for (const file of under('.github')) {
       expect(read(file), file).not.toMatch(/FLAGGED|do-not-install/);
     }
-    // Nothing is uploaded once a step has failed.
+    // Nothing is uploaded once a step has failed, with one exception: a
+    // run by hand that asked for it keeps the installer its scan flagged,
+    // so that the file can be reported to the engine's vendor as a false
+    // alarm. Never on a tag, only after a detection, for seven days, and
+    // under a name no release reads.
+    const kept: string[] = [];
     for (const [name, job] of Object.entries(all)) {
       for (const step of steps(job).filter((s) => /upload-artifact/.test(s))) {
         if (/\$\{\{ runner\.temp \}\}|logs?\b|results/i.test(step) && !/\.(exe|dmg|msi|AppImage|deb|tar\.gz)\b/.test(step)) continue;
+        if (name === 'bundle' && step.startsWith('name: Keep the flagged installer for a false-alarm report')) {
+          kept.push(step);
+          continue;
+        }
         expect(step, name).not.toMatch(/if: [^\n]*(failure|always)\(\)/);
       }
     }
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toContain("if: ${{ failure() && steps.scan.outputs.flagged == 'true' && github.event_name == 'workflow_dispatch' && inputs.keep_for_review }}\n");
+    expect(kept[0]).toContain('name: corelens-windows-for-review-${{ github.run_id }}\n');
+    expect(kept[0]).toContain('retention-days: 7');
+    expect(build).toMatch(/\n {6}keep_for_review:\n(?: {8}[^\n]*\n)*? {8}default: false\n/);
+    expect(build.match(/corelens-windows-for-review/g)).toHaveLength(1);
+    expect(build.match(/inputs\.keep_for_review/g)).toHaveLength(1);
     const scan = steps(the('bundle')).find((s) => s.startsWith('name: VirusTotal'))!;
     expect(scan).toContain('./.github/actions/virustotal/scan.ps1 -Path $exe.FullName');
     expect(scan).toContain('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }');
