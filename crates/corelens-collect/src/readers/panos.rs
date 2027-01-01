@@ -119,10 +119,8 @@ fn xml_leaves(node: roxmltree::Node, prefix: &str, depth: usize, out: &mut Map<S
     for c in node.children().filter(|c| c.is_element()) {
         let k = xml_key(prefix, c.tag_name().name());
         let nested = c.children().any(|g| g.is_element());
-        if nested || c.attributes().next().is_some() {
-            if depth < MAX_NESTING {
-                xml_leaves(c, &k, depth + 1, out);
-            }
+        if (nested || c.attributes().next().is_some()) && depth < MAX_NESTING {
+            xml_leaves(c, &k, depth + 1, out);
         }
         if !nested {
             push_leaf(out, k, c.text().unwrap_or(""));

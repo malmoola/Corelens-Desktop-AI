@@ -139,6 +139,9 @@ fn keep(target: &str, n: usize, input: &[u8]) -> PathBuf {
     p
 }
 
+/// The input a reader is at, and since when.
+type Running = Option<(Instant, Vec<u8>)>;
+
 /// Runs `reader` over inputs made by `make` until the time is up.
 fn run(
     target: &'static str,
@@ -160,7 +163,7 @@ fn run(
         None => 0x5eed_1234_5678_9abc,
     });
     let until = seconds.map(|s| Instant::now() + Duration::from_secs(s));
-    let now: Arc<Mutex<Option<(Instant, Vec<u8>)>>> = Arc::default();
+    let now: Arc<Mutex<Running>> = Arc::default();
     let seen = Arc::downgrade(&now);
     std::thread::spawn(move || {
         while let Some(now) = seen.upgrade() {
@@ -547,7 +550,7 @@ fn file_fuzz_collection_readers() {
 #[test]
 fn file_fuzz_template_readers() {
     let root = repo().join("resources/templates");
-    let engine = corelens_catalog::textfsm::Engine::new(&root.join("ntc"));
+    let engine = corelens_catalog::textfsm::Engine::new(root.join("ntc"));
     let mut kinds: Vec<(String, Vec<Vec<u8>>)> = Vec::new();
     for os in std::fs::read_dir(root.join("tests")).unwrap().flatten() {
         for cmd in std::fs::read_dir(os.path()).into_iter().flatten().flatten() {
