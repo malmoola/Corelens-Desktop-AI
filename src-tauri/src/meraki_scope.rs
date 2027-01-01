@@ -809,6 +809,20 @@ impl<'a, D: Dashboard> Gate<'a, D> {
         }
     }
 
+    /// The network a path in scope is of, by its own id or its device's;
+    /// none for an organisation's path.
+    pub async fn network_of(&mut self, path: &str) -> Result<Option<Network>, String> {
+        let parts = segments(path).unwrap_or_default();
+        match parts.as_slice() {
+            ["networks", id, ..] => self.network_id(id).await.map(Some),
+            ["devices", serial, ..] => match self.api.device_network(serial).await? {
+                Some(id) => self.network_id(&id).await.map(Some),
+                None => Ok(None),
+            },
+            _ => Ok(None),
+        }
+    }
+
     /// The networks and organisations a change's body names, each in
     /// scope: an organisation's path takes them in its body (`networkId`,
     /// `networkIds`, `organizationId`), so its path alone does not say
@@ -916,7 +930,7 @@ fn named_ids(v: &Value, networks: &mut Vec<String>, organizations: &mut Vec<Stri
 pub(crate) async fn check_api_change<D: Dashboard>(
     gate: &mut Gate<'_, D>,
     p: &crate::mcp::changes::api::model::Proposal,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     if let Some(org) = p
         .touches
         .organization
@@ -927,16 +941,23 @@ pub(crate) async fn check_api_change<D: Dashboard>(
             return Err(gate.scope().refuse(&format!("Organisation {org}")));
         }
     }
-    if let Some(net) = p
+    let said = match p
         .touches
         .network
         .as_deref()
         .filter(|n| !n.trim().is_empty())
     {
-        gate.network(net).await?;
-    }
+        Some(net) => Some(gate.network(net).await?),
+        None => None,
+    };
+    let mut reached: Vec<Network> = Vec::new();
     for s in &p.steps {
         gate.write_path(&s.path).await?;
+        if let Some(n) = gate.network_of(&s.path).await? {
+            if !reached.iter().any(|r| r.id == n.id) {
+                reached.push(n);
+            }
+        }
         if let Some(b) = &s.body {
             gate.body(b).await?;
         }
@@ -947,7 +968,20 @@ pub(crate) async fn check_api_change<D: Dashboard>(
     for e in &p.expect {
         gate.path(&e.path).await?;
     }
-    Ok(())
+    // What the change says it touches, and has the engineer type, is what
+    // its calls reach.
+    if let (Some(said), false) = (&said, reached.is_empty()) {
+        if let Some(other) = reached.iter().find(|n| n.id != said.id) {
+            return Err(format!("The change says it touches network {}, and one of its calls is to {}. Name the network the calls reach.", said.name, other.name));
+        }
+    }
+    let name = p.touches.name.trim();
+    if !reached.is_empty() && !reached.iter().any(|n| n.name.eq_ignore_ascii_case(name)) {
+        if let Ok(other) = gate.network(name).await {
+            return Err(format!("The change is named for network {}, and its calls are to {}. Name the network the calls reach.", other.name, reached.iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    Ok(reached.into_iter().map(|n| n.name).collect())
 }
 
 /// [`check_api_change`] for a project, with the key the change names.
@@ -955,7 +989,7 @@ pub(crate) async fn check_api_change_for(
     state: &AppState,
     project: Option<&str>,
     p: &crate::mcp::changes::api::model::Proposal,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let project = project
         .filter(|p| !p.trim().is_empty())
         .ok_or("A Meraki change belongs to a project, and this one names none.")?;
@@ -1696,5 +1730,27 @@ mod tests {
         ] {
             assert!(!looks_meraki(&dev(data.clone())), "{data}");
         }
+    }
+
+    #[test]
+    fn a_change_is_named_for_the_network_its_calls_reach() {
+        let d = dashboard();
+        let mut g = Gate::new(alpha(&[]), &d);
+        block(async {
+            let steps = serde_json::json!([{ "method": "PUT", "path": "/networks/L_2/appliance/vlans/10", "body": { "name": "x" } }]);
+            let mut p = change(steps);
+            p.touches.network = None;
+            p.touches.name = "Alpha HQ".into();
+            let e = check_api_change(&mut g, &p).await.unwrap_err();
+            assert!(e.contains("Alpha Branch"), "{e}");
+            p.touches.network = Some("Alpha HQ".into());
+            assert!(check_api_change(&mut g, &p).await.is_err());
+            p.touches.network = Some("Alpha Branch".into());
+            p.touches.name = "VLAN 10".into();
+            assert_eq!(
+                check_api_change(&mut g, &p).await.unwrap(),
+                vec!["Alpha Branch".to_string()]
+            );
+        });
     }
 }

@@ -1260,7 +1260,7 @@ export interface ApiSnapshot { step: number; path: string; body: unknown }
 export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean; /** The object could not be read back. */ unread?: boolean }
 export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string; nothingPending?: boolean }
 /** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
-export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
+export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[]; /** For an object a step changes rather than a device: the step, from 0. */ step?: number }
 /** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
 /** A body field that waits for a secret the engineer types at approval. */
 export interface ApiSecretSlot { step: number; pointer: string; field: string }

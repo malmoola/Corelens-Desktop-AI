@@ -324,6 +324,10 @@ pub struct DeployCheck {
     /// What else waits on the device, policy by policy: a deployment
     /// sends it too.
     pub pending: Vec<String>,
+    /// For an object a step changes rather than a device: that step, from
+    /// 0. `id` is then its path and `named` the FMC's name for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<usize>,
 }
 
 impl DeployCheck {
