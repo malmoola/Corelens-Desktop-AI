@@ -88,6 +88,7 @@ pub(crate) fn vault_secrets(state: &AppState) -> redact::Secrets {
     };
     let every = db::every_credential_for_redaction(&conn).unwrap_or_default();
     let mut values = crate::managers::secrets(&conn, vault_key);
+    values.extend(crate::applog::remembered_secrets());
     for stored in every {
         let Ok(key) = crate::vault_commands::login_key(&conn, vault_key, &stored) else {
             continue;
@@ -832,18 +833,19 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    // Said only once the vault is found held, just before waiting for
+    // it: whatever this read holds then, it holds while it waits.
+    #[cfg(test)]
+    if matches!(
+        state.vault_key.try_lock(),
+        Err(std::sync::TryLockError::WouldBlock)
+    ) {
+        vault_wait::reached(state);
+    }
+    let secrets = vault_secrets(state);
     let result = (|| -> Result<String, String> {
         // The vault before the database, as everywhere else, or two calls
         // at once can each hold the lock the other is waiting for.
-        // Said only once the vault is found held, just before waiting for
-        // it: whatever this read holds then, it holds while it waits.
-        #[cfg(test)]
-        if matches!(
-            state.vault_key.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ) {
-            vault_wait::reached(state);
-        }
         let vault_unlocked = state.vault_key.lock().map(|k| k.is_some()).unwrap_or(false);
         let conn = state.db.lock().map_err(db_err)?;
         let package = db::load_project(&conn, project_id)
@@ -867,6 +869,7 @@ fn run_read(state: &AppState, project_id: &str, tool: &str, arguments: &Value) -
             project: &package,
             backup_root,
             vault,
+            secrets: &secrets,
         };
         tools::run(&ctx, tool, arguments)
     })();
@@ -993,6 +996,27 @@ fn without_investigation(arguments: &Value) -> Value {
         o.remove("investigation_id");
     }
     a
+}
+
+/// The investigation a read of a firewall manager is made in. An FTD it
+/// names is a device of the project inside that investigation; a read of
+/// the whole manager needs the investigation alone.
+fn investigated_ftd<'h>(
+    host: &Host<'h>,
+    project_id: &str,
+    arguments: &Value,
+) -> Result<investigations::Ticket<'h>, String> {
+    let mut asked = arguments.clone();
+    if let Some(o) = asked.as_object_mut() {
+        o.remove("target");
+        if let Some(ftd) = o
+            .remove("ftd")
+            .filter(|f| f.as_str().is_some_and(|s| !s.trim().is_empty()))
+        {
+            o.insert("target".into(), ftd);
+        }
+    }
+    investigated(host, project_id, &asked, false)
 }
 
 /// A diagnosis inside an investigation: its devices (all of them when none
@@ -1128,6 +1152,74 @@ pub(crate) fn refuse_diagnose_only(host: &Host<'_>, tool: &str) -> Outcome {
 
 /// [`execute_traced`] against `scope`, taken when the call arrived, rather
 /// than whatever is open by the time it is read.
+/// Why a call is refused for the length of a name or a question in it:
+/// neither is ever long, and a long one is a list of guesses.
+fn too_long(arguments: &Value) -> Option<String> {
+    [("target", 300), ("query", 300), ("command", 4000)]
+        .into_iter()
+        .find(|(k, most)| {
+            arguments
+                .get(*k)
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.chars().count() > *most)
+        })
+        .map(|(k, most)| format!("`{k}` is longer than the {most} characters it may have."))
+}
+
+/// A result through the gate, but for what the caller itself wrote.
+///
+/// A refusal quotes the name or the command it is about. Passed through
+/// the gate, a word of it equal to a saved password would come back as the
+/// mark, and a value after a keyword with the tag of the secret it equals:
+/// either answers a guess. So what the caller gave, where the result
+/// quotes it back, is set aside and put back as it was given. An error is
+/// Corelens's own text throughout; of a result only the first quote of
+/// each is, since what follows is a device's.
+fn gate_but_asked(
+    text: &str,
+    arguments: &Value,
+    secrets: &redact::Secrets,
+    whole: bool,
+) -> Result<String, redact::Withheld> {
+    const OPEN: char = '\u{E000}';
+    const CLOSE: char = '\u{E001}';
+    fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::String(s) => {
+                out.push(s);
+                out.push(s.trim());
+            }
+            Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            Value::Object(m) => m.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let mut asked = Vec::new();
+    strings(arguments, &mut asked);
+    asked.retain(|s| !s.is_empty());
+    asked.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    asked.dedup();
+    if text.contains([OPEN, CLOSE]) {
+        asked.clear();
+    }
+    let mut out = text.to_string();
+    for (i, a) in asked.iter().enumerate() {
+        for q in ['`', '"'] {
+            let (quoted, held) = (format!("{q}{a}{q}"), format!("{q}{OPEN}{i}{CLOSE}{q}"));
+            out = if whole {
+                out.replace(&quoted, &held)
+            } else {
+                out.replacen(&quoted, &held, 1)
+            };
+        }
+    }
+    let mut clean = redact::gate(&out, secrets)?;
+    for (i, a) in asked.iter().enumerate() {
+        clean = clean.replace(&format!("{OPEN}{i}{CLOSE}"), a);
+    }
+    Ok(clean)
+}
+
 pub(crate) async fn execute_in(
     host: &Host<'_>,
     scope: &Scope,
@@ -1160,7 +1252,9 @@ pub(crate) async fn execute_in(
     // The investigation the call was part of, for its audit row: the one
     // it proposes, the one it closes, or the one it was admitted under.
     let mut investigation = None;
+    let too_long = too_long(&arguments);
     let raw = match &project_id {
+        _ if too_long.is_some() => Raw { result: Err(too_long.clone().unwrap_or_default()), device: String::new(), address: String::new(), command: String::new() },
         _ if read_only.is_some() => Raw { result: Err(read_only.clone().unwrap_or_default()), device: device_arg.clone(), address: String::new(), command: String::new() },
         None => Raw { result: Err("No project is open in Corelens. The engineer opens the customer's project in the Corelens window; then ask again.".into()), device: device_arg, address: String::new(), command: String::new() },
         Some(p) if tool == "propose_investigation" => {
@@ -1251,7 +1345,20 @@ pub(crate) async fn execute_in(
         Some(p) if crate::library::TOOLS.contains(&tool) => crate::library::tool(host, p, tool, &arguments),
         Some(p) if tool == "list_connected_devices" => Raw { result: crate::connected::list_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
         Some(p) if tool == "export_connected_devices" => Raw { result: crate::connected::export_tool(&state.db, p, &arguments).await, device: String::new(), address: String::new(), command: String::new() },
-        Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &arguments).await,
+        // A firewall manager is read over the bridge as a device is: inside
+        // an investigation the engineer approved, and counted in it.
+        Some(p) if tool.starts_with("fmc_") && needs_investigation(&host.source) => match investigated_ftd(host, p, &arguments) {
+            Ok(ticket) => {
+                investigation = Some(ticket.id.clone());
+                let raw = crate::managers::tool(host, p, tool, &without_investigation(&arguments)).await;
+                if raw.result.is_ok() {
+                    investigations::spend(host, &ticket.id, 1);
+                }
+                raw
+            }
+            Err(e) => Raw { result: Err(e), device: device_arg.clone(), address: String::new(), command: String::new() },
+        },
+        Some(p) if crate::managers::TOOLS.contains(&tool) => crate::managers::tool(host, p, tool, &without_investigation(&arguments)).await,
         Some(p) if tool == "propose_discovery" => discovery::propose(host, p, &arguments).await,
         Some(p) if tool == "get_discovery_status" => discovery::status(host, p, &arguments).await,
         Some(p) if diagram::TOOLS.contains(&tool) => diagram::tool(host, p, tool, &arguments).await,
@@ -1294,7 +1401,7 @@ pub(crate) async fn execute_in(
     let (outcome, kind) = match raw.result {
         // A dropped answer is a refusal, not a failure of the tool.
         Err(text) if dropped => (Outcome::error(text), "refused"),
-        Ok(text) => match redact::gate(&text, &secrets) {
+        Ok(text) => match gate_but_asked(&text, &arguments, &secrets, false) {
             // The chat reads a long result in parts, so it is handed the
             // result whole (up to a far higher limit); a client over the
             // bridge is handed what its own limit takes.
@@ -1310,7 +1417,7 @@ pub(crate) async fn execute_in(
             ),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
         },
-        Err(message) => match redact::gate(&message, &secrets) {
+        Err(message) => match gate_but_asked(&message, &arguments, &secrets, true) {
             Ok(clean) => (Outcome::error(clean), "error"),
             Err(redact::Withheld) => (Outcome::error(redact::WITHHELD), "withheld"),
         },
@@ -3910,5 +4017,34 @@ mod tests {
             }
         }
         assert!(found.is_empty(), "\n{}", found.join("\n"));
+    }
+
+    #[test]
+    fn a_refusal_quotes_what_was_asked_whether_or_not_it_is_a_secret() {
+        let held = redact::Secrets::new(vec!["fixture-guess-0001".into()]).tagged();
+        for word in ["fixture-guess-0001", "fixture-guess-0002"] {
+            let said = gate_but_asked(
+                &format!("No device matches \"{word}\". `{word}` was refused."),
+                &json!({ "target": word }),
+                &held,
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                said,
+                format!("No device matches \"{word}\". `{word}` was refused.")
+            );
+        }
+        // What a device said is still cleaned.
+        let said = gate_but_asked(
+            "`show x` gave: fixture-guess-0001",
+            &json!({ "command": "show x" }),
+            &held,
+            false,
+        )
+        .unwrap();
+        assert!(!said.contains("fixture-guess-0001"), "{said}");
+        assert!(too_long(&json!({ "target": "x".repeat(301) })).is_some());
+        assert!(too_long(&json!({ "target": "SW1" })).is_none());
     }
 }

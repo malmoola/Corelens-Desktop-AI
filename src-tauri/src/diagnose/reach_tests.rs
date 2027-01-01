@@ -450,6 +450,7 @@ fn the_assistant_s_device_tool_says_how_a_device_is_reached() {
         project: &package,
         backup_root: None,
         vault: tools::Vault::Unlocked,
+        secrets: &Default::default(),
     };
     let fap = tools::run(&ctx, "get_device", &json!({ "target": "FAP-1" })).unwrap();
     assert!(

@@ -981,6 +981,31 @@ async fn a_draft_over_the_bridge_needs_an_approved_investigation_and_the_chat_s_
     assert_eq!(crate::intent::drafts_of(state, "p1").len(), 4);
 }
 
+#[tokio::test]
+async fn a_firewall_manager_is_read_over_the_bridge_only_inside_an_investigation() {
+    let w = world();
+    let state = &w.t.state;
+    for id in [Value::Null, json!("i-nothere"), json!("i-approved-p2")] {
+        let (out, _) = call_on(
+            state,
+            bridge_source(),
+            9,
+            "fmc_deployment_state",
+            json!({ "investigation_id": id }),
+        )
+        .await;
+        assert!(
+            out.is_error && out.text.contains("nvestigation"),
+            "{id}: {}",
+            out.text
+        );
+    }
+    // The chat, whose question the engineer asked, needs none: what stops
+    // it here is that no manager is saved.
+    let (out, _) = call_on(state, chat_source(), 9, "fmc_deployment_state", json!({})).await;
+    assert!(!out.text.contains("nvestigation"), "{}", out.text);
+}
+
 // ----------------------------------------------------- the largest answer
 
 /// Each reader's largest answer over the campus, as the tool itself gives
