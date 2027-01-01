@@ -1875,6 +1875,7 @@ mod tests {
             symptom: "phones get no address".into(),
             devices: vec!["SW1".into()],
             device_ids: Vec::new(),
+            places: Vec::new(),
             budget: 10,
             used: 1,
             state: investigations::State::Closed,

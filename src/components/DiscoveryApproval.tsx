@@ -190,7 +190,7 @@ function Dialog({ proposal: p, more }: { proposal: DiscoveryProposal; more: numb
               </dd>
             </>
           )}
-          {p.credentialLabel && (<><dt>{t('discoveryAsk.login')}</dt><dd data-field="discovery-login">{p.credentialLabel}</dd></>)}
+          {p.credentialLabel && (<><dt>{t('discoveryAsk.login')}</dt><dd data-field="discovery-login">{(p.logins?.length ?? 0) > 1 ? t('discoveryAsk.loginsInTurn', { logins: (p.logins ?? []).join(', ') }) : p.credentialLabel}</dd></>)}
           {p.engine !== 'sweep' && (
             <>
               <dt>{t('discoveryAsk.follow')}</dt>

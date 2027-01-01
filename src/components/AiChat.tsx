@@ -428,10 +428,16 @@ export function AiChat({ room }: { room: number }) {
   }, [projectId]);
   // A question another panel wrote for the engineer to send (or edit).
   const draft = useStore((s) => s.aiChatDraft);
+  /** What is in the box began as one of those, and was not cleared since. */
+  const drafted = useRef(false);
+  useEffect(() => {
+    if (!text) drafted.current = false;
+  }, [text]);
   useEffect(() => {
     if (draft === null) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- takes a one-shot request, acts on it and clears it
     setText(draft);
+    drafted.current = true;
     useStore.setState({ aiChatDraft: null });
   }, [draft]);
 
@@ -545,13 +551,14 @@ export function AiChat({ room }: { room: number }) {
       setProblem(e instanceof Error ? e.message : String(e));
       return;
     }
+    const written = asked === undefined && drafted.current;
     const shown = terminal ? `${q}\n${t('copilot.attached', { what: terminal.label })}` : context ? `[About: ${context}]\n${q}` : q;
     setItems((list) => [...list, { kind: 'user', text: shown }]);
     if (asked === undefined) setText('');
     // The engineer's own question is always shown.
     pinned.current = true;
     try {
-      await ipc.aiChatSend(q, terminal ? null : context, terminal?.attachment ?? null);
+      await ipc.aiChatSend(q, terminal ? null : context, terminal?.attachment ?? null, written);
       useStore.setState({ aiChatContext: null });
     } catch (e) {
       // Refused before a turn began (the licence, a key, a question still

@@ -88,6 +88,10 @@ pub struct Investigation {
     /// compared by name.
     #[serde(default)]
     pub device_ids: Vec<Vec<String>>,
+    /// Where each was managed when it was approved, one for each name above.
+    /// A device moved to another address since is not the one approved.
+    #[serde(default)]
+    pub places: Vec<String>,
     pub budget: u32,
     pub used: u32,
     pub state: State,
@@ -122,6 +126,9 @@ pub struct Live {
     /// name above.
     #[serde(default)]
     pub device_ids: Vec<Vec<String>>,
+    /// Where each was managed then, one for each name above.
+    #[serde(default)]
+    pub places: Vec<String>,
     pub started_ms: i64,
     pub until_ms: i64,
 }
@@ -132,6 +139,8 @@ pub struct Live {
 pub struct Wanted {
     pub label: String,
     pub ids: Vec<String>,
+    /// Where its entry is managed; empty where that is not known.
+    pub place: String,
     /// Set where the device is not the one its entry of the project is
     /// managed as but another one the entry lists (the second switch of a
     /// pair drawn as one): then `label` names it with the entry it is
@@ -144,6 +153,7 @@ impl Wanted {
         Wanted {
             label: d.label().to_string(),
             ids: d.drawing_ids(),
+            place: d.target().unwrap_or_default(),
             listed: false,
         }
     }
@@ -165,6 +175,7 @@ impl Wanted {
             Some(label) => Wanted {
                 label,
                 ids: d.drawing_ids(),
+                place: d.target().unwrap_or_default(),
                 listed: true,
             },
             None => Wanted::of(d),
@@ -176,6 +187,7 @@ impl Wanted {
         Wanted {
             label: label.to_string(),
             ids: Vec::new(),
+            place: String::new(),
             listed: false,
         }
     }
@@ -202,6 +214,22 @@ fn covers(names: &[String], ids: &[Vec<String>], d: &Wanted) -> bool {
         });
     }
     names.iter().any(|x| x.eq_ignore_ascii_case(&d.label))
+}
+
+/// [`covers`], and the device still managed where it was when the scope was
+/// approved: an entry a later run moved to another address is another place
+/// to log in to. A scope kept from before places were says nothing of them.
+fn covers_at(names: &[String], ids: &[Vec<String>], places: &[String], d: &Wanted) -> bool {
+    if !covers(names, ids, d) {
+        return false;
+    }
+    let then: Vec<&String> = ids
+        .iter()
+        .zip(places)
+        .filter(|(of, place)| !place.is_empty() && of.iter().any(|id| d.ids.contains(id)))
+        .map(|(_, place)| place)
+        .collect();
+    then.is_empty() || d.place.is_empty() || then.iter().any(|p| p.eq_ignore_ascii_case(&d.place))
 }
 
 /// A device as an approval shows it: its name, with its address where
@@ -767,7 +795,10 @@ pub async fn propose(
     }
     // Inside the engineer's live session: started at once, no dialog.
     if let Some(live) = hub.investigations.live().filter(|l| {
-        l.project_id == project_id && wanted.iter().all(|d| covers(&l.devices, &l.device_ids, d))
+        l.project_id == project_id
+            && wanted
+                .iter()
+                .all(|d| covers_at(&l.devices, &l.device_ids, &l.places, d))
     }) {
         let mut inv = inv;
         inv.state = State::Approved;
@@ -945,7 +976,9 @@ fn already_approved(
             && !idle(i, waits, now)
             && i.live
                 .is_none_or(|started| live.as_ref().is_some_and(|l| l.started_ms == started))
-            && wanted.iter().all(|d| covers(&i.devices, &i.device_ids, d))
+            && wanted
+                .iter()
+                .all(|d| covers_at(&i.devices, &i.device_ids, &i.places, d))
     })?;
     let text = format!(
         "Already open: investigation {} covers {} with {} left to count, so another was not opened. Pass investigation_id \"{}\" to run_show_command and run_diagnostic.",
@@ -1014,6 +1047,7 @@ fn proposal(
         symptom,
         devices: wanted.iter().map(|w| w.label.clone()).collect(),
         device_ids: wanted.iter().map(|w| w.ids.clone()).collect(),
+        places: wanted.iter().map(|w| w.place.clone()).collect(),
         budget,
         used: 0,
         state: State::Proposed,
@@ -1122,12 +1156,12 @@ pub fn admit_devices<'h>(
     }
     let outside: Vec<&String> = devices
         .iter()
-        .filter(|d| !covers(&inv.devices, &inv.device_ids, d))
+        .filter(|d| !covers_at(&inv.devices, &inv.device_ids, &inv.places, d))
         .map(|d| &d.label)
         .collect();
     if !outside.is_empty() {
         return Err(format!(
-            "Investigation {id} covers {}; {} is not in it. Its devices cannot grow: propose a new investigation that names them.",
+            "Investigation {id} covers {}; {} is not in it, or is managed at another address than when it was approved. Its devices cannot grow: propose a new investigation that names them.",
             inv.devices.join(", "),
             outside.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
         ));
@@ -1332,6 +1366,7 @@ pub fn start_live(
         project_id: project_id.into(),
         devices: scope.iter().map(|w| w.label.clone()).collect(),
         device_ids: scope.iter().map(|w| w.ids.clone()).collect(),
+        places: scope.iter().map(|w| w.place.clone()).collect(),
         started_ms: now,
         until_ms: now + minutes * 60_000,
     };
@@ -1591,6 +1626,7 @@ pub fn seed_approved(conn: &Connection, project_id: &str) {
             symptom: "the fixture's question".into(),
             devices,
             device_ids,
+            places: Vec::new(),
             budget: MAX_BUDGET,
             used: 0,
             state: State::Approved,
@@ -1696,6 +1732,7 @@ mod tests {
             symptom: "s".into(),
             devices: vec!["SW1".into()],
             device_ids: Vec::new(),
+            places: Vec::new(),
             budget: 3,
             used: 0,
             state,
@@ -2566,6 +2603,30 @@ mod tests {
         assert!(words.ends_with(" An assistant over the AI bridge worked on it: that assistant's own provider bills the tokens it used, which Corelens cannot see."), "{words}");
     }
 
+    /// An approval is for the device where it was then: moved to another
+    /// address by a later drawing, the same entry is not covered.
+    #[test]
+    fn an_approval_does_not_follow_a_device_to_another_address() {
+        let at = |place: &str| Wanted {
+            label: "ACC-7".into(),
+            ids: vec!["n7".into()],
+            place: place.into(),
+            listed: false,
+        };
+        let (names, ids) = (vec!["ACC-7".to_string()], vec![vec!["n7".to_string()]]);
+        let then = ["10.20.0.7".to_string()];
+        assert!(covers_at(&names, &ids, &then, &at("10.20.0.7")));
+        assert!(!covers_at(&names, &ids, &then, &at("203.0.113.66")));
+        // A scope kept from before places were.
+        assert!(covers_at(&names, &ids, &[], &at("203.0.113.66")));
+        assert!(covers_at(
+            &names,
+            &ids,
+            &[String::new()],
+            &at("203.0.113.66")
+        ));
+    }
+
     /// Two devices of one name are two devices to an approval: the one the
     /// engineer approved is inside it and the other is not, for a call, for
     /// a proposal that would reuse it, and in how each is shown. A scope
@@ -2593,6 +2654,7 @@ mod tests {
             [Wanted {
                 label: "EDGE (192.0.2.21)".into(),
                 ids: vec!["e1".into()],
+                place: "192.0.2.21".into(),
                 listed: false
             }],
             "one device once, told from its namesake by its address"
@@ -2789,6 +2851,7 @@ mod tests {
             [Wanted {
                 label: "SW1".into(),
                 ids: vec!["n1".into()],
+                place: "127.0.0.1".into(),
                 listed: false
             }]
         );
@@ -2834,6 +2897,7 @@ mod tests {
                 project_id: "p1".into(),
                 devices: vec!["SW1".into()],
                 device_ids: Vec::new(),
+                places: Vec::new(),
                 started_ms: 1,
                 until_ms: 2,
             },
@@ -3016,6 +3080,7 @@ mod tests {
                 project_id: "p1".into(),
                 devices: vec!["SW1".into()],
                 device_ids: Vec::new(),
+                places: Vec::new(),
                 started_ms: now,
                 until_ms: now + 150,
             };

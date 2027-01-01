@@ -65,7 +65,7 @@
     ai_chat_history: ["limit"],
     ai_chat_clear: ["allProjects"],
     ai_chat_export: ["answer"],
-    ai_chat_send: ["text", "context", "attachment"],
+    ai_chat_send: ["text", "context", "attachment", "drafted"],
     ai_chat_stop: [],
     ai_chat_resume: [],
     ai_last_request: ["provider"],

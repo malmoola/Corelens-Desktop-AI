@@ -1395,6 +1395,12 @@ impl Asker<'_, '_> {
             .collect();
         let got = join_all(futures).await;
         crate::discovery::persist_host_keys_to(state, &self.store_keys);
+        crate::mcp::first_contact(
+            state,
+            project_id,
+            &self.host.source.describe(),
+            &self.store_keys,
+        );
         got
     }
 }

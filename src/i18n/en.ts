@@ -1908,6 +1908,7 @@ export const en = {
   'discoveryAsk.engine': 'Engine',
   'discoveryAsk.targets': 'Where',
   'discoveryAsk.login': 'Saved login',
+  'discoveryAsk.loginsInTurn': '{logins} (a device that refuses one is offered the next)',
   'discoveryAsk.follow': 'How far',
   'discoveryAsk.followN': 'up to {hops}, at most {devices}',
   'discoveryAsk.noFollow': 'only the targets, at most {devices}',

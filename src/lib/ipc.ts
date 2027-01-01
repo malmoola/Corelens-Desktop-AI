@@ -1576,6 +1576,8 @@ export interface DiscoveryProposal {
   targets: string[];
   credentialId: string | null;
   credentialLabel: string | null;
+  /** Every saved login the run offers, by label, in the order tried. */
+  logins?: string[];
   maxHops: number;
   maxDevices: number;
   /** Subnets a follow stays inside; empty, only the limits hold it. */
@@ -4929,9 +4931,11 @@ export const ipc = {
     return invoke<string>('ai_chat_export', { answer });
   },
   /** `attachment` names lines of an open terminal session by their
-   *  numbers; Rust reads them from the session, never from the page. */
-  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null) {
-    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null });
+   *  numbers; Rust reads them from the session, never from the page.
+   *  `drafted` says Corelens wrote the question: what it names is then not
+   *  taken for the engineer's own word. */
+  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null, drafted = false) {
+    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null, drafted });
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');

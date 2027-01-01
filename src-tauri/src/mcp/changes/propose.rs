@@ -413,6 +413,7 @@ pub(super) async fn open_login<'h>(
     )
     .await;
     crate::discovery::persist_host_keys_to(host.state, &store);
+    crate::mcp::first_contact(host.state, project_id, &host.source.describe(), &store);
     let (dev, which) = match connected {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => return Err(show::explain(&address, port, &e)),

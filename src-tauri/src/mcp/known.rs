@@ -11,11 +11,13 @@
 //! An address is *said* where the engineer wrote it in the project's
 //! conversation: the address, a range that holds it, or the name. It is
 //! *known* where the project holds it without the assistant's help: a
-//! device of the drawing the assistant did not add (or one the engineer
-//! has since given a login), a host or a seed of an earlier run, a host or
-//! a subnet of an earlier sweep, a subnet of the address register, the /24
-//! around any of those hosts that is private, and a private address a run
-//! read as a neighbour's own.
+//! device of the drawing that was typed, imported, read by a run or given a
+//! login (never one the assistant drew, or one drawn from what a neighbour
+//! says), a host an earlier run logged in to, a run's seed, a host or a
+//! subnet of an earlier sweep, a subnet of the address register, and the
+//! /24 around any of those hosts that is private. An address a neighbour
+//! advertises is the neighbour's word and vouches for nothing, itself
+//! included.
 
 use std::collections::HashSet;
 use std::net::Ipv4Addr;
@@ -29,6 +31,27 @@ const MESSAGES: i64 = 200;
 /// The widest range the project vouches for by itself: wider is the
 /// engineer's to name.
 pub const WIDEST_KNOWN: u8 = 24;
+/// The widest range a message names. Wider is a route or a policy being
+/// talked about (`0.0.0.0/0`), not a place to log in to.
+const WIDEST_SAID: u8 = 8;
+/// Endings that make a dotted word a file the engineer wrote of rather than
+/// a host: several are also domains somebody could register.
+const FILE_ENDINGS: [&str; 22] = [
+    "bin", "cfg", "conf", "csv", "doc", "docx", "gz", "json", "log", "md", "pcap", "pdf", "pl",
+    "py", "rs", "sh", "tar", "txt", "xlsx", "xml", "yaml", "zip",
+];
+
+/// Whether a word has the form of a host name, and not of an ordinary word
+/// of a sentence: it holds a digit, a hyphen, an underscore or a dot, and
+/// is no file's name.
+fn names_a_host(word: &str) -> bool {
+    word.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && word.chars().any(|c| !c.is_ascii_alphabetic())
+        && word
+            .rsplit_once('.')
+            .is_none_or(|(_, end)| !FILE_ENDINGS.contains(&end.to_ascii_lowercase().as_str()))
+}
 
 /// How a target stands with the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,11 +146,15 @@ impl Known {
     /// What the engineer wrote, in one message.
     pub fn said(&mut self, text: &str) {
         for w in words(text) {
-            self.said_words.insert(w.to_ascii_lowercase());
+            if names_a_host(w) {
+                self.said_words.insert(w.to_ascii_lowercase());
+            }
             // `192.0.2.1-192.0.2.9` and `192.0.2.1:22` name their addresses too.
             for part in std::iter::once(w).chain(w.split(['-', ':'])) {
                 if let Some(n) = cidr(part) {
-                    self.said_nets.push(n);
+                    if n.1 >= WIDEST_SAID {
+                        self.said_nets.push(n);
+                    }
                 } else if let Ok(a) = part.parse::<Ipv4Addr>() {
                     self.said_hosts.insert(a);
                 }
@@ -144,9 +171,10 @@ impl Known {
             .into_iter()
             .chain(project::shapes(document))
         {
-            // A device the assistant drew is its own word until the
-            // engineer gives it a login.
-            if d.field("discoveredVia") == "Assistant" && d.field("sshCredentialId").is_empty() {
+            // What the assistant drew is its own word, and what was drawn
+            // from a neighbour's report is the neighbour's, until the
+            // engineer gives the device a login.
+            if d.hearsay() {
                 continue;
             }
             for (_, a) in d.addresses() {
@@ -169,7 +197,9 @@ impl Known {
                 })
                 .unwrap_or_default()
         };
-        for host in column("SELECT DISTINCT d.host FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id WHERE r.project_id = ?1") {
+        // Only where a run got in: one it followed a neighbour's word to and
+        // could not read says nothing for the address or for those around it.
+        for host in column("SELECT DISTINCT d.host FROM collection_devices d JOIN collection_runs r ON r.id = d.run_id WHERE r.project_id = ?1 AND d.failure IS NULL") {
             k.host(&host);
         }
         for seed in column("SELECT seed FROM collection_runs WHERE project_id = ?1 ORDER BY started_ms DESC LIMIT 200")
@@ -180,7 +210,11 @@ impl Known {
         }
         for device in column("SELECT c.device FROM crawl_run_devices c JOIN crawl_runs r ON r.id = c.run_id WHERE r.project_id = ?1 ORDER BY r.taken_at DESC LIMIT 5000") {
             let v: Value = serde_json::from_str(&device).unwrap_or_default();
-            k.host(v["address"].as_str().unwrap_or(""));
+            let read = matches!(v["reachedBy"].as_str(), Some("ssh" | "snmp"))
+                && v["refused"].is_null();
+            if read {
+                k.host(v["address"].as_str().unwrap_or(""));
+            }
         }
         for subnets in column(
             "SELECT subnets FROM sweep_runs WHERE project_id = ?1 ORDER BY taken_at DESC LIMIT 200",
@@ -193,21 +227,11 @@ impl Known {
         for ip in column("SELECT DISTINCT h.ip FROM sweep_hosts h JOIN sweep_runs r ON r.id = h.run_id WHERE r.project_id = ?1") {
             k.host(&ip);
         }
-        // A neighbour's own address is the neighbour's word: taken where it
-        // is private, as a run that follows neighbours takes it, and never
-        // as a reason to know the addresses around it.
-        for ip in column("SELECT DISTINCT n.rem_mgmt_ip FROM d_neighbor n JOIN collection_runs r ON r.id = n.run_id WHERE r.project_id = ?1") {
-            if let Ok(a) = ip.trim().parse::<Ipv4Addr>() {
-                if private(a) {
-                    k.hosts.insert(a);
-                }
-            }
-        }
         if let Ok(rows) = crate::ai::transcript::list(conn, project_id, MESSAGES) {
             for row in rows {
                 if let crate::ai::provider::Message::User { text } = &row.message {
-                    if !text.starts_with(crate::ai::chat::CARRY_ON) {
-                        k.said(text);
+                    if let Some(typed) = crate::ai::chat::typed(text) {
+                        k.said(typed);
                     }
                 }
             }
@@ -232,7 +256,13 @@ impl Known {
         }
         if let Ok(a) = t.parse::<Ipv4Addr>() {
             let n = u32::from(a);
-            return if self.said_hosts.contains(&a) || inside(&self.said_nets, n, 32) {
+            // A public address is named itself or by a range as narrow as a
+            // network: a wide one in a message is a route being talked of.
+            let in_said = self
+                .said_nets
+                .iter()
+                .any(|(net, l)| (private(a) || *l >= WIDEST_KNOWN) && (n & mask(*l)) == *net);
+            return if self.said_hosts.contains(&a) || in_said {
                 Standing::Said
             } else if self.hosts.contains(&a) || inside(&self.nets, n, 32) {
                 Standing::Known
@@ -337,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn earlier_runs_sweeps_and_private_neighbours_are_known() {
+    fn earlier_runs_and_sweeps_are_known_and_what_a_neighbour_advertised_is_not() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         crate::db::migrate_for_tests(&conn);
         conn.execute_batch(
@@ -358,14 +388,133 @@ mod tests {
         assert_eq!(k.standing("10.41.0.0/24"), Standing::Known);
         assert_eq!(k.standing("10.40.5.77"), Standing::Known);
         assert_eq!(k.standing("10.50.0.0/23"), Standing::Known);
-        // A neighbour's own private address, and nothing around it.
-        assert_eq!(k.standing("10.60.0.2"), Standing::Known);
+        // An address a neighbour advertised is the neighbour's word alone,
+        // private or not.
+        assert_eq!(k.standing("10.60.0.2"), Standing::Unknown);
         assert_eq!(k.standing("10.60.0.3"), Standing::Unknown);
         // A public address a neighbour advertised is nobody's word.
         assert_eq!(k.standing("203.0.113.77"), Standing::Unknown);
         // Another project's runs say nothing here.
         let other = Known::of(&conn, "p2", &json!({}));
         assert_eq!(other.standing("10.40.0.1"), Standing::Unknown);
+    }
+
+    /// A host a run only followed a neighbour to, and did not get in to,
+    /// vouches for nothing; nor does a device a crawl was only told of.
+    #[test]
+    fn a_host_no_run_got_in_to_is_not_known() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, customer, site, created_at, updated_at, document_version, document) VALUES ('p1', 'Example', '', '', 1, 1, 1, '{}');
+             INSERT INTO collection_runs (id, project_id, seed, started_ms, status) VALUES ('r1', 'p1', '10.40.0.1', 1, 'complete');
+             INSERT INTO collection_devices (run_id, device_id, host, failure, collected_at) VALUES ('r1', 'd1', '10.66.6.5', 'the login was refused', 1);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO crawl_runs (id, project_id, taken_at, seed, result) VALUES ('c1', 'p1', 1, '10.40.0.1', '{}')", [])
+            .unwrap();
+        for (i, d) in [
+            json!({ "address": "10.67.0.1", "reachedBy": "ssh" }),
+            json!({ "address": "10.68.0.1", "reachedBy": "reported" }),
+            json!({ "address": "203.0.113.60", "reachedBy": "reported" }),
+            json!({ "address": "10.69.0.1", "reachedBy": "ssh", "refused": "login" }),
+        ]
+        .iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO crawl_run_devices (run_id, seq, device) VALUES ('c1', ?1, ?2)",
+                rusqlite::params![i as i64, d.to_string()],
+            )
+            .unwrap();
+        }
+        let k = Known::of(&conn, "p1", &json!({}));
+        assert_eq!(k.standing("10.67.0.1"), Standing::Known);
+        for theirs in [
+            "10.66.6.5",
+            "10.66.6.77",
+            "10.66.6.0/24",
+            "10.68.0.1",
+            "10.68.0.9",
+            "203.0.113.60",
+            "10.69.0.1",
+        ] {
+            assert_eq!(k.standing(theirs), Standing::Unknown, "{theirs}");
+        }
+    }
+
+    /// Drawing what a neighbour says does not make it the project's word.
+    #[test]
+    fn a_device_drawn_from_a_neighbours_report_is_not_known() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let node = |id: &str, address: &str, more: Value| {
+            let mut data =
+                json!({ "label": id, "addresses": [{ "address": address, "isPrimary": true }] });
+            for (k, v) in more.as_object().unwrap() {
+                data[k] = v.clone();
+            }
+            json!({ "id": id, "type": "device", "data": data })
+        };
+        let doc = json!({ "pages": [{ "name": "Core", "nodes": [
+            node("heard", "203.0.113.50", json!({ "tags": ["seen-only"] })),
+            node("heard-too", "10.71.0.1", json!({ "discoveredVia": "Seen by a neighbour" })),
+            node("refused", "10.72.0.1", json!({ "discoveredVia": "Answered, and refused the login" })),
+            node("read", "10.73.0.1", json!({ "tags": ["seen-only"], "discoveredVia": "Logged in" })),
+            node("given", "10.74.0.1", json!({ "tags": ["seen-only"], "sshCredentialId": "cred-1" })),
+            node("typed", "10.75.0.1", json!({})),
+        ] }] });
+        let k = Known::of(&conn, "p1", &doc);
+        for theirs in ["203.0.113.50", "10.71.0.1", "10.71.0.2", "10.72.0.1"] {
+            assert_eq!(k.standing(theirs), Standing::Unknown, "{theirs}");
+        }
+        for ours in ["10.73.0.1", "10.74.0.1", "10.75.0.1"] {
+            assert_eq!(k.standing(ours), Standing::Known, "{ours}");
+        }
+    }
+
+    #[test]
+    fn a_route_or_an_ordinary_word_in_a_message_names_no_place() {
+        let mut k = Known::default();
+        k.said("Why does 0.0.0.0/0 go to ISP2, and 203.0.0.0/12 too? Please check the uplink, see notes.zip and report.py.");
+        for t in [
+            "203.0.113.50",
+            "10.9.9.9",
+            "10.0.0.0/24",
+            "uplink",
+            "check",
+            "notes.zip",
+            "report.py",
+        ] {
+            assert_eq!(k.standing(t), Standing::Unknown, "{t}");
+        }
+        k.said("Collect 198.51.100.0/24, 10.0.0.0/8 and sw-1.");
+        for t in ["198.51.100.7", "10.9.9.9", "sw-1", "SW-1"] {
+            assert_eq!(k.standing(t), Standing::Said, "{t}");
+        }
+    }
+
+    /// The line the app puts before a question, and a question the app wrote
+    /// for the engineer to send, hold names and addresses devices gave.
+    #[test]
+    fn what_the_app_put_in_a_question_is_not_the_engineers_word() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrate_for_tests(&conn);
+        for text in [
+            "[About: device SW] 203.0.113.50 (203.0.113.51)]\nIs 198.51.100.9 healthy?".to_string(),
+            format!(
+                "{}New neighbour sw-9 at 203.0.113.52",
+                crate::ai::chat::DRAFTED
+            ),
+        ] {
+            let m = crate::ai::provider::Message::User { text };
+            crate::ai::transcript::add(&conn, "p1", 1, "ollama", "m", Default::default(), &m)
+                .unwrap();
+        }
+        let k = Known::of(&conn, "p1", &json!({}));
+        assert_eq!(k.standing("198.51.100.9"), Standing::Said);
+        for t in ["203.0.113.50", "203.0.113.51", "203.0.113.52", "sw-9"] {
+            assert_eq!(k.standing(t), Standing::Unknown, "{t}");
+        }
     }
 
     #[test]

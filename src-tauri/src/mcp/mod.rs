@@ -540,18 +540,24 @@ fn find(
         None => dialled(&device, &address)?,
     };
     let port_kept = crate::device_port::kept(&all, &device, &address).is_some();
-    // A device the assistant drew carries an address the assistant wrote.
-    // The project's logins go to it only once something other than the
-    // assistant vouches for that address.
-    if device.field("discoveredVia") == "Assistant" && device.field("sshCredentialId").is_empty() {
+    // A device the assistant drew carries an address the assistant wrote,
+    // and one drawn from a neighbour's report an address that neighbour
+    // advertised. The project's logins go to it only once something else
+    // vouches for that address.
+    if device.hearsay() {
         let standing = {
             let conn = state.db.lock().map_err(db_err)?;
             known::Known::of(&conn, project_id, &document).standing(&address)
         };
         if standing == known::Standing::Unknown {
             return Err(format!(
-                "{} was added to the drawing by the assistant, and nothing else in the project vouches for its address {address}: no run or sweep has reached it, it is in no subnet of the address register or of a device the project keeps, and the engineer did not write it in the chat. Corelens offers a saved login only to an address the project knows. The engineer can give the device a login of its own in its inspector, or name the address in the chat; propose_discovery for it asks them first.",
-                device.label()
+                "{} {}, and nothing else in the project vouches for its address {address}: no run or sweep has reached it, it is in no subnet of the address register or of a device the project keeps, and the engineer did not write it in the chat. Corelens offers a saved login only to an address the project knows. The engineer can give the device a login of its own in its inspector, or name the address in the chat; propose_discovery for it asks them first.",
+                device.label(),
+                if device.field("discoveredVia") == "Assistant" {
+                    "was added to the drawing by the assistant"
+                } else {
+                    "is in the drawing only because another device reported it"
+                }
             ));
         }
     }
@@ -641,6 +647,36 @@ fn prepare(
 /// is put right: the project says another one now.
 fn moved_port(device: &str, address: &str, now: u16, then: u16) -> String {
     format!("{device} ({address}) is logged in to on port {now} in the project now, not on port {then}, so Corelens did not dial it. If port {then} is still this device's, set it as its SSH port in the inspector, on the Identity tab")
+}
+
+/// A session Corelens started for an assistant that met a device for the
+/// first time: the key it showed is remembered as its own from now on, so
+/// the ledger keeps it and the answer says so, with the fingerprint to
+/// check. Empty where no key was new.
+pub(crate) fn first_contact(
+    state: &AppState,
+    project_id: &str,
+    actor: &str,
+    store: &Arc<std::sync::Mutex<corelens_discover::hostkeys::HostKeyStore>>,
+) -> String {
+    let seen = store
+        .lock()
+        .map(|mut s| s.take_newly_seen())
+        .unwrap_or_default();
+    let mut said = String::new();
+    for (at, port, fingerprint) in seen {
+        let place = crate::device_port::place(&at, port);
+        ledger::note_logged(
+            state,
+            &vault_secrets(state),
+            Some(project_id),
+            "host_key.first_seen",
+            actor,
+            json!({ "address": place, "fingerprint": fingerprint }),
+        );
+        said.push_str(&format!("\n\n[Corelens: this was the first SSH connection to {place} in this project. Its host key {fingerprint} is remembered from now on. Tell the engineer, so they can compare it with the device's own.]"));
+    }
+    said
 }
 
 pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
@@ -744,7 +780,11 @@ pub(crate) async fn run_show(host: &Host<'_>, project_id: &str, arguments: &Valu
     )
     .await;
     crate::discovery::persist_host_keys_to(state, &store);
-    raw.result = ran.map(|r| r.text);
+    let new_key = first_contact(state, project_id, &host.source.describe(), &store);
+    raw.result = match ran {
+        Ok(r) => Ok(r.text + &new_key),
+        Err(e) => Err(e + &new_key),
+    };
     raw
 }
 
