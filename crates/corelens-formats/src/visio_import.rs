@@ -115,12 +115,17 @@ pub struct ImportedLink {
 pub fn line_colour(v: &str) -> String {
     let v = v.trim();
     if let Some(hex) = v.strip_prefix('#') {
-        // Digits and nothing else: the value is written into drawings.
-        let whole = matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit());
-        return if whole {
-            v.to_ascii_lowercase()
-        } else {
-            String::new()
+        // Digits and nothing else: the value is written into drawings, which
+        // take the six-digit form alone.
+        let hex = hex.to_ascii_lowercase();
+        return match hex.len() {
+            _ if !hex.bytes().all(|b| b.is_ascii_hexdigit()) => String::new(),
+            6 => format!("#{hex}"),
+            3 => hex.chars().fold(String::from("#"), |mut out, c| {
+                out.extend([c, c]);
+                out
+            }),
+            _ => String::new(),
         };
     }
     const PALETTE: &[&str] = &[
@@ -2019,7 +2024,7 @@ mod tests {
     #[test]
     fn a_colour_is_hex_digits_or_nothing() {
         assert_eq!(line_colour("#0070C0"), "#0070c0");
-        assert_eq!(line_colour("#abc"), "#abc");
+        assert_eq!(line_colour("#abc"), "#aabbcc");
         for bad in ["#\"/><x", "#12345g", "#1234567", "#é1"] {
             assert_eq!(line_colour(bad), "", "{bad}");
         }

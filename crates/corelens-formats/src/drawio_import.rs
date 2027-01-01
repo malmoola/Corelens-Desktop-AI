@@ -495,7 +495,7 @@ fn read_page(xml: &str, name: &str, ours: bool) -> Result<(ImportedPage, Vec<Str
                 .style
                 .get("fontColor")
                 .filter(|v| v.starts_with('#'))
-                .map(|v| v.to_ascii_lowercase())
+                .map(|v| crate::visio_import::line_colour(v))
                 .unwrap_or_default(),
             align: c
                 .style
