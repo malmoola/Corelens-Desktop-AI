@@ -413,7 +413,7 @@ fn read_page(xml: &str, name: &str, ours: bool) -> Result<(ImportedPage, Vec<Str
                 .style
                 .get("strokeColor")
                 .filter(|c| c.starts_with('#'))
-                .map(|c| c.to_ascii_lowercase())
+                .map(|c| crate::visio_import::line_colour(c))
                 .unwrap_or_default(),
             waypoints,
         });

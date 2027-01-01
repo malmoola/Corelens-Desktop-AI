@@ -831,7 +831,7 @@ function edgeMarkup(
         kindDash: status === 'down' ? undefined : plain.dash,
       })
     : null;
-  const lineColor = bps?.color ?? lineColourOf(data, sheet.ground) ?? color;
+  const lineColor = bps?.color ?? safeColour(lineColourOf(data, sheet.ground) ?? undefined) ?? color;
   const stroke = bps ? { ...plain, width: bps.width, dash: bps.dash } : plain;
   const width = stroke.width;
   const dash = stroke.dash;

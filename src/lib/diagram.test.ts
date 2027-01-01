@@ -1428,3 +1428,15 @@ describe('the heading of a page of several', () => {
     expect(said).toMatch(/^A project .*… · Head office$/);
   });
 });
+
+describe('a colour that is not one', () => {
+  it('is never written into the exported drawing', () => {
+    const bad = '#"/><img src=x onerror=alert(1)>';
+    const svg = render(
+      [device('n1', 0, 0), device('n2', 400, 0)],
+      [{ ...link, data: { ...link.data!, colorMode: 'fixed', color: bad } } as TopoEdge],
+    );
+    expect(svg).not.toContain('<img');
+    expect(svg).toContain('Gi1/0/1');
+  });
+});

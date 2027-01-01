@@ -114,8 +114,14 @@ pub struct ImportedLink {
 /// the diagram's own default.
 pub fn line_colour(v: &str) -> String {
     let v = v.trim();
-    if v.starts_with('#') && (v.len() == 7 || v.len() == 4) {
-        return v.to_ascii_lowercase();
+    if let Some(hex) = v.strip_prefix('#') {
+        // Digits and nothing else: the value is written into drawings.
+        let whole = matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        return if whole {
+            v.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
     }
     const PALETTE: &[&str] = &[
         "#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff",
@@ -2007,6 +2013,15 @@ mod tests {
                 assert!(ids.contains(&l.target.as_str()), "a link ends at no device");
                 assert_ne!(l.source, l.target, "a link joins a device to itself");
             }
+        }
+    }
+
+    #[test]
+    fn a_colour_is_hex_digits_or_nothing() {
+        assert_eq!(line_colour("#0070C0"), "#0070c0");
+        assert_eq!(line_colour("#abc"), "#abc");
+        for bad in ["#\"/><x", "#12345g", "#1234567", "#é1"] {
+            assert_eq!(line_colour(bad), "", "{bad}");
         }
     }
 }
