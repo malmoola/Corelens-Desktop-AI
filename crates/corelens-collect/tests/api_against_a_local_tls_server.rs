@@ -150,6 +150,23 @@ fn login() -> ApiLogin {
     }
 }
 
+/// What the person's approval comes to: the policy that holds `host` to the
+/// certificate it shows now, read without sending anything.
+async fn approved(host: &str) -> PinPolicy {
+    let seen = corelens_collect::api::conntest::reach(host, std::time::Duration::from_secs(10))
+        .await
+        .expect("the certificate");
+    PinPolicy::Pinned(seen.fingerprint)
+}
+
+/// The fingerprint a person approved for `host`, as `collect_for` asks for it.
+async fn kept(host: &str) -> Option<String> {
+    match approved(host).await {
+        PinPolicy::Pinned(f) => Some(f),
+        _ => None,
+    }
+}
+
 struct Server {
     port: u16,
     /// Requests that carried a credential (Basic or bearer).
@@ -376,8 +393,31 @@ async fn an_ftds_policy_is_read_from_its_fmc_and_a_changed_certificate_is_refuse
     let a = start("fmc-a").await;
     let host = format!("127.0.0.1:{}", a.port);
     let names = vec!["192.0.2.60".to_string(), "ftd1".to_string()];
-    // First contact: trusted, and the fingerprint recorded.
-    let run = run_fmc(&host, &login(), PinPolicy::TrustOnFirstUse, &names).await;
+    // First contact: the certificate is read to be shown, and no login goes
+    // out until the person has approved it.
+    let met = run_fmc(&host, &login(), PinPolicy::Unapproved, &names).await;
+    assert_eq!(
+        met.failure.as_deref(),
+        Some("tls_unapproved"),
+        "{:?}",
+        met.log
+    );
+    assert!(met.results.is_empty());
+    assert_eq!(
+        a.credentialed.load(Ordering::SeqCst),
+        0,
+        "a credential reached a server nobody had approved"
+    );
+    let shown = met.unapproved.clone().expect("the certificate to show");
+    assert_eq!(met.fingerprint.as_deref(), Some(shown.fingerprint.as_str()));
+    // Approved: read with that certificate, and no other.
+    let run = run_fmc(
+        &host,
+        &login(),
+        PinPolicy::Pinned(shown.fingerprint),
+        &names,
+    )
+    .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
     let fp = run.fingerprint.clone().expect("the certificate seen");
     assert_eq!(fp.len(), 64);
@@ -483,7 +523,7 @@ async fn an_ftds_policy_is_read_from_its_fmc_and_a_changed_certificate_is_refuse
             port: None,
             kind: ApiKind::Rest,
         },
-        PinPolicy::TrustOnFirstUse,
+        approved(&host).await,
         &names,
     )
     .await;
@@ -508,7 +548,7 @@ async fn a_fortigates_catalog_api_commands_run_over_rest_with_its_token() {
         fortios,
         &format!("127.0.0.1:{}", s.port),
         &token,
-        PinPolicy::TrustOnFirstUse,
+        approved(&format!("127.0.0.1:{}", s.port)).await,
     )
     .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -555,7 +595,7 @@ async fn an_aruba_cx_s_rest_api_goes_on_past_a_resource_the_switch_does_not_have
         aoscx,
         &format!("127.0.0.1:{}", s.port),
         &login(),
-        PinPolicy::TrustOnFirstUse,
+        approved(&format!("127.0.0.1:{}", s.port)).await,
     )
     .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -602,12 +642,37 @@ async fn a_collected_ftd_gets_its_fmc_policy_as_steps_and_its_certificate_rememb
         &Quiet,
     )
     .await
-    .expect("a first sight to remember");
+    .expect("a certificate to approve");
     assert_eq!(
         (first.host.as_str(), first.port),
         (pin_id(&fmc).0.as_str(), s.port)
     );
     assert!(first.host.starts_with("tls:"));
+    // Nobody has approved it: no login went out and nothing was read.
+    assert_eq!(s.credentialed.load(Ordering::SeqCst), 0);
+    assert!(run.results.is_empty());
+    assert!(
+        run.log
+            .iter()
+            .any(|l| l.contains("first contact. The login was not sent")),
+        "{:?}",
+        run.log
+    );
+    // Approved: read, and nothing more to approve.
+    let fp = first.certificate.fingerprint.clone();
+    let mut run = ftd();
+    assert_eq!(
+        collect_for(
+            &mut run,
+            &catalogs,
+            &login(),
+            Some(&fmc),
+            |_, _| Some(fp.clone()),
+            &Quiet
+        )
+        .await,
+        None
+    );
     let steps: Vec<(&str, &str)> = run
         .results
         .iter()
@@ -621,15 +686,7 @@ async fn a_collected_ftd_gets_its_fmc_policy_as_steps_and_its_certificate_rememb
             ("fmc_objects", "fw_object")
         ]
     );
-    assert!(
-        run.log
-            .iter()
-            .any(|l| l.contains("seen for the first time")),
-        "{:?}",
-        run.log
-    );
-    // Remembered: accepted, nothing new to remember.
-    let fp = first.fingerprint.clone();
+    // Remembered: accepted again, nothing new to remember.
     let mut again = ftd();
     assert_eq!(
         collect_for(
@@ -724,16 +781,17 @@ async fn a_hardware_ftd_gets_its_fmc_policy_too() {
         prompt: "FTD1>".into(),
         ..Default::default()
     };
-    collect_for(
+    let fp = kept(&fmc).await;
+    let waiting = collect_for(
         &mut run,
         &catalogs,
         &login(),
         Some(&fmc),
-        |_, _| None,
+        |_, _| fp.clone(),
         &Quiet,
     )
-    .await
-    .expect("a first sight to remember");
+    .await;
+    assert_eq!(waiting, None);
     let steps: Vec<&str> = run.results.iter().map(|r| r.step.id.as_str()).collect();
     assert_eq!(
         steps,
@@ -784,8 +842,20 @@ async fn a_fortigate_whose_api_is_not_on_443_is_reached_on_the_port_its_login_na
     };
     let first = collect_for(&mut run, &catalogs, &token, None, |_, _| None, &Quiet)
         .await
-        .expect("reached, and a first sight to remember");
+        .expect("reached, and a certificate to approve");
     assert_eq!((first.host.as_str(), first.port), ("tls:127.0.0.1", s.port));
+    assert_eq!(s.credentialed.load(Ordering::SeqCst), 0);
+    let fp = first.certificate.fingerprint;
+    let waiting = collect_for(
+        &mut run,
+        &catalogs,
+        &token,
+        None,
+        |_, _| Some(fp.clone()),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(waiting, None);
     assert!(
         run.results
             .iter()
@@ -812,7 +882,7 @@ async fn a_palo_alto_s_xml_api_fills_the_tables_its_cli_does() {
         panos,
         &format!("127.0.0.1:{}", s.port),
         &login(),
-        PinPolicy::TrustOnFirstUse,
+        approved(&format!("127.0.0.1:{}", s.port)).await,
     )
     .await;
     assert_eq!(run.failure, None, "{:?}", run.log);
@@ -922,7 +992,7 @@ async fn a_palo_alto_s_xml_api_fills_the_tables_its_cli_does() {
             port: None,
             kind: ApiKind::Rest,
         },
-        PinPolicy::TrustOnFirstUse,
+        approved(&format!("127.0.0.1:{}", s.port)).await,
     )
     .await;
     assert_eq!(wrong.failure.as_deref(), Some("auth"), "{:?}", wrong.log);
@@ -998,8 +1068,19 @@ set network virtual-router default protocol bgp enable no
     };
     let first = collect_for(&mut run, &catalogs, &login, None, |_, _| None, &Quiet)
         .await
-        .expect("reached, and a first sight to remember");
+        .expect("reached, and a certificate to approve");
     assert_eq!(first.port, s.port);
+    let fp = first.certificate.fingerprint;
+    let waiting = collect_for(
+        &mut run,
+        &catalogs,
+        &login,
+        None,
+        |_, _| Some(fp.clone()),
+        &Quiet,
+    )
+    .await;
+    assert_eq!(waiting, None);
     let api: Vec<&str> = run
         .results
         .iter()

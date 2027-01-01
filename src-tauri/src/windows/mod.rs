@@ -11,9 +11,11 @@
 //!
 //! A server is reached through its own OpenSSH service, on port 22 or
 //! the port the device keeps in the project, its host key checked against
-//! the keys the project remembers before the login is sent, as for every
-//! other device: a key met for the first time is remembered, and a server
-//! whose key is not the one remembered is not signed in to. Each command
+//! the keys the project keeps before the login is sent. A Windows login
+//! often opens a whole domain, so a machine met for the first time is sent
+//! none: its key waits until the engineer approves it in the window
+//! ([`cleared`]), and a server that later shows another is not signed in
+//! to. Each command
 //! is run by a PowerShell started for it ([`session`]).
 
 #[cfg(test)]
@@ -60,6 +62,8 @@ pub(crate) struct Server {
     pub address: String,
     pub port: u16,
     pub login: String,
+    /// The login is the device's own, which the engineer put on it.
+    pub own_login: bool,
 }
 
 /// Where the tests' own server listens, for one test's application
@@ -82,6 +86,19 @@ pub(crate) mod seam {
             .unwrap()
             .get_or_insert_with(HashMap::new)
             .insert(key(state), port);
+    }
+
+    /// As [`set`], `state`'s engineer having approved `server`: its key kept
+    /// as the window keeps it.
+    pub(crate) fn arrive(state: &crate::commands::AppState, server: &super::fake::Fake) {
+        set(state, server.port);
+        crate::api_certificates::approve_for_tests(
+            state,
+            "p1",
+            "127.0.0.1",
+            server.port,
+            &server.fingerprint,
+        );
     }
 
     pub(super) fn of(state: &crate::commands::AppState) -> Option<u16> {
@@ -178,8 +195,10 @@ pub(crate) fn server_of(
                 .is_ok_and(|kind| kind == crate::vault_commands::WINDOWS)
     });
     let saved = crate::vault_commands::windows_logins(state, project_id)?;
+    let chosen = choose(device.label(), own, login, &saved)?;
     Ok(Server {
-        login: choose(device.label(), own, login, &saved)?,
+        own_login: own == Some(chosen.as_str()),
+        login: chosen,
         name: project::called(&device, &address),
         port: crate::device_port::own(&device.data, crate::device_port::Over::Ssh)
             .filter(|p| *p != 0)
@@ -227,6 +246,90 @@ fn refused(this: (String, Vec<u8>)) {
     }
 }
 
+/// What a server's approval is kept under, beside its SSH host key: that
+/// the machine with this key is a Windows server the Windows logins may be
+/// sent to. A host key alone does not say so: a switch has one as well.
+fn approval(address: &str) -> String {
+    format!("{}{address}", crate::api_certificates::WINDOWS_PREFIX)
+}
+
+/// The host keys `server` may be signed in to with, or why it may not be.
+///
+/// A Windows login often opens a whole domain, so it goes only to a machine
+/// the engineer has approved by its host key, or to one whose own saved
+/// login it is and whose key is kept already. Anything else waits for them
+/// in the window, and no login is sent. Nothing an assistant can call
+/// approves one.
+async fn cleared(
+    state: &AppState,
+    project_id: &str,
+    server: &Server,
+    port: u16,
+) -> Result<std::sync::Arc<Mutex<corelens_discover::hostkeys::HostKeyStore>>, String> {
+    let store = crate::discovery::load_host_keys(state)?;
+    if let Ok(mut s) = store.lock() {
+        s.only_approved();
+    }
+    if approved(&store, server, port) {
+        return Ok(store);
+    }
+    let kept = store
+        .lock()
+        .ok()
+        .and_then(|s| s.known(&server.address, port));
+    let key = match kept {
+        Some(key) => key,
+        // Reached with no login at all, for the key it shows.
+        None => {
+            let met = Session::connect(
+                &server.address,
+                crate::device_port::ssh_options(port),
+                "",
+                "",
+                std::sync::Arc::clone(&store),
+            )
+            .await;
+            let shown = store.lock().ok().and_then(|mut s| s.take_unapproved());
+            match (shown, met) {
+                (Some(key), _) => key,
+                (None, Err(e)) => return Err(explain(server, port, &e)),
+                (None, Ok(s)) => {
+                    s.close().await;
+                    return Err(format!("{}: its host key could not be read.", server.name));
+                }
+            }
+        }
+    };
+    crate::api_certificates::wait_for_server(state, project_id, &server.address, port, &key);
+    Err(not_approved(server, &key))
+}
+
+fn approved(
+    store: &Mutex<corelens_discover::hostkeys::HostKeyStore>,
+    server: &Server,
+    port: u16,
+) -> bool {
+    store.lock().is_ok_and(|s| {
+        s.known(&server.address, port).is_some_and(|key| {
+            server.own_login || s.known(&approval(&server.address), port).as_ref() == Some(&key)
+        })
+    })
+}
+
+fn not_approved(server: &Server, key: &str) -> String {
+    format!("{}: this machine has not been approved as a Windows server yet, so no login was sent. Its SSH host key is {key}. The engineer compares it with the server's own and approves it under Settings, Host keys.", server.name)
+}
+
+/// Whether a plan may name `server`: one not approved yet is refused when
+/// the plan is made, not half way through it. Nothing is contacted.
+pub(crate) fn approved_for_a_plan(state: &AppState, server: &Server) -> Result<(), String> {
+    let store = crate::discovery::load_host_keys(state)?;
+    if approved(&store, server, dialled(state, server)) {
+        return Ok(());
+    }
+    Err(format!("{}: this machine has not been approved as a Windows server yet. Read it once with {READ_TOOL}: that sends no login, and puts its host key before the engineer, who approves it under Settings, Host keys. Then propose the plan again.", server.name))
+}
+
 /// Signs in to `server`, once.
 pub(crate) async fn open(
     state: &AppState,
@@ -237,7 +340,7 @@ pub(crate) async fn open(
     let _one = SIGNING_IN.lock().await;
     let (login, this) = login_for(state, server)?;
     let port = dialled(state, server);
-    let store = crate::discovery::load_host_keys(state)?;
+    let store = cleared(state, project_id, server, port).await?;
     crate::vault_commands::note_use(
         state,
         Some(project_id),
@@ -253,8 +356,6 @@ pub(crate) async fn open(
         std::sync::Arc::clone(&store),
     )
     .await;
-    // A key met for the first time is remembered, as for any device.
-    crate::discovery::persist_host_keys_to(state, &store);
     if opened.as_ref().is_err_and(Failed::login_refused) {
         refused(this);
     }
@@ -274,7 +375,7 @@ pub(crate) async fn shell(
     let _one = SIGNING_IN.lock().await;
     let (login, this) = login_for(state, server)?;
     let port = dialled(state, server);
-    let store = crate::discovery::load_host_keys(state)?;
+    let store = cleared(state, project_id, server, port).await?;
     crate::vault_commands::note_use(
         state,
         Some(project_id),
@@ -297,7 +398,6 @@ pub(crate) async fn shell(
         None,
     )
     .await;
-    crate::discovery::persist_host_keys_to(state, &store);
     match opened {
         Ok((shell, _)) => Ok(shell),
         Err(e) => {
@@ -313,7 +413,7 @@ pub(crate) async fn shell(
 /// What is said to an assistant about a server, said to the person at
 /// the window instead: the assistant is told what the engineer can do,
 /// and the person is the engineer.
-const FOR_PERSON: [(&str, &str); 4] = [
+const FOR_PERSON: [(&str, &str); 5] = [
     (
         "The engineer checks the login saved on the device: ",
         "Check the login saved on the device: ",
@@ -323,6 +423,10 @@ const FOR_PERSON: [(&str, &str); 4] = [
         "Save it again with the right password first.",
     ),
     ("The engineer adds one under ", "Add one under "),
+    (
+        "The engineer compares it with the server's own and approves it under Settings, Host keys.",
+        "Compare it with the server's own (on the server: ssh-keygen -lf C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub), approve it under Settings, Host keys, and connect again.",
+    ),
     (
         "Ask the engineer which is for ",
         "Save the right one on the device itself, in its inspector, with This is a Windows server's login ticked; that is the one used for ",
@@ -607,6 +711,21 @@ pub async fn end_all(within: Duration) -> usize {
     left()
 }
 
+/// A read that has the server sign in to another computer takes the login
+/// there with it, so that computer has to be a device of the project.
+pub(crate) fn only_project_servers(
+    state: &AppState,
+    project_id: &str,
+    command: &str,
+) -> Result<(), String> {
+    for named in reads::other_computers(command)? {
+        mcp::device_for(state, project_id, &named).map_err(|_| {
+            format!("it has the server sign in to {named:?}, which is not a device of this project")
+        })?;
+    }
+    Ok(())
+}
+
 /// `run_windows_read`.
 pub async fn read(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
     read_at(host, project_id, arguments, None).await
@@ -643,9 +762,11 @@ async fn read_inner(
     let args: ReadArgs = tools::args(READ_TOOL, arguments)?;
     let command = args.command.trim();
     raw.command = command.to_string();
-    reads::check(command).map_err(|why| {
+    let not_sent = |why: String| {
         format!("`{command}` was not sent: {why}. {READ_TOOL} sends only what reads.")
-    })?;
+    };
+    reads::check(command).map_err(not_sent)?;
+    only_project_servers(host.state, project_id, command).map_err(not_sent)?;
     let server = server_for(host, project_id, &args.target, args.login.as_deref())?;
     raw.device = server.name.clone();
     raw.address = server.address.clone();
@@ -685,6 +806,7 @@ mod tests {
             address: "192.0.2.10".into(),
             port: 22,
             login: "id-0".into(),
+            own_login: false,
         };
         let refused = Failed::Ssh(corelens_discover::ssh::SshError::AuthFailed {
             host: "192.0.2.10".into(),
@@ -692,6 +814,7 @@ mod tests {
         let said = [
             explain(&server, 22, &refused),
             "This login was refused earlier, so it was not sent to SRV-A: another try counts towards locking the account. The engineer saves it again with the right password first.".to_string(),
+            not_approved(&server, "SHA256:fixture"),
             choose("SRV-A", None, None, &logins(0)).unwrap_err(),
             choose("SRV-A", None, None, &logins(2)).unwrap_err(),
         ];

@@ -408,11 +408,57 @@ fn path_ok(path: &str) -> bool {
         && !path.contains("://")
         && !path.contains("..")
         && !path.contains('%')
-        && !path.contains('\\')
+        && !path.contains(['\\', '#'])
         && !path.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Refuses text an engineer would not see as it is sent: characters that
+/// show nothing or turn a line round, and a run of blanks that pushes what
+/// follows out of sight.
+fn shown_as_sent(p: &Proposal) -> Result<(), String> {
+    fn bad(text: &str) -> bool {
+        text.chars().any(crate::mcp::ledger_file::unseen) || text.contains(&" ".repeat(20))
+    }
+    fn walk(v: &Value) -> bool {
+        match v {
+            Value::String(text) => bad(text),
+            Value::Array(a) => a.iter().any(walk),
+            Value::Object(m) => m.iter().any(|(k, v)| bad(k) || walk(v)),
+            _ => false,
+        }
+    }
+    for (i, s) in p.steps.iter().enumerate() {
+        if s.body.as_ref().is_some_and(walk) || bad(&s.what) {
+            return Err(format!("Step {} holds a line end, an invisible character or a long run of blanks, so the engineer would not see it as it is sent. Leave it out.", i + 1));
+        }
+    }
+    let t = &p.touches;
+    let names = [&t.organization, &t.network, &t.device, &t.object]
+        .into_iter()
+        .flatten()
+        .chain([&t.name, &p.title])
+        .chain(p.deploy_to.iter().flat_map(|d| [&d.id, &d.name]))
+        .chain(
+            p.settings
+                .iter()
+                .flat_map(|s| [&s.name, &s.before, &s.after]),
+        );
+    if names.into_iter().any(|text| bad(text)) {
+        return Err("A name, the title or a setting of the change holds a line end, an invisible character or a long run of blanks. Write it on one line.".into());
+    }
+    Ok(())
+}
+
+/// The first step whose redaction takes out more than a secret field the
+/// engineer fills in: approved, it would send what the dialog does not show.
+fn hidden_in(given: &[ApiStep], shown: &[ApiStep]) -> Option<usize> {
+    given.iter().zip(shown).position(|(g, s)| {
+        g.path != s.path || g.what != s.what || g.read != s.read || g.body != s.body
+    })
+}
+
 fn check(p: &Proposal) -> Result<(), String> {
+    shown_as_sent(p)?;
     if p.title.trim().is_empty() || p.why.trim().is_empty() {
         return Err("An API change needs a title and why.".into());
     }
@@ -434,6 +480,20 @@ fn check(p: &Proposal) -> Result<(), String> {
         }
         if s.method != Method::Delete && s.body.is_none() {
             return Err(format!("{} {} needs a body.", s.method.as_str(), s.path));
+        }
+        // A deployment goes through deploy_to alone, whose devices are
+        // checked by name against the FMC and shown before approval.
+        if p.target.deploys()
+            && [Some(s.path.as_str()), s.read.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|p| {
+                    without_query(p)
+                        .split('/')
+                        .any(|part| part.to_ascii_lowercase().starts_with("deployment"))
+                })
+        {
+            return Err(format!("{} is the FMC's deployment, which is not a step of a change: name the devices in deploy_to, and Corelens checks them with the FMC and shows what else would be sent.", s.path));
         }
         // What a rollback puts back is what was read: for a PUT or a
         // DELETE, that is the object the step changes, and no other.
@@ -506,7 +566,13 @@ pub fn propose_api(
         return Err("A check of the state after holds a secret, which Corelens does not keep to compare: leave it out.".into());
     }
     let steps = gated_steps(&proposal.steps, &secrets);
-    let touches_secret = steps != proposal.steps;
+    if let Some(i) = hidden_in(&proposal.steps, &steps) {
+        return Err(format!("Step {} holds something Corelens takes for a password, key or community string and would hide from the engineer, who approves only what is shown. Leave it out, or put {SLOT} in the secret's field for the engineer to type.", i + 1));
+    }
+    let touches_secret = steps
+        .iter()
+        .filter_map(|s| s.body.as_ref())
+        .any(|b| b.to_string().contains(SLOT));
     let limits = rollback_limits(&proposal);
     let g = |s: &str| gate_line(s, &secrets);
     let kept = Proposal {
@@ -620,12 +686,18 @@ pub async fn tool(host: &Host<'_>, project_id: &str, arguments: &Value) -> Raw {
             .app
             .as_ref()
             .ok_or("API changes are decided in the Corelens window, which is not open here.")?;
-        let proposal: Proposal = tools::args("propose_api_change", arguments)?;
+        let mut proposal: Proposal = tools::args("propose_api_change", arguments)?;
         // A Meraki change is held to the project's Meraki scope before it
         // is kept, so one outside it never waits for a decision.
         if proposal.target == ApiTarget::Meraki {
-            crate::meraki_scope::check_api_change_for(host.state, Some(project_id), &proposal)
-                .await?;
+            // The networks its calls reach, by the Dashboard's own names,
+            // are what the dialog says it touches.
+            let reached =
+                crate::meraki_scope::check_api_change_for(host.state, Some(project_id), &proposal)
+                    .await?;
+            if !reached.is_empty() {
+                proposal.touches.network = Some(reached.join(", "));
+            }
         }
         let hub = app.state::<ApiHub>();
         let c = propose_api(host.state, hub.inner(), project_id, &host.source, proposal)?;
@@ -910,11 +982,44 @@ pub async fn api_change_preflight(
     crate::licence::permit(&state, crate::licence::Action::Change)?;
     let c = load(&state, &id)?;
     of_open_project(&state, &c)?;
-    if !c.proposal.target.deploys() || c.proposal.deploy_to.is_empty() {
+    let objects: Vec<(usize, &str)> = c
+        .proposal
+        .steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.method != Method::Post)
+        .map(|(i, s)| (i, without_query(&s.path)))
+        .collect();
+    if !c.proposal.target.deploys() || (c.proposal.deploy_to.is_empty() && objects.is_empty()) {
         return Ok(Vec::new());
     }
     let session = Session::open(&state, &c, &c.proposal.steps).await?;
-    session.deploy_check(&c.proposal.deploy_to).await
+    let mut out = if c.proposal.deploy_to.is_empty() {
+        Vec::new()
+    } else {
+        session.deploy_check(&c.proposal.deploy_to).await?
+    };
+    // What each step changes, by the FMC's own name for it: the path holds
+    // an id, and the proposal's words are the proposer's.
+    for (step, path) in objects {
+        let named = session.read(path).await.ok().and_then(|o| {
+            let of = |k: &str| o.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+            let name = of("name")?;
+            Some(match of("type") {
+                Some(t) => format!("{name} ({t})"),
+                None => name.to_string(),
+            })
+        });
+        out.push(DeployCheck {
+            id: path.to_string(),
+            shown: String::new(),
+            named,
+            listed: false,
+            pending: Vec::new(),
+            step: Some(step),
+        });
+    }
+    Ok(out)
 }
 
 /// Puts back the state read before a change that went through, on the
@@ -1081,7 +1186,9 @@ impl Fail {
         match &e {
             E::Status(404, _) => Fail::NotFound(t),
             E::Status(s, _) if *s < 500 => Fail::Refused(t),
-            E::Auth(_) | E::Tls(_) | E::PinMismatch { .. } => Fail::Refused(t),
+            E::Auth(_) | E::Tls(_) | E::PinMismatch { .. } | E::NotApproved { .. } => {
+                Fail::Refused(t)
+            }
             // Only a request that went out is in doubt; the write module
             // says so of every one it sent and had no answer to.
             E::Transport(m) if !m.contains("may or may not") => Fail::Refused(t),
@@ -1147,7 +1254,8 @@ impl Session {
             }
             ApiTarget::Fmc | ApiTarget::Cdfmc => {
                 use corelens_collect::api::{
-                    api_host_for, fmc, fmc_write, pin_id, ApiClient, PinPolicy,
+                    api_host_for, cdfmc_host, conntest, fmc, fmc_write, is_cisco_cloud, pin_id,
+                    ApiClient, AwaitsApproval, PinPolicy,
                 };
                 let host = c
                     .proposal
@@ -1155,17 +1263,45 @@ impl Session {
                     .as_deref()
                     .ok_or("The change names no FMC.")?;
                 let login = crate::vault_commands::api_credentials(state, cred)?;
-                let api_host = api_host_for(host, login.port);
-                let (pin_host, pin_port) = pin_id(&api_host);
-                let known = crate::discovery::load_host_keys(state)?
-                    .lock()
-                    .ok()
-                    .and_then(|k| k.known(&pin_host, pin_port));
-                let Some(fingerprint) = known else {
-                    return Err(format!("{api_host}'s certificate is not pinned yet: Corelens changes only an FMC it has read before. Read it once (a collection through it), then approve again."));
+                let (api_host, policy) = if c.proposal.target == ApiTarget::Cdfmc {
+                    // A public site: one of Cisco's own hosts, its certificate
+                    // checked as any browser would. No kept fingerprint counts.
+                    let cloud = cdfmc_host(host)
+                        .or_else(|| is_cisco_cloud(host).then_some(host))
+                        .ok_or_else(|| {
+                            format!("{host} is not one of Cisco's hosts for the cloud-delivered FMC, so nothing was sent.")
+                        })?;
+                    (cloud.to_string(), PinPolicy::PublicCa)
+                } else {
+                    let api_host = api_host_for(host, login.port);
+                    let (pin_host, pin_port) = pin_id(&api_host);
+                    let known = crate::discovery::load_host_keys(state)?
+                        .lock()
+                        .ok()
+                        .and_then(|k| k.known(&pin_host, pin_port));
+                    let Some(fingerprint) = known else {
+                        // Its certificate is read, with nothing sent, so that
+                        // there is one for the person to look at.
+                        let certificate = conntest::reach(&api_host, conntest::REACH_TIMEOUT)
+                            .await
+                            .map_err(|u| u.message)?;
+                        crate::api_certificates::wait_for(
+                            state,
+                            &project
+                                .map(str::to_string)
+                                .or_else(|| crate::commands::open_project(state))
+                                .unwrap_or_default(),
+                            &AwaitsApproval {
+                                host: pin_host,
+                                port: pin_port,
+                                certificate,
+                            },
+                        );
+                        return Err(format!("{api_host}'s certificate has not been approved yet, so nothing was sent. Check its fingerprint and approve it in the project's Settings, Host keys, then approve this change again."));
+                    };
+                    (api_host, PinPolicy::Pinned(fingerprint))
                 };
-                let client = ApiClient::new(&api_host, PinPolicy::Pinned(fingerprint), 60)
-                    .map_err(|e| e.to_string())?;
+                let client = ApiClient::new(&api_host, policy, 60).map_err(|e| e.to_string())?;
                 crate::vault_commands::note_use(state, project, cred, "API change", &api_host);
                 let auth = if c.proposal.target == ApiTarget::Fmc {
                     fmc_write::Auth::Token(
@@ -1262,6 +1398,7 @@ impl Session {
                 named: f.named,
                 listed: f.listed,
                 pending: f.pending,
+                step: None,
             })
             .collect())
     }

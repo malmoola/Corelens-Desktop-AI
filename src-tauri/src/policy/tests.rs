@@ -1004,3 +1004,15 @@ fn the_api_rollback_names_a_second_approver_too() {
     let rules = include_str!("../../../isolation/rules.js");
     assert!(rules.contains("api_change_rollback: [\"id\", \"typed\", \"approver\"]"));
 }
+
+#[test]
+fn a_syslog_server_over_tls_is_taken() {
+    let Read::Set(Some(to)) = syslog(&Raw::Str("tls://logs.example.com:6514".into())) else {
+        panic!("a TLS server was refused");
+    };
+    assert_eq!((to.transport.as_str(), to.port), ("tls", 6514));
+    assert!(matches!(
+        syslog(&Raw::Str("ftp://logs.example.com:1".into())),
+        Read::Malformed(_)
+    ));
+}

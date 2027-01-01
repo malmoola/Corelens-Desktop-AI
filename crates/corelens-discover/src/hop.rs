@@ -13,11 +13,12 @@
 //! `Device::hop_to`, which drives it over the channel it already owns.
 //!
 //! **It never writes to the device it passes through.** The `ssh` command
-//! is sent with `StrictHostKeyChecking=accept-new` turned *off* and
-//! `UserKnownHostsFile=/dev/null`, so the intermediate switch keeps no
-//! record of where Corelens went; the fingerprint question is answered in
-//! the session only, and the password is typed at the next device's own
-//! prompt, never before it.
+//! is sent with `UserKnownHostsFile=/dev/null`, so the intermediate switch
+//! keeps no record of where Corelens went, and with the fingerprint question
+//! left on. The fingerprint the client shows is compared with the one
+//! Corelens remembers for that device from there before the question is
+//! answered, and the password is typed at the next device's own prompt,
+//! never before it.
 //!
 //! Every device that advertises CDP or LLDP is a possible intermediate, so
 //! the command is spelled the way the device running it spells `ssh`
@@ -133,7 +134,7 @@ impl HopDialect {
     pub fn ssh_command(self, user: &str, address: &str) -> String {
         match self {
             HopDialect::OpenSsh => format!(
-                "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 {user}@{address}"
+                "ssh -o StrictHostKeyChecking=ask -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null -o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 {user}@{address}"
             ),
             HopDialect::UserAtHost => format!("ssh {user}@{address}"),
             HopDialect::CiscoDashL => format!("ssh -l {user} {address}"),
@@ -314,6 +315,8 @@ pub fn keep_tail(buffer: &mut String) {
 #[derive(Debug, Default)]
 pub struct Hop {
     answered_fingerprint: bool,
+    /// The fingerprint the client showed with its question, if it did.
+    shown_key: Option<String>,
     sent_password: bool,
     /// The prompt of the device we are hopping *from*, so its reappearance
     /// (the `ssh` command having failed and returned us to it) is not
@@ -343,6 +346,13 @@ impl Hop {
     /// for its key or for the password, was answered.
     pub fn heard_from_the_next(&self) -> bool {
         self.answered_fingerprint || self.sent_password
+    }
+
+    /// The fingerprint of the next device's key, as the client it is
+    /// reached with showed it beside its question. None where the client
+    /// asks without one, or asks nothing.
+    pub fn shown_key(&self) -> Option<&str> {
+        self.shown_key.as_deref()
     }
 
     /// What to do, from everything seen since the last thing sent: the
@@ -387,12 +397,15 @@ impl Hop {
         // next device's own question, below.
         let reads_as_failure = failure_in(&low).is_some();
 
-        // The fingerprint question, answered once. OpenSSH asks it when the
-        // key is new even with checking off? No — with
-        // StrictHostKeyChecking=no it does not prompt; but an older client,
-        // or one on a device that ignores the option, still might, so it is
-        // answered if it appears.
+        // The fingerprint question, answered once, and only when the whole
+        // of the fingerprint is there: the driver looks at it before the
+        // answer goes out.
         if !self.answered_fingerprint && !reads_as_failure && asks_to_continue(&low) {
+            let asks = open.contains(['?', '(', '[']);
+            if open.to_ascii_lowercase().contains("fingerprint") && !asks {
+                return HopAction::Wait;
+            }
+            self.shown_key = key_in(buffer);
             self.answered_fingerprint = true;
             return HopAction::Send("yes".into());
         }
@@ -499,6 +512,24 @@ fn failure_in(low: &str) -> Option<HopError> {
     } else {
         None
     }
+}
+
+/// The fingerprint a client prints of the key it was shown: `… key
+/// fingerprint is SHA256:<base64>.`, or an older client's MD5 pairs.
+fn key_in(buffer: &str) -> Option<String> {
+    let after = |mark: &str| buffer.find(mark).map(|at| &buffer[at + mark.len()..]);
+    if let Some(rest) = after("SHA256:") {
+        let key: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/'))
+            .collect();
+        return (!key.is_empty()).then(|| format!("SHA256:{key}"));
+    }
+    after("fingerprint is ")?
+        .split_whitespace()
+        .next()
+        .map(|w| w.trim_end_matches('.').to_string())
+        .filter(|w| w.contains(':'))
 }
 
 fn asks_to_continue(low: &str) -> bool {
@@ -638,7 +669,8 @@ mod tests {
     fn the_openssh_command_leaves_no_trace_and_forces_a_password() {
         let c = HopDialect::OpenSsh.ssh_command("netops", "198.51.100.4");
         assert!(c.contains("UserKnownHostsFile=/dev/null"), "{c}");
-        assert!(c.contains("StrictHostKeyChecking=no"));
+        // The question is asked, so the key is seen before it is accepted.
+        assert!(c.contains("StrictHostKeyChecking=ask"));
         assert!(c.contains("PubkeyAuthentication=no") && c.contains("NumberOfPasswordPrompts=1"));
         assert!(c.ends_with("netops@198.51.100.4"));
     }
@@ -769,6 +801,7 @@ mod tests {
         // Banner and the fingerprint question.
         let a = h.advance("The authenticity of host '198.51.100.4' can't be established.\nED25519 key fingerprint is SHA256:Example.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ");
         assert_eq!(a, HopAction::Send("yes".into()));
+        assert_eq!(h.shown_key(), Some("SHA256:Example"));
         // The nag and the password prompt.
         let a = h.advance("Warning: Permanently added '198.51.100.4'.\n\n (C) Copyright 2017-2026 Hewlett Packard Enterprise.\nnetops@198.51.100.4's password: ");
         assert_eq!(a, HopAction::SendPassword);
@@ -780,6 +813,22 @@ mod tests {
             ),
             HopAction::Landed
         );
+    }
+
+    /// A fingerprint still being written is not answered: what is compared
+    /// is the whole of it.
+    #[test]
+    fn a_fingerprint_cut_off_by_a_read_is_waited_for() {
+        let mut h = Hop::new("sw#");
+        let first = "The authenticity of host '198.51.100.4' can't be established.\nED25519 key fingerprint is SHA256:Exa";
+        assert_eq!(h.advance(first), HopAction::Wait);
+        assert_eq!(
+            h.advance(&format!(
+                "{first}mple+/1.\nAre you sure you want to continue connecting (yes/no)? "
+            )),
+            HopAction::Send("yes".into())
+        );
+        assert_eq!(h.shown_key(), Some("SHA256:Example+/1"));
     }
 
     /// A banner is not a prompt. A line of it that ends in `#`, `>`, `$` or
@@ -812,7 +861,7 @@ mod tests {
     #[test]
     fn a_key_login_with_no_fingerprint_prompt_still_lands() {
         let mut h = Hop::new("admin@core:~$");
-        // StrictHostKeyChecking=no: no question, straight to the password.
+        // A client that asks nothing: straight to the password.
         assert_eq!(
             h.advance("admin@10.0.0.9's password: "),
             HopAction::SendPassword

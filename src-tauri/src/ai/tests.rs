@@ -4773,7 +4773,7 @@ async fn a_secret_across_the_end_of_a_long_context_never_reaches_the_provider() 
     ] {
         let context = format!("{lead}{whole} and the rest of what the panel shows about SW1");
         let fragment: String = secret.chars().take(8).collect();
-        let message = super::question("Why is this tunnel down?", Some(&context), &secrets);
+        let message = super::question("Why is this tunnel down?", Some(&context), false, &secrets);
         let fake = fake_provider("text/event-stream", vec![reply.clone()]).await;
         let mut p = anthropic::Anthropic::new(
             zeroize::Zeroizing::new("sk-ant-api03-FIXTUREfixtureFIXTUREfixture".into()),
@@ -4811,7 +4811,7 @@ fn a_context_is_never_cut_inside_a_mark() {
     let secrets = redact::Secrets::new(vec![PASSWORD.into()]);
     for lead in 480..500 {
         let context = format!("{}{PASSWORD} more", "z".repeat(lead));
-        let message = super::question("q", Some(&context), &secrets);
+        let message = super::question("q", Some(&context), false, &secrets);
         let about = message
             .strip_prefix("[About: ")
             .and_then(|m| m.strip_suffix("]\nq"))
@@ -4836,7 +4836,7 @@ fn a_context_is_never_cut_inside_a_mark_written_inside_xml() {
             "{}{open}fixture-psk-value-0007</pre-shared-key> more",
             "z".repeat(lead)
         );
-        let message = super::question("q", Some(&context), &redact::Secrets::default());
+        let message = super::question("q", Some(&context), false, &redact::Secrets::default());
         let about = message
             .strip_prefix("[About: ")
             .and_then(|m| m.strip_suffix("]\nq"))

@@ -86,9 +86,13 @@ With `auditSyslog` set, forwarding is turned on for every project, to that
 server, and cannot be turned off or changed in a project's settings. Each
 project's ledger is sent from its first record, so what a project wrote
 before the policy reached it is sent too. The application's own chain,
-which names projects and workspaces, is not forwarded. TLS is not available
-through the policy; to forward over TLS, set it per project in
-Settings → Audit without this key.
+which names projects and workspaces, is not forwarded. Over `udp://` and
+`tcp://` the ledger crosses the network unencrypted; write
+`tls://host:port` to send it over TLS, with the server's certificate
+checked against the public certificate authorities. For a server whose
+certificate your own authority signed, set TLS per project in
+Settings → Audit without this key. A project already forwarding to the
+same server over TLS keeps its TLS.
 
 Local only does not hold it back: **the ledger of a project kept local only
 leaves the computer for the policy's server**. Settings → AI says so beside

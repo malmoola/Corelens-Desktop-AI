@@ -73,7 +73,7 @@ pub enum AiMode {
 pub struct Syslog {
     pub host: String,
     pub port: u16,
-    /// `udp` or `tcp`.
+    /// `udp`, `tcp` or `tls`.
     pub transport: String,
 }
 
@@ -226,8 +226,9 @@ fn providers(raw: &Raw) -> Read<Vec<String>> {
     Read::Set(listed)
 }
 
-/// `host:port`, `udp://host:port` or `tcp://host:port`; `[addr]:port` for
-/// IPv6. UDP unless named. `off` or empty is no forwarding.
+/// `host:port`, `udp://host:port`, `tcp://host:port` or `tls://host:port`;
+/// `[addr]:port` for IPv6. UDP unless named. Over TLS the server's
+/// certificate is checked against the public authorities. `off` or empty is no forwarding.
 fn syslog(raw: &Raw) -> Read<Option<Syslog>> {
     let Raw::Str(s) = raw else {
         return Read::Malformed(format!("{} is not host:port", raw.shown()));
@@ -242,12 +243,12 @@ fn syslog(raw: &Raw) -> Read<Option<Syslog>> {
     };
     let bad = || {
         Read::Malformed(format!(
-            "{s} is not host:port, udp://host:port or tcp://host:port"
+            "{s} is not host:port, udp://host:port, tcp://host:port or tls://host:port"
         ))
     };
     let parsed = match crate::mcp::forward::Transport::parse(&transport) {
-        Ok(t @ (crate::mcp::forward::Transport::Udp | crate::mcp::forward::Transport::Tcp)) => t,
-        _ => return bad(),
+        Ok(t) => t,
+        Err(_) => return bad(),
     };
     let (host, port) = match rest.rsplit_once(':') {
         Some((h, p)) => (h, p),
@@ -801,6 +802,14 @@ pub fn follow_audit_syslog(state: &crate::commands::AppState) -> usize {
                 && now.host == to.host
                 && now.port == to.port
                 && now.transport == to.transport
+            {
+                return Ok(false);
+            }
+            // A project that already sends to that server over TLS goes on
+            // doing so: the policy names the server, not a weaker way to it.
+            if now.enabled
+                && now.transport == forward::Transport::Tls
+                && now.host.eq_ignore_ascii_case(&to.host)
             {
                 return Ok(false);
             }

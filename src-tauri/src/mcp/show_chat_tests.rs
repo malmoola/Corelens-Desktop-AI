@@ -317,3 +317,14 @@ fn a_help_key_anywhere_but_at_the_very_end_is_refused() {
     assert!(chat_takes(Family::CiscoIos, "show ip ?").is_ok());
     assert!(chat_takes(Family::CiscoIos, "?").is_ok());
 }
+
+#[test]
+fn a_diagnose_verb_written_into_its_word_is_refused() {
+    for c in [
+        "diagnose npu np7 setreg 0 0x1 0x2",
+        "diagnose sys x clearstats",
+    ] {
+        assert!(super::precheck(c).is_err(), "{c} ran");
+    }
+    assert!(super::precheck("diagnose npu np7 port-list").is_ok());
+}

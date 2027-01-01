@@ -198,6 +198,7 @@ fn cisco(device: &str, running: &str, commands: &[String], each_line: bool) -> V
             m.top_line(&e);
         }
     }
+    m.untraced(diff::Dialect::Cisco, commands);
     // A line that acts outside the running configuration is in no diff of
     // it, and is said all the same: a key pair made, removed or loaded is
     // the device's management plane; anything else of the kind is unknown.
@@ -261,6 +262,11 @@ fn asa(device: &str, running: &str, commands: &[String]) -> Vec<Mapped> {
                     reason: Unknown::NotMapped,
                 }));
             }
+        }
+    }
+    for u in unpredicted(dialect, &before, commands) {
+        if !out.contains(&u) {
+            out.push(u);
         }
     }
     // An entry put at another place changes no line, only the order.
@@ -344,6 +350,19 @@ struct Mapper<'a> {
     each_line: bool,
 }
 
+/// Each line of `commands` the predicted configuration does not show is a
+/// line whose reach is not known, said beside the objects that are.
+fn unpredicted(dialect: diff::Dialect, before: &Tree, commands: &[String]) -> Vec<Mapped> {
+    diff::untraced(dialect, before, commands)
+        .into_iter()
+        .map(|(block, line)| Mapped::Unknown {
+            block,
+            line,
+            reason: Unknown::NotMapped,
+        })
+        .collect()
+}
+
 fn change_of(mark: &str) -> Change {
     if mark == "-" {
         Change::Removed
@@ -379,6 +398,14 @@ impl Mapper<'_> {
             touched,
             note,
         });
+    }
+
+    fn untraced(&mut self, dialect: diff::Dialect, commands: &[String]) {
+        for u in unpredicted(dialect, self.before, commands) {
+            if !self.out.contains(&u) {
+                self.out.push(u);
+            }
+        }
     }
 
     fn unknown(&mut self, block: Option<&str>, line: &str) {
@@ -1376,5 +1403,22 @@ end
             Some((String::new(), "2001:db8::".into(), 48))
         );
         assert_eq!(route(&["10.0.0.0", "255.0.255.0", "192.0.2.1"]), None);
+    }
+
+    #[test]
+    fn a_block_removed_from_inside_another_is_still_a_removal() {
+        let alone = objects(Platform::CiscoIos, &["no interface Vlan10"]);
+        let after = objects(
+            Platform::CiscoIos,
+            &[
+                "interface GigabitEthernet1/0/5",
+                " description spare",
+                "no interface Vlan10",
+            ],
+        );
+        assert!(!alone.is_empty());
+        for o in alone {
+            assert!(after.contains(&o), "{o:?} is not in {after:?}");
+        }
     }
 }

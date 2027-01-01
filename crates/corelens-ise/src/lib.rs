@@ -11,8 +11,9 @@
 //!
 //! **The certificate is pinned** the way an SSH host key is: an ISE node's
 //! admin certificate is often signed by a private authority, so the leaf's
-//! SHA-256 is recorded on first sight and must match after that. A
-//! mismatch fails the handshake before the login is sent.
+//! SHA-256 is shown to the person on first contact, kept once they approve
+//! it, and must match after that. A certificate not approved, or another
+//! than the one kept, fails the handshake before the login is sent.
 //!
 //! The paths are from Cisco's ISE Monitoring (MnT) REST API, External
 //! RESTful Services (ERS) and OpenAPI documentation. **Not yet met on an
@@ -39,6 +40,10 @@ pub const ERS_PORT: u16 = 9060;
 pub enum IseError {
     #[error("the certificate changed: it was {was}, it is now {now}; refusing to send the login")]
     PinMismatch { was: String, now: String },
+    #[error(
+        "this certificate has not been approved yet (SHA-256 {now}), so the login was not sent"
+    )]
+    NotApproved { now: String },
     #[error("not signed in: {0}")]
     Auth(String),
     #[error("HTTP {0}: {1}")]
@@ -53,11 +58,12 @@ pub enum IseError {
 
 // ------------------------------------------------------------------ pinning
 
-/// What a connection accepts: whatever it is shown the first time, or one
-/// known fingerprint (lower-case hex SHA-256 of the DER leaf).
+/// What a connection accepts: nothing yet (the handshake fails and says
+/// which certificate was shown), or one known fingerprint (lower-case hex
+/// SHA-256 of the DER leaf).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pin {
-    FirstUse,
+    Unapproved,
     Known(String),
 }
 
@@ -77,15 +83,18 @@ impl ServerCertVerifier for Verifier {
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let fp = corelens_wire::tls::fingerprint(end_entity.as_ref());
-        if let Pin::Known(want) = &self.pin {
-            if !want.eq_ignore_ascii_case(&fp) {
-                return Err(rustls::Error::General(format!(
-                    "certificate changed: pinned {want}, presented {fp}"
-                )));
+        match &self.pin {
+            Pin::Unapproved => Err(rustls::Error::General(format!(
+                "certificate not approved: presented {fp}"
+            ))),
+            Pin::Known(want) if !want.eq_ignore_ascii_case(&fp) => Err(rustls::Error::General(
+                format!("certificate changed: pinned {want}, presented {fp}"),
+            )),
+            Pin::Known(_) => {
+                *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
+                Ok(ServerCertVerified::assertion())
             }
         }
-        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(fp);
-        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -234,15 +243,18 @@ impl Ise {
             }
             cur = s.source();
         }
-        if let (Some(pos), Pin::Known(was)) = (text.find("presented "), &self.verifier.pin) {
+        if let Some(pos) = text.find("presented ") {
             let now = text[pos + "presented ".len()..]
                 .split([' ', ':', ')'])
                 .next()
                 .unwrap_or("")
                 .to_string();
-            return IseError::PinMismatch {
-                was: was.clone(),
-                now,
+            return match &self.verifier.pin {
+                Pin::Known(was) => IseError::PinMismatch {
+                    was: was.clone(),
+                    now,
+                },
+                Pin::Unapproved => IseError::NotApproved { now },
             };
         }
         IseError::Transport(text)
@@ -864,9 +876,9 @@ mod tests {
         for bad in ["", "a/b", "a?b", "a#b", "a\nb"] {
             assert_eq!(user_segment(bad), None, "{bad:?}");
         }
-        assert!(Ise::new("ise.example.net/admin", None, "u", "p", Pin::FirstUse).is_err());
-        assert!(Ise::new("ise.example.net@evil", None, "u", "p", Pin::FirstUse).is_err());
-        let ise = Ise::new("ise.example.net", Some(9060), "u", "p", Pin::FirstUse).unwrap();
+        assert!(Ise::new("ise.example.net/admin", None, "u", "p", Pin::Unapproved).is_err());
+        assert!(Ise::new("ise.example.net@evil", None, "u", "p", Pin::Unapproved).is_err());
+        let ise = Ise::new("ise.example.net", Some(9060), "u", "p", Pin::Unapproved).unwrap();
         assert_eq!(ise.authority(), "ise.example.net:9060");
     }
 

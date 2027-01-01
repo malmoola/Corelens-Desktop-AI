@@ -101,9 +101,9 @@ MIT (25), ISC (9), Apache-2.0 OR MIT (1), MIT OR Apache-2.0 (1), BSD-3-Clause (1
 | zustand | 4.5.7 | MIT |
 | zustand | 5.0.15 | MIT |
 
-## Rust — 782 crates in the executable
+## Rust — 783 crates in the executable
 
-MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33), Zlib OR Apache-2.0 OR MIT (19), Unicode-3.0 (18), Unlicense OR MIT (10), Apache-2.0 (10), MPL-2.0 (8), BSD-3-Clause (7), MIT OR Apache-2.0 OR Zlib (7), Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (5), Apache-2.0/MIT (4), ISC (4), Zlib (3), Apache-2.0 OR ISC OR MIT (3), BSL-1.0 (2), MIT / Apache-2.0 (2), MIT OR Zlib OR Apache-2.0 (2), BSD-3-Clause OR Apache-2.0 (2), BSD-3-Clause OR MIT OR Apache-2.0 (2), MIT OR Apache-2.0 OR LGPL-2.1-or-later (2), Unlicense/MIT (2), (MIT OR Apache-2.0) AND Unicode-3.0 (2), CDLA-Permissive-2.0 (2), BSD-2-Clause OR Apache-2.0 OR MIT (2), 0BSD OR MIT OR Apache-2.0 (1), BSD-2-Clause (1), ISC AND (Apache-2.0 OR ISC) (1), ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), Apache-2.0 AND MIT (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), (Apache-2.0 OR MIT) AND BSD-3-Clause (1), MIT OR Apache-2.0 OR BSD-1-Clause (1), Apache-2.0 / MIT (1), BSD-2-Clause OR MIT OR Apache-2.0 (1), Apache-2.0 AND ISC (1), Apache-2.0 OR BSL-1.0 (1), MIT OR GPL-3.0-only (1)
+MIT OR Apache-2.0 (357), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33), Zlib OR Apache-2.0 OR MIT (19), Unicode-3.0 (18), Unlicense OR MIT (10), Apache-2.0 (10), MPL-2.0 (8), BSD-3-Clause (7), MIT OR Apache-2.0 OR Zlib (7), Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (5), Apache-2.0/MIT (4), ISC (4), Zlib (3), Apache-2.0 OR ISC OR MIT (3), BSL-1.0 (2), MIT / Apache-2.0 (2), MIT OR Zlib OR Apache-2.0 (2), BSD-3-Clause OR Apache-2.0 (2), BSD-3-Clause OR MIT OR Apache-2.0 (2), MIT OR Apache-2.0 OR LGPL-2.1-or-later (2), Unlicense/MIT (2), (MIT OR Apache-2.0) AND Unicode-3.0 (2), CDLA-Permissive-2.0 (2), BSD-2-Clause OR Apache-2.0 OR MIT (2), 0BSD OR MIT OR Apache-2.0 (1), BSD-2-Clause (1), ISC AND (Apache-2.0 OR ISC) (1), ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) (1), BSD-3-Clause AND MIT (1), BSD-3-Clause/MIT (1), Apache-2.0 AND MIT (1), CC0-1.0 OR MIT-0 OR Apache-2.0 (1), (Apache-2.0 OR MIT) AND BSD-3-Clause (1), MIT OR Apache-2.0 OR BSD-1-Clause (1), Apache-2.0 / MIT (1), BSD-2-Clause OR MIT OR Apache-2.0 (1), Apache-2.0 AND ISC (1), Apache-2.0 OR BSL-1.0 (1), MIT OR GPL-3.0-only (1)
 
 | Component | Version | Licence |
 | --- | --- | --- |
@@ -290,7 +290,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | ff | 0.14.0 | MIT/Apache-2.0 |
 | fiat-crypto | 0.3.0 | MIT OR Apache-2.0 OR BSD-1-Clause |
-| field-offset | 0.3.6 | MIT OR Apache-2.0 |
+| field-offset | 0.3.8 | MIT OR Apache-2.0 |
 | filetime | 0.2.29 | MIT/Apache-2.0 |
 | flate2 | 1.1.10 | MIT OR Apache-2.0 |
 | float-cmp | 0.9.0 | MIT |
@@ -592,6 +592,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
 | roxmltree | 0.20.0 | MIT OR Apache-2.0 |
+| roxmltree | 0.21.3 | MIT OR Apache-2.0 |
 | rsa | 0.10.0-rc.18 | MIT OR Apache-2.0 |
 | rsqlite-vfs | 0.2.0 | MIT |
 | rusqlite | 0.41.1 | MIT |
@@ -602,7 +603,7 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rusticata-macros | 4.1.0 | MIT/Apache-2.0 |
-| rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT |
 | rustls-native-certs | 0.8.4 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.15.1 | MIT OR Apache-2.0 |
@@ -629,10 +630,10 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | selectors | 0.38.0 | MPL-2.0 |
 | selectors | 0.41.0 | MPL-2.0 |
 | semver | 1.0.28 | MIT OR Apache-2.0 |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
 | serde_bytes | 0.11.19 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 |
@@ -860,9 +861,9 @@ MIT OR Apache-2.0 (356), MIT (156), Apache-2.0 OR MIT (104), MIT/Apache-2.0 (33)
 | yoke | 0.8.3 | Unicode-3.0 |
 | yoke-derive | 0.8.2 | Unicode-3.0 |
 | zbus | 4.4.0 | MIT |
-| zbus | 5.19.2 | MIT |
+| zbus | 5.19.3 | MIT |
 | zbus_macros | 4.4.0 | MIT |
-| zbus_macros | 5.19.2 | MIT |
+| zbus_macros | 5.19.3 | MIT |
 | zbus_names | 3.0.0 | MIT |
 | zbus_names | 4.3.5 | MIT |
 | zcheapstr | 1.4.0 | MIT |
@@ -1747,7 +1748,7 @@ THIS SOFTWARE.
 
 ## Rust
 
-### 302 components
+### 303 components
 
 - addr2line 0.27.1
 - aead 0.5.2
@@ -1957,12 +1958,13 @@ THIS SOFTWARE.
 - regex-automata 0.4.18
 - regex-syntax 0.8.11
 - roxmltree 0.20.0
+- roxmltree 0.21.3
 - rsa 0.10.0-rc.18
 - russh 0.65.1
 - russh-sftp 3.0.1
 - rustc-demangle 0.1.28
 - rusticata-macros 4.1.0
-- rustix 1.1.4
+- rustix 1.1.6
 - rustls 0.23.46
 - rustls-native-certs 0.8.4
 - rustls-platform-verifier 0.7.1
@@ -2336,14 +2338,14 @@ limitations under the License.
 - ref-cast-impl 1.0.27
 - rsa 0.10.0-rc.18
 - rustc-hash 2.1.3
-- rustix 1.1.4
+- rustix 1.1.6
 - rustversion 1.0.23
 - semver 1.0.28
-- serde 1.0.229
+- serde 1.0.230
 - serde-untagged 0.1.9
 - serde_bytes 0.11.19
-- serde_core 1.0.229
-- serde_derive 1.0.229
+- serde_core 1.0.230
+- serde_derive 1.0.230
 - serde_derive_internals 0.29.1
 - serde_json 1.0.157
 - serde_repr 0.1.21
@@ -2411,7 +2413,7 @@ DEALINGS IN THE SOFTWARE.
 - dyn-clone 1.0.20
 - erased-serde 0.4.10
 - fdeflate 0.3.7
-- field-offset 0.3.6
+- field-offset 0.3.8
 - image 0.25.10
 - image-webp 0.2.4
 - itoa 1.0.18
@@ -2438,11 +2440,11 @@ DEALINGS IN THE SOFTWARE.
 - rustversion 1.0.23
 - ryu 1.0.23
 - semver 1.0.28
-- serde 1.0.229
+- serde 1.0.230
 - serde-untagged 0.1.9
 - serde_bytes 0.11.19
-- serde_core 1.0.229
-- serde_derive 1.0.229
+- serde_core 1.0.230
+- serde_derive 1.0.230
 - serde_derive_internals 0.29.1
 - serde_json 1.0.157
 - serde_repr 0.1.21
@@ -3842,9 +3844,9 @@ SOFTWARE.
 ### 9 components
 
 - zbus 4.4.0
-- zbus 5.19.2
+- zbus 5.19.3
 - zbus_macros 4.4.0
-- zbus_macros 5.19.2
+- zbus_macros 5.19.3
 - zbus_names 4.3.5
 - zvariant 4.2.0
 - zvariant 5.15.2
@@ -4423,7 +4425,7 @@ DEALINGS IN THE SOFTWARE.
 ### 5 components
 
 - linux-raw-sys 0.12.1
-- rustix 1.1.4
+- rustix 1.1.6
 - wasi 0.11.1+wasi-snapshot-preview1
 - wasip2 1.0.4+wasi-0.2.12
 - wit-bindgen 0.57.1
@@ -9317,6 +9319,35 @@ DEALINGS IN THE SOFTWARE.
 
 ### 2 components
 
+- roxmltree 0.20.0
+- roxmltree 0.21.3
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2018 Yevhenii Reizner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 2 components
+
 - same-file 1.0.6
 - winapi-util 0.1.11
 
@@ -14200,7 +14231,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### field-offset 0.3.6
+### field-offset 0.3.8
 
 ```
 MIT License
@@ -19541,32 +19572,6 @@ SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION
 OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
 CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-```
-
-### roxmltree 0.20.0
-
-```
-The MIT License (MIT)
-
-Copyright (c) 2018 Yevhenii Reizner
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 ### rustls-native-certs 0.8.4

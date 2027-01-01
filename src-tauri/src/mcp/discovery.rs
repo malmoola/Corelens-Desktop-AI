@@ -58,6 +58,9 @@ pub struct Proposal {
     pub targets: Vec<String>,
     pub credential_id: Option<String>,
     pub credential_label: Option<String>,
+    /// Every saved login the run offers, by label, in the order they are
+    /// tried: a device that refuses the first is offered the next.
+    pub logins: Vec<String>,
     pub max_hops: u32,
     pub max_devices: usize,
     /// The subnets a follow stays inside; empty, only the hop and device
@@ -288,6 +291,28 @@ fn unvouched(known: &super::known::Known, targets: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// The project's default SSH login and its others, which the page names
+/// first when it starts a run.
+fn default_logins(conn: &rusqlite::Connection, project: &str) -> Vec<String> {
+    let document = crate::db::load_project(conn, project)
+        .ok()
+        .flatten()
+        .map(|p| p.document)
+        .unwrap_or_default();
+    let of = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_string);
+    of(document.pointer("/credentialDefaults/ssh"))
+        .into_iter()
+        .chain(
+            document
+                .pointer("/credentialDefaults/sshMore")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| of(Some(v))),
+        )
+        .collect()
+}
+
 /// Whether discovery is held back from whoever is asking: an assistant
 /// over the bridge until the engineer allows it in Settings. The
 /// application's own chat is not held by that tick.
@@ -305,7 +330,7 @@ fn held(host: &Host<'_>, conn: &rusqlite::Connection) -> Option<String> {
 pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
     let state = host.state;
     let from_chat = matches!(host.source, super::Source::Chat { .. });
-    let (logins, denied, known) = match state.db.lock() {
+    let (logins, denied, known, defaults) = match state.db.lock() {
         Ok(conn) => (
             crate::db::list_credentials(&conn, project).unwrap_or_default(),
             held(host, &conn),
@@ -319,6 +344,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
                     .unwrap_or_default();
                 super::known::Known::of(&conn, project, &document)
             }),
+            default_logins(&conn, project),
         ),
         Err(_) => return raw(Err("The local database is busy; ask again.".into())),
     };
@@ -368,12 +394,10 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             return raw(Err(e));
         }
     }
-    let unvouched = known
+    let mut unvouched = known
         .as_ref()
         .map(|k| unvouched(k, &targets))
         .unwrap_or_default();
-    // Unasked only where every target is the engineer's or the project's.
-    let auto = from_chat && unvouched.is_empty();
     if engine == "crawl" && targets.len() > 1 {
         return raw(Err("A crawl starts from one seed and follows its neighbours. Give one target, or use collect for a list.".into()));
     }
@@ -456,6 +480,29 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             )));
         }
     }
+    // Where a follow may go is a place to log in to as well: a subnet listed
+    // here is what lets a neighbour's word, a public address among them, be
+    // followed.
+    if let Some(k) = known.as_ref().filter(|_| !sweep) {
+        for w in &within {
+            if k.standing(w) == super::known::Standing::Unknown && !unvouched.contains(w) {
+                unvouched.push(w.clone());
+            }
+        }
+    }
+    // Unasked only where every target is the engineer's or the project's.
+    let auto = from_chat && unvouched.is_empty();
+    let offered: Vec<String> = match &credential_id {
+        Some(first) => std::iter::once(first.clone())
+            .chain(crate::vault_commands::project_login_order(
+                state,
+                &defaults,
+                Some(first),
+            ))
+            .filter_map(|id| logins.iter().find(|c| c.0 == id).map(|c| c.1.clone()))
+            .collect(),
+        None => Vec::new(),
+    };
     let max_hops = args
         .get("max_hops")
         .and_then(Value::as_u64)
@@ -486,6 +533,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
             "engine": engine,
             "targets": targets,
             "login": credential_id.as_ref().map(|c| serde_json::json!({ "saved": c, "label": credential_label })),
+            "logins": offered,
             "maxHops": max_hops,
             "maxDevices": max_devices,
             "within": within,
@@ -506,6 +554,7 @@ pub async fn propose(host: &Host<'_>, project: &str, arguments: &Value) -> Raw {
         targets: targets.clone(),
         credential_id,
         credential_label: credential_label.clone(),
+        logins: offered,
         max_hops,
         max_devices,
         within,
@@ -1629,6 +1678,7 @@ mod tests {
             asked_by: "test".into(),
             created_ms: 0,
             auto: false,
+            logins: Vec::new(),
             unvouched: Vec::new(),
             actor: String::new(),
         };
@@ -1677,6 +1727,7 @@ mod tests {
             asked_by: String::new(),
             created_ms: 0,
             auto: false,
+            logins: Vec::new(),
             unvouched: Vec::new(),
             actor: String::new(),
         });

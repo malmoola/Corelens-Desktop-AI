@@ -59,7 +59,8 @@ pub struct TestReport {
     pub reach_message: Option<String>,
     pub certificate: Option<CertInfo>,
     /// `kept` (the one kept), `trusted` (accepted now and kept), `new`
-    /// (none kept yet) or `changed` (not the one kept).
+    /// (none kept yet), `changed` (not the one kept) or, for a Cisco cloud
+    /// host, `public` (signed for that name by a public authority).
     pub certificate_state: Option<String>,
     /// The fingerprint kept before this test, where there was one.
     pub kept_fingerprint: Option<String>,
@@ -333,6 +334,27 @@ pub async fn gate(
     Gate::Stop(report)
 }
 
+/// The first step for a public site, such as Cisco's cloud: reached, and its
+/// certificate read to be shown. There is nothing for the person to accept
+/// and no kept fingerprint is looked at; the sign-in that follows checks the
+/// certificate against the public authorities and the host's name.
+pub async fn gate_public(authority: &str, timeout: Duration) -> Gate {
+    let mut report = TestReport::default();
+    match reach(authority, timeout).await {
+        Ok(cert) => {
+            report.reachable = true;
+            let pin = cert.fingerprint.clone();
+            report.certificate = Some(cert);
+            Gate::Go { report, pin }
+        }
+        Err(u) => {
+            report.failed_at = Some(u.stage.into());
+            report.reach_message = Some(u.message);
+            Gate::Stop(report)
+        }
+    }
+}
+
 /// A refused or failed sign-in, in plain words. `who` is "The FMC" or the like.
 pub fn sign_in_words(who: &str, e: &ApiError) -> String {
     match e {
@@ -345,6 +367,9 @@ pub fn sign_in_words(who: &str, e: &ApiError) -> String {
         ApiError::Auth(why) => format!("{who} did not complete the sign-in: {why}."),
         ApiError::PinMismatch { was, now } => format!(
             "The certificate changed between the check and the sign-in (it was {was}, it is now {now}), so the login was not sent."
+        ),
+        ApiError::NotApproved { now } => format!(
+            "The certificate (SHA-256 {now}) has not been approved, so the login was not sent."
         ),
         ApiError::Status(code, _) => format!("{who} answered the sign-in with HTTP {code}."),
         ApiError::Tls(t) | ApiError::Transport(t) | ApiError::Body(t) => {
@@ -370,7 +395,7 @@ pub async fn fmc_after_gate(
     };
     let policy = PinPolicy::Pinned(pin.to_string());
     let signed = if cloud {
-        Fmc::cloud(host, secret, policy).await
+        Fmc::cloud(host, secret).await
     } else {
         match ApiClient::new(host, policy, 30) {
             Ok(client) => match super::fmc::login(&client, username, secret).await {
@@ -382,12 +407,20 @@ pub async fn fmc_after_gate(
     };
     let fmc = match signed {
         Ok(f) => f,
+        // The handshake failed: no login was sent, so none was refused.
+        Err(e @ ApiError::Tls(_)) => {
+            report.sign_in_message = Some(sign_in_words(who, &e));
+            return report;
+        }
         Err(e) => {
             report.signed_in = Some(false);
             report.sign_in_message = Some(sign_in_words(who, &e));
             return report;
         }
     };
+    if cloud {
+        report.certificate_state = Some("public".into());
+    }
     report.signed_in = Some(true);
     report.sign_in_message = Some(format!("{who} accepted the login."));
     match fmc.about().await {
@@ -411,7 +444,12 @@ pub async fn test_fmc(
     kept: Option<&str>,
     trusted: Option<&str>,
 ) -> TestReport {
-    match gate(host, kept, trusted, REACH_TIMEOUT).await {
+    let first = if cloud {
+        gate_public(host, REACH_TIMEOUT).await
+    } else {
+        gate(host, kept, trusted, REACH_TIMEOUT).await
+    };
+    match first {
         Gate::Stop(r) => r,
         Gate::Go { report, pin } => {
             fmc_after_gate(report, host, cloud, username, secret, &pin).await

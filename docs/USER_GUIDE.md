@@ -1392,8 +1392,11 @@ Where nothing answers a hop on the run's port, it is typed once more without
 the port, so a first device reached on a forwarded port still leads to the
 ones behind it on 22; the log says which hops went there.
 Both engines hop. The collector checks the host key of the first device it
-logs in to against the ones Corelens remembers; the key of a device behind
-it is checked by that device's own `ssh`, so it is not remembered here.
+logs in to against the ones Corelens remembers. The key of a device behind
+it is the one that device's own `ssh` shows: where it prints the fingerprint
+(OpenSSH, NX-OS and others), Corelens remembers it under **SSH host keys** as
+`<address> via <device>` and refuses the hop if it changes. Cisco IOS prints
+none, so behind an IOS device the next key is not checked.
 
 **NVIDIA Cumulus Linux 5 and Aruba CX.** Both engines read a Cumulus 5
 switch (an SN2010 and its kin) through NVUE: each `nv show` is asked as
@@ -1680,7 +1683,8 @@ on this machine only, and can be cleared.
 either engine, a backup, an SSH tab, Path check, Tracert, and Path-Trace's
 checks from a device — a device that refuses the chosen login is offered
 every other SSH login saved in this project, in turn, before it is given up
-on. Only a refused login moves on to the next: a device that does not answer,
+on. An SSH tab to a device Corelens has never connected to offers the chosen
+login alone the first time; connect again to have the others tried. Only a refused login moves on to the next: a device that does not answer,
 or whose host key has changed, is reported at once rather than tried once per
 login. A typed login is enough to start a discovery with: while the vault is
 locked, the run goes without the logins this project keeps, and the line
@@ -2196,9 +2200,15 @@ username and password, for a device's own HTTPS API — a FortiGate, an AOS-CX
 switch, or the FMC that manages FTDs. Leave the username blank for a token, and
 set the **HTTPS port** only when it is not 443 (a FortiGate's admin port is
 often moved). Pick it under How to log in on Discover devices, and the firewall's
-policies, addresses and FQDN resolutions are read over it. The certificate is
-pinned the first time; **Forget this key** in Settings is how a replaced box is
-trusted again.
+policies, addresses and FQDN resolutions are read over it. The first
+time Corelens meets the device's certificate it sends no login: the certificate
+is listed on the Collect tab and under **SSH host keys** in the project's Settings,
+with its fingerprint. Compare the fingerprint with the device, choose
+**Approve**, and collect again. From then on the login goes only to that
+certificate; **Forget this key** in Settings is how a replaced box is shown and
+approved again. An FMC or ISE saved under **FMC and ISE** is approved there,
+with **Test connection**. Cisco's cloud-delivered FMC is a public site: its
+certificate is checked as a browser checks one, with nothing to approve.
 
 **A login for one device.** **Its own username and password**, further down the
 same inspector, is where you type one instead of choosing one. SSH takes a
@@ -3614,8 +3624,12 @@ approved command, and no where it asks to save the configuration first.
 A Windows server is read over SSH, through the server's own OpenSSH
 service, with the login saved for Windows servers. Corelens goes to the
 device's SSH port, 22 unless you set another on the device, and checks the
-server's host key as it does for any device: the key is remembered the first
-time, and a server that later shows another key is sent no login. There is
+server's host key before any login is sent. The first time, no login goes
+out: the key is shown, and you approve it under **SSH host keys** in the
+project's Settings (or on the SSH tab) after comparing it with the server's
+own, which `ssh-keygen -lf C:\ProgramData\ssh\ssh_host_ed25519_key.pub`
+prints there. Windows logins go only to machines approved this way, and one
+that later shows another key is sent nothing. There is
 no other way in and nothing to choose: where SSH is not switched on, nothing
 is sent and the answer says so. The section "Windows servers: switching SSH
 on", below, says how the server's administrator switches it on and off

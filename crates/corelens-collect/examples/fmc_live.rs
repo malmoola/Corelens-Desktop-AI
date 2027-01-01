@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use corelens_collect::api::fmc_troubleshoot::{Flow, Fmc};
 use corelens_collect::api::fmc_write::{self, Approved, Auth, Method};
-use corelens_collect::api::{fmc, ApiClient, PinPolicy};
+use corelens_collect::api::{conntest, fmc, ApiClient, PinPolicy};
 use serde_json::{json, Value};
 
 const MARKER: &str = "corelens live test - safe to remove";
@@ -94,25 +94,20 @@ async fn main() {
     let user = std::env::var("FMC_USER").unwrap_or_else(|_| usage());
     let password = std::env::var("FMC_PASSWORD").unwrap_or_else(|_| usage());
 
-    // The certificate, learned without credentials.
-    let probe = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
-    let unauth = probe
-        .client
-        .post(probe.url("/api/fmc_platform/v1/auth/generatetoken"))
-        .send()
-        .await;
-    match unauth {
-        Ok(r) => println!(
-            "unauthenticated token request: HTTP {}",
-            r.status().as_u16()
-        ),
-        Err(e) => {
-            eprintln!("the FMC did not answer: {}", e.without_url());
+    // The certificate, read without sending anything. Given back in
+    // FMC_FINGERPRINT it is approved, and the sign-in follows.
+    let seen = match conntest::reach(&host, conntest::REACH_TIMEOUT).await {
+        Ok(c) => c.fingerprint,
+        Err(u) => {
+            eprintln!("the FMC did not answer: {}", u.message);
             std::process::exit(1);
         }
-    }
-    let fingerprint = probe.seen().expect("a certificate was seen");
-    println!("certificate SHA-256 {fingerprint}, pinned from here on");
+    };
+    println!("certificate SHA-256 {seen}");
+    let Ok(fingerprint) = std::env::var("FMC_FINGERPRINT") else {
+        println!("set FMC_FINGERPRINT to it, once checked, to sign in");
+        return;
+    };
 
     // The one sign-in.
     let client = ApiClient::new(&host, PinPolicy::Pinned(fingerprint), 60).expect("client");

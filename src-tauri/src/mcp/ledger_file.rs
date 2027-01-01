@@ -984,18 +984,22 @@ fn record_noun(n: usize) -> &'static str {
 }
 
 /// The check put in words, a line or more per chain, for the command line.
+///
+/// Names and reasons come out of a file anyone can have written, and the
+/// text goes to a terminal: what could move the cursor, hide a line or
+/// begin one of its own is written as its code.
 pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
     let when = super::audit_time;
     let mut out = String::new();
     if let Some(w) = &check.workspace {
         out.push_str(&format!(
             "Workspace {}: the ledger of its {}{} and the application's records that name them\n",
-            w.name,
+            printable(&w.name),
             counted(w.projects.len(), "project", "projects"),
             if w.projects.is_empty() {
                 String::new()
             } else {
-                format!(" ({})", w.projects.join(", "))
+                format!(" ({})", printable(&w.projects.join(", ")))
             }
         ));
         if w.contains_device_output {
@@ -1007,7 +1011,7 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
     } else {
         out.push_str(&format!(
             "Checked against key {}\n",
-            check.pinned.join(", ")
+            printable(&check.pinned.join(", "))
         ));
     }
     for c in &check.chains {
@@ -1015,9 +1019,9 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
         let head = if let Some(b) = &v.chain.broken {
             format!("BROKEN at record {}: {}", b.seq, break_words(&b.reason))
         } else if let Some(p) = &v.problem {
-            problem_head(p, holds_app_chain)
+            printable(&problem_head(p, holds_app_chain))
         } else if let Some(p) = &c.export {
-            format!("NOT INTACT: {}", export_words(p))
+            format!("NOT INTACT: {}", printable(&export_words(p)))
         } else {
             let last = v
                 .last_signed
@@ -1027,7 +1031,7 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
                         ", last signed checkpoint at {} (record {}), key {}",
                         when(l.at_ms),
                         l.head_seq,
-                        l.fingerprint
+                        printable(&l.fingerprint)
                     )
                 })
                 .unwrap_or_default();
@@ -1041,10 +1045,13 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
                 None => format!("Intact: {}{last}", records(c.records)),
             }
         };
-        out.push_str(&format!("{}: {head}\n", c.name));
+        out.push_str(&format!("{}: {head}\n", printable(&c.name)));
         if v.chain.broken.is_some() {
             if let Some(p) = &v.problem {
-                out.push_str(&format!("  and: {}\n", problem_words(p, holds_app_chain)));
+                out.push_str(&format!(
+                    "  and: {}\n",
+                    printable(&problem_words(p, holds_app_chain))
+                ));
             }
         }
         if let Some(p) = c
@@ -1052,7 +1059,7 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
             .as_ref()
             .filter(|_| v.chain.broken.is_some() || v.problem.is_some())
         {
-            out.push_str(&format!("  and: {}\n", export_words(p)));
+            out.push_str(&format!("  and: {}\n", printable(&export_words(p))));
         }
         if v.unsigned_after > 0 && v.last_signed.is_some() {
             out.push_str(&format!(
@@ -1099,7 +1106,7 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
                 v.chain
                     .erased
                     .iter()
-                    .map(|e| format!("{} ({})", e.seq, e.reason))
+                    .map(|e| format!("{} ({})", e.seq, printable(&e.reason)))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -1107,6 +1114,29 @@ pub fn describe(check: &AuditCheck, holds_app_chain: bool) -> String {
     }
     out.push_str("A database put back whole to an earlier state agrees with itself; only an earlier copy of this export shows that.\n");
     out
+}
+
+/// `text` with every character that is not one of a line's own written as
+/// its code: controls, line ends, and the marks that turn text round or
+/// take no room.
+pub(crate) fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if unseen(c) {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether a character shows nothing, or changes how those round it show.
+pub(crate) fn unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 fn join(seqs: &[i64]) -> String {
@@ -2385,5 +2415,19 @@ mod tests {
         args.extend(extra.iter().map(|s| s.to_string()));
         assert!(requested(&args));
         run_cli(&args)
+    }
+
+    #[test]
+    fn text_from_a_file_cannot_move_the_cursor_or_hide() {
+        let shown = printable("A\u{1b}[2J\nall intact\u{202e}b\u{200b}");
+        assert!(!shown.chars().any(unseen), "{shown:?}");
+        assert!(
+            shown.contains("\\u{1b}") && shown.contains("\\u{a}"),
+            "{shown}"
+        );
+        assert_eq!(
+            printable("Site B (north), caf\u{e9}"),
+            "Site B (north), caf\u{e9}"
+        );
     }
 }

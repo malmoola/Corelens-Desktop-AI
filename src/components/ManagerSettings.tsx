@@ -73,6 +73,7 @@ function TestResult({ r, busy, onTrust }: { r: ManagerConnectionTest; busy: bool
         </ul>
       )}
       {r.certificateState === 'kept' && <div>{t('managers.certKept')}</div>}
+      {r.certificateState === 'public' && <div>{t('managers.certPublic')}</div>}
       {r.certificateState === 'trusted' && <div>{t('managers.certTrusted')}</div>}
       {r.needsTrust && cert && (
         <div className={r.certificateState === 'changed' ? 'cv-warn' : undefined} role={r.certificateState === 'changed' ? 'alert' : undefined} data-hint="managers-test-trust">
@@ -162,7 +163,7 @@ export function ManagerSettings() {
         secret: secret || undefined,
       })
       .then(() => {
-        setNote(t('managers.saved'));
+        setNote(t(kind === 'cdfmc' ? 'managers.saved' : 'managers.savedTest'));
         reset();
         reload();
       })
@@ -225,12 +226,12 @@ export function ManagerSettings() {
                   <td>{kindName(c.kind)}</td>
                   <td>{c.host}</td>
                   <td>{c.username}</td>
-                  <td>{c.pinned ? t('managers.pinned') : t('managers.notPinned')}</td>
+                  <td>{c.kind === 'cdfmc' ? t('managers.publicCert') : c.pinned ? t('managers.pinned') : t('managers.notPinned')}</td>
                   <td>
                     <button type="button" className="cv-btn cv-btn-small" data-action="managers-test" title={t('managers.testHint')}
                       disabled={testing !== null} onClick={() => test(c)}>{testing === c.id ? t('managers.testing') : t('managers.test')}</button>
                     <button type="button" className="cv-btn cv-btn-small" onClick={() => edit(c)}>{t('managers.edit')}</button>
-                    {c.pinned && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => void forgetPin(c)}>{t('managers.forgetPin')}</button>}
+                    {c.pinned && c.kind !== 'cdfmc' && <button type="button" className="cv-btn cv-btn-small" title={t('managers.forgetPinHint')} onClick={() => void forgetPin(c)}>{t('managers.forgetPin')}</button>}
                     <button type="button" className="cv-btn cv-btn-small" onClick={() => void remove(c)}>{t('managers.delete')}</button>
                   </td>
                 </tr>

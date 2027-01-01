@@ -221,15 +221,18 @@ fn records(
         let (device, address) = mcp::device_for(host.state, project_id, &s.device).map_err(at)?;
         // The SSH port of the server a step goes to, where it goes to one.
         let mut ssh_port = 0;
-        if s.kind == StepKind::Windows {
-            ssh_port = crate::windows::server_for(
+        let server = || {
+            let server = crate::windows::server_for(
                 host,
                 project_id,
                 &s.device,
                 Some(s.login.trim()).filter(|l| !l.is_empty()),
-            )
-            .map_err(at)?
-            .port;
+            )?;
+            crate::windows::approved_for_a_plan(host.state, &server)?;
+            Ok::<_, String>(server)
+        };
+        if s.kind == StepKind::Windows {
+            ssh_port = server().map_err(at)?.port;
         }
         // A check is read after the change is made, which is late to learn
         // that Corelens does not send it.
@@ -241,24 +244,21 @@ fn records(
             // which needs a login saved for one: without it the plan is
             // refused here and not at the check.
             if powershell && !to_server {
-                ssh_port = crate::windows::server_for(
-                    host,
-                    project_id,
-                    &s.device,
-                    Some(s.login.trim()).filter(|l| !l.is_empty()),
-                )
-                .map_err(|why| {
-                    at(format!(
-                        "`{}` is for a Windows server, and {} cannot be read as one: {why}",
-                        c.trim(),
-                        s.device.trim()
-                    ))
-                })?
-                .port;
+                ssh_port = server()
+                    .map_err(|why| {
+                        at(format!(
+                            "`{}` is for a Windows server, and {} cannot be read as one: {why}",
+                            c.trim(),
+                            s.device.trim()
+                        ))
+                    })?
+                    .port;
             }
             to_server |= powershell;
             let refused = if powershell {
-                crate::windows::reads::check(c).err()
+                crate::windows::reads::check(c)
+                    .and_then(|()| crate::windows::only_project_servers(host.state, project_id, c))
+                    .err()
             } else {
                 mcp::show::chat::precheck(&mcp::show::chat::written_out(c)).err()
             };
@@ -855,6 +855,11 @@ pub(crate) fn decide(
     let mut held = Typed::new();
     let mut second = None;
     if approve {
+        // Approved only from the project it was proposed in, whose devices
+        // and logins it uses.
+        if crate::commands::open_project(state).as_deref() != Some(p.project_id.as_str()) {
+            return Err("That plan belongs to a project other than the one that is open.".into());
+        }
         crate::policy::permit_changes()?;
         crate::licence::permit(state, crate::licence::Action::Change)?;
         if hub.busy_now() > 0 {

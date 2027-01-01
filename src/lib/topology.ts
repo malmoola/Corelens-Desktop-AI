@@ -1626,7 +1626,12 @@ export function buildTopology(
         }
         // A drawn device a route merely names keeps whatever found it, and
         // one that was read says so after a neighbour names it.
-        if (e.via && !e.wayOut && !onlySaid && !(managedThere && readBefore(drawnData))) patch.discoveredVia = e.via;
+        // One the assistant drew keeps saying so while it lists an address
+        // this run did not read on it: that address is still the
+        // assistant's word, and no saved login goes there for it.
+        const readHere = new Set([e.address, ...(e.interfaces ?? []).map((i) => i.ip)].map((a) => bareAddress(a ?? '')));
+        const stillTheAssistants = drawnData?.discoveredVia === 'Assistant' && !(e.read && (before ?? []).every((a) => readHere.has(bareAddress(a.address))));
+        if (e.via && !e.wayOut && !onlySaid && !stillTheAssistants && !(managedThere && readBefore(drawnData))) patch.discoveredVia = e.via;
         const hadData = drawnDataById.get(seen);
         const chassis = chassisOf.get(e.key);
         if (chassis && !macKey(hadData?.chassisMac)) patch.chassisMac = chassis;

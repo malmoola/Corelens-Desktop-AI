@@ -658,10 +658,13 @@ impl client::Handler for Verifier {
         let mut store = self.store.lock().unwrap();
         match store.check(&self.host, self.port, &fingerprint) {
             HostKeyVerdict::Known => Ok(true),
-            HostKeyVerdict::New => {
-                store.remember(&self.host, self.port, &fingerprint);
-                Ok(true)
-            }
+            HostKeyVerdict::New => match store.meet(&self.host, self.port, &fingerprint) {
+                Ok(()) => Ok(true),
+                Err(why) => {
+                    *self.rejection.lock().unwrap() = Some(why);
+                    Ok(false)
+                }
+            },
             HostKeyVerdict::Changed { remembered } => {
                 *self.rejection.lock().unwrap() = Some(changed_key_message(
                     &self.host,
@@ -932,6 +935,8 @@ pub struct Device {
     /// The login to answer a shell's own login with while the login is
     /// read ([`Device::answer_shell_login`]); none once it has been.
     shell_login: Option<ShellLogin>,
+    /// The keys remembered, which a hop's next device is held to as well.
+    host_keys: Arc<std::sync::Mutex<HostKeyStore>>,
 }
 
 /// How an engine that drives the conversation itself opens a session
@@ -1465,6 +1470,7 @@ impl Device {
         answered: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Self, SshError> {
         let for_person = login == Login::Person;
+        let hop_keys = Arc::clone(&store);
         let (handle, jump, negotiated) = Self::authenticated(
             host,
             credentials,
@@ -1598,6 +1604,7 @@ impl Device {
             landed_on: String::new(),
             jump,
             shell_login: None,
+            host_keys: hop_keys,
         };
 
         if login == Login::Bare {
@@ -1804,6 +1811,11 @@ impl Device {
             }
         }
         Ok(output)
+    }
+
+    /// The prompt the device drew last.
+    pub fn stands_at(&self) -> &str {
+        &self.last_prompt.as_ref().unwrap_or(&self.prompt).text
     }
 
     /// [`Device::run`] with a time limit of its own for this one command, in
@@ -2468,6 +2480,21 @@ impl Device {
                     named = crate::hop::failure_when_nothing_follows(&rendered);
                 }
                 HopAction::Send(line) => {
+                    // The client's question about the next device's key. One
+                    // that is not the key remembered for it from here is
+                    // refused before the password, as on a connection of
+                    // Corelens's own.
+                    if let Some(shown) = state.shown_key() {
+                        let on = if on == HopPort::AsTyped { port } else { 22 };
+                        if let Err(why) = self.hop_key(address, &via, on, shown) {
+                            let _ = self.put(b"no\n", via.clone()).await;
+                            return Err(SshError::Hop {
+                                host: address.to_string(),
+                                via: via.clone(),
+                                reason: why,
+                            });
+                        }
+                    }
                     self.put(format!("{line}\n").as_bytes(), via.clone())
                         .await?;
                     buffer.clear();
@@ -2526,6 +2553,29 @@ impl Device {
             hostname: self.prompt.hostname.clone(),
         });
         Ok(on)
+    }
+
+    /// Whether `shown`, the key of `address` as the client of `via` showed
+    /// it, may be accepted: the key remembered for the device itself or for
+    /// it as reached from there, or one met for the first time, which is
+    /// remembered. Kept under a name of its own, since another client may
+    /// be given another of the device's keys.
+    fn hop_key(&self, address: &str, via: &str, port: u16, shown: &str) -> Result<(), String> {
+        let mut store = self
+            .host_keys
+            .lock()
+            .map_err(|_| "the remembered host keys could not be read".to_string())?;
+        if store.known(address, port).as_deref() == Some(shown) {
+            return Ok(());
+        }
+        let from = format!("{address} via {via}");
+        match store.check(&from, port, shown) {
+            HostKeyVerdict::Known => Ok(()),
+            HostKeyVerdict::New => store.meet(&from, port, shown),
+            HostKeyVerdict::Changed { remembered } => {
+                Err(changed_key_message(&from, port, &remembered, shown))
+            }
+        }
     }
 
     /// What the device says it is: the first answer to one of the version

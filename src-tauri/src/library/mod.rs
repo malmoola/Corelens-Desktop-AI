@@ -14,6 +14,7 @@ mod structure_tests;
 mod tasks;
 mod web;
 
+use crate::mcp::redact;
 use corelens_diagnose::report::counted;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -76,7 +77,7 @@ pub struct Doc {
 type Stamp = (SystemTime, u64);
 type Cache = Mutex<HashMap<PathBuf, (Stamp, Arc<Parsed>)>>;
 /// The last index built, and the files and their stamps it was built from.
-type LastIndex = Mutex<Option<(Vec<(PathBuf, Stamp)>, Arc<search::Index>)>>;
+type LastIndex = Mutex<Option<((u64, Vec<(PathBuf, Stamp)>), Arc<search::Index>)>>;
 
 fn cache() -> &'static Cache {
     static C: OnceLock<Cache> = OnceLock::new();
@@ -387,15 +388,24 @@ pub fn documents(f: &Folders) -> Vec<Doc> {
     out
 }
 
-fn index_of(f: &Folders) -> Arc<search::Index> {
+/// The index of the folders' documents, cleaned of `secrets` first: a
+/// search that matched one would answer a guess at it.
+fn index_of(f: &Folders, secrets: &redact::Secrets) -> Arc<search::Index> {
     static LAST: OnceLock<LastIndex> = OnceLock::new();
-    let sig: Vec<(PathBuf, Stamp)> = sources(f)
+    let held = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        secrets.values().for_each(|v| v.hash(&mut h));
+        h.finish()
+    };
+    let files: Vec<(PathBuf, Stamp)> = sources(f)
         .into_iter()
         .map(|(_, p, _)| {
             let s = stamp(&p).unwrap_or((SystemTime::UNIX_EPOCH, 0));
             (p, s)
         })
         .collect();
+    let sig = (held, files);
     let last = LAST.get_or_init(Default::default);
     if let Some((s, ix)) = last.lock().ok().and_then(|l| l.clone()) {
         if s == sig {
@@ -405,7 +415,10 @@ fn index_of(f: &Folders) -> Arc<search::Index> {
     let mut items = Vec::new();
     for d in documents(f).into_iter().filter(|d| d.copy_of.is_none()) {
         for s in parsed(&d.path).sections.iter() {
-            items.push((d.name.clone(), d.project, s.clone()));
+            let mut s = s.clone();
+            s.text = redact::gate_keeping_lines(&s.text, secrets).join("\n");
+            s.path = redact::gate_keeping_lines(&s.path, secrets).join(" ");
+            items.push((d.name.clone(), d.project, s));
         }
     }
     let ix = Arc::new(search::Index::new(items));
@@ -613,14 +626,14 @@ fn find_doc<'a>(docs: &'a [Doc], asked: &str, runbooks_only: bool) -> Result<&'a
     match found.len() {
         1 => Ok(found[0]),
         0 => Err(format!(
-            "No {what} is called {asked}. The {what}s: {}.",
+            "No {what} is called `{asked}`. The {what}s: {}.",
             pool.iter()
                 .map(|d| d.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
         )),
         _ => Err(format!(
-            "{asked} could be {}. Say which.",
+            "`{asked}` could be {}. Say which.",
             found
                 .iter()
                 .map(|d| d.name.as_str())
@@ -728,7 +741,16 @@ fn list_text(f: &Folders, docs: &[Doc], conn: Option<&Connection>, project_id: &
     out
 }
 
+#[cfg(test)]
 fn search_text(f: &Folders, a: &SearchArgs) -> Result<String, String> {
+    search_cleaned(f, a, &redact::Secrets::default())
+}
+
+fn search_cleaned(
+    f: &Folders,
+    a: &SearchArgs,
+    secrets: &redact::Secrets,
+) -> Result<String, String> {
     if !f.any() {
         return Err(no_folder());
     }
@@ -736,7 +758,7 @@ fn search_text(f: &Folders, a: &SearchArgs) -> Result<String, String> {
     if q.is_empty() {
         return Err("search_library: say what to look for in query.".into());
     }
-    let ix = index_of(f);
+    let ix = index_of(f, secrets);
     let hits = ix.search(q, a.limit.unwrap_or(5).clamp(1, 10));
     if hits.is_empty() {
         return Ok(format!("Nothing in the {} matches that. Try other words (a device, an address, a section's name), or say the documents do not cover it.", counted(ix.docs.iter().map(|d| &d.document).collect::<std::collections::HashSet<_>>().len(), "document", "documents")));
@@ -786,7 +808,7 @@ fn read_text(docs: &[Doc], a: &ReadArgs) -> Result<String, String> {
                 .or_else(|| d.blocks.iter().position(|b| matches!(b, extract::Block::Heading { text, .. } if text.to_lowercase().contains(&want))))
                 .ok_or_else(|| {
                     let heads: Vec<&str> = d.blocks.iter().filter_map(|b| if let extract::Block::Heading { text, level } = b { (*level <= 2).then_some(text.as_str()) } else { None }).take(60).collect();
-                    format!("{} has no heading {sec}. Its headings: {}.", d.name, heads.join("; "))
+                    format!("{} has no heading `{sec}`. Its headings: {}.", d.name, heads.join("; "))
                 })?;
             let level = match &d.blocks[start] {
                 extract::Block::Heading { level, .. } => *level,
@@ -1029,7 +1051,11 @@ pub fn tool(host: &Host<'_>, project_id: &str, tool: &str, arguments: &Value) ->
                 let conn = state.db.lock().map_err(db_err)?;
                 Ok(list_text(&f, &docs, Some(&conn), project_id))
             }
-            "search_library" => search_text(&f, &crate::mcp::tools::args(tool, arguments)?),
+            "search_library" => search_cleaned(
+                &f,
+                &crate::mcp::tools::args(tool, arguments)?,
+                &crate::mcp::vault_secrets(state),
+            ),
             "read_document" => {
                 read_text(&documents(&f), &crate::mcp::tools::args(tool, arguments)?)
             }

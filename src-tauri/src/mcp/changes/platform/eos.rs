@@ -341,8 +341,9 @@ pub(super) async fn push(
         return Err(format!("{LEFT_OPEN}: `{SESSIONS}` already lists a session named {name}, which this change did not open; only reads were sent"));
     }
     cli.must(&format!("configure session {name}")).await?;
+    let told = cli.configuring();
     for line in commands {
-        if let Err(e) = cli.must(line.trim_end()).await {
+        if let Err(e) = cli.change_line(line.trim_end(), told).await {
             let _ = cli.run("abort").await;
             return Err(e);
         }

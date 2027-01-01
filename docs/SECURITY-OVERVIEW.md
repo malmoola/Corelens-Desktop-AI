@@ -150,12 +150,25 @@ project, this log or any other, and the password is taken out of the form as
 it is sent. Because it is not in the vault, such a password is not among the
 values the redaction finds by value.
 
+**Device and manager APIs.** The HTTPS API of a firewall, switch, FMC or ISE
+usually has a certificate no public authority signed. The first time one is
+met, its fingerprint is shown and no login or token is sent until it is
+approved in the window; no assistant can approve it. Afterwards the login is
+sent only to that certificate, and a different one is refused. Cisco's cloud
+hosts are public sites: their certificate is checked against the public
+authorities and the host's name on every path, reads and changes alike, and a
+fingerprint kept by an earlier version is not used.
+
 **Windows servers.** A Windows server is signed in to over SSH, through the
 server's own OpenSSH service, on the device's SSH port (22 unless another is
 set on the device). The session is the same SSH client Corelens uses for
-network devices: the server's host key is checked before any login is sent,
-remembered the first time it is seen, and a server that later shows another
-key is sent nothing. There is no second transport and no setting that
+network devices, with one difference: a Windows login often opens a whole
+domain, so it is sent only to a machine whose host key you have approved in
+the window as a Windows server of yours (a key kept earlier for a device with
+its own Windows login still counts). A machine met for the first time is sent
+nothing, and neither is one that later shows another key. A read that would
+have the server sign in to a share or to another server is refused unless
+that server is a device of the project. There is no second transport and no setting that
 chooses one, so no assistant, plan, tool or document can change how a server
 is reached. The login is the one saved for Windows servers, a kind of its
 own: it is never offered to a network device, a network device's login is

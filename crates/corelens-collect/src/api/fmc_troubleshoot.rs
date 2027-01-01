@@ -12,9 +12,9 @@
 //!   `Authorization: Bearer`, to one of Cisco's documented regional API
 //!   hosts ([`CDFMC_HOSTS`]) under [`CDFMC_BASE`], where the FMC REST paths
 //!   are served unchanged. No other host is accepted, whoever names it,
-//!   and its certificate is pinned per host as an on-premises FMC's is, so
-//!   a change of certificate stops the token being sent until the person
-//!   accepts the new one.
+//!   and its certificate is checked as any public site's: a public
+//!   authority signed it for that host name. The token is not sent
+//!   otherwise, and no kept fingerprint is looked at.
 //!
 //! After sign-in every request is a GET. **Built from Cisco's FMC and
 //! Security Cloud Control API documentation.** Devices, alerts, interfaces,
@@ -240,7 +240,7 @@ impl Fmc {
 
     /// The cloud-delivered FMC at one of Cisco's regional hosts, with an
     /// API token. Any other host is refused before anything is sent.
-    pub async fn cloud(region_or_host: &str, token: &str, pin: PinPolicy) -> Result<Fmc, ApiError> {
+    pub async fn cloud(region_or_host: &str, token: &str) -> Result<Fmc, ApiError> {
         let host = cdfmc_host(region_or_host).ok_or_else(|| {
             ApiError::Transport(format!(
                 "{region_or_host} is not one of Cisco's regional API hosts for the cloud-delivered FMC"
@@ -251,7 +251,7 @@ impl Fmc {
                 "the API token is empty or not one line".into(),
             ));
         }
-        let client = ApiClient::new(host, pin, 60)?;
+        let client = ApiClient::new(host, PinPolicy::PublicCa, 60)?;
         let mut fmc = Fmc {
             http: client.client.clone(),
             host: host.to_string(),

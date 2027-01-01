@@ -1181,6 +1181,21 @@ pub(crate) async fn read(
                 under_timer,
             )
         };
+        // A catalog's read is filled with names a collection run read from
+        // devices, so it is held to the list as it will be typed.
+        let verdict = corelens_catalog::allowlist::verdict(&step.cmd);
+        let typed = crate::mcp::show::not_text(&step.cmd);
+        if !step.id.is_empty() && (!verdict.is_ok() || typed.is_some()) {
+            out.push(read_reply(
+                step,
+                Err("not a read-only command as it was filled in, so it was not sent".into()),
+                super::now_ms(),
+                catalog,
+                options,
+                secrets,
+            ));
+            continue;
+        }
         // A verify command the proposal wrote itself, and not a catalog
         // step's, carries filters written by whoever proposed it.
         let reply = if planned.verify[i] && step.id.is_empty() {

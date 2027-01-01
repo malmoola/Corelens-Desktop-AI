@@ -11,7 +11,9 @@
 //! - `import certificate NAME from <from:SAVED>` puts the signed certificate
 //!   in under the same name, reads it back and commits.
 
-use corelens_collect::api::{panos, panos_cert, pin_id, ApiClient, ApiError, PinPolicy};
+use corelens_collect::api::{
+    conntest, panos, panos_cert, pin_id, ApiClient, ApiError, AwaitsApproval, PinPolicy,
+};
 
 use super::model::{Step, StepKind};
 use crate::mcp::{self, Host};
@@ -81,6 +83,7 @@ pub fn read(line: &str) -> Result<Act, String> {
 fn said(e: ApiError) -> String {
     match e {
         ApiError::PinMismatch { .. } => "the firewall's web certificate is not the one remembered for it, so nothing was sent. If it was changed on purpose, forget it under Settings, Host keys, first".into(),
+        ApiError::NotApproved { .. } => "the firewall's web certificate has not been approved yet, so nothing was sent. Check its fingerprint and approve it under Settings, Host keys, then run the step again".into(),
         e => e.to_string(),
     }
 }
@@ -103,8 +106,7 @@ async fn sign_in(host: &Host<'_>, project_id: &str, device: &str) -> Result<Sess
     let store = crate::discovery::load_host_keys(host.state)?;
     let (place, port) = pin_id(&login.address);
     let known = store.lock().ok().and_then(|k| k.known(&place, port));
-    let first = known.is_none();
-    let policy = known.map_or(PinPolicy::TrustOnFirstUse, PinPolicy::Pinned);
+    let policy = known.map_or(PinPolicy::Unapproved, PinPolicy::Pinned);
     let client = ApiClient::new(&login.address, policy, 120).map_err(said)?;
     crate::vault_commands::note_use(
         host.state,
@@ -115,14 +117,21 @@ async fn sign_in(host: &Host<'_>, project_id: &str, device: &str) -> Result<Sess
     );
     let key = panos::keygen(&client, &opened.username, &opened.password)
         .await
-        .map_err(said)?;
+        .map_err(|e| {
+            if let (ApiError::NotApproved { .. }, Some(der)) = (&e, client.pin.seen_der()) {
+                crate::api_certificates::wait_for(
+                    host.state,
+                    project_id,
+                    &AwaitsApproval {
+                        host: place.clone(),
+                        port,
+                        certificate: conntest::cert_info(&der),
+                    },
+                );
+            }
+            said(e)
+        })?;
     crate::applog::remember_secret(&key);
-    if let (true, Some(seen)) = (first, client.seen()) {
-        if let Ok(mut k) = store.lock() {
-            k.remember(&place, port, &seen);
-        }
-        crate::discovery::persist_host_keys_to(host.state, &store);
-    }
     Ok(Session {
         client,
         key,

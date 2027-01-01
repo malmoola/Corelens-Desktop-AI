@@ -65,7 +65,7 @@
 pub mod machine;
 pub mod marker;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};

@@ -167,6 +167,8 @@ pub fn full_interface(name: &str) -> String {
         ("vlan", "Vlan"),
         ("tunnel", "Tunnel"),
         ("mgmt", "mgmt"),
+        ("management", "Management"),
+        ("serial", "Serial"),
     ];
     const SHORT: &[(&str, &str)] = &[
         ("hu", "HundredGigabitEthernet"),
@@ -198,6 +200,13 @@ pub fn full_interface(name: &str) -> String {
     }
     for (short, proper) in SHORT {
         if lower == *short {
+            return format!("{proper}{rest}");
+        }
+    }
+    // Any other shortening the device completes: the one name it begins.
+    if lower.len() >= 2 && !rest.is_empty() {
+        let mut begun = LONG.iter().filter(|(long, _)| long.starts_with(&lower));
+        if let (Some((_, proper)), None) = (begun.next(), begun.next()) {
             return format!("{proper}{rest}");
         }
     }
@@ -762,6 +771,305 @@ pub fn apply(before: &Tree, commands: &[String]) -> Tree {
 
 /// [`apply`] in a dialect.
 pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
+    applied(dialect, before, commands).0
+}
+
+/// A line as it was applied: the block it went in, and whether a `no`
+/// found anything to take out.
+struct Step {
+    block: Option<String>,
+    line: String,
+    removed: bool,
+}
+
+/// A line of a change the predicted configuration does not show, with the
+/// block it was typed in: its effect is not known, and is said so.
+pub type Untraced = (Option<String>, String);
+
+/// The lines of `commands` the prediction leaves no trace of, or places
+/// where the device may not: a `no` that finds nothing to take out (a word
+/// shortened, a default the device does not print, a setting deeper than
+/// the block it was typed in), a line a later one is taken to replace, a
+/// port the device does not have under the name typed, and a setting typed
+/// inside a block it is none of.
+pub fn untraced(dialect: Dialect, before: &Tree, commands: &[String]) -> Vec<Untraced> {
+    let (after, steps) = applied(dialect, before, commands);
+    let holds = |block: &Option<String>, line: &str| {
+        let lines = match block {
+            None => Some(&after.lines),
+            Some(b) => after
+                .lines
+                .iter()
+                .find(|n| n.text.eq_ignore_ascii_case(b))
+                .map(|n| &n.children),
+        };
+        lines.is_some_and(|l| l.iter().any(|n| n.text.eq_ignore_ascii_case(line)))
+    };
+    let mut out: Vec<Untraced> = Vec::new();
+    for s in steps {
+        let lower = s.line.to_ascii_lowercase();
+        let named = lower.strip_prefix("no ").map(str::trim);
+        let lost = match named {
+            // The device's default, said again.
+            Some("shutdown" | "shut" | "description" | "desc") => false,
+            Some(_) => !s.removed,
+            None if dialect == Dialect::Asa => false,
+            None if allowed_words(&s.line).is_some() => false,
+            // A port that is not there and that typing its name cannot
+            // make: the device has it under another name.
+            None if s.block.is_none() && lower.starts_with("interface ") => {
+                let name = &lower["interface ".len()..];
+                const PORTS: [&str; 5] = ["gigabit", "ethernet", "mgmt", "management", "serial"];
+                let made = name.contains('.')
+                    || name.starts_with("range")
+                    || [
+                        "loopback",
+                        "vlan",
+                        "tunnel",
+                        "port-channel",
+                        "nve",
+                        "bdi",
+                        "lag",
+                    ]
+                    .iter()
+                    .any(|m| name.starts_with(m));
+                !made
+                    && !before
+                        .lines
+                        .iter()
+                        .any(|n| n.text.eq_ignore_ascii_case(&lower))
+                    && !PORTS.iter().any(|p| name.contains(p))
+            }
+            None => !single_valued(&lower) && !holds(&s.block, &s.line),
+        };
+        let strange = dialect == Dialect::Cisco
+            && s.block
+                .as_deref()
+                .is_some_and(|b| !belongs_in(b, named.unwrap_or(&lower)));
+        if (lost || strange) && !out.iter().any(|(b, l)| *b == s.block && *l == s.line) {
+            out.push((s.block, s.line));
+        }
+    }
+    out
+}
+
+/// A setting a second value of which plainly takes the place of the first.
+fn single_valued(line: &str) -> bool {
+    [
+        "description",
+        "hostname",
+        "name ",
+        "speed",
+        "duplex",
+        "mtu",
+        "encapsulation",
+        "bandwidth",
+        "shutdown",
+        "switchport access vlan",
+        "switchport voice vlan",
+        "switchport mode",
+        "ip address ",
+    ]
+    .iter()
+    .any(|p| line.starts_with(p))
+}
+
+/// Whether `line` (lower case, without its `no`) is a setting of the block
+/// `header`. The device takes a setting of the top level from inside any
+/// block, whatever its indent, so one typed there is not the block's.
+fn belongs_in(header: &str, line: &str) -> bool {
+    let header = header.to_ascii_lowercase();
+    let w: Vec<&str> = line.split_whitespace().collect();
+    let (first, second) = (
+        w.first().copied().unwrap_or(""),
+        w.get(1).copied().unwrap_or(""),
+    );
+    if header.starts_with("interface ") {
+        const OF_A_PORT: &[&str] = &[
+            "access-session",
+            "active-gateway",
+            "address",
+            "apply",
+            "arp",
+            "authentication",
+            "autostate",
+            "bandwidth",
+            "beacon",
+            "bfd",
+            "carrier-delay",
+            "cdp",
+            "channel",
+            "channel-group",
+            "channel-protocol",
+            "crypto",
+            "cts",
+            "dampening",
+            "default",
+            "delay",
+            "description",
+            "device-tracking",
+            "dot1x",
+            "duplex",
+            "encapsulation",
+            "fabric",
+            "fec",
+            "flow",
+            "flowcontrol",
+            "glbp",
+            "group",
+            "hold-queue",
+            "host-reachability",
+            "hsrp",
+            "ip",
+            "ipv4",
+            "ipv6",
+            "isis",
+            "keepalive",
+            "l2protocol-tunnel",
+            "lacp",
+            "lag",
+            "link",
+            "lldp",
+            "load-interval",
+            "logging",
+            "loop-protect",
+            "mab",
+            "mac",
+            "mac-address",
+            "macsec",
+            "management",
+            "mdix",
+            "media-type",
+            "medium",
+            "member",
+            "mka",
+            "mls",
+            "mtu",
+            "name",
+            "nameif",
+            "nat",
+            "negotiation",
+            "nmsp",
+            "ntp",
+            "ospf",
+            "ospfv3",
+            "peer",
+            "platform",
+            "poe",
+            "port-access",
+            "port-security",
+            "port-type",
+            "power",
+            "power-over-ethernet",
+            "preempt",
+            "priority",
+            "priority-flow-control",
+            "priority-queue",
+            "private-vlan",
+            "qos",
+            "queue",
+            "random-detect",
+            "rate-limit",
+            "rate-mode",
+            "routing",
+            "security-level",
+            "service-policy",
+            "shutdown",
+            "shut",
+            "snmp",
+            "source",
+            "source-interface",
+            "source-template",
+            "spanning-tree",
+            "speed",
+            "srr-queue",
+            "standby",
+            "storm-control",
+            "switchport",
+            "timers",
+            "track",
+            "tunnel",
+            "tx-ring-limit",
+            "udld",
+            "vlan",
+            "vpc",
+            "vrf",
+            "vrrp",
+            "zone-member",
+            "allow",
+            "forwarding",
+            "load-balance",
+            "split-horizon",
+            "trust",
+        ];
+        return OF_A_PORT.contains(&first)
+            && match first {
+                "ip" | "ipv6" => ![
+                    "http",
+                    "route",
+                    "ssh",
+                    "domain",
+                    "domain-name",
+                    "domain-lookup",
+                    "name-server",
+                    "default-gateway",
+                    "default-network",
+                    "routing",
+                    "access-list",
+                    "prefix-list",
+                    "scp",
+                    "ftp",
+                    "tftp",
+                    "sla",
+                    "forward-protocol",
+                    "host",
+                    "community-list",
+                    "as-path",
+                    "local",
+                    "unicast-routing",
+                    "source-route",
+                    "finger",
+                    "bootp",
+                    "identd",
+                    "rcmd",
+                    "tacacs",
+                    "radius",
+                ]
+                .contains(&second),
+                "logging" => second == "event" || second == "ip",
+                "ntp" => ["broadcast", "multicast", "disable"].contains(&second),
+                "crypto" => second == "map" || second == "ipsec",
+                "spanning-tree" => second != "mode" && second != "mst" || w.len() > 3,
+                "snmp" => second == "trap" || second == "ifindex",
+                "vlan" => second == "access" || second == "trunk",
+                _ => true,
+            };
+    }
+    // Elsewhere, what is plainly the whole device's.
+    !([
+        "hostname",
+        "username",
+        "privilege",
+        "kron",
+        "boot",
+        "banner",
+        "snmp-server",
+        "enable",
+        "interface",
+        "service",
+        "scheduler",
+        "event-handler",
+    ]
+    .contains(&first)
+        || first == "ip" && ["http", "ssh", "scp", "routing"].contains(&second)
+        || first == "event" && second == "manager"
+        || first == "logging"
+            && (second == "host" || second.starts_with(|c: char| c.is_ascii_digit()))
+        || first == "ntp" && second == "server")
+}
+
+fn applied(dialect: Dialect, before: &Tree, commands: &[String]) -> (Tree, Vec<Step>) {
+    let mut steps: Vec<Step> = Vec::new();
     let mut after = before.clone();
     // The open block: its index among the top-level lines.
     let mut open: Option<usize> = None;
@@ -793,18 +1101,50 @@ pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
                 }
             };
             open = Some(at);
+            steps.push(Step {
+                block: None,
+                line: text,
+                removed: false,
+            });
             continue;
         }
-        // A `no` naming a whole block at the top level removes it.
-        if !indented && open.is_none() {
+        // A `no` naming a whole block at the top level removes it: also one
+        // typed while a block is open, where it names an interface, a VLAN
+        // or a routing process, which no block holds one of.
+        if !indented {
             if let Some(named) = line.strip_prefix("no ") {
                 let named = canonical(named);
-                if opens_block_in(dialect, &named) {
+                let l = named.to_ascii_lowercase();
+                let whole = ["interface ", "vlan ", "router "]
+                    .iter()
+                    .any(|p| l.starts_with(p));
+                if opens_block_in(dialect, &named) && (open.is_none() || whole) {
+                    let had = after.lines.len();
+                    // The open block stays open only where it is found again.
+                    let inside = open.take().map(|i| after.lines[i].text.clone());
                     after.lines.retain(|n| !n.text.eq_ignore_ascii_case(&named));
+                    if !whole {
+                        open = inside.and_then(|t| after.lines.iter().position(|n| n.text == t));
+                    }
+                    steps.push(Step {
+                        block: None,
+                        line: line.to_string(),
+                        removed: after.lines.len() != had,
+                    });
                     continue;
                 }
             }
         }
+        let into = match open {
+            Some(i) if indented || !global_only_in(dialect, line) => Some(i),
+            _ => None,
+        };
+        let scope = |t: &Tree| match into {
+            Some(i) => t.lines[i].children.len(),
+            None => t.lines.len(),
+        };
+        let had = scope(&after);
+        let block = into.map(|i| after.lines[i].text.clone());
         match open {
             // A line typed flush left while a block is open goes into it
             // unless it is a setting only the top level has.
@@ -816,8 +1156,13 @@ pub fn apply_in(dialect: Dialect, before: &Tree, commands: &[String]) -> Tree {
                 apply_line(dialect, &mut after.lines, line, true);
             }
         }
+        steps.push(Step {
+            block,
+            line: line.to_string(),
+            removed: scope(&after) != had,
+        });
     }
-    after
+    (after, steps)
 }
 
 /// Settings that only exist at the top level, so typing one leaves the

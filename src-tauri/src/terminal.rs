@@ -524,6 +524,8 @@ pub async fn ssh_open(
         Some(via) => crate::device_port::for_page(&state, None, via, via_port, ssh),
         None => target_port,
     };
+    let store = crate::discovery::load_host_keys(&state)?;
+    let mut first_contact = false;
     let (offer, logins) =
         match offered(credential_id, login, false, via.is_some())? {
             Offered::Saved(id) => {
@@ -534,7 +536,20 @@ pub async fn ssh_open(
                     true,
                     (offered_to, dialled),
                 )?;
-                let logins = offer.credentials();
+                let mut logins = offer.credentials();
+                // A host met for the first time is not yet known to be the
+                // device: one that refuses would be handed every password
+                // kept. It is offered one; its key is remembered, and a
+                // second try goes on to the rest.
+                first_contact = offer.remembered_at.is_none()
+                    && logins.len() > 1
+                    && store
+                        .lock()
+                        .map(|s| s.known(offered_to, dialled).is_none())
+                        .unwrap_or(true);
+                if first_contact {
+                    logins.truncate(1);
+                }
                 (Some(offer), logins)
             }
             Offered::Typed(typed) => {
@@ -546,7 +561,6 @@ pub async fn ssh_open(
                     .into(),
             ),
         };
-    let store = crate::discovery::load_host_keys(&state)?;
 
     let options = crate::device_port::ssh_options(dialled);
 
@@ -617,14 +631,14 @@ pub async fn ssh_open(
         let chain = &offer.logins;
         let sent = match &opened {
             Ok((_, taken)) => taken + 1,
-            Err(SshError::AuthFailed { .. }) => chain.len(),
+            Err(SshError::AuthFailed { .. }) if !first_contact => chain.len(),
             Err(_) => 1,
         };
         // What it accepted is the first the next job offers it; one it has
         // stopped accepting is forgotten.
         match &opened {
             Ok((_, taken)) => offer.accepted(&state, *taken, None),
-            Err(SshError::AuthFailed { .. }) => offer.refused_all(&state),
+            Err(SshError::AuthFailed { .. }) if !first_contact => offer.refused_all(&state),
             Err(_) => {}
         }
         for (i, (id, _)) in chain.iter().take(sent).enumerate() {
@@ -639,8 +653,19 @@ pub async fn ssh_open(
         }
     }
     drop(offer);
-    let (shell, _) =
-        opened.map_err(|e| describe_open(Over::Ssh, &address, via.as_deref(), dialled, e))?;
+    let (shell, _) = opened.map_err(|e| {
+        let refused = matches!(e, SshError::AuthFailed { .. });
+        if refused {
+            // The key of a host that refused is remembered as any other's.
+            crate::discovery::persist_host_keys(&app, &store);
+        }
+        let said = describe_open(Over::Ssh, &address, via.as_deref(), dialled, e);
+        if refused && first_contact {
+            format!("{said} Corelens had not connected to it before, so it offered only this login. If this is the right device, connect again and the project's other saved logins are tried too.")
+        } else {
+            said
+        }
+    })?;
     // A login can wait as long as a push takes to be approved, and closing
     // a project closes the sessions there are, not the one still on its
     // way: it used to land afterwards and stay logged in.
@@ -2730,6 +2755,23 @@ pub fn argv_for(template: &str, user: &str, host: &str, port: u16) -> Result<Vec
     Ok(filled)
 }
 
+/// Why this address or user name is not handed to another program, or
+/// `None`. Both come from the project, which may be somebody else's file:
+/// one that begins with `-` would be read by the client as an option, and an
+/// option can name a program to run.
+fn not_handed_over(user: &str, host: &str) -> Option<String> {
+    let unfit = |v: &str| v.starts_with('-') || v.chars().any(char::is_control);
+    let shell = |c: char| c.is_whitespace() || "\"'`$;|&<>".contains(c);
+    let what = if unfit(host.trim()) || host.trim().contains(shell) {
+        "address"
+    } else if unfit(user.trim()) {
+        "user name"
+    } else {
+        return None;
+    };
+    Some(format!("The external terminal was not started: this device's {what} is not one that can be handed to another program."))
+}
+
 /// Hands the connection to the terminal the machine already has.
 ///
 /// **The password does not go with it, and it is not an oversight.** PuTTY's
@@ -2760,6 +2802,9 @@ pub fn ssh_external(
     };
     let port =
         crate::device_port::for_page(&state, None, address, port, crate::device_port::Over::Ssh);
+    if let Some(why) = not_handed_over(&username, address) {
+        return Err(why);
+    }
     let argv = argv_for(template, username.trim(), address, port)?;
     let (program, args) = argv
         .split_first()
@@ -2900,6 +2945,17 @@ mod tests {
     #[test]
     fn an_empty_command_is_refused_rather_than_run() {
         assert!(argv_for("   ", "ops", "192.0.2.10", 22).is_err());
+        // An address or a name that the client would read as an option.
+        for host in [
+            "-oProxyCommand=fake",
+            "-oProxyCommand=touch fake",
+            "a b",
+            "a\nb",
+        ] {
+            assert!(super::not_handed_over("", host).is_some(), "{host:?}");
+        }
+        assert!(super::not_handed_over("-oProxyCommand=fake", "192.0.2.10").is_some());
+        assert!(super::not_handed_over("EXAMPLE\\ops", "fe80::1%eth0").is_none());
     }
 
     #[test]

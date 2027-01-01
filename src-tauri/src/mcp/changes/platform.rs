@@ -1268,6 +1268,26 @@ impl<'a, 's> Cli<'a, 's> {
         Ok(out)
     }
 
+    /// Whether the device's prompt says it is in a configuration mode.
+    pub(super) fn configuring(&self) -> bool {
+        self.wire.configuring()
+    }
+
+    /// One line of a change, typed in configuration mode. `told` is whether
+    /// this device's prompt says so: where it does and the line has left
+    /// that mode, nothing after it is typed, since it would run as a
+    /// privileged command.
+    pub(super) async fn change_line(&mut self, line: &str, told: bool) -> Result<(), String> {
+        self.must(line).await?;
+        if told && !self.configuring() {
+            return Err(format!(
+                "`{}` left configuration mode, so the lines after it were not typed",
+                line.trim()
+            ));
+        }
+        Ok(())
+    }
+
     /// [`Cli::run`] with a time limit of its own in place of the session's.
     pub async fn run_within(
         &mut self,
@@ -1697,9 +1717,11 @@ pub async fn push(
                     }
                     _ => "configure terminal".to_string(),
                 };
+                let before = cli.configuring();
                 cli.must(&enter).await?;
+                let told = !before && cli.configuring();
                 for line in commands {
-                    if let Err(e) = cli.must(line.trim_end()).await {
+                    if let Err(e) = cli.change_line(line.trim_end(), told).await {
                         let _ = cli.run("end").await;
                         return Err(e);
                     }

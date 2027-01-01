@@ -144,6 +144,53 @@ async fn a_plan_approved_once_runs_every_step_and_says_where_it_stands() {
     assert!(crate::ai::job::get(&conn, "p1").unwrap().done);
 }
 
+/// An approval counts once, for the plan on the card, and only from the
+/// project it is for: not again afterwards, and not with another open.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_not_taken_twice_or_from_another_project() {
+    let d = desk().await;
+    let say = |id: &str, approve: bool| {
+        decide(
+            &d.state,
+            &d.hub,
+            id,
+            approve,
+            &[],
+            Vec::new(),
+            false,
+            None,
+            None,
+        )
+    };
+    let id = std::sync::Mutex::new(String::new());
+    let deciding = async {
+        for _ in 0..400 {
+            if let Some(p) = d.newest().filter(|p| d.hub.is_waiting(&p.id)) {
+                let open = d.state.open_project.lock().unwrap().replace("p2".into());
+                let said = say(&p.id, true).unwrap_err();
+                assert!(said.contains("other than the one that is open"), "{said}");
+                assert!(d.newest().unwrap().steps[0].change_id.is_empty());
+                *d.state.open_project.lock().unwrap() = open;
+                say(&p.id, true).expect("taken from its own project");
+                *id.lock().unwrap() = p.id;
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("nothing waited for a decision");
+    };
+    let proposing = d.call("propose_plan", plan(vec![describe("E2E-FIXTURE")]));
+    tokio::join!(proposing, deciding).0.unwrap();
+    let id = id.lock().unwrap().clone();
+    let sent = d.dev.asked().len();
+    for approve in [true, false] {
+        let said = say(&id, approve).unwrap_err();
+        assert!(said.contains("no longer waiting"), "{said}");
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(d.dev.asked().len(), sent, "nothing more was sent");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_denied_plan_sends_nothing() {
     let d = desk().await;
@@ -593,7 +640,7 @@ async fn a_windows_step_says_how_it_goes_on_its_card_and_in_its_record() {
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
-    crate::windows::seam::set(&d.state, server.port);
+    crate::windows::seam::arrive(&d.state, &server);
 
     // A step for a server says it goes over SSH, before it is approved.
     let _ = d.proposed(plan(vec![on_server()]), false, false).await;
@@ -650,7 +697,7 @@ async fn a_step_approved_for_another_way_in_or_another_port_is_not_sent() {
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
-    crate::windows::seam::set(&d.state, server.port);
+    crate::windows::seam::arrive(&d.state, &server);
     let told = d
         .proposed(plan(vec![on_server()]), true, false)
         .await
@@ -741,7 +788,7 @@ async fn a_read_only_a_windows_server_takes_goes_to_it_as_one() {
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
-    crate::windows::seam::set(&d.state, server.port);
+    crate::windows::seam::arrive(&d.state, &server);
     let step = json!({
         "target": "SW1", "title": "Read the account", "kind": "check",
         "check": ["Get-ADUser alice"], "expect": ["alice"], "source": "guide.md, Step 2"
@@ -768,7 +815,15 @@ async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     // Nothing listens where the server should be.
-    crate::windows::seam::set(&d.state, closed());
+    let port = closed();
+    crate::windows::seam::set(&d.state, port);
+    crate::api_certificates::approve_for_tests(
+        &d.state,
+        "p1",
+        "127.0.0.1",
+        port,
+        "SHA256:the-key-it-had",
+    );
     let _ = d.proposed(plan(vec![on_server()]), true, false).await;
     let mut p = d.newest().unwrap();
     assert_eq!(
@@ -781,7 +836,7 @@ async fn the_undo_of_a_windows_step_that_never_reached_its_server_is_not_run() {
 
     // The server is there again when the plan is taken back.
     let server = Fake::start(login.0, login.1, Says::ok("")).await;
-    crate::windows::seam::set(&d.state, server.port);
+    crate::windows::seam::arrive(&d.state, &server);
     let quiet = |_: &Activity| {};
     let silent = |_: &mcp::changes::Change| {};
     let host = Host {
@@ -809,7 +864,7 @@ async fn the_undo_of_a_windows_step_that_ran_is_run() {
     let d = desk().await;
     crate::mcp::roundtrip::save_windows_login(&d.state);
     let server = Fake::start(login.0, login.1, Says::ok("alice\r\n")).await;
-    crate::windows::seam::set(&d.state, server.port);
+    crate::windows::seam::arrive(&d.state, &server);
     let told = d
         .proposed(plan(vec![on_server()]), true, false)
         .await

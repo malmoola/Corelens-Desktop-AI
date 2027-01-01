@@ -138,7 +138,7 @@ fn show() -> Value {
         "properties": {
             "target": target_arg(),
             "command": { "type": "string", "minLength": 1, "description": "One read-only command in the device's own syntax: `show ...` on Cisco IOS/IOS-XE/NX-OS, Aruba, PAN-OS and Junos; `get ...`, `show ...` or a listed read-only `diagnose ...` on FortiOS. A ping or traceroute from the device is a read too, in its bounded form only: one IPv4 address or name, at most 5 probes, a timeout of at most 5 seconds, a size of at most 9216 bytes, optionally a VRF and a source, in the platform's own keywords (IOS `ping 192.0.2.1 repeat 5 timeout 2`, `traceroute 192.0.2.1 numeric`; NX-OS `ping 192.0.2.1 count 5 vrf management`; EOS `ping vrf BLUE 192.0.2.1 repeat 5`; Junos `ping 192.0.2.1 count 5 wait 2`, `traceroute 192.0.2.1 no-resolve wait 2`; AOS-CX and ArubaOS-Switch `ping 192.0.2.1 repetitions 5 timeout 2`; ASA `ping 192.0.2.1 repeat 5`; PAN-OS `ping count 5 host 192.0.2.1`, `traceroute host 192.0.2.1`; FortiOS `execute ping 192.0.2.1`, `execute traceroute 192.0.2.1`). Any other option, a range, sweep or flood, a record-route or source-route option and an extended or interactive ping are refused, and the refusal names the platform's form. Filters after a pipe (include, exclude, begin, section, count, match, except) are allowed. One command in printable ASCII: a second chained after `;`, a tab or a control character is refused. Anything that changes, clears, debugs, saves or copies is refused." },
-            "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." }
+            "investigation_id": { "type": "string", "minLength": 1, "description": "From propose_investigation, once approved. Required: no device is contacted without one." }
         },
         "required": ["target", "command", "investigation_id"],
         "additionalProperties": false
@@ -437,7 +437,7 @@ fn diagnose() -> Value {
             "depth": { "type": "string", "enum": ["auto", "quick", "full"], "description": "auto (quick checks first; for a complaint, then one check at a time from its hypotheses on the devices they concern, ending with the cause or what remains unknown and the next check; without one, the rest only when the quick checks name no cause with confidence), quick (health, interfaces, VLANs, spanning tree, routing neighbours, gateways) or full (also logs, optics, PoE, ARP, drift). quick when not given." },
             "budget": { "type": "integer", "minimum": 3, "description": "The most commands any one device is asked over the run; commands past it are listed as not asked. None: as many as the playbook has." },
             "specialists": { "type": "array", "items": { "type": "string", "enum": ["vpn", "firewall", "evpn", "routing", "gateways", "switching", "wireless", "aaa", "platform"] }, "uniqueItems": true, "description": "Call on these domain specialists alone, each asking only the commands its checks read: vpn, firewall (policy and NAT), evpn (VXLAN EVPN), routing (OSPF, BGP, EIGRP), gateways (FHRP, DHCP relay, duplicates), switching (ports, VLANs, spanning tree), wireless, aaa (RADIUS, TACACS+, NTP), platform (health, advisories, drift). Omit for all of them." },
-            "investigation_id": { "type": "string", "minLength": 1, "description": "The investigation this belongs to, as propose_investigation returned it once the engineer approved it. Required: no device is contacted without one, and only its devices, within its budget." },
+            "investigation_id": { "type": "string", "minLength": 1, "description": "From propose_investigation, once approved. Required: no device is contacted without one." },
             "symptom": { "type": "string", "description": "What the engineer sees, in their words, when they said (\"users on floor 2 get no IP\"); it weights the causes. Omit rather than guess." },
             "client": { "type": "string", "maxLength": 128, "description": "For one client's complaint: its MAC address or user name, which each saved ISE is asked about." }
         },
@@ -639,16 +639,20 @@ fn fmc_arg() -> Value {
     json!({ "type": "string", "maxLength": 120, "description": "Which saved FMC (on premises or cloud-delivered), by its name or host; omit when only one is saved." })
 }
 
+fn fmc_investigation() -> Value {
+    json!({ "type": "string" })
+}
+
 fn fmc_only() -> Value {
-    json!({ "type": "object", "properties": { "fmc": fmc_arg() }, "additionalProperties": false })
+    json!({ "type": "object", "properties": { "fmc": fmc_arg(), "investigation_id": fmc_investigation() }, "additionalProperties": false })
 }
 
 fn fmc_device() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "fmc": fmc_arg(),
-            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." }
+            "fmc": fmc_arg(), "investigation_id": fmc_investigation(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "Its name or host in the FMC." }
         },
         "required": ["ftd"],
         "additionalProperties": false
@@ -659,7 +663,7 @@ fn fmc_health() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "fmc": fmc_arg(),
+            "fmc": fmc_arg(), "investigation_id": fmc_investigation(),
             "ftd": { "type": "string", "maxLength": 200, "description": "One FTD; omit for all." }
         },
         "additionalProperties": false
@@ -670,8 +674,8 @@ fn fmc_flow() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "fmc": fmc_arg(),
-            "ftd": { "type": "string", "maxLength": 200, "description": "The FTD, by its name or host in the FMC." },
+            "fmc": fmc_arg(), "investigation_id": fmc_investigation(),
+            "ftd": { "type": "string", "maxLength": 200, "description": "Its name or host in the FMC." },
             "source": { "type": "string", "maxLength": 200, "description": "An IPv4 address (rules that take it, in order) or words in an object's name." },
             "destination": { "type": "string", "maxLength": 200, "description": "As source." },
             "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
@@ -1000,7 +1004,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "propose_investigation",
         title: "Ask the engineer to approve an investigation",
-        description: "Before any device is contacted, ask for an investigation: the complaint, exactly the devices to contact and a command budget. Corelens shows the engineer who is asking and those three things, and this call waits for the decision (10 minutes, then it lapses). On approval it returns an investigation_id to pass to run_show_command and run_diagnostic; they can touch only its devices, and every command counts against its budget. Neither can grow: for more devices or commands, propose again. It expires after 30 minutes unused; close it with close_investigation when done. Reading the map, the history and the documents needs no investigation.",
+        description: "Before any device is contacted, ask for an investigation: the complaint, exactly the devices to contact and a command budget. Corelens shows the engineer who is asking and those three things, and this call waits for the decision (10 minutes, then it lapses). On approval it returns an investigation_id to pass to run_show_command, run_diagnostic and the fmc_ tools; they can touch only its devices, and every command counts against its budget. Neither can grow: for more devices or commands, propose again. It expires after 30 minutes unused; close it with close_investigation when done. Reading the map, the history and the documents needs no investigation.",
         open_world: false,
         changes: false,
         long_running: true,
@@ -1400,7 +1404,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "fmc_device_health",
         title: "FTD health from the FMC",
-        description: "Read live from a saved FMC (on premises or cloud-delivered): its FTDs with model, version, health and deployment status, and the health alerts not green. Read only.",
+        description: "Read live from a saved FMC (on premises or cloud-delivered): its FTDs with model, version, health and deployment status, and the health alerts not green.",
         open_world: true,
         changes: false,
         long_running: false,
@@ -1410,7 +1414,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "fmc_interfaces",
         title: "FTD interfaces from the FMC",
-        description: "One FTD's physical interfaces, subinterfaces and EtherChannels as the FMC configures them (enabled, name, zone, address), with its interface health alerts. Link state and counters are not in the FMC's configuration.",
+        description: "One FTD's physical interfaces, subinterfaces and EtherChannels as the FMC configures them (enabled, name, zone, address), with its interface health alerts. Link state is not in the FMC.",
         open_world: true,
         changes: false,
         long_running: false,

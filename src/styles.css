@@ -2035,6 +2035,7 @@ button.cv-start-card:hover { border-color: var(--accent); }
 .cv-ai-provider h4 { margin-top: 0; }
 .cv-ai-last-request summary { cursor: pointer; color: var(--text-dim); font-size: var(--text-sm); }
 /* The approval dialog. */
+.cv-api-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cv-change-dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-2); margin: 0; }
 /* Every word that will be sent is in sight before it is approved: a line
    too long for the card goes on below, never off its edge. */

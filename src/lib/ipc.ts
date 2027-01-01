@@ -1260,7 +1260,7 @@ export interface ApiSnapshot { step: number; path: string; body: unknown }
 export interface ApiVerified { path: string; pointer: string; expected: unknown; found: unknown; ok: boolean; /** The object could not be read back. */ unread?: boolean }
 export interface ApiDeployment { task: string | null; status: string; ok: boolean; said: string; nothingPending?: boolean }
 /** A device an FMC change deploys to, as the FMC names it, and what already waits on it. */
-export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[] }
+export interface ApiDeployCheck { id: string; shown: string; named: string | null; listed: boolean; pending: string[]; /** For an object a step changes rather than a device: the step, from 0. */ step?: number }
 /** A change made through the Meraki Dashboard or an FMC's API, as the record keeps it. */
 /** A body field that waits for a secret the engineer types at approval. */
 export interface ApiSecretSlot { step: number; pointer: string; field: string }
@@ -1576,6 +1576,8 @@ export interface DiscoveryProposal {
   targets: string[];
   credentialId: string | null;
   credentialLabel: string | null;
+  /** Every saved login the run offers, by label, in the order tried. */
+  logins?: string[];
   maxHops: number;
   maxDevices: number;
   /** Subnets a follow stays inside; empty, only the limits hold it. */
@@ -3346,7 +3348,7 @@ export type ManagerConnectionTest = {
   failedAt: 'dns' | 'tcp' | 'tls' | null;
   reachMessage: string | null;
   certificate: ManagerCertificate | null;
-  certificateState: 'kept' | 'trusted' | 'new' | 'changed' | null;
+  certificateState: 'kept' | 'trusted' | 'new' | 'changed' | 'public' | null;
   keptFingerprint: string | null;
   /** The login waits until the certificate shown is trusted. */
   needsTrust: boolean;
@@ -3360,6 +3362,9 @@ export type ManagerConnectionTest = {
   testedMs: number;
   pinned: boolean;
 };
+
+/** A device API's certificate that waits for the person's approval. */
+export type WaitingCertificate = { kind: 'api' | 'windows'; host: string; port: number; certificate: ManagerCertificate };
 
 export type CredentialSummary = {
   id: string;
@@ -4926,9 +4931,11 @@ export const ipc = {
     return invoke<string>('ai_chat_export', { answer });
   },
   /** `attachment` names lines of an open terminal session by their
-   *  numbers; Rust reads them from the session, never from the page. */
-  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null) {
-    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null });
+   *  numbers; Rust reads them from the session, never from the page.
+   *  `drafted` says Corelens wrote the question: what it names is then not
+   *  taken for the engineer's own word. */
+  aiChatSend(text: string, context: string | null, attachment: TerminalAttachment | null = null, drafted = false) {
+    return invoke<void>('ai_chat_send', { text, context, attachment: attachment ? attachmentPayload(attachment) : null, drafted });
   },
   aiChatStop() {
     return invoke<boolean>('ai_chat_stop');
@@ -5831,6 +5838,15 @@ export const ipc = {
   },
   forgetHostKey(host: string, port: number) {
     return invoke<boolean>('forget_host_key', { host, port });
+  },
+
+  /** Certificates of device APIs met for the first time, which no login is
+   *  sent to until the person approves them. */
+  apiCertificatesWaiting() {
+    return isDesktop ? invoke<WaitingCertificate[]>('api_certificates_waiting') : Promise.resolve([]);
+  },
+  apiCertificateDecide(c: WaitingCertificate, approve: boolean) {
+    return invoke<void>('api_certificate_decide', { kind: c.kind, host: c.host, port: c.port, fingerprint: c.certificate.fingerprint, approve });
   },
 
   /** Subscribe to engine samples and transitions. */

@@ -123,6 +123,15 @@ fn words(line: &str) -> Vec<String> {
 /// too much into a line asks for a name it did not need, which is the side
 /// to err on.
 const KEYWORDS: &[&str] = &[
+    "event manager applet",
+    "kron occurrence",
+    "kron policy-list",
+    "scheduler job",
+    "scheduler schedule",
+    "event-handler",
+    "daemon",
+    "ip access-group",
+    "ipv4 address",
     "interface range",
     "line vty",
     "line console",
@@ -372,6 +381,33 @@ fn hard_reason(
     {
         return Some("This erases files or the configuration itself; what is lost cannot be put back from Corelens.".into());
     }
+    // What is run later, or when something happens: the lines inside are
+    // commands, and run as the device's own.
+    const LATER: [&str; 9] = [
+        "event manager",
+        "kron ",
+        "scheduler job",
+        "scheduler schedule",
+        "schedule ",
+        "event-handler",
+        "daemon",
+        "action ",
+        "cli ",
+    ];
+    let runs_later = |t: &str| LATER[..7].iter().any(|p| t.starts_with(p));
+    if runs_later(&bare)
+        || block.is_some_and(|b| {
+            let b = b.to_ascii_lowercase();
+            runs_later(b.trim_start_matches("no "))
+        })
+        || LATER[7..].iter().any(|p| bare.starts_with(p)) && l.contains("command")
+        || l.contains("event-options")
+        || l.contains("system scripts")
+        || l.contains("config system automation-action")
+        || l.contains("config system auto-script")
+    {
+        return Some("This has the device run commands by itself, later or when something happens; they run with full rights, after this change is checked and settled.".into());
+    }
     if bare.starts_with("debug") || starts("diagnose debug") {
         return Some("Debugging can load the CPU until the device stops answering, and stays on until it is turned off.".into());
     }
@@ -529,6 +565,200 @@ fn hard_reason(
     None
 }
 
+/// Whether a line takes an interface down, away or off its address on a
+/// platform whose management interface is not read from its configuration
+/// ([`ManagementPath`] is filled for the Cisco-style ones): any of them may
+/// be the one Corelens reaches the device on. `inside` is the FortiOS
+/// `config` the line stands in.
+fn may_cut_management(platform: Platform, inside: Option<&str>, line: &str) -> bool {
+    let l = line.trim().to_ascii_lowercase();
+    let starts = |p: &str| l.starts_with(p);
+    match platform {
+        Platform::Junos => {
+            starts("delete interfaces")
+                || starts("deactivate interfaces")
+                || starts("set interfaces") && l.ends_with(" disable")
+                || starts("wildcard ")
+                    && (l.contains(" delete")
+                        || l.contains("deactivate")
+                        || l.ends_with(" disable"))
+        }
+        Platform::FortiOs => {
+            inside == Some("config system interface")
+                && (l == "set status down"
+                    || [
+                        "set ip ",
+                        "unset ip",
+                        "unset status",
+                        "set vdom ",
+                        "set mode ",
+                        "delete ",
+                        "purge",
+                    ]
+                    .iter()
+                    .any(|p| starts(p)))
+        }
+        Platform::PanOs => {
+            starts("delete network interface")
+                || starts("set network interface") && l.ends_with("link-state down")
+                || (starts("set ") || starts("delete "))
+                    && ["ip-address", "netmask", "default-gateway", "type"]
+                        .iter()
+                        .any(|s| {
+                            l[l.find(' ').unwrap_or(0)..]
+                                .starts_with(&format!(" deviceconfig system {s}"))
+                        })
+        }
+        Platform::CiscoIosXr => {
+            l == "shutdown"
+                || starts("interface ") && l.ends_with(" shutdown")
+                || starts("no interface ")
+                || starts("no ipv4 address")
+        }
+        _ => false,
+    }
+}
+
+/// The words [`hard_reason`] and [`may_cut_management`] look for on the
+/// platforms that take a configuration path, which a device also takes
+/// shortened.
+fn path_words(platform: Platform) -> &'static [&'static str] {
+    match platform {
+        Platform::Junos => &[
+            "interfaces",
+            "protocols",
+            "routing-options",
+            "system",
+            "services",
+            "security",
+            "policies",
+            "firewall",
+            "login",
+            "user",
+            "authentication-order",
+            "radius-server",
+            "tacplus-server",
+            "event-options",
+            "scripts",
+            "ssh",
+            "pki",
+        ],
+        Platform::PanOs => &[
+            "network",
+            "interface",
+            "deviceconfig",
+            "system",
+            "ip-address",
+            "netmask",
+            "default-gateway",
+            "rulebase",
+            "mgt-config",
+            "users",
+        ],
+        Platform::FortiOs => &[
+            "system",
+            "interface",
+            "admin",
+            "firewall",
+            "policy",
+            "router",
+            "user",
+            "radius",
+            "tacacs+",
+            "automation-action",
+            "auto-script",
+            "status",
+            "down",
+            "allowaccess",
+            "mode",
+            "vdom",
+            "ip",
+        ],
+        _ => &[],
+    }
+}
+
+/// A line of Junos, PAN-OS or FortiOS as the device reads it: lower case,
+/// one space between words, no quotes round a word, and the first words of
+/// its path written in full. For judging only.
+fn in_full(platform: Platform, line: &str) -> String {
+    let known = path_words(platform);
+    line.to_ascii_lowercase()
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, w)| {
+            let w = w.trim_matches(['"', '\'']);
+            let last = if platform == Platform::Junos && w.len() >= 3 && "disable".starts_with(w) {
+                Some("disable")
+            } else {
+                None
+            };
+            if i == 0 || known.contains(&w) {
+                return w;
+            }
+            (i <= 4 && w.len() >= 2)
+                .then(|| known.iter().copied().find(|k| k.starts_with(w)))
+                .flatten()
+                .or(last)
+                .unwrap_or(w)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Where the `edit`s of a Junos or PAN-OS change have gone, a word of the
+/// path to an entry.
+#[derive(Default, Clone)]
+struct Place {
+    at: Vec<String>,
+    /// An `up` was typed. A level may be more than one word of the path, so
+    /// where that left is known only to be somewhere along it.
+    unsure: bool,
+}
+
+/// A Junos or PAN-OS line with the place it is typed at put in front of its
+/// path, and that place moved by `edit`, `up` and `top`. Every reading of it
+/// where the place is not sure, the longest first; none where the line only
+/// moves.
+fn from_the_top(place: &mut Place, line: &str) -> Vec<String> {
+    let mut w: Vec<&str> = line.split(' ').filter(|w| !w.is_empty()).collect();
+    let mut here = place.clone();
+    while let Some(first) = w.first().copied().filter(|f| matches!(*f, "up" | "top")) {
+        let n = w
+            .get(1)
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|_| first == "up");
+        if first == "top" {
+            here = Place::default();
+        } else {
+            let keep = here.at.len().saturating_sub(n.unwrap_or(1));
+            here.at.truncate(keep);
+            here.unsure = !here.at.is_empty();
+        }
+        w.drain(..1 + usize::from(n.is_some()));
+    }
+    let Some(verb) = w.first().copied() else {
+        *place = here;
+        return Vec::new();
+    };
+    if verb == "edit" {
+        here.at.extend(w[1..].iter().map(|s| s.to_string()));
+        *place = here;
+        return Vec::new();
+    }
+    let least = if here.unsure { 0 } else { here.at.len() };
+    (least..=here.at.len())
+        .rev()
+        .map(|keep| {
+            std::iter::once(verb)
+                .chain(here.at[..keep].iter().map(String::as_str))
+                .chain(w[1..].iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
 /// What only an ASA line can cut off: who may manage it, its failover and
 /// context mode, its default route.
 fn asa_hard_reason(bare: &str, w: &[String]) -> Option<String> {
@@ -624,18 +854,65 @@ pub fn assess(platform: Platform, commands: &[String], path: &ManagementPath) ->
         .map(|c| margin(c))
         .min()
         .unwrap_or(0);
+    // The FortiOS `config` blocks that are open, the innermost last.
+    let mut configs: Vec<String> = Vec::new();
+    // Where a Junos or PAN-OS `edit` has gone.
+    let mut at = Place::default();
     for raw in commands {
         let indented = margin(raw) > least;
         let typed = raw.trim();
         if typed.is_empty() || typed == "!" {
             continue;
         }
+        if platform == Platform::FortiOs {
+            let words = in_full(platform, typed);
+            if words.starts_with("config ") {
+                configs.push(words);
+            } else if words == "end" {
+                configs.pop();
+            }
+        }
         // Judged as the device reads it; shown, and sent, as it was proposed.
-        let read = if platform.cisco_like() {
-            as_read(typed)
-        } else {
-            typed.split_whitespace().collect::<Vec<_>>().join(" ")
+        let read = match platform {
+            Platform::CiscoIosXr => {
+                let whole = as_read(typed);
+                let w = words(typed);
+                // An interface's name is all `as_read` keeps of its line.
+                let down = w.len() > 2
+                    && whole.starts_with("interface ")
+                    && w.last()
+                        .is_some_and(|l| l.len() >= 4 && "shutdown".starts_with(l.as_str()));
+                if down {
+                    format!("{whole} shutdown")
+                } else {
+                    whole
+                }
+            }
+            _ if platform.cisco_like() => as_read(typed),
+            Platform::Junos | Platform::PanOs => {
+                let readings: Vec<String> = from_the_top(&mut at, &in_full(platform, typed))
+                    .iter()
+                    .map(|l| in_full(platform, l))
+                    .collect();
+                // The one that is held, where any is.
+                let held = readings.iter().find(|l| {
+                    may_cut_management(platform, None, l)
+                        || hard_reason(platform, None, l, path).is_some()
+                });
+                match held.or(readings.first()) {
+                    Some(l) => l.clone(),
+                    None => continue,
+                }
+            }
+            _ => in_full(platform, typed),
         };
+        if may_cut_management(platform, configs.last().map(String::as_str), &read) {
+            hard_blocks.push(HardBlock {
+                command: typed.to_string(),
+                risk: "This takes an interface down, away or off its address, and on this platform Corelens does not work out which interface carries the address it reaches the device on: it may be this one.".into(),
+            });
+            continue;
+        }
         let line = read.as_str();
         let lower = line.to_ascii_lowercase();
         if lower == "exit" || lower == "end" || lower == "next" {
@@ -1078,5 +1355,152 @@ mod tests {
             &path(),
         );
         assert_eq!(m.class, Class::Medium);
+    }
+
+    #[test]
+    fn what_runs_later_is_a_hard_block() {
+        for v in [
+            &[
+                "event manager applet HEALTH",
+                " event timer countdown time 600",
+                " action 2.0 cli command \"reload\"",
+            ][..],
+            &["kron policy-list P", " cli reload"][..],
+            &["event man app X", " action 1.0 cli command \"enable\""][..],
+        ] {
+            assert!(!blocked(v).is_empty(), "{v:?}");
+        }
+        let junos = assess(
+            Platform::Junos,
+            &cmds(&["set event-options policy P then execute-commands commands \"request system reboot\""]),
+            &ManagementPath::default(),
+        );
+        assert!(!junos.hard_blocks.is_empty());
+    }
+
+    #[test]
+    fn an_interface_down_is_a_hard_block_where_the_management_one_is_not_known() {
+        let held = |p: Platform, v: &[&str]| {
+            assess(
+                p,
+                &cmds(v),
+                &ManagementPath {
+                    address: "192.0.2.10".into(),
+                    ..Default::default()
+                },
+            )
+            .hard_blocks
+            .len()
+        };
+        assert_eq!(
+            held(Platform::Junos, &["set interfaces ge-0/0/0 disable"]),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::Junos,
+                &["set interfaces ge-0/0/0 description \"to core\""]
+            ),
+            0
+        );
+        assert_eq!(
+            held(
+                Platform::FortiOs,
+                &[
+                    "config system interface",
+                    "edit port1",
+                    "set status down",
+                    "next",
+                    "end"
+                ]
+            ),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::FortiOs,
+                &[
+                    "config system interface",
+                    "edit port1",
+                    "set alias \"x\"",
+                    "next",
+                    "end"
+                ]
+            ),
+            0
+        );
+        assert_eq!(
+            held(
+                Platform::CiscoIosXr,
+                &["interface GigabitEthernet0/0/0/1", " shutdown"]
+            ),
+            1
+        );
+        assert_eq!(
+            held(
+                Platform::CiscoIosXr,
+                &["interface GigabitEthernet0/0/0/1", " no shutdown"]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn a_path_is_judged_whole_however_it_is_written() {
+        let held = |p: Platform, v: &[&str]| {
+            !assess(p, &cmds(v), &ManagementPath::default())
+                .hard_blocks
+                .is_empty()
+        };
+        for v in [
+            &["config sys int", "edit port1", "set status down"][..],
+            &["config system \"interface\"", "edit port1", "set stat down"][..],
+            &["config sys admin", "edit x"][..],
+            &["config sy int", "edit port1", "set status down"][..],
+        ] {
+            assert!(held(Platform::FortiOs, v), "{v:?}");
+        }
+        for v in [
+            &["edit interfaces", "set ge-0/0/0 disable"][..],
+            &["edit interfaces ge-0/0/0", "set disable"][..],
+            &["top deactivate interfaces ge-0/0/0"][..],
+            &["edit protocols", "top delete interfaces ge-0/0/0"][..],
+            &["delete inter ge-0/0/0"][..],
+            &["edit interfaces ge-0/0/0", "up", "deactivate ge-0/0/0"][..],
+            &[
+                "edit protocols bgp group X",
+                "up 3",
+                "set interfaces ge-0/0/0 disable",
+            ][..],
+            &["wildcard delete interfaces ge-.*"][..],
+            &["top delete protocols bgp"][..],
+        ] {
+            assert!(held(Platform::Junos, v), "{v:?}");
+        }
+        assert!(!held(
+            Platform::Junos,
+            &["edit interfaces ge-0/0/0", "set description x", "up", "top"]
+        ));
+        for v in [
+            &[
+                "edit network interface ethernet ethernet1/1",
+                "set link-state down",
+            ][..],
+            &["set deviceconfig system ip-address 192.0.2.9"][..],
+        ] {
+            assert!(held(Platform::PanOs, v), "{v:?}");
+        }
+        for v in [
+            &["interface Gi0/0/0/0", " shut"][..],
+            &["interface Gi0/0/0/0 shut"][..],
+            &["no int Gi0/0/0/0"][..],
+            &["interface Gi0/0/0/0", " no ipv4 addr"][..],
+        ] {
+            assert!(held(Platform::CiscoIosXr, v), "{v:?}");
+        }
+        assert!(!held(
+            Platform::CiscoIos,
+            &["scheduler allocate 20000 1000"]
+        ));
     }
 }

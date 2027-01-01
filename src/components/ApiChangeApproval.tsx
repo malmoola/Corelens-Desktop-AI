@@ -117,7 +117,7 @@ function DeployChecks({ change, onChecked }: { change: ApiChange; onChecked: (al
       .then((c) => {
         if (gone) return;
         setChecks(c);
-        onChecked(c.every((d) => d.named === d.shown.trim()));
+        onChecked(c.every((d) => d.step !== undefined || d.named === d.shown.trim()));
       })
       .catch((e: unknown) => {
         if (!gone) setError(e instanceof Error ? e.message : String(e));
@@ -128,11 +128,22 @@ function DeployChecks({ change, onChecked }: { change: ApiChange; onChecked: (al
   }, [change.id, onChecked]);
   if (error) return <p className="cv-help cv-update-problem" data-hint="api-change-deploy-check">{t('apiChange.deployCheckFailed', { error })}</p>;
   if (!checks) return <p className="cv-help" data-hint="api-change-deploy-check">{t('apiChange.deployChecking')}</p>;
+  const objects = checks.filter((d) => d.step !== undefined);
+  const devices = checks.filter((d) => d.step === undefined);
+  if (checks.length === 0) return null;
   return (
     <div data-region="api-change-deploy-check">
-      <p><em>{t('apiChange.deployCheck')}</em></p>
+      {objects.length > 0 && (
+        <>
+          <p><em>{t('apiChange.objectCheck')}</em></p>
+          <ul data-region="api-change-objects">
+            {objects.map((o) => <li key={o.step} data-step={o.step} className={o.named === null ? 'is-failed' : ''}>{o.named === null ? t('apiChange.objectUnread', { step: (o.step ?? 0) + 1 }) : t('apiChange.objectNamed', { step: (o.step ?? 0) + 1, named: o.named })}</li>)}
+          </ul>
+        </>
+      )}
+      {devices.length > 0 && <p><em>{t('apiChange.deployCheck')}</em></p>}
       <ul>
-        {checks.map((d) => (
+        {devices.map((d) => (
           <li key={d.id} data-device={d.id} className={d.named === d.shown.trim() ? '' : 'is-failed'}>
             {t('apiChange.deployDevice', { shown: d.shown, id: d.id })}
             {' · '}
@@ -239,7 +250,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
           {p.steps.map((s, i) => (
             <li key={i} data-step={i}>
               <code>{s.method} {s.path}</code>{s.what ? ` — ${s.what}` : ''}
-              <pre className="cv-mono">{bodyLines(s, change.before.find((b) => b.step === i)?.body).join('\n')}</pre>
+              <pre className="cv-mono cv-api-body">{bodyLines(s, change.before.find((b) => b.step === i)?.body).join('\n')}</pre>
             </li>
           ))}
         </ol>
@@ -248,7 +259,7 @@ function Dialog({ change, onClose, onUpdate }: { change: ApiChange; onClose: () 
             <em>{t('apiChange.deploy')}</em> {p.deployTo.length > 0 ? p.deployTo.map((d) => t('apiChange.deployDevice', { shown: d.name, id: d.id })).join(', ') : t('apiChange.deployNone')}
           </p>
         )}
-        {pending && (p.target === 'fmc' || p.target === 'cdfmc') && p.deployTo.length > 0 && <DeployChecks change={change} onChecked={setDeployNamed} />}
+        {pending && (p.target === 'fmc' || p.target === 'cdfmc') && (p.deployTo.length > 0 || p.steps.some((s) => s.method !== 'POST')) && <DeployChecks change={change} onChecked={setDeployNamed} />}
         <details>
           <summary>{t('apiChange.rollback')}</summary>
           <ul>{[...p.steps].reverse().map((s, i) => <li key={i}>{rollbackOf(s)}</li>)}</ul>

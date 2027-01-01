@@ -5,6 +5,8 @@ mod applog;
 mod crashreport;
 mod diagbundle;
 #[cfg(test)]
+mod file_fuzz;
+#[cfg(test)]
 mod file_properties;
 mod icons;
 #[cfg(test)]
@@ -16,6 +18,8 @@ mod metafile;
 mod page_endings;
 mod pdf;
 mod ratelimit;
+#[cfg(test)]
+mod released_data;
 mod shapeconv;
 #[cfg(test)]
 mod source_scan;
@@ -33,6 +37,7 @@ mod sim_tests {
 }
 mod advisories;
 mod ai;
+mod api_certificates;
 mod asbuilt;
 mod baselines;
 mod cite;
@@ -991,6 +996,8 @@ fn main() {
             discovery::list_host_keys,
             discovery::clear_host_keys,
             discovery::forget_host_key,
+            api_certificates::api_certificates_waiting,
+            api_certificates::api_certificate_decide,
             vault_commands::vault_status,
             vault_commands::create_vault,
             vault_commands::unlock_vault,

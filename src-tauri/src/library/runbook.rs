@@ -606,7 +606,7 @@ impl Runbook {
         // the titles are not tried.
         if part_heading(asked).is_some() {
             return Err(format!(
-                "No Part of {} is called {asked}. Its Parts: {}.",
+                "No Part of {} is called `{asked}`. Its Parts: {}.",
                 self.title,
                 names()
             ));
@@ -634,12 +634,12 @@ impl Runbook {
         match by_words.len() {
             1 => Ok(by_words[0]),
             0 => Err(format!(
-                "No Part of {} is called {asked}. Its Parts: {}.",
+                "No Part of {} is called `{asked}`. Its Parts: {}.",
                 self.title,
                 names()
             )),
             _ => Err(format!(
-                "{asked} could be {}. Say which.",
+                "`{asked}` could be {}. Say which.",
                 by_words
                     .iter()
                     .map(|p| p.label())

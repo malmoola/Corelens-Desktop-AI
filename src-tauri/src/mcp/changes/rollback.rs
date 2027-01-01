@@ -349,7 +349,11 @@ fn render(lines: &[Marked]) -> Vec<DiffLine> {
 
 /// Each line of `path` through the gate on its own.
 fn gate_path(path: &[String], secrets: &redact::Secrets) -> Vec<String> {
-    path.iter().map(|p| gate_line(p, secrets)).collect()
+    // Together: a community is known by the block it stands in.
+    redact::gate_lines(path, secrets)
+        .into_iter()
+        .map(|l| l.unwrap_or_else(|_| redact::MARK.to_string()))
+        .collect()
 }
 
 /// Whether a configuration text is one the record could keep.

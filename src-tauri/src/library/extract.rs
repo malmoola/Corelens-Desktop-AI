@@ -109,7 +109,7 @@ fn parse(xml: &str) -> Result<roxmltree::Document<'_>, String> {
         xml,
         roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: u32::MAX,
+            ..Default::default()
         },
     )
     .map_err(|_| "its XML could not be read".to_string())
@@ -308,13 +308,18 @@ fn docx(bytes: &[u8]) -> Result<Vec<Block>, String> {
         .find(|n| n.tag_name().name() == "body")
         .ok_or("no document body")?;
     let mut out = Vec::new();
-    walk_docx(body, &st, &mut out);
+    walk_docx(body, &st, 0, &mut out);
     Ok(out)
 }
 
 /// The body's paragraphs and tables in order; content controls and the
 /// like are looked into.
-fn walk_docx(n: roxmltree::Node<'_, '_>, st: &Styles, out: &mut Vec<Block>) {
+fn walk_docx(n: roxmltree::Node<'_, '_>, st: &Styles, depth: usize, out: &mut Vec<Block>) {
+    // Word nests a handful of these; a file made to nest them without end
+    // would use up the stack.
+    if depth > 64 {
+        return;
+    }
     for c in n.children() {
         match c.tag_name().name() {
             "p" => {
@@ -327,7 +332,7 @@ fn walk_docx(n: roxmltree::Node<'_, '_>, st: &Styles, out: &mut Vec<Block>) {
                     out.push(Block::Table { rows });
                 }
             }
-            "sdt" | "sdtContent" | "customXml" | "smartTag" => walk_docx(c, st, out),
+            "sdt" | "sdtContent" | "customXml" | "smartTag" => walk_docx(c, st, depth + 1, out),
             _ => {}
         }
     }
@@ -402,6 +407,7 @@ fn xlsx(bytes: &[u8]) -> Result<Vec<Block>, String> {
             .collect()
     };
     let mut out = Vec::new();
+    let mut room = crate::spreadsheet::MAX_TEXT;
     for (name, target) in sheets {
         let path = if let Some(abs) = target.strip_prefix('/') {
             abs.to_string()
@@ -417,6 +423,9 @@ fn xlsx(bytes: &[u8]) -> Result<Vec<Block>, String> {
             let mut cells: Vec<String> = Vec::new();
             for c in row.children().filter(|n| n.tag_name().name() == "c") {
                 let col = attr(c, "r").map(column_of).unwrap_or(cells.len());
+                if col > crate::spreadsheet::LAST_COLUMN {
+                    continue;
+                }
                 while cells.len() < col {
                     cells.push(String::new());
                 }
@@ -441,6 +450,7 @@ fn xlsx(bytes: &[u8]) -> Result<Vec<Block>, String> {
             while cells.last().is_some_and(String::is_empty) {
                 cells.pop();
             }
+            crate::spreadsheet::within(&mut room, &cells)?;
             if !cells.is_empty() {
                 rows.push(cells);
             }
@@ -461,7 +471,8 @@ fn column_of(r: &str) -> usize {
     r.chars()
         .take_while(|c| c.is_ascii_alphabetic())
         .fold(0usize, |n, c| {
-            n * 26 + (c.to_ascii_uppercase() as usize - 'A' as usize + 1)
+            n.saturating_mul(26)
+                .saturating_add(c.to_ascii_uppercase() as usize - 'A' as usize + 1)
         })
         .saturating_sub(1)
 }
@@ -526,9 +537,17 @@ fn pptx(bytes: &[u8]) -> Result<Vec<Block>, String> {
 /// so it is paragraphs only; a line that looks like a numbered heading
 /// ("3.2 Routing", "Part A – …") is taken for one.
 fn pdf(bytes: &[u8]) -> Result<Vec<Block>, String> {
-    let text = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes))
-        .map_err(|_| "its text could not be read".to_string())?
-        .map_err(|_| "its text could not be read (scanned, or protected)".to_string())?;
+    // On a thread of its own, with stack to spare for a file whose parts
+    // nest deeply.
+    let text = std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn_scoped(s, || pdf_extract::extract_text_from_mem(bytes))
+            .map(|t| t.join())
+    })
+    .map_err(|_| "its text could not be read".to_string())?
+    .map_err(|_| "its text could not be read".to_string())?
+    .map_err(|_| "its text could not be read (scanned, or protected)".to_string())?;
     if text.trim().is_empty() {
         return Err("no text in it (a scan, perhaps)".into());
     }

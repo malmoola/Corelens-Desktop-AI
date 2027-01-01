@@ -3748,10 +3748,12 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         apply_snmp_fallback(&mut run, read, &sink);
                     }
                     if let Some(login) = api_login {
-                        // The REST side, its certificate pinned in the same store as SSH host keys.
+                        // The REST side. Its certificate has to be one the
+                        // person approved, kept in the same store as SSH host
+                        // keys; one met for the first time waits for them.
                         let known =
                             |h: &str, p: u16| host_keys.lock().ok().and_then(|k| k.known(h, p));
-                        if let Some(first) = corelens_collect::api::collect_for(
+                        if let Some(waiting) = corelens_collect::api::collect_for(
                             &mut run,
                             catalogs,
                             login,
@@ -3761,10 +3763,7 @@ async fn collect(plan: RunPlan, state: &AppState, send: SendEvent<'_>) -> RunEnd
                         )
                         .await
                         {
-                            if let Ok(mut k) = host_keys.lock() {
-                                k.remember(&first.host, first.port, &first.fingerprint);
-                            }
-                            crate::discovery::persist_host_keys_to(state, host_keys);
+                            crate::api_certificates::wait_for(state, project, &waiting);
                         }
                     }
                 };

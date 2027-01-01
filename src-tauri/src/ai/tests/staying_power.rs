@@ -1114,19 +1114,27 @@ async fn a_turn_stopped_among_its_calls_keeps_the_results_of_those_that_ran() {
     let p = anthropic_on(&fake);
     // Nobody decides the change, which is the one thing the chat waits
     // for, and the engineer presses Stop.
-    let stopped = tokio::time::timeout(
-        std::time::Duration::from_millis(1500),
-        desk.run(
+    // Stop comes once the panel was told that the answer waits for them.
+    let waiting = async {
+        while !desk.events().iter().any(
+            |e| matches!(e, ChatEvent::Waiting { message, .. } if message == chat::WAITING_FOR_YOU),
+        ) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        ended = desk.run(
             &p,
             "Why do users lose the network?",
             How {
                 approve: false,
                 ..PLAIN
             },
-        ),
-    )
-    .await;
-    assert!(stopped.is_err(), "the turn was waiting when it was stopped");
+        ) => panic!("the turn was waiting when it was stopped: {ended:?}"),
+        told = tokio::time::timeout(std::time::Duration::from_secs(60), waiting) => {
+            told.expect("the turn never came to wait");
+        }
+    }
     let kept = desk.rows();
     let Some(Message::Tools { results }) = kept.last() else {
         panic!("the results so far are kept: {kept:?}");

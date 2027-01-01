@@ -1669,6 +1669,13 @@ impl RunSink for Quiet {
 }
 
 /// VRF names a step's rows revealed, from whichever column carries them.
+/// Whether a name a device gave can be typed into a later command as one
+/// word: nothing in it ends the line, pipes it or begins another.
+fn typed_as_one_word(name: &str) -> bool {
+    name.chars()
+        .all(|c| !c.is_control() && !c.is_whitespace() && !"|;<>&`$?\"'\\".contains(c))
+}
+
 fn vrf_names(rows: &[Value]) -> Vec<String> {
     let mut out = BTreeSet::new();
     for row in rows {
@@ -1688,6 +1695,7 @@ fn vrf_names(rows: &[Value]) -> Vec<String> {
                     && v != "management"
                     && v != "mgmt"
                     && v != "<not set>"
+                    && typed_as_one_word(v)
                 {
                     out.insert(v.to_string());
                 }

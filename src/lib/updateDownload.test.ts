@@ -402,107 +402,72 @@ describe('what a build is searched for before it is handed on', () => {
   });
 });
 
-describe('the self-hosted runners', () => {
+describe('where the workflows run, and what a pull request can reach', () => {
   const all = jobs();
-  const NEVER_A_PULL_REQUEST = "github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && ";
-  // A job whose runner is written down as a self-hosted one.
-  const fixed = Object.entries(all).filter(([, job]) => /self-hosted/.test(key(job, 'runs-on') ?? ''));
-  // A job whose runner the plan chooses.
-  const chosen = Object.entries(all).filter(([, job]) => /needs\.plan\.outputs\.linux/.test(key(job, 'runs-on') ?? ''));
+  const workflows = under('.github').filter((f) => /\.ya?ml$/.test(f));
+  const code = (text: string) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-  it('are found: three jobs always on one, and the test job where the plan says', () => {
-    expect(fixed.map(([name]) => name).sort()).toEqual(['bench', 'harnesses', 'nightly-sim']);
-    expect(chosen.map(([name]) => name)).toEqual(['test']);
-    // No other job names a runner that is not GitHub's.
+  it('every job runs on a runner GitHub makes for it and throws away', () => {
+    expect(Object.keys(all).length).toBeGreaterThan(5);
     for (const [name, job] of Object.entries(all)) {
-      if (fixed.some(([n]) => n === name) || chosen.some(([n]) => n === name)) continue;
       expect(key(job, 'runs-on'), name).toMatch(/^(ubuntu-latest|windows-latest|macos-latest|\$\{\{ matrix\.os \}\})$/);
-      if (key(job, 'runs-on') === '${{ matrix.os }}') expect(job, name).not.toMatch(/os: \[?self-hosted|- self-hosted/);
+      if (key(job, 'runs-on') !== '${{ matrix.os }}') continue;
+      // A matrix names GitHub's own systems and nothing else.
+      const named = [...code(job).matchAll(/"((?:ubuntu|windows|macos)[^"]*|[^"]*hosted[^"]*)"|- os: (\S+)/g)].map((m) => m[1] ?? m[2]);
+      expect(named.length, name).toBeGreaterThan(0);
+      for (const os of named) expect(os, name).toMatch(/^(ubuntu|windows|macos)-latest$/);
     }
-    for (const other of under('.github/workflows').filter((f) => !f.endsWith('/build.yml'))) {
-      expect(read(other), other).not.toMatch(/self-hosted/);
-    }
+    for (const file of workflows) expect(code(read(file)), file).not.toMatch(/self-hosted|RUNNER_STATUS_TOKEN|CI_LINUX_RUNNER/);
   });
 
-  it('never run a pull request', () => {
-    for (const [name, job] of fixed) {
-      const condition = key(job, 'if');
-      expect(condition, name).not.toBeNull();
-      // First in a chain of `&&`, so nothing after it can let one through.
-      expect(condition!.startsWith(`\${{ ${NEVER_A_PULL_REQUEST}`), name).toBe(true);
-      expect(condition!.slice(`\${{ ${NEVER_A_PULL_REQUEST}`.length), name).not.toMatch(/^[^(]*\|\|/);
+  it('every action from elsewhere is held to one commit', () => {
+    let seen = 0;
+    for (const file of workflows) {
+      for (const [, used = ''] of code(read(file)).matchAll(/\buses: ([^\n]+)/g)) {
+        if (used.startsWith('./')) continue;
+        seen += 1;
+        // The commit, and beside it the version it is, for whoever updates it.
+        expect(used, file).toMatch(/^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # \S/);
+      }
     }
-    // The job the plan places: a pull request goes to GitHub's runner
-    // whatever the plan answered.
-    for (const [name, job] of chosen) {
-      expect(key(job, 'runs-on'), name).toBe(`\${{ matrix.os == 'ubuntu-latest' && ${NEVER_A_PULL_REQUEST}fromJSON(needs.plan.outputs.linux) || matrix.os }}`);
-      expect(job).toMatch(/\n {8}os: \$\{\{ [^\n]*'\["ubuntu-latest"/);
-    }
-    // And the plan answers GitHub's runner for one, before it asks anything else.
-    const pick = steps(the('plan')).find((s) => s.startsWith('name: Pick the Linux runner'))!;
-    expect(pick).toContain('EVENT: ${{ github.event_name }}');
-    const run = pick.slice(pick.indexOf('run: |'));
-    const first = run.indexOf('if [ "$EVENT" = "pull_request" ] || [ "$EVENT" = "pull_request_target" ]; then\n');
-    expect(first).toBeGreaterThan(-1);
-    expect(run.slice(0, first)).not.toMatch(/use_own=true/);
-    expect(run.slice(first).split('\n')[1]).toMatch(/^\s*why="a pull request never runs on the self-hosted runner"$/);
-    expect(run.slice(first).split('\n')[2]).toMatch(/^\s*elif /);
-    expect(run).not.toMatch(/SAME_REPO|head\.repo/);
-    expect(key(the('plan'), 'runs-on')).toBe('ubuntu-latest');
+    expect(seen).toBeGreaterThan(20);
   });
 
-  it('are given no secret', () => {
-    for (const [name, job] of [...fixed, ...chosen]) {
-      expect(job, name).not.toMatch(/secrets\./);
-      expect(job, name).not.toMatch(/secrets: inherit/);
+  it('a pull request starts one job, and that job is given no secret', () => {
+    for (const file of workflows) expect(code(read(file)), file).not.toMatch(/pull_request_target|workflow_run|secrets: inherit/);
+    for (const file of workflows.filter((f) => f.startsWith('.github/workflows/') && !f.endsWith('/build.yml'))) {
+      expect(code(read(file)), file).not.toMatch(/^\s*pull_request:/m);
     }
     // No secret is set for the whole workflow, which every job would be given.
-    const top = build.slice(0, build.indexOf('\njobs:\n'));
-    expect(top).not.toMatch(/secrets\./);
+    expect(build.slice(0, build.indexOf('\njobs:\n'))).not.toMatch(/secrets\./);
+    // A job that names a secret says in its own condition that it runs on a
+    // tag or by hand, or needs one that does; no other job names one.
+    const TAG_OR_HAND = /^(\$\{\{ )?(!cancelled\(\) && )?\(?(startsWith\(github\.ref, 'refs\/tags\/v'\)|github\.event_name == 'workflow_dispatch'|github\.repository_owner == 'malmoola' && github\.event_name == 'push')|^false$/;
+    const open = Object.entries(all).filter(([, job]) => !TAG_OR_HAND.test(key(job, 'if') ?? ''));
+    expect(open.map(([name]) => name)).toEqual(['test']);
+    for (const [name, job] of open) expect(code(job), name).not.toMatch(/secrets\.|github\.token|GITHUB_TOKEN|GH_TOKEN|uses: \.\//);
   });
 
-  it('keep no token of the workflow: it may only read, and no checkout there holds it', () => {
-    // For the whole workflow the token reads the repository and does
-    // nothing else, whatever the repository's own default is.
+  it('the workflow\u2019s token may only read, and one job alone may write', () => {
     const top = build.slice(0, build.indexOf('\njobs:\n'));
     expect(top.match(/\npermissions:\n((?: {2}[^\n]+\n)+)/)?.[1]).toBe('  contents: read\n');
-    // Two jobs say what more they need, and one of them alone may write.
     const own = Object.entries(all).filter(([, job]) => /\n {4}permissions:/.test(job));
-    expect(own.map(([name]) => name).sort()).toEqual(['plan', 'release']);
-    expect(the('plan')).toMatch(/\n {4}permissions:\n {6}actions: read\n {6}contents: read\n/);
+    expect(own.map(([name]) => name)).toEqual(['release']);
     expect(the('release')).toMatch(/\n {4}permissions:\n {6}contents: write\n(?! {6})/);
     for (const [name, job] of Object.entries(all)) {
       if (name !== 'release') expect(job, name).not.toMatch(/^\s+[a-z-]+: write\s*$/m);
       expect(job, name).not.toMatch(/permissions: write-all/);
     }
-    expect(key(the('release'), 'runs-on')).toBe('ubuntu-latest');
-    // A checkout on a runner that is kept between runs leaves no token in
-    // its git configuration.
-    for (const [name, job] of [...fixed, ...chosen]) {
-      const checkouts = steps(job).filter((s) => /^uses: actions\/checkout@/.test(s));
-      expect(checkouts.length, name).toBe(1);
-      for (const checkout of checkouts) {
-        expect(checkout, name).toMatch(/\n {8}with:\n(?: {10}[^\n]*\n)* {10}persist-credentials: false\n/);
-      }
-      // Nothing there hands the token to a step by name either.
-      expect(job, name).not.toMatch(/github\.token|GITHUB_TOKEN|GH_TOKEN/);
-    }
+    // Where a pull request's own code runs, no checkout leaves the token behind.
+    const checkouts = steps(the('test')).filter((s) => /^uses: actions\/checkout@/.test(s));
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0]).toMatch(/\n {8}with:\n(?: {10}[^\n]*\n)* {10}persist-credentials: false(\n|$)/);
   });
 
-  it('need no root: a job there installs nothing with sudo', () => {
-    for (const [name, job] of fixed) {
-      expect(steps(job).join('\n'), name).not.toMatch(/\bsudo\b/);
-    }
-    // Where the plan places the job, a step that uses sudo runs on GitHub's runner only.
-    for (const [name, job] of chosen) {
-      for (const step of steps(job).filter((s) => /\bsudo\b/.test(s))) {
-        // The whole step, or the lines before its first sudo.
-        const whole = /\n {8}if: [^\n]*runner\.environment == 'github-hosted'/.test(step);
-        const before = step.slice(0, step.search(/\bsudo\b/));
-        const guarded = /if \[ "\$\{\{ runner\.environment \}\}" != "github-hosted" \]; then\n[^\n]*::error::[^\n]*\n\s+exit 1\n\s+fi\n\s*$/.test(before);
-        expect(whole || guarded, `${name}: ${step.split('\n')[0]}`).toBe(true);
-      }
-    }
-    expect(build).toContain("# The self-hosted runner's user must have no sudo and no other way to\n");
+  it('what CI leaves out can be run by hand', () => {
+    const script = read('scripts/local-checks.sh');
+    expect(script).toContain('bash scripts/run-harnesses.sh');
+    expect(script).toContain('bash scripts/bench-gate.sh "$base"');
+    expect(script).toContain('cargo test -p corelens-desktop-ai -- --ignored sim_tests');
   });
 });

@@ -114,8 +114,19 @@ pub struct ImportedLink {
 /// the diagram's own default.
 pub fn line_colour(v: &str) -> String {
     let v = v.trim();
-    if v.starts_with('#') && (v.len() == 7 || v.len() == 4) {
-        return v.to_ascii_lowercase();
+    if let Some(hex) = v.strip_prefix('#') {
+        // Digits and nothing else: the value is written into drawings, which
+        // take the six-digit form alone.
+        let hex = hex.to_ascii_lowercase();
+        return match hex.len() {
+            _ if !hex.bytes().all(|b| b.is_ascii_hexdigit()) => String::new(),
+            6 => format!("#{hex}"),
+            3 => hex.chars().fold(String::from("#"), |mut out, c| {
+                out.extend([c, c]);
+                out
+            }),
+            _ => String::new(),
+        };
     }
     const PALETTE: &[&str] = &[
         "#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ff00ff", "#00ffff",
@@ -669,8 +680,42 @@ fn shape_props(node: roxmltree::Node) -> HashMap<String, String> {
     out
 }
 
+/// How deep groups are followed into each other. Visio's own drawings stay
+/// under ten; a file made to go on for ever would otherwise end the
+/// application, which has only so much stack.
+const MAX_NESTING: usize = 64;
+
+/// The most a drawing may unpack to, all its pages together.
+const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
+
+/// One part of the package, as far as `left` allows: a small file can hold a
+/// part that unpacks to more than the computer has room for.
+fn read_part(
+    zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>,
+    part: &str,
+    left: &mut u64,
+) -> Result<Vec<u8>, String> {
+    let said = |e: String| format!("Could not read {part}: {e}");
+    let mut buf = Vec::new();
+    zip.by_name(part)
+        .map_err(|e| said(e.to_string()))?
+        .take(*left + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| said(e.to_string()))?;
+    *left = left.checked_sub(buf.len() as u64).ok_or_else(|| {
+        format!(
+            "This drawing unpacks to more than {} MB, so it was not read.",
+            MAX_UNPACKED / 1024 / 1024
+        )
+    })?;
+    Ok(buf)
+}
+
 /// Flattens every shape on a page, including shapes nested inside groups.
-fn collect_shapes(node: roxmltree::Node, out: &mut Vec<RawShape>) {
+fn collect_shapes(node: roxmltree::Node, depth: usize, out: &mut Vec<RawShape>) {
+    if depth > MAX_NESTING {
+        return;
+    }
     for shape in node.children().filter(|c| c.has_tag_name("Shape")) {
         let id = shape.attribute("ID").unwrap_or_default().to_string();
         if !id.is_empty() {
@@ -719,7 +764,7 @@ fn collect_shapes(node: roxmltree::Node, out: &mut Vec<RawShape>) {
         }
         // Groups hold their members in a nested <Shapes>.
         for inner in shape.children().filter(|c| c.has_tag_name("Shapes")) {
-            collect_shapes(inner, out);
+            collect_shapes(inner, depth + 1, out);
         }
     }
 }
@@ -951,7 +996,7 @@ pub fn parse_page(xml: &str, page_name: &str) -> Result<(ImportedPage, Vec<Strin
 
     let mut shapes = Vec::new();
     for group in root.children().filter(|c| c.has_tag_name("Shapes")) {
-        collect_shapes(group, &mut shapes);
+        collect_shapes(group, 0, &mut shapes);
     }
 
     // Which connector is glued to which shape, by end.
@@ -1293,14 +1338,12 @@ then import that."
 
     // Page names live in pages.xml, keyed by the same order as the page parts.
     let mut names: Vec<String> = Vec::new();
-    if let Ok(mut f) = zip.by_name("visio/pages/pages.xml") {
-        let mut buf = Vec::new();
-        if f.read_to_end(&mut buf).is_ok() {
-            let text = decode_xml(&buf);
-            if let Ok(doc) = roxmltree::Document::parse(&text) {
-                for p in doc.descendants().filter(|n| n.has_tag_name("Page")) {
-                    names.push(p.attribute("Name").unwrap_or_default().to_string());
-                }
+    let mut left = MAX_UNPACKED;
+    if let Ok(buf) = read_part(&mut zip, "visio/pages/pages.xml", &mut left) {
+        let text = decode_xml(&buf);
+        if let Ok(doc) = roxmltree::Document::parse(&text) {
+            for p in doc.descendants().filter(|n| n.has_tag_name("Page")) {
+                names.push(p.attribute("Name").unwrap_or_default().to_string());
             }
         }
     }
@@ -1336,14 +1379,7 @@ then import that."
     let mut pages = Vec::new();
     let mut warnings = Vec::new();
     for (i, part) in page_parts.iter().enumerate() {
-        let mut buf = Vec::new();
-        {
-            let mut f = zip
-                .by_name(part)
-                .map_err(|e| format!("Could not read {part}: {e}"))?;
-            f.read_to_end(&mut buf)
-                .map_err(|e| format!("Could not read {part}: {e}"))?;
-        }
+        let buf = read_part(&mut zip, part, &mut left)?;
         let xml = decode_xml(&buf);
         let name = names
             .get(i)
@@ -1982,6 +2018,15 @@ mod tests {
                 assert!(ids.contains(&l.target.as_str()), "a link ends at no device");
                 assert_ne!(l.source, l.target, "a link joins a device to itself");
             }
+        }
+    }
+
+    #[test]
+    fn a_colour_is_hex_digits_or_nothing() {
+        assert_eq!(line_colour("#0070C0"), "#0070c0");
+        assert_eq!(line_colour("#abc"), "#aabbcc");
+        for bad in ["#\"/><x", "#12345g", "#1234567", "#é1"] {
+            assert_eq!(line_colour(bad), "", "{bad}");
         }
     }
 }

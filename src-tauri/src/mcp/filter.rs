@@ -110,24 +110,48 @@ fn holds_configuration(head: &str) -> bool {
     }
     let config = rest.first().is_some_and(|w| {
         let at_least = |whole: &str, n: usize| w.len() >= n && whole.starts_with(w);
-        at_least("running-config", 3)
+        at_least("running-config", 2)
             || at_least("startup-config", 4)
             || at_least("configuration", 4)
             || at_least("session-config", 4)
             || at_least("full-configuration", 4)
+            || at_least("checkpoint", 3)
     });
-    config
-        || rest
-            .iter()
-            .any(|w| HOLDS_SECRETS.iter().any(|s| w.starts_with(s)))
+    // `show system rollback 1`, `show system configuration rescue`.
+    let kept = rest.iter().skip(1).any(|w| {
+        w.len() >= 4
+            && ["rollback", "rescue", "configuration"]
+                .iter()
+                .any(|k| k.starts_with(w))
+    });
+    // A word may be shortened, as the device takes it; `log` is the log.
+    let holds = |w: &str| {
+        HOLDS_SECRETS.iter().any(|s| {
+            w.starts_with(s) || (w.len() >= 3 && w != "log" && s.starts_with(w)) || w == "sn"
+        })
+    };
+    config || kept || rest.iter().any(|w| holds(w))
 }
 
 /// The structured form a stage or the command asks for, if any.
+///
+/// Any shortened form of one counts: a device completes `| display js`.
 fn structured_form(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     lower
         .split_whitespace()
-        .find(|w| STRUCTURED.contains(w))
+        .skip(1)
+        .chain(
+            lower
+                .split_whitespace()
+                .next()
+                .filter(|w| STRUCTURED.contains(w)),
+        )
+        .find(|w| {
+            STRUCTURED
+                .iter()
+                .any(|s| s.starts_with(w) && (*s != "format-json" || w.len() > 6))
+        })
         .map(str::to_string)
 }
 
@@ -510,6 +534,31 @@ pub fn split(command: &str, family: Option<Family>) -> Result<Split, String> {
                 "`{command}` was refused: Corelens removes the passwords, keys and community strings of a configuration, and of what SNMP, AAA, users and keys print, from their text, and does not know them in the structured form `{form}` asks for. Ask for the same read as text (on Junos, `| display set`, or no form at all)."
             ));
         }
+    }
+    // EOS's own `section` after the configuration is a filter the device
+    // would apply, to the text with its secrets in it.
+    let asked = head.to_ascii_lowercase();
+    let asked: Vec<&str> = asked.split_whitespace().collect();
+    if asked.len() > 2
+        && asked[0].len() >= 2
+        && "show".starts_with(asked[0])
+        && ((asked[1].len() >= 2 && "running-config".starts_with(asked[1]))
+            || (asked[1].len() >= 4 && "startup-config".starts_with(asked[1])))
+        && asked[2..]
+            .iter()
+            .any(|w| w.len() >= 3 && "section".starts_with(w))
+    {
+        return Err(format!("`{command}` was refused: `section` without a pipe is applied by the device, to the configuration with its secrets in it, and whether a line comes back could confirm a guess at one. Write it after a pipe (`| section …`), which Corelens applies itself."));
+    }
+    // A quote does not hide a `|` from a network device: whatever follows
+    // one in the text sent has to be a form, never a filter.
+    if family.is_some()
+        && sent
+            .split('|')
+            .skip(1)
+            .any(|s| !SENT.contains(&keyword_of(s).as_str()))
+    {
+        return Err(format!("`{command}` was refused: a quote stands around or before its `|`, so the device, not Corelens, would apply what follows, to output with its secrets in it. Leave the quote out."));
     }
     Ok(Split {
         sent,

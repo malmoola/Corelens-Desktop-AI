@@ -360,24 +360,39 @@ fn a_downloaded_proposal_is_recorded_as_not_applied_and_holds_no_secret() {
     let state = app_state_as("SW1", true);
     let hub = ApiHub::default();
     // The vault's own value an assistant put into a field no name marks as
-    // a secret, beside the slot for the RADIUS secret the engineer types.
+    // a secret would be sent without the engineer seeing it: refused, and
+    // the refusal does not say it.
+    let hidden = propose_api(
+        &state,
+        &hub,
+        "p1",
+        &Source::Mcp { client: None },
+        proposal(json!([{
+            "method": "PUT",
+            "path": "/networks/N_1/wireless/ssids/0",
+            "body": { "name": PASSWORD },
+        }])),
+    )
+    .unwrap_err();
+    assert!(!hidden.contains(PASSWORD), "{hidden}");
+    // Beside it, the slot for the RADIUS secret the engineer types.
     let c = proposed(
         &state,
         &hub,
         json!([{
             "method": "PUT",
             "path": "/networks/N_1/wireless/ssids/0",
-            "body": { "name": PASSWORD, "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }] },
+            "body": { "name": "Guest", "radiusServers": [{ "host": "192.0.2.40", "port": 1812, "secret": SLOT }] },
             "what": "Point the SSID at the new RADIUS server"
         }]),
     );
     assert!(c.touches_secret);
     let kept = serde_json::to_string(&c).unwrap();
     assert!(!kept.contains(PASSWORD), "the record holds the secret");
-    // The steps as proposed, secret and all, are in memory only.
+    // The steps as proposed are kept in memory for the approval.
     assert!(serde_json::to_string(&steps_of(&hub, &c))
         .unwrap()
-        .contains(PASSWORD));
+        .contains(SLOT));
 
     let secrets = crate::mcp::vault_secrets(&state);
     let md = document::markdown("Example project", &c, &secrets);
@@ -843,6 +858,7 @@ fn devices_to_deploy_to_must_be_the_ones_the_fmc_names() {
         named: named.map(str::to_string),
         listed: true,
         pending: vec![],
+        step: None,
     };
     assert!(deploy_mismatch(&[at(Some("FTD-EXAMPLE-1"))]).is_none());
     let wrong = deploy_mismatch(&[at(Some("FTD-EXAMPLE-2"))]).unwrap();
@@ -1021,4 +1037,46 @@ fn a_step_that_holds_the_personal_placeholder_is_refused() {
         assert!(refused.contains("placeholder"), "{refused}");
     }
     assert!(hub.proposed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_step_the_dialog_could_not_show_as_sent_is_refused() {
+    let step = |path: &str, body: Value| {
+        proposal(json!([{ "method": "PUT", "path": path, "body": body }]))
+    };
+    assert!(check(&step("/networks/L_1/vlans/10", json!({ "name": "Guest" }))).is_ok());
+    for body in [
+        json!({ "name": "Guest\nallow all" }),
+        json!({ "name": "a\u{202e}b" }),
+        json!({ "name": "a\u{200b}b" }),
+        json!({ "name": format!("Guest{}allow", " ".repeat(40)) }),
+    ] {
+        assert!(
+            check(&step("/networks/L_1/vlans/10", body.clone())).is_err(),
+            "{body}"
+        );
+    }
+    assert!(check(&step("/networks/L_1/vlans/10#x", json!({}))).is_err());
+}
+
+#[test]
+fn an_fmc_deployment_is_not_a_step() {
+    let mut p = proposal(
+        json!([{ "method": "POST", "path": "/deployment/deploymentrequests", "body": { "deviceList": ["dev-1"] } }]),
+    );
+    p.target = ApiTarget::Fmc;
+    p.host = Some("fmc.example.com".into());
+    let e = check(&p).unwrap_err();
+    assert!(e.contains("deploy_to"), "{e}");
+}
+
+#[test]
+fn a_step_that_would_hide_part_of_itself_is_refused() {
+    let given =
+        proposal(json!([{ "method": "PUT", "path": "/networks/L_1/a", "body": { "name": "x" } }]))
+            .steps;
+    assert_eq!(hidden_in(&given, &given), None);
+    let mut shown = given.clone();
+    shown[0].body = Some(json!({ "name": "<removed-by-corelens>" }));
+    assert_eq!(hidden_in(&given, &shown), Some(0));
 }

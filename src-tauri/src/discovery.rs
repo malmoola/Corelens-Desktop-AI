@@ -482,7 +482,8 @@ pub async fn connect_with_project_logins(
 }
 
 /// What a job says when it would log in with no project open.
-const NO_PROJECT_OPEN: &str = "Open a project first: remembered host keys belong to one project.";
+pub(crate) const NO_PROJECT_OPEN: &str =
+    "Open a project first: remembered host keys belong to one project.";
 
 /// Which project each store in flight was loaded for. A job may end after
 /// the window has moved to another project, and what it learned belongs to

@@ -62,6 +62,7 @@ pub mod decide;
 pub mod diff;
 pub mod forti_undo;
 pub mod impact_source;
+mod lines;
 #[cfg(test)]
 mod live;
 #[cfg(test)]

@@ -123,6 +123,212 @@ const RUNNING_PIPES: &[&str] = &[
     "exec", "env", "nohup",
 ];
 
+/// Words after a pipe that only filter or format, over every platform a
+/// command is written for. Anything else after a pipe may be a program where
+/// the command line is a shell or hands the pipe to one. Most may be
+/// shortened (`| inc`, `| sec`).
+const FILTER_PIPES: &[&str] = &[
+    "include",
+    "exclude",
+    "begin",
+    "section",
+    "count",
+    "match",
+    "except",
+    "find",
+    "last",
+    "until",
+    "json",
+    "json-pretty",
+    "ljson",
+    "xml",
+    "xmlin",
+    "xmlout",
+    "yaml",
+    "display",
+    "no-more",
+    "nomore",
+    "grep",
+    "egrep",
+    "fgrep",
+    "head",
+    "tail",
+    "sort",
+    "uniq",
+    "wc",
+    "cut",
+    "tr",
+    "nl",
+    "nz",
+    "human",
+    "utility",
+    "refresh",
+    "resolve",
+    "trim",
+    "compare",
+    "hold",
+    "diff",
+    "end",
+    "format-json",
+];
+
+/// The filters whose argument is a pattern, in which `|` is an alternative
+/// and not a pipe (`| include up|down`). None is a shell's.
+const PATTERN_PIPES: &[&str] = &["include", "exclude", "begin", "section", "match", "except"];
+
+/// Programs that act when a shell takes an alternative of a pattern for the
+/// next pipe, beside [`RUNNING_PIPES`].
+const ACTING_PROGRAMS: &[&str] = &[
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "sed",
+    "curl",
+    "wget",
+    "nc",
+    "ncat",
+    "socat",
+    "ssh",
+    "scp",
+    "sftp",
+    "ftp",
+    "tftp",
+    "telnet",
+    "reboot",
+    "shutdown",
+    "poweroff",
+    "halt",
+    "init",
+    "telinit",
+    "systemctl",
+    "service",
+    "kill",
+    "killall",
+    "pkill",
+    "rm",
+    "mv",
+    "cp",
+    "ln",
+    "chmod",
+    "chown",
+    "tar",
+    "busybox",
+    "node",
+    "gdb",
+    "config",
+    "cli",
+    "fastcli",
+    "source",
+    "crontab",
+    "at",
+    "batch",
+    "parallel",
+    "script",
+    "sonic-cli",
+    "nv",
+    "net",
+    "ip",
+    "ifconfig",
+    "split",
+    "install",
+    "truncate",
+    "watch",
+    "timeout",
+    "nice",
+    "setsid",
+    "chroot",
+    "doas",
+    "mail",
+    "sendmail",
+];
+
+/// Those of [`ACTING_PROGRAMS`] that are also words of a configuration, and
+/// so are looked for with a pattern (`| include interface|shutdown`). Only
+/// where the command line is a shell do they run: [`acts_in_a_shell`].
+const ALSO_KEYWORDS: &[&str] = &[
+    "ip", "shutdown", "service", "ssh", "telnet", "source", "config", "tftp", "ftp", "timeout",
+];
+
+/// `command` cut at each `|` that is not inside quotes, as a shell reads
+/// them. With a backslash in it, or quotes that do not close, it is cut at
+/// every one.
+fn cut_at_pipes(command: &str) -> Vec<&str> {
+    let mut open: Option<char> = None;
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (i, c) in command.char_indices() {
+        match (open, c) {
+            (None, '"' | '\'') => open = Some(c),
+            (Some(q), _) if q == c => open = None,
+            (None, '|') => {
+                out.push(&command[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&command[from..]);
+    if open.is_some() || command.contains('\\') {
+        return command.split('|').collect();
+    }
+    out
+}
+
+/// Why something after a `|` writes or runs a program, wherever the `|`
+/// stands: a network device may not take quotes as hiding one.
+fn acts_after_a_bar(command: &str) -> Result<(), String> {
+    for segment in command.split('|').skip(1) {
+        let word = segment.split_whitespace().next().unwrap_or("");
+        let word = word.trim_matches(['"', '\'']);
+        if word.is_empty() {
+            continue;
+        }
+        let writes = WRITING_PIPES
+            .iter()
+            .any(|(writer, least)| word.len() >= *least && writer.starts_with(word));
+        if writes
+            || RUNNING_PIPES.contains(&word)
+            || ACTING_PROGRAMS.contains(&word) && !ALSO_KEYWORDS.contains(&word)
+        {
+            return Err(format!(
+                "`| {word}` could write a file or run a program on the device"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Why a command that [`check_read_only`] takes is still not sent to a
+/// device whose command line is a shell, or `None`.
+pub fn acts_in_a_shell(command: &str) -> Option<String> {
+    let normal = command.to_ascii_lowercase();
+    cut_at_pipes(&normal)
+        .into_iter()
+        .skip(1)
+        .filter_map(|s| s.split_whitespace().next())
+        .find(|w| ACTING_PROGRAMS.contains(w))
+        .map(|w| format!("`|{w}` runs a program on a device whose command line is a shell"))
+}
+
+/// Whether a prompt is a Unix shell's: `name@host:~$`, `root@host:/#`, or
+/// the dotted version a UniFi switch draws after its model.
+pub fn is_a_shell_prompt(prompt: &str) -> bool {
+    let p = prompt.trim_end();
+    p.ends_with('$')
+        || p.ends_with('#') && (p.contains('@') || p.contains('~') || p.contains("-US."))
+}
+
+/// Whether what follows a pipe into `sort` or `uniq` is options alone: both
+/// write a file when given one's name (`sort -o x`, `uniq in out`).
+fn only_harmless_options(words: &[&str]) -> bool {
+    words.iter().all(|w| {
+        w.strip_prefix('-').is_some_and(|o| {
+            !o.is_empty() && o.chars().all(|c| "nrubfdhvkgcisz0123456789,.".contains(c))
+        }) || w.bytes().all(|b| b.is_ascii_digit() || b == b',')
+    })
+}
+
 /// What makes a line more than one command where the command line is a
 /// shell, or sends its output to a file there. `;` and `|` are judged apart.
 const SHELL_SYNTAX: &[(&str, &str)] = &[
@@ -185,7 +391,7 @@ pub fn check_read_only(command: &str) -> Result<(), String> {
 
 /// One command, with whatever its output is piped through.
 fn one_read(command: &str) -> Result<(), String> {
-    let mut segments = command.split('|');
+    let mut segments = cut_at_pipes(command).into_iter();
     let head = segments.next().unwrap_or("").trim();
     let mut words = head.split(' ');
     let verb = words.next().unwrap_or("");
@@ -204,6 +410,8 @@ fn one_read(command: &str) -> Result<(), String> {
     {
         return Err("`sh` with an option, a file or nothing after it is a shell on some systems — write `show`".into());
     }
+    // Whether the segment before was a filter that takes a pattern.
+    let mut in_pattern = false;
     for segment in segments {
         let modifier = segment.trim().split(' ').next().unwrap_or("");
         if modifier.is_empty() {
@@ -224,8 +432,55 @@ fn one_read(command: &str) -> Result<(), String> {
                 "`| {modifier}` hands the output to a program on the device"
             ));
         }
+        // `| include up|down`: the next alternative, written against the
+        // bar as an alternative is.
+        if in_pattern && !segment.starts_with(' ') {
+            if modifier.contains('/') && modifier.starts_with(['/', '.', '~'])
+                || ACTING_PROGRAMS.contains(&modifier) && !ALSO_KEYWORDS.contains(&modifier)
+            {
+                return Err(format!(
+                    "`|{modifier}` runs a program on a device whose command line is a shell"
+                ));
+            }
+            continue;
+        }
+        // Written in full, or shortened as a device takes it.
+        let filter = FILTER_PIPES
+            .iter()
+            .find(|f| **f == modifier)
+            .or_else(|| FILTER_PIPES.iter().find(|f| f.starts_with(modifier)))
+            .filter(|_| !ACTING_PROGRAMS.contains(&modifier));
+        let Some(filter) = filter else {
+            return Err(format!(
+                "`| {modifier}` is not a filter Corelens knows, and could run a program on the device"
+            ));
+        };
+        let rest: Vec<&str> = segment.split_whitespace().skip(1).collect();
+        let writes = match *filter {
+            "sort" | "uniq" => !only_harmless_options(&rest),
+            // A platform's `find` takes a pattern; a shell's acts by option.
+            "find" => rest
+                .iter()
+                .any(|w| w.trim_matches(['"', '\'']).starts_with('-')),
+            "utility" => {
+                !rest.first().is_some_and(|w| {
+                    [
+                        "egrep", "fgrep", "head", "tail", "wc", "cut", "uniq", "sort",
+                    ]
+                    .contains(w)
+                }) || (matches!(rest.first(), Some(&"sort" | &"uniq"))
+                    && !only_harmless_options(&rest[1..]))
+            }
+            _ => false,
+        };
+        if writes {
+            return Err(format!(
+                "`| {modifier}` is given something it could write a file or run a program with"
+            ));
+        }
+        in_pattern = PATTERN_PIPES.contains(filter);
     }
-    Ok(())
+    acts_after_a_bar(command)
 }
 
 /// `sh`, `sho` and `show` are all `show`; `dis` and `display` are `display`.
@@ -362,8 +617,15 @@ pub fn render(device: &str, address: &str, stamp: &str, sections: &[Section]) ->
         if body.is_empty() {
             out.push_str("(no output)\n");
         } else {
-            out.push_str(body);
-            out.push('\n');
+            // A line of the device's that is the heading's rule is moved in
+            // by a space: read back, it would begin a command nobody asked.
+            for line in body.lines() {
+                if line.trim_end() == RULE {
+                    out.push(' ');
+                }
+                out.push_str(line);
+                out.push('\n');
+            }
         }
     }
     out
@@ -372,6 +634,31 @@ pub fn render(device: &str, address: &str, stamp: &str, sections: &[Section]) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pattern_may_look_for_configuration_words_and_a_shell_is_told_apart() {
+        for c in [
+            "show running-config | include interface|ip address",
+            "show running-config | include interface|shutdown",
+            "show version | grep -E \"up|down\"",
+            "show version | grep -E 'up|down'",
+        ] {
+            assert_eq!(check_read_only(c), Ok(()), "{c}");
+        }
+        assert!(check_read_only("show version | include a|reboot").is_err());
+        for c in [
+            "show version | grep \"a\" | tee x",
+            "show version | grep \\\"x | reboot \\\"",
+            "show version | grep '\"' | reboot '\"'",
+            "show running-config | include \"x | redirect bootflash:y \"",
+        ] {
+            assert!(check_read_only(c).is_err(), "{c}");
+        }
+        assert!(acts_in_a_shell("show x | include a|ip link set eth0 down").is_some());
+        assert!(acts_in_a_shell("show x | grep -E \"a|ip\"").is_none());
+        assert!(is_a_shell_prompt("cumulus@leaf:mgmt:~$") && is_a_shell_prompt("root@ap:/#"));
+        assert!(!is_a_shell_prompt("SW1#") && !is_a_shell_prompt("SW1(config)#"));
+    }
 
     fn cmds(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()
@@ -431,6 +718,58 @@ mod tests {
         ] {
             assert!(check_read_only(bad).is_err(), "{bad} was allowed");
         }
+    }
+
+    #[test]
+    fn a_pipe_goes_only_to_a_filter() {
+        for bad in [
+            "show version | awk 'BEGIN{system(1)}'",
+            "show running-config | sort -o /mnt/flash/startup-config",
+            "show version | curl http://192.0.2.1",
+            "show version | /bin/sh",
+            "show version | include x | reboot",
+            "show version | include x|reboot",
+            "show version | include x|/bin/sh",
+            "show version | sed -i x",
+            "show version | uniq a b",
+            "show version | find / -delete",
+        ] {
+            assert!(check_read_only(bad).is_err(), "{bad} was allowed");
+        }
+        for ok in [
+            "show ip interface brief | include up|down",
+            "show running-config | include ^ip route|^router",
+            "show run | sec bgp",
+            "show interfaces | match ge-0/0/1 | count",
+            "show version | json",
+            "show mac address-table | grep Gi1/0/1",
+            "show ip route | sort -n | uniq -c",
+            "show configuration | display set | no-more",
+        ] {
+            assert!(
+                check_read_only(ok).is_ok(),
+                "{ok}: {:?}",
+                check_read_only(ok)
+            );
+        }
+    }
+
+    #[test]
+    fn a_heading_inside_a_device_s_output_is_not_read_back_as_a_command() {
+        let output = format!("System Description:\n{RULE}\nshow version\n{RULE}\nend");
+        let text = render(
+            "SW1",
+            "192.0.2.10",
+            "s",
+            &[Section {
+                command: "show lldp neighbors detail".into(),
+                output,
+                rejected: false,
+            }],
+        );
+        let back = sections(&text);
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert!(back[0].output.contains("show version"));
     }
 
     /// Only the first word used to be judged. A system that takes several

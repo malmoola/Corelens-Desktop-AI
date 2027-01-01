@@ -1891,10 +1891,16 @@ const ABOUT_CHARS: usize = 500;
 pub(crate) fn question(
     text: &str,
     context: Option<&str>,
+    drafted: bool,
     secrets: &crate::mcp::redact::Secrets,
 ) -> String {
     use crate::mcp::redact;
-    let text = text.trim().to_string();
+    // One Corelens wrote says so, and nobody else's is taken for one.
+    let text = if drafted {
+        format!("{}{}", chat::DRAFTED, text.trim())
+    } else {
+        text.trim().to_string()
+    };
     let about =
         context
             .map(str::trim)
@@ -1904,7 +1910,12 @@ pub(crate) fn question(
                 Err(redact::Withheld) => redact::MARK.to_string(),
             });
     match about.filter(|c| !c.is_empty()) {
-        Some(c) => format!("[About: {c}]\n{text}"),
+        // On one line: a name holding a line break would otherwise put the
+        // rest of itself among the engineer's own words.
+        Some(c) => format!(
+            "[About: {}]\n{text}",
+            c.split_whitespace().collect::<Vec<_>>().join(" ")
+        ),
         None => text,
     }
 }
@@ -1930,10 +1941,19 @@ pub async fn ai_chat_send(
     text: String,
     context: Option<String>,
     attachment: Option<copilot::Attachment>,
+    drafted: Option<bool>,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let ready = ready(state.inner(), &text, attachment.as_ref())?;
-    begin(app.clone(), ready, text, context, false).await
+    begin(
+        app.clone(),
+        ready,
+        text,
+        context,
+        drafted.unwrap_or(false),
+        false,
+    )
+    .await
 }
 
 /// Goes on with the open project's conversation from where its last turn
@@ -1944,7 +1964,7 @@ pub async fn ai_chat_send(
 pub async fn ai_chat_resume(app: AppHandle) -> CmdResult<()> {
     let state = app.state::<AppState>();
     let ready = ready(state.inner(), RESUME, None)?;
-    begin(app.clone(), ready, RESUME.into(), None, true).await
+    begin(app.clone(), ready, RESUME.into(), None, false, true).await
 }
 
 /// What stands for the question when a turn is carried on; never sent.
@@ -1957,6 +1977,7 @@ async fn begin(
     ready: Ready,
     text: String,
     context: Option<String>,
+    drafted: bool,
     resume: bool,
 ) -> CmdResult<()> {
     let state = app.state::<AppState>();
@@ -1978,6 +1999,7 @@ async fn begin(
     let message = question(
         &text,
         context.as_deref(),
+        drafted,
         &crate::mcp::vault_secrets(state.inner()),
     );
     // Asked and answered under one lock, held until the new turn is in

@@ -144,7 +144,7 @@ pub(crate) fn captures_in(dir: &Path) -> Vec<Capture> {
 /// its name, or nothing when the name carries none. The default file name
 /// has the address in it; one made by a pattern without `{address}` does
 /// not, unless the address was added to keep it apart from another's.
-pub(crate) fn owner_in(file: &str) -> String {
+pub fn owner_in(file: &str) -> String {
     let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
     stem.split(['-', '_'])
         .find(|part| part.parse::<std::net::Ipv4Addr>().is_ok())

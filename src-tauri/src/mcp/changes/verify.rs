@@ -136,6 +136,23 @@ pub fn aliases<'a>(platform: Platform, lines: impl IntoIterator<Item = &'a str>)
     out
 }
 
+/// [`aliases`] that a line typed in configuration mode runs: IOS and ASA
+/// expand an alias only in the mode it was made for, and an `exec` one is
+/// for the privileged prompt.
+pub fn configuration_aliases<'a>(
+    platform: Platform,
+    lines: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    aliases(
+        platform,
+        lines.into_iter().filter(|l| {
+            let mode = l.split_whitespace().nth(1).unwrap_or("");
+            !(matches!(platform, Platform::CiscoIos | Platform::CiscoAsa)
+                && mode.eq_ignore_ascii_case("exec"))
+        }),
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Probe {
     Ping,

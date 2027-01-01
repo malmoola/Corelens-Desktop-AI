@@ -1,8 +1,9 @@
 //! The API collectors, in Rust from day one: FortiOS REST, PAN-OS
 //! XML API (op show commands), AOS-CX REST. GET only — or the vendor's read-only equivalent —
-//! to the host the operator named, over TLS, with the certificate pinned
-//! the way an SSH host key is: the first sight is recorded, every later
-//! one must match, and a change is refused before a token is sent again.
+//! to the host the operator named, over TLS. A device's certificate is
+//! shown on first contact and nothing is sent until the person approves
+//! it; every later one must match, and a change is refused before a token
+//! is sent again. Cisco's cloud hosts are checked as public sites are.
 //! Meraki stays in `corelens-meraki`. The one exception to reading is
 //! [`fmc_write`]: an FMC change the engineer approved, sent only with the
 //! approval the change pipeline makes for it.
@@ -17,6 +18,7 @@ pub mod panos;
 pub mod panos_cert;
 mod pin;
 
+pub use fmc_troubleshoot::cdfmc_host;
 pub use pin::{CertPin, PinPolicy};
 
 use serde_json::Value;
@@ -28,6 +30,8 @@ pub enum ApiError {
     Tls(String),
     #[error("the certificate changed: it was {was}, it is now {now}; refusing to send the token")]
     PinMismatch { was: String, now: String },
+    #[error("this certificate has not been approved yet (SHA-256 {now}), so nothing was sent")]
+    NotApproved { now: String },
     #[error("HTTP {0}: {1}")]
     Status(u16, String),
     #[error("{0}")]
@@ -56,7 +60,15 @@ pub struct ApiClient {
 }
 
 impl ApiClient {
+    /// A client for `host`, its certificate judged by `policy`. A Cisco
+    /// cloud host is a public site whatever the caller asked for: no kept
+    /// fingerprint stands in for the check of its name and its authority.
     pub fn new(host: &str, policy: PinPolicy, timeout_s: u64) -> Result<ApiClient, ApiError> {
+        let policy = if is_cisco_cloud(host) {
+            PinPolicy::PublicCa
+        } else {
+            policy
+        };
         let pin = std::sync::Arc::new(CertPin::new(policy));
         let config = pin::client_config(pin.clone());
         let client = reqwest::Client::builder()
@@ -82,6 +94,25 @@ impl ApiClient {
     pub fn seen(&self) -> Option<String> {
         self.pin.seen()
     }
+}
+
+/// The domains Cisco serves its cloud security managers from.
+const CISCO_CLOUD: [&str; 4] = [
+    "security.cisco.com",
+    "cdo.cisco.com",
+    "defenseorchestrator.com",
+    "defenseorchestrator.eu",
+];
+
+/// Whether `authority` (a host, with or without a port) is one of Cisco's
+/// cloud hosts.
+pub fn is_cisco_cloud(authority: &str) -> bool {
+    let (host, _) = conntest::split_authority(authority);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    CISCO_CLOUD.iter().any(|d| {
+        host.strip_suffix(d)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
 }
 
 /// `rows` out of a JSON body: the `results` list when there is one (FortiOS),
@@ -151,7 +182,9 @@ pub struct ApiRun {
     /// The certificate's SHA-256, as presented.
     pub fingerprint: Option<String>,
     pub results: Vec<ApiResult>,
-    /// Why it stopped: `tls_pin` (the certificate changed), `auth`, `transport`, `not_found`, `unsupported`.
+    /// The certificate the person has not approved yet, where that stopped it.
+    pub unapproved: Option<conntest::CertInfo>,
+    /// Why it stopped: `tls_pin` (the certificate changed), `tls_unapproved`, `auth`, `transport`, `not_found`, `unsupported`.
     pub failure: Option<String>,
     pub log: Vec<String>,
 }
@@ -173,12 +206,22 @@ fn chain(e: &(dyn std::error::Error + 'static)) -> String {
 }
 
 impl ApiRun {
+    /// Takes the certificate off the connection: its fingerprint, and the
+    /// whole of it where it waits for the person's approval.
+    fn saw(&mut self, client: &ApiClient) {
+        self.fingerprint = client.seen();
+        if self.failure.as_deref() == Some("tls_unapproved") {
+            self.unapproved = client.pin.seen_der().map(|der| conntest::cert_info(&der));
+        }
+    }
+
     fn fail(&mut self, e: ApiError) {
         let text = e.to_string();
         self.failure = Some(
             match e {
                 ApiError::Auth(_) => "auth",
                 ApiError::PinMismatch { .. } => "tls_pin",
+                ApiError::NotApproved { .. } => "tls_unapproved",
                 _ if text.contains("certificate changed") => "tls_pin",
                 _ => "transport",
             }
@@ -197,12 +240,29 @@ impl ApiRun {
 pub(crate) fn transport(e: reqwest::Error, pin: &CertPin) -> ApiError {
     let e = e.without_url();
     let text = chain(&e);
-    if let (Some(pos), PinPolicy::Pinned(was)) = (text.find("presented "), &pin.policy_ref()) {
-        let now = text[pos + "presented ".len()..]
-            .split([' ', ':', ')'])
-            .next()
-            .unwrap_or("")
-            .to_string();
+    let presented = |after: &str| {
+        text.find(after).map(|pos| {
+            text[pos + after.len()..]
+                .split([' ', ':', ')'])
+                .next()
+                .unwrap_or("")
+                .to_string()
+        })
+    };
+    match pin.policy_ref() {
+        PinPolicy::Unapproved => {
+            if let Some(now) = presented(pin::NOT_APPROVED) {
+                return ApiError::NotApproved { now };
+            }
+        }
+        PinPolicy::PublicCa if text.contains("invalid peer certificate") => {
+            return ApiError::Tls(format!(
+                "the certificate presented is not one a public authority signed for this host, so nothing was sent ({text})"
+            ));
+        }
+        _ => {}
+    }
+    if let (Some(now), PinPolicy::Pinned(was)) = (presented("presented "), pin.policy_ref()) {
         return ApiError::PinMismatch {
             was: was.clone(),
             now,
@@ -261,7 +321,7 @@ pub async fn run_device_for(
     };
     if catalog.os == "panos" {
         run_panos(&client, catalog, login, wanted, &mut run).await;
-        run.fingerprint = client.seen();
+        run.saw(&client);
         return run;
     }
     let commands = api_commands(catalog);
@@ -292,7 +352,10 @@ pub async fn run_device_for(
                     // Anything else is that endpoint's own error, and
                     // the endpoints after it are still asked.
                     Err(
-                        e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_)),
+                        e @ (ApiError::Auth(_)
+                        | ApiError::PinMismatch { .. }
+                        | ApiError::NotApproved { .. }
+                        | ApiError::Tls(_)),
                     ) => {
                         run.fail(e);
                         break;
@@ -331,6 +394,7 @@ pub async fn run_device_for(
                         Err(
                             e @ (ApiError::Auth(_)
                             | ApiError::PinMismatch { .. }
+                            | ApiError::NotApproved { .. }
                             | ApiError::Tls(_)),
                         ) => {
                             run.fail(e);
@@ -361,7 +425,7 @@ pub async fn run_device_for(
             run.log.push(format!("no API collector for {other} yet"));
         }
     }
-    run.fingerprint = client.seen();
+    run.saw(&client);
     run
 }
 
@@ -420,7 +484,12 @@ async fn run_panos(
             }
             // A refused key or a changed certificate stops the phase; any
             // other error is that command's, and the ones after it are asked.
-            Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => {
+            Err(
+                e @ (ApiError::Auth(_)
+                | ApiError::PinMismatch { .. }
+                | ApiError::NotApproved { .. }
+                | ApiError::Tls(_)),
+            ) => {
                 run.fail(e);
                 break;
             }
@@ -493,19 +562,20 @@ pub async fn run_fmc(fmc_host: &str, login: &ApiLogin, pin: PinPolicy, names: &[
         },
         Err(e) => run.fail(e),
     }
-    run.fingerprint = client.seen();
+    run.saw(&client);
     run
 }
 
 // ---------------------------------------------------------- in a collection
 
-/// What the API phase of one device asks the caller to remember: the pin
-/// identity (`tls:<host>`, port) and the fingerprint seen for the first time.
+/// A certificate met for the first time in the API phase of one device, for
+/// the person to approve: the identity it would be kept under (`tls:<host>`,
+/// port) and what it says of itself. Nothing was sent to it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FirstSight {
+pub struct AwaitsApproval {
     pub host: String,
     pub port: u16,
-    pub fingerprint: String,
+    pub certificate: conntest::CertInfo,
 }
 
 /// The identity a REST certificate is pinned against, kept apart from SSH
@@ -548,9 +618,12 @@ async fn fqdn_addresses(
         .await
         {
             Ok(one) => one,
-            Err(e @ (ApiError::Auth(_) | ApiError::PinMismatch { .. } | ApiError::Tls(_))) => {
-                return Err(e)
-            }
+            Err(
+                e @ (ApiError::Auth(_)
+                | ApiError::PinMismatch { .. }
+                | ApiError::NotApproved { .. }
+                | ApiError::Tls(_)),
+            ) => return Err(e),
             Err(e) => {
                 out.error = Some(format!(
                     "{}{name}: {e}",
@@ -595,7 +668,8 @@ pub fn calls_the_device(
 /// any other. A PAN-OS firewall is asked over its XML API only what its
 /// plan holds and SSH gave no rows for, so nothing is stored twice. `known` is what the caller's store remembers for the host's pin
 /// identity (`pin_id`); a different certificate stops the call before the
-/// login is sent. Returns a first sight for the caller to remember.
+/// login is sent, and so does one never approved, which is returned for the
+/// caller to show the person.
 pub async fn collect_for(
     run: &mut crate::run::DeviceRun,
     catalogs: &[corelens_catalog::Catalog],
@@ -603,7 +677,7 @@ pub async fn collect_for(
     fmc_host: Option<&str>,
     known: impl Fn(&str, u16) -> Option<String>,
     sink: &dyn crate::run::RunSink,
-) -> Option<FirstSight> {
+) -> Option<AwaitsApproval> {
     let os = run.os.clone()?;
     let catalog = catalogs.iter().find(|c| c.os == os)?;
     // An FTD is the form of the ASA catalog the device's version text names,
@@ -644,7 +718,7 @@ pub async fn collect_for(
     let policy = remembered
         .clone()
         .map(PinPolicy::Pinned)
-        .unwrap_or(PinPolicy::TrustOnFirstUse);
+        .unwrap_or(PinPolicy::Unapproved);
     let api = if is_ftd {
         let name = run
             .prompt
@@ -680,12 +754,16 @@ pub async fn collect_for(
     };
     run.log
         .extend(api.log.iter().map(|l| format!("API {api_host}: {l}")));
-    let mut first = None;
+    let mut waiting = None;
     match (&api.failure, &api.fingerprint, &remembered) {
         (Some(f), _, _) if f == "tls_pin" => run.log.push(format!("API {api_host}: the certificate changed; nothing was sent. If the device was replaced, forget its key in Settings and collect again.")),
-        (_, Some(fp), None) => {
-            run.log.push(format!("API {api_host}: certificate SHA-256 {fp} seen for the first time and now remembered"));
-            first = Some(FirstSight { host: pin_host, port: pin_port, fingerprint: fp.clone() });
+        (Some(f), _, _) if f == "tls_unapproved" => {
+            run.log.push(format!("API {api_host}: first contact. The login was not sent: approve this certificate in the project's Settings, Host keys, then collect again."));
+            waiting = api.unapproved.clone().map(|certificate| AwaitsApproval {
+                host: pin_host,
+                port: pin_port,
+                certificate,
+            });
         }
         (_, Some(fp), Some(_)) => run.log.push(format!("API {api_host}: certificate SHA-256 {fp}, as remembered")),
         _ => {}
@@ -718,7 +796,7 @@ pub async fn collect_for(
         sink.event(crate::run::RunEvent::Step(&sr));
         run.results.push(sr);
     }
-    first
+    waiting
 }
 
 #[cfg(test)]
@@ -753,7 +831,7 @@ mod no_secret_in_an_error {
             failed.to_string().contains("not-a-real-secret-0001"),
             "the error as the library words it does quote the query — which is what this guards"
         );
-        let pin = CertPin::new(PinPolicy::TrustOnFirstUse);
+        let pin = CertPin::new(PinPolicy::Unapproved);
         let text = match transport(failed, &pin) {
             ApiError::Transport(t) => t,
             other => panic!("not a transport error: {other:?}"),

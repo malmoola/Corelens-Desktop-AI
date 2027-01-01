@@ -13,7 +13,7 @@
 //! are offered in every project's Settings, to be copied into that project
 //! with their secret and kept certificates, or deleted. Nothing reads
 //! through them, and none is given to a project by itself. Each connection keeps the
-//! certificate fingerprint it was first shown (and, for ISE, the ERS
+//! certificate fingerprint the person approved (and, for ISE, the ERS
 //! port's), and a different certificate later stops the login being sent:
 //! the reads and Diagnose refuse and never keep the new one. Test
 //! connection in Settings ([`manager_connection_test`]) shows a new or
@@ -642,25 +642,16 @@ pub fn open(
     })
 }
 
-fn remember_pin(state: &AppState, c: &Opened, column: &str, fingerprint: &str) {
-    let column = if column == "pin_ers" {
-        "pin_ers"
-    } else {
-        "pin"
-    };
-    if let Ok(conn) = state.db.lock() {
-        let _ = conn.execute(
-            &format!(
-                "UPDATE manager_connections SET {column} = ?2 WHERE id = ?1 AND project_id = ?3 AND {column} IS NULL"
-            ),
-            params![c.id, fingerprint, c.project],
-        );
-    }
+/// First contact: nothing is sent until the person has approved the
+/// certificate, which only Test connection, in the window, lets them do.
+fn not_approved(label: &str, now: &str) -> String {
+    format!("{label}: its certificate has not been approved yet (SHA-256 {now}), so the login was not sent. The engineer checks that fingerprint and approves it with Test connection in the project's Settings > FMC and ISE.")
 }
 
 fn api_error(label: &str, e: ApiError) -> String {
     match e {
         ApiError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in the project's Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
+        ApiError::NotApproved { now } => not_approved(label, &now),
         ApiError::Auth(why) => format!("{label} refused the login or token ({why})."),
         other => format!("{label}: {other}"),
     }
@@ -673,48 +664,44 @@ pub async fn sign_in_fmc(
     name: Option<&str>,
 ) -> Result<(Fmc, Opened), String> {
     let c = open(state, project, &["fmc", "cdfmc"], name)?;
-    sign_in_opened(state, c).await
+    sign_in_opened(c).await
 }
 
 /// Signs in to an FMC connection already opened.
-async fn sign_in_opened(state: &AppState, c: Opened) -> Result<(Fmc, Opened), String> {
-    match sign_in_raw(state, &c).await {
+async fn sign_in_opened(c: Opened) -> Result<(Fmc, Opened), String> {
+    match sign_in_raw(&c).await {
         Ok(fmc) => Ok((fmc, c)),
         Err(e) => Err(api_error(&c.label, e)),
     }
 }
 
-/// The sign-in itself. A certificate other than the one kept fails the
-/// handshake before the login is sent, and is never kept in its place:
-/// only Test connection, with the person's acceptance, replaces it. The
-/// first certificate seen is kept where none was.
-async fn sign_in_raw(state: &AppState, c: &Opened) -> Result<Fmc, ApiError> {
+/// The sign-in itself. A cloud-delivered FMC is a public site, and its
+/// certificate is checked as one; a fingerprint an earlier version kept for
+/// it is not looked at. An on-premises FMC's certificate has to be the one
+/// kept: another, or one met for the first time, fails the handshake before
+/// the login is sent, and only Test connection, with the person's
+/// acceptance, keeps one.
+async fn sign_in_raw(c: &Opened) -> Result<Fmc, ApiError> {
+    if c.kind == "cdfmc" {
+        return Fmc::cloud(&c.host, &c.secret).await;
+    }
     let policy = c
         .pin
         .clone()
         .map(PinPolicy::Pinned)
-        .unwrap_or(PinPolicy::TrustOnFirstUse);
-    let fmc = if c.kind == "cdfmc" {
-        Fmc::cloud(&c.host, &c.secret, policy).await
-    } else {
-        Fmc::on_prem(&c.host, &c.username, &c.secret, policy).await
-    }?;
-    if c.pin.is_none() {
-        if let Some(fp) = fmc.seen() {
-            remember_pin(state, c, "pin", &fp);
-        }
-    }
-    Ok(fmc)
+        .unwrap_or(PinPolicy::Unapproved);
+    Fmc::on_prem(&c.host, &c.username, &c.secret, policy).await
 }
 
 fn ise_pin(p: &Option<String>) -> corelens_ise::Pin {
     p.clone()
         .map(corelens_ise::Pin::Known)
-        .unwrap_or(corelens_ise::Pin::FirstUse)
+        .unwrap_or(corelens_ise::Pin::Unapproved)
 }
 
 /// The ISE connection named (or the only one), at its own port, and the
-/// same node at the ERS port.
+/// same node at the ERS port. Where no certificate was approved for the ERS
+/// port apart, it has to show the one approved for the node.
 fn ise_clients(
     state: &AppState,
     project: &str,
@@ -732,27 +719,15 @@ fn ise_clients(
         Some(corelens_ise::ERS_PORT),
         &c.username,
         &c.secret,
-        ise_pin(&c.pin_ers),
+        ise_pin(&c.pin_ers.clone().or_else(|| c.pin.clone())),
     )
     .map_err(|e| e.to_string())?;
     Ok((mnt, ers, c))
 }
 
-fn keep_ise_pins(state: &AppState, c: &Opened, mnt: &corelens_ise::Ise, ers: &corelens_ise::Ise) {
-    if c.pin.is_none() {
-        if let Some(fp) = mnt.seen() {
-            remember_pin(state, c, "pin", &fp);
-        }
-    }
-    if c.pin_ers.is_none() {
-        if let Some(fp) = ers.seen() {
-            remember_pin(state, c, "pin_ers", &fp);
-        }
-    }
-}
-
 fn ise_error(label: &str, e: corelens_ise::IseError) -> String {
     match e {
+        corelens_ise::IseError::NotApproved { now } => not_approved(label, &now),
         corelens_ise::IseError::PinMismatch { was, now } => format!("{label}: the certificate changed (it was {was}, it is now {now}), so the login was not sent and the new certificate was not kept. The engineer compares the two with Test connection in the project's Settings > FMC and ISE, and trusts the new one there only if the change is expected."),
         other => format!("{label}: {other}"),
     }
@@ -895,7 +870,6 @@ pub async fn tool(host: &Host<'_>, project: &str, name: &str, arguments: &Value)
             "ise_auth_failures" => ise_failures(&mnt, &ers, &c, &a).await,
             _ => ise_sessions(&mnt, &c, &a).await,
         };
-        keep_ise_pins(state, &c, &mnt, &ers);
         return raw(result, c.label.clone(), c.host.clone(), name);
     }
     let a: FmcArgs = match crate::mcp::tools::args(name, arguments) {
@@ -1633,13 +1607,17 @@ pub async fn diagnose_inputs_covering(
             "Diagnose: FMC reads",
             "Diagnose",
         );
-        let fmc = match sign_in_raw(state, &opened).await {
+        let fmc = match sign_in_raw(&opened).await {
             Ok(f) => f,
-            // A changed certificate is said in the run rather than passed
+            // A certificate that changed, was never approved or is not valid
+            // for a cloud host is said in the run rather than passed
             // over: whether this FMC manages the run's devices cannot be
             // known without signing in, and only the person can decide to
             // trust the new certificate.
-            Err(e @ ApiError::PinMismatch { .. }) => {
+            Err(
+                e
+                @ (ApiError::PinMismatch { .. } | ApiError::NotApproved { .. } | ApiError::Tls(_)),
+            ) => {
                 out.push(DeviceInput {
                     name: format!(
                         "{} ({})",
@@ -2001,7 +1979,6 @@ pub async fn diagnose_inputs_covering(
                     Err(ise_error(&c.label, e)),
                 )),
             }
-            keep_ise_pins(state, &c, &mnt, &ers);
             out.push(DeviceInput {
                 name: format!("{} (ISE)", c.label),
                 address: c.host.clone(),
@@ -2085,13 +2062,17 @@ pub(crate) async fn test_connection(
         return Err("No such FMC or ISE connection is saved in this project.".into());
     }
     let c = open(state, project, &KINDS, Some(id))?;
-    let gate = conntest::gate(
-        &c.host,
-        c.pin.as_deref(),
-        trust.as_deref(),
-        conntest::REACH_TIMEOUT,
-    )
-    .await;
+    let gate = if c.kind == "cdfmc" {
+        conntest::gate_public(&c.host, conntest::REACH_TIMEOUT).await
+    } else {
+        conntest::gate(
+            &c.host,
+            c.pin.as_deref(),
+            trust.as_deref(),
+            conntest::REACH_TIMEOUT,
+        )
+        .await
+    };
     let (report, pin) = match gate {
         conntest::Gate::Stop(report) => return Ok(finished(state, &c, report)),
         conntest::Gate::Go { report, pin } => (report, pin),
@@ -2108,7 +2089,8 @@ pub(crate) async fn test_connection(
         "Settings",
     );
     let report = if c.kind == "ise" {
-        ise_after_gate(report, &c, &pin).await
+        let report = ise_after_gate(report, &c, &pin).await;
+        ers_certificate(state, report, &c, &pin, trust.as_deref()).await
     } else {
         conntest::fmc_after_gate(
             report,
@@ -2184,6 +2166,50 @@ fn keep_trusted(state: &AppState, c: &Opened, fingerprint: &str) {
     }
 }
 
+/// The ERS port of an ISE node, which can show a certificate of its own. It
+/// is reached and nothing is sent. The certificate approved for the node is
+/// kept for the port too; another one waits for the person as the first did.
+async fn ers_certificate(
+    state: &AppState,
+    mut report: conntest::TestReport,
+    c: &Opened,
+    pin: &str,
+    trust: Option<&str>,
+) -> conntest::TestReport {
+    let port = corelens_ise::ERS_PORT;
+    let (host, _) = conntest::split_authority(&c.host);
+    let authority = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let kept = c.pin_ers.as_deref().unwrap_or(pin);
+    match conntest::gate(&authority, Some(kept), trust.or(Some(pin)), ERS_REACH).await {
+        conntest::Gate::Go { pin, .. } => {
+            if let Ok(conn) = state.db.lock() {
+                let _ = conn.execute(
+                    "UPDATE manager_connections SET pin_ers = ?2 WHERE id = ?1 AND project_id = ?3",
+                    params![c.id, pin, c.project],
+                );
+            }
+        }
+        conntest::Gate::Stop(ers) if ers.needs_trust => {
+            report.certificate = ers.certificate;
+            report.certificate_state = ers.certificate_state;
+            report.kept_fingerprint = ers.kept_fingerprint;
+            report.needs_trust = true;
+            report.notes.push(format!("Port {port} (ERS), which endpoint records are read from, shows another certificate than the node's own: it is the one shown here, and nothing is sent to that port until it is approved."));
+        }
+        conntest::Gate::Stop(_) => report.notes.push(format!(
+            "Port {port} (ERS) was not reached, so endpoint records cannot be read from this node; turn ERS on in ISE if they are wanted."
+        )),
+    }
+    report
+}
+
+/// How long the ERS port is waited for: it is closed on many nodes.
+const ERS_REACH: std::time::Duration = std::time::Duration::from_secs(4);
+
 /// The second step for ISE: one read of the node's Version, pinned.
 async fn ise_after_gate(
     mut report: conntest::TestReport,
@@ -2229,6 +2255,10 @@ async fn ise_after_gate(
         }
         Err(corelens_ise::IseError::PinMismatch { was, now }) => {
             report.sign_in_message = Some(format!("The certificate changed between the check and the sign-in (it was {was}, it is now {now}), so the login was not sent."));
+        }
+        Err(corelens_ise::IseError::NotApproved { .. }) => {
+            report.sign_in_message =
+                Some("The certificate has not been approved, so the login was not sent.".into());
         }
         Err(corelens_ise::IseError::Status(code, _)) => {
             report.sign_in_message = Some(format!("ISE answered the Version call with HTTP {code}: this may not be the node with the Monitoring persona."));
@@ -2856,6 +2886,51 @@ pub(crate) mod tests {
         // Something other than a fingerprint is refused before anything.
         assert!(run(test_connection(&state, "p1", "m1", Some("yes"))).is_err());
         assert!(run(test_connection(&state, "p1", "nope", None)).is_err());
+    }
+
+    /// A certificate nobody has approved yet: the assistant's reads and
+    /// Diagnose send no login to it, keep nothing and say where it is
+    /// approved. ISE's reads are held to the same.
+    #[test]
+    fn a_read_sends_no_login_to_a_certificate_nobody_has_approved() {
+        let state = state("fmc");
+        let server = fake();
+        point_at(&state, &server.host, None);
+        let Err(said) = run(sign_in_fmc(&state, "p1", None)) else {
+            panic!("a read signed in through a certificate nobody approved");
+        };
+        assert!(
+            said.contains("not been approved")
+                && said.contains(&server.fingerprint)
+                && said.contains("Test connection"),
+            "{said}"
+        );
+        let targets = vec![("edge-fw".to_string(), "192.0.2.1".to_string())];
+        let out = run(diagnose_inputs(&state, "p1", &targets, None, None, false));
+        assert!(
+            out.iter()
+                .flat_map(|d| d.outputs.iter())
+                .filter_map(|o| o.error.as_deref())
+                .any(|e| e.contains("not been approved")),
+            "{out:?}"
+        );
+        assert!(server.asked.lock().unwrap().is_empty(), "no login was sent");
+        assert_eq!(kept_pin(&state), None, "nothing kept by a read");
+
+        let ise = corelens_ise::Ise::new(
+            "127.0.0.1",
+            server.host.rsplit(':').next().and_then(|p| p.parse().ok()),
+            "reader",
+            "not-a-real-password",
+            ise_pin(&None),
+        )
+        .unwrap();
+        let said = run(ise.version()).unwrap_err();
+        assert!(
+            matches!(said, corelens_ise::IseError::NotApproved { .. }),
+            "{said:?}"
+        );
+        assert!(server.asked.lock().unwrap().is_empty(), "no login was sent");
     }
 
     /// A certificate other than the one kept: the assistant's reads and

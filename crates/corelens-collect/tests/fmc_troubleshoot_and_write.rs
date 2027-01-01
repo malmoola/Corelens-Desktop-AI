@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use corelens_collect::api::fmc_troubleshoot::{cdfmc_host, Fmc, Objects};
 use corelens_collect::api::fmc_write::{self, Approved, Auth, Method};
-use corelens_collect::api::{fmc, ApiClient, PinPolicy};
+use corelens_collect::api::{fmc, ApiClient, ApiError, PinPolicy};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -31,6 +31,15 @@ struct Req {
 
 type Log = Arc<Mutex<Vec<Req>>>;
 type Handler = Arc<dyn Fn(&Req) -> (u16, String) + Send + Sync>;
+
+/// What the person's approval comes to: the policy that holds `host` to the
+/// certificate it shows now, read without sending anything.
+async fn approved(host: &str) -> PinPolicy {
+    let seen = corelens_collect::api::conntest::reach(host, std::time::Duration::from_secs(10))
+        .await
+        .expect("the certificate");
+    PinPolicy::Pinned(seen.fingerprint)
+}
 
 /// Answers the token request, refuses anything without the token, and
 /// hands the rest to `handler` with the path under the domain.
@@ -242,7 +251,7 @@ async fn signed_in() -> (Fmc, Log) {
         &host,
         "reader",
         "not-a-real-password",
-        PinPolicy::TrustOnFirstUse,
+        approved(&host).await,
     )
     .await
     .expect("signed in");
@@ -427,7 +436,7 @@ async fn an_fmc_7_7_is_read_as_it_answers() {
         &host,
         "reader",
         "not-a-real-password",
-        PinPolicy::TrustOnFirstUse,
+        approved(&host).await,
     )
     .await
     .expect("signed in");
@@ -534,7 +543,7 @@ async fn fmc77_with_access_policy(busy: Arc<std::sync::atomic::AtomicUsize>) -> 
         &host,
         "reader",
         "not-a-real-password",
-        PinPolicy::TrustOnFirstUse,
+        approved(&host).await,
     )
     .await
     .expect("signed in")
@@ -596,10 +605,56 @@ async fn a_cloud_delivered_fmc_is_reached_only_at_ciscos_regional_hosts() {
     );
     assert_eq!(cdfmc_host("api.us.security.cisco.com.example.net"), None);
     assert_eq!(cdfmc_host("127.0.0.1"), None);
-    let refused = Fmc::cloud("fmc.example.net", "fake-token", PinPolicy::TrustOnFirstUse).await;
+    let refused = Fmc::cloud("fmc.example.net", "fake-token").await;
     assert!(refused.is_err());
-    let blank = Fmc::cloud("us", " ", PinPolicy::TrustOnFirstUse).await;
+    let blank = Fmc::cloud("us", " ").await;
     assert!(blank.is_err());
+}
+
+/// A server with a certificate no public authority signed gets nothing from
+/// a client that checks it as a public site, whoever it says it is.
+#[tokio::test]
+async fn a_public_site_s_certificate_is_checked_before_anything_is_sent() {
+    let (host, log) = start(Arc::new(|_: &Req| (200, "{}".to_string()))).await;
+    let client = ApiClient::new(&host, PinPolicy::PublicCa, 30).expect("client");
+    let said = corelens_collect::api::fmc_write::cloud_auth(&client, "fake-token")
+        .await
+        .expect_err("a self-signed certificate passed for a public one");
+    assert!(matches!(said, ApiError::Tls(_)), "{said:?}");
+    assert!(log.lock().unwrap().is_empty(), "nothing was sent");
+}
+
+/// However a client for a Cisco cloud host is made, a kept fingerprint does
+/// not stand in for the public check, and a look-alike name is not one.
+#[test]
+fn a_cisco_cloud_host_is_always_checked_as_a_public_site() {
+    for (_, host) in corelens_collect::api::fmc_troubleshoot::CDFMC_HOSTS {
+        for named in [
+            host.to_string(),
+            host.to_uppercase(),
+            format!("{host}."),
+            format!("{host}:443"),
+        ] {
+            for asked in [
+                PinPolicy::Pinned("ab".repeat(32)),
+                PinPolicy::Unapproved,
+                PinPolicy::PublicCa,
+            ] {
+                let client = ApiClient::new(&named, asked, 30).expect("client");
+                assert_eq!(*client.pin.policy_ref(), PinPolicy::PublicCa, "{named}");
+            }
+        }
+    }
+    for other in [
+        "fmc.example.net",
+        "api.us.security.cisco.com.example.net",
+        "notsecurity.cisco.com.invalid",
+        "xdefenseorchestrator.com",
+        "192.0.2.10:8443",
+    ] {
+        let client = ApiClient::new(other, PinPolicy::Unapproved, 30).expect("client");
+        assert_eq!(*client.pin.policy_ref(), PinPolicy::Unapproved, "{other}");
+    }
 }
 
 // ------------------------------------------------------------ the changes
@@ -652,7 +707,7 @@ fn changes(world: Arc<Mutex<World>>) -> Handler {
 
 async fn change_session(world: Arc<Mutex<World>>) -> (ApiClient, Auth, Log) {
     let (host, log) = start(changes(world)).await;
-    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let client = ApiClient::new(&host, approved(&host).await, 30).expect("client");
     let session = fmc::login(&client, "reader", "not-a-real-password")
         .await
         .expect("token");
@@ -949,7 +1004,7 @@ async fn the_devices_a_change_deploys_to_are_named_by_the_fmc_with_what_waits_on
         }
     });
     let (host, log) = start(handler).await;
-    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let client = ApiClient::new(&host, approved(&host).await, 30).expect("client");
     let auth = Auth::Token(
         fmc::login(&client, "reader", "not-a-real-password")
             .await
@@ -1029,7 +1084,7 @@ async fn a_device_settings_edit_waiting_to_deploy_is_named_once_with_who_made_it
         }
     });
     let (host, _log) = start(handler).await;
-    let client = ApiClient::new(&host, PinPolicy::TrustOnFirstUse, 30).expect("client");
+    let client = ApiClient::new(&host, approved(&host).await, 30).expect("client");
     let auth = Auth::Token(
         fmc::login(&client, "reader", "not-a-real-password")
             .await

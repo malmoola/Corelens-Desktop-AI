@@ -24,9 +24,10 @@ fancy-regex = "0.19"
 thiserror = "1"
 # The API collectors (FortiOS REST, PAN-OS XML API, AOS-CX REST) — rustls
 # with the aws-lc provider the workspace already carries through russh.
+webpki-roots = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "cookies", "http2", "query", "form"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
-roxmltree = "0.20"
+roxmltree = "0.21.3"
 # Several devices collected at once in one task (`pool`); already in the
 # dependency tree through tokio's and reqwest's own.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

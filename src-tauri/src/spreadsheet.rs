@@ -35,13 +35,35 @@ pub struct Sheet {
 const MAX_ROWS: usize = 100_000;
 const MAX_PART: u64 = 256 * 1024 * 1024;
 
+/// The last column a sheet has, counted from nought (XFD).
+pub(crate) const LAST_COLUMN: usize = 16_383;
+
+/// The most one workbook may come to once it is read, counted in bytes of
+/// text and a little for each cell. A small file can name a far column in
+/// every row, or one long text in every cell, and ask for more room than the
+/// computer has.
+pub(crate) const MAX_TEXT: usize = 512 * 1024 * 1024;
+
+/// Takes a row off the room left.
+pub(crate) fn within(room: &mut usize, cells: &[String]) -> Result<(), String> {
+    let takes: usize = cells
+        .iter()
+        .map(|c| c.len() + std::mem::size_of::<String>())
+        .sum();
+    *room = room
+        .checked_sub(takes)
+        .ok_or("The workbook holds more than Corelens reads from one file, so it was not read.")?;
+    Ok(())
+}
+
 fn part(zip: &mut zip::ZipArchive<std::io::Cursor<&[u8]>>, name: &str) -> Option<String> {
-    let mut f = zip.by_name(name).ok()?;
+    let f = zip.by_name(name).ok()?;
     if f.size() > MAX_PART {
         return None;
     }
+    // The size a part says it has is not taken at its word.
     let mut s = String::new();
-    f.read_to_string(&mut s).ok()?;
+    f.take(MAX_PART).read_to_string(&mut s).ok()?;
     Some(s)
 }
 
@@ -181,6 +203,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
         .find(|n| n.has_tag_name("workbookPr"))
         .and_then(|n| n.attribute("date1904"))
         .is_some_and(|v| v == "1" || v == "true");
+    let mut room = MAX_TEXT;
     let mut sheets = Vec::new();
     for sheet in wb.descendants().filter(|n| n.has_tag_name("sheet")) {
         let name = sheet.attribute("name").unwrap_or("Sheet").to_string();
@@ -215,7 +238,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             let mut cells: Vec<String> = Vec::new();
             for c in row.children().filter(|n| n.has_tag_name("c")) {
                 let col = c.attribute("r").and_then(column_of).unwrap_or(cells.len());
-                if col > 16_384 {
+                if col > LAST_COLUMN {
                     continue;
                 }
                 let v = c
@@ -259,6 +282,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Sheet>, String> {
             while cells.last().is_some_and(String::is_empty) {
                 cells.pop();
             }
+            within(&mut room, &cells)?;
             if rows.len() == at {
                 rows.push(cells);
             }

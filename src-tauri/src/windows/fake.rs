@@ -100,6 +100,8 @@ struct Shared {
 
 pub(crate) struct Fake {
     pub port: u16,
+    /// Its host key's fingerprint, as a client sees it.
+    pub fingerprint: String,
     shared: Arc<Mutex<Shared>>,
 }
 
@@ -129,6 +131,10 @@ impl Fake {
         let key =
             russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
                 .expect("a host key");
+        let fingerprint = key
+            .public_key()
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string();
         let mut config = server::Config {
             inactivity_timeout: Some(Duration::from_secs(30)),
             auth_rejection_time: Duration::from_millis(1),
@@ -173,7 +179,11 @@ impl Fake {
                 });
             }
         });
-        Fake { port, shared }
+        Fake {
+            port,
+            fingerprint,
+            shared,
+        }
     }
 
     pub fn seen(&self) -> Seen {

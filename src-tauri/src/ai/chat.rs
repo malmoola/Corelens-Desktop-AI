@@ -247,6 +247,22 @@ pub const DEFAULT_MAX_TOOL_CALLS: usize = 150;
 /// How a message Corelens sent on the engineer's behalf begins, so the
 /// panel and an export can tell it from what the engineer typed.
 pub const CARRY_ON: &str = "[Corelens: carry on] ";
+/// What a question begins with that Corelens wrote for the engineer to send
+/// (Ask AI on a comparison, a plan, a report): it holds names, addresses and
+/// messages devices gave, so none of it is the engineer's own word.
+pub const DRAFTED: &str = "[Drafted by Corelens] ";
+
+/// What of a stored question the engineer typed: nothing of one Corelens
+/// wrote, and not the line before a question that says what it is about.
+pub fn typed(text: &str) -> Option<&str> {
+    if text.starts_with(CARRY_ON) || text.starts_with(DRAFTED) {
+        return None;
+    }
+    if text.starts_with("[About: ") {
+        return text.split_once('\n').map(|(_, q)| q);
+    }
+    Some(text)
+}
 /// How many times one answer cut at its length limit is asked for the rest.
 pub const MAX_CONTINUATIONS: usize = 3;
 /// How many times in a turn a reply that promises or offers a step without

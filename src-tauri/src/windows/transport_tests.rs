@@ -97,6 +97,70 @@ fn secret(name: &str, value: &str) -> Secret {
     }
 }
 
+/// A machine nobody approved is sent no login, whoever asks: its key waits
+/// for the engineer, and once approved it is signed in to. An SSH host key
+/// kept already is no approval, since a switch has one as well.
+#[tokio::test]
+async fn a_windows_login_goes_only_to_a_machine_the_engineer_approved() {
+    let state = desk();
+    let server = Fake::start(LOGIN, PASSWORD, Says::ok("ready\r\n")).await;
+    seam::set(&state, server.port);
+    let key = |said: &str| {
+        said.split_whitespace()
+            .find(|w| w.starts_with("SHA256:"))
+            .expect("the key is named")
+            .trim_end_matches('.')
+            .to_string()
+    };
+    let said = asked(&state, get_date()).await.unwrap_err();
+    assert!(said.contains("not been approved"), "{said}");
+    let found = server_of(&state, "p1", "SRV1", None).unwrap();
+    let shelled = shell(&state, "p1", &found, 80, 24).await.err().unwrap();
+    assert_eq!(key(&shelled), key(&said));
+    assert!(approved_for_a_plan(&state, &found).is_err());
+    let seen = settled(&server).await;
+    assert_eq!((seen.logins, seen.refused, seen.shells), (0, 0, 0));
+    assert!(purposes(&state).is_empty(), "no use of a login not sent");
+
+    // Its key kept as any device's is: still no approval.
+    {
+        let conn = state.db.lock().unwrap();
+        let id = corelens_discover::hostkeys::host_id("127.0.0.1", server.port);
+        crate::db::remember_host_key(&conn, "p1", &id, &key(&said), 1).unwrap();
+    }
+    assert!(asked(&state, get_date())
+        .await
+        .unwrap_err()
+        .contains("not been approved"));
+    let seen = settled(&server).await;
+    assert_eq!((seen.logins, seen.refused), (0, 0));
+
+    crate::api_certificates::approve_for_tests(&state, "p1", "127.0.0.1", server.port, &key(&said));
+    assert!(approved_for_a_plan(&state, &found).is_ok());
+    assert_eq!(asked(&state, get_date()).await.unwrap(), "ready");
+}
+
+/// A read that would have the server sign in elsewhere is not sent unless
+/// that computer is a device of the project.
+#[tokio::test]
+async fn a_read_signs_in_to_no_computer_outside_the_project() {
+    let state = desk();
+    let server = Fake::start(LOGIN, PASSWORD, Says::ok("ready\r\n")).await;
+    seam::arrive(&state, &server);
+    for command in [
+        "Get-ADUser jo -Server dc-9.example.net",
+        "certutil -config DC-9\\EXAMPLE-CA -cainfo",
+    ] {
+        let said = asked(&state, json!({ "target": "SRV1", "command": command }))
+            .await
+            .unwrap_err();
+        assert!(said.contains("not a device of this project"), "{said}");
+    }
+    assert!(settled(&server).await.scripts.is_empty());
+    let inside = json!({ "target": "SRV1", "command": "Get-ADUser jo -Server SRV1" });
+    assert!(asked(&state, inside).await.is_ok());
+}
+
 /// The device's own login is an SSH login, and a server is never signed in
 /// to with one: without a login saved for Windows servers nothing is sent.
 #[tokio::test]
@@ -114,7 +178,7 @@ async fn a_devices_ssh_login_is_never_sent_to_it_as_a_windows_login() {
 async fn a_server_is_read_over_ssh_and_its_key_is_remembered() {
     let state = desk();
     let server = Fake::start(LOGIN, PASSWORD, Says::ok("ready\r\n")).await;
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     let said = asked(&state, get_date()).await.unwrap();
     assert_eq!(said, "ready");
     let seen = settled(&server).await;
@@ -180,7 +244,7 @@ async fn a_server_whose_key_is_not_the_one_remembered_is_sent_no_login() {
 async fn a_refused_login_is_sent_once_and_not_again() {
     let state = desk();
     let server = Fake::start(LOGIN, "another-fixture-password", Says::ok("ready\r\n")).await;
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     let first = asked(&state, get_date()).await.unwrap_err();
     assert!(
         first.contains("refused this login") && first.contains("tried once"),
@@ -200,7 +264,7 @@ async fn a_refused_login_is_sent_once_and_not_again() {
 async fn a_terminal_session_on_a_server_is_signed_in_to_with_its_windows_login_once() {
     let state = desk();
     let server = Fake::start(LOGIN, PASSWORD, Says::ok("")).await;
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     let found = server_of(&state, "p1", "SRV1", None).unwrap();
     let mut opened = shell(&state, "p1", &found, 100, 30).await.unwrap();
     let mut shown = String::new();
@@ -226,7 +290,7 @@ async fn a_terminal_session_on_a_server_is_signed_in_to_with_its_windows_login_o
     // Refused: said once, the login is not sent a second time, and no
     // other login of the project follows it.
     let other = Fake::start(LOGIN, "another-fixture-password", Says::ok("")).await;
-    seam::set(&state, other.port);
+    seam::arrive(&state, &other);
     let first = shell(&state, "p1", &found, 100, 30).await.err().unwrap();
     assert!(first.contains("refused this login"), "{first}");
     let again = shell(&state, "p1", &found, 100, 30).await.err().unwrap();
@@ -531,7 +595,7 @@ async fn a_change_whose_connection_is_lost_says_so_and_stays_sent() {
     let state = desk();
     let server = Fake::start(LOGIN, PASSWORD, Says::ok("")).await;
     server.hang();
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     let quiet = |_: &Activity| {};
     let silent = |_: &crate::mcp::changes::Change| {};
     let host = Host {
@@ -617,7 +681,7 @@ async fn a_read_nobody_waits_for_any_more_is_ended_on_the_server() {
     let state = desk();
     let server = Fake::start(LOGIN, PASSWORD, Says::ok("")).await;
     server.hang();
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     {
         let mut reading = Box::pin(asked(&state, get_date()));
         let running = async {
@@ -650,7 +714,7 @@ async fn a_script_running_when_the_application_goes_is_ended_on_the_server() {
     let state = desk();
     let server = Fake::start(LOGIN, PASSWORD, Says::ok("")).await;
     server.hang();
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     let leaving = async {
         while server.seen().running.is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -726,7 +790,7 @@ async fn a_line_that_reads_like_the_last_one_does_not_make_a_failure_a_success()
 async fn a_server_that_takes_no_password_has_refused_nothing() {
     let state = desk();
     let server = Fake::start_taking_no_password(LOGIN, PASSWORD).await;
-    seam::set(&state, server.port);
+    seam::arrive(&state, &server);
     for _ in 0..2 {
         let said = asked(&state, get_date()).await.unwrap_err();
         assert!(

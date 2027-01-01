@@ -81,6 +81,37 @@ impl Device {
     pub fn has_login(&self) -> bool {
         !self.field("sshCredentialId").is_empty()
     }
+    /// Whether nothing but the assistant or another device's word put this
+    /// device in the drawing: the assistant drew it, or a run that never
+    /// read it drew it from what a neighbour, a route or a table says. Its
+    /// addresses are then nobody's who may send a login there, until the
+    /// engineer gives it a login of its own.
+    pub(crate) fn hearsay(&self) -> bool {
+        if self.has_login() {
+            return false;
+        }
+        let via = self.field("discoveredVia").trim().to_ascii_lowercase();
+        if via == "assistant" {
+            return true;
+        }
+        let read = self.data.get("inventory").is_some_and(|i| !i.is_null())
+            || ["logged in", "ssh", "ssh login", "snmp"].contains(&via.as_str());
+        if read {
+            return false;
+        }
+        let tagged = self
+            .data
+            .get("tags")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|t| ["seen-only", "inferred", "attached"].contains(&t));
+        tagged
+            || via == "seen by a neighbour"
+            || via.starts_with("answered, and ")
+            || via == "named by a default route"
+    }
     /// Whether `other` is this device: the same drawing, or another
     /// drawing of it.
     pub fn same_as(&self, other: &Device) -> bool {
