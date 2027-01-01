@@ -5,6 +5,8 @@ mod applog;
 mod crashreport;
 mod diagbundle;
 #[cfg(test)]
+mod file_fuzz;
+#[cfg(test)]
 mod file_properties;
 mod icons;
 #[cfg(test)]

@@ -45,7 +45,7 @@ impl machine::MachineSource for TestMachine {
     }
 }
 
-fn licence(expiry: &str) -> Licence {
+pub(crate) fn licence(expiry: &str) -> Licence {
     licence_for(expiry, HERE_ID)
 }
 

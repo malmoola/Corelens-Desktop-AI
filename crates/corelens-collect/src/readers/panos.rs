@@ -93,7 +93,7 @@ fn xml_entries(raw: &str) -> Option<Vec<Map<String, Value>>> {
         .filter(|n| is_entry(n) && !n.ancestors().skip(1).any(|a| is_entry(&a)))
     {
         let mut m = Map::new();
-        xml_leaves(e, "", &mut m);
+        xml_leaves(e, "", 0, &mut m);
         out.push(m);
     }
     Some(out)
@@ -108,7 +108,11 @@ fn xml_key(prefix: &str, name: &str) -> String {
     }
 }
 
-fn xml_leaves(node: roxmltree::Node, prefix: &str, out: &mut Map<String, Value>) {
+/// How deep an entry's fields are read: PAN-OS's own stay under ten, and a
+/// reply that nests without end would use up the stack.
+const MAX_NESTING: usize = 32;
+
+fn xml_leaves(node: roxmltree::Node, prefix: &str, depth: usize, out: &mut Map<String, Value>) {
     for a in node.attributes() {
         push_leaf(out, xml_key(prefix, a.name()), a.value());
     }
@@ -116,7 +120,9 @@ fn xml_leaves(node: roxmltree::Node, prefix: &str, out: &mut Map<String, Value>)
         let k = xml_key(prefix, c.tag_name().name());
         let nested = c.children().any(|g| g.is_element());
         if nested || c.attributes().next().is_some() {
-            xml_leaves(c, &k, out);
+            if depth < MAX_NESTING {
+                xml_leaves(c, &k, depth + 1, out);
+            }
         }
         if !nested {
             push_leaf(out, k, c.text().unwrap_or(""));

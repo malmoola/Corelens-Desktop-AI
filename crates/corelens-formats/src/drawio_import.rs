@@ -60,8 +60,14 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The most one page may unpack to, and every page of a file together: a few
+/// kilobytes of a drawing can otherwise name more memory than there is.
+const MAX_PAGE: u64 = 64 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
+
 /// A compressed page: base64, then raw deflate, then URL-encoded text.
-fn inflate_page(text: &str) -> Result<String, String> {
+/// `room` is what is left of the file's whole allowance.
+fn inflate_page(text: &str, room: &mut u64) -> Result<String, String> {
     use base64::Engine;
     use std::io::Read;
     let packed = base64::engine::general_purpose::STANDARD
@@ -69,9 +75,14 @@ fn inflate_page(text: &str) -> Result<String, String> {
         .map_err(|e| format!("a page is not base64: {e}"))?;
     let mut inflated = String::new();
     flate2::read::DeflateDecoder::new(packed.as_slice())
-        .take(64 * 1024 * 1024)
+        .take(MAX_PAGE.min(*room) + 1)
         .read_to_string(&mut inflated)
         .map_err(|e| format!("a page could not be decompressed: {e}"))?;
+    let size = inflated.len() as u64;
+    if size > MAX_PAGE.min(*room) {
+        return Err("it unpacks to more than a drawing holds".into());
+    }
+    *room -= size;
     Ok(percent_decode(&inflated))
 }
 
@@ -554,6 +565,7 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
             root.tag_name().name()
         ));
     };
+    let mut room = MAX_UNPACKED;
     for (i, d) in diagrams.iter().enumerate() {
         let name = d
             .attribute("name")
@@ -561,7 +573,7 @@ pub fn import_drawio(text: &str) -> Result<VisioImport, String> {
             .unwrap_or_else(|| format!("Page-{}", i + 1));
         let result = match d.children().find(|n| n.has_tag_name("mxGraphModel")) {
             Some(model) => read_page(&text[model.range()], &name, ours),
-            None => inflate_page(d.text().unwrap_or_default())
+            None => inflate_page(d.text().unwrap_or_default(), &mut room)
                 .and_then(|xml| read_page(&xml, &name, ours)),
         };
         match result {
@@ -616,6 +628,18 @@ mod tests {
         let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         z.write_all(encoded.as_bytes()).unwrap();
         base64::engine::general_purpose::STANDARD.encode(z.finish().unwrap())
+    }
+
+    /// A page that unpacks past what is left of the file's allowance is
+    /// refused, and one within it takes its share.
+    #[test]
+    fn a_page_takes_no_more_than_is_left_of_the_files_allowance() {
+        let packed = compressed(&"a".repeat(1000));
+        let mut room = 1500;
+        assert_eq!(inflate_page(&packed, &mut room).unwrap().len(), 1000);
+        assert_eq!(room, 500);
+        assert!(inflate_page(&packed, &mut room).is_err());
+        assert_eq!(room, 500);
     }
 
     #[test]

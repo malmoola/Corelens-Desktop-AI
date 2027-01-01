@@ -76,8 +76,10 @@ flate2 = "1"
 # already in the tree.
 png = "0.18"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-open = "5"
-roxmltree = "0.20"
+# 5.4.3 or later: it hands Windows the address as data, never as part of a
+# command line.
+open = "5.4.3"
+roxmltree = "0.21.3"
 # The vault key in the OS keychain, when the operator asks for it —
 # Credential Manager, the macOS Keychain, or the Secret Service over D-Bus.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
@@ -154,6 +156,9 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 tempfile = "3"
+# A stand-in for the running application, for the test that the updater
+# refuses what it should under the configuration that ships.
+tauri = { version = "2", features = ["test"] }
 # Time that stands still in a test until the code under test waits on it,
 # so a wait is measured exactly and never against the machine's clock.
 tokio = { version = "1", features = ["test-util"] }
@@ -178,7 +183,7 @@ proptest = "1"
 # dependency so tests can check a converted SVG is well-formed XML, not just
 # that it contains the right substrings. Was exactly this: a tag-count
 # bug that a substring check would not have caught.
-roxmltree = "0.20"
+roxmltree = "0.21.3"
 # A syslog server with a small receive buffer, so a connection to it
 # fills after little.
 socket2 = "0.6"
