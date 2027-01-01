@@ -658,10 +658,13 @@ impl client::Handler for Verifier {
         let mut store = self.store.lock().unwrap();
         match store.check(&self.host, self.port, &fingerprint) {
             HostKeyVerdict::Known => Ok(true),
-            HostKeyVerdict::New => {
-                store.remember(&self.host, self.port, &fingerprint);
-                Ok(true)
-            }
+            HostKeyVerdict::New => match store.meet(&self.host, self.port, &fingerprint) {
+                Ok(()) => Ok(true),
+                Err(why) => {
+                    *self.rejection.lock().unwrap() = Some(why);
+                    Ok(false)
+                }
+            },
             HostKeyVerdict::Changed { remembered } => {
                 *self.rejection.lock().unwrap() = Some(changed_key_message(
                     &self.host,

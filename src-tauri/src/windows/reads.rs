@@ -586,6 +586,136 @@ fn check_command(name: &str, args: &[&Token], piped: bool) -> Result<(), String>
     Ok(())
 }
 
+/// Cmdlets that open what a path names, which may be another computer's.
+const BY_PATH: &[&str] = &["get-acl", "get-content", "get-winevent", "test-path"];
+
+/// Whether a text names a share on another computer: two slashes that are
+/// not inside a path on a drive of this one or a web address's. Opening one
+/// makes the server sign in there with the account it was signed in to with.
+fn names_a_share(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    if low.contains("\\unc\\") || low.contains("/unc/") {
+        return true;
+    }
+    let c: Vec<char> = low.chars().collect();
+    (1..c.len()).any(|i| {
+        let pair = matches!(c[i - 1], '\\' | '/') && matches!(c[i], '\\' | '/');
+        if !pair {
+            return false;
+        }
+        let before: String = c[..i - 1].iter().collect();
+        let Some(head) = before.strip_suffix(':') else {
+            // Inside a path or a name, as in `EXAMPLE\\reader`.
+            return !before.chars().last().is_some_and(|p| {
+                p.is_ascii_alphanumeric() || matches!(p, '.' | ')' | '_' | '\\' | '/')
+            });
+        };
+        let word = head
+            .rsplit(|p: char| !(p.is_ascii_alphanumeric() || p == '-'))
+            .next()
+            .unwrap_or("");
+        let drive = word.len() == 1 && c[i] == '\\';
+        let web = matches!(word, "http" | "https" | "ldap" | "ldaps") && c[i] == '/';
+        !(drive || web)
+    })
+}
+
+/// Nothing a read opens may be on another computer, however it is spelled.
+fn stays_here(all: &[Token]) -> Result<(), String> {
+    const SHARE: &str =
+        "it names a share on another computer, where the server would sign in: read that computer itself";
+    let texts = || {
+        all.iter().filter_map(|t| match t {
+            Token::Word(w) | Token::Text(w) => Some(w.as_str()),
+            _ => None,
+        })
+    };
+    if texts().any(names_a_share) {
+        return Err(SHARE.into());
+    }
+    let is = |w: &str, names: &[&str]| names.contains(&w.to_ascii_lowercase().as_str());
+    let words = || {
+        all.iter().filter_map(|t| match t {
+            Token::Word(w) => Some(w.as_str()),
+            _ => None,
+        })
+    };
+    if !words().any(|w| is(w, BY_PATH)) {
+        return Ok(());
+    }
+    // A path put together on the way, or taken from what another command
+    // found, is not there to be looked at.
+    let builds = words().any(|w| {
+        let l = w.to_ascii_lowercase();
+        l.starts_with('+')
+            || [
+                "-f",
+                "-join",
+                "-replace",
+                "-creplace",
+                "-ireplace",
+                "-split",
+            ]
+            .contains(&l.as_str())
+    });
+    let path_command = all
+        .iter()
+        .position(|t| matches!(t, Token::Word(w) if is(w, BY_PATH) && !w.eq_ignore_ascii_case("get-winevent")));
+    let fed = path_command.is_some_and(|at| {
+        all[..at].iter().any(|t| matches!(t, Token::Bar))
+            || all[at..]
+                .iter()
+                .take_while(|t| !matches!(t, Token::Bar))
+                .any(|t| {
+                    matches!(t, Token::Open) || matches!(t, Token::Word(w) if w.starts_with("$_"))
+                })
+    });
+    if builds || fed {
+        return Err("the path it opens is put together or found on the way: write it in full, as a text of its own".into());
+    }
+    Ok(())
+}
+
+/// The other computers a read has the server sign in to, by the name the
+/// line gives them: a directory cmdlet's `-Server`, certutil's `-config`.
+/// Each has to be written plainly to be looked at.
+pub fn other_computers(line: &str) -> Result<Vec<String>, String> {
+    let all = tokens(line.trim())?;
+    let has = |name: &str| {
+        all.iter().any(|t| matches!(t, Token::Word(w) if w.eq_ignore_ascii_case(name) || w.eq_ignore_ascii_case(&format!("{name}.exe"))))
+    };
+    // -Server names who to ask by DNS, which takes no login.
+    let only_dns = has("resolve-dnsname")
+        && !all
+            .iter()
+            .any(|t| matches!(t, Token::Word(w) if w.to_ascii_lowercase().starts_with("get-")));
+    let mut out = Vec::new();
+    for (i, t) in all.iter().enumerate() {
+        let Token::Word(w) = t else { continue };
+        let low = w.to_ascii_lowercase();
+        let (name, joined) = low
+            .split_once(':')
+            .map_or((low.as_str(), None), |(n, v)| (n, Some(v)));
+        let server = !only_dns && name.len() >= 4 && "-server".starts_with(name);
+        let config = name == "-config" && has("certutil");
+        if !server && !config {
+            continue;
+        }
+        let value = match (joined.filter(|v| !v.is_empty()), all.get(i + 1)) {
+            (Some(v), _) => v.to_string(),
+            (None, Some(Token::Word(v) | Token::Text(v))) => v.clone(),
+            _ => return Err(format!("the computer after `{w}` is not written plainly")),
+        };
+        // `SERVER\CA` for certutil, `server:port` for a directory.
+        let host = value.split(['\\', ':', '/']).next().unwrap_or("").trim();
+        if host.is_empty() || host.contains('$') {
+            return Err(format!("the computer after `{w}` is not written plainly"));
+        }
+        out.push(host.to_string());
+    }
+    Ok(out)
+}
+
 /// Whether `line` only reads, or why it is not taken as a read.
 pub fn check(line: &str) -> Result<(), String> {
     let line = line.trim();
@@ -613,6 +743,7 @@ pub fn check(line: &str) -> Result<(), String> {
         return Err(format!("reading `{n}` changes the server"));
     }
     let all = tokens(line)?;
+    stays_here(&all)?;
     // A file is shown whole or not at all: part of a private key has neither
     // the line it begins with nor the one it ends with to be known by.
     let reads_a_file =
@@ -811,6 +942,59 @@ mod tests {
         ] {
             assert_eq!(check(l), Ok(()), "{l}");
         }
+    }
+
+    /// The server signs in, with the login it was reached with, to whatever
+    /// share a path names: no spelling of one is a read.
+    #[test]
+    fn a_path_on_another_computer_is_not_a_read() {
+        for l in [
+            r"Test-Path \\192.0.2.66\x",
+            r"Test-Path '\\192.0.2.66\x'",
+            r"Test-Path //192.0.2.66/x",
+            r"Test-Path \/192.0.2.66/x",
+            r"Test-Path -Path:\\192.0.2.66\x",
+            r"Test-Path -P:\\192.0.2.66\x",
+            r"Test-Path C:\a,\\192.0.2.66\x",
+            r"Test-Path 'Microsoft.PowerShell.Core\FileSystem::\\192.0.2.66\x'",
+            r"Test-Path '\\?\UNC\192.0.2.66\x'",
+            r"Test-Path '\??\UNC\192.0.2.66\x'",
+            r"Test-Path ('\' + '\192.0.2.66\x')",
+            r"Test-Path ('{0}{0}192.0.2.66' -f '\')",
+            r"Get-Acl \\192.0.2.66\x",
+            r"Get-WinEvent -Path \\192.0.2.66\x\a.evtx",
+            r"'\\192.0.2.66\x' | Get-Acl",
+            r"Get-ADUser jo -Properties HomeDirectory | % { Test-Path $_.HomeDirectory }",
+        ] {
+            assert!(check(l).is_err(), "{l}");
+        }
+        for l in [
+            r"Test-Path C:\pki",
+            r"Test-Path Cert:\LocalMachine\My",
+            r"Get-Acl C:\pki | Format-List Owner",
+            r"Get-ADUser jo | Where-Object { $_.Name -eq 'EXAMPLE\jo' }",
+            r"Get-WinEvent -MaxEvents 5 -LogName Security | Where-Object { $_.Id -eq 1 }",
+        ] {
+            assert_eq!(check(l), Ok(()), "{l}");
+        }
+    }
+
+    #[test]
+    fn the_other_computers_a_read_signs_in_to_are_named() {
+        let of = |l: &str| other_computers(l);
+        assert_eq!(of("Get-ADUser jo -Server dc-9"), Ok(vec!["dc-9".into()]));
+        assert_eq!(of("Get-ADUser jo -Serv:dc-9:3268"), Ok(vec!["dc-9".into()]));
+        assert_eq!(of("Get-ADUser jo -Server 'dc-9'"), Ok(vec!["dc-9".into()]));
+        assert_eq!(
+            of("certutil -config DC-1\\EXAMPLE-CA -cainfo"),
+            Ok(vec!["DC-1".into()])
+        );
+        assert!(of("Get-ADUser jo -Server (Get-Date)").is_err());
+        assert_eq!(
+            of("Resolve-DnsName a.example.net -Server 192.0.2.1"),
+            Ok(vec![])
+        );
+        assert_eq!(of("Get-ADUser jo"), Ok(vec![]));
     }
 
     #[test]

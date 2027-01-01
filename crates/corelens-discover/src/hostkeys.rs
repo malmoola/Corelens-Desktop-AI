@@ -41,6 +41,10 @@ pub struct HostKeyStore {
     /// a day-one interception stays invisible; a crawl writes these down as
     /// findings.
     newly_seen: Vec<(String, u16, String)>,
+    /// Only a key already kept is taken: one met for the first time is
+    /// refused before any login, and noted in `unapproved`.
+    approved_only: bool,
+    unapproved: Option<String>,
 }
 
 /// The identity a key is remembered against. Lower-cased so a host typed two
@@ -58,8 +62,33 @@ impl HostKeyStore {
     pub fn from_pairs(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
         Self {
             keys: pairs.into_iter().collect(),
-            newly_seen: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// From here on a key not kept yet is refused instead of remembered: for
+    /// a login that opens more than the one device it is sent to, where the
+    /// person looks at the key first.
+    pub fn only_approved(&mut self) {
+        self.approved_only = true;
+    }
+
+    /// Takes a key met for the first time: remembered, or, where only
+    /// approved ones are taken, refused with what to say about it.
+    pub fn meet(&mut self, host: &str, port: u16, fingerprint: &str) -> Result<(), String> {
+        if self.approved_only {
+            self.unapproved = Some(fingerprint.to_string());
+            return Err(format!(
+                "{host}:{port} showed an SSH host key nobody has approved yet ({fingerprint}), so no login was sent."
+            ));
+        }
+        self.remember(host, port, fingerprint);
+        Ok(())
+    }
+
+    /// The key refused for want of an approval, if one was.
+    pub fn take_unapproved(&mut self) -> Option<String> {
+        self.unapproved.take()
     }
 
     /// The fingerprint remembered for a host, if any — what the collector's
@@ -169,6 +198,18 @@ mod tests {
             ]
         );
         assert!(store.take_newly_seen().is_empty(), "taken means taken");
+    }
+
+    /// Where only approved keys are taken, a new one is refused, kept by
+    /// nothing, and there to be shown.
+    #[test]
+    fn a_new_key_is_refused_where_only_approved_ones_are_taken() {
+        let mut store = HostKeyStore::from_pairs([(host_id("192.0.2.1", 22), KEY_A.into())]);
+        store.only_approved();
+        assert!(store.meet("192.0.2.2", 22, KEY_B).is_err());
+        assert_eq!(store.known("192.0.2.2", 22), None);
+        assert_eq!(store.take_unapproved().as_deref(), Some(KEY_B));
+        assert_eq!(store.check("192.0.2.1", 22, KEY_A), HostKeyVerdict::Known);
     }
 
     #[test]

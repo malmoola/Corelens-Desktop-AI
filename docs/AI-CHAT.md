@@ -349,9 +349,10 @@ Windows login to a network device.
 
 **How it connects.** Corelens signs in through the server's own OpenSSH
 service, on the device's SSH port: 22 unless you set another on the device.
-The server's host key is checked before the login is sent, as for any
-device: it is remembered the first time, and a server that later shows
-another key is sent nothing. There is no other way in and no setting that
+The server's host key is checked before the login is sent. The first time,
+no login goes out: the key waits under SSH host keys in the project's Settings
+until you approve it, which the assistant cannot do for you. A server that
+later shows another key is sent nothing. There is no other way in and no setting that
 chooses one. Where SSH is not switched on, nothing is sent and the answer
 says so.
 
