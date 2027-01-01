@@ -15,7 +15,9 @@
 //! minisign signature verifies against the public key compiled into this
 //! build (`plugins.updater.pubkey` in tauri.conf.json), so a tampered
 //! download, or one from an address the manifest should not have named, is
-//! never installed.
+//! never installed. The signature also names the version it was made for,
+//! and has to (`requireSignedVersion`): the manifest is not signed, so an
+//! older release offered under a newer number is refused as well.
 //!
 //! The plugin's own JavaScript API is not used: the page's messages pass the
 //! isolation frame, whose table knows these two argument-less commands and
@@ -167,7 +169,10 @@ pub async fn check_for_update(
         .updater_builder()
         .timeout(NETWORK_TIMEOUT)
         .on_before_exit(|| {})
-        .configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))
+        .configure_client(|client| {
+            // No redirect leaves TLS, for the check or for the download.
+            never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL).https_only(true)
+        })
         .version_comparator(move |current, release| is_newer(&current, &release.version, &seen))
         .build()
         .map_err(explain)?;
@@ -316,6 +321,12 @@ pub fn explain(e: tauri_plugin_updater::Error) -> String {
         E::TargetsNotFound(targets) => format!("The newest release has no build for this platform ({}).", targets.join(", ")),
         E::Minisign(_) | E::SignatureUtf8(_) => {
             "The download's signature does not match Corelens's key, so it was not installed.".into()
+        }
+        E::SignedVersionMismatch { signed, announced } => format!(
+            "{HOST} offered version {announced}, but the download is signed as version {signed}, so it was not installed."
+        ),
+        E::MissingSignedVersion => {
+            "The download's signature does not say which version it is, so it was not installed.".into()
         }
         E::Io(err) => format!("The update could not be written to disk: {err}"),
         E::AuthenticationFailed => "The installer was not allowed to run; it needs an administrator's approval.".into(),
@@ -536,7 +547,7 @@ mod tests {
         let check = body("pub async fn check_for_update(\n    app: AppHandle");
         assert!(
             check.contains(
-                ".configure_client(|client| never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL))"
+                "never_left_waiting(client, NETWORK_TIMEOUT, DOWNLOAD_STALL).https_only(true)"
             ),
             "{check}"
         );
@@ -593,6 +604,118 @@ mod tests {
                 "{name} names one"
             );
         }
+    }
+
+    /// What a key made for these tests and then thrown away signed as
+    /// version 1.0.0.
+    const SIGNED: &[u8] = b"not an installer: the update tests read this";
+    const TEST_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQwNTg4M0YwQTUyQ0Q2ODkKUldTSjFpeWw4SU5ZUUFmRHZUMVBia2dGYUtISmk4cys0bWpwZTdaRVk0enFXTWRRK0thcEVVSXQK";
+    const SIGNED_AS_1_0_0: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSjFpeWw4SU5ZUUVMRXhYK095T2FVOUtIa2dLc0ZTNm5vWTVlTms0OU5RZkhqSVpPSE0vOGZ2VTJBRWVhbm1EMjVYeE14dnBnNVJJeFd5YldiQnJsZ2NXU3hXQVFaVFFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzgxMTA5CWZpbGU6b2xkCXZlcnNpb246MS4wLjAKZGVvd1IrWjBaM29HazhrM3grcVRZbjhuelpQOFZRNHFnZlJnQm1MRHQ0akZkbEt4cFVWbHN0VUVjZWFQTHpGVWdLamxFWE5xWG9MVHVJQ2JvdnJtQVE9PQo=";
+
+    /// What a check finds where the update address serves `manifest`, under
+    /// the configuration that ships but for the key.
+    async fn checked(manifest: serde_json::Value) -> Option<Update> {
+        let mut conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut ours = conf["plugins"]["updater"].take();
+        ours["pubkey"] = TEST_KEY.into();
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), ours);
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}/latest.json", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut line, _) = listener.accept().unwrap();
+            let _ = line.read(&mut [0u8; 4096]);
+            let body = manifest.to_string();
+            let _ = write!(
+                line,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+        let seen = Newer::default();
+        app.updater_builder()
+            .target("test")
+            .executable_path("nowhere/app")
+            .no_proxy()
+            .version_comparator(move |_, release| {
+                is_newer(&semver::Version::new(1, 5, 0), &release.version, &seen)
+            })
+            .endpoints(vec![address.parse().unwrap()])
+            .unwrap()
+            .build()
+            .unwrap()
+            .check()
+            .await
+            .unwrap()
+    }
+
+    fn offering(version: &str, signature: &str) -> serde_json::Value {
+        serde_json::json!({
+            "version": version,
+            "platforms": { "test": {
+                "url": "https://updates.invalid/setup.exe",
+                "signature": signature,
+            } }
+        })
+    }
+
+    /// The manifest is not signed, so whoever can change it can offer an
+    /// older release, with a hole since closed, under a new number. Its
+    /// signature is a good one; the version it was signed for gives it away.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_release_offered_under_a_newer_number_is_not_installed() {
+        let update = checked(offering("9.0.0", SIGNED_AS_1_0_0))
+            .await
+            .expect("offered as newer");
+        let said = explain_install(update.verify(SIGNED).unwrap_err());
+        assert!(
+            said.contains("offered version 9.0.0") && said.contains("signed as version 1.0.0"),
+            "{said}"
+        );
+        // Offered under its own number it is older than this copy.
+        assert!(checked(offering("1.0.0", SIGNED_AS_1_0_0)).await.is_none());
+        assert!(checked(offering("1.5.0", SIGNED_AS_1_0_0)).await.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_changed_after_it_was_signed_is_not_installed() {
+        let update = checked(offering("9.0.0", SIGNED_AS_1_0_0)).await.unwrap();
+        let mut changed = SIGNED.to_vec();
+        changed[0] ^= 1;
+        for bytes in [changed.as_slice(), b""] {
+            let said = explain_install(update.verify(bytes).unwrap_err());
+            assert!(said.contains("does not match Corelens's key"), "{said}");
+        }
+        for signature in ["", "bm90IGEgc2lnbmF0dXJl"] {
+            let update = checked(offering("9.0.0", signature)).await.unwrap();
+            assert!(update.verify(SIGNED).is_err(), "{signature:?}");
+        }
+    }
+
+    /// Neither request leaves TLS, whatever address the manifest or a
+    /// redirect names: nothing is even dialled.
+    #[tokio::test]
+    async fn no_update_request_is_made_without_tls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client =
+            never_left_waiting(reqwest::Client::builder(), NETWORK_TIMEOUT, DOWNLOAD_STALL)
+                .https_only(true)
+                .build()
+                .unwrap();
+        let address = format!("http://{}/setup.exe", listener.local_addr().unwrap());
+        assert!(client.get(address).send().await.is_err());
+        assert!(listener.accept().is_err(), "a connection was made");
     }
 
     /// A download is installed only when its signature verifies against

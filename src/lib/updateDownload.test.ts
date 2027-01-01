@@ -423,7 +423,7 @@ describe('where the workflows run, and what a pull request can reach', () => {
   it('every action from elsewhere is held to one commit', () => {
     let seen = 0;
     for (const file of workflows) {
-      for (const [, used] of code(read(file)).matchAll(/\buses: ([^\n]+)/g)) {
+      for (const [, used = ''] of code(read(file)).matchAll(/\buses: ([^\n]+)/g)) {
         if (used.startsWith('./')) continue;
         seen += 1;
         // The commit, and beside it the version it is, for whoever updates it.
